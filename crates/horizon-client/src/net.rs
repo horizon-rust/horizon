@@ -7,6 +7,7 @@
 //! (crate::auth): the login joins the server through the session service and
 //! encrypts the connection (ClientHandshakePacketListenerImpl.handleHello).
 use crate::auth::AuthSession;
+pub mod early_login;
 pub mod ingress;
 mod known_packs;
 pub use known_packs::with_own_entry;
@@ -195,6 +196,9 @@ pub enum Event {
         /// The reason's translation key, when it had one
         /// (`reconnect::allowed` classifies by it).
         key: Option<String>,
+        /// The server's component as JSON ([`Reason::component`]), for the screen to draw
+        /// styled; None for a reason of the client's own.
+        component: Option<String>,
         from_server: bool,
         /// The exception that ended it ([`Reason::exception`]): the game writes a disconnect
         /// report and offers it on the screen.
@@ -263,11 +267,13 @@ impl Event {
             Self::Disconnected {
                 reason,
                 key,
+                component,
                 from_server: _,
                 exception,
             } => reason
                 .capacity()
                 .saturating_add(key.owned_heap_bytes())
+                .saturating_add(component.owned_heap_bytes())
                 .saturating_add(exception.owned_heap_bytes()),
             Self::Bundle(events) => {
                 let mut bytes = events.len().saturating_mul(size_of::<Self>());
@@ -283,6 +289,9 @@ impl Event {
         owned.saturating_add(8 * size_of::<(Self, ingress::ReceiveLease<Self>, usize, usize)>())
     }
 }
+
+/// The connection's traffic counters, once it is open.
+type SharedCounters = Mutex<Option<Arc<Counters>>>;
 
 pub struct Session {
     events: ingress::Consumer<Event>,
@@ -1057,6 +1066,8 @@ fn tr(lang: &Language, key: &str) -> String {
 pub struct Reason {
     pub text: String,
     pub key: Option<String>,
+    /// The server's disconnect component as JSON, when it sent one that reads as text.
+    pub server_component: Option<String>,
     /// The exception that ended the connection (`Connection.exceptionCaught`), when one did:
     /// the game writes a disconnect report for it (`storeDisconnectionReport`). None for a
     /// kick, a timeout, a closed stream or a refusal.
@@ -1067,6 +1078,7 @@ impl Reason {
         Self {
             text: text.into(),
             key: None,
+            server_component: None,
             exception: None,
         }
     }
@@ -1083,6 +1095,7 @@ impl Reason {
         Self {
             text: tr(lang, key),
             key: Some(key.to_owned()),
+            server_component: None,
             exception: None,
         }
     }
@@ -1113,6 +1126,7 @@ impl Reason {
         Self {
             text: plain(&translatable(wrapper, &[&reason]), lang),
             key: Some(key.to_owned()),
+            server_component: None,
             exception: None,
         }
     }
@@ -1125,6 +1139,7 @@ impl Reason {
                 let text = json_text(&v, lang);
                 let root = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
                 Self {
+                    server_component: (!text.is_empty()).then(|| reason_json.to_owned()),
                     text: if text.is_empty()
                         && !is_json_component(&v, 0)
                         && !reason_json.trim().is_empty()
@@ -1158,8 +1173,38 @@ impl Reason {
         Self {
             text: plain(tag, lang),
             key,
+            server_component: Some(component_json(tag).to_string()),
             exception: None,
         }
+    }
+}
+
+/// A component's NBT as the JSON `Text` reads: `NbtOps`' `{"": value}` wrappers from mixed
+/// lists unwrapped, and bytes booleans only as style flags (else a number argument).
+fn component_json(tag: &Tag) -> serde_json::Value {
+    use serde_json::Value;
+    match tag {
+        Tag::Byte(b) => Value::from(*b),
+        Tag::List(items) => Value::Array(items.iter().map(component_json).collect()),
+        Tag::Compound(map) => {
+            if let (1, Some(wrapped)) = (map.len(), map.get(&JavaString::from(""))) {
+                return component_json(wrapped);
+            }
+            let object = map.iter().map(|(key, value)| {
+                let key = key.to_string_lossy();
+                let flag = matches!(
+                    key.as_str(),
+                    "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated"
+                );
+                let value = match value {
+                    Tag::Byte(b) if flag => Value::Bool(*b != 0),
+                    value => component_json(value),
+                };
+                (key, value)
+            });
+            Value::Object(object.collect())
+        }
+        other => crate::scoreboard::tag_to_json(other),
     }
 }
 
@@ -1225,6 +1270,7 @@ fn connect_failed(e: &horizon_protocol::Error, lang: &Language) -> Reason {
         Reason {
             text: plain(&translatable("disconnect.genericReason", &[&unknown]), lang),
             key: Some("disconnect.unknownHost".to_owned()),
+            server_component: None,
             exception: None,
         }
     } else {
@@ -1474,7 +1520,7 @@ fn login_once(
     auth: Option<&AuthSession>,
     lang: &Language,
     send: &ingress::Producer<Event>,
-    shared_counters: &Mutex<Option<Arc<Counters>>>,
+    shared_counters: &SharedCounters,
     cookies: &Cookies,
     transferred: bool,
     lan: bool,
@@ -1596,6 +1642,9 @@ fn login_once(
     let mut rate_limited: Option<crate::auth::JoinError> = None;
     let profile = loop {
         let (id, payload) = c.recv().map_err(e)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(aborted(lang));
+        }
         // Disconnect, CustomQuery and CookieRequest have the same layout in
         // every version the adapters speak: the old RSA login and the pinned
         // one share them, so only the key, compression and finished handling
@@ -1839,7 +1888,7 @@ fn run(
     shared_writer: &Arc<Mutex<Option<QueuedWriter>>>,
     configuring: &Arc<AtomicBool>,
     play_epoch: &Arc<AtomicU64>,
-    shared_counters: &Mutex<Option<Arc<Counters>>>,
+    shared_counters: &SharedCounters,
     cookies: &Cookies,
     far: &crate::lod_net::Inbox,
     transferred: bool,
@@ -1859,28 +1908,38 @@ fn run(
     let mut rate_limit_waits = 0usize;
     crate::chunk_ref_net::connect(address);
     let mut asked = None;
+    // The login a launch into this server began while the game loaded is the first attempt.
+    let mut early = (local.is_none() && !transferred && !lan)
+        .then(|| early_login::take(address, auth))
+        .flatten()
+        .and_then(|early| early.wait(send, shared_counters, reached, cancelled));
     let (mut c, profile) = loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(aborted(lang));
         }
         let mut guess = None;
-        let attempt = login_once(
-            local.take(),
-            address,
-            name,
-            auth,
-            lang,
-            send,
-            shared_counters,
-            cookies,
-            transferred,
-            lan,
-            reached,
-            cancelled,
-            &mut rate_limit_waits,
-            asked,
-            &mut guess,
-        );
+        let attempt = if let Some((attempt, early_guess)) = early.take() {
+            guess = early_guess;
+            attempt
+        } else {
+            login_once(
+                local.take(),
+                address,
+                name,
+                auth,
+                lang,
+                send,
+                shared_counters,
+                cookies,
+                transferred,
+                lan,
+                reached,
+                cancelled,
+                &mut rate_limit_waits,
+                asked,
+                &mut guess,
+            )
+        };
         // A server updated since it was pinged refuses the version it used to speak.
         if matches!(attempt, Err(_) | Ok(LoginAttempt::Ended(_)))
             && asked.is_none()
@@ -2579,6 +2638,7 @@ fn receive_play(
                     events.push(Event::Disconnected {
                         reason: reason.text.clone(),
                         key: reason.key.clone(),
+                        component: reason.server_component.clone(),
                         from_server: true,
                         exception: None,
                     });
@@ -2723,6 +2783,7 @@ fn publish_disconnect(send: &ingress::Producer<Event>, why: Reason, from_server:
     let _ = send.send_over_budget(Event::Disconnected {
         reason: why.text,
         key: why.key,
+        component: why.server_component,
         from_server,
         exception: why.exception,
     });
@@ -3147,6 +3208,7 @@ fn negotiation_refused(
         });
     match text {
         Some(text) => Reason {
+            server_component: None,
             text: text.plain(),
             key: Some(crate::build_mismatch::KEY.to_owned()),
             exception: None,
@@ -3553,6 +3615,84 @@ mod tests {
         assert_eq!((next(), next()), (Some(777), Some(PROTOCOL_VERSION)));
         drop(session);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Reads a login's profile from `server` and finishes the login, without a session check.
+    fn finish_login(server: &mut Connection) {
+        server.recv().unwrap(); // login profile
+        server
+            .send(
+                &login::Clientbound::LoginFinished(login::LoginFinished {
+                    profile: login::GameProfile {
+                        uuid: 1,
+                        name: "Probe".into(),
+                        properties: vec![],
+                    },
+                    session: 1,
+                    options: 0,
+                })
+                .encode(),
+            )
+            .unwrap();
+        let (id, body) = server.recv().unwrap();
+        assert!(matches!(
+            login::Serverbound::decode(id, &body).unwrap(),
+            login::Serverbound::LoginAcknowledged(_)
+        ));
+    }
+
+    fn probe_account() -> Arc<AuthSession> {
+        let json =
+            r#"{"name":"Probe","uuid":"00000000000000000000000000000001","access_token":"none"}"#;
+        Arc::new(AuthSession::parse(json).unwrap())
+    }
+
+    /// `--server`: the login made while the game loads is the one the connection plays on.
+    #[test]
+    fn a_connection_goes_on_with_the_login_made_while_loading() {
+        let (root, data) = empty_item_data("early-login");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        early_login::start(&address, probe_account(), Language::new);
+        let (mut server, _) = accept_login(&listener, Duration::from_secs(60));
+        finish_login(&mut server);
+        // Only now is the game loaded. Its first configuration packet comes on the same socket.
+        let session = Session::connect(
+            &address,
+            "Probe",
+            Some(probe_account()),
+            cfg::ClientInformation::new(8),
+            Arc::new(Language::new()),
+            data,
+        );
+        let (id, body) = server.recv().unwrap();
+        assert!(matches!(
+            cfg::Serverbound::decode(id, &body).unwrap(),
+            cfg::Serverbound::CustomPayload(p) if p.channel == "minecraft:brand"
+        ));
+        assert_eq!(session.reached(), Reached::LoggedIn);
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Loading outlasted what a server waits for an answer: the held login is closed, and the
+    /// connection makes its own.
+    #[test]
+    fn a_login_held_too_long_is_closed_and_made_again() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let early = early_login::start_held(&address, probe_account(), Duration::from_millis(1));
+        let (mut server, _) = accept_login(&listener, Duration::from_secs(60));
+        finish_login(&mut server);
+        assert!(server.recv().is_err(), "the held connection stays open");
+        let (send, _events) = event_channel();
+        let reached = AtomicU8::new(Reached::Connecting as u8);
+        let outcome = early.wait(&send, &Mutex::new(None), &reached, &AtomicBool::new(false));
+        assert!(outcome.is_none());
+        assert_eq!(
+            Reached::from_u8(reached.load(Ordering::Acquire)),
+            Reached::Connecting
+        );
     }
 
     #[test]
@@ -5140,6 +5280,28 @@ mod tests {
             Err("Timed out".to_owned())
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The screen's styled component reads as the logged reason does: a number argument
+    /// stays a number, and a mixed list's wrapped string is not dropped.
+    #[test]
+    fn a_styled_disconnect_reason_reads_as_the_plain_one() {
+        let text = |s: &str| Tag::String(s.into());
+        let tag = Tag::compound([
+            ("translate", text("test.wait")),
+            ("fallback", text("Wait %s seconds")),
+            ("with", Tag::List(vec![Tag::Byte(5)])),
+            (
+                "extra",
+                Tag::List(vec![Tag::compound([("", text(", Alex"))])]),
+            ),
+        ]);
+        let reason = Reason::tag(&tag, &Language::default());
+        let json = reason.server_component.unwrap();
+        let shown =
+            crate::text::Text::from(serde_json::from_str::<serde_json::Value>(&json).unwrap());
+        assert_eq!(shown.plain(), "Wait 5 seconds, Alex");
+        assert_eq!(reason.text, shown.plain());
     }
 
     #[test]
@@ -6844,7 +7006,10 @@ mod tests {
         } = bundle_receiver(data, send, crate::raw_payloads::Transport::empty());
         let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
         let disconnect = play::Clientbound::Disconnect(cfg::Disconnect {
-            reason: Tag::String("Closed by the server".into()),
+            reason: Tag::compound([
+                ("text", Tag::String("Closed by the server".into())),
+                ("color", Tag::String("red".into())),
+            ]),
         })
         .encode();
         server.send(&delimiter).unwrap();
@@ -6884,8 +7049,18 @@ mod tests {
         assert!(
             matches!(
                 &bundle[2],
-                Event::Disconnected { reason, key: None, from_server: true, .. }
-                    if reason == "Closed by the server"
+                Event::Disconnected {
+                    reason,
+                    key: None,
+                    component: Some(component),
+                    from_server: true,
+                    ..
+                } if reason == "Closed by the server"
+                    && crate::text::Text::from(serde_json::from_str::<serde_json::Value>(component).unwrap())
+                        .spans[0]
+                        .style
+                        .color
+                        .is_some()
             ),
             "the disconnect is not after the events it closed"
         );
