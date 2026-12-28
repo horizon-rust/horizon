@@ -15,7 +15,8 @@ else:
 # invalidate the old, dependency-only cache on every branch at once.
 HOME = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
 SNAPSHOT = HOME / "registry" / "horizon-check-sources-v1.json"
-MAX_TARGET_BYTES = 2 * 1024**3
+# The Android target alone occupied 2315 MiB on the CI runner.
+MAX_TARGET_BYTES = 3 * 1024**3
 
 
 def bound(target, triple, snapshot=SNAPSHOT, budget=MAX_TARGET_BYTES):

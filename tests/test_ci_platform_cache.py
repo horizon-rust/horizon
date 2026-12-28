@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from tools.ci.platform_cache import bound
 
 
 class PlatformCacheTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
     def test_only_workspace_products_are_dropped_above_budget(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
@@ -31,7 +33,7 @@ class PlatformCacheTests(unittest.TestCase):
             snapshot.write_text("{}")
             products = paths["app"]
             self.assertTrue(products)
-            bound(target, None, snapshot, 2 * 1024**3)
+            bound(target, None, snapshot)
             self.assertTrue(snapshot.exists())
             self.assertTrue(all(path.exists() for path in products))
             bound(target, None, snapshot, 0)

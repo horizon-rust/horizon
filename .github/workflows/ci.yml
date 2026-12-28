@@ -390,13 +390,6 @@ jobs:
           cargo +stable clippy --all-targets --locked --no-default-features
           -p horizon-client -p horizon-threads -p horizon-perf-format
           -p horizon-perf-share -p horizon-server -- -D warnings
-      - name: Replay Clippy with fresh checkout dates and a warm target (temporary)
-        if: runner.os == 'Windows' && github.event_name == 'pull_request'
-        run: |
-          python -c "import os,subprocess,pathlib; files=subprocess.check_output(['git','ls-files','-z']).decode().split(chr(0)); print('Refresh checkout dates for',len(files)-1,'paths'); [os.utime(f) for f in files if f and pathlib.Path(f).is_file() and not pathlib.Path(f).is_symlink()]"
-          python tools/ci/platform_cache.py restore
-          cargo +stable clippy --all-targets --locked --no-default-features -p horizon-client -p horizon-threads -p horizon-perf-format -p horizon-perf-share -p horizon-server -- -D warnings
-          python tools/ci/platform_cache.py bound
       - name: Limit the Windows build before the daily cache save
         if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true'
         run: python tools/ci/platform_cache.py bound
