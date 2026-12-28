@@ -4914,6 +4914,10 @@ impl HudRenderer {
             *previous = (usize::MAX, 0, 0);
         }
     }
+    /// Gives back the oversized items' textures: the next `prepare` makes them again.
+    pub(crate) fn release_item_pictures(&mut self) {
+        self.item_pictures.clear();
+    }
     /// Stage `patches` into the shared atlas texture.
     pub fn upload_patches(
         &self,
@@ -5030,6 +5034,7 @@ impl HudRenderer {
                 uploads,
                 encoder,
                 batch,
+                self.zoom,
                 item,
                 self.pack_blit.as_ref(),
             );

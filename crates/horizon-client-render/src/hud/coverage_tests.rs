@@ -1280,6 +1280,19 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
         [[0; 4], [0; 4], cyan, cyan, [0; 4], [0; 4], magenta, cyan].concat()
     );
     assert_eq!(mask, [0, 0, 255, 255].repeat(2));
+
+    // A scaled screenshot captures the item at its own resolution.
+    assert_eq!(gpu.hud.item_pictures.sizes(), [[2, 2]]);
+    gpu.hud.zoom = 2.0;
+    gpu.prepare(&batch);
+    assert_eq!(gpu.hud.item_pictures.sizes(), [[4, 4]]);
+    // Past the pixel budget at that resolution, the window's keeps the item's shaders.
+    gpu.hud.zoom = 2048.0;
+    gpu.prepare(&batch);
+    assert_eq!(gpu.hud.item_pictures.sizes(), [[2, 2]]);
+    // A frame given up gets the textures' memory back.
+    gpu.hud.release_item_pictures();
+    assert!(gpu.hud.item_pictures.sizes().is_empty());
 }
 
 #[test]
