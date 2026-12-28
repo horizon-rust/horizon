@@ -104,7 +104,8 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
     if controls.minimize {
         let color = theme.ink_soft;
         let hover = theme.raised;
-        bar = bar.child(
+        bar = bar.child(crate::a11y::control(
+            "window-minimize",
             div()
                 .id("window-minimize")
                 .flex()
@@ -117,7 +118,9 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
                 .hover(move |style| style.bg(hover))
                 .child(div().w(px(10.)).h(px(1.)).bg(color))
                 .on_click(|_, window, _| window.minimize_window()),
-        );
+            gpui::Role::Button,
+            horizon_launcher::i18n::tr("Minimize window"),
+        ));
     }
 
     if controls.maximize {
@@ -147,7 +150,13 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
         } else {
             icon.child(square().left(px(2.)).top(px(2.)))
         };
-        bar = bar.child(
+        let maximize_label = if maximized {
+            horizon_launcher::i18n::tr("Restore window")
+        } else {
+            horizon_launcher::i18n::tr("Maximize window")
+        };
+        bar = bar.child(crate::a11y::control(
+            "window-maximize",
             div()
                 .id("window-maximize")
                 .flex()
@@ -160,13 +169,16 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
                 .hover(move |style| style.bg(hover))
                 .child(icon)
                 .on_click(|_, window, _| window.zoom_window()),
-        );
+            gpui::Role::Button,
+            maximize_label,
+        ));
     }
 
     let close_hover = theme.page;
     let close_bg = theme.danger;
     Some(
-        bar.child(
+        bar.child(crate::a11y::control(
+            "window-close",
             div()
                 .id("window-close")
                 .group("linux-window-close")
@@ -185,7 +197,9 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
                         }),
                 )
                 .on_click(|_, window, _| window.remove_window()),
-        ),
+            gpui::Role::Button,
+            horizon_launcher::i18n::tr("Close window"),
+        )),
     )
 }
 
@@ -368,6 +382,15 @@ mod windows {
                 Self::Close => "window-close",
             }
         }
+
+        fn label(self, maximized: bool) -> &'static str {
+            match self {
+                Self::Minimize => horizon_launcher::i18n::tr("Minimize window"),
+                Self::Maximize if maximized => horizon_launcher::i18n::tr("Restore window"),
+                Self::Maximize => horizon_launcher::i18n::tr("Maximize window"),
+                Self::Close => horizon_launcher::i18n::tr("Close window"),
+            }
+        }
     }
 
     fn control_icon(control: Control, maximized: bool, rest: Hsla, hover: Hsla) -> Div {
@@ -455,7 +478,9 @@ mod windows {
             .window_control_area(control.area())
             .child(layer)
             .child(control_icon(control, maximized, rest, hover).relative());
-        crate::track_hover(el, id)
+        let a11y_id = id.clone();
+        let el = crate::track_hover(el, id);
+        crate::a11y::control(a11y_id, el, gpui::Role::Button, control.label(maximized))
     }
 
     pub fn render(theme: &Theme, window: &Window) -> Option<Div> {

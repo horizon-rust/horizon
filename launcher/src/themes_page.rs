@@ -74,6 +74,27 @@ fn look_unused(theme: &crate::theme::Theme, performance: bool) -> Option<&'stati
     }
 }
 
+/// An accent's name for screen readers.
+fn accent_name(accent: Accent) -> &'static str {
+    if accent == Accent::VIOLET {
+        tr("Violet")
+    } else if accent == Accent::BLUE {
+        tr("Blue")
+    } else if accent == Accent::TEAL {
+        tr("Teal")
+    } else if accent == Accent::GREEN {
+        tr("Green")
+    } else if accent == Accent::AMBER {
+        tr("Amber")
+    } else if accent == Accent::RED {
+        tr("Red")
+    } else if accent == Accent::PINK {
+        tr("Pink")
+    } else {
+        tr("Custom colour")
+    }
+}
+
 /// Each accent's swatch, in points.
 const SWATCH: f32 = 26.;
 /// The hue strip beside the swatches, in points: 0 to 360 degrees across it.
@@ -289,11 +310,8 @@ impl Launcher {
             )
             .face;
             let chosen = self.settings.accent == accent;
-            swatches = swatches.child(
-                keyboard(
-                    div().id(SharedString::from(format!("accent-{}", accent.name()))),
-                    &t,
-                )
+            let id = SharedString::from(format!("accent-{}", accent.name()));
+            let el = keyboard(div().id(id.clone()), &t)
                 .size(px(SWATCH))
                 .bg(face)
                 .cursor_pointer()
@@ -308,8 +326,8 @@ impl Launcher {
                     this.save_settings();
                     this.theme = this.settings_theme(window);
                     cx.notify();
-                })),
-            );
+                }));
+            swatches = swatches.child(crate::a11y::radio(id, el, accent_name(accent), chosen));
         }
         index_row(
             0,
@@ -342,8 +360,9 @@ impl Launcher {
         self.sync_accent_hex(cx);
         let current = self.settings.accent;
         let custom = !Accent::ALL.contains(&current);
-        let swatch = |id: SharedString, on: bool| {
-            keyboard(
+        let swatch = |id: SharedString, name: SharedString, on: bool| {
+            let a11y_id = id.clone();
+            let el = keyboard(
                 div()
                     .id(id)
                     .relative()
@@ -357,7 +376,8 @@ impl Launcher {
                     .when(on, |d| d.bg(ui::white(0.18)))
                     .when(!on, |d| d.hover(|s| s.bg(ui::white(0.08)))),
                 &t,
-            )
+            );
+            crate::a11y::radio(a11y_id, el, name, on)
         };
         let chip = |rgb: u32| div().size(px(24.)).rounded(px(7.)).bg(gpui::rgb(rgb));
         let mut row = div().flex().flex_wrap().items_center().gap(px(4.));
@@ -365,6 +385,7 @@ impl Launcher {
             row = row.child(
                 swatch(
                     SharedString::from(format!("accent-{}", accent.name())),
+                    accent_name(accent).into(),
                     current == accent,
                 )
                 .child(chip(rgb))
@@ -378,7 +399,7 @@ impl Launcher {
         }
         row = row
             .child(
-                swatch("accent-any".into(), custom)
+                swatch("accent-any".into(), tr("Custom colour").into(), custom)
                     .child(if custom {
                         chip(current.rgb()).into_any_element()
                     } else {
