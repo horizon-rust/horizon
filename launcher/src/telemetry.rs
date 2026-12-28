@@ -99,65 +99,91 @@ pub fn official_players(address: &str) -> Option<u64> {
     server_players(address).map(|players| players.online)
 }
 
-/// The launcher's background counts. Each refresh owns its reply channel so turning
-/// the ping off discards even replies that arrive after it is turned back on.
+/// The launcher's background counts. Each has at most one outstanding lookup.
+/// Resetting both checks drops their reply channels, including any queued results.
 #[derive(Default)]
 pub struct PlayerCounts {
     pub playing: Option<u64>,
     pub official: Option<u64>,
-    next: Option<Instant>,
-    replies: Option<mpsc::Receiver<Count>>,
+    live_check: CountCheck,
+    server_check: CountCheck,
 }
 
-enum Count {
-    Playing(Option<u64>),
-    Official(Option<u64>),
+#[derive(Default)]
+enum CountCheck {
+    #[default]
+    Off,
+    Due(Instant),
+    Waiting(mpsc::Receiver<Option<u64>>),
+}
+
+impl CountCheck {
+    fn update(
+        &mut self,
+        now: Instant,
+        value: &mut Option<u64>,
+        request: impl FnOnce(mpsc::Sender<Option<u64>>),
+    ) -> bool {
+        match self {
+            Self::Due(at) if now >= *at => {
+                let (tx, rx) = mpsc::channel();
+                *self = Self::Waiting(rx);
+                request(tx);
+                false
+            }
+            Self::Waiting(rx) => {
+                *value = match rx.try_recv() {
+                    Ok(count) => count,
+                    Err(mpsc::TryRecvError::Empty) => return false,
+                    Err(mpsc::TryRecvError::Disconnected) => None,
+                };
+                *self = Self::Due(now + horizon_telemetry::live::INTERVAL);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl PlayerCounts {
     /// Called at startup and when the player changes the ping switch.
     pub fn set_ping(&mut self, enabled: bool) {
-        *self = Self {
-            next: enabled.then(Instant::now),
-            ..Self::default()
-        };
+        *self = Self::default();
+        if enabled {
+            let now = Instant::now();
+            self.live_check = CountCheck::Due(now);
+            self.server_check = CountCheck::Due(now);
+        }
     }
 
-    /// The window drains replies alongside the other background work.
+    /// The window drains replies alongside the other background work. A slow server
+    /// lookup never holds up the global count or starts a second lookup.
     pub fn tick(&mut self, address: &str) -> bool {
-        self.update(Instant::now(), |tx| {
-            let official = tx.clone();
-            let address = address.to_owned();
-            std::thread::spawn(move || {
-                let _ = tx.send(Count::Playing(playing_now()));
-            });
-            std::thread::spawn(move || {
-                let _ = official.send(Count::Official(official_players(&address)));
-            });
-        })
+        self.update(
+            Instant::now(),
+            |tx| {
+                std::thread::spawn(move || {
+                    let _ = tx.send(playing_now());
+                });
+            },
+            |tx| {
+                let address = address.to_owned();
+                std::thread::spawn(move || {
+                    let _ = tx.send(official_players(&address));
+                });
+            },
+        )
     }
 
-    fn update(&mut self, now: Instant, request: impl FnOnce(mpsc::Sender<Count>)) -> bool {
-        let Some(next) = self.next else {
-            return false;
-        };
-        if now >= next {
-            let (tx, rx) = mpsc::channel();
-            self.replies = Some(rx);
-            self.next = Some(now + horizon_telemetry::live::INTERVAL);
-            request(tx);
-        }
-        let mut changed = false;
-        if let Some(rx) = &self.replies {
-            for reply in rx.try_iter() {
-                match reply {
-                    Count::Playing(count) => self.playing = count,
-                    Count::Official(count) => self.official = count,
-                }
-                changed = true;
-            }
-        }
-        changed
+    fn update(
+        &mut self,
+        now: Instant,
+        live: impl FnOnce(mpsc::Sender<Option<u64>>),
+        server: impl FnOnce(mpsc::Sender<Option<u64>>),
+    ) -> bool {
+        let playing = self.live_check.update(now, &mut self.playing, live);
+        let official = self.server_check.update(now, &mut self.official, server);
+        playing || official
     }
 }
 

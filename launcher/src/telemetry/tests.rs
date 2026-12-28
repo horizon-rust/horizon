@@ -1,41 +1,75 @@
 use super::*;
 
+fn unexpected_request(_: mpsc::Sender<Option<u64>>) {
+    panic!("unexpected background count request");
+}
+
 #[test]
 fn disabling_the_ping_stops_both_counts_and_discards_late_replies() {
     use std::time::Duration;
 
     let mut counts = PlayerCounts::default();
-    let later = Instant::now() + Duration::from_secs(60);
     counts.set_ping(false);
-    assert!(!counts.update(later, |_| panic!(
-        "requested counts with ping off at startup"
-    )));
+    assert!(!counts.update(Instant::now(), unexpected_request, unexpected_request));
 
     counts.set_ping(true);
-    assert!(counts.update(later, |tx| {
-        tx.send(Count::Playing(Some(125))).unwrap();
-        tx.send(Count::Official(Some(9))).unwrap();
-    }));
+    let now = Instant::now();
+    counts.update(
+        now,
+        |tx| tx.send(Some(125)).unwrap(),
+        |tx| tx.send(Some(9)).unwrap(),
+    );
+    assert!(counts.update(now, unexpected_request, unexpected_request));
     assert_eq!((counts.playing, counts.official), (Some(125), Some(9)));
 
-    let refresh = later + Duration::from_secs(60);
+    let refresh = now + Duration::from_secs(60);
     let mut delayed = None;
-    counts.update(refresh, |tx| delayed = Some(tx));
+    counts.update(
+        refresh,
+        |tx| tx.send(Some(130)).unwrap(),
+        |tx| delayed = Some(tx),
+    );
     let delayed = delayed.unwrap();
     counts.set_ping(false);
     assert_eq!((counts.playing, counts.official), (None, None));
     let resume = refresh + Duration::from_secs(120);
-    assert!(!counts.update(resume, |_| panic!("requested counts after opt-out")));
+    assert!(!counts.update(resume, unexpected_request, unexpected_request));
 
     counts.set_ping(true);
-    assert!(counts.update(resume, |tx| {
-        tx.send(Count::Playing(Some(200))).unwrap();
-        tx.send(Count::Official(Some(14))).unwrap();
-    }));
-    let _ = delayed.send(Count::Playing(Some(130)));
-    let _ = delayed.send(Count::Official(Some(10)));
-    counts.update(resume, |_| panic!("duplicate refresh"));
+    counts.update(
+        resume,
+        |tx| tx.send(Some(200)).unwrap(),
+        |tx| tx.send(Some(14)).unwrap(),
+    );
+    let _ = delayed.send(Some(10));
+    assert!(counts.update(resume, unexpected_request, unexpected_request));
     assert_eq!((counts.playing, counts.official), (Some(200), Some(14)));
+}
+
+#[test]
+fn slow_server_lookup_survives_the_next_global_refresh_without_a_duplicate() {
+    use std::time::Duration;
+
+    let mut counts = PlayerCounts::default();
+    counts.set_ping(true);
+    let now = Instant::now();
+    let mut server = None;
+    counts.update(
+        now,
+        |tx| tx.send(Some(100)).unwrap(),
+        |tx| server = Some(tx),
+    );
+    assert!(counts.update(now, unexpected_request, unexpected_request));
+
+    let minute = now + Duration::from_secs(60);
+    counts.update(minute, |tx| tx.send(Some(105)).unwrap(), unexpected_request);
+    assert!(counts.update(minute, unexpected_request, unexpected_request));
+    assert_eq!((counts.playing, counts.official), (Some(105), None));
+
+    server.unwrap().send(Some(7)).unwrap();
+    let later = minute + Duration::from_secs(1);
+    assert!(counts.update(later, unexpected_request, unexpected_request));
+    assert_eq!((counts.playing, counts.official), (Some(105), Some(7)));
 }
 
 /// The official server's count through its SRV record, from the live server (network):
