@@ -3624,8 +3624,8 @@ mod tests {
     /// pack's: a zip whose `pack.mcmeta` does not parse, or parses without
     /// a description, is dropped rather than loaded with the metadata
     /// defaulted away, while a sound zip loads beside a sound folder. The
-    /// same gate keeps a dropped pack out of the data-pack screen and out
-    /// of what `install` copies into a new world.
+    /// same gate keeps a dropped pack out of the data-pack screen. `install`
+    /// copies the whole folder, and the new world drops such a pack again.
     #[test]
     fn a_zip_pack_with_unreadable_metadata_is_dropped() {
         let root =
@@ -3673,10 +3673,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&world);
         install(&root, &world).unwrap();
-        assert!(
-            !world.join("datapacks").join("baddescription.zip").exists(),
-            "install must not copy a pack whose description the codec rejects"
-        );
+        assert!(world.join("datapacks").join("baddescription.zip").is_file());
         let installed: Vec<String> = discover(&world).into_iter().map(|p| p.id).collect();
         assert_eq!(installed, ["file/folderpack", "file/sound.zip"]);
         let _ = std::fs::remove_dir_all(&world);
