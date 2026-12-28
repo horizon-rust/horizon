@@ -151,3 +151,77 @@ fn a_posed_stands_outline_copies_its_posed_draws() {
         }
     });
 }
+
+/// A marker stand with no model has no posed body to skip: it must not take the jobs of the
+/// stands posed before it for its own.
+#[test]
+#[ignore = "daily"]
+fn a_marker_stand_with_no_model_outlines_no_earlier_posed_draws() {
+    with_client_game(|game| {
+        let a = stand(game);
+        // Its model is the small one, which these resources are made to lack.
+        let mut missing = ArmorStand::new(ID, Vec3::new(2.5, 64.0, 0.5), 0.0);
+        missing.marker = true;
+        missing.small = true;
+        game.armor_stand_assets.small = None;
+        game.skin_frame.get_mut().clear_draws();
+        let (at, local) = (glam::Vec3::ZERO, glam::Mat4::IDENTITY);
+        let epoch = game.stand_epoch();
+        let hidden = HiddenParts::default();
+        let mut out = Vec::new();
+        let (first_job, ends) = {
+            let mut models = game.skin_models.borrow_mut();
+            let mut frame = game.skin_frame.borrow_mut();
+            let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
+            game.kept_armor_stand(
+                &a,
+                (at, local),
+                0,
+                false,
+                &hidden,
+                &epoch,
+                &mut skin,
+                &mut out,
+            );
+            let first_job = skin.frame.jobs.len();
+            assert!(first_job > 0, "the first stand posed");
+            out.clear();
+            // Both ways a stand with no model returns: the kept path and the drawn one.
+            let kept = game.kept_armor_stand(
+                &missing,
+                (at, local),
+                0,
+                false,
+                &hidden,
+                &epoch,
+                &mut skin,
+                &mut out,
+            );
+            let drawn = game.armor_stand_vertices(
+                &missing,
+                local,
+                0,
+                false,
+                &hidden,
+                Some(&mut skin),
+                &mut out,
+            );
+            assert_eq!(skin.frame.jobs.len(), first_job, "it posed nothing");
+            (first_job, [kept, drawn])
+        };
+        for body_end in ends {
+            let drawn = StandOutline {
+                entity_start: 0,
+                body_start: 0,
+                body_end,
+                first_job: Some(first_job),
+            };
+            game.mark_stand_outline(&missing, 0xFF_FFFF, drawn, &out);
+            assert_eq!(
+                game.skin_frame.get_mut().outline_vertices,
+                0,
+                "{body_end:?}"
+            );
+        }
+    });
+}

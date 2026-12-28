@@ -2,3 +2,4 @@
 horizon-client game::armor_stands::glow_tests::a_glowing_stand_outlines_what_vanilla_outlines lib daily resources
 horizon-client game::armor_stands::glow_tests::a_mod_sets_and_takes_away_a_stands_outline lib daily resources
 horizon-client game::armor_stands::glow_tests::a_posed_stands_outline_copies_its_posed_draws lib daily resources
+horizon-client game::armor_stands::glow_tests::a_marker_stand_with_no_model_outlines_no_earlier_posed_draws lib daily resources
