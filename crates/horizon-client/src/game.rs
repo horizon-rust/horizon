@@ -2368,9 +2368,8 @@ struct Game<'a> {
     debug_paint: RefCell<horizon_client::debug_overlay::PaintCache>,
     /// The F3 overlay's last reading of the refresh rate, and when it was taken.
     debug_refresh: std::cell::Cell<Option<(Instant, Option<u32>)>>,
-    /// `Minecraft.gpuUtilization`: the last timed frame's GPU time over its
-    /// CPU time, in percent.
-    gpu_utilization: f64,
+    /// `Minecraft.gpuUtilization`, for the F3 line.
+    gpu_utilization: horizon_client::perf_overlay::GpuUtilization,
     /// GPU Culling's Auto mode: what it has decided from the frames' CPU and GPU times.
     gpu_culling_auto: horizon_client::autotune::GpuCullingAuto,
     /// Dynamic Resolution: the scale it has the world at (`frame_autotune`).
@@ -5863,6 +5862,7 @@ impl Game<'_> {
         if running {
             horizon_client::spans::time("lan_note_joined", || self.lan_note_joined());
         }
+        self.take_vehicle_baselines();
         self.regions.prof.add(region_profile::Step::Late, after_lan);
         Ok(())
     }
@@ -10029,6 +10029,7 @@ impl Game<'_> {
         let glowing = std::mem::take(self.glowing_vertices.get_mut());
         let shadow_only = std::mem::take(self.shadow_only_vertices.get_mut());
         let skin = std::mem::take(self.skin_frame.get_mut());
+        let outline_radius = self.ask_outline_radius(&glowing, skin.outline_vertices);
         let shader_game_time =
             horizon_client::gfx::shader_game_time(self.world.game_time, alpha as f32);
         let frame = Frame {
@@ -10217,6 +10218,7 @@ impl Game<'_> {
                 renderer.stage_prepared_draws(&prepared_draws);
                 renderer.stage_block_instances(&mut self.block_instances.borrow_mut());
                 renderer.stage_particle_quads(&mut self.particle_quads);
+                renderer.set_outline_radius(outline_radius);
                 consume(renderer, &frame)
             }
             None => Err("renderer".into()),
@@ -11871,16 +11873,18 @@ impl Game<'_> {
                     }
                     let ticked = Instant::now();
                     self.flush_immediate_meshes();
-                    let framerate_limit = if exporting {
-                        options::FrameLimit::UNLIMITED
+                    let context = (!exporting).then(|| self.frame_context());
+                    let framerate_limit = if let Some(context) = context {
+                        self.framerate_limit_and_cap(context)
                     } else {
-                        self.framerate_limit_and_cap()
+                        options::FrameLimit::UNLIMITED
                     };
                     self.framerate_limit_answer = Some(framerate_limit);
                     let rendered = if exporting {
                         self.shader_overlay_frame = false;
                         self.export.is_some() && self.export_draw()
                     } else if self.skips_render(framerate_limit.value) {
+                        self.slowdown.mod_skipped();
                         false
                     } else {
                         self.render_and_flip(elapsed)?
@@ -11916,7 +11920,21 @@ impl Game<'_> {
                         .profiler
                         .frame(self.debug, now.elapsed(), &frame_spans);
                     let mut perf_times = None;
-                    let overlay = self.screen_over_playing();
+                    let (settled, playing) = frame_autotune::frame_activity(
+                        context,
+                        self.screen,
+                        || self.streaming.terrain_loading(),
+                        self.screen_over_playing()
+                            || self.remote_screen_up()
+                            || self.integrated_starting.is_some()
+                            || self.pending_entry.is_some()
+                            || self.pack_reload.is_some(),
+                    );
+                    let refresh = self.renderer.as_ref().filter(|_| playing).and_then(|r| {
+                        frame_autotune::synced_refresh(r.config.present_mode, || {
+                            self.debug_refresh_rate()
+                        })
+                    });
                     if let Some(r) = self.renderer.as_mut() {
                         let cpu = now.elapsed().saturating_sub(r.last_wait);
                         horizon_threads::work::tick_end(cpu.as_nanos() as u64);
@@ -11931,12 +11949,6 @@ impl Game<'_> {
                                     ms(r.last_wait),
                                 );
                             }
-                            if let Some(&gpu) = r.gpu_times.last() {
-                                self.gpu_utilization =
-                                    f64::from(gpu) * 100.0 / f64::from(ms(cpu).max(0.001));
-                            }
-                            let settled =
-                                self.screen == Screen::Playing && !self.streaming.terrain_loading();
                             if !exporting && let Some(presented) = presented_elapsed {
                                 frame_autotune::observe(
                                     &self.settings.horizon,
@@ -11950,15 +11962,6 @@ impl Game<'_> {
                             if self.title.is_some() {
                                 self.slowdown.leave_world();
                             }
-                            // Idle or in the background the frame limit is lower, and a GPU that
-                            // rests lowers its clocks. Frames that load terrain count: in flight
-                            // some always loads.
-                            let counts = !exporting
-                                && self.title.is_none()
-                                && !overlay
-                                && self.screen == Screen::Playing
-                                && self.focused
-                                && self.last_input.elapsed() < Duration::from_secs(60);
                             self.slowdown.frame(
                                 (
                                     &self.settings.horizon,
@@ -11967,8 +11970,11 @@ impl Game<'_> {
                                     self.settings.vsync,
                                 ),
                                 r,
+                                &self.gpu_culling_auto,
+                                framerate_limit,
+                                refresh,
                                 presented_elapsed
-                                    .filter(|_| counts)
+                                    .filter(|_| playing)
                                     .map(|presented| (ms(cpu), ms(presented))),
                             );
                             // The frame's CPU, phase and block-entity series align with its
@@ -11988,6 +11994,9 @@ impl Game<'_> {
                             }
                         }
                         self.frame_stats.record_gpu(&r.gpu_times);
+                        // An export's interval is the video's step, not the time the frame took.
+                        self.gpu_utilization
+                            .frame(&r.gpu_times, presented_elapsed.filter(|_| !exporting));
                         r.gpu_times.clear();
                     }
                     if !exporting {
@@ -12894,7 +12903,7 @@ impl<'a> Game<'a> {
             debug_columns: Default::default(),
             debug_paint: Default::default(),
             debug_refresh: Default::default(),
-            gpu_utilization: 0.0,
+            gpu_utilization: Default::default(),
             gpu_culling_auto: horizon_client::autotune::GpuCullingAuto::with_integrated(
                 horizon_client::gfx::adapter().is_some_and(|a| a.kind == "integrated"),
             ),

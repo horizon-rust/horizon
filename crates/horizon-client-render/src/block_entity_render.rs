@@ -4406,6 +4406,32 @@ pub struct BeamShape {
 /// rotating solid beam and its translucent glow. The sprite's v range rides
 /// in the light bytes (the entity shader wraps v for layer 6).
 pub fn beam(base: Mat4, b: BeamShape, s: Rect, out: &mut Vec<Vertex>) {
+    beam_at(base, Vec3::new(0.5, 0.0, 0.5), b, s, out);
+}
+
+/// One frame's directions, face order and scrolling UVs for the instanced beam.
+/// Keep the centre at zero so scaling a direction never has to undo a translation.
+pub(crate) fn unit_beam(time: f32, sprite: Rect) -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(32);
+    beam_at(
+        Mat4::IDENTITY,
+        Vec3::ZERO,
+        BeamShape {
+            scale: 1.0,
+            time,
+            start: 0,
+            height: 1,
+            color: 0xffffff,
+            solid_radius: 1.0,
+            glow_radius: 1.0,
+        },
+        sprite,
+        &mut vertices,
+    );
+    vertices
+}
+
+fn beam_at(base: Mat4, center: Vec3, b: BeamShape, s: Rect, out: &mut Vec<Vertex>) {
     let q = |v: f32| (v * 65535.0).round().clamp(0.0, 65535.0) as u32;
     let wrap = q(s.v0) | q(s.v1 - s.v0) << 16;
     let color = b.color;
@@ -4427,6 +4453,7 @@ pub fn beam(base: Mat4, b: BeamShape, s: Rect, out: &mut Vec<Vertex>) {
     let v1 = b.height as f32 * b.scale * (0.5 / r) + v2;
     let part = BeamPart {
         base,
+        center,
         start: b.start,
         end,
         s,
@@ -4448,6 +4475,7 @@ pub fn beam(base: Mat4, b: BeamShape, s: Rect, out: &mut Vec<Vertex>) {
 }
 struct BeamPart {
     base: Mat4,
+    center: Vec3,
     start: i32,
     end: i32,
     s: Rect,
@@ -4467,7 +4495,7 @@ impl BeamPart {
         for (a, b) in [(wn, en), (es, ws), (en, es), (ws, wn)] {
             let at = |c: Vec3, y: i32| {
                 self.base
-                    .transform_point3(Vec3::new(0.5, 0.0, 0.5) + c + Vec3::new(0.0, y as f32, 0.0))
+                    .transform_point3(self.center + c + Vec3::new(0.0, y as f32, 0.0))
             };
             for (p, uv) in [
                 (at(a, self.end), [s.u1, v1]),
@@ -4569,44 +4597,65 @@ fn portal_cube(m: Mat4, faces: &[Direction], layer: u32, out: &mut Vec<Vertex>) 
 }
 
 #[cfg(test)]
+#[derive(Default)]
+struct SceneDefaults {
+    emissive: horizon_optifine::emissive::Emissive,
+    translucent_sprites: HashSet<String>,
+}
+
+#[cfg(test)]
+impl SceneDefaults {
+    fn scene<'a>(&'a self, world: &'a World, sprites: &'a HashMap<String, Rect>) -> Scene<'a> {
+        Scene {
+            camera: DVec3::new(2.25, 64.5, -3.75),
+            spyglass_outline: false,
+            orientation: Quat::IDENTITY,
+            anim: &|_, _| BlockAnim::default(),
+            texts: None,
+            partial: 1.0,
+            game_time: 0,
+            max_y: 320,
+            world,
+            sprites,
+            emissive: &self.emissive,
+            translucent_sprites: &self.translucent_sprites,
+            atlas_revision: 1,
+            nether: false,
+            lid: &|_| 0.0,
+            sign: &|_| None,
+            sign_revision: None,
+            banner: &|_, _| {},
+            skull: &|_| None,
+            glyph: &|_| Glyph::default(),
+            glyphs: (0, 0),
+            font: None,
+            dynamic_visible: None,
+            simple_from: 0,
+        }
+    }
+
+    fn sign_scene<'a>(
+        &'a self,
+        world: &'a World,
+        sprites: &'a HashMap<String, Rect>,
+        glyph: &'a dyn Fn(char) -> Glyph,
+    ) -> Scene<'a> {
+        Scene {
+            camera: DVec3::ZERO,
+            partial: 0.0,
+            glyph,
+            ..self.scene(world, sprites)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets::Assets;
     use crate::block_entity_cem::tests::chest;
     use horizon_core::nbt::Tag;
 
-    /// The scene a sign-text test renders with: no camera rotation, no ticked
-    /// state, one frame, a flat world and the test's glyph atlas.
-    macro_rules! sign_scene {
-        ($world:expr, $sprites:expr, $glyph:expr) => {
-            Scene {
-                camera: DVec3::ZERO,
-                spyglass_outline: false,
-                orientation: Quat::IDENTITY,
-                anim: &|_, _| BlockAnim::default(),
-                texts: None,
-                partial: 0.0,
-                game_time: 0,
-                max_y: 320,
-                world: $world,
-                sprites: $sprites,
-                emissive: &Default::default(),
-                translucent_sprites: &HashSet::new(),
-                atlas_revision: 1,
-                nether: false,
-                lid: &|_| 0.0,
-                sign: &|_| None,
-                sign_revision: None,
-                banner: &|_, _| {},
-                skull: &|_| None,
-                glyph: $glyph,
-                glyphs: (0, 0),
-                font: None,
-                dynamic_visible: None,
-                simple_from: 0,
-            }
-        };
-    }
     #[test]
     #[ignore = "daily"]
     fn entity_block_particles_and_breaking_use_exported_models() -> Result<()> {
@@ -4705,31 +4754,12 @@ mod tests {
         .collect();
         let cache_open = std::cell::Cell::new(0.0);
         let cache_lid = |_| cache_open.get();
+        let scene_defaults = SceneDefaults::default();
         let mut scene = Scene {
             camera: DVec3::ZERO,
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
             partial: 0.5,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &base_sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
             lid: &cache_lid,
-            sign: &|_| None,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
-            glyph: &|_| Glyph::default(),
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
+            ..scene_defaults.scene(&world, &base_sprites)
         };
         // Compare the cached world path with the original model renderer,
         // including atlas replacement, current light and animated fallback.
@@ -5109,7 +5139,9 @@ mod tests {
         let atlas = crate::hud::HudAtlas::build(&source).unwrap();
         let world = World::new(BlockStateId(0), 1);
         let sprites = HashMap::new();
-        let mut scene = sign_scene!(&world, &sprites, &|c| atlas.font.glyph(c));
+        let scene_defaults = SceneDefaults::default();
+        let glyph = |c| atlas.font.glyph(c);
+        let mut scene = scene_defaults.sign_scene(&world, &sprites, &glyph);
         scene.font = Some(&atlas.font);
         let mut data = SignData {
             hanging: true,
@@ -5151,7 +5183,9 @@ mod tests {
         let (_dir, atlas) = crate::font::marker_font_atlas(true);
         let world = World::new(BlockStateId(0), 1);
         let sprites = HashMap::new();
-        let mut scene = sign_scene!(&world, &sprites, &|c| atlas.font.glyph(c));
+        let scene_defaults = SceneDefaults::default();
+        let glyph = |c| atlas.font.glyph(c);
+        let mut scene = scene_defaults.sign_scene(&world, &sprites, &glyph);
         scene.font = Some(&atlas.font);
         let call = TextCall {
             matrix: Mat4::IDENTITY,
@@ -5214,7 +5248,8 @@ mod tests {
                 ..Glyph::default()
             }
         };
-        let scene = sign_scene!(&world, &sprites, &glyph);
+        let scene_defaults = SceneDefaults::default();
+        let scene = scene_defaults.sign_scene(&world, &sprites, &glyph);
         let mut call = TextCall {
             matrix: Mat4::IDENTITY,
             x: 0.0,
@@ -5268,7 +5303,8 @@ mod tests {
             advance: 5.0,
             offset: 0.5,
         };
-        let scene = sign_scene!(&world, &sprites, &glyph);
+        let scene_defaults = SceneDefaults::default();
+        let scene = scene_defaults.sign_scene(&world, &sprites, &glyph);
         let call = TextCall {
             matrix: Mat4::IDENTITY,
             x: 10.0,
@@ -5383,7 +5419,8 @@ mod tests {
             advance: 6.0,
             ..Glyph::default()
         };
-        let scene = sign_scene!(&world, &sprites, &glyph);
+        let scene_defaults = SceneDefaults::default();
+        let scene = scene_defaults.sign_scene(&world, &sprites, &glyph);
         sign_text_calls(&scene, data, &data.front, Mat4::IDENTITY, 0, near)
             .into_iter()
             .map(|c| (c.text, c.x, c.y, c.color, c.outline))
@@ -5551,31 +5588,13 @@ mod tests {
             |_| Some(&changed),
             |_| Some(&glowing),
         );
+        let scene_defaults = SceneDefaults::default();
         let mut scene = Scene {
             camera: DVec3::new(3.25, 70.5, -4.75),
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
             partial: 0.0,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
             sign: &first_sign,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
             glyph: &glyph,
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
+            ..scene_defaults.scene(&world, &sprites)
         };
         let check = |scene: &Scene, pos: [i32; 3], state: u32| {
             let mut cached = Vec::new();
@@ -5750,31 +5769,11 @@ mod tests {
         })
         .collect();
         let world = World::new(BlockStateId(0), 1);
+        let scene_defaults = SceneDefaults::default();
         let scene = Scene {
             camera: DVec3::ZERO,
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
             partial: 0.5,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
-            glyph: &|_| Glyph::default(),
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
+            ..scene_defaults.scene(&world, &sprites)
         };
         let mut verts = Vec::new();
         renderer.render_block(&scene, [0; 3], state.0, Mat4::IDENTITY, 0xff, &mut verts);
@@ -5854,31 +5853,11 @@ mod tests {
         .map(|(name, r)| (name.to_owned(), r))
         .into();
         let world = World::new(BlockStateId(0), 1);
+        let scene_defaults = SceneDefaults::default();
         let scene = Scene {
             camera: DVec3::ZERO,
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
             partial: 0.0,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
-            glyph: &|_| Glyph::default(),
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
+            ..scene_defaults.scene(&world, &sprites)
         };
         // A closed single chest of `block` drawn by `renderer`: positions and UVs.
         let draw = |renderer: &BlockEntityRenderer, block: &str, texture: &'static str| {
@@ -6018,31 +5997,12 @@ mod tests {
         .map(|(name, r)| (name.to_owned(), r))
         .into();
         let world = World::new(BlockStateId(0), 1);
+        let scene_defaults = SceneDefaults::default();
         let scene = Scene {
             camera: DVec3::ZERO,
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
             partial: 0.0,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
             emissive: &emissive,
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
-            glyph: &|_| Glyph::default(),
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
+            ..scene_defaults.scene(&world, &sprites)
         };
         let kind = Kind::Chest {
             block: "chest".into(),
@@ -6156,31 +6116,11 @@ mod tests {
         .map(|(name, r)| (name.to_owned(), r))
         .into();
         let world = World::new(BlockStateId(0), 1);
+        let scene_defaults = SceneDefaults::default();
         let mut scene = Scene {
             camera: DVec3::ZERO,
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
             partial: 0.5,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
-            glyph: &|_| Glyph::default(),
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
+            ..scene_defaults.scene(&world, &sprites)
         };
 
         // Double chest half draws standalone without overflowing STANDALONE_POS or reading neighbors.
