@@ -216,22 +216,12 @@ COMPONENT_TOOLS = [
     'chest[container=[{slot:0,item:{id:"stick",components:{custom_data:{h:1}}}}]]']
 # What a killed mob drops, and what its table copies from the mob.
 MOB_DROPS = {
-    'chicken': ('egg', fn('copy_components', source='this', include=['chicken/variant', 'minecraft:custom_data'])),
-    'sheep': ('stick', fn('copy_components', source='this', include=['sheep/color'])),
-    'frog': ('stick', fn('copy_components', source='this', include=['frog/variant'])),
-    'villager': ('stick', fn('copy_components', source='this', include=['villager/variant'])),
-    'zombie': ('stick', fn('copy_components', source='this', exclude=['custom_data'])),
-    'armor_stand': ('stick', fn('copy_components', source='this')),
-    # Both context provider forms read the live save, which omits the entity's own id (#30905).
-    'cow': ('stick', [
-        data('{keep:[8]}'),
-        fn('copy_custom_data', source={'type': 'minecraft:context', 'target': 'this'},
-           ops=[{'source': 'data.number', 'target': 'number', 'op': 'replace'},
-                {'source': 'data.values', 'target': 'values', 'op': 'replace'}]),
-        fn('copy_custom_data', source='this',
-           ops=[{'source': 'Health', 'target': 'health', 'op': 'replace'},
-                {'source': 'id', 'target': 'id', 'op': 'replace'}]),
-    ]),
+    'chicken': ('egg', {'include': ['chicken/variant', 'minecraft:custom_data']}),
+    'sheep': ('stick', {'include': ['sheep/color']}),
+    'frog': ('stick', {'include': ['frog/variant']}),
+    'villager': ('stick', {'include': ['villager/variant']}),
+    'zombie': ('stick', {'exclude': ['custom_data']}),
+    'armor_stand': ('stick', {}),
 }
 MOBS = [
     ('chicken', 'variant:"minecraft:cold",data:{boss:1}'),
@@ -261,8 +251,9 @@ def loot_tables():
               for i, (_, name, functions) in enumerate(CASES)}
     for color, name, functions in BLOCKS:
         tables[f'minecraft:blocks/{color}_wool'] = table('block', name, functions, f'parity:{color}')
-    for mob, (name, functions) in MOB_DROPS.items():
-        tables[f'minecraft:entities/{mob}'] = table('entity', name, functions, f'parity:{mob}')
+    for mob, (name, listed) in MOB_DROPS.items():
+        tables[f'minecraft:entities/{mob}'] = table(
+            'entity', name, fn('copy_components', source='this', **listed), f'parity:{mob}')
     tables['minecraft:blocks/brown_wool'] = {'type': 'minecraft:block', 'pools': [
         {'rolls': 1, 'condition': {'type': 'minecraft:match_tool', 'predicate': predicate},
          'entries': [{'type': 'minecraft:item', 'name': f'minecraft:{drop}'}]}
@@ -273,6 +264,16 @@ def loot_tables():
             (key if i % 2 else f'minecraft:{key}'): value for key, value in predicates.items()}}},
          'entries': [{'type': 'minecraft:item', 'name': f'minecraft:{drop}'}]}
         for i, (drop, predicates) in enumerate(COMPONENT_PREDICATES.items())]}
+    # Both context provider forms read the live save, which omits the entity's own id (#30905).
+    tables['minecraft:entities/cow'] = table('entity', 'stick', [
+        data('{keep:[8]}'),
+        fn('copy_custom_data', source={'type': 'minecraft:context', 'target': 'this'},
+           ops=[{'source': 'data.number', 'target': 'number', 'op': 'replace'},
+                {'source': 'data.values', 'target': 'values', 'op': 'replace'}]),
+        fn('copy_custom_data', source='this',
+           ops=[{'source': 'Health', 'target': 'health', 'op': 'replace'},
+                {'source': 'id', 'target': 'id', 'op': 'replace'}]),
+    ], 'parity:cow')
     return tables
 
 
