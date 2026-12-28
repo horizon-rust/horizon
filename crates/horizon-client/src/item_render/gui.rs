@@ -473,21 +473,58 @@ fn draw_now(
         rules: &models.rules.rules,
         millis: time * 1000.0,
     });
-    draw_quads_with(
-        &quads,
-        lights,
-        batch,
-        rect,
-        glint.as_ref(),
-        cit,
-        renderer.core_gui_enabled().then_some(block_light),
-    );
+    let pack_light = renderer.core_gui_enabled().then_some(block_light);
+    let draw = |batch: &mut HudBatch| {
+        draw_quads_with(&quads, lights, batch, rect, glint.as_ref(), cit, pack_light);
+    };
+    if pack_light.is_some()
+        && state.cit_glint.is_none()
+        && let Some(bounds) = oversized_bounds(state, x, y)
+        && quads
+            .iter()
+            .all(|q| q.gui_glint_uv.is_some() && q.foil == Foil::None)
+    {
+        let faces = quads.iter().filter_map(|q| {
+            let normal = (q.pos[2] - q.pos[0]).cross(q.pos[3] - q.pos[1]);
+            let [a, r, g, b] = q.color.to_be_bytes();
+            (normal.z < 0.0).then(|| {
+                (
+                    q.pos.map(|p| p.to_array()),
+                    q.gui_glint_uv.expect("checked core item UVs"),
+                    q.normal.to_array(),
+                    crate::hud::rgba(r, g, b, if q.translucent { a } else { 255 }),
+                )
+            })
+        });
+        batch.item_picture(bounds, block_light, scissor, faces, draw);
+    } else {
+        draw(batch);
+    }
     QUADS.set(quads);
 }
 
 thread_local! {
     /// [`draw_now`]'s quad list, for its capacity.
     static QUADS: std::cell::Cell<Vec<ItemQuad>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// `GuiItemRenderState.calculateOversizedItemBounds`: the span is rounded up independently
+/// of the origin. Do not expand to the union of the model and its slot.
+fn oversized_bounds(state: &ItemRenderState, x: f32, y: f32) -> Option<[f32; 4]> {
+    if !state.oversized_in_gui {
+        return None;
+    }
+    let (min, max) = state.bounding_box();
+    let size = ((max - min) * 16.0).ceil();
+    if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 || (size.x <= 16.0 && size.y <= 16.0) {
+        return None;
+    }
+    Some([
+        x + (min.x * 16.0).floor() + 8.0,
+        y - (max.y * 16.0).floor() + 8.0,
+        size.x,
+        size.y,
+    ])
 }
 
 /// Lights, culls, sorts far to near and clips `quads` (GUI positions) to
