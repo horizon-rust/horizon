@@ -280,7 +280,9 @@ def corrected(text: str, crates: dict[str, dict[str, str]], standard: set[str]) 
 
     def renamed(line: str) -> str:
         if (start := line.find("_R")) >= 0:
-            line = line[:start] + renumbered(line[start:], new)
+            # A called function has the number of its calls after it: `_RNvC4game4tick:42`.
+            name, colon, calls = line[start:].partition(":")
+            line = line[:start] + renumbered(name, new) + colon + calls
         unit = UNIT.match(line)
         return f"{unit[1]}.{long_numbers.get(unit[2], unit[2])}{line[unit.end(2):]}" if unit else line
 
