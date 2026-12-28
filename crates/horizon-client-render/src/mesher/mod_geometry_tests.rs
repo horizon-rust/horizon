@@ -384,7 +384,7 @@ fn remesh_while_a_worker_result_is_pending_rebuilds_an_air_sections_overlay() {
     assert!(streaming.has_done() && streaming.is_meshing((0, 8, 0)));
 
     marker.0.store(11, Ordering::Release);
-    assert_eq!(world.remesh_sections([2, 66, 2], [3, 75, 3]), 1);
+    assert_eq!(world.remesh_sections([2, 66, 2], [3, 75, 3]), Some(1));
     assert_eq!(world.remesh_section([0, 4, 0], false), 0);
     let (first, _) = streaming.update(&mut world);
     streaming.wait(Duration::from_secs(5));

@@ -97,7 +97,10 @@ pub trait ClientRenderClientHost {
     /// Queue every loaded section intersecting `min..=max` in **block** coordinates
     /// `[x, y, z]`, without adding neighbours. Both corners are inclusive. An inverted
     /// axis gives an empty box. Ignores missing columns and heights outside the level.
-    /// Even a box covering the entire world only visits resident columns.
+    /// A large box scans the resident columns. On a level with a custom chunk alias,
+    /// each stored mesh counts once. If that alias cannot answer a large box within
+    /// a bounded amount of work, this call returns [`LevelWriteError::Unavailable`]
+    /// and queues nothing.
     ///
     /// Returns the number of newly dirtied sections. Requests before a rebuild starts
     /// coalesce. A request during a build schedules another pass. Normal view, lighting and

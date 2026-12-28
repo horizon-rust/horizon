@@ -25,7 +25,9 @@ impl Game<'_> {
     ) -> Result<u64, LevelWriteError> {
         self.native_client_level()
             .ok_or(LevelWriteError::Unavailable)?;
-        Ok(self.world.remesh_sections(min, max))
+        self.world
+            .remesh_sections(min, max)
+            .ok_or(LevelWriteError::Unavailable)
     }
 
     /// Asks `native_block_render_visibility` again for every state, and the fluid-face parts

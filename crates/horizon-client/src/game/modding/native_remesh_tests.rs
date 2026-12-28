@@ -6,8 +6,8 @@ use mod_api::__private::{ModPhase, PhaseOwner};
 use mod_api::{ClientHost, Hooks, LevelWriteError, wire::Writer};
 use std::sync::Arc;
 
-/// The guest queues a box only if it got exactly the six newly dirty sections expected from
-/// the first call. Its second mark makes a bad reply or a trapped guest observable in the world.
+/// The guest marks a separate section only after checking both replies. The runtime
+/// catches guest traps, so even a bad count after a successful write must be observable.
 fn overlay_guest() -> horizon_mod_wasm::WasmMod {
     let calls = [
         ("ClientHost", "remesh_section"),
@@ -19,25 +19,31 @@ fn overlay_guest() -> horizon_mod_wasm::WasmMod {
     let mut bounds = Writer::new();
     bounds.put(&[-1i32, 95, 0]);
     bounds.put(&[0i32, 96, 0]);
+    let mut verified = Writer::new();
+    verified.put(&[3i32, 0, 0]);
+    verified.put(&false);
     let data = |w: &Writer| {
         w.bytes()
             .iter()
             .map(|b| format!("\\{b:02x}"))
             .collect::<String>()
     };
-    let mut expected = Writer::new();
-    expected.put(&Ok::<u64, LevelWriteError>(6));
-    let check: String = expected
-        .bytes()
-        .iter()
-        .enumerate()
-        .map(|(i, b)| {
-            format!(
+    let check = |count| {
+        let mut expected = Writer::new();
+        expected.put(&Ok::<u64, LevelWriteError>(count));
+        let bytes = expected.bytes();
+        let mut code = format!("i32.const {} i32.ne if unreachable end ", bytes.len());
+        for (i, b) in bytes.iter().enumerate() {
+            use std::fmt::Write;
+            write!(
+                code,
                 "i32.const {} i32.load8_u i32.const {b} i32.ne if unreachable end ",
                 8192 + i
             )
-        })
-        .collect();
+            .unwrap();
+        }
+        code
+    };
     let bytes = wat::parse_str(fixture::by_name(
         &format!(
             r#"(module
@@ -49,20 +55,25 @@ fn overlay_guest() -> horizon_mod_wasm::WasmMod {
                 (func (export "horizon_in") (param i32) (result i32) i32.const 512)
                 (data (i32.const 4096) "{section}")
                 (data (i32.const 4352) "{bounds}")
+                (data (i32.const 4608) "{verified}")
                 (func (export "horizon_hook") (param i32) (result i64)
                     i32.const {one} i32.const 4096 i32.const {one_len} i32.const 8192 i32.const 256 call $host
-                    i32.const {expected_len} i32.ne if unreachable end
-                    {check}
-                    i32.const {many} i32.const 4352 i32.const {many_len} i32.const 8192 i32.const 256 call $host drop
+                    {check_section}
+                    i32.const {many} i32.const 4352 i32.const {many_len} i32.const 8192 i32.const 256 call $host
+                    {check_box}
+                    i32.const {one} i32.const 4608 i32.const {verified_len} i32.const 8192 i32.const 256 call $host drop
                     i64.const 0))"#,
             layout = *mod_api::wire::LAYOUT,
             section = data(&section),
             bounds = data(&bounds),
+            verified = data(&verified),
             one = fixture::import_id(calls[0].0, calls[0].1).unwrap(),
             many = fixture::import_id(calls[1].0, calls[1].1).unwrap(),
             one_len = section.bytes().len(),
             many_len = bounds.bytes().len(),
-            expected_len = expected.bytes().len(),
+            verified_len = verified.bytes().len(),
+            check_section = check(6),
+            check_box = check(2),
         ),
         &calls,
     ))
@@ -120,11 +131,15 @@ fn check_client_level(game: &mut super::Game<'_>) {
         }
     }
     assert!(game.world.dirty_sections.contains(&(3, 3, 0)));
-    assert_eq!(game.world.dirty_sections.len(), 9);
+    assert!(
+        game.world.dirty_sections.contains(&(3, 4, 0)),
+        "guest checked both counts"
+    );
+    assert_eq!(game.world.dirty_sections.len(), 10);
     assert_eq!(game.world.chunks.len(), 3);
 
     game.remote.as_mut().unwrap().reconfiguring = Some(1);
     let host: &mut dyn ClientHost = game;
     assert_eq!(host.remesh_section([0; 3], false), unavailable);
-    assert_eq!(game.world.dirty_sections.len(), 9);
+    assert_eq!(game.world.dirty_sections.len(), 10);
 }

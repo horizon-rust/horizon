@@ -287,7 +287,13 @@ sections, so overlapping requests can return `Ok(0)`. Work follows normal
 render distance, lighting and worker limits. A change during a build gets a
 new pass. Neither call loads chunks, changes blocks or refreshes the global
 visibility and biome tables. Without a current client level or outside the
-world phase the answer is `Err(LevelWriteError::Unavailable)`.
+world phase the answer is `Err(LevelWriteError::Unavailable)`. On a level with
+repeating terrain, all copies share a mesh and count once. A custom chunk alias
+can implement `ChunkAlias::intersects_chunk_box` for large boxes. Without this
+method, you can still request up to 4,096 chunk columns at once. The client
+also checks larger boxes when it can bound the work by the number of loaded
+columns or by a repeating pattern. Otherwise it returns the same error and
+leaves every section untouched.
 
 ## Drawing a different block
 
