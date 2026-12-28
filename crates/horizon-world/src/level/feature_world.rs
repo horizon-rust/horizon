@@ -13,6 +13,7 @@ use crate::{
         biome_temperature::BiomeTemperature,
         feature::FeatureWorld,
         live::LiveFeatures,
+        mod_features::{FaceSupport, journal},
         placement::{LayerBlock, PlacementContext, PlacementQueryError},
     },
 };
@@ -45,8 +46,89 @@ impl<L: LevelAccess + ?Sized> LevelFeatureWorld<'_, '_, L> {
     }
 }
 
+impl<L: LevelAccess + ?Sized> journal::Sink for LevelFeatureWorld<'_, '_, L> {
+    type Error = PlacementQueryError;
+
+    fn stored_column(&self, x: i32, z: i32) -> (i32, i32) {
+        let stored = self.sim.ticks.stored(BlockPos::new(x, 0, z));
+        (stored.x, stored.z)
+    }
+
+    fn target(&mut self, at: [i32; 3]) -> Result<journal::Target, Self::Error> {
+        let p = pos(at);
+        Ok(
+            if self.sim.is_in_valid_bounds(p) && self.sim.level.can_write_mod_feature(p) {
+                journal::Target::Live
+            } else {
+                journal::Target::Refused
+            },
+        )
+    }
+
+    fn commit(&mut self, edits: Vec<journal::Edit>) -> Result<(), Self::Error> {
+        for edit in edits {
+            match edit {
+                journal::Edit::Block(at, state, flags) => {
+                    self.set_block(at, state, flags)?;
+                }
+                journal::Edit::BlockEntity(at, nbt) => {
+                    self.sim.level.load_feature_block_entity(pos(at), nbt);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn opaque(&self, kind: HeightmapType, state: BlockStateId) -> bool {
+        let fluid = || self.sim.b.fluid(state).kind() != FluidKind::Empty;
+        match kind {
+            HeightmapType::WorldSurface | HeightmapType::WorldSurfaceWg => {
+                !self.sim.b.is_air(state)
+            }
+            HeightmapType::OceanFloor | HeightmapType::OceanFloorWg => {
+                self.in_tag(state, "minecraft:blocks_motion_in_heightmap")
+            }
+            HeightmapType::MotionBlocking => {
+                fluid() || self.in_tag(state, "minecraft:blocks_motion_in_heightmap")
+            }
+            HeightmapType::MotionBlockingNoLeaves => {
+                fluid() || self.in_tag(state, "minecraft:blocks_motion_in_heightmap_no_leaves")
+            }
+        }
+    }
+
+    fn in_tag(&self, state: BlockStateId, tag: &str) -> Option<bool> {
+        Some(self.in_tag(state, tag))
+    }
+
+    fn sturdy(
+        &mut self,
+        _: [i32; 3],
+        state: BlockStateId,
+        direction: Direction,
+        support: FaceSupport,
+    ) -> Result<bool, PlacementQueryError> {
+        Ok(match support {
+            FaceSupport::Full => self.sim.b.is_face_sturdy(state, direction),
+            FaceSupport::Center => self.sim.b.is_face_sturdy_center(state, direction),
+        })
+    }
+
+    fn attaches(
+        &mut self,
+        _: [i32; 3],
+        state: BlockStateId,
+        direction: Direction,
+    ) -> Result<bool, PlacementQueryError> {
+        Ok(self.sim.b.multiface_can_attach(state, direction))
+    }
+}
+
 impl<L: LevelAccess + ?Sized> FeatureWorld for LevelFeatureWorld<'_, '_, L> {
     type Error = PlacementQueryError;
+    fn mod_feature_sink(&mut self) -> Option<&mut dyn journal::Sink<Error = Self::Error>> {
+        Some(self)
+    }
     fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, Self::Error> {
         Ok(self.sim.state(pos(position)))
     }
@@ -461,22 +543,7 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
         let (min, max) = (self.sim.level.min_y(), self.sim.level.max_y());
         for y in (min..max).rev() {
             let state = self.sim.state(BlockPos::new(x, y, z));
-            let fluid = self.sim.b.fluid(state).kind() != FluidKind::Empty;
-            let matches = match kind {
-                HeightmapType::WorldSurface | HeightmapType::WorldSurfaceWg => {
-                    !self.sim.b.is_air(state)
-                }
-                HeightmapType::OceanFloor | HeightmapType::OceanFloorWg => {
-                    self.in_tag(state, "minecraft:blocks_motion_in_heightmap")
-                }
-                HeightmapType::MotionBlocking => {
-                    fluid || self.in_tag(state, "minecraft:blocks_motion_in_heightmap")
-                }
-                HeightmapType::MotionBlockingNoLeaves => {
-                    fluid || self.in_tag(state, "minecraft:blocks_motion_in_heightmap_no_leaves")
-                }
-            };
-            if matches {
+            if journal::Sink::opaque(self, kind, state) {
                 return Ok(y + 1);
             }
         }

@@ -22,6 +22,7 @@ use super::{
     generator::{
         DecorateStats, GenBlockStates, GeneratorData, GeneratorError, ProtoChunk, WorkerState,
     },
+    mod_features::{FaceSupport, journal},
     placement::{FeaturePlacer, LayerBlock, PlacementContext, PlacementQueryError},
     terrain::PreLightChunkStage,
     write_zone::GenerationWriteZone,
@@ -1011,8 +1012,82 @@ impl World<'_> {
         self.full.iter().any(|p| p.x == x >> 4 && p.z == z >> 4)
     }
 }
+impl journal::Sink for World<'_> {
+    type Error = RegionError;
+
+    fn target(&mut self, at: [i32; 3]) -> Result<journal::Target, RegionError> {
+        // ensure_can_write already checked the zone. Validate residency *before* journalling;
+        // every subsequent set_block uses this same resident chunk and a checked registry id.
+        let chunk = self.region.chunk(at[0] >> 4, at[2] >> 4)?;
+        Ok(
+            if self.is_full_chunk(at)
+                || !(chunk.min_y()..chunk.min_y() + chunk.height()).contains(&at[1])
+            {
+                journal::Target::Ignored
+            } else {
+                journal::Target::Proto
+            },
+        )
+    }
+
+    fn commit(&mut self, edits: Vec<journal::Edit>) -> Result<(), RegionError> {
+        for edit in edits {
+            match edit {
+                journal::Edit::Block(at, state, flags) => {
+                    self.set_block(at, state, flags)?;
+                }
+                journal::Edit::BlockEntity(at, nbt) => self.store_block_entity(at, nbt),
+            }
+        }
+        Ok(())
+    }
+
+    fn opaque(&self, kind: HeightmapType, state: BlockStateId) -> bool {
+        // All nine chunks share the same state table.
+        kind.is_opaque(self.region.chunks().next().unwrap().block_properties(state))
+    }
+
+    fn in_tag(&self, state: BlockStateId, tag: &str) -> Option<bool> {
+        Some(
+            self.decoration
+                .bindings
+                .tags
+                .get(tag)
+                .is_some_and(|s| s.contains(&state)),
+        )
+    }
+
+    fn sturdy(
+        &mut self,
+        at: [i32; 3],
+        state: BlockStateId,
+        direction: Direction,
+        support: FaceSupport,
+    ) -> Result<bool, PlacementQueryError> {
+        match support {
+            FaceSupport::Full => self.state_face_sturdy(state, at, direction),
+            FaceSupport::Center => self.state_center_sturdy(state, at, direction),
+        }
+    }
+
+    fn attaches(
+        &mut self,
+        neighbour: [i32; 3],
+        state: BlockStateId,
+        direction: Direction,
+    ) -> Result<bool, PlacementQueryError> {
+        self.blocks()?
+            .survival
+            .can_attach(self, state, neighbour, direction)
+            .map_err(query)
+    }
+}
+
 impl FeatureWorld for World<'_> {
     type Error = RegionError;
+    fn mod_feature_sink(&mut self) -> Option<&mut dyn journal::Sink<Error = RegionError>> {
+        Some(self)
+    }
     #[inline]
     fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, RegionError> {
         self.region.block(position)
@@ -1181,6 +1256,27 @@ pub(crate) fn end_gateway_exit_nbt(exit: [i32; 3], exact: bool) -> horizon_core:
         nbt.insert("ExactTeleport".into(), Tag::Byte(1));
     }
     nbt
+}
+impl World<'_> {
+    fn store_block_entity(&mut self, position: [i32; 3], nbt: horizon_core::nbt::Compound) {
+        self.block_entities.retain(|(p, _)| *p != position);
+        self.block_entities.push((position, nbt));
+    }
+
+    fn state_center_sturdy(
+        &mut self,
+        state: BlockStateId,
+        position: [i32; 3],
+        direction: Direction,
+    ) -> Result<bool, PlacementQueryError> {
+        if let (None, Some(behaviours)) = (self.blocks, self.behaviours) {
+            return Ok(behaviours.is_face_sturdy_center(state, direction));
+        }
+        let support = &self.blocks()?.support;
+        support
+            .is_face_sturdy(self, state, position, direction, SupportType::Center)
+            .map_err(query)
+    }
 }
 impl<'a> World<'a> {
     fn blocks(&self) -> Result<&'a BlockBehavior, PlacementQueryError> {
@@ -1353,13 +1449,7 @@ impl PlacementContext for World<'_> {
         direction: Direction,
     ) -> Result<bool, PlacementQueryError> {
         let state = self.region.block_state(position)?;
-        if let (None, Some(behaviours)) = (self.blocks, self.behaviours) {
-            return Ok(behaviours.is_face_sturdy_center(state, direction));
-        }
-        let support = &self.blocks()?.support;
-        support
-            .is_face_sturdy(self, state, position, direction, SupportType::Center)
-            .map_err(query)
+        self.state_center_sturdy(state, position, direction)
     }
     fn can_occlude(&mut self, state: BlockStateId) -> Result<bool, PlacementQueryError> {
         if let Some(behaviours) = self.behaviours {
@@ -1435,8 +1525,7 @@ impl PlacementContext for World<'_> {
         position: [i32; 3],
         nbt: horizon_core::nbt::Compound,
     ) -> Result<(), PlacementQueryError> {
-        self.block_entities.retain(|(p, _)| *p != position);
-        self.block_entities.push((position, nbt));
+        self.store_block_entity(position, nbt);
         Ok(())
     }
     /// WorldGenRegion.getBlockEntity creates the gateway's block entity when the
