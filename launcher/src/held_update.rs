@@ -192,24 +192,18 @@ fn saved_with(home: &Path, ids: &[String]) -> Result<Vec<World>, String> {
         .collect())
 }
 
-/// What the update does to the worlds at stake: the mods it leaves out of them, and those that go
-/// back to an older version.
+/// What the update does to the worlds at stake, naming the mods it leaves out of them.
 pub fn worlds_text(check: &Check) -> String {
-    let saved: Vec<_> = (check.worlds.iter())
-        .map(|w| {
-            let off = check.mods.unfit.iter().filter(|m| w.mods.contains(&m.id));
-            (w, off.map(|m| m.name.clone()).collect::<Vec<_>>())
-        })
-        .filter(|(_, off)| !off.is_empty())
-        .collect();
-    let mut lines = crate::native_mods::fit::worlds_without(&saved);
-    let older = check.mods.fitting.iter().filter(|m| m.drops);
-    lines.extend(
-        older
-            .filter(|m| check.worlds.iter().any(|w| w.mods.contains(&m.id)))
-            .map(|m| crate::native_mods::fit::goes_back(&m.name, &m.from, &m.to)),
-    );
-    lines.join("\n")
+    let names = |w: &World| -> Vec<String> {
+        let off = check.mods.unfit.iter().filter(|m| w.mods.contains(&m.id));
+        off.map(|m| m.name.clone()).collect()
+    };
+    let saved: Vec<_> = check.worlds.iter().map(|w| (w, names(w))).collect();
+    // One is only there for a mod whose other version drops content.
+    if saved.iter().any(|(_, off)| off.is_empty()) {
+        return crate::native_mods::fit::update_worlds(&world_names(&check.worlds));
+    }
+    crate::native_mods::fit::worlds_without(&saved).join("\n")
 }
 
 /// Their names, as the player knows them.
@@ -653,21 +647,30 @@ fn carry_out(
         }
         if let Goal::Native { agreed, built, .. } = goal {
             let known = folders(&worlds);
-            // The build asked about what it left out itself; a world can be saved with it since.
+            // The build asked about what it left out itself; a world can be saved with it since,
+            // and one that was to be backed up has to be there still.
             let Some(record) = native_status::record(built) else {
                 return Err(NotInstalled::Changed(mods.clone()));
             };
             let off: Vec<String> = (record["left_out"].as_array().into_iter().flatten())
                 .filter_map(|m| m["id"].as_str().map(str::to_owned))
                 .collect();
-            if (saved_with(home, &off)
-                .map_err(NotInstalled::Stopped)?
-                .iter())
-            .any(|w| !known.contains(&w.path) && !agreed.names(&w.path))
+            let unasked = |w: &World| {
+                let lost: Vec<String> = (off.iter())
+                    .filter(|id| w.mods.contains(id))
+                    .cloned()
+                    .collect();
+                !known.contains(&w.path)
+                    && !(agreed.names(&w.path) && agreed.covers(&w.path, &lost))
+            };
+            let dropped = saved_with(home, &off).map_err(NotInstalled::Stopped)?;
+            let all = worlds::list(home);
+            if dropped.iter().any(unasked)
+                || (agreed.worlds()).any(|path| !all.iter().any(|w| w.path == *path))
             {
                 return Err(NotInstalled::Changed(mods.clone()));
             }
-            let more = worlds::list(home).into_iter();
+            let more = all.into_iter();
             worlds.extend(more.filter(|w| agreed.names(&w.path) && !known.contains(&w.path)));
         }
         for world in &worlds {

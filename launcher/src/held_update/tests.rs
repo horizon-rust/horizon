@@ -977,6 +977,12 @@ fn an_update_asks_about_a_tried_mod_only_when_the_build_dropped_it() {
     .unwrap();
     let worlds = worlds::list(&home);
     let agreed = BackUp::shown(&[(&worlds[0], vec!["memo".into()])]);
+    // Not for this mod, or its world is gone from the saves.
+    let other = BackUp::shown(&[(&worlds[0], vec!["maps".into()])]);
+    assert_eq!(switch(&dropped, &other), Err(changed().into()));
+    fs::rename(&saves, &aside).unwrap();
+    assert_eq!(switch(&dropped, &agreed), Err(changed().into()));
+    fs::rename(&aside, &saves).unwrap();
     switch(&dropped, &agreed).unwrap();
     assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
 }
@@ -999,15 +1005,13 @@ fn the_worlds_of_an_update_are_named_with_what_happens_to_their_mods() {
         off.contains("without ores") && off.contains("Hollow Hills"),
         "{off}"
     );
-    let older = Fitting {
+    // Another version of it that drops content is warned about too.
+    let other = Fitting {
         drops: true,
         ..fitting("ores")
     };
-    let back = text(mods(vec![older], vec![]));
-    assert!(
-        back.contains("Go back from ores") && !back.contains("without"),
-        "{back}"
-    );
+    let dropped = text(mods(vec![other], vec![]));
+    assert!(dropped.contains("Hollow Hills"), "{dropped}");
 }
 
 #[test]

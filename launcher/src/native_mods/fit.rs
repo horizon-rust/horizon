@@ -1121,14 +1121,6 @@ pub fn worlds_without(saved: &[(&crate::worlds::World, Vec<String>)]) -> Vec<Str
         .collect()
 }
 
-/// What an update that puts an older version of a mod in place can lose.
-pub fn goes_back(name: &str, from: &str, to: &str) -> String {
-    trf(
-        "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.",
-        &[("mod", name), ("installed", from), ("version", to)],
-    )
-}
-
 /// The one world saved with `mods`, and what opening it without them does.
 fn worlds_body_grouped(mods: &str, world: &str) -> String {
     trf(

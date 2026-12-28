@@ -2545,7 +2545,7 @@ impl BackUp {
         }
     }
 
-    fn covers(&self, world: &Path, mods: &[String]) -> bool {
+    pub(crate) fn covers(&self, world: &Path, mods: &[String]) -> bool {
         match self {
             Self::Ask => false,
             Self::Shown(shown) => mods.iter().all(|id| {
@@ -2568,6 +2568,15 @@ impl BackUp {
             Self::Retry(retry, _) => Some(retry),
             _ => None,
         }
+    }
+
+    /// The worlds the player agreed to back up, by name.
+    pub(crate) fn worlds(&self) -> impl Iterator<Item = &PathBuf> {
+        let shown = match self {
+            Self::Shown(shown) => &shown[..],
+            _ => &[],
+        };
+        shown.iter().map(|(path, _)| path)
     }
 
     /// Whether the player agreed to back up `world`.
