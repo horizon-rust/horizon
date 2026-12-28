@@ -72,6 +72,45 @@ impl Game<'_> {
         })
     }
 
+    /// Asks `render_tooltip_transform` about the tooltip of content box `[x, y, w, h]` drawn
+    /// since vertex `start`, and scales and moves it as answered.
+    pub(in crate::game) fn tooltip_transform(
+        &self,
+        batch: &mut HudBatch,
+        start: usize,
+        stack: Option<&ItemStack>,
+        [x, y, w, h]: [f32; 4],
+        screen: (f32, f32),
+    ) {
+        if !mod_api::__private::listened(mod_api::HookId::RenderTooltipTransform) {
+            return;
+        }
+        let Ok(stack) = stack.try_into_api() else {
+            return;
+        };
+        let (mut scale, mut offset) = (1.0_f32, [0.0_f32; 2]);
+        self.native_render_tooltip_transform(mod_api::__private::RenderTooltipTransformCall {
+            stack: stack.as_ref(),
+            screen_width: screen.0 as i32,
+            screen_height: screen.1 as i32,
+            x: x as i32,
+            y: y as i32,
+            width: w as i32,
+            height: h as i32,
+            scale: &mut scale,
+            offset: &mut offset,
+        });
+        if !(scale.is_finite() && scale > 0.0) {
+            scale = 1.0;
+        }
+        if !offset.iter().all(|v| v.is_finite()) {
+            offset = [0.0; 2];
+        }
+        if scale != 1.0 || offset != [0.0; 2] {
+            batch.transform_since(start, [x, y], scale, offset);
+        }
+    }
+
     /// A stack's tooltip: its ordered lines and a bundle's contents
     /// (`ClientBundleTooltip`: the 4 wide grid, the `+N` of what it leaves
     /// out, and the weight bar).
@@ -179,6 +218,7 @@ impl Game<'_> {
         let (size, offsets) = layout(&sizes, title_lines);
         let (w, h) = (size[0].ceil(), size[1].ceil());
         let (x, y) = tooltip_position(at, screen, (w, h));
+        let start = batch.vertices.len();
         self.tooltip_box(batch, Some(stack), x, y, w, h);
         passes(
             &elements,
@@ -195,6 +235,7 @@ impl Game<'_> {
                 _ => {}
             },
         );
+        self.tooltip_transform(batch, start, Some(stack), [x, y, w, h], screen);
     }
 
     fn draw_tooltip_image(
@@ -606,6 +647,10 @@ pub(super) fn draw_tooltip_box(
 #[cfg(test)]
 #[path = "tooltip_bundle_tests.rs"]
 mod bundle_tests;
+
+#[cfg(test)]
+#[path = "tooltip_transform_tests.rs"]
+mod transform_tests;
 
 #[cfg(test)]
 #[path = "tooltip_wrap_tests.rs"]

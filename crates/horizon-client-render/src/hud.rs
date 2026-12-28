@@ -3318,6 +3318,60 @@ impl HudBatch {
             self.rect_uv(x, y, w, r.h as f32, r, u32::MAX);
         }
     }
+    /// Scale what was drawn since `start` by `scale` about `origin`, then move it by `offset`,
+    /// in GUI px: the vertices and, unlike [`Self::scale_since`], the scissors drawn with them.
+    pub fn transform_since(
+        &mut self,
+        start: usize,
+        origin: [f32; 2],
+        scale: f32,
+        offset: [f32; 2],
+    ) {
+        let to = |axis: usize, at: f32| origin[axis] + (at - origin[axis]) * scale + offset[axis];
+        for v in &mut self.vertices[start..] {
+            v.pos = [to(0, v.pos[0]), to(1, v.pos[1])];
+        }
+        let start = start as u32;
+        let first = self.blends.partition_point(|(range, _)| range.end <= start);
+        // The run at `start` can have been coalesced with what was drawn just before it.
+        if let Some((range, blend)) = self.blends.get_mut(first)
+            && range.start < start
+        {
+            let tail = (start..range.end, *blend);
+            range.end = start;
+            self.blends.insert(first + 1, tail);
+        }
+        let pixels = self.scale;
+        // Depth scissors are `[x, y, width, height]` in the batch's pixels.
+        let depth = |clip: [u32; 4]| {
+            let [x, y, w, h] = clip.map(|v| v as f32);
+            let [x0, y0] = [x, y].map(|v| v / pixels);
+            let [x1, y1] = [x + w, y + h].map(|v| v / pixels);
+            let [x0, x1] = [x0, x1].map(|v| (to(0, v) * pixels).max(0.0).round() as u32);
+            let [y0, y1] = [y0, y1].map(|v| (to(1, v) * pixels).max(0.0).round() as u32);
+            [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+        };
+        // The others are `[x0, y0, x1, y1]` in GUI px, as float bits.
+        let gui = |clip: [u32; 4]| {
+            let [x0, y0, x1, y1] = clip.map(f32::from_bits);
+            [to(0, x0), to(1, y0), to(0, x1), to(1, y1)].map(f32::to_bits)
+        };
+        for (range, blend) in &mut self.blends {
+            if range.start < start {
+                continue;
+            }
+            match blend {
+                Blend::Depth(clip)
+                | Blend::DepthGlint(clip)
+                | Blend::DepthScene { clip, .. }
+                | Blend::DepthDynamicTexture(clip, _, _) => *clip = depth(*clip),
+                Blend::GuiFill(_, Some(clip)) | Blend::PackBlitClipped(_, clip) => {
+                    *clip = gui(*clip);
+                }
+                _ => {}
+            }
+        }
+    }
     /// Clip the quads drawn since `start` to `[x0, x1) x [y0, y1)` (the
     /// GUI scissor): axis-aligned quads are cut with their UVs, others (item
     /// triangles) are clipped as polygons.
@@ -9321,5 +9375,46 @@ texture=wide",
         obj_scratch.clear();
         assert!(obj_scratch.is_empty());
         assert!(obj_scratch.capacity() >= 1);
+    }
+}
+
+#[cfg(test)]
+mod transform_since_tests {
+    use super::*;
+
+    #[test]
+    fn a_transform_moves_the_scissors_with_what_was_drawn() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        batch.scale = 2.0;
+        let quad = |batch: &mut HudBatch| {
+            batch.quad(
+                [[10.0, 20.0], [30.0, 20.0], [30.0, 40.0], [10.0, 40.0]],
+                [[0.0; 2]; 4],
+                u32::MAX,
+            );
+        };
+        let clip = [10.0_f32, 20.0, 30.0, 40.0].map(f32::to_bits);
+        // Both runs share the blend, so they are coalesced into one.
+        quad(&mut batch);
+        batch.blend_since(0, Blend::GuiFill(GuiFill::Alpha, Some(clip)));
+        quad(&mut batch);
+        batch.blend_since(6, Blend::GuiFill(GuiFill::Alpha, Some(clip)));
+        quad(&mut batch);
+        batch.depth_since(12, [10.0, 20.0, 30.0, 40.0]);
+
+        batch.transform_since(6, [10.0, 20.0], 0.5, [4.0, -30.0]);
+
+        assert_eq!(batch.vertices[0].pos, [10.0, 20.0]);
+        assert_eq!(batch.vertices[6].pos, [14.0, -10.0]);
+        let moved = [14.0_f32, -10.0, 24.0, 0.0].map(f32::to_bits);
+        assert_eq!(
+            batch.blends,
+            [
+                (0..6, Blend::GuiFill(GuiFill::Alpha, Some(clip))),
+                (6..12, Blend::GuiFill(GuiFill::Alpha, Some(moved))),
+                // In pixels, two a GUI px; what goes above the screen is cut off.
+                (12..18, Blend::Depth([28, 0, 20, 0])),
+            ]
+        );
     }
 }

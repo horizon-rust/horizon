@@ -2475,8 +2475,10 @@ impl Game<'_> {
         };
         let atlas = &self.gui.atlas;
         let (x, y, w, h) = Self::tooltip_geometry(atlas, &lines, at, screen, [0.0; 2]);
+        let start = batch.vertices.len();
         self.tooltip_box(batch, None, x, y, w, h);
         Self::tooltip_text(batch, atlas, &lines, x, y);
+        self.tooltip_transform(batch, start, None, [x, y, w, h], screen);
     }
     /// A tooltip's lines with their legacy codes resolved and their colours.
     fn resolved<T: Clone + Into<horizon_client::text::Text>>(
