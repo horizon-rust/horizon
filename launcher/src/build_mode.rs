@@ -318,10 +318,22 @@ impl Launcher {
         }
         let mut memo = self.mods.native_update.borrow_mut();
         if let Some(previous) = memo.as_ref().filter(|previous| previous.key == key) {
-            // While it runs, nothing; a check that failed leaves it to the build to say why.
-            let check = previous.result.as_ref()?.as_ref().ok()?.clone();
+            let result = previous.result.clone()?;
             drop(memo);
-            return Some(self.update_panel(check, &plays, key, pal, cx));
+            // Without a complete plan there is no safe switch to offer. Keep
+            // the reason and the way to ask again on the card.
+            return Some(match result {
+                Ok(check) => self.update_panel(check, &plays, key, pal, cx),
+                Err(why) => self.panel().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(text_in(13., pal.warn).child(why))
+                        .child(self.retry_update(cx)),
+                ),
+            });
         }
         *memo = Some(UpdateMemo {
             key: key.clone(),
@@ -437,15 +449,21 @@ impl Launcher {
         } else {
             choices.child(take).child(stay)
         };
-        let retry = check.retry.then(|| {
-            button("native-update-retry", tr("Try again"), Kind::Secondary, &t).on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.mods.native_update.borrow_mut().take();
-                    cx.notify();
-                }),
-            )
-        });
+        let retry = check.retry.then(|| self.retry_update(cx));
         self.panel().child(body.child(choices.children(retry)))
+    }
+
+    fn retry_update(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        button(
+            "native-update-retry",
+            tr("Try again"),
+            Kind::Secondary,
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.mods.native_update.borrow_mut().take();
+            cx.notify();
+        }))
     }
 
     /// After the player chose to stay: the update is one press away.
