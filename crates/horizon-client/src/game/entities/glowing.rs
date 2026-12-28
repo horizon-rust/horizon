@@ -38,6 +38,39 @@ impl Game<'_> {
         self.entity_outline(id, kind, vanilla)
     }
 
+    /// The outline of an entity whose drawer draws none of its own, as every vanilla
+    /// renderer's `outlineColor` gives: what `draw` adds for a glowing entity, `of` naming
+    /// its id, and `kind` its type when an outline may be drawn.
+    pub(super) fn with_outline<'a, T, K: AsRef<str>>(
+        &'a self,
+        of: fn(&T) -> u32,
+        kind: impl Fn(&T) -> K + 'a,
+        mut draw: impl FnMut(&'a T, &mut Vec<Vertex>) + 'a,
+    ) -> impl FnMut(&'a T, &mut Vec<Vertex>) + 'a
+    where
+        T: 'a,
+    {
+        let listened = mod_api::__private::listened(mod_api::HookId::EntityOutline);
+        move |entity, out| {
+            let (start, job) = (out.len(), self.skin_frame.borrow().jobs.len());
+            draw(entity, out);
+            let id = of(entity);
+            if id == 0 || !(listened || self.tracked_entity_glowing(id)) {
+                return;
+            }
+            let posed = self.skin_frame.borrow().jobs.len() > job;
+            if (out.len() > start || posed)
+                && let Some(rgb) = self.thing_outline(id, kind(entity).as_ref())
+            {
+                self.mark_outline(&out[start..], rgb);
+                if posed {
+                    let color = horizon_client::mobs::render::abgr(rgb);
+                    self.skin_frame.borrow_mut().outline_since(job, color);
+                }
+            }
+        }
+    }
+
     /// `Display.getTeamColor`: metadata overrides the entity's team color unless it is -1.
     pub(super) fn display_outline(&self, id: u32, kind: &str, glow_color: i32) -> Option<u32> {
         let vanilla = self.tracked_entity_glowing(id).then(|| {

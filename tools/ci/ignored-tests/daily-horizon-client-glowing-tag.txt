@@ -1,0 +1,3 @@
+# The Glowing tag tests boot a client Game with prepared resources.
+horizon-client game::glowing_tag_tests::an_entity_tagged_glowing_sends_shared_flag_6 lib daily resources
+horizon-client game::glowing_tag_tests::a_glowing_boat_draws_its_outline lib daily resources
