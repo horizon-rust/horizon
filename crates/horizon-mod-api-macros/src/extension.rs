@@ -144,7 +144,8 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
     let mut proxies = Vec::new();
     let mut serves = Vec::new();
     let mut identity = Vec::new();
-    // Whether a method so far may be compiled out.
+    // Each method's number, under the method's `cfg`s, and whether any has one.
+    let mut numbers = Vec::new();
     let mut conditional = false;
     // The methods a macro makes can't be seen here, so the proxy would answer them by their
     // defaults. One that is compiled out makes none: the error is under the item's own `cfg`s.
@@ -331,11 +332,8 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
             }
         });
         // A method that is compiled out keeps its number and leaves the identity, so sides that differ
-        // in it are two handler types. After one, the numbers no longer follow from the names alone.
-        let number =
-            conditional.then(|| quote!(__id = #krate::wire::layout_mix(__id, #index as u64);));
+        // in it are two handler types.
         let mix = quote! {
-            #number
             __id = #krate::wire::layout_mix(__id, #krate::wire::layout_name(#method_text));
             #(__id = #krate::wire::layout_mix(__id, <#layouts as #krate::wire::Wire>::layout(&mut ::std::vec::Vec::new()));)*
             __id = #krate::wire::layout_mix(__id, <#answer as #krate::wire::Wire>::layout(&mut ::std::vec::Vec::new()));
@@ -345,7 +343,19 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
         } else {
             quote!(#(#cfgs)* { #mix })
         });
+        numbers.push(quote!(#(#cfgs)* #index));
         conditional |= !cfgs.is_empty();
+    }
+    // Where a method is compiled out, the numbers after it don't follow from the names alone.
+    if conditional {
+        identity.push(quote! {
+            let __numbers: &[u32] = &[#(#numbers),*];
+            for (__place, &__number) in __numbers.iter().enumerate() {
+                if __place != __number as usize {
+                    __id = #krate::wire::layout_mix(__id, __number as u64);
+                }
+            }
+        });
     }
     let proxy = format_ident!("__{}ExtensionProxy", name);
     Ok(quote! {
@@ -426,8 +436,8 @@ mod tests {
             expanded(&source).unwrap()
         };
         let cfg = quote!(#[cfg(feature = "x")]).to_string();
-        // The trait's own method, the proxy's, the server's arm and the identity.
-        assert_eq!(with(r#"#[cfg(feature = "x")]"#).matches(&cfg).count(), 4);
+        // The trait's own method, the proxy's, the server's arm, the identity and the number.
+        assert_eq!(with(r#"#[cfg(feature = "x")]"#).matches(&cfg).count(), 5);
         assert!(!with("/// Documented.").contains("cfg"));
     }
 }
