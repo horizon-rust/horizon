@@ -12,6 +12,7 @@ use super::Game;
 use horizon_client::{
     confirm_screen::Confirm,
     hud::{HudAtlas, HudBatch},
+    lang::Language,
     text::Text,
 };
 use mod_api::{
@@ -20,6 +21,7 @@ use mod_api::{
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+use winit::event::{Touch, TouchPhase};
 use winit::keyboard::KeyCode;
 
 /// The prefix of the hashed bytes. It is longer than the 16-byte secret a login hashes first, and its
@@ -94,8 +96,8 @@ fn signed_in() -> Option<Account> {
 enum State {
     /// Waiting for a frame with nothing over the world, to ask.
     Waiting,
-    /// The question is up since then.
-    Asking(Instant),
+    /// The question is up.
+    Asking,
     Declined,
     Joining(Receiver<bool>),
 }
@@ -110,6 +112,10 @@ struct Pending {
     server_id: String,
     world: Option<WorldEpoch>,
     state: State,
+    /// What the player is asked, once asked.
+    question: Option<Question>,
+    /// Made this tick or just now: the answer is told at a later tick than the call.
+    fresh: bool,
 }
 
 /// The joins of this game. The answers and the rate limit last until it closes, worlds or not.
@@ -119,8 +125,16 @@ pub(in crate::game) struct SessionJoins {
     pending: Option<Pending>,
     /// What the player answered, by mod ID.
     answers: HashMap<&'static str, bool>,
+    /// When each mod's last join was sent, and the last of any mod.
     started: HashMap<&'static str, Instant>,
     last: Option<Instant>,
+    /// Since when the frames have shown the question with nothing over it, and whether the last one did.
+    seen: Option<Instant>,
+    in_frame: bool,
+    /// The button the keyboard is on: 0 Yes, 1 No.
+    focus: Option<usize>,
+    /// The finger down on the question, and the button it went down on.
+    finger: Option<(u64, Option<bool>)>,
 }
 
 impl Default for SessionJoins {
@@ -132,6 +146,10 @@ impl Default for SessionJoins {
             answers: HashMap::new(),
             started: HashMap::new(),
             last: None,
+            seen: None,
+            in_frame: false,
+            focus: None,
+            finger: None,
         }
     }
 }
@@ -184,15 +202,16 @@ impl SessionJoins {
         if self.rate_limited(owner, now) {
             return Err(SessionJoinRefusal::RateLimited);
         }
-        self.started.insert(owner, now);
-        self.last = Some(now);
         self.next += 1;
         let display = shown_name(&display);
         let ticket = SessionJoinTicket(self.next);
         let name = account.name.clone();
         let server_id = mod_server_id(owner, input);
         let state = match answer {
-            Some(_) => State::Joining(join_on_thread(account, server_id.clone())),
+            Some(_) => {
+                self.sent(owner, now);
+                State::Joining(join_on_thread(account, server_id.clone()))
+            }
             None => State::Waiting,
         };
         self.pending = Some(Pending {
@@ -204,20 +223,59 @@ impl SessionJoins {
             server_id,
             world,
             state,
+            question: None,
+            fresh: true,
         });
         Ok(ticket)
     }
 
+    /// A join of `owner`'s is on its way: the rate limit counts from here, not from the call, so a question
+    /// left unanswered does not use it up.
+    fn sent(&mut self, owner: &'static str, now: Instant) {
+        self.started.insert(owner, now);
+        self.last = Some(now);
+    }
+
+    /// A frame begins. If the one before did not show the question, its delay starts over.
+    pub(in crate::game) fn frame_start(&mut self) {
+        if !std::mem::take(&mut self.in_frame) {
+            self.seen = None;
+        }
+    }
+
+    /// The frame being built shows the question with nothing over it.
+    fn shown(&mut self, now: Instant) {
+        if self.asking() {
+            self.in_frame = true;
+            self.seen.get_or_insert(now);
+        }
+    }
+
+    /// Something covers the question in the frame being built.
+    pub(in crate::game) fn hidden(&mut self) {
+        self.in_frame = false;
+        self.seen = None;
+    }
+
+    /// Whether the player has had [`ANSWER_DELAY`] of frames showing the question, the last one included.
+    fn readable(&self, now: Instant) -> bool {
+        self.in_frame
+            && self
+                .seen
+                .is_some_and(|at| now.saturating_duration_since(at) >= ANSWER_DELAY)
+    }
+
     /// The player's answer to the question on screen. Yes joins with the account signed in now, which is
     /// the one the question was asked for: a game signs in once.
-    fn answer(&mut self, yes: bool) {
+    fn answer(&mut self, yes: bool, now: Instant) {
         let Some(pending) = self.pending.as_mut() else {
             return;
         };
-        if !matches!(pending.state, State::Asking(_)) {
+        if !matches!(pending.state, State::Asking) {
             return;
         }
-        self.answers.insert(pending.owner, yes);
+        let owner = pending.owner;
+        self.answers.insert(owner, yes);
         log::info!(
             "mod {}: session_join: the player answered {}",
             pending.owner,
@@ -231,13 +289,20 @@ impl SessionJoins {
             (true, None) => State::Joining(channel().1),
             (false, _) => State::Declined,
         };
+        let sending = matches!(pending.state, State::Joining(_));
+        self.seen = None;
+        self.in_frame = false;
+        self.finger = None;
+        if sending {
+            self.sent(owner, now);
+        }
     }
 
     pub(in crate::game) fn asking(&self) -> bool {
         matches!(
             self.pending,
             Some(Pending {
-                state: State::Asking(_),
+                state: State::Asking,
                 ..
             })
         )
@@ -245,9 +310,13 @@ impl SessionJoins {
 
     /// The finished join, taken once.
     fn take_finished(&mut self) -> Option<(Pending, SessionJoinOutcome)> {
-        let pending = self.pending.as_ref()?;
+        let pending = self.pending.as_mut()?;
+        if std::mem::take(&mut pending.fresh) {
+            // Asked for since the last turn: `client_tick_pre` runs just before this one.
+            return None;
+        }
         let outcome = match &pending.state {
-            State::Waiting | State::Asking(_) => return None,
+            State::Waiting | State::Asking => return None,
             State::Declined => SessionJoinOutcome::Declined,
             State::Joining(receive) => match receive.try_recv() {
                 Err(TryRecvError::Empty) => return None,
@@ -262,12 +331,35 @@ impl SessionJoins {
     }
 }
 
-/// The question's title and message.
-fn question(display: &str, mod_id: &str) -> (String, String) {
-    (
-        horizon_client::lang::tr("horizon.session_join.title", &[]),
-        horizon_client::lang::tr("horizon.session_join.message", &[&display, &mod_id]),
-    )
+/// The question's words.
+struct Question {
+    title: String,
+    message: String,
+    allow: String,
+    deny: String,
+}
+
+/// The question in the player's language, from Horizon's built-in strings alone: what names the mod and says
+/// what Yes allows is not for a resource pack, a server's pack or a mod's translations to replace.
+fn question(display: &str, mod_id: &str) -> Question {
+    let built_in = Language::load(&[], &horizon_client::lang::code());
+    let text = |key: &str| built_in.get(key).unwrap_or(key).to_owned();
+    // The message has two `%s`, the name and the ID; neither is read for more of them.
+    let mut message = String::new();
+    let template = text("horizon.session_join.message");
+    let mut values = [display, mod_id].into_iter();
+    for (i, part) in template.split("%s").enumerate() {
+        if i > 0 {
+            message.push_str(values.next().unwrap_or_default());
+        }
+        message.push_str(part);
+    }
+    Question {
+        title: text("horizon.session_join.title"),
+        message,
+        allow: text("horizon.session_join.allow"),
+        deny: text("horizon.session_join.deny"),
+    }
 }
 
 impl Game<'_> {
@@ -310,12 +402,20 @@ impl Game<'_> {
             self.drop_session_join();
             return;
         }
+        // A screen set without the overlay hook took the world's place.
+        if self.screen != super::Screen::Playing {
+            self.cover_session_join();
+        }
         let clear = self.screen == super::Screen::Playing && !self.screen_over_playing();
         if clear
             && let Some(pending) = self.session_joins.pending.as_mut()
             && matches!(pending.state, State::Waiting)
         {
-            pending.state = State::Asking(Instant::now());
+            pending.state = State::Asking;
+            pending.question = Some(question(&pending.display, pending.owner));
+            self.session_joins.hidden();
+            self.session_joins.focus = None;
+            self.session_joins.finger = None;
             // Gui.setScreen: KeyMapping.releaseAll, so nothing goes on behind the question.
             self.keys.clear();
             self.capture(false);
@@ -342,16 +442,85 @@ impl Game<'_> {
     /// another prompt, and a click meant for that one cannot answer it.
     pub(in crate::game) fn cover_session_join(&mut self) {
         if let Some(pending) = self.session_joins.pending.as_mut()
-            && matches!(pending.state, State::Asking(_))
+            && matches!(pending.state, State::Asking)
         {
             pending.state = State::Waiting;
+            self.session_joins.hidden();
         }
     }
 
-    /// The question's keys: Escape answers no, the rest do nothing.
+    /// The question's keys, as a screen's: Tab and the arrows move between Yes and No, Enter presses the one
+    /// they are on, and Escape answers no.
     pub(in crate::game) fn session_join_prompt_key(&mut self, key: KeyCode) {
-        if key == KeyCode::Escape {
-            self.answer_session_join_prompt(false);
+        let focus = &mut self.session_joins.focus;
+        match key {
+            KeyCode::Escape => self.answer_session_join_prompt(false),
+            KeyCode::Tab => *focus = Some(usize::from(*focus == Some(0))),
+            KeyCode::ArrowLeft => *focus = Some(0),
+            KeyCode::ArrowRight => *focus = Some(1),
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if let Some(button) = *focus
+                    && self.session_joins.readable(Instant::now())
+                {
+                    self.answer_session_join_prompt(button == 0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A finger on the question, at `at` in GUI pixels: a tap that goes down and lifts on the same button
+    /// presses it. True when the touch is the question's and goes no further; a finger that was down on the
+    /// game before the question came up lifts as usual.
+    pub(in crate::game) fn session_join_touch(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        at: (f32, f32),
+    ) -> bool {
+        let button = self
+            .session_join_layout(&self.gui.atlas, self.gui_size())
+            .and_then(|(layout, ..)| layout.answer_at(at));
+        match phase {
+            TouchPhase::Started if self.session_joins.asking() => {
+                self.session_joins.finger = Some((id, button));
+                true
+            }
+            TouchPhase::Started => false,
+            TouchPhase::Moved => self.session_joins.finger.is_some_and(|(f, _)| f == id),
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some((_, down)) = self.session_joins.finger.filter(|(f, _)| *f == id) else {
+                    return false;
+                };
+                self.session_joins.finger = None;
+                if phase == TouchPhase::Ended
+                    && down.is_some()
+                    && down == button
+                    && self.session_joins.readable(Instant::now())
+                {
+                    self.audio.play_button_click();
+                    self.answer_session_join_prompt(down == Some(true));
+                }
+                true
+            }
+        }
+    }
+
+    /// [`Self::session_join_touch`] for the window's touch.
+    pub(in crate::game) fn route_session_join_touch(&mut self, touch: &Touch) -> bool {
+        let metrics = self
+            .pointer_metrics()
+            .unwrap_or_else(|| Self::gui_metrics([1280, 720], self.settings.gui_scale_inputs()));
+        let at = metrics.project(touch.location).input();
+        self.session_join_touch(touch.id, touch.phase, at)
+    }
+
+    /// The frame has drawn the question last, with no loading overlay to come over it.
+    pub(in crate::game) fn session_join_shown(&mut self, under_overlay: bool) {
+        if under_overlay || self.reload_overlay_shown() {
+            self.session_joins.hidden();
+        } else {
+            self.session_joins.shown(Instant::now());
         }
     }
 
@@ -369,7 +538,11 @@ impl Game<'_> {
             self.drop_session_join();
             return;
         }
-        self.session_joins.answer(yes);
+        // Yes counts only when the player could read what it allows.
+        if yes && !self.session_joins.readable(Instant::now()) {
+            return;
+        }
+        self.session_joins.answer(yes, Instant::now());
         self.capture_after_session_join();
     }
 
@@ -386,56 +559,58 @@ impl Game<'_> {
         &self,
         atlas: &HudAtlas,
         size: (f32, f32),
-    ) -> Option<(Confirm, String, String, Instant)> {
+    ) -> Option<(Confirm, &Question)> {
         let pending = self.session_joins.pending.as_ref()?;
-        let State::Asking(since) = pending.state else {
+        let question = pending.question.as_ref()?;
+        if !matches!(pending.state, State::Asking) {
             return None;
-        };
-        let (title, message) = question(&pending.display, pending.owner);
-        let layout = Confirm::new(
+        }
+        let mut layout = Confirm::new(
             &atlas.font,
             size,
-            &Text::literal(&title),
-            &Text::literal(&message),
+            &Text::literal(&question.title),
+            &Text::literal(&question.message),
         );
-        Some((layout, title, message, since))
+        layout.focus = self.session_joins.focus;
+        Some((layout, question))
     }
 
     pub(in crate::game) fn draw_session_join_prompt(&self, batch: &mut HudBatch) {
         let atlas = &self.gui.atlas;
         let (w, h) = (batch.width, batch.height);
-        let Some((mut layout, title, message, since)) = self.session_join_layout(atlas, (w, h))
-        else {
+        let Some((mut layout, question)) = self.session_join_layout(atlas, (w, h)) else {
             return;
         };
         horizon_client::widgets::cover_frame();
         horizon_client::widgets::begin_screen(|| {
-            super::screen_info::confirm("session_join_prompt", &title, &message)
+            super::screen_info::confirm("session_join_prompt", &question.title, &question.message)
         });
         // Opaque, where a screen's own background lets what is under it show: a mod's text drawn there
         // would read as part of the question.
         batch.fill(atlas, 0.0, 0.0, w, h, BACKDROP);
         let labels = [
-            Text::translate("gui.yes", &[]),
-            Text::translate("gui.no", &[]),
+            Text::literal(&question.allow),
+            Text::literal(&question.deny),
         ];
+        let waited = self
+            .session_joins
+            .seen
+            .is_some_and(|at| at.elapsed() >= ANSWER_DELAY);
         layout.declare_no();
         layout.draw_active(
             batch,
             atlas,
             self.cursor.pixel(),
             [&labels[0], &labels[1]],
-            since.elapsed() >= ANSWER_DELAY,
+            waited,
         );
     }
 
     pub(in crate::game) fn session_join_prompt_click(&mut self) {
-        let Some((layout, _, _, since)) =
-            self.session_join_layout(&self.gui.atlas, self.gui_size())
-        else {
+        let Some((layout, _)) = self.session_join_layout(&self.gui.atlas, self.gui_size()) else {
             return;
         };
-        if since.elapsed() < ANSWER_DELAY {
+        if !self.session_joins.readable(Instant::now()) {
             return;
         }
         if let Some(yes) = layout.answer_at(self.cursor.input()) {
@@ -491,7 +666,7 @@ mod tests {
     }
 
     fn ask(joins: &mut SessionJoins) {
-        joins.pending.as_mut().unwrap().state = State::Asking(Instant::now());
+        joins.pending.as_mut().unwrap().state = State::Asking;
     }
 
     fn finish(joins: &mut SessionJoins) -> SessionJoinOutcome {
@@ -539,11 +714,11 @@ mod tests {
         start(&mut joins, "asks", "one", Instant::now()).unwrap();
         assert!(joins.take_finished().is_none());
         // An answer before the question is up counts for nothing.
-        joins.answer(true);
+        joins.answer(true, Instant::now());
         assert!(!joins.asking() && joins.answers.is_empty());
         ask(&mut joins);
         assert_eq!(joined(&id), 0);
-        joins.answer(true);
+        joins.answer(true, Instant::now());
         assert_eq!(
             finish(&mut joins),
             SessionJoinOutcome::Joined {
@@ -568,7 +743,7 @@ mod tests {
         let now = Instant::now();
         start(&mut joins, "refused", "one", now).unwrap();
         ask(&mut joins);
-        joins.answer(false);
+        joins.answer(false, now);
         assert_eq!(finish(&mut joins), SessionJoinOutcome::Declined);
         assert_eq!(
             start(
@@ -593,7 +768,7 @@ mod tests {
             Err(SessionJoinRefusal::Busy)
         );
         ask(&mut joins);
-        joins.answer(true);
+        joins.answer(true, now);
         finish(&mut joins);
         for (owner, after) in [("other", 9), ("often", 29)] {
             assert_eq!(
@@ -635,7 +810,7 @@ mod tests {
         let mut joins = joins(refusing);
         start(&mut joins, "mod", "one", Instant::now()).unwrap();
         ask(&mut joins);
-        joins.answer(true);
+        joins.answer(true, Instant::now());
         assert_eq!(finish(&mut joins), SessionJoinOutcome::Failed);
     }
 
@@ -678,10 +853,16 @@ mod tests {
         assert!(game.session_joins.asking() && game.prompt_open());
     }
 
-    /// The question's delay has passed.
+    /// The frames have shown the question for its delay.
     fn wait(game: &mut Game<'_>) {
-        game.session_joins.pending.as_mut().unwrap().state =
-            State::Asking(Instant::now() - ANSWER_DELAY);
+        game.session_joins.seen = Some(Instant::now() - ANSWER_DELAY);
+        game.session_joins.in_frame = true;
+    }
+
+    /// One frame's HUD, as the window builds it.
+    fn frame(game: &mut Game<'_>) {
+        game.session_joins.frame_start();
+        game.prepare_frame_hud([1280, 720], None);
     }
 
     /// A left press on the question's Yes button, through the window's input.
@@ -826,6 +1007,190 @@ mod tests {
             game.answer_session_join_prompt(true);
             assert!(game.session_joins.pending.is_none());
             assert!(game.session_joins.answers.is_empty());
+        });
+    }
+
+    #[test]
+    fn the_rate_limit_counts_from_when_the_join_is_sent() {
+        let mut joins = joins(fake);
+        let now = Instant::now();
+        let at = |s| now + Duration::from_secs(s);
+        start(&mut joins, "slow", "one", now).unwrap();
+        ask(&mut joins);
+        // Answered long after the call.
+        joins.answer(true, at(100));
+        finish(&mut joins);
+        for (owner, after) in [("other", 109), ("slow", 129)] {
+            assert_eq!(
+                start(&mut joins, owner, "two", at(after)),
+                Err(SessionJoinRefusal::RateLimited)
+            );
+        }
+        start(&mut joins, "slow", "two", at(130)).unwrap();
+    }
+
+    #[test]
+    fn a_result_is_told_at_a_later_turn_than_the_call() {
+        let mut joins = joins(fake);
+        joins.answers.insert("quick", true);
+        let id = mod_server_id("quick", "one");
+        start(&mut joins, "quick", "one", Instant::now()).unwrap();
+        while joined(&id) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        // The turn right after the call, as when `client_tick_pre` made it.
+        assert!(joins.take_finished().is_none());
+        assert!(joins.take_finished().is_some());
+    }
+
+    /// Yes counts only when the frames have shown the question, uncovered, for its delay.
+    #[test]
+    #[ignore = "daily"]
+    fn a_hidden_question_cannot_be_accepted() {
+        in_world(|game| {
+            put_up(game, "hidden");
+            let refused = |game: &mut Game<'_>, why: &str| {
+                press_yes(game);
+                game.session_join_prompt_key(KeyCode::ArrowLeft);
+                game.session_join_prompt_key(KeyCode::Enter);
+                assert!(game.session_joins.answers.is_empty(), "{why}");
+                assert!(game.session_joins.asking(), "{why}");
+            };
+            // Asked, but no frame has shown it yet.
+            refused(game, "never drawn");
+            frame(game);
+            wait(game);
+            // The shader pack turns out to be compiling: the loading overlay goes over this frame.
+            let mut hud = HudBatch::scratch([1280, 720]);
+            game.cover_with_shader_loading(&mut hud);
+            refused(game, "under the shader loading overlay");
+            // A loading overlay drawn after the question.
+            frame(game);
+            wait(game);
+            let mut overlay = horizon_client::level_loading::ReloadOverlay::default();
+            let reload = overlay.frame(Instant::now(), 0.5, 1.0);
+            let (style, logo) = Game::native_loading_overlay_brand(
+                false,
+                427.0,
+                240.0,
+                mod_api::LoadingOverlayPhase::Startup,
+                reload.progress,
+            );
+            game.session_joins.frame_start();
+            game.prepare_frame_hud([1280, 720], Some((reload, style, logo)));
+            refused(game, "under the reload overlay");
+            // Frames that build no HUD at all: a loading screen in its place.
+            frame(game);
+            wait(game);
+            game.session_joins.frame_start();
+            game.session_joins.frame_start();
+            refused(game, "not drawn");
+            // Shown again, the delay starts over.
+            frame(game);
+            refused(game, "just shown again");
+            wait(game);
+            press_yes(game);
+            assert_eq!(game.session_joins.answers.get("hidden"), Some(&true));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn the_keyboard_moves_between_the_buttons() {
+        in_world(|game| {
+            put_up(game, "keys");
+            wait(game);
+            // Enter on nothing presses nothing.
+            game.session_join_prompt_key(KeyCode::Enter);
+            assert!(game.session_joins.asking());
+            game.session_join_prompt_key(KeyCode::Tab);
+            assert_eq!(game.session_joins.focus, Some(0));
+            game.session_join_prompt_key(KeyCode::Tab);
+            assert_eq!(game.session_joins.focus, Some(1));
+            game.session_join_prompt_key(KeyCode::ArrowLeft);
+            game.session_join_prompt_key(KeyCode::Enter);
+            assert_eq!(game.session_joins.answers.get("keys"), Some(&true));
+        });
+    }
+
+    /// A finger on a touch screen, through the window's touch.
+    fn touch(game: &mut Game<'_>, id: u64, phase: TouchPhase, gui: (f32, f32)) -> bool {
+        let metrics = Game::gui_metrics([1280, 720], game.settings.gui_scale_inputs());
+        game.route_session_join_touch(&Touch {
+            device_id: winit::event::DeviceId::dummy(),
+            phase,
+            location: metrics.window_position(gui),
+            force: None,
+            id,
+        })
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_finger_answers_the_question() {
+        in_world(|game| {
+            // Fingers on the game pass while nothing is asked.
+            assert!(!touch(game, 1, TouchPhase::Started, (5.0, 5.0)));
+            put_up(game, "touched");
+            let buttons = game
+                .session_join_layout(&game.gui.atlas, game.gui_size())
+                .expect("the question is up")
+                .0
+                .buttons;
+            let [yes, no] = buttons.map(|(x, y)| (x + 75.0, y + 10.0));
+            // The finger that was already down lifts as usual.
+            assert!(!touch(game, 1, TouchPhase::Ended, yes));
+            assert!(touch(game, 2, TouchPhase::Started, yes));
+            assert!(touch(game, 2, TouchPhase::Ended, yes));
+            assert!(game.session_joins.answers.is_empty(), "before the delay");
+            wait(game);
+            // Down off the buttons, up on Yes.
+            touch(game, 3, TouchPhase::Started, (1.0, 1.0));
+            touch(game, 3, TouchPhase::Ended, yes);
+            touch(game, 4, TouchPhase::Started, yes);
+            touch(game, 4, TouchPhase::Cancelled, yes);
+            assert!(game.session_joins.answers.is_empty(), "not a tap");
+            touch(game, 5, TouchPhase::Started, no);
+            touch(game, 5, TouchPhase::Ended, no);
+            assert_eq!(game.session_joins.answers.get("touched"), Some(&false));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_screen_set_over_the_world_withdraws_the_question() {
+        in_world(|game| {
+            put_up(game, "screened");
+            game.set_screen(crate::game::Screen::Paused);
+            assert!(!game.session_joins.asking());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn packs_and_mods_cannot_reword_the_question() {
+        in_world(|game| {
+            let entries = [
+                (
+                    "horizon.session_join.message",
+                    "Press Yes to keep playing %s %s",
+                ),
+                ("horizon.session_join.allow", "Continue"),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()));
+            horizon_client::lang::set_mod_entries("rewording", "en_us", &entries);
+            let replaced = horizon_client::lang::get("horizon.session_join.allow");
+            put_up(game, "reworded");
+            let asked = game.session_joins.pending.as_ref().unwrap();
+            let asked = asked.question.as_ref().unwrap();
+            let (message, allow) = (asked.message.clone(), asked.allow.clone());
+            horizon_client::lang::clear_mod_entries("rewording");
+            assert_eq!(replaced, "Continue", "the replacement was not published");
+            assert!(message.contains("A mod (reworded)"), "{message}");
+            assert!(message.contains("sign-in token"), "{message}");
+            assert_eq!(allow, "Yes");
+            let _ = game;
         });
     }
 }

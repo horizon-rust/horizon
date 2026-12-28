@@ -9009,6 +9009,7 @@ impl Game<'_> {
     ) -> Result<bool> {
         self.shader_overlay_frame = false;
         self.reload_overlay_draw = None;
+        self.session_joins.frame_start();
         // Every read of `hud_layer_bounds` in this frame sees the last HUD pass's boxes.
         self.hud_layers_drawn.frame_start();
         self.begin_frame_draws();
@@ -9866,14 +9867,7 @@ impl Game<'_> {
             self.shader_reload_overlay = Some(
                 horizon_client::level_loading::ReloadOverlay::with_spec(spec),
             );
-            Self::draw_native_loading_overlay(
-                &mut hud,
-                &self.gui.atlas,
-                "",
-                0.0,
-                self.settings.file.bool("darkMojangStudiosBackground"),
-                mod_api::LoadingOverlayPhase::Startup,
-            );
+            self.cover_with_shader_loading(&mut hud);
             pr.lap("pr_loading");
             drop(prepare);
             return self.renderer.as_mut().unwrap().render(&loading_frame(&hud));
@@ -10287,6 +10281,19 @@ impl Game<'_> {
     }
 
     /// Takes `hud_batch` for this frame's HUD; the frame gives it back when it ends.
+    /// The loading overlay over a frame whose shader pack turned out to be still compiling.
+    fn cover_with_shader_loading(&mut self, hud: &mut HudBatch) {
+        Self::draw_native_loading_overlay(
+            hud,
+            &self.gui.atlas,
+            "",
+            0.0,
+            self.settings.file.bool("darkMojangStudiosBackground"),
+            mod_api::LoadingOverlayPhase::Startup,
+        );
+        self.session_joins.hidden();
+    }
+
     fn prepare_frame_hud(
         &mut self,
         size: [u32; 2],
@@ -10318,6 +10325,8 @@ impl Game<'_> {
         }
         // Last, so no mod draws over the question or relabels its buttons.
         self.draw_session_join_prompt(&mut hud);
+        // A loading overlay drawn below goes over it.
+        self.session_join_shown(reload.is_some());
         if self.session_joins.asking() {
             // A controller's pointer belongs over it.
             self.draw_pad_over_hud(&mut hud);

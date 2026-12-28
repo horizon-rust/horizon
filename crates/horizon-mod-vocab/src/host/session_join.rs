@@ -16,10 +16,16 @@ pub trait SessionJoinClientHost {
     /// service, which derives the same value. So a mod cannot use this to finish a login to a Minecraft server
     /// or to another mod's or Horizon's own service as the player.
     ///
+    /// The account has one join record. Another join by the same account, such as a login to a server or
+    /// Horizon's own services, replaces this one, so ask `hasJoined` at once and be ready to start again. A
+    /// join is not told when the world closes or the mod is turned off while it is on its way, although
+    /// Mojang may have recorded it.
+    ///
     /// Nothing is allowed by default. The call needs `[native] session_join = true` in the native package the
     /// game loaded for the calling mod (native mods only). The first join a mod asks for puts a question naming
     /// the mod to the player; the answer holds until the game closes. At most one join is pending, a mod may
-    /// start one every 30 seconds and all mods together one every 10.
+    /// start one every 30 seconds and all mods together one every 10, counted from when a join is sent to the
+    /// session service: a question the player leaves open uses none of it.
     ///
     /// Not on wasm: a wasm mod has no `[native]` section to declare it.
     ///

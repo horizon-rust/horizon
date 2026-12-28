@@ -29,7 +29,7 @@ pub enum SessionJoinRefusal {
     Declined,
     /// Another join is waiting for the player's answer or for the session service.
     Busy,
-    /// This mod asked less than 30 seconds ago, or any mod less than 10 seconds ago.
+    /// This mod's last join was sent less than 30 seconds ago, or any mod's less than 10 seconds ago.
     RateLimited,
 }
 

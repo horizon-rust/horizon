@@ -406,6 +406,10 @@ impl Game<'_> {
     /// What `set_screen` does once the hooks have answered: `screen` opens,
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
+        // Another screen takes the world's place: the question comes back after it.
+        if screen != self.screen {
+            self.cover_session_join();
+        }
         self.screen_state.build.clear_drawn_widgets();
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
         let abandoning_menu =

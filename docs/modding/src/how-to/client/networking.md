@@ -141,6 +141,11 @@ server_id = format(int.from_bytes(digest, "big", signed=True), "x")
 A service that picks the server ID itself and expects it joined as is does not work with this call, on purpose:
 a mod that could choose it could log in to a Minecraft server as the player.
 
+The account has one join record: a server login or another of the account's joins replaces yours. Have your
+service ask `hasJoined` as soon as the mod reports `Joined`, and start again if it says no. If the world closes or
+your mod is turned off while a join is on its way, you hear nothing, although Mojang may have recorded it.
+
 The call is refused offline, with no world open and after the player answered No (until the game closes). A mod
-may start one join every 30 seconds, all mods together one every 10, and one is pending at a time. It is native
+may send one join every 30 seconds, all mods together one every 10 (counted from when a join is sent, not from
+the question), and one is pending at a time. It is native
 only: a WebAssembly mod has no `[native]` section.
