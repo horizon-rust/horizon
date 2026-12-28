@@ -9737,11 +9737,6 @@ impl Renderer {
         // distant tile's quads in both (`solid_parts`).
         let split_solid = tiled_solid_gpu(&self.info) && !msaa_on;
         let parts_split = split_solid || pack_split;
-        // With one solid page and one part, regrouping is the identity. The
-        // phase-2 test can take its final draw range immediately. Keep full
-        // runs whenever distant tiles will append to the same lists.
-        let group_sections =
-            parts_split || !visible_lods.is_empty() || self.arena.page_buffers().nth(1).is_some();
         // The pack's two lists end at phase 1 (`TerrainList::SolidOpaque`): its terrain is
         // never occlusion culled.
         debug_assert!(
@@ -9812,10 +9807,8 @@ impl Renderer {
                     let len = draws.len() - start;
                     if first_phase {
                         opaque_draws += len;
-                        if group_sections {
-                            self.solid_runs
-                                .push_in(0, v.distance, s.page, start, len, [0; 3]);
-                        }
+                        self.solid_runs
+                            .push_in(0, v.distance, s.page, start, len, [0; 3]);
                         if let Some(c) = &mut cull {
                             c.drawn(
                                 i,
@@ -9834,18 +9827,8 @@ impl Renderer {
                         )
                     {
                         phase2_opaque += len;
-                        if group_sections {
-                            self.phase2_runs.push_in(
-                                0,
-                                v.distance,
-                                s.page,
-                                start,
-                                len,
-                                [test, 0, 0],
-                            );
-                        } else {
-                            c.place(test, 0, start as u32, len as u32);
-                        }
+                        self.phase2_runs
+                            .push_in(0, v.distance, s.page, start, len, [test, 0, 0]);
                     }
                     continue;
                 }
