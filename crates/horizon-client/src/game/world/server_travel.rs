@@ -897,10 +897,11 @@ impl Game<'_> {
                     return;
                 };
                 let _ = (host.hub.guests).update_connection(conn, |g| g.won_game = false);
-                // The new `ServerPlayer` keeps no item cooldown (`restoreFrom` copies none).
+                // The new `ServerPlayer` keeps no item cooldown and no fishing hook (`restoreFrom` copies neither).
                 if let Some(play) = host.play.get_mut(&conn) {
                     play.respawn_requested = false;
                     play.forget_item_cooldowns();
+                    play.hook.discard();
                 }
                 // PlayerList.respawn(keepAllPlayerData = true), CHANGED_DIMENSION:
                 // PlayerEvent.Clone with `wasDeath` false.
