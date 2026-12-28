@@ -25,6 +25,8 @@ on:
       - 'crates/horizon-core/**'
       - 'crates/horizon-mod-api/**'
       - 'crates/horizon-mod-api-gen/**'
+      - 'crates/horizon-mod-source/**'
+      - 'crates/horizon-game-discovery/**'
       - 'crates/horizon-mod-api-macros/**'
       - 'crates/horizon-mod-runtime/**'
       - 'crates/horizon-mod-vocab/**'
@@ -48,8 +50,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - id: scope
+        env:
+          BASE: ${{ github.event.before || 'HEAD^1' }}
         run: |
-          if ! git diff --quiet HEAD^1 HEAD -- \
+          # A multi-commit push can put BASE outside this shallow checkout.
+          # A missing base runs the compile, just like a matching change.
+          if ! git diff --quiet "$BASE" HEAD -- Cargo.lock \
             crates/horizon-{core,mod-api,mod-api-gen,mod-api-macros,mod-runtime,mod-vocab} \
             'tools/ci/published*mods.*' .github/workflows/published-mods.yml; then
             echo "compile=true" >> "$GITHUB_OUTPUT"
@@ -103,7 +109,7 @@ jobs:
       - id: snapshot
         if: github.event_name == 'push' || steps.scope.outputs.compare
         env:
-          INDEXER: ${{ hashFiles('Cargo.lock', 'crates/horizon-core/src/version.rs', 'crates/horizon-mod-api-gen/**', 'crates/horizon-platform/examples/patch_impact.rs', 'tools/ci/patch_impact.py') }}
+          INDEXER: ${{ hashFiles('Cargo.lock', 'crates/horizon-core/src/version.rs', 'crates/horizon-mod-api-gen/**', 'crates/horizon-mod-source/**', 'crates/horizon-game-discovery/**', 'crates/horizon-platform/examples/patch_impact.rs', 'tools/ci/patch_impact.py') }}
         run: |
           echo "prefix=patch-impact-$INDEXER-" >> "$GITHUB_OUTPUT"
           echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"

@@ -3,6 +3,7 @@ from collections import Counter
 import hashlib
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +17,32 @@ class PatchImpactTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.work = Path(directory.name)
+
+    @unittest.skipUnless(sys.platform == "linux", "the advisory runs on Linux")
+    def test_an_expired_index_stops_the_writer_before_cleanup(self):
+        import os
+        import select
+
+        # The pipe closes only when the child that writes the index exits.
+        pipe = self.work / "writer"
+        os.mkfifo(pipe)
+        script = """
+import os, signal, sys
+if os.fork() == 0:
+    with open(sys.argv[2], "wb", buffering=0) as writer:
+        writer.write(b"started")
+        signal.alarm(5)
+        signal.pause()
+else:
+    os.wait()
+"""
+        with os.fdopen(os.open(pipe, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0) as reader:
+            with patch.object(impact, "COMPARE", [sys.executable, "-c", script]):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    impact.index(self.work, pipe, timeout=1)
+            self.assertEqual(reader.read(7), b"started")
+            self.assertTrue(select.select([reader], [], [], 1)[0], "the writer kept running")
+            self.assertEqual(reader.read(1), b"")
 
     def test_slow_pins_cannot_spend_the_budget_of_later_stages(self):
         # The first fetch spends the remaining time. An already cached, less

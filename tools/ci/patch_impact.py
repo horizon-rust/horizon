@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -87,7 +88,20 @@ def sources(revision, dest, git_dir=None, timeout=120):
 
 
 def index(root, dest, timeout=None):
-    subprocess.run([*COMPARE, root, dest], stdout=subprocess.DEVNULL, check=True, timeout=timeout)
+    # Cargo can have a compiler or the example itself still writing files
+    # when the snapshot times out. Stop the group before deleting its input.
+    command = [*COMPARE, root, dest]
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, start_new_session=True) as process:
+        try:
+            status = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+            raise
+        if status:
+            raise subprocess.CalledProcessError(status, command)
 
 
 def scope(work):
