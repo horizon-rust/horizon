@@ -444,36 +444,42 @@ jobs:
       - name: The stored recording
         id: recording
         if: matrix.name == 'linux' || matrix.name == 'windows'
+        # Nothing about a recording may stop a Nightly, or take the time that a normal build needs.
+        continue-on-error: true
+        timeout-minutes: 5
         run: |
           # An older commit, which a Nightly may build, doesn't have it.
           if [[ -f tools/ci/recording.py ]]; then
-            ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/recording.py fetch "${{ matrix.name }}" target/stored.profdata
+            ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/recording.py fetch "${{ matrix.name }}" "$RUNNER_TEMP/stored.profdata"
           else
             echo "::warning::a normal build, not a tuned one: this commit has no tools/ci/recording.py"
           fi
-      - name: Build the official game, horizon-ctl, horizon-prepare and horizon-server
-        id: programs
-        if: ${{ !matrix.musl }}
-        env:
-          RECORDING: ${{ steps.recording.outputs.usable }}
+      - name: The tuned build
+        id: tuned
+        if: steps.recording.outputs.usable == 'true'
+        continue-on-error: true
+        timeout-minutes: ${{ runner.os == 'Windows' && 40 || 25 }}
         run: |
           set -euo pipefail
-          # `set -e` is off in a condition: each step only follows on one that worked.
-          tuned() {
-            rustup component add llvm-tools &&
-              ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/tuned_build.py --recording target/stored.profdata &&
-              mkdir -p "$BIN" || return 1
-            for binary in horizon-official horizon-ctl horizon-prepare horizon-server; do
-              # A new file, not written into the old one: that can be cargo's own copy of an earlier build too.
-              cp --remove-destination target/tuned/*/release/"$binary${{ matrix.exe }}" "$BIN/" || return 1
-            done
-          }
-          if [[ "$RECORDING" == true ]]; then
-            if tuned; then
-              echo "tuned=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          rustup component add llvm-tools
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/tuned_build.py --recording "$RUNNER_TEMP/stored.profdata"
+          mkdir -p "$BIN"
+          for binary in horizon-official horizon-ctl horizon-prepare horizon-server; do
+            # A new file, not written into the old one: that can be cargo's own copy of an earlier build too.
+            cp --remove-destination target/tuned/*/release/"$binary${{ matrix.exe }}" "$BIN/"
+          done
+      - name: Build the official game, horizon-ctl, horizon-prepare and horizon-server
+        if: ${{ !matrix.musl && steps.tuned.outcome != 'success' }}
+        env:
+          TUNED: ${{ steps.tuned.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$TUNED" != skipped ]]; then
             echo "::warning::the tuned build failed, so this is a normal one"
+            # Cargo leaves a program that it once built as it is: a tuned copy would stay.
+            for binary in horizon-official horizon-ctl horizon-prepare horizon-server; do
+              rm -f "$BIN/$binary${{ matrix.exe }}"
+            done
           fi
           cargo build --release --locked ${{ matrix.target && format('--target {0}', matrix.target) || '' }} -p horizon-official --bin horizon-official -p horizon-ctl --bin horizon-ctl -p horizon-prepare --bin horizon-prepare -p horizon-server --bin horizon-server
       - name: The official game is the game players get, under its name
@@ -630,12 +636,13 @@ jobs:
       - name: The server build (the game without sound or controllers, as horizon-engine)
         if: matrix.server_asset
         env:
-          TUNED: ${{ steps.programs.outputs.tuned }}
+          TUNED: ${{ steps.tuned.outcome }}
         run: |
           set -euo pipefail
           # The archive takes horizon-prepare and horizon-server from beside the game. The recording is of the players'
           # game, so the server's programs stay normal builds.
-          if [[ "$TUNED" == true ]]; then
+          if [[ "$TUNED" == success ]]; then
+            rm -f target/release/horizon-prepare target/release/horizon-server
             cargo build --release --locked -p horizon-prepare --bin horizon-prepare -p horizon-server --bin horizon-server
           fi
           # The dedicated executable belongs to horizon-game, not the gameplay library.
