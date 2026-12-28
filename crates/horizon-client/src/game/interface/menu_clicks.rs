@@ -898,8 +898,10 @@ impl Game<'_> {
         {
             self.grindstone_taken(pos, amount);
         }
-        if kind == Kind::Anvil || kind == Kind::Smithing {
-            self.combiner_session_end(&mut menu, predicting);
+        // `ItemCombinerMenu.slotsChanged`: changing a player slot does not
+        // recreate the anvil result, even if a reload changed its eligibility.
+        if kind == Kind::Smithing || (anvil_open && menu.anvil_created()) {
+            self.combiner_session_end(&menu, predicting);
         }
         if kind == Kind::Enchanting && (menu.enchant_changed || before[0] != menu.slot(0).cloned())
         {

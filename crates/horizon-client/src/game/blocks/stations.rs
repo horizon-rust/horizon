@@ -720,6 +720,14 @@ impl Game<'_> {
         }
         s.result = result;
     }
+    /// Recreate the result on a rename, discarding the mod's answer for
+    /// the previous name (`AnvilMenu.setItemName`).
+    pub(super) fn refresh_open_anvil(&mut self) {
+        if let Some(s) = self.station.as_mut().filter(|s| s.kind == Kind::Anvil) {
+            s.anvil_answer = None;
+            self.station_changed();
+        }
+    }
     /// `slotsChanged` / `createResult` for the open station.
     pub(super) fn station_changed(&mut self) {
         let Some(mut s) = self.station.take() else {
@@ -770,9 +778,8 @@ impl Game<'_> {
                     &hover,
                     creative,
                 );
-                // AnvilUpdateEvent on a server's client menu, as on the
-                // server: asked when an input or the name changed (this
-                // recomputes on every click), its answer kept until then.
+                // AnvilUpdateEvent keeps its answer until an input or the
+                // name changes, just as on the server.
                 // An empty left slot has no result and forgets the answer.
                 if s.inputs[0].is_none() {
                     s.anvil_answer = None;
@@ -1084,7 +1091,7 @@ impl Game<'_> {
     /// server does it.
     pub(super) fn combiner_session_end(
         &mut self,
-        menu: &mut horizon_client::menu::Menu,
+        menu: &horizon_client::menu::Menu,
         predicting: bool,
     ) {
         let Some(s) = self.station.as_mut() else {
@@ -1097,11 +1104,7 @@ impl Game<'_> {
             s.anvil.only_renaming = menu.anvil.only_renaming;
             s.anvil.result = s.result.clone();
         }
-        // `ItemCombinerMenu.slotsChanged`: changing a player slot does not
-        // recreate the anvil result, even if a reload changed its eligibility.
-        if kind != Kind::Anvil || menu.anvil_created() {
-            self.station_after_input();
-        }
+        self.station_after_input();
         if !menu.combined || predicting {
             return;
         }
@@ -1552,9 +1555,7 @@ impl Game<'_> {
         } else if let Some(t) = text {
             s.rename.insert_text(t);
         }
-        s.name.clone_from(&s.rename.value);
-        self.station_changed();
-        self.remote_anvil_rename();
+        self.anvil_name_edited();
     }
     /// `AnvilScreen.keyPressed`: the rename box handles the key.
     pub(super) fn station_key(&mut self, key: winit::keyboard::KeyCode) -> bool {
@@ -1567,9 +1568,7 @@ impl Game<'_> {
         if !s.rename.key(key, ctrl, shift) {
             return false;
         }
-        s.name.clone_from(&s.rename.value);
-        self.station_changed();
-        self.remote_anvil_rename();
+        self.anvil_name_edited();
         true
     }
     /// Ctrl+A/C/V/X in the anvil's rename box (an `EditBox` of 50) or the
@@ -1583,10 +1582,28 @@ impl Game<'_> {
             return;
         };
         if s.rename.shortcut(shortcut, &mut self.clipboard) {
-            s.name.clone_from(&s.rename.value);
-            self.station_changed();
-            self.remote_anvil_rename();
+            self.anvil_name_edited();
         }
+    }
+    /// `AnvilScreen.onNameChanged`: caret movement and selection leave
+    /// the result alone. The item's default name is sent as an empty name.
+    fn anvil_name_edited(&mut self) {
+        let Some(s) = self
+            .station
+            .as_mut()
+            .filter(|s| s.kind == Kind::Anvil && s.name != s.rename.value)
+        else {
+            return;
+        };
+        s.name.clone_from(&s.rename.value);
+        if let Some(s) = self.station.as_ref()
+            && let Some(sent) = &s.anvil_sent
+            && *sent == self.anvil_item_name(s)
+        {
+            return;
+        }
+        self.refresh_open_anvil();
+        self.remote_anvil_rename();
     }
     /// A click in the anvil's name box (`EditBox.onClick`).
     fn anvil_name_click(&mut self, ox: f32, oy: f32) -> bool {

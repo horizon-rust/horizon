@@ -118,16 +118,18 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
         game.station = Some(station);
         game.station_changed();
         assert!(game.station.as_ref().unwrap().result.is_some());
-        game.handle_packet(C::UpdateTags(UpdateTags {
-            registries: vec![RegistryTags {
-                registry: "minecraft:item".into(),
-                tags: vec![TagEntry {
-                    name: "minecraft:enchantable/sharp_weapon".into(),
-                    ids: vec![stick],
+        let sharp_weapons = |ids| {
+            C::UpdateTags(UpdateTags {
+                registries: vec![RegistryTags {
+                    registry: "minecraft:item".into(),
+                    tags: vec![TagEntry {
+                        name: "minecraft:enchantable/sharp_weapon".into(),
+                        ids,
+                    }],
                 }],
-            }],
-        }))
-        .unwrap();
+            })
+        };
+        game.handle_packet(sharp_weapons(vec![stick])).unwrap();
         // `ClientPacketListener.handleUpdateTags` leaves the existing offer
         // alone. Moving an unrelated stack must not invalidate it either.
         assert!(game.station.as_ref().unwrap().result.is_some());
@@ -154,7 +156,7 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
             station.inputs[0] = Some(ItemStack::new(item, 1));
             station.inputs[1] = Some(book);
             game.station = Some(station);
-            game.station_changed();
+            game.station_after_input();
             game.station
                 .as_ref()
                 .unwrap()
@@ -167,6 +169,14 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
             preview(game, "minecraft:stick").as_deref(),
             Some("minecraft:stick")
         );
+
+        // AnvilMenu.setItemName only recreates the result on a real edit.
+        // Moving the caret leaves the stick's offer valid until then.
+        game.handle_packet(sharp_weapons(vec![])).unwrap();
+        assert!(game.station_key(winit::keyboard::KeyCode::ArrowLeft));
+        assert!(game.station.as_ref().unwrap().result.is_some());
+        game.station_text(Some("!"), false);
+        assert!(game.station.as_ref().unwrap().result.is_none());
         let _ = game.integrated.take();
         let _ = game.remote.take();
     });
