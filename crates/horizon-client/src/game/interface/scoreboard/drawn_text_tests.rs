@@ -124,3 +124,104 @@ fn a_mod_replaces_tab_list_and_sidebar_text_only_as_drawn() {
         );
     });
 }
+
+struct Blank;
+
+#[mod_api::__subscriptions]
+impl Hooks for Blank {
+    fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
+        *event.text = mod_api::Text::literal("");
+    }
+}
+
+fn draw_hud_text(game: &mut Game<'_>) -> [HudBatch; 3] {
+    let mut batches = std::array::from_fn(|_| HudBatch::scratch([1920, 1080]));
+    let [action_bar, title, bars] = &mut batches;
+    game.draw_overlay_message(action_bar);
+    game.draw_title(title);
+    game.draw_boss_bars(bars);
+    batches
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_mod_replaces_the_action_bar_titles_and_boss_bar_names_only_as_drawn() {
+    with_client_game(|game| {
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "DrawnText").unwrap();
+        game.screen = crate::game::Screen::Playing;
+        let text = |t: &str| Tag::String(t.into());
+        game.handle_packet(C::SetTitleText(play::Text { text: text("Zed") }))
+            .unwrap();
+        game.handle_packet(C::SetSubtitleText(play::Text {
+            text: text("Zed below"),
+        }))
+        .unwrap();
+        // Past the fade-in, so the title is opaque.
+        game.titles.time = 50;
+        game.handle_packet(C::BossEvent(play::BossEvent {
+            id: 1,
+            action: play::BossAction::Add {
+                name: text("Zed's boss"),
+                progress: 0.5,
+                color: 5,
+                overlay: 0,
+                darken: false,
+                music: false,
+                fog: false,
+            },
+        }))
+        .unwrap();
+
+        // The action bar reaches the HUD as its own packet or as a system message.
+        for packet in [
+            C::SetActionBarText(play::Text {
+                text: text("Zed bar"),
+            }),
+            C::SystemChat(play::SystemChat {
+                content: text("Zed bar"),
+                overlay: true,
+            }),
+        ] {
+            game.titles.overlay = None;
+            game.handle_packet(packet).unwrap();
+            let stock = draw_hud_text(game);
+            let heard = Heard::default();
+            let replaced = mod_platform::testing::with_mods(
+                vec![ModEntry::new("hide", Box::new(Hide(Arc::clone(&heard))))].into(),
+                || draw_hud_text(game),
+            );
+            for (before, after) in stock.iter().zip(&replaced).take(2) {
+                assert!(width(after) > width(before), "measured from the new text");
+            }
+            // A boss bar is wider than its name, so count the glyphs.
+            assert!(replaced[2].vertices.len() > stock[2].vertices.len());
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [
+                    (Kind::ActionBar, "Zed bar".into()),
+                    (Kind::Title, "Zed".into()),
+                    (Kind::Subtitle, "Zed below".into()),
+                    (Kind::BossBarName, "Zed's boss".into()),
+                ]
+            );
+            for (before, after) in stock.iter().zip(&draw_hud_text(game)) {
+                assert_eq!(bytes(before), bytes(after));
+            }
+            let titles = &game.titles;
+            assert_eq!(titles.overlay.as_ref().unwrap().plain(), "Zed bar");
+            assert_eq!(titles.title.as_ref().unwrap().plain(), "Zed");
+            assert_eq!(titles.subtitle.as_ref().unwrap().plain(), "Zed below");
+
+            let blank = mod_platform::testing::with_mods(
+                vec![ModEntry::new("blank", Box::new(Blank))].into(),
+                || draw_hud_text(game),
+            );
+            assert!(blank[0].vertices.is_empty() && blank[1].vertices.is_empty());
+            assert!(
+                blank[2].vertices.len() < stock[2].vertices.len(),
+                "the bar stays, without its name"
+            );
+        }
+    });
+}
