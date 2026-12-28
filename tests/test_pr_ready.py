@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 
 from tools import lab, pr_ready
+from tools.ci.prepare_key import PREPARE_INPUTS
 from tests.environment import patched_environment
 
 PACKAGES = {"horizon-core": "crates/horizon-core", "horizon-client": "crates/horizon-client",
@@ -185,6 +186,7 @@ class GitChangedPathsTests(unittest.TestCase):
 
         vanilla_script = Path(pr_ready.__file__).resolve().parent / "ci/vanilla-data.sh"
         self.write("tools/ci/vanilla-data.sh", vanilla_script.read_text(encoding="utf-8"))
+        self.write("tools/ci/prepare_key.py", vanilla_script.with_name("prepare_key.py").read_text(encoding="utf-8"))
         self.write("tools/ci/preparation_step.py", "")
         version = lab.VERSION
         self.write("research-lock.json", json.dumps({"version": version}) + "\n")
@@ -196,7 +198,7 @@ class GitChangedPathsTests(unittest.TestCase):
         # Independent clean-checkout expectation matching the original git ls-files formula.
         clean_key = hashlib.sha256(
             subprocess.run(
-                ["git", "ls-files", "-s", "--", *pr_ready.PREPARE_INPUTS],
+                ["git", "ls-files", "-s", "--", *PREPARE_INPUTS],
                 cwd=self.root, capture_output=True, check=True,
             ).stdout
         ).hexdigest()[:16]
@@ -221,17 +223,20 @@ class GitChangedPathsTests(unittest.TestCase):
         manifest = subprocess.run(
             [bash, "-c",
              'set -euo pipefail; sha() { if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi; }; '
-             'cd "$1" && find . -type f ! -name ".manifest*" -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha | cut -c1-16',
+             'cd "$1"; { find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; '
+             'find . -type f -printf "mode %-59m  %p\\n" | LC_ALL=C sort -k 3; } | sha | cut -c1-16',
              "_", str(prepared)],
             capture_output=True, text=True, encoding="utf-8", check=True,
         ).stdout.strip()
         (prepared / ".manifest").write_text(manifest + "\n", encoding="utf-8", newline="\n")
         # Stub python3 blocks download-extras and prints the key computed by vanilla-data.sh.
         stub = bin_dir / "python3"
-        stub.write_text('#!/bin/sh\necho "MISS_KEY=$HORIZON_DIAGNOSTIC_EXPECTED_KEY"\nexit 42\n', encoding="utf-8", newline="\n")
+        stub.write_text('#!/bin/sh\n'
+                        'if [ "$1" = tools/ci/prepare_key.py ]; then exec "$TEST_PYTHON" "$@"; fi\n'
+                        'echo "MISS_KEY=$HORIZON_DIAGNOSTIC_EXPECTED_KEY"\nexit 42\n', encoding="utf-8", newline="\n")
         stub.chmod(0o755)
         env = dict(os.environ, HORIZON_PERSISTENT_CACHE="true", HORIZON_PREPARED_CACHE=str(cache),
-                   HORIZON_SHARED_SOURCE=str(source), RUNNER_TEMP=str(tmp), TEST_BIN=str(bin_dir))
+                   HORIZON_SHARED_SOURCE=str(source), RUNNER_TEMP=str(tmp), TEST_BIN=str(bin_dir), TEST_PYTHON=sys.executable)
         env.pop("HORIZON_PREPARE_KEY", None)
 
         def run_shell():
@@ -263,6 +268,28 @@ class GitChangedPathsTests(unittest.TestCase):
         # Clean control matches the legacy key and reuses the prepared cache.
         self.assertEqual(assert_matches_shell(True), clean_key)
 
+        # Hosted parity normalizes source mtimes after restoring the clean cache.
+        tracked = "crates/horizon-prepare/src/lib.rs"
+        lib_rs = self.root / tracked
+        with self.subTest(change="timestamp only"):
+            os.utime(lib_rs, (946684800, 946684800))
+            self.assertEqual(assert_matches_shell(True), clean_key)
+
+        # Neither index flag changes what the preparer reads from disk.
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", "--" + flag, tracked)
+                try:
+                    index = self.root / ".git/index"
+                    before = index.read_bytes()
+                    self.assertEqual(assert_matches_shell(True), clean_key)
+                    self.write(tracked, "pub const V: u32 = 2;\n")
+                    self.assertNotEqual(assert_matches_shell(False), clean_key)
+                    self.assertEqual(index.read_bytes(), before)
+                finally:
+                    self.git("update-index", "--no-" + flag, tracked)
+                    self.git("checkout", "--", tracked)
+
         # Unrelated and gitignored files keep the clean key and cache hit.
         self.write("docs/unrelated.md", "note\n")
         self.write("crates/horizon-prepare/ignored.tmp", "scratch\n")
@@ -271,7 +298,6 @@ class GitChangedPathsTests(unittest.TestCase):
         (self.root / "crates/horizon-prepare/ignored.tmp").unlink()
 
         # Unstaged edit must not report the v1 cache fresh.
-        lib_rs = self.root / "crates/horizon-prepare/src/lib.rs"
         self.write("crates/horizon-prepare/src/lib.rs", "pub const V: u32 = 2;\n")
         dirty_key = assert_matches_shell(False)
         self.assertNotEqual(dirty_key, clean_key)
@@ -282,7 +308,7 @@ class GitChangedPathsTests(unittest.TestCase):
         self.assertNotIn(staged_key, (clean_key, dirty_key))
         expected_staged = hashlib.sha256(
             subprocess.run(
-                ["git", "ls-files", "-s", "--", *pr_ready.PREPARE_INPUTS],
+                ["git", "ls-files", "-s", "--", *PREPARE_INPUTS],
                 cwd=self.root, capture_output=True, check=True,
             ).stdout
         ).hexdigest()[:16]
@@ -311,13 +337,13 @@ class GitChangedPathsTests(unittest.TestCase):
         deleted_key = assert_matches_shell(False)
         self.assertNotEqual(deleted_key, clean_key)
 
-        # Replacing a tracked file with a directory hits the non-regular branch in both scripts.
+        # Replacing a tracked file with a directory is distinct from deleting it.
         lib_rs.mkdir()
         dir_key = assert_matches_shell(False)
         self.assertNotIn(dir_key, (clean_key, deleted_key))
         lib_rs.rmdir()
 
-        # Replacing a tracked parent directory with a regular file matches bash's missing-path handling.
+        # Replacing a tracked parent directory with a regular file also hides the child.
         parent = lib_rs.parent
         parent.rmdir()
         parent.write_text("not a directory\n", encoding="utf-8", newline="\n")
