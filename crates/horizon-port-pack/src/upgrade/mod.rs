@@ -744,6 +744,7 @@ fn tectonic_overlay_selection(
                 let target = (PACK_FORMAT as i64, 0);
                 min <= target && target <= max
             });
+            conditional.insert(directory.to_owned());
             if active && selected.insert(directory.to_owned()) {
                 entries.push(entry.clone());
             }
@@ -780,16 +781,16 @@ fn tectonic_overlay_selection(
             };
             let condition_active = if flavor == "neoforge" {
                 match declaration.get("neoforge:conditions") {
-                    Some(Value::Array(conditions)) => conditions
-                        .iter()
-                        .all(|condition| tectonic_condition(condition, config, loaded_mods)),
+                    Some(Value::Array(conditions)) => conditions.iter().all(|condition| {
+                        tectonic_condition(condition, config, loaded_mods) == Some(true)
+                    }),
                     Some(_) => false,
                     None => true,
                 }
             } else {
-                declaration
-                    .get("condition")
-                    .is_none_or(|condition| tectonic_condition(condition, config, loaded_mods))
+                declaration.get("condition").is_none_or(|condition| {
+                    tectonic_condition(condition, config, loaded_mods) == Some(true)
+                })
             };
             let active = format_active && condition_active;
             if active && selected.insert(directory.to_owned()) {
@@ -817,9 +818,11 @@ fn tectonic_overlay_selection(
     }
     files.insert("pack.mcmeta".into(), pretty(&metadata));
     files.retain(|path, _| {
-        conditional.iter().all(|directory| {
-            !path.starts_with(&format!("{directory}/")) || selected.contains(directory)
-        })
+        conditional
+            .iter()
+            .filter(|directory| path.starts_with(&format!("{directory}/")))
+            .max_by_key(|directory| directory.len())
+            .is_none_or(|directory| selected.contains(directory))
     });
     Ok((files, skipped.into_iter().collect()))
 }
@@ -839,53 +842,76 @@ fn tectonic_condition(
     condition: &Value,
     config: Option<&Value>,
     loaded_mods: &BTreeSet<String>,
-) -> bool {
+) -> Option<bool> {
     let kind = condition
         .get("type")
         .or_else(|| condition.get("condition"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+        .and_then(Value::as_str)?;
     let loaded = |id: &str| loaded_mods.contains(&id.to_ascii_lowercase());
     match kind {
-        "neoforge:mod_loaded" => condition
-            .get("modid")
-            .and_then(Value::as_str)
-            .is_some_and(loaded),
+        "neoforge:mod_loaded" => condition.get("modid").and_then(Value::as_str).map(loaded),
         "fabric:all_mods_loaded" => condition
             .get("values")
             .and_then(Value::as_array)
             .and_then(|values| values.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-            .is_some_and(|values| values.iter().all(|id| loaded(id))),
+            .map(|values| values.iter().all(|id| loaded(id))),
         "fabric:any_mods_loaded" => condition
             .get("values")
             .and_then(Value::as_array)
             .and_then(|values| values.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-            .is_some_and(|values| values.iter().any(|id| loaded(id))),
+            .map(|values| values.iter().any(|id| loaded(id))),
         "tectonic:config" => condition
             .get("key")
             .and_then(Value::as_str)
-            .is_some_and(|key| tectonic_config_flag(config, key)),
+            .map(|key| tectonic_config_flag(config, key)),
         "neoforge:and" | "fabric:and" => condition
             .get("values")
             .and_then(Value::as_array)
-            .is_some_and(|values| {
-                values
-                    .iter()
-                    .all(|value| tectonic_condition(value, config, loaded_mods))
-            }),
+            .and_then(|values| all_tectonic_conditions(values, config, loaded_mods)),
         "neoforge:or" | "fabric:or" => condition
             .get("values")
             .and_then(Value::as_array)
-            .is_some_and(|values| {
-                values
-                    .iter()
-                    .any(|value| tectonic_condition(value, config, loaded_mods))
-            }),
+            .and_then(|values| any_tectonic_conditions(values, config, loaded_mods)),
         "neoforge:not" | "fabric:not" => condition
             .get("value")
-            .is_some_and(|value| !tectonic_condition(value, config, loaded_mods)),
-        _ => false,
+            .and_then(|value| tectonic_condition(value, config, loaded_mods))
+            .map(|value| !value),
+        _ => None,
     }
+}
+
+fn all_tectonic_conditions(
+    conditions: &[Value],
+    config: Option<&Value>,
+    loaded_mods: &BTreeSet<String>,
+) -> Option<bool> {
+    let mut unsupported = false;
+    let mut all = true;
+    for condition in conditions {
+        match tectonic_condition(condition, config, loaded_mods) {
+            Some(false) => all = false,
+            Some(true) => {}
+            None => unsupported = true,
+        }
+    }
+    (!unsupported).then_some(all)
+}
+
+fn any_tectonic_conditions(
+    conditions: &[Value],
+    config: Option<&Value>,
+    loaded_mods: &BTreeSet<String>,
+) -> Option<bool> {
+    let mut unsupported = false;
+    let mut any = false;
+    for condition in conditions {
+        match tectonic_condition(condition, config, loaded_mods) {
+            Some(true) => any = true,
+            Some(false) => {}
+            None => unsupported = true,
+        }
+    }
+    (!unsupported).then_some(any)
 }
 
 fn tectonic_config_flag(config: Option<&Value>, key: &str) -> bool {
@@ -1083,6 +1109,17 @@ mod tests {
             json!({"type": "minecraft:noise", "noise": "minecraft:erosion", "shift_x": "minecraft:shift_x",
                 "shift_z": "minecraft:shift_z", "xz_scale": 0.25, "y_scale": 0.0})
         );
+    }
+
+    #[test]
+    fn density_add_keeps_operands_when_input_is_already_in_target_format() {
+        let target = json!({
+            "type": "minecraft:add",
+            "left": 1,
+            "right": 2
+        });
+        let (v, _) = up("data/x/worldgen/density_function/f.json", target.clone());
+        assert_eq!(v, target);
     }
 
     #[test]
@@ -1292,6 +1329,42 @@ mod tests {
         let density: Value =
             serde_json::from_slice(&out["data/x/worldgen/density_function/f.json"]).unwrap();
         assert_eq!(density["noise"], "tectonic:parameter/continentalness");
+    }
+
+    #[test]
+    fn active_nested_overlay_survives_an_inactive_parent_overlay() {
+        let files = BTreeMap::from([
+            (
+                "pack.mcmeta".to_owned(),
+                br#"{"pack":{"pack_format":121},"overlays":{"entries":[{"directory":"outer/inner","formats":[1,999]}]},"neoforge:overlays":{"entries":[
+                    {"directory":"outer","neoforge:conditions":[{"type":"neoforge:mod_loaded","modid":"missing"}]}
+                ]}}"#.to_vec(),
+            ),
+            ("outer/parent.json".to_owned(), b"true".to_vec()),
+            ("outer/inner/child.json".to_owned(), b"true".to_vec()),
+        ]);
+        let (selected, _) = tectonic_overlay_selection(files, None, &BTreeSet::new()).unwrap();
+        assert!(!selected.contains_key("outer/parent.json"));
+        assert!(selected.contains_key("outer/inner/child.json"));
+    }
+
+    #[test]
+    fn unsupported_condition_stays_inactive_under_negation() {
+        let files = BTreeMap::from([
+            (
+                "pack.mcmeta".to_owned(),
+                br#"{"pack":{"pack_format":121},"fabric:overlays":{"entries":[
+                    {"directory":"unknown","condition":{"condition":"fabric:not","value":{"condition":"fabric:and","values":[
+                        {"condition":"fabric:any_mods_loaded","values":["missing"]},{"condition":"fabric:unknown"}
+                    ]}}}
+                ]}}"#.to_vec(),
+            ),
+            ("unknown/marker.json".to_owned(), b"true".to_vec()),
+        ]);
+        let (selected, skipped) =
+            tectonic_overlay_selection(files, None, &BTreeSet::new()).unwrap();
+        assert!(!selected.contains_key("unknown/marker.json"));
+        assert!(!skipped.is_empty());
     }
 
     /// A world pack's 1.21.1 `lithostitched:weighted_selector` (Regions
