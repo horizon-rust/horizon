@@ -907,12 +907,6 @@ fn update_off(name: &str, why: &str) -> String {
     )
 }
 
-pub fn trial_worlds(worlds: &[String]) -> String {
-    trf("These worlds use mods that the build may leave out. Opening a world without them can permanently remove their blocks and items. Back up first: {worlds}.",
-        &[("worlds",&worlds.join(", "))],
-    )
-}
-
 /// Said under an update's summary when worlds were saved with a mod it switches off.
 pub fn update_worlds(worlds: &[String]) -> String {
     let named = list(worlds.iter().map(|world| format!("“{world}”")));
@@ -1093,6 +1087,30 @@ pub fn worlds_at_stake_grouped(mods: &[String], build: &str, world: &str) -> Str
         &[("mods", &named), ("build", build)],
     );
     format!("{headline}\n{}", worlds_body_grouped(&named, world))
+}
+
+/// The worlds saved with mods that the build after a failed start goes on without. Not all of
+/// those misfit: some are only left out to find what stopped the game.
+pub(super) fn worlds_after_failed_start(saved: &[(&crate::worlds::World, Vec<String>)]) -> String {
+    let mut ids: Vec<&String> = saved.iter().flat_map(|(_, mods)| mods).collect();
+    ids.sort();
+    ids.dedup();
+    let mut lines = vec![tr("The game failed to start.").to_owned()];
+    if let [id] = ids[..] {
+        let worlds: Vec<String> = saved.iter().map(|(world, _)| world.name.clone()).collect();
+        lines.push(trf(
+            "The game will be built without {mod}, which stays installed.",
+            &[("mod", id)],
+        ));
+        lines.push(worlds_body(id, &worlds));
+    } else {
+        lines.extend(saved.iter().map(|(world, mods)| match &mods[..] {
+            [id] => worlds_body(id, std::slice::from_ref(&world.name)),
+            _ => worlds_body_grouped(&list(mods.iter().cloned()), &world.name),
+        }));
+        lines.push(tr("The game will be built without them; they stay installed.").to_owned());
+    }
+    lines.join("\n")
 }
 
 /// The one world saved with `mods`, and what opening it without them does.

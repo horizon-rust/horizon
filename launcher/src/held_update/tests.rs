@@ -903,15 +903,16 @@ fn a_trial_patch_keeps_the_old_build_until_the_player_decides() {
     let State::Ask(check) = settle_with(found).pop().unwrap().state else {
         panic!("moved without asking")
     };
-    assert_eq!(world_names(&check.worlds), ["Hollow Hills"]);
+    assert_eq!(check.worlds, [], "no backup for a mod that is only tried");
     stay("modded", NOV_22).unwrap();
     assert!(matches!(settle_with(found)[0].state, State::Stayed(_)));
     assert_eq!(plays("modded"), NOV_21);
 }
 
 #[test]
-fn even_a_successful_trial_backs_up_the_world_before_switching() {
-    let Some(root) = own_home("even_a_successful_trial_backs_up_the_world_before_switching") else {
+fn an_update_asks_about_a_tried_mod_only_when_the_build_dropped_it() {
+    let Some(root) = own_home("an_update_asks_about_a_tried_mod_only_when_the_build_dropped_it")
+    else {
         return;
     };
     let home = two_instances(&root);
@@ -930,28 +931,36 @@ fn even_a_successful_trial_backs_up_the_world_before_switching() {
     let dir = backend::version_dir(built);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(backend::COMPLETE), "").unwrap();
-    fs::write(dir.join("native-mods.json"), r#"{"mods":[],"left_out":[]}"#).unwrap();
     let after = NativeAfter {
         home: tempfile::tempdir().unwrap(),
         mods: Vec::new(),
     };
-    if let Some(check) = plan.for_native() {
-        switch_native_with(
-            &was,
-            &check,
-            &after,
-            &BackUp::Ask,
-            built,
-            |_, mods, before| before(mods),
-        )
-        .unwrap();
-    } else {
-        play_native(&was, built).unwrap();
-    }
-    assert_eq!(
-        instances::find("modded").unwrap().version.as_deref(),
-        Some(built)
-    );
+    let check = plan.for_native().unwrap();
+    let switch = |record: &str, agreed: &BackUp| {
+        fs::write(dir.join("native-mods.json"), record).unwrap();
+        switch_native_with(&was, &check, &after, agreed, built, |_, mods, before| {
+            before(mods)
+        })
+    };
+    // Left out of the build, with a world the build didn't ask about.
+    let dropped = r#"{"mods":[],"left_out":[{"id":"ores"}]}"#;
+    assert_eq!(switch(dropped, &BackUp::Ask), Err(changed().into()));
+    assert_eq!(plays("modded"), NOV_21);
+    assert!(!home.join("backups").exists());
+    // Nothing was left out.
+    switch(r#"{"mods":[],"left_out":[]}"#, &BackUp::Ask).unwrap();
+    let now = instances::find("modded").unwrap();
+    assert_eq!(now.version.as_deref(), Some(built));
+    assert!(!home.join("backups").exists());
+    // Left out, and the player agreed.
+    instances::edit("modded", |meta| {
+        meta.version = was.version.clone();
+        meta.held = was.held.clone();
+    })
+    .unwrap();
+    let worlds = worlds::list(&home);
+    let agreed = BackUp::shown(&[(&worlds[0], vec!["ores".into()])]);
+    switch(dropped, &agreed).unwrap();
     assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
 }
 

@@ -314,11 +314,7 @@ impl Launcher {
         }
         if !worlds.is_empty() {
             notes = notes.child(note(
-                if check.is_some_and(|c| !c.mods.trials.is_empty()) {
-                    native_mods::fit::trial_worlds(&held_update::world_names(worlds))
-                } else {
-                    native_mods::fit::update_worlds(&held_update::world_names(worlds))
-                },
+                native_mods::fit::update_worlds(&held_update::world_names(worlds)),
                 t.warn,
             ));
         }

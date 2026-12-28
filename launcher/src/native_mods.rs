@@ -2779,37 +2779,6 @@ fn guard_worlds(
     Ok(())
 }
 
-/// A manual build can also move an instance to a new base. Hold the
-/// switch for the same backup choice even if every trial compiled.
-fn guard_trials(
-    home: &Path,
-    record: &serde_json::Value,
-    base: &str,
-    back_up: &BackUp,
-    progress: &impl Fn(Step),
-) -> Result<(), Failed> {
-    let trials: Vec<_> = record["mods"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m["trial"] == true)
-        .map(|m| LeftOut {
-            id: m["id"].as_str().unwrap_or_default().into(),
-            version: m["version"].as_str().unwrap_or_default().into(),
-            why: Why::OtherVersion,
-        })
-        .collect();
-    if trials.is_empty() {
-        return Ok(());
-    }
-    guard_worlds(home, &trials, &[], base, back_up, progress).map_err(|mut stop| {
-        if let Failed::Worlds(stake) = &mut stop {
-            stake.text = fit::trial_worlds(&stake.worlds);
-        }
-        stop
-    })
-}
-
 /// [`guard_worlds`] for a build kept from earlier, perhaps from another instance: what it left out
 /// (`kept`) is switched off here too, so the worlds of this instance are asked about unless this
 /// build already did, for the mods in `asked`.
@@ -3060,12 +3029,13 @@ fn pipeline(
     if let Some(retry) = options.back_up.recovery() {
         let left = retry.exclusions(origin, &digests)?;
         if options.skip.is_empty() && !left.is_empty() {
-            return Err(leave_out(
-                left,
-                tr("The game failed to start."),
-                false,
-                origin,
-            ));
+            let mut stop = leave_out(left, tr("The game failed to start."), false, origin);
+            if let (Failed::Worlds(stake), Some(home)) = (&mut stop, options.worlds) {
+                let worlds = crate::worlds::list(home);
+                let saved = crate::worlds::saved_with(&worlds, &stake.mods);
+                stake.text = fit::worlds_after_failed_start(&saved);
+            }
+            return Err(stop);
         }
     }
     let mut projects = Vec::with_capacity(mods.len());
@@ -3972,14 +3942,6 @@ pub fn build_then<R>(
             },
             &progress,
         )
-        .and_then(|built| {
-            if switch.is_none() && installed && caller == Caller::Window {
-                let record = crate::native_status::record(&built.version)
-                    .ok_or_else(|| Failed::Other(crate::held_update::changed().into()))?;
-                guard_trials(&instance.home, &record, base, &back_up, &progress)?;
-            }
-            Ok(built)
-        })
         .map_err(|failed| match failed {
             // "Stay" keeps the build the instance plays now.
             Failed::Worlds(stake) => Failed::Worlds(Box::new(AtStake {
@@ -5205,20 +5167,85 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_successful_manual_trial_still_offers_and_makes_the_backup() {
+    fn only_a_trial_dropped_after_a_failed_start_asks_about_its_worlds() {
+        if !in_own_home(
+            "native_mods::tests::only_a_trial_dropped_after_a_failed_start_asks_about_its_worlds",
+        ) {
+            return;
+        }
         let _guard = scratch_state();
-        let home = dir("manual-trial");
-        save_world(&home, "Lake", "map");
-        let record = serde_json::json!({"mods":[{"id":"map","version":"1","trial":true},{"id":"extra","version":"1"}]});
-        let start = |answer| guard_trials(&home, &record, "next", answer, &|_| {});
-        let Err(Failed::Worlds(stake)) = start(&BackUp::Ask) else {
-            panic!("trial switched without asking")
+        let _offline = Operation::with(Err("offline".into()));
+        backend::Settings::load().allow_native_mods().unwrap();
+        trust_native_code();
+        let base = "developer-tried";
+        let unused = LeftOut {
+            id: "earshot".into(),
+            version: "0.3.0".into(),
+            why: isolate::Why::OtherVersion,
         };
-        assert_eq!(stake.mods, ["map"]);
-        assert!(stake.text.contains("may leave out"));
-        assert!(!home.join("backups").exists());
-        start(&stake.agreed).unwrap();
-        assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
+        let (folder, version) = kept_build(base, &unused);
+        let instance = instances::selected();
+        fs::create_dir_all(instance.home.join(INSTALLED)).unwrap();
+        install_hmod(&folder.join("earshot"), &instance.home, "earshot", "");
+        crate::browser::java::set_enabled(&instance.home, "earshot", true).unwrap();
+        let sha = crate::native_status::digest_of_mod(&instance.home, "earshot").unwrap();
+        // The kept build has the mod, as one that was only tried.
+        let record = serde_json::json!({
+            "base": base, "horizon": A, "target": "client", "rules": RULES,
+            "external_source": false, "trial_build": true, "left_out": [],
+            "mods": [{"id": "earshot", "version": "0.3.0", "sha256": sha, "trial": true}],
+        });
+        fs::write(
+            backend::version_dir(&version).join("native-mods.json"),
+            record.to_string(),
+        )
+        .unwrap();
+        save_world(&instance.home, "Lake", "earshot");
+        let build = |instance: &Instance, back_up| {
+            trust_native_code();
+            build_installed(
+                base,
+                instance,
+                None,
+                Asked {
+                    caller: Caller::Window,
+                    back_up,
+                    diagnostics: Diagnostics::default(),
+                },
+                |_| {},
+                |_| false,
+            )
+        };
+        // Nothing is left out: no question, no backup, and the instance plays the build.
+        assert_eq!(build(&instance, BackUp::Ask).unwrap(), version);
+        let backups = instance.home.join("backups");
+        assert!(!backups.exists());
+        let played = instances::find_id(&instance.id).unwrap();
+        assert_eq!(played.version.as_deref(), Some(&*version));
+
+        // The game refuses the mod at startup: the retry without it asks before it builds or
+        // moves the instance.
+        let failed = Recovery::read(&played.id, &version, &record, Some("earshot")).unwrap();
+        let Err(Failed::Worlds(stake)) = build(&played, failed.retry().1) else {
+            panic!("the mod was dropped without asking")
+        };
+        assert_eq!(stake.mods, ["earshot"]);
+        assert_eq!(stake.worlds, ["Lake"]);
+        assert!(
+            stake.text.contains("built without earshot") && stake.text.contains("“Lake”"),
+            "{}",
+            stake.text
+        );
+        assert!(!backups.exists());
+        let now = instances::find_id(&played.id).unwrap();
+        assert_eq!(now.version, played.version);
+        // Agreed: backed up before the build goes on, which here ends for want of the network.
+        assert!(!matches!(
+            build(&played, stake.agreed),
+            Err(Failed::Worlds(_))
+        ));
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
