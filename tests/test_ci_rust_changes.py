@@ -392,9 +392,11 @@ def macos_modules():
 def platform_in_file(root, path):
     """Run the same extended expression as the workflow, also on untracked fixtures."""
     result = subprocess.run(["git", "grep", "--no-index", "-qE", "-e", PLATFORM_CODE, "--", path], cwd=root)
-    if result.returncode != 1:  # no match
-        result.check_returncode()
-    return result.returncode == 0
+    # --no-index also returns 1 for a path that disappeared between scans.
+    if result.returncode == 1 and (root / path).is_file():
+        return False
+    result.check_returncode()
+    return True
 
 
 class ModApiSelectionTests(unittest.TestCase):
