@@ -3565,7 +3565,8 @@ mod tests {
     }
 
     fn probe_account() -> Arc<AuthSession> {
-        let json = r#"{"name":"Probe","uuid":"00000000000000000000000000000001","access_token":"none"}"#;
+        let json =
+            r#"{"name":"Probe","uuid":"00000000000000000000000000000001","access_token":"none"}"#;
         Arc::new(AuthSession::parse(json).unwrap())
     }
 

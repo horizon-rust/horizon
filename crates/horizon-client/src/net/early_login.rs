@@ -25,10 +25,7 @@ const HELD_FOR: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
 
 /// A login's outcome, and the release it was a guess for (`login_once`'s `guess`).
-pub(super) type Finished = (
-    Result<LoginAttempt, Reason>,
-    Option<Option<ServerVersion>>,
-);
+pub(super) type Finished = (Result<LoginAttempt, Reason>, Option<Option<ServerVersion>>);
 
 enum State {
     Running,
@@ -93,11 +90,7 @@ pub fn start(
 
 /// [`EarlyLogin::start`], held for `held_for`.
 #[cfg(test)]
-pub(super) fn start_held(
-    address: &str,
-    auth: Arc<AuthSession>,
-    held_for: Duration,
-) -> EarlyLogin {
+pub(super) fn start_held(address: &str, auth: Arc<AuthSession>, held_for: Duration) -> EarlyLogin {
     EarlyLogin::start(address, auth, Language::new, held_for).unwrap()
 }
 
@@ -177,7 +170,10 @@ impl EarlyLogin {
             for receipt in self.events.take_turn() {
                 let _ = send.send(receipt.into_parts().0);
             }
-            reached.store(self.shared.reached.load(Ordering::Acquire), Ordering::Release);
+            reached.store(
+                self.shared.reached.load(Ordering::Acquire),
+                Ordering::Release,
+            );
             if cancelled.load(Ordering::Acquire) {
                 return None;
             }
