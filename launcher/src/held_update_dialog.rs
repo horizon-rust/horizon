@@ -612,7 +612,7 @@ fn hollow_hills() -> horizon_launcher::worlds::World {
         version: None,
         size: 0,
         icon: None,
-        mods: Vec::new(),
+        mods: vec!["deep-caves".into(), "lanterns".into()],
     }
 }
 
