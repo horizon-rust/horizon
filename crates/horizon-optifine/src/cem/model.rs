@@ -483,7 +483,12 @@ fn bone(def: &(impl Def + ?Sized), size: [f32; 2], bake: &mut Bake) -> Bone {
         if !bake.spend(1 + text_cost(name)) {
             break;
         }
-        if let Some(at) = nums::<3>(Some(v), bake) {
+        let at = nums::<3>(Some(v), bake);
+        // An offset written as text that didn't fit was read as zeros.
+        if bake.cut {
+            break;
+        }
+        if let Some(at) = at {
             attachments.push((name.clone(), std::array::from_fn(|i| sign(i) * at[i])));
         }
     }
@@ -1183,6 +1188,30 @@ mod tests {
             assert_eq!(model.warnings.len(), 1);
             // A part they leave no room for is left out, not emptied.
             assert!(model.parts.iter().all(|p| p.bone.quads.len() == 6));
+        }
+    }
+
+    /// An offset only part of which could be paid for would sit at the wrong place.
+    #[test]
+    fn an_attachment_whose_offset_does_not_fit_is_left_out() {
+        // The head costs three and its box two; its submodel a key and its bone, the
+        // attachment itself two, and its three numbers one each.
+        let after = |left: usize| {
+            let empty = vec!["{}"; MAX_NODES - left - 3].join(",");
+            let model = parse(&format!(
+                r#"{{"models": [{{"part": "body", "submodels": [{empty}]}},
+                    {{"part": "head",
+                      "boxes": [{{"coordinates": [0, 0, 0, 1, 1, 1], "uvUp": [0, 0, 1, 1]}}],
+                      "submodels": [{{"attachments": {{"item": ["1", "2", "3"]}}}}]}}]}}"#
+            ));
+            (
+                model.parts[1].bone.children[0].attachments.clone(),
+                model.warnings.len(),
+            )
+        };
+        assert_eq!(after(12), (vec![("item".to_owned(), [1.0, 2.0, 3.0])], 0));
+        for left in [9, 10, 11] {
+            assert_eq!(after(left), (vec![], 1), "{left}");
         }
     }
 
