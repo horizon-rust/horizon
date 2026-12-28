@@ -338,6 +338,21 @@ impl Mob {
         }
         q
     }
+    fn path_search_ready(&self, w: &MobWorld) -> bool {
+        if self.navigation_position().y < f64::from(w.world.bottom_y()) {
+            return false;
+        }
+        self.can_update_path()
+    }
+
+    fn path_finder<'a, 'w>(&self, w: &'a MobWorld<'w>, body: &'a PathMob) -> (Finder<'a, 'w>, i32) {
+        let nav = &self.ai.nav;
+        let max_visited = (nav.max_visited_nodes as f32 * nav.max_visited_multiplier) as i32;
+        let finder =
+            Finder::new(w, body, nav.evaluator()).horizontal_step_cost(nav.horizontal_step_cost);
+        (finder, max_visited)
+    }
+
     fn create_path_raw_found(
         &mut self,
         w: &MobWorld,
@@ -345,10 +360,7 @@ impl Mob {
         reach: i32,
         max_len: f32,
     ) -> FoundPath {
-        if targets.is_empty()
-            || self.navigation_position().y < f64::from(w.world.bottom_y())
-            || !self.can_update_path()
-        {
+        if targets.is_empty() || !self.path_search_ready(w) {
             return FoundPath::None;
         }
         if let (Some(path), Some(tp)) = (&self.ai.nav.path, self.ai.nav.target_pos)
@@ -358,13 +370,10 @@ impl Mob {
             return FoundPath::ReuseCurrent;
         }
         let pm = self.path_mob(w.attributes, w.difficulty.id);
-        let max_visited =
-            (self.ai.nav.max_visited_nodes as f32 * self.ai.nav.max_visited_multiplier) as i32;
-        let evaluator = self.ai.nav.evaluator();
-        let finder = Finder::new(w, &pm, evaluator)
-            .horizontal_step_cost(self.ai.nav.horizontal_step_cost)
-            .with_random(&mut self.random);
-        let path = finder.find(targets, max_len, reach, max_visited);
+        let (finder, max_visited) = self.path_finder(w, &pm);
+        let path = finder
+            .with_random(&mut self.random)
+            .find(targets, max_len, reach, max_visited);
         if let Some(p) = &path {
             self.ai.nav.target_pos = Some(p.target);
             self.ai.nav.reach_range = reach;
@@ -388,24 +397,49 @@ impl Mob {
             FoundPath::New(p) => Some(p),
         }
     }
-    fn create_path_to_found(&mut self, w: &MobWorld, mut p: [i32; 3], reach: i32) -> FoundPath {
-        match self.ai.nav.kind {
-            NavKind::Ground | NavKind::WallClimber => {
-                if !w.world.loaded(p[0], p[2]) {
-                    return FoundPath::None;
-                }
-                if self.ai.nav.kind == NavKind::WallClimber {
-                    self.ai.nav.climb_to = Some(p);
-                }
-                if !self.ai.nav.below_surface {
-                    p = self.surface_position(w, p);
-                }
+    fn path_target(&self, w: &MobWorld, p: [i32; 3]) -> Option<[i32; 3]> {
+        if matches!(self.ai.nav.kind, NavKind::Ground | NavKind::WallClimber) {
+            if !w.world.loaded(p[0], p[2]) {
+                return None;
             }
-            _ => {}
+            if !self.ai.nav.below_surface {
+                return Some(self.surface_position(w, p));
+            }
+        }
+        Some(p)
+    }
+
+    fn create_path_to_found(&mut self, w: &MobWorld, p: [i32; 3], reach: i32) -> FoundPath {
+        let Some(target) = self.path_target(w, p) else {
+            return FoundPath::None;
+        };
+        if self.ai.nav.kind == NavKind::WallClimber {
+            self.ai.nav.climb_to = Some(p);
         }
         let max = self.max_path_length();
-        self.create_path_raw_found(w, &[p], reach, max)
+        self.create_path_raw_found(w, &[target], reach, max)
     }
+
+    /// A mod's independent search. Reusing the running path could answer a
+    /// different reach or return the mod's own supplied nodes. In particular,
+    /// do not change a wall climber's aim, the recompute target or the stuck
+    /// timer, and let a small flyer try starts on a copy of its random stream.
+    pub fn preview_path_to(&self, w: &MobWorld, p: [i32; 3], reach: i32) -> Option<Path> {
+        let target = self.path_target(w, p)?;
+        if !self.path_search_ready(w) {
+            return None;
+        }
+        let body = self.path_mob(w.attributes, w.difficulty.id);
+        let (finder, max_visited) = self.path_finder(w, &body);
+        let mut random = self.random.clone();
+        finder.with_random(&mut random).find(
+            &[target],
+            self.max_path_length(),
+            reach,
+            max_visited.min(4096),
+        )
+    }
+
     /// PathNavigation.createPath(BlockPos, reach) with the ground surface search.
     pub fn create_path_to(&mut self, w: &MobWorld, p: [i32; 3], reach: i32) -> Option<Path> {
         match self.create_path_to_found(w, p, reach) {

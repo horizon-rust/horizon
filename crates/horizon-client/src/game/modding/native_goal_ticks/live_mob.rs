@@ -4,7 +4,7 @@
 //! snapshot is intentionally not accepted: it cannot answer these reads.
 use super::{GoalCx, Resolved};
 use crate::mobs::{self, Mob};
-use mod_api::{LivingRef, MobGoalEntry, MobRef, PathType, RaidRef};
+use mod_api::{LivingRef, MobGoalEntry, MobPath, MobRef, PathQueryError, PathType, RaidRef};
 
 impl GoalCx<'_, '_> {
     fn live_mob(&self, mob: MobRef) -> Option<&Mob> {
@@ -43,6 +43,25 @@ impl GoalCx<'_, '_> {
                 })
                 .collect(),
         )
+    }
+
+    pub(super) fn r_mob_find_path(
+        &self,
+        mob: MobRef,
+        target: [i32; 3],
+        reach: i32,
+    ) -> Result<Option<MobPath>, PathQueryError> {
+        let mob = self.live_mob(mob).ok_or(PathQueryError::Unavailable)?;
+        let host = self.w.goal_host.ok_or(PathQueryError::Unavailable)?;
+        super::super::native_mob_navigation::find_path(host, mob, self.w, target, reach)
+    }
+
+    pub(super) fn r_mob_current_path(
+        &self,
+        mob: MobRef,
+    ) -> Result<Option<MobPath>, PathQueryError> {
+        let mob = self.live_mob(mob).ok_or(PathQueryError::Unavailable)?;
+        super::super::native_mob_navigation::path_snapshot(mob.ai.nav.path.as_ref())
     }
 
     pub(super) fn r_mob_is_done(&self, mob: MobRef) -> Option<bool> {
