@@ -245,7 +245,9 @@ pub(super) fn changed(
     keep_on_disk: bool,
 ) -> Option<Option<ServerVersion>> {
     SEEN.lock().unwrap().remove(address);
-    keep(address, None);
+    if keep_on_disk {
+        keep(address, None);
+    }
     let version = older_server(address, keep_on_disk);
     (version != used).then_some(version)
 }
