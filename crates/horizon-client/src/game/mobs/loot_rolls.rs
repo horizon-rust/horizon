@@ -203,7 +203,14 @@ impl Game<'_> {
             keep_empty,
         } = kill;
         // LootCommand.dropKillLoot supplies the selected live entity as THIS_ENTITY.
-        let live_target = self.death_loot_entity(target);
+        let mut live_target = self.death_loot_entity(target);
+        // ContextNbtProvider.EntitySource reads the current entity, including
+        // edits since summon. Save it once for the roll if a modifier may ask.
+        if let Some(entity) = &mut live_target
+            && world_items!(self).loot_may_copy_data(table)
+        {
+            entity.nbt = self.entity_tag_to_compare(target);
+        }
         let loot = live_target.as_ref().and_then(|_| {
             horizon_client::structure_blocks::loot_data(
                 &self.options.resources,
@@ -215,7 +222,8 @@ impl Game<'_> {
             loot.as_ref()
                 .is_some_and(|data| data.entity_matches(predicate, Some(entity)))
         };
-        let live_target = live_target.as_ref().filter(|_| loot.is_some());
+        // Only predicates need the matcher. Copy functions use the target directly.
+        let live_target = live_target.as_ref();
         // The listeners get the game, so the roll holds its own share of the items.
         let listened = self
             .server_items
