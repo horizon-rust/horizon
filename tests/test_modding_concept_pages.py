@@ -167,6 +167,11 @@ class ConceptPages(unittest.TestCase):
 
     def test_file_directives_use_the_first_argument_and_the_original_path(self):
         (self.src / "example.rs").write_text("// ANCHOR: demo\n// ANCHOR_END: demo\n")
+        (self.src / "folder").mkdir()
+        pages.validate("{{#include folder/../example.rs:demo}}", "chapter.md", self.src, {})
+        for prefix in ("example.rs/..", "folder/missing/../..", "missing/../folder/.."):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(AssertionError, "missing include"):
+                pages.validate("{{#include " + prefix + "/example.rs}}", "chapter.md", self.src, {})
         for directive in ("include example.rs:demo extra", "rustdoc_include example.rs:1:2 extra",
                           "playground example.rs editable no_run", "playpen example.rs ignore"):
             with self.subTest(directive=directive):

@@ -347,12 +347,14 @@ def validate(text, path, src, contents):
             name, _, selector = name.partition(":")
             anchor = selector.partition(":")[0]
         target = (src / path).parent / name
-        # Check containment after following symlinks, but require the path
-        # mdBook opens to exist even when it contains a missing/.. segment.
         resolved = target.resolve()
         if not resolved.is_relative_to(src) and not (src == SRC and resolved in EXCERPTS):
             raise AssertionError(f"{path}: include outside the book {name}")
-        assert target.is_file(), f"{path}: missing include {name}"
+        # Windows folds directory/.. before asking the filesystem. Check the
+        # directory it skipped so the same include also opens on Linux.
+        skipped = (p.parent for p in target.parents if p.name == "..")
+        if not all(directory.is_dir() for directory in skipped) or not target.is_file():
+            raise AssertionError(f"{path}: missing include {name}")
         if anchor and not anchor[0].isdigit():
             source = target.read_text(encoding="utf-8")
             assert f"ANCHOR: {anchor}" in source, f"{path}: missing include anchor {anchor}"
