@@ -102,10 +102,6 @@ fn gl_window_space(pack: &str) -> Option<GlWindow> {
             "vec4 hz_gl_frag_coord; bool hz_set_frag_coord(); \
              bool hz_frag_coord_set = hz_set_frag_coord();\n",
         );
-        let mutation = std::env::var("HZ_MUT").unwrap_or_default();
-        if mutation == "missing" || mutation == "late" {
-            out.before = "vec4 hz_gl_frag_coord;\n".into();
-        }
         out.after.push_str(SCREEN_HEIGHT);
         out.after.push_str(
             "bool hz_set_frag_coord() { hz_gl_frag_coord = \
@@ -995,9 +991,7 @@ fn rewrite(
         if let Some(gl) = gl_window_space(&pack) {
             let (before, pack, after) = (gl.before, gl.code, gl.after);
             let mut code = format!("{}{before}{pack}{after}", &out[..pack_start]);
-            let late = std::env::var("HZ_MUT").as_deref() == Ok("late");
-            let setup = if late { "hz_set_frag_coord(); " } else { "" };
-            writeln!(code, "void main() {{ {setup}hz_main(); }}").unwrap();
+            writeln!(code, "void main() {{ hz_main(); }}").unwrap();
             return Ok(code);
         }
         return Ok(out);
