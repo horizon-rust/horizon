@@ -882,3 +882,27 @@ fn an_update_is_only_for_the_instance_as_it_was() {
     fs::remove_dir_all(&was.home).unwrap();
     assert!(unchanged(&was).is_err());
 }
+
+#[test]
+fn a_trial_patch_keeps_the_old_build_until_the_player_decides() {
+    let Some(root) = own_home("a_trial_patch_keeps_the_old_build_until_the_player_decides") else {
+        return;
+    };
+    let home = two_instances(&root);
+    publish(NOV_22);
+    world(&home, "hills", "Hollow Hills");
+    let found = |_: &Path, _: &str| {
+        Ok(Mods {
+            total: 1,
+            trials: vec![("ores".into(), "1".into())],
+            ..Mods::default()
+        })
+    };
+    let State::Ask(check) = settle_with(found).pop().unwrap().state else {
+        panic!("moved without asking")
+    };
+    assert_eq!(world_names(&check.worlds), ["Hollow Hills"]);
+    stay("modded", NOV_22).unwrap();
+    assert!(matches!(settle_with(found)[0].state, State::Stayed(_)));
+    assert_eq!(plays("modded"), NOV_21);
+}

@@ -2489,6 +2489,7 @@ fn judge_all(
     let mut surface: Option<std::rc::Rc<mod_surface::Surface>> = None;
     let mut game_fingerprints: Option<std::rc::Rc<std::collections::BTreeMap<String, String>>> =
         None;
+    let mut patches = sdk_cache::Patches::default();
     let mut verdicts = Vec::new();
     for project in projects {
         let verdict = fit::judge_with_game_loader(
@@ -2509,6 +2510,13 @@ fn judge_all(
                 Ok(game_fingerprints.clone().expect("read above"))
             },
         )?;
+        let verdict = if fit::TRY_PATCHES {
+            fit::trial(project, sdk.commit(), &sdk.index.build.game, verdict, |n| {
+                patches.check(n, sdk, base, true)
+            })
+        } else {
+            verdict
+        };
         verdicts.push((project.bundle.manifest.id.clone(), verdict));
     }
     Ok(verdicts)

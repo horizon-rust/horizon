@@ -226,6 +226,19 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
         .filter(|(id, v)| matches!(v, fit::Verdict::Untested { .. }) && !ids.contains(id))
         .map(|(id, _)| id.clone())
         .collect();
+    ids.extend(
+        untested
+            .iter()
+            .filter(|id| {
+                found.iter().any(|b| {
+                    &b.manifest.id == *id
+                        && (!b.native().mixin.is_empty()
+                            || !b.native().module.is_empty()
+                            || !b.native().bridge.is_empty())
+                })
+            })
+            .cloned(),
+    );
     let all = crate::worlds::list(home);
     let at_stake = crate::worlds::saved_with(&all, &ids);
     let along = plan.filter(|plan| !plan.mods.fitting.is_empty() || !others.is_empty());

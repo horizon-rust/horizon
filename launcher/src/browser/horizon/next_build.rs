@@ -42,6 +42,8 @@ pub struct Mods {
     pub total: usize,
     pub fitting: Vec<Fitting>,
     pub unfit: Vec<Unfit>,
+    /// Native patches the build can only try, by id and version.
+    pub trials: Vec<(String, String)>,
     /// The mods the player goes on without though they may have a version that fits, and why.
     pub skipped: Vec<(String, String)>,
 }
@@ -60,7 +62,7 @@ impl Mods {
             left.sort();
             left
         };
-        files(self) == files(other) && left(self) == left(other)
+        files(self) == files(other) && left(self) == left(other) && self.trials == other.trials
     }
 }
 
@@ -99,6 +101,7 @@ struct Found {
     version: String,
     manifest: Manifest,
     native: bool,
+    trial: bool,
     /// Why the build doesn't load it, when it is known not to.
     why: Option<String>,
 }
@@ -138,6 +141,7 @@ fn read<'a>(
         name,
         version: manifest.version.clone(),
         native: native.is_some(),
+        trial: false,
         manifest,
         why: None,
     };
@@ -208,9 +212,15 @@ fn plan<R>(
     let found = look(place, &list, &ask, &shown.skipped).map_err(Stopped)?;
     let mut mods = Mods {
         total: found.len(),
+        trials: found
+            .iter()
+            .filter(|m| m.trial)
+            .map(|m| (m.id.clone(), m.version.clone()))
+            .collect(),
         skipped: shown.skipped.clone(),
         ..Mods::default()
     };
+    mods.trials.sort();
     // A modpack's own mods move with it, and one from elsewhere has no other version here.
     let replaceable = |m: &&Found| {
         m.why.is_some()
@@ -375,7 +385,7 @@ fn look<'a>(
         let skip = skipped.iter().find(|(id, _)| *id == m.id);
         m.why = match (skip, native) {
             (Some((_, why)), _) => Some(why.clone()),
-            (None, Some(bundle)) => native_refusal(bundle)?,
+            (None, Some(bundle)) => native_refusal(bundle, &mut m.trial)?,
             (None, None) => {
                 let index = registry();
                 // Only the registry knows which game such a mod was made for.
@@ -541,7 +551,10 @@ fn no_answer(why: &str) -> String {
 }
 
 /// Why the build of this operation leaves native mod `bundle` out.
-fn native_refusal(bundle: index::native::Bundle) -> Result<Option<String>, String> {
+fn native_refusal(
+    bundle: index::native::Bundle,
+    trial: &mut bool,
+) -> Result<Option<String>, String> {
     let target = crate::game_shader_api::wasm_target();
     let build = target.as_ref().and_then(|target| target.native());
     let pin = bundle.manifest.native.as_ref().map(|n| n.horizon.as_str());
@@ -552,7 +565,16 @@ fn native_refusal(bundle: index::native::Bundle) -> Result<Option<String>, Strin
         crate::i18n::tr("The build's mod tools couldn't be read. Check your internet connection.")
             .to_owned()
     })?;
+    let patch = bundle
+        .manifest
+        .native
+        .as_ref()
+        .is_some_and(|n| !n.mixin.is_empty() || !n.module.is_empty() || !n.bridge.is_empty());
     Ok(match build.compare(bundle)? {
+        Some(fit::Verdict::Untested { .. }) if patch => {
+            *trial = true;
+            None
+        }
         Some(verdict) => fit::left_out_why(&verdict),
         None => Some(wasm::not_comparable().to_owned()),
     })

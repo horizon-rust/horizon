@@ -307,6 +307,11 @@ fn theirs(error: &Stopped) -> bool {
     {
         return false;
     }
+    // The pinned patcher diagnoses rejected sites separately from rustc.
+    // Prove the failing subset by rebuilding, never trust an id in its text.
+    if failed("Applying the mixins to their functions") {
+        return error.lines().any(|line| line.contains(": E_"));
+    }
     if failed(RESOLVING) {
         // Cargo looked at the index and found that the crates don't go together.
         return has(&[
@@ -376,6 +381,31 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
+
+    #[test]
+    fn a_rejected_mixin_leaves_the_other_two_mods_buildable() {
+        let mods = ["first", "broken", "last"].map(|id| Mod {
+            id,
+            package: id,
+            blameable: true,
+            untested: true,
+            needs: vec![],
+        });
+        let build = |set: &[usize]| {
+            if set.contains(&1) {
+                Err(Stopped::from("Applying the mixins to their functions failed (exit status: 1).\nbroken (row): E_UNSUPPORTED_SITE: bad expression".to_owned()))
+            } else {
+                Ok(())
+            }
+        };
+        let found = find(&build(&[0, 1, 2]).unwrap_err(), &mods, build);
+        assert_eq!(found.mods, ["broken"]);
+        let kept: Vec<_> = (0..3)
+            .filter(|&i| !found.mods.iter().any(|id| id == mods[i].id))
+            .collect();
+        assert_eq!(kept, [0, 2]);
+        build(&kept).unwrap();
+    }
 
     #[test]
     fn compile_excerpt_starts_with_the_error_after_cargo_output() {
