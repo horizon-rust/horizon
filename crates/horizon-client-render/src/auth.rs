@@ -884,6 +884,7 @@ mod tests {
             }
         });
         open_connection(&url);
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
         let joined = agent().post(&url).timeout(Duration::from_secs(5));
         assert_eq!(joined.send_string("{}").unwrap().status(), 204);
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
