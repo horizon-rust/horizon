@@ -50,7 +50,8 @@ class PatchImpactTests(unittest.TestCase):
         mods = [{"url": "https://github.com/test/mod", "sha256": sha} for sha in [digest, "b" * 64]]
         with patch.object(impact.mod_impact, "packages", return_value=mods), \
                 patch("urllib.request.urlopen", side_effect=OSError):
-            self.assertEqual(impact.collect(None, self.work, "26.4.1"), (Counter({pin: 1}), 1))
+            self.assertEqual(impact.collect(None, self.work, "26.4.1"), 1)
+        self.assertEqual([p.stem for p in (self.work / "mods").iterdir()], [digest])
 
     def test_unchanged_indexes_skip_the_registry(self):
         with patch.object(impact, "sources"), patch.object(impact, "game", return_value="26.4.1"), \

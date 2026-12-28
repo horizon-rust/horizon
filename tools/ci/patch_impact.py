@@ -19,9 +19,8 @@ from tools.ci import mod_impact, published_mods, surface_report
 VERSION = Path("crates/horizon-core/src/version.rs")
 MAX_PINS = 16
 PIN_SECONDS = 300
-EXAMPLE = ["--quiet", "--locked", "-p", "horizon-platform", "--features", "mod-build,mod-package",
-           "--example", "patch_impact"]
-COMPARE = ["cargo", "run", *EXAMPLE, "--"]
+COMPARE = ["cargo", "run", "--quiet", "--locked", "-p", "horizon-platform",
+           "--features", "mod-build,mod-package", "--example", "patch_impact", "--"]
 
 
 def game(root):
@@ -40,7 +39,7 @@ def manifest(archive, game_version):
     pin = native["horizon"]
     if not re.fullmatch("[a-f0-9]{40}", pin):
         raise ValueError("invalid source revision")
-    return pin, data
+    return data
 
 
 def collect(registry, work, game_version):
@@ -60,9 +59,8 @@ def collect(registry, work, game_version):
             found = manifest(path, game_version)
             if not found:
                 return None
-            pin, data = found
-            (mods / (mod["sha256"] + ".toml")).write_bytes(data)
-            return pin
+            (mods / (mod["sha256"] + ".toml")).write_bytes(found)
+            return True
         except (SystemExit, Exception):
             return False
 
@@ -75,10 +73,7 @@ def collect(registry, work, game_version):
         if path.stem not in active:
             path.unlink()
     with ThreadPoolExecutor(12) as pool:
-        counts = Counter(pool.map(read, packages))
-    skipped = counts.pop(False, 0)
-    counts.pop(None, None)
-    return counts, skipped
+        return sum(result is False for result in pool.map(read, packages))
 
 
 def sources(revision, dest, git_dir=None, timeout=120):
@@ -170,11 +165,9 @@ def report(work, warm=False):
     subprocess.run(["git", "clone", "--quiet", "--depth=1", "--filter=blob:none", "--sparse",
                     mod_impact.REGISTRY, registry], check=True)
     subprocess.run(["git", "-C", registry, "sparse-checkout", "set", "mods", "versions"], check=True)
-    pins, skipped = collect(registry, work, version)
-    if warm:
-        # PRs already built the comparison tool in scope(). Keep compilation
-        # out of the pin budget on the main-branch cache writer as well.
-        subprocess.run(["cargo", "build", *EXAMPLE], check=True)
+    skipped = collect(registry, work, version)
+    requested = subprocess.check_output([*COMPARE, work, "--pins"], text=True)
+    pins = Counter(pin for pin in requested.splitlines() if re.fullmatch("[a-f0-9]{40}", pin))
     prepare_pins(pins, work, version)
     if warm:
         return f"Cached {len(list((work / 'pins').iterdir()))} pin snapshots. Unreadable packages: {skipped}."

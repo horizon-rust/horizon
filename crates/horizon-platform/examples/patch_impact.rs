@@ -76,21 +76,35 @@ fn main() -> Result<(), String> {
         .ok_or("expected a comparison directory")?;
     let work = Path::new(&work);
     if let Some(file) = std::env::args_os().nth(2) {
+        if file == "--pins" {
+            for (pin, group) in manifests(work)?.groups {
+                for _ in group {
+                    println!("{pin}");
+                }
+            }
+            return Ok(());
+        }
         return index(work, Path::new(&file));
     }
     println!("{}", compare(work)?);
     Ok(())
 }
 
-fn compare(work: &Path) -> Result<String, String> {
-    let mut groups = BTreeMap::<String, Vec<(String, Native)>>::new();
-    let mut unsupported = 0;
-    let mut missing = 0;
-    let mut unverified = 0;
+#[derive(Default)]
+struct Manifests {
+    groups: BTreeMap<String, Vec<(String, Native)>>,
+    unsupported: usize,
+    unverified: usize,
+}
+
+// Plan and report from the same declarations, so an unsupported patch
+// never consumes the fetch budget or gets counted as a missing pin.
+fn manifests(work: &Path) -> Result<Manifests, String> {
+    let mut result = Manifests::default();
     for entry in std::fs::read_dir(work.join("mods")).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let Ok(m) = Manifest::read_file(&path) else {
-            unverified += 1;
+            result.unverified += 1;
             continue;
         };
         let Some(n) = m.native else { continue };
@@ -99,12 +113,34 @@ fn compare(work: &Path) -> Result<String, String> {
         {
             continue;
         }
-        if !m.internals.is_empty() || !n.state.is_empty() || !n.r#loop.is_empty() {
-            unsupported += 1;
+        if !m.internals.is_empty()
+            || !n.state.is_empty()
+            || !n.r#loop.is_empty()
+            || n.bridge.iter().any(|b| {
+                b.fields.get("kind").and_then(|v| v.as_str()) != Some("INVOKE")
+                    || b.fields.get("target").and_then(|v| v.as_str()).is_none()
+            })
+        {
+            result.unsupported += 1;
             continue;
         }
-        groups.entry(n.horizon.clone()).or_default().push((m.id, n));
+        result
+            .groups
+            .entry(n.horizon.clone())
+            .or_default()
+            .push((m.id, n));
     }
+    Ok(result)
+}
+
+fn compare(work: &Path) -> Result<String, String> {
+    let Manifests {
+        groups,
+        mut unsupported,
+        mut unverified,
+    } = manifests(work)?;
+    let mut missing = 0;
+    let mut missing_pins = 0;
     let base_root = work.join("base");
     let base = Build::read(&base_root, &work.join("base.json"))?;
     let head = Build::read(Path::new("."), &work.join("head.json"))?;
@@ -114,6 +150,7 @@ fn compare(work: &Path) -> Result<String, String> {
         let path = work.join("pins").join(sha);
         let Ok(pin) = Build::read(&path, &path.join("index.json")) else {
             missing += mods.len();
+            missing_pins += 1;
             continue;
         };
         for (id, n) in mods {
@@ -132,7 +169,7 @@ fn compare(work: &Path) -> Result<String, String> {
         }
     }
     let mut summary = format!(
-        "Compared {checked} patch manifests. Unchecked: {} (missing snapshot: {missing}, unsupported declaration: {unsupported}, unverified: {unverified}). Newly refused: {}.",
+        "Compared {checked} patch manifests. Unchecked: {} (manifests missing a snapshot: {missing}, distinct missing pins: {missing_pins}, unsupported declaration: {unsupported}, unverified: {unverified}). Newly refused: {}.",
         missing + unsupported + unverified,
         lost.len()
     );
@@ -178,14 +215,21 @@ helper = 'src/hook.rs'
         );
         std::fs::write(dir.join("mods/absent.toml"), &manifest).unwrap();
         std::fs::write(
-            dir.join("mods/state.toml"),
-            manifest
-                + "[[native.state]]\nid='autosave'\ntarget='game::Game'\nty='u32'\ninitial='0'\n",
+            dir.join("mods/second.toml"),
+            manifest.replace("example", "other"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("mods/bridge.toml"),
+            manifest + "[[native.bridge]]\nid='autosave'\nkind='GET'\ntarget='game::Game'\nmember='world'\n",
         )
         .unwrap();
         let summary = compare(&dir).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        assert!(summary.contains("missing snapshot: 1"), "{summary}");
+        assert!(
+            summary.contains("manifests missing a snapshot: 2, distinct missing pins: 1"),
+            "{summary}"
+        );
         assert!(summary.contains("unsupported declaration: 1"), "{summary}");
         assert!(summary.contains("Newly refused: 0"), "{summary}");
     }
