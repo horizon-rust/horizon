@@ -49,9 +49,21 @@ impl ModTerrain {
         stages.structures &= self.stages.structures;
         stages
     }
-    /// Whether the chunk at `pos` is one a declining generator owns and that runs no features.
-    pub(super) fn owned_without_features(&self, pos: ChunkPos) -> bool {
-        self.declines && self.owns(pos) && !self.owned_stages_at(pos).features
+    /// Per-chunk restrictions for FEATURES. A generator owning the entire level already
+    /// selected its stages when the pipeline was built. Declined chunks keep vanilla's pass.
+    pub(super) fn decoration_stages(
+        &self,
+        alias: &LevelAlias,
+        pos: ChunkPos,
+    ) -> Option<VanillaStages> {
+        if !self.declines {
+            return None;
+        }
+        // A neighbour across an aliased edge stands at its image during decoration.
+        // Its generator built the stored chunk and chose that chunk's stages.
+        let (x, z) = alias.chunk(pos.x, pos.z);
+        let stored = ChunkPos::new(x, z);
+        self.owns(stored).then(|| self.owned_stages_at(stored))
     }
     /// Whether the chunk at `pos` gets vanilla's creature packs for a new chunk: always one the
     /// mod declines, and one it owns when it asks for them.
@@ -719,13 +731,85 @@ mod tests {
         assert!(!partial.owns(ChunkPos::new(1, 5)));
         assert_eq!(partial.stages_at(ChunkPos::new(0, 5)), surface);
         assert!(partial.stages_at(ChunkPos::new(1, 5)).features);
-        assert!(partial.owned_without_features(ChunkPos::new(0, 5)));
-        assert!(!partial.owned_without_features(ChunkPos::new(1, 5)));
+        assert_eq!(
+            partial.decoration_stages(&LevelAlias::NONE, ChunkPos::new(0, 5)),
+            Some(surface)
+        );
+        assert_eq!(
+            partial.decoration_stages(&LevelAlias::NONE, ChunkPos::new(1, 5)),
+            None
+        );
+        let ring = LevelAlias::new(Some(Arc::new(horizon_core::chunk_alias::RepeatX(4))));
+        assert_eq!(
+            partial.decoration_stages(&ring, ChunkPos::new(4, 5)),
+            Some(surface)
+        );
+        assert_eq!(partial.decoration_stages(&ring, ChunkPos::new(-1, 5)), None);
         // Without declining, the generator owns everything and is never asked.
         let whole = terrain(false, surface);
         assert!(whole.owns(ChunkPos::new(1, 5)));
         assert_eq!(whole.stages_at(ChunkPos::new(1, 5)), surface);
-        assert!(!whole.owned_without_features(ChunkPos::new(0, 5)));
+        assert_eq!(
+            whole.decoration_stages(&LevelAlias::NONE, ChunkPos::new(0, 5)),
+            None
+        );
+    }
+
+    /// The ruined portal in (1, 0) spreads netherrack west and north, where the
+    /// plains' ores also cross the border. Only the destination's stages count.
+    #[test]
+    #[ignore = "daily"]
+    fn an_owned_chunk_keeps_no_writes_from_its_neighbours() {
+        struct Border {
+            mixed: bool,
+        }
+        impl ModChunkGenerator for Border {
+            fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {
+                Slab(VanillaStages::default()).build_terrain(chunk);
+            }
+            fn declines_chunks(&self) -> bool {
+                true
+            }
+            fn owns_chunk(&self, _: &str, _: i64, pos: ChunkPos) -> bool {
+                pos != ChunkPos::new(1, 0)
+            }
+            fn stages_at(&self, _: &str, _: i64, pos: ChunkPos) -> VanillaStages {
+                VanillaStages {
+                    structures: self.mixed && pos == ChunkPos::new(0, 0),
+                    features: self.mixed && pos == ChunkPos::new(1, -1),
+                    ..Default::default()
+                }
+            }
+        }
+        let generate = |mixed| {
+            let level = OverworldGenerator::for_mod(
+                data(),
+                12345,
+                "minecraft:overworld",
+                &stem(Value::from("minecraft:overworld")),
+                Arc::new(Border { mixed }),
+                true,
+            )
+            .unwrap();
+            complete(&mut level.worker(), ChunkPos::new(1, 0), 0..9)
+        };
+        let [before, after] = generate(false);
+        for i in (0..9).filter(|i| *i != 4) {
+            assert!(before[i] == after[i], "decoration leaked into chunk {i}");
+        }
+
+        // Prove the same pass really does write into the neighbours when allowed.
+        let [before, after] = generate(true);
+        let portal = data()
+            .registry()
+            .default_state("minecraft:netherrack")
+            .unwrap();
+        assert!(after[3].blocks.contains(&portal), "west keeps the portal");
+        assert!(!after[1].blocks.contains(&portal), "north clips the portal");
+        assert!(before[1].blocks != after[1].blocks, "north keeps features");
+        for i in [0, 2, 5, 6, 7, 8] {
+            assert!(before[i] == after[i], "decoration leaked into chunk {i}");
+        }
     }
 
     /// The mod writes within the noise range, as the noise fill does: an Overworld-shaped level
@@ -912,7 +996,7 @@ mod tests {
 
     /// What a proto chunk holds: its blocks, the biome of every quart cell, the structure
     /// starts it owns and those it refers to (sorted, so their order does not matter), its
-    /// status and whether it is decorated.
+    /// status, decoration flag, block entities and entities.
     #[derive(PartialEq)]
     struct Snapshot {
         blocks: Vec<BlockStateId>,
@@ -921,6 +1005,8 @@ mod tests {
         references: Vec<Start>,
         stage: PreLightChunkStage,
         decorated: bool,
+        block_entities: Vec<([i32; 3], horizon_core::nbt::Compound)>,
+        entities: Vec<horizon_core::nbt::Compound>,
     }
 
     fn snapshot(chunk: &ProtoChunk) -> Snapshot {
@@ -955,6 +1041,8 @@ mod tests {
             references,
             stage: chunk.terrain.generation_stage(),
             decorated: chunk.is_decorated(),
+            block_entities: chunk.block_entities.clone(),
+            entities: chunk.entities.clone(),
         }
     }
 
