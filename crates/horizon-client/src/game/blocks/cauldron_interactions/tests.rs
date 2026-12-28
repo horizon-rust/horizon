@@ -444,8 +444,8 @@ fn cauldron_client_skips_custom_prediction() {
         let held = game.inventory[0].clone();
         let (outcome, proposed) = game.client_cauldron_prediction(POS, held.as_ref());
         assert_eq!(outcome, horizon_client::cauldron::Outcome::Consume);
-        assert!(proposed.0.is_empty());
-        assert!(proposed.1.is_empty());
+        assert!(proposed.changes.is_empty());
+        assert!(proposed.sounds.is_empty());
         assert_eq!(seen.decide.load(Ordering::SeqCst), 0);
         assert_eq!(seen.fire.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -475,7 +475,7 @@ fn cauldron_client_skips_custom_prediction() {
         let held = game.inventory[0].clone();
         let (outcome, proposed) = game.client_cauldron_prediction(POS, held.as_ref());
         assert_eq!(outcome, horizon_client::cauldron::Outcome::Success);
-        assert_eq!(proposed.0.len(), 1);
+        assert_eq!(proposed.changes.len(), 1);
         assert_eq!(seen.decide.load(Ordering::SeqCst), 0);
     });
 }

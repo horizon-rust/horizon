@@ -1641,8 +1641,8 @@ impl Game<'_> {
     fn remote_bone_meal_succeeds(&mut self, hit: &super::Hit, stack: &ItemStack) -> bool {
         self.remote_bone_meal_succeeds_body(hit, stack)
     }
-    fn predict_use(&mut self, (changes, sounds): &DryUse, seq: i32) {
-        self.predict_use_body((changes, sounds), seq)
+    fn predict_use(&mut self, effects: &DryUse, seq: i32) {
+        self.predict_use_body(effects, seq)
     }
 
     // use_prediction.rs
@@ -2147,8 +2147,13 @@ type DrySound = (
 );
 /// The blocks a use on the dry level set.
 type DryChanges = Vec<(horizon_core::position::BlockPos, BlockStateId)>;
-/// What a use on the dry level changed, and the sounds it played.
-pub(super) type DryUse = (DryChanges, Vec<DrySound>);
+/// Effects of a dry block use. Only the actual click commits them, never a guide query.
+#[derive(Default)]
+pub(super) struct DryUse {
+    pub(super) changes: DryChanges,
+    pub(super) sounds: Vec<DrySound>,
+    pub(super) ate_cake: bool,
+}
 /// Where `BlockItem.place` on the dry level placed, and the blocks it set.
 type DryPlace = (horizon_core::position::BlockPos, DryChanges);
 

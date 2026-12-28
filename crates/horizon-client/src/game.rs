@@ -4132,6 +4132,19 @@ impl Game<'_> {
         self.world.moving_piston_fallback = fallback;
         self.world.moving_pistons = current;
     }
+    /// Apply the food effect of a successful cake bite on the server or predicting client.
+    /// Keep predicted food and saturation in the remote health snapshot until SetHealth.
+    fn eat_cake_slice(&mut self) {
+        if let Some(player) = self.player.as_mut() {
+            let food = &mut player.health.food;
+            food.eat(2, 0.1);
+            if let Some(remote) = self.remote.as_mut() {
+                remote.health.1 = food.food;
+                remote.health.2 = food.saturation;
+            }
+        }
+    }
+
     /// Side effects reported by the behaviour library, in vanilla order.
     fn process_level_events(&mut self) -> Result<()> {
         // Blasts a level write queued go off first, as `LevelRef::explode` sets them off
@@ -4654,13 +4667,8 @@ impl Game<'_> {
                     // Popped as the behaviour emits it (GameLevel::emit).
                     PlayerEffect::DropItem(_) => {}
                     PlayerEffect::EatCake => {
-                        // CakeBlock.eat
                         self.award_custom_stat("eat_cake_slice", 1);
-                        if let Some(p) = self.player.as_mut() {
-                            let food = &mut p.health.food;
-                            food.food = (food.food + 2).min(20);
-                            food.saturation = (food.saturation + 0.4).min(food.food as f32);
-                        }
+                        self.eat_cake_slice();
                     }
                     PlayerEffect::RespawnAnchor => {
                         self.respawn_anchor_used([pos.x, pos.y, pos.z])?

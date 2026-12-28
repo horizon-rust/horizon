@@ -405,7 +405,7 @@ impl Game<'_> {
     /// MultiPlayerGameMode.useItemOn inside startPrediction: the blocks the
     /// use changed on this client's level at once, each kept as predicted
     /// under the use's sequence until the server acknowledges it (a use the
-    /// server refused goes back). Only the blocks a hand opens or flips: a
+    /// server refused goes back). Besides eating, predict blocks a hand opens or flips: a
     /// wooden or copper door, trapdoor or fence gate, a lever or a button;
     /// whatever else the use changes waits for the server. A button or a
     /// comparator that changes more, a wire beside it, is still kept itself:
@@ -417,11 +417,19 @@ impl Game<'_> {
     /// apply. This stays out of `use_sound_is_the_users`, which the host asks
     /// too: a guest's shears harvest is the server's sound to everyone, actor
     /// included.
-    pub(super) fn predict_use_body(
-        &mut self,
-        (changes, sounds): (&DryChanges, &Vec<DrySound>),
-        seq: i32,
-    ) {
+    pub(super) fn predict_use_body(&mut self, effects: &DryUse, seq: i32) {
+        let DryUse {
+            changes,
+            sounds,
+            ate_cake,
+        } = effects;
+        if *ate_cake {
+            // CakeBlock.eat precedes the block write. Only predict the clicked
+            // cell, including candle removal and the last slice becoming air.
+            self.eat_cake_slice();
+            self.predict_blocks(changes, seq);
+            return;
+        }
         let behaviours = self.res.behaviours();
         let facts = self.res.facts();
         // A use changes the clicked block first.

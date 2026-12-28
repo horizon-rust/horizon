@@ -102,7 +102,14 @@ impl Game<'_> {
                 .map(|empty| vec![(at, empty)])
                 .unwrap_or_default();
             let sounds = vec![(at, Arc::from("minecraft:item.bottle.fill"), 1.0, 1.0)];
-            return (InteractionResult::Success, (changes, sounds));
+            return (
+                InteractionResult::Success,
+                DryUse {
+                    changes,
+                    sounds,
+                    ..DryUse::default()
+                },
+            );
         }
         let held_is_block_item = held
             .and_then(|s| self.items().get(&s.item))
@@ -204,18 +211,24 @@ impl Game<'_> {
                 ),
                 inside: hit.inside,
             };
+            use horizon_world::level::{LevelAccess as _, classes::Class};
             let mut ticks = horizon_world::level::Ticks::default();
+            let state = level.block_state(hit.block);
             let result = if without_item {
-                use horizon_world::level::LevelAccess as _;
-                let state = level.block_state(hit.block);
                 b.use_without_item(&mut level, &mut ticks, state, hit, player)
             } else if hand == Hand::Main {
-                b.use_item_on(&mut level, &mut ticks, hit, player, held.map(|s| &*s.item))
+                b.use_item_on_branch(
+                    &mut level,
+                    &mut ticks,
+                    state,
+                    hit,
+                    player,
+                    held.map(|s| &*s.item),
+                )
+                .0
             } else {
                 // `ServerPlayerGameMode.useItemOn`: only the main hand follows a
                 // TRY_WITH_EMPTY_HAND with `useWithoutItem`.
-                use horizon_world::level::LevelAccess as _;
-                let state = level.block_state(hit.block);
                 b.block_use_item_on(
                     &mut level,
                     &mut ticks,
@@ -226,8 +239,33 @@ impl Game<'_> {
                 )
                 .unwrap_or(InteractionResult::Pass)
             };
-            let sounds = std::mem::take(&mut level.sounds);
-            (result, (level.into_changes(), sounds))
+            // CakeBlock.useWithoutItem: when eating fails, an empty main hand
+            // still consumes the click on plain cake without swinging.
+            let result = if result == InteractionResult::Pass
+                && hand == Hand::Main
+                && held.is_none()
+                && b.data(state).is(Class::Cake)
+            {
+                InteractionResult::Consume
+            } else {
+                result
+            };
+            let effects = DryUse {
+                sounds: std::mem::take(&mut level.sounds),
+                ate_cake: level.ate_cake,
+                changes: if level.ate_cake {
+                    // Neighbor updates are the server's; keep just the slice.
+                    level
+                        .changed
+                        .get(&hit.block)
+                        .map(|&s| (hit.block, s))
+                        .into_iter()
+                        .collect()
+                } else {
+                    level.into_changes()
+                },
+            };
+            (result, effects)
         })
     }
 

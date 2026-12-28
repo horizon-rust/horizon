@@ -2,7 +2,7 @@ use super::*;
 
 /// A read-only scratch level over a live `LevelAccess`: reads and read-only
 /// Part queries forward to the underlying level, while block writes, random
-/// draws, and emitted sounds stay local and are dropped.
+/// draws, sounds and player effects stay local to the preview.
 pub(in crate::game) struct DryLevel<'w> {
     base: &'w dyn horizon_world::level::LevelAccess,
     max_y: i32,
@@ -11,6 +11,7 @@ pub(in crate::game) struct DryLevel<'w> {
     random: horizon_core::random::LegacyRandom,
     /// The sounds the use plays (a door's creak).
     pub(super) sounds: Vec<DrySound>,
+    pub(super) ate_cake: bool,
 }
 
 impl<'w> DryLevel<'w> {
@@ -22,6 +23,7 @@ impl<'w> DryLevel<'w> {
             order: Vec::new(),
             random: horizon_core::random::LegacyRandom::new(0),
             sounds: Vec::new(),
+            ate_cake: false,
         }
     }
 
@@ -249,14 +251,19 @@ impl horizon_world::level::LevelAccess for DryLevel<'_> {
         self.base.block_entity_signal(pos, state, direction)
     }
     fn emit(&mut self, event: horizon_world::level::LevelEvent) {
-        if let horizon_world::level::LevelEvent::Sound {
-            pos,
-            sound,
-            volume,
-            pitch,
-        } = event
-        {
-            self.sounds.push((pos, sound, volume, pitch));
+        use horizon_world::level::{LevelEvent, PlayerEffect};
+        match event {
+            LevelEvent::Sound {
+                pos,
+                sound,
+                volume,
+                pitch,
+            } => self.sounds.push((pos, sound, volume, pitch)),
+            LevelEvent::Player {
+                effect: PlayerEffect::EatCake,
+                ..
+            } => self.ate_cake = true,
+            _ => {}
         }
     }
     fn block_state(&self, pos: horizon_core::position::BlockPos) -> BlockStateId {
