@@ -10,8 +10,8 @@ function of the same file. A function starts one when its body:
   A direct finish on an explicitly Command-typed parameter or a bare same-file Command-returning helper also counts;
 - calls a helper listed in tools/ci/process-spawns.txt (one file: a helper in another file or package that starts a
   process; a `use ... as` alias of one counts too);
-- calls a function of the same file that starts one (bare, `self.`, `Self::`, `super::` or `Type::`), until nothing
-  changes.
+- calls a function of the same file that starts one (bare, `self.`, `self::`, `Self::`, `super::` or `Type::`, with
+  further path segments after `self::`/`super::`), until nothing changes.
 Starting a process on a loaded machine can take ten times its measured time (cargo-horizon-mod's internals test:
 0.5 s measured, 5.47 s on the runner), so the daily run, not `verify`, runs these tests. Move one with
 `#[ignore = "daily"]` and its row, `python3 tools/ci/move_to_daily.py apply LIST`, reason `child-process`.
@@ -46,7 +46,8 @@ FINISH = re.compile(r"\.\s*(?:output|status)\s*\(\s*\)")
 BUILDS = re.compile(r"\bCommand\b|\.\s*(?:args?|env|current_dir)\s*\(")
 COMMAND = re.compile(r"\bCommand\b")
 COMMAND_ALIAS = re.compile(r"\bCommand\s+as\b")
-COMMAND_PATH = ("std", "process", "Command")
+COMMAND_PATHS = frozenset({("std", "process", "Command"), ("tokio", "process", "Command"),
+                           ("process", "Command")})
 IDENT = r"(?:r#)?[^\W\d]\w*"
 SCOPE_EVENT = re.compile(
     rf"\buse\s+(?P<imports>[^;]+);|(?P<module>\bmod\s+{IDENT}\s*\{{)"
@@ -162,9 +163,12 @@ def outer_signature(signature):
 
 
 def local_call(name):
-    """A call of the same file's function `name`: bare, as a method of `self`, or through `Self::`, `super::` or a
-    type (`Scene::new(`); never through a module path (`thread::spawn(` is not a helper `spawn`)."""
-    return re.compile(r"(?<![\w$:.])(?:(?:Self|super|[A-Z]\w*)\s*::\s*|self\s*\.\s*)?" + re.escape(name)
+    """A call of the same file's function `name`: bare, as a method of `self`, or through `self::`, `Self::`,
+    `super::` or a type (`Scene::new(`); further path segments may follow `self::`/`super::`
+    (`self::sub::helper(` is the same file's `helper` when `sub` is written in it), but never a plain module path
+    (`thread::spawn(` is not a helper `spawn`)."""
+    return re.compile(r"(?<![\w$:.])(?:(?:Self|[A-Z]\w*)\s*::\s*"
+                      r"|(?:self|super)\s*::\s*(?:[A-Za-z_]\w*\s*::\s*)*|self\s*\.\s*)?" + re.escape(name)
                       + CALL_ARGS)
 
 
@@ -199,7 +203,7 @@ def command_alias_scopes(source):
     imports = {event.start(): use_leaves(event["imports"].replace("r#", ""))
                for event in events if event["imports"]}
     names = {name for leaves in imports.values() for path, name in leaves
-             if path == COMMAND_PATH and name not in ("Command", "_")}
+             if path in COMMAND_PATHS and name not in ("Command", "_")}
     if not names:
         return names, None
 
@@ -207,7 +211,7 @@ def command_alias_scopes(source):
     offsets, scopes = [0], [frames[-1]]
     for event in events:
         if event["imports"]:
-            frames[-1][-1].update((name, path == COMMAND_PATH) for path, name in imports[event.start()]
+            frames[-1][-1].update((name, path in COMMAND_PATHS) for path, name in imports[event.start()]
                                    if name in names)
             continue
         if binding := event["binding"]:
