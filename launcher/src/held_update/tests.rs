@@ -935,7 +935,7 @@ fn even_a_successful_trial_backs_up_the_world_before_switching() {
         home: tempfile::tempdir().unwrap(),
         mods: Vec::new(),
     };
-    if let Some(check) = plan.for_native(false) {
+    if let Some(check) = plan.for_native() {
         switch_native_with(
             &was,
             &check,
@@ -1225,4 +1225,40 @@ fn historical_retry_with_other_trials_directs_the_player_to_the_window() {
         shown.contains("launcher window") && !shown.contains("--without-failed"),
         "{shown}"
     );
+}
+
+#[test]
+fn historical_exclusion_cannot_turn_into_a_trial_at_the_switch() {
+    let Some(root) = own_home("historical_exclusion_cannot_turn_into_a_trial_at_the_switch") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    let was = instances::find("modded").unwrap();
+    let plan = judge(&was, NOV_21, NOV_22, |_, _| {
+        Ok(mods(vec![], vec![unfit("ores")]))
+    })
+    .unwrap();
+    let new_trial = Mods {
+        trials: vec![("ores".into(), "1.0".into())],
+        ..Mods::default()
+    };
+    let result = if let Some(check) = plan.for_native() {
+        let after = NativeAfter {
+            home: tempfile::tempdir().unwrap(),
+            mods: vec![],
+        };
+        switch_native_with(
+            &was,
+            &check,
+            &after,
+            &BackUp::Ask,
+            "native-unshown",
+            |_, _, _| Err(NotInstalled::Changed(new_trial.clone())),
+        )
+    } else {
+        Ok(())
+    };
+    assert_eq!(result, Err(changed().into()));
+    assert_eq!(plays("modded"), NOV_21);
 }

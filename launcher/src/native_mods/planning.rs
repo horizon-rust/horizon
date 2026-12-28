@@ -225,8 +225,7 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
         .filter(|m| !ids.contains(&m.id))
         .collect();
     notes.extend(others.iter().map(|m| crate::held_update::left_out(m)));
-    let others: Vec<String> = others.iter().map(|m| m.id.clone()).collect();
-    ids.extend(others.iter().cloned());
+    ids.extend(others.iter().map(|m| m.id.clone()));
     let untested: Vec<String> = verdicts
         .iter()
         .filter(|(id, v)| matches!(v, fit::Verdict::Untested { .. }) && !ids.contains(id))
@@ -261,7 +260,7 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
     let all = crate::worlds::list(home);
     let at_stake = crate::worlds::saved_with(&all, &ids);
     let retry = verdicts.iter().any(|(id, v)| v.retry() && !replaced(id));
-    let along = plan.and_then(|plan| plan.for_native(!others.is_empty()));
+    let along = plan.and_then(crate::held_update::Check::for_native);
     let worlds = match &along {
         Some(along) => crate::held_update::world_names(&along.worlds),
         None => at_stake.iter().map(|(w, _)| w.name.clone()).collect(),
@@ -285,7 +284,7 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
 fn align_trials(verdicts: &mut [(String, fit::Verdict)], mods: &crate::held_update::Mods) {
     use fit::Verdict;
     for (id, verdict) in verdicts {
-        let retry = verdict.retry();
+        let patch = matches!(verdict, Verdict::Patch { .. } | Verdict::Untested { .. });
         let made_for = match verdict {
             Verdict::Patch { made_for, .. }
             | Verdict::Untested { made_for, .. }
@@ -303,7 +302,7 @@ fn align_trials(verdicts: &mut [(String, fit::Verdict)], mods: &crate::held_upda
         } else if let Some(left) = mods
             .unfit
             .iter()
-            .find(|m| m.id == *id && (retry || m.retry))
+            .find(|m| m.id == *id && (patch || m.retry))
         {
             *verdict = Verdict::Patch {
                 made_for: made_for.clone(),
@@ -367,4 +366,33 @@ fn historical_files_cached_by_the_first_pass_can_free_the_budget_for_more_trials
     };
     align_trials(&mut verdicts, &plan);
     assert!(matches!(verdicts[0].1, fit::Verdict::Untested { .. }));
+}
+
+#[test]
+fn historical_verified_change_replaces_an_inconclusive_preview() {
+    let mut verdicts = [(
+        "hud".into(),
+        fit::Verdict::Patch {
+            made_for: "original".into(),
+            why: "unverified".into(),
+            unchecked: true,
+            retry: false,
+            age: fit::Age::Older,
+        },
+    )];
+    let plan = crate::held_update::Mods {
+        unfit: vec![crate::held_update::Unfit {
+            id: "hud".into(),
+            name: "HUD".into(),
+            version: "1".into(),
+            why: "changed function".into(),
+            retry: false,
+        }],
+        ..Default::default()
+    };
+    align_trials(&mut verdicts, &plan);
+    assert_eq!(
+        fit::left_out_why(&verdicts[0].1).as_deref(),
+        Some("changed function")
+    );
 }

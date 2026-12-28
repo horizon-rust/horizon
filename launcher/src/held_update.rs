@@ -26,13 +26,13 @@ pub struct Check {
 }
 
 impl Check {
-    /// Keep the file transaction when the switch owes the player a backup.
-    pub(crate) fn for_native(self, other_exclusions: bool) -> Option<Self> {
-        (self.mods.retry()
+    /// Recheck exclusions too. A newly available file can turn one into a
+    /// trial the player has not agreed to, even without any replacements.
+    pub(crate) fn for_native(self) -> Option<Self> {
+        (!self.mods.unfit.is_empty()
             || !self.mods.trials.is_empty()
-            || !self.mods.fitting.is_empty()
-            || other_exclusions)
-            .then_some(self)
+            || !self.mods.fitting.is_empty())
+        .then_some(self)
     }
 
     /// What moving `home` from `on` to `to` does. Workers only.
