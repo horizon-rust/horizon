@@ -1830,7 +1830,7 @@ pub const CANCELLED: &str = "Build cancelled";
 
 /// Ends the build with [`CANCELLED`] when the player cancelled it: checked between stages and
 /// before anything is installed or selected, so a cancel never ends as a finished build.
-fn check_cancelled() -> Result<(), String> {
+pub(crate) fn check_cancelled() -> Result<(), String> {
     if CANCEL.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
@@ -2629,8 +2629,9 @@ fn judge_all(
             },
             &mut || {
                 if game_fingerprints.is_none() {
-                    game_fingerprints =
-                        Some(std::rc::Rc::new(sdk_cache::game_fingerprints(sdk, base)?));
+                    game_fingerprints = Some(std::rc::Rc::new(sdk_cache::game_fingerprints(
+                        sdk, base, stop,
+                    )?));
                 }
                 Ok(game_fingerprints.clone().expect("read above"))
             },

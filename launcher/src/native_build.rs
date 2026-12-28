@@ -89,6 +89,7 @@ impl Launcher {
         self.native_done = None;
         self.native_progress = None;
         self.native_stopping = false;
+        native_mods::arm_cancel();
         self.native_step = Some(tr("Downloading the new mod versions…").into());
         let work = cx.background_executor().spawn(async move {
             let after = held_update::native_after(&instance, &check);
