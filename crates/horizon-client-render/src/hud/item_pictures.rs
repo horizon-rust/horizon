@@ -261,7 +261,9 @@ impl Pictures {
             self.vertices
                 .extend(picture.vertices.iter().map(|v| HudVertex {
                     pos: v.pos.map(|p| p * scale),
-                    depth: v.depth * scale,
+                    // The clip planes stay where the window has them: depth at a
+                    // screenshot's zoom would cut off faces the window draws.
+                    depth: v.depth * batch.scale,
                     ..*v
                 }));
             let buffer = self.buffer.as_ref().expect("picture vertex storage");

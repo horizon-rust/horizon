@@ -8302,7 +8302,7 @@ impl Renderer {
         }
         self.surface = surface;
         [self.config.width, self.config.height] = window;
-        self.hud.zoom = 1.0;
+        self.hud.end_capture();
         self.world_post.scale = scale;
         drawn
     }
