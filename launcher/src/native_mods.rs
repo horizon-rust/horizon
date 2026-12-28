@@ -3066,7 +3066,12 @@ fn pipeline(
             if let (Failed::Worlds(stake), Some(home)) = (&mut stop, options.worlds) {
                 let worlds = crate::worlds::list(home);
                 let saved = crate::worlds::saved_with(&worlds, &stake.mods);
-                stake.text = fit::worlds_after_failed_start(&saved);
+                // Only for exactly what the player agrees to: a world can change in between.
+                let same = saved.iter().map(|(w, _)| &w.name).eq(&stake.worlds)
+                    && (saved.iter()).all(|(w, mods)| stake.agreed.covers(&w.path, mods));
+                if same {
+                    stake.text = fit::worlds_after_failed_start(&saved);
+                }
             }
             return Err(stop);
         }

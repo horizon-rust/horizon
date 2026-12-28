@@ -987,6 +987,62 @@ fn an_update_asks_about_a_tried_mod_only_when_the_build_dropped_it() {
     assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
 }
 
+/// The plan named the world for another mod: the one the build dropped is still asked about.
+#[test]
+fn a_world_the_plan_named_is_not_agreed_to_for_a_mod_the_build_dropped() {
+    let Some(root) =
+        own_home("a_world_the_plan_named_is_not_agreed_to_for_a_mod_the_build_dropped")
+    else {
+        return;
+    };
+    let home = two_instances(&root);
+    publish(NOV_22);
+    fs::write(home.join("horizon-mods.txt"), "").unwrap();
+    world(&home, "hills", "Hollow Hills");
+    let was = instances::find("modded").unwrap();
+    let built = "native-dropped";
+    let dir = backend::version_dir(built);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(backend::COMPLETE), "").unwrap();
+    let after = NativeAfter {
+        home: tempfile::tempdir().unwrap(),
+        mods: Vec::new(),
+    };
+    let switch = |planned: &str| {
+        // `ores` is in the world and was left out by the build; its row has no digest, so the
+        // record names no installed file.
+        fs::write(
+            dir.join("native-mods.json"),
+            r#"{"mods":[],"left_out":[{"id":"ores"}]}"#,
+        )
+        .unwrap();
+        let check = Check {
+            on: NOV_21.into(),
+            to: NOV_22.into(),
+            mods: mods(
+                vec![Fitting {
+                    drops: true,
+                    ..fitting("ores")
+                }],
+                vec![unfit(planned)],
+            ),
+            worlds: worlds::list(&home),
+        };
+        switch_native_with(
+            &was,
+            &check,
+            &after,
+            &BackUp::Ask,
+            built,
+            |_, mods, before| before(mods),
+        )
+    };
+    assert_eq!(switch("maps"), Err(changed().into()));
+    assert!(!home.join("backups").exists());
+    switch("ores").unwrap();
+    assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
+}
+
 #[test]
 fn the_worlds_of_an_update_are_named_with_what_happens_to_their_mods() {
     let home = tempfile::tempdir().unwrap();

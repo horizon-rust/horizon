@@ -656,12 +656,14 @@ fn carry_out(
                 .filter_map(|m| m["id"].as_str().map(str::to_owned))
                 .collect();
             let unasked = |w: &World| {
+                // The plan the player took named its own mods with their worlds.
+                let planned =
+                    |id: &String| known.contains(&w.path) && mods.unfit.iter().any(|m| m.id == *id);
                 let lost: Vec<String> = (off.iter())
-                    .filter(|id| w.mods.contains(id))
+                    .filter(|id| w.mods.contains(id) && !planned(id))
                     .cloned()
                     .collect();
-                !known.contains(&w.path)
-                    && !(agreed.names(&w.path) && agreed.covers(&w.path, &lost))
+                !lost.is_empty() && !(agreed.names(&w.path) && agreed.covers(&w.path, &lost))
             };
             let dropped = saved_with(home, &off).map_err(NotInstalled::Stopped)?;
             let all = worlds::list(home);
