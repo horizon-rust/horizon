@@ -581,5 +581,26 @@ impl Drop for Session {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    not(any(
+        feature = "system-allocator",
+        feature = "alloc-count",
+        feature = "alloc-census",
+        feature = "heap-owner"
+    ))
+))]
+#[path = "heap_sample/tests.rs"]
+mod tests;
+
+#[cfg(all(
+    test,
+    any(
+        feature = "system-allocator",
+        feature = "alloc-count",
+        feature = "alloc-census",
+        feature = "heap-owner"
+    )
+))]
+#[path = "heap_sample/disabled_tests.rs"]
 mod tests;

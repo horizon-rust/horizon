@@ -653,6 +653,7 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
         if config.wall {
             let period = 1_000_000_000 / u64::from(config.hz.max(1));
             state.wall_period_ns.store(period, Relaxed);
+            #[cfg(not(windows))]
             state.wall_cpu_ns.store(0, Relaxed);
             *state.wall_timer.lock().unwrap() = Some(os::arm_wall(state, config.hz)?);
         }

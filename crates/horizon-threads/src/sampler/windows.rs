@@ -5,7 +5,7 @@
 use std::io;
 use std::mem::size_of;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::{Acquire, Release};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -154,6 +154,10 @@ fn arm_timer(state: &Arc<ThreadState>, hz: u32, wall: bool) -> io::Result<Timer>
     let id = sampler.next_id;
     sampler.next_id += 1;
     let period = Duration::from_nanos(1_000_000_000 / u64::from(hz.max(1)));
+    let cycles = state.target.cycles();
+    if wall {
+        state.wall_cpu_ns.store(cycles_to_ns(cycles), Relaxed);
+    }
     sampler.armed.push(Armed {
         id,
         state: state.clone(),
@@ -161,7 +165,7 @@ fn arm_timer(state: &Arc<ThreadState>, hz: u32, wall: bool) -> io::Result<Timer>
         wall,
         period,
         due: Instant::now() + period,
-        cycles: state.target.cycles(),
+        cycles,
         owed: 0,
     });
     // Under the lock: the sampler arms the same timer under it, so neither write can undo the other's deadline.
