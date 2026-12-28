@@ -310,7 +310,9 @@ fn theirs(error: &Stopped) -> bool {
     // The pinned patcher diagnoses rejected sites separately from rustc.
     // Prove the failing subset by rebuilding, never trust an id in its text.
     if failed("Applying the mixins to their functions") {
-        return error.lines().any(|line| line.contains(": E_"));
+        return error
+            .lines()
+            .any(|line| line.trim_start().starts_with("E_") || line.contains(": E_"));
     }
     if failed(RESOLVING) {
         // Cargo looked at the index and found that the crates don't go together.
@@ -391,20 +393,22 @@ mod tests {
             untested: true,
             needs: vec![],
         });
-        let build = |set: &[usize]| {
-            if set.contains(&1) {
-                Err(Stopped::from("Applying the mixins to their functions failed (exit status: 1).\nbroken (row): E_UNSUPPORTED_SITE: bad expression".to_owned()))
-            } else {
-                Ok(())
-            }
-        };
-        let found = find(&build(&[0, 1, 2]).unwrap_err(), &mods, build);
-        assert_eq!(found.mods, ["broken"]);
-        let kept: Vec<_> = (0..3)
-            .filter(|&i| !found.mods.iter().any(|id| id == mods[i].id))
-            .collect();
-        assert_eq!(kept, [0, 2]);
-        build(&kept).unwrap();
+        for prefix in ["broken (row): ", ""] {
+            let build = |set: &[usize]| {
+                if set.contains(&1) {
+                    Err(Stopped::from(format!("Applying the mixins to their functions failed (exit status: 1).\n{prefix}E_UNSUPPORTED_SITE: bad expression")))
+                } else {
+                    Ok(())
+                }
+            };
+            let found = find(&build(&[0, 1, 2]).unwrap_err(), &mods, build);
+            assert_eq!(found.mods, ["broken"]);
+            let kept: Vec<_> = (0..3)
+                .filter(|&i| !found.mods.iter().any(|id| id == mods[i].id))
+                .collect();
+            assert_eq!(kept, [0, 2]);
+            build(&kept).unwrap();
+        }
     }
 
     #[test]

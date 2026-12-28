@@ -505,6 +505,29 @@ fn a_mod_only_its_compile_can_judge_is_offered_until_that_failed() {
 }
 
 #[test]
+fn an_update_never_promises_an_untested_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = api_only(dir.path(), "7.0.0", "gone");
+    let home = dir.path().join("profile");
+    let installed = installed::Installed::load(&home).unwrap();
+    let mut planner = InstallPlanner::new(&index, &home, &installed);
+    let folder = tempfile::tempdir().unwrap();
+    planner.downloads = Some(Downloads {
+        files: &Files::LOCAL,
+        folder: folder.path(),
+        progress: &|_, _| {},
+        paths: HashMap::new(),
+        unanswered: Default::default(),
+    });
+    let p = &index.projects[0];
+    on_build(dir.path(), "here", || {
+        assert!(planner.choose(p, None, false).unwrap().is_some());
+        planner.only_compared = true;
+        assert!(planner.choose(p, None, false).is_err());
+    });
+}
+
+#[test]
 fn an_untested_mod_installs_and_stays_until_a_newer_or_a_fitting_version_comes() {
     let dir = tempfile::tempdir().unwrap();
     let mut index = api_only(dir.path(), "7.3.0", "gone");

@@ -1394,7 +1394,8 @@ struct InstallPlanner<'a> {
     steps: Vec<InstallStep<'a>>,
     downloads: Option<Downloads<'a>>,
     /// Takes no Wasm build the game can't be compared with ([`wasm::unverified`]), not even the
-    /// newest one.
+    /// newest one. Native replacements must be known to fit too. The update only warns
+    /// about trials of files that were already installed.
     only_compared: bool,
 }
 
@@ -1547,7 +1548,7 @@ impl<'a> InstallPlanner<'a> {
         for v in fit::compared(offered) {
             match fit::fits(p, v, build, || self.checked_file(p, v))? {
                 Some(fit::Verdict::Fits) => return Ok(Some(v)),
-                Some(fit::Verdict::Untested) => {
+                Some(fit::Verdict::Untested) if !self.only_compared => {
                     untested.get_or_insert(v);
                 }
                 Some(_) => refused += 1,
