@@ -97,3 +97,34 @@ fn nested_collision_chains_keep_their_order_at_the_depth_limit() {
     assert_eq!(used, bytes.len());
     assert_eq!(encoded(&tag), bytes);
 }
+
+#[test]
+fn selective_order_follows_mixed_wrappers_and_drops_replaced_subtrees() {
+    // The second element needs an extra empty-key wrapper on disk.
+    let bytes = b"\x0a\0\0\x0a\0\x01x\x0a\0\x04data\x01\0\x01q\x01\0\0\
+        \x01\0\x01x\x02\x09\0\x01l\x0a\0\0\0\x02\x01\0\0\x01\0\
+        \x0a\0\0\x0a\0\x04data\x01\0\x01q\x01\x01\0\x01a\x02\0\0\0\0";
+    let key = JavaString::from("data");
+    let (loaded, order, used) =
+        read_named_with_field_order(bytes, Limits::saved(), &key.0).unwrap();
+    assert_eq!(used, bytes.len());
+    assert_eq!(loaded.tag.get("x"), Some(&Tag::Byte(2)));
+    assert!(order.child(&"x".into()).is_empty());
+    let Some(Tag::List(list)) = loaded.tag.get("l") else {
+        panic!()
+    };
+    let selected = order
+        .child(&"l".into())
+        .item(1)
+        .child(&key)
+        .capture(list[1].get("data").unwrap());
+    assert_eq!(
+        encoded(&selected),
+        b"\x0a\0\0\x01\0\x01q\x01\x01\0\x01a\x02\0"
+    );
+    let limits = Limits {
+        max_bytes: bytes.len() - 1,
+        ..Limits::saved()
+    };
+    assert!(read_named_with_field_order(bytes, limits, &key.0).is_err());
+}

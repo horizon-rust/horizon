@@ -2968,6 +2968,7 @@ impl Streaming {
             .block_names
             .extend(std::mem::take(&mut chunk.block_names));
         let entities = std::mem::take(&mut chunk.entities);
+        let data = chunk.take_entity_data();
         world.entities_pending.insert((chunk.x, chunk.z));
         if !entities.is_empty() {
             // Structure placements precede the trees read from storage, even
@@ -2979,7 +2980,7 @@ impl Streaming {
                     if i < chunk.generated_entities {
                         crate::world::PendingEntity::generated(tag)
                     } else {
-                        tag.into()
+                        crate::world::PendingEntity::with_data(tag, data.clone())
                     }
                 })
                 .collect();

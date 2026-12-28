@@ -209,3 +209,82 @@ fn nested_entity_codecs_keep_their_own_table_order() {
         save_and_reopen(entity, &reference);
     }
 }
+
+#[test]
+fn custom_data_codec_matches_vanilla_tree_bins_on_save_and_reopen() {
+    use crate::{entity_nbt::EntityData, save::EntitySnapshot};
+    use horizon_core::nbt::SavedTag;
+
+    // NbtIo.write after Entity.load and saveAsPassenger on 26.4.1.
+    // These keys have one String.hashCode but are all distinct. Merely
+    // retaining the original map across RegistryOps produces neither stream.
+    let key = |i: i32| {
+        (0..4)
+            .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+            .collect::<String>()
+    };
+    let original = SavedTag::compound((0..16).map(|i| {
+        (
+            JavaString::from(key(i).as_str()),
+            SavedTag::from_value(Tag::Int(i)),
+        )
+    }));
+    let mut tag = Tag::compound([
+        ("id", Tag::String("minecraft:armor_stand".into())),
+        ("UUID", Tag::IntArray(vec![1; 4])),
+        ("Pos", crate::save::doubles(&[1.5, 64.0, 2.5])),
+        ("data", original.value().clone()),
+    ]);
+    let mut custom = original.through_codec();
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    for stream in [
+        [6, 1, 0, 8, 2, 4, 12, 14, 10, 3, 13, 5, 9, 11, 7, 15],
+        [12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 13, 5, 9, 11, 7, 15],
+    ] {
+        let stand = armor_stand_from_nbt(&tag, 1).unwrap();
+        tag = armor_stand_to_nbt(&stand, [1; 4], Some(&tag));
+        let mut data = EntityData::default();
+        data.insert(Some([1; 4]), std::sync::Arc::new(custom));
+        open()
+            .save_entity_snapshot(
+                vec![((0, 0), vec![tag.clone()])],
+                Default::default(),
+                true,
+                None,
+                None,
+                &EntitySnapshot::new(data),
+            )
+            .unwrap();
+
+        let mut expected = vanilla_record("minecraft:armor_stand", STAND);
+        let mut payload = b"\x0a\0\x04data".to_vec();
+        for i in stream {
+            payload.extend([3, 0, 8]);
+            payload.extend(key(i).bytes());
+            payload.extend(i.to_be_bytes());
+        }
+        payload.push(0);
+        let after_brain = b"\x0a\0\x05Brain\x0a\0\x08memories\0\0".len();
+        expected.splice(after_brain..after_brain, payload);
+        let record = RegionFile::open(dir.path().join("entities/r.0.0.mca"))
+            .unwrap()
+            .read(ChunkPos::new(0, 0))
+            .unwrap()
+            .unwrap();
+        let raw = record
+            .compression
+            .decode(&record.compressed, Limits::saved().max_bytes)
+            .unwrap();
+        assert_eq!(raw, chunk_bytes(&expected));
+
+        let mut chunk = crate::chunk::Chunk::empty(0, 0);
+        open().read_chunk_entities(&mut chunk);
+        assert_eq!(chunk.entities, [tag]);
+        tag = chunk.entities.pop().unwrap();
+        custom = chunk
+            .take_entity_data()
+            .take_loaded(Some([1; 4]), tag.get("data").unwrap())
+            .unwrap();
+    }
+}

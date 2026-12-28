@@ -135,7 +135,7 @@ fn overtaken_read(fail: bool, edit: bool) {
     } else {
         None
     });
-    let loaded = save.load_entities_from(key.0, key.1, None, || {
+    let loaded = save.load_entities_from(key.0, key.1, None, |_| {
         let read = save.try_read_record("entities", key.0, key.1);
         let Some(job) = write.take() else { return read };
         if let Some((registered, entities)) = job {
@@ -150,7 +150,7 @@ fn overtaken_read(fail: bool, edit: bool) {
     assert_eq!(reopen().load_entities(31, 0), [cart(1, 4)]);
     save.save_entities(vec![(key, vec![])]).unwrap();
     assert!(reopen().try_load_entities(31, 0).unwrap().is_empty());
-    assert_eq!(loaded.unwrap(), [cart(1, 4)]);
+    assert_eq!(loaded.unwrap().0, [cart(1, 4)]);
 }
 
 #[test]

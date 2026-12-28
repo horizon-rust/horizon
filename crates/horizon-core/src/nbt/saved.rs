@@ -24,11 +24,62 @@ impl JavaKey for JavaString {
 /// The ordinary readers use the zero-sized implementation. Recording readers
 /// see duplicate keys before the value map overwrites them.
 pub(super) trait ReadOrder: Default {
+    fn child_order(&self, _name: Option<&JavaString>) -> Self {
+        Self::default()
+    }
     fn field_read(&mut self, _name: &JavaString, _child: Self) {}
     fn element_read(&mut self, _index: usize, _child: Self) {}
     fn unwrap_list_element(&mut self) {}
 }
 impl ReadOrder for () {}
+
+/// Keep only the ancestors of matching fields and the entire order below
+/// each match. Unrelated compounds don't need a second map.
+#[derive(Default)]
+struct MatchedOrder<'a> {
+    field: &'a [u16],
+    recording: bool,
+    order: SavedOrder,
+}
+
+impl ReadOrder for MatchedOrder<'_> {
+    fn child_order(&self, name: Option<&JavaString>) -> Self {
+        Self {
+            field: self.field,
+            recording: self.recording || name.is_some_and(|key| key.0 == self.field),
+            order: SavedOrder::default(),
+        }
+    }
+    fn field_read(&mut self, name: &JavaString, child: Self) {
+        if self.recording || child.order.0.is_some() {
+            self.order.field_read(name, child.order);
+        } else if self.order.0.is_some() {
+            // A later duplicate can replace a subtree with a scalar.
+            self.order.fields_mut().remove(name);
+        }
+    }
+    fn element_read(&mut self, index: usize, child: Self) {
+        self.order.element_read(index, child.order);
+    }
+    fn unwrap_list_element(&mut self) {
+        self.order.unwrap_list_element();
+    }
+}
+
+/// Read a named record and retain Java traversal below occurrences of
+/// `field`. The enclosing order is sparse and used only to find a payload.
+pub fn read_named_with_field_order(
+    bytes: &[u8],
+    limits: Limits,
+    field: &[u16],
+) -> Result<(super::NamedTag, SavedOrder, usize), Error> {
+    let mut matched = MatchedOrder {
+        field,
+        ..Default::default()
+    };
+    let (root, used) = super::read_named_recorded(bytes, limits, &mut matched)?;
+    Ok((root, matched.order, used))
+}
 
 #[derive(Clone, Default)]
 pub struct SavedOrder(Option<Arc<Node>>);
@@ -81,6 +132,17 @@ impl ReadOrder for SavedOrder {
 }
 
 impl SavedOrder {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+    /// Keep a detached subtree from the matching position of its value tree.
+    pub fn capture(&self, value: &Tag) -> SavedTag {
+        SavedTag {
+            value: clone_tag(value),
+            order: self.clone(),
+        }
+    }
+
     fn fields_mut(&mut self) -> &mut JavaHashMap<JavaString, Self> {
         let node = self
             .0
@@ -526,6 +588,12 @@ impl SavedTag {
             value: clone_tag(&self.value),
             order: self.order.copied(),
         }
+    }
+    /// RegistryOps reads a CompoundTag through NbtOps once. Encoding
+    /// copies the value and converts it back through RegistryOps.
+    pub fn through_codec(mut self) -> Self {
+        self.order = self.order.copied().copied().copied();
+        self
     }
     /// Rebuild the tables inside each value, leaving this table untouched.
     pub fn copy_children(mut self) -> Self {

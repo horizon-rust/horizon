@@ -426,3 +426,36 @@ fn a_data_merge_drops_a_tnt_motion_component_past_ten() {
         assert_eq!(tnt.velocity, Vec3::new(0.0, -0.5, 3.0));
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn custom_entity_data_keeps_independent_collision_order_through_commands() {
+    with_command_game("entity-custom-order", |game| {
+        let id = "00000160-0000-0000-0000-000000000001";
+        assert!(game.run_command(
+            "summon armor_stand 4.5 200 4.5 {UUID:[I;352,0,0,1],NoGravity:1b,data:{q:3,a:4,q:5}}"
+        ));
+        let read =
+            |game: &mut Game<'_>| say(game, &format!("data get entity {id} data"))[0].plain();
+        assert!(read(game).ends_with("{q: 5, a: 4}"));
+        assert!(game.run_command(&format!(
+            "data modify storage test:copy shape set from entity {id} data"
+        )));
+        assert!(game.run_command(&format!("data remove entity {id} data.q")));
+        assert!(game.run_command(&format!("data modify entity {id} data.q set value 5")));
+        assert!(read(game).ends_with("{a: 4, q: 5}"));
+        assert!(
+            say(game, "data get storage test:copy shape")[0]
+                .plain()
+                .ends_with("{q: 5, a: 4}")
+        );
+        assert!(game.run_command(&format!(
+            "data modify entity {id} data.copy set from storage test:copy shape"
+        )));
+        assert!(
+            say(game, &format!("data get entity {id} data.copy"))[0]
+                .plain()
+                .ends_with("{q: 5, a: 4}")
+        );
+    });
+}

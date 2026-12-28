@@ -519,7 +519,17 @@ impl Game<'_> {
                             c.entity_read != horizon_client::chunk::EntityRead::Unreadable
                         }) {
                             let chunks = self.entity_chunks(&HashSet::from([key]), false);
-                            self.save.save_entities_later(chunks)?;
+                            let snapshot = horizon_client::save::EntitySnapshot::new(
+                                self.persist.custom_snapshot(),
+                            );
+                            self.save.save_entity_snapshot(
+                                chunks,
+                                Default::default(),
+                                false,
+                                None,
+                                None,
+                                &snapshot,
+                            )?;
                         }
                         keys.pop_front();
                         if started.elapsed() >= SNAPSHOT_BUDGET {

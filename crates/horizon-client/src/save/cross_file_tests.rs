@@ -795,3 +795,112 @@ fn a_refused_transfer_survives_a_save_of_the_source_alone() {
     assert_eq!(read().load_entities(0, 0), [other]);
     assert_eq!(read().load_entities(32, 0), [cart(EXIT)]);
 }
+
+#[test]
+fn redirected_failure_restores_old_payload_order_and_retries_the_new_order() {
+    // All four values compare equal. Their maps have different collision
+    // chains. The uncommitted move must keep the original and the incoming
+    // actor separately, including the rider in a different slot on disk.
+    let with_data = |at, reverse: bool| {
+        let mut tag = cart(at);
+        let mut data = EntityData::default();
+        let mut attach = |entity: &mut Tag, id, reverse| {
+            let input = if reverse { "{a:2,q:1}" } else { "{q:1,a:2}" };
+            let payload = nbt::parse_saved_snbt(input).unwrap().0;
+            let Tag::Compound(fields) = entity else {
+                panic!()
+            };
+            fields.insert("data".into(), payload.value().clone());
+            data.insert(Some(id), Arc::new(payload));
+        };
+        attach(&mut tag, CART, reverse);
+        let Some(Tag::List(passengers)) = tag.get_mut("Passengers") else {
+            panic!()
+        };
+        attach(&mut passengers[0], RIDER, !reverse);
+        (tag, data)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    let (old, orders) = with_data(ENTRY, false);
+    save.save_entity_snapshot(
+        vec![((0, 0), vec![old])],
+        HashMap::new(),
+        true,
+        None,
+        None,
+        &EntitySnapshot::new(orders),
+    )
+    .unwrap();
+    let disk = |x: i32, reverse: bool| {
+        let mut file =
+            RegionFile::open(dir.path().join(format!("entities/r.{}.0.mca", x >> 5))).unwrap();
+        let record = file.read(ChunkPos::new(x, 0)).unwrap().unwrap();
+        let bytes = record
+            .compression
+            .decode(&record.compressed, Limits::saved().max_bytes)
+            .unwrap();
+        let find = |payload: &[u8]| {
+            bytes
+                .windows(payload.len())
+                .position(|v| v == payload)
+                .unwrap()
+        };
+        let qa = find(b"\x0a\0\x04data\x03\0\x01q\0\0\0\x01\x03\0\x01a\0\0\0\x02\0");
+        let aq = find(b"\x0a\0\x04data\x03\0\x01a\0\0\0\x02\x03\0\x01q\0\0\0\x01\0");
+        let riders = find(b"\x09\0\x0aPassengers");
+        let (root, rider) = if reverse { (aq, qa) } else { (qa, aq) };
+        assert!(root < riders && riders < rider);
+    };
+    disk(0, false);
+    let (moved, live) = with_data(EXIT, true);
+    let mut snapshot = EntitySnapshot::new(live);
+    let prior = save.try_load_entity_data(0, 0, &mut snapshot).unwrap();
+    refuse_region(&save, 1);
+    assert!(
+        save.save_entity_snapshot(
+            vec![((0, 0), vec![cow()]), ((32, 0), vec![moved])],
+            HashMap::from([((0, 0), prior)]),
+            true,
+            None,
+            None,
+            &snapshot,
+        )
+        .is_err()
+    );
+    disk(0, false);
+
+    refuse_region(&save, 2);
+    let (new, live) = with_data([1025.5, 65., 8.5], true);
+    let remove = EntityEdit {
+        remove: HashSet::from([CART, RIDER]),
+        add: vec![],
+    };
+    let add = EntityEdit {
+        remove: HashSet::new(),
+        add: vec![new.clone()],
+    };
+    save.save_together_with_data(
+        Together {
+            entities: HashMap::from([((32, 0), remove), ((64, 0), add)]),
+            apart: true,
+            done: None,
+        },
+        None,
+        live,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        save.flush().unwrap();
+        disk(0, false);
+        assert!(on_disk(&save, 32).is_empty());
+        assert!(on_disk(&save, 64).is_empty());
+        save.write_refused(true).unwrap();
+    }
+    save.flush().unwrap();
+    retry_unblocked(&save);
+    assert_eq!(on_disk(&save, 0), [cow()]);
+    assert!(on_disk(&save, 32).is_empty());
+    assert_eq!(on_disk(&save, 64), [new]);
+    disk(64, true);
+}

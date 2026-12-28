@@ -57,13 +57,28 @@ impl Game<'_> {
             // What a player's file or the game itself brings is in no record yet.
             let mut stored = Some(batch) != restored;
             for pending in tags {
-                let (mut tag, reason) = pending.into_parts();
+                let (mut tag, reason, mut data) = pending.into_ordered_parts();
+                let before = self.next_entity;
                 let fresh = is_fresh(&tag);
                 stored &= !fresh;
                 if !fresh && reason == horizon_client::world::EntityLoadReason::Ordinary {
                     repair_legacy_villager_pickup(&mut tag);
                 }
                 self.spawn_loaded_entity_inner(key, tag, None, reason, provenance);
+                if !data.is_empty() {
+                    // The recursive loader allocates in tree order. Never
+                    // attach an incoming payload to a resident whose duplicate
+                    // was refused, or to a differently decoded value.
+                    for id in (before + 1)..=self.next_entity {
+                        let Some(value) = self.persist.raw.get(&id).and_then(|tag| tag.get("data"))
+                        else {
+                            continue;
+                        };
+                        if let Some(data) = data.take_loaded(self.persist.uuid_of(id), value) {
+                            self.persist.custom.insert(id, std::sync::Arc::new(data));
+                        }
+                    }
+                }
             }
             if provenance
                 && let Some(census) = self.collect_entity_provenance(&HashSet::from([key]))
@@ -219,7 +234,9 @@ impl Game<'_> {
             && transferred.is_none()
             && let Some(rest) = self.rest_of_general_tree(&tag)
         {
-            log::warn!("loading the saved {kind} in chunk {key:?} without those of it that are live");
+            log::warn!(
+                "loading the saved {kind} in chunk {key:?} without those of it that are live"
+            );
             for tree in rest {
                 self.spawn_loaded_entity_inner(key, tree, None, reason, disk_provenance);
             }
