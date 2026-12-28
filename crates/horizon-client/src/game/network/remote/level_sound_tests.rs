@@ -126,11 +126,10 @@ fn local_level_requests_can_mute_sound_without_undoing_prediction() {
             game.world.set(1, 64, 1, old).unwrap();
             let at = BlockPos::new(1, 64, 1);
             game.predict_use(
-                &DryUse {
-                    changes: vec![(at, new)],
-                    sounds: vec![(at, "block.wooden_door.open".into(), 1.0, 0.9)],
-                    ..DryUse::default()
-                },
+                &(
+                    vec![(at, new)],
+                    vec![(at, "block.wooden_door.open".into(), 1.0, 0.9)],
+                ),
                 1,
             );
             assert_eq!(

@@ -2033,6 +2033,100 @@ fn cake_prediction_stops_at_full_before_server_correction() {
 
 #[test]
 #[ignore = "daily"]
+fn cake_prediction_refusal_without_set_health_allows_a_retry() {
+    use horizon_protocol::packets::play::{self, Clientbound as C};
+    with_interaction_game(true, |game| {
+        game.set_mode_id(0);
+        *game.held_mut() = None;
+        game.forced_hit = Some(hit());
+        let cake = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:cake")
+            .unwrap();
+        let bitten = game.with_props(cake, &[("bites", "1")]).unwrap();
+        game.world.set(0, 64, 0, cake).unwrap();
+        cake_health(game, 18, 1.0);
+
+        // A protected click sends the unchanged block and an ack. SetHealth
+        // is omitted because the server's food never changed.
+        assert!(game.remote_use_item_on(Hand::Main));
+        assert_cake_food(game, 20, 1.4);
+        game.handle_packet(C::BlockUpdate(play::BlockUpdate {
+            pos: hit().pos,
+            state: cake.0 as i32,
+        }))
+        .unwrap();
+        game.handle_packet(C::BlockChangedAck(play::BlockChangedAck { sequence: 1 }))
+            .unwrap();
+        assert_eq!(game.world.block(0, 64, 0), cake);
+        assert_cake_food(game, 18, 1.0);
+
+        // A successful retry keeps its meal when the ack precedes SetHealth.
+        assert!(game.remote_use_item_on(Hand::Main));
+        assert_eq!(game.world.block(0, 64, 0), bitten);
+        game.handle_packet(C::BlockUpdate(play::BlockUpdate {
+            pos: hit().pos,
+            state: bitten.0 as i32,
+        }))
+        .unwrap();
+        game.handle_packet(C::BlockChangedAck(play::BlockChangedAck { sequence: 2 }))
+            .unwrap();
+        assert_cake_food(game, 20, 1.4);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn cake_prediction_settles_only_acknowledged_bites() {
+    use horizon_protocol::packets::play::{self, Clientbound as C};
+    with_interaction_game(true, |game| {
+        game.set_mode_id(0);
+        *game.held_mut() = None;
+        let cake = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:cake")
+            .unwrap();
+        let bitten = game.with_props(cake, &[("bites", "1")]).unwrap();
+        game.world.set(0, 64, 0, cake).unwrap();
+        game.world.set(1, 64, 0, cake).unwrap();
+        cake_health(game, 14, 0.0);
+
+        game.forced_hit = Some(hit());
+        assert!(game.remote_use_item_on(Hand::Main));
+        assert!(game.remote_use_item_on(Hand::Main));
+        game.forced_hit = Some(Hit {
+            pos: [1, 64, 0],
+            point: [1.5, 65.0, 0.5],
+            ..hit()
+        });
+        assert!(game.remote_use_item_on(Hand::Main));
+        assert_cake_food(game, 20, 1.2);
+
+        // One bite on the first cake was accepted. The second cake is still pending.
+        game.handle_packet(C::BlockUpdate(play::BlockUpdate {
+            pos: hit().pos,
+            state: bitten.0 as i32,
+        }))
+        .unwrap();
+        game.handle_packet(C::BlockChangedAck(play::BlockChangedAck { sequence: 2 }))
+            .unwrap();
+        assert_eq!(game.world.block(0, 64, 0), bitten);
+        assert_eq!(game.world.block(1, 64, 0), bitten);
+        assert_cake_food(game, 18, 0.8);
+
+        game.handle_packet(C::BlockChangedAck(play::BlockChangedAck { sequence: 3 }))
+            .unwrap();
+        assert_eq!(game.world.block(1, 64, 0), cake);
+        assert_cake_food(game, 16, 0.4);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn cake_prediction_respects_a_mod_refusing_a_hungry_player() {
     struct Refuse;
     #[mod_api::__subscriptions]
@@ -2091,6 +2185,13 @@ fn cake_prediction_requires_a_bite_and_handles_candles_and_the_last_slice() {
                 assert_eq!(game.world.block(0, 64, 0), candle);
             }
             observer.0.lock().unwrap().click_answer = None;
+            // Snuffing the candle also consumes the click, without eating.
+            let lit = game.with_props(candle, &[("lit", "true")]).unwrap();
+            game.world.set(0, 64, 0, lit).unwrap();
+            assert!(game.remote_use_item_on(Hand::Main));
+            assert_cake_food(game, 19, 0.0);
+
+            game.world.set(0, 64, 0, candle).unwrap();
             assert!(game.remote_use_item_on(Hand::Main));
             assert_cake_food(game, 20, 0.4);
             assert_eq!(game.world.block(0, 64, 0), bitten);
@@ -2136,14 +2237,11 @@ fn glass_bottle_on_a_full_hive_predicts_fill_sound_and_emptying() {
             result,
             horizon_world::level::InteractionResult::Success
         ));
-        assert_eq!(dry.sounds.len(), 1, "{:?}", dry.sounds);
-        assert_eq!(&*dry.sounds[0].1, "minecraft:item.bottle.fill");
-        assert_eq!(
-            dry.sounds[0].0,
-            horizon_core::position::BlockPos::new(0, 64, 0)
-        );
-        assert_eq!(dry.changes.len(), 1, "{:?}", dry.changes);
-        assert_eq!(honey(dry.changes[0].1), "0");
+        assert_eq!(dry.1.len(), 1, "{:?}", dry.1);
+        assert_eq!(&*dry.1[0].1, "minecraft:item.bottle.fill");
+        assert_eq!(dry.1[0].0, horizon_core::position::BlockPos::new(0, 64, 0));
+        assert_eq!(dry.0.len(), 1, "{:?}", dry.0);
+        assert_eq!(honey(dry.0[0].1), "0");
         game.audio.heard.clear();
         game.predict_use(&dry, 1);
         assert_eq!(

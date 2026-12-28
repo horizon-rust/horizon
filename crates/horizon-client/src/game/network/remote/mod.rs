@@ -736,6 +736,8 @@ pub(super) struct Remote {
     /// sequence its block updates only replace the remembered state; then the block
     /// takes it.
     predictions: HashMap<[i32; 3], Prediction>,
+    /// Meals waiting on the same acknowledgement as the predicted cake blocks.
+    cake_prediction: Option<CakePrediction>,
     /// The entities the level held when its `LocalPlayer` was added
     /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
     /// ticks in the order entities were added, so these tick before the
@@ -1641,8 +1643,8 @@ impl Game<'_> {
     fn remote_bone_meal_succeeds(&mut self, hit: &super::Hit, stack: &ItemStack) -> bool {
         self.remote_bone_meal_succeeds_body(hit, stack)
     }
-    fn predict_use(&mut self, effects: &DryUse, seq: i32) {
-        self.predict_use_body(effects, seq)
+    fn predict_use(&mut self, (changes, sounds): &DryUse, seq: i32) {
+        self.predict_use_body((changes, sounds), seq)
     }
 
     // use_prediction.rs
@@ -2147,13 +2149,8 @@ type DrySound = (
 );
 /// The blocks a use on the dry level set.
 type DryChanges = Vec<(horizon_core::position::BlockPos, BlockStateId)>;
-/// Effects of a dry block use. Only the actual click commits them, never a guide query.
-#[derive(Default)]
-pub(super) struct DryUse {
-    pub(super) changes: DryChanges,
-    pub(super) sounds: Vec<DrySound>,
-    pub(super) ate_cake: bool,
-}
+/// What a use on the dry level changed, and the sounds it played.
+pub(super) type DryUse = (DryChanges, Vec<DrySound>);
 /// Where `BlockItem.place` on the dry level placed, and the blocks it set.
 type DryPlace = (horizon_core::position::BlockPos, DryChanges);
 
@@ -2880,6 +2877,13 @@ fn hold_server_fire(fire_ticks: i32, server_on_fire: bool) -> i32 {
     } else {
         fire_ticks
     }
+}
+
+/// The food before outstanding cake clicks and their expected states in click
+/// order at each position. The server may acknowledge several bites together.
+struct CakePrediction {
+    confirmed: horizon_world::food::FoodData,
+    bites: HashMap<[i32; 3], Vec<BlockStateId>>,
 }
 
 /// `BlockStatePredictionHandler.ServerVerifiedState`: the sequence of the action

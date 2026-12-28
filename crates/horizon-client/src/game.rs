@@ -4132,17 +4132,9 @@ impl Game<'_> {
         self.world.moving_piston_fallback = fallback;
         self.world.moving_pistons = current;
     }
-    /// Apply the food effect of a successful cake bite on the server or predicting client.
-    /// Keep predicted food and saturation in the remote health snapshot until SetHealth.
-    fn eat_cake_slice(&mut self) {
-        if let Some(player) = self.player.as_mut() {
-            let food = &mut player.health.food;
-            food.eat(2, 0.1);
-            if let Some(remote) = self.remote.as_mut() {
-                remote.health.1 = food.food;
-                remote.health.2 = food.saturation;
-            }
-        }
+    /// The food effect of one slice, shared by the server and the predicting client.
+    fn eat_cake_slice(food: &mut horizon_world::food::FoodData) {
+        food.eat(2, 0.1);
     }
 
     /// Side effects reported by the behaviour library, in vanilla order.
@@ -4668,7 +4660,9 @@ impl Game<'_> {
                     PlayerEffect::DropItem(_) => {}
                     PlayerEffect::EatCake => {
                         self.award_custom_stat("eat_cake_slice", 1);
-                        self.eat_cake_slice();
+                        if let Some(player) = self.player.as_mut() {
+                            Self::eat_cake_slice(&mut player.health.food);
+                        }
                     }
                     PlayerEffect::RespawnAnchor => {
                         self.respawn_anchor_used([pos.x, pos.y, pos.z])?

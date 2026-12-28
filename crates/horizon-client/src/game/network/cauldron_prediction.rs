@@ -74,14 +74,7 @@ impl Game<'_> {
             .map(|sound| (at, Arc::from(sound), 1.0, 1.0))
             .into_iter()
             .collect();
-        (
-            result.outcome,
-            DryUse {
-                changes,
-                sounds,
-                ..DryUse::default()
-            },
-        )
+        (result.outcome, (changes, sounds))
     }
     /// The visual prediction route uses the same decision as the item-use consumption guard.
     pub(super) fn remote_cauldron_reacts(

@@ -102,14 +102,7 @@ impl Game<'_> {
                 .map(|empty| vec![(at, empty)])
                 .unwrap_or_default();
             let sounds = vec![(at, Arc::from("minecraft:item.bottle.fill"), 1.0, 1.0)];
-            return (
-                InteractionResult::Success,
-                DryUse {
-                    changes,
-                    sounds,
-                    ..DryUse::default()
-                },
-            );
+            return (InteractionResult::Success, (changes, sounds));
         }
         let held_is_block_item = held
             .and_then(|s| self.items().get(&s.item))
@@ -250,22 +243,8 @@ impl Game<'_> {
             } else {
                 result
             };
-            let effects = DryUse {
-                sounds: std::mem::take(&mut level.sounds),
-                ate_cake: level.ate_cake,
-                changes: if level.ate_cake {
-                    // Neighbor updates are the server's; keep just the slice.
-                    level
-                        .changed
-                        .get(&hit.block)
-                        .map(|&s| (hit.block, s))
-                        .into_iter()
-                        .collect()
-                } else {
-                    level.into_changes()
-                },
-            };
-            (result, effects)
+            let sounds = std::mem::take(&mut level.sounds);
+            (result, (level.into_changes(), sounds))
         })
     }
 
