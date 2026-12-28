@@ -1,5 +1,8 @@
 //! Java Edition NBT with lossless UTF-16 strings and 26.3 mixed-list wrappers.
 use std::collections::BTreeMap;
+mod saved;
+use saved::ReadOrder;
+pub use saved::{SavedOrder, SavedStep, SavedTag, read_saved_tag};
 
 /// Java strings can contain unpaired surrogates, which Rust UTF-8 strings cannot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -594,10 +597,18 @@ impl<'a> Reader<'a, '_> {
         Ok((element_id, len))
     }
     fn payload(&mut self, id: u8, depth: usize) -> Result<Tag, Error> {
+        self.recorded_payload(id, depth, &mut ())
+    }
+    fn recorded_payload<O: ReadOrder>(
+        &mut self,
+        id: u8,
+        depth: usize,
+        order: &mut O,
+    ) -> Result<Tag, Error> {
         self.entry(id, depth)?;
         match id {
-            9 => self.list_payload(depth),
-            10 => self.compound_payload(depth),
+            9 => self.list_payload(depth, order),
+            10 => self.compound_payload(depth, order),
             _ => self.scalar_payload(id),
         }
     }
@@ -654,26 +665,33 @@ impl<'a> Reader<'a, '_> {
             _ => return Err(self.error("unknown tag type")),
         })
     }
-    fn list_payload(&mut self, depth: usize) -> Result<Tag, Error> {
+    fn list_payload<O: ReadOrder>(&mut self, depth: usize, order: &mut O) -> Result<Tag, Error> {
         let (element_id, len) = self.list_header()?;
         self.charge(4 * len as u64)?;
         // The declared length is only checked against the budget, so nested lists could each
         // reserve all of it before reading an element: reserve a bounded share and let the
         // vector grow with the elements actually read.
         let mut values = Vec::with_capacity(len.min(LIST_PREALLOCATION));
-        for _ in 0..len {
-            let mut value = self.payload(element_id, depth + 1)?;
+        for index in 0..len {
+            let mut child = O::default();
+            let mut value = self.recorded_payload(element_id, depth + 1, &mut child)?;
             if let Tag::Compound(map) = &mut value
                 && map.len() == 1
                 && map.contains_key(&JavaString::default())
             {
                 value = map.remove(&JavaString::default()).unwrap();
+                child.unwrap_list_element();
             }
+            order.element_read(index, child);
             values.push(value);
         }
         Ok(Tag::List(values))
     }
-    fn compound_payload(&mut self, depth: usize) -> Result<Tag, Error> {
+    fn compound_payload<O: ReadOrder>(
+        &mut self,
+        depth: usize,
+        order: &mut O,
+    ) -> Result<Tag, Error> {
         let paths = std::mem::take(&mut self.entering);
         let parent = self.holds_bounded(paths, depth);
         let mut map = Compound::new();
@@ -687,6 +705,7 @@ impl<'a> Reader<'a, '_> {
             if self.strict && map.contains_key(&name) {
                 return Err(self.error("duplicate key"));
             }
+            let mut child = O::default();
             let value = if id == 9 && depth <= 1 && self.streams(&name) {
                 self.stream_list(depth + 1)?
             } else if parent && !self.strict && self.bounds(&name) {
@@ -700,8 +719,9 @@ impl<'a> Reader<'a, '_> {
                 } else {
                     0
                 };
-                self.payload(id, depth + 1)?
+                self.recorded_payload(id, depth + 1, &mut child)?
             };
+            order.field_read(&name, child);
             // Java maps retain the last duplicate key and charge new entries only.
             if map.insert(name, value).is_none() {
                 self.charge(36)?;
@@ -964,6 +984,13 @@ fn modified_utf8(bytes: &[u8]) -> Option<JavaString> {
 
 /// Read a file root (type, modified-UTF name, payload), returning bytes consumed.
 pub fn read_named(bytes: &[u8], limits: Limits) -> Result<(NamedTag, usize), Error> {
+    read_named_recorded(bytes, limits, &mut ())
+}
+fn read_named_recorded<O: ReadOrder>(
+    bytes: &[u8],
+    limits: Limits,
+    order: &mut O,
+) -> Result<(NamedTag, usize), Error> {
     let mut reader = Reader::new(bytes, limits);
     let id = reader.byte()?;
     let name = if id == 0 {
@@ -971,7 +998,7 @@ pub fn read_named(bytes: &[u8], limits: Limits) -> Result<(NamedTag, usize), Err
     } else {
         reader.root_name()?
     };
-    let tag = reader.payload(id, 0)?;
+    let tag = reader.recorded_payload(id, 0, order)?;
     Ok((NamedTag { name, tag }, reader.offset))
 }
 
@@ -1519,7 +1546,8 @@ pub use diag::{largest_parts, path_at};
 #[path = "nbt_snbt.rs"]
 mod snbt;
 pub use snbt::{
-    SnbtError, parse_snbt, parse_snbt_argument, parse_snbt_utf16, snbt_suggestions, snbt_whitespace,
+    SnbtError, parse_saved_snbt, parse_snbt, parse_snbt_argument, parse_snbt_utf16,
+    snbt_suggestions, snbt_whitespace,
 };
 
 /// A tag as its network NBT bytes (`write_network`), the form it crosses to a wasm mod in; a

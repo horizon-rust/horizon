@@ -49,7 +49,7 @@ struct Node<K, V> {
 }
 
 /// A tree bin node's red-black links.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Links {
     parent: u32,
     left: u32,
@@ -66,7 +66,7 @@ impl Links {
     };
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Bucket {
     /// The first node of the bin's list.
     head: u32,
@@ -209,6 +209,26 @@ impl<K: JavaKey, V> JavaHashMap<K, V> {
             ..Self::default()
         }
     }
+    /// Can an exact snapshot still be shared after a storage edit?
+    /// Equal current traversal alone misses a resize or tree rotation
+    /// that changes the position of the next insert or removal.
+    pub(crate) fn same_layout(&self, other: &Self) -> bool {
+        self.initial_capacity == other.initial_capacity
+            && self.threshold == other.threshold
+            && self.buckets == other.buckets
+            && self.links == other.links
+            && self.nodes.len() == other.nodes.len()
+            && self
+                .nodes
+                .iter()
+                .zip(&other.nodes)
+                .all(|(a, b)| match (a, b) {
+                    (Some(a), Some(b)) => a.key == b.key && a.next == b.next,
+                    (None, None) => true,
+                    _ => false,
+                })
+    }
+
     pub fn get(&self, key: &K) -> Option<&V> {
         let (_, i) = self.find(key)?;
         Some(&self.node(i).value)

@@ -2,7 +2,7 @@
 //! `{root:match}`, with get, set, insert and remove on a tag tree, and the
 //! partial NBT comparison (`NbtUtils.compareNbt`) selectors and conditions use.
 pub use horizon_core::nbt::compare_nbt;
-use horizon_core::nbt::{Compound, JavaString, Tag, parse_snbt};
+use horizon_core::nbt::{Compound, JavaString, SavedStep, Tag, parse_snbt};
 
 /// An error carrying the translation key and its arguments.
 #[derive(Clone, Debug, PartialEq)]
@@ -230,13 +230,13 @@ impl NbtPath {
 
     // ---- reading --------------------------------------------------------
 
-    fn step<'a>(node: &Node, parent: &'a Tag, out: &mut Vec<&'a Tag>) {
+    fn step<'a>(node: &Node, parent: &'a Tag, mut emit: impl FnMut(&'a Tag, Option<usize>)) {
         match node {
             Node::Child(name) => {
                 if let Tag::Compound(c) = parent
                     && let Some(t) = get_child(c, name)
                 {
-                    out.push(t);
+                    emit(t, None);
                 }
             }
             Node::MatchChild(name, pattern) => {
@@ -244,12 +244,14 @@ impl NbtPath {
                     && let Some(t) = get_child(c, name)
                     && compare_nbt(pattern, Some(t))
                 {
-                    out.push(t);
+                    emit(t, None);
                 }
             }
             Node::AllElements => {
                 if let Tag::List(l) = parent {
-                    out.extend(l.iter());
+                    for (i, value) in l.iter().enumerate() {
+                        emit(value, Some(i));
+                    }
                 }
             }
             Node::Index(i) => {
@@ -261,22 +263,54 @@ impl NbtPath {
                         i64::from(*i)
                     };
                     if (0..n).contains(&idx) {
-                        out.push(&l[idx as usize]);
+                        emit(&l[idx as usize], Some(idx as usize));
                     }
                 }
             }
             Node::MatchElement(pattern) => {
                 if let Tag::List(l) = parent {
-                    out.extend(l.iter().filter(|t| compare_nbt(pattern, Some(t))));
+                    for (i, value) in l.iter().enumerate() {
+                        if compare_nbt(pattern, Some(value)) {
+                            emit(value, Some(i));
+                        }
+                    }
                 }
             }
             Node::MatchRoot(pattern) => {
                 if matches!(parent, Tag::Compound(_)) && compare_nbt(pattern, Some(parent)) {
-                    out.push(parent);
+                    emit(parent, None);
                 }
             }
         }
     }
+    /// The plain child node performs the put even when the value compares
+    /// equal. A different table can therefore survive a failed storage set.
+    pub fn puts_equal_child(&self) -> bool {
+        matches!(self.nodes.last(), Some(Node::Child(_)))
+    }
+
+    /// The concrete fields and list indices traversed by a saved-data
+    /// selection. Numeric array elements carry no compound order.
+    pub fn saved_paths(&self, root: &Tag) -> Vec<Vec<SavedStep>> {
+        let mut current = vec![(root, Vec::new())];
+        for node in &self.nodes {
+            let mut next = Vec::new();
+            for (parent, path) in current {
+                Self::step(node, parent, |value, index| {
+                    let mut selected = path.clone();
+                    if let Some(i) = index {
+                        selected.push(SavedStep::Index(i));
+                    } else if let Node::Child(name) | Node::MatchChild(name, _) = node {
+                        selected.push(SavedStep::Field(key(name)));
+                    }
+                    next.push((value, selected));
+                });
+            }
+            current = next;
+        }
+        current.into_iter().map(|(_, path)| path).collect()
+    }
+
     /// Array tags read as lists of their elements.
     fn read_steps(&self, root: &Tag) -> Result<Vec<Tag>, PathError> {
         let mut current: Vec<Tag> = vec![root.clone()];
@@ -296,9 +330,7 @@ impl NbtPath {
                 } else {
                     parent
                 };
-                let mut out = Vec::new();
-                Self::step(node, p, &mut out);
-                next.extend(out.into_iter().cloned());
+                Self::step(node, p, |value, _| next.push(value.clone()));
             }
             if next.is_empty() {
                 return Err(self.not_found(i));

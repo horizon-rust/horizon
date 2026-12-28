@@ -145,6 +145,40 @@ fn say(game: &mut Game<'_>, command: &str) -> Vec<Text> {
     game.chat_capture.take().unwrap_or_default()
 }
 
+#[test]
+#[ignore = "daily"]
+fn command_storage_reports_live_collision_order_after_path_edits() {
+    with_command_game("storage-order", |game| {
+        assert!(game.run_command("data merge storage test:order {q:3s,a:4f,q:5L,z:6b,aa:7d}"));
+        let read = |game: &mut Game<'_>| say(game, "data get storage test:order")[0].plain();
+        assert!(read(game).ends_with("{aa: 7.0d, q: 5L, a: 4.0f, z: 6b}"));
+        assert!(game.run_command("data modify storage test:order q set value 2"));
+        assert!(read(game).ends_with("{aa: 7.0d, q: 2, a: 4.0f, z: 6b}"));
+        assert!(game.run_command("data remove storage test:order q"));
+        assert!(game.run_command("data modify storage test:order q set value 2"));
+        assert!(read(game).ends_with("{aa: 7.0d, a: 4.0f, q: 2, z: 6b}"));
+        assert!(game.run_command("data modify storage test:src n set value [{q:1,a:2}]"));
+        assert!(
+            game.run_command(
+                "data modify storage test:order list append from storage test:src n[]"
+            )
+        );
+        assert!(
+            say(game, "data get storage test:order list[0]")[0]
+                .plain()
+                .ends_with("{q: 1, a: 2}")
+        );
+        assert!(
+            game.run_command("data modify storage test:order list[0] merge value {v:{q:3,a:4}}")
+        );
+        assert!(
+            say(game, "data get storage test:order list[0].v")[0]
+                .plain()
+                .ends_with("{q: 3, a: 4}")
+        );
+    });
+}
+
 /// The `Tags` key of the compound the entity saves (`Entity.saveWithoutId`).
 fn saved_tags(game: &mut Game<'_>, target: Target) -> Option<Tag> {
     game.data_of(&DataRef::Entity(target))

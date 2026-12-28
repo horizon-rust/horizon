@@ -1,5 +1,5 @@
 //! `SnbtGrammar`/`TagParser` over NbtOps, shared by commands and persistent codecs.
-use super::{Compound, JavaString, Tag};
+use super::{Compound, JavaString, ReadOrder, SavedOrder, SavedTag, Tag};
 use std::borrow::Cow;
 
 /// A grammar failure, with an input-relative cursor and its completion suppliers.
@@ -73,12 +73,19 @@ impl Input<'_> {
 
 /// `TagParser.parseAsArgument`: one value, preserving a byte cursor for UTF-8.
 pub fn parse_snbt_argument(text: &str) -> Result<(Tag, usize), SnbtError> {
-    Parser::new(Input::Utf8(text)).parse()
+    Parser::new(Input::Utf8(text)).parse(&mut ())
+}
+
+/// The same command argument, retaining insertion order for command storage.
+pub fn parse_saved_snbt(text: &str) -> Result<(SavedTag, usize), SnbtError> {
+    let mut order = SavedOrder::default();
+    let (value, used) = Parser::new(Input::Utf8(text)).parse(&mut order)?;
+    Ok((SavedTag { value, order }, used))
 }
 
 /// One value in a Java string; its cursor counts UTF-16 code units.
 pub fn parse_snbt_utf16(text: &[u16]) -> Result<(Tag, usize), SnbtError> {
-    Parser::new(Input::Utf16(text)).parse()
+    Parser::new(Input::Utf16(text)).parse(&mut ())
 }
 
 /// One value and its byte count, with a printable error for non-command callers.
@@ -90,7 +97,7 @@ pub fn parse_snbt(text: &str) -> Result<(Tag, usize), String> {
 pub fn snbt_suggestions(text: &str) -> (usize, Vec<String>) {
     let mut parser = Parser::new(Input::Utf8(text));
     parser.collect_suggestions = true;
-    match parser.value() {
+    match parser.value(&mut ()) {
         Ok(_) if parser.cursor > parser.suggestion_cursor => {
             parser.suggestions.clear();
             parser.suggestion_cursor = parser.cursor;
@@ -139,8 +146,8 @@ impl<'a> Parser<'a> {
             suggestions: Vec::new(),
         }
     }
-    fn parse(mut self) -> Result<(Tag, usize), SnbtError> {
-        let value = self.value().map_err(|error| {
+    fn parse<O: ReadOrder>(mut self, order: &mut O) -> Result<(Tag, usize), SnbtError> {
+        let value = self.value(order).map_err(|error| {
             // Grammar.parseForCommands uses the first error at the furthest cursor,
             // including failures from alternatives or optional terms that backtracked.
             // The nesting refusal is not a grammar error: it aborts the parse as is.
@@ -327,18 +334,18 @@ impl<'a> Parser<'a> {
         self.depth += 1;
         Ok(())
     }
-    fn value(&mut self) -> Result<Tag, SnbtError> {
+    fn value<O: ReadOrder>(&mut self, order: &mut O) -> Result<Tag, SnbtError> {
         self.skip();
         match self.peek() {
             Some(0x7b) => {
                 self.enter()?;
-                let value = self.compound();
+                let value = self.compound(order);
                 self.depth -= 1;
                 value
             }
             Some(0x5b) => {
                 self.enter()?;
-                let value = self.list();
+                let value = self.list(order);
                 self.depth -= 1;
                 value
             }
@@ -552,7 +559,7 @@ impl<'a> Parser<'a> {
         push_code_point(units, value);
         Ok(())
     }
-    fn compound(&mut self) -> Result<Tag, SnbtError> {
+    fn compound<O: ReadOrder>(&mut self, order: &mut O) -> Result<Tag, SnbtError> {
         self.expect(b'{')?;
         let mut values = Compound::new();
         if self.eat(b'}') {
@@ -561,10 +568,12 @@ impl<'a> Parser<'a> {
         loop {
             let key = self.string()?;
             self.expect(b':')?;
-            let value = self.value()?;
+            let mut child = O::default();
+            let value = self.value(&mut child)?;
             if key.0.is_empty() {
                 return Err(self.error("snbt.parser.empty_key"));
             }
+            order.field_read(&key, child);
             values.insert(key, value);
             if self.eat(b'}') {
                 return Ok(Tag::Compound(values));
@@ -575,7 +584,7 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    fn list(&mut self) -> Result<Tag, SnbtError> {
+    fn list<O: ReadOrder>(&mut self, order: &mut O) -> Result<Tag, SnbtError> {
         self.expect(b'[')?;
         let start = self.cursor;
         self.skip();
@@ -599,7 +608,7 @@ impl<'a> Parser<'a> {
             return self.typed_array(kind);
         }
         self.cursor = start;
-        self.values(b']').map(Tag::List)
+        self.values(b']', order).map(Tag::List)
     }
     fn typed_array(&mut self, kind: u8) -> Result<Tag, SnbtError> {
         let mut bytes = Vec::new();
@@ -629,11 +638,13 @@ impl<'a> Parser<'a> {
             _ => Tag::LongArray(longs),
         })
     }
-    fn values(&mut self, end: u8) -> Result<Vec<Tag>, SnbtError> {
+    fn values<O: ReadOrder>(&mut self, end: u8, order: &mut O) -> Result<Vec<Tag>, SnbtError> {
         let mut values = Vec::new();
         if !self.eat(end) {
             loop {
-                values.push(self.value()?);
+                let mut child = O::default();
+                values.push(self.value(&mut child)?);
+                order.element_read(values.len() - 1, child);
                 if self.eat(end) {
                     break;
                 }
@@ -954,7 +965,7 @@ impl<'a> Parser<'a> {
         let word = self.unquoted()?;
         if self.eat_alternative("(", &["("]) {
             self.enter()?;
-            let arguments = self.values(b')');
+            let arguments = self.values(b')', &mut ());
             self.depth -= 1;
             return self.builtin(&word, &arguments?);
         }

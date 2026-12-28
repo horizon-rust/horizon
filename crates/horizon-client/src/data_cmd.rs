@@ -7,7 +7,7 @@ use crate::{
     snbt::to_snbt,
     text::Text,
 };
-use horizon_core::nbt::{Compound, Tag};
+use horizon_core::nbt::{Compound, SavedTag, Tag};
 
 /// `CompoundTag.merge`: compounds merge recursively, anything else replaces.
 pub fn merge_compound(target: &mut Compound, source: &Compound) {
@@ -114,6 +114,66 @@ pub fn modify(
         }
     }
 }
+/// Preserve the source tables of a successful storage edit. The ordinary
+/// path evaluator has already resolved conditions and decided the values.
+/// A matched parent can cease matching after the edit, or be newly created.
+pub fn saved_result(
+    op: Op,
+    old: &SavedTag,
+    value: Tag,
+    path: &NbtPath,
+    sources: &[SavedTag],
+) -> SavedTag {
+    let paths: std::collections::BTreeSet<_> = path
+        .saved_paths(old.value())
+        .into_iter()
+        .chain(path.saved_paths(&value))
+        .collect();
+    let mut next = old.edited(value);
+    let mut combined = SavedTag::default();
+    if op == Op::Merge {
+        for source in sources {
+            combined.merge(source);
+        }
+    }
+    for (n, position) in paths.iter().enumerate() {
+        let expected = match op {
+            Op::Merge => {
+                let mut field = old.at(position).unwrap_or_default();
+                field.merge(&combined);
+                field
+            }
+            Op::Set => {
+                let Some(source) = sources.last() else { break };
+                let first = source.copied();
+                if n == 0 { first } else { first.copied() }
+            }
+            Op::Insert(_) | Op::Prepend | Op::Append => {
+                let mut field = old
+                    .at(position)
+                    .unwrap_or_else(|| SavedTag::from_value(Tag::List(Vec::new())));
+                let Tag::List(items) = field.value() else {
+                    continue;
+                };
+                let index = match op {
+                    Op::Insert(i) if i < 0 => items.len() as i64 + i64::from(i) + 1,
+                    Op::Insert(i) => i64::from(i),
+                    Op::Prepend => 0,
+                    _ => items.len() as i64,
+                };
+                if n == 0 {
+                    field.insert_copies(index as usize, sources);
+                } else {
+                    let copies = sources.iter().map(SavedTag::copied).collect::<Vec<_>>();
+                    field.insert_copies(index as usize, &copies);
+                }
+                field
+            }
+        };
+        next.inherit(position, &expected);
+    }
+    next
+}
 /// `getAsText`: strings and numbers as text, anything else is an error.
 pub fn as_text(tag: &Tag) -> Result<String, CommandError> {
     match tag {
@@ -211,6 +271,36 @@ mod tests {
     }
     fn path(s: &str) -> NbtPath {
         NbtPath::parse(s).unwrap()
+    }
+
+    #[test]
+    fn storage_list_edits_keep_the_table_of_each_equal_valued_element() {
+        let saved = |text| horizon_core::nbt::parse_saved_snbt(text).unwrap().0;
+        let initial = saved("{x:[{q:3,a:4},{a:4,q:3}]}");
+        let source = saved("{q:3,a:4}");
+        let mut data = initial.value().clone();
+        let target = path("x");
+        assert_eq!(
+            modify(
+                Op::Append,
+                &mut data,
+                &target,
+                std::slice::from_ref(source.value())
+            )
+            .unwrap(),
+            1
+        );
+        let appended = saved_result(Op::Append, &initial, data, &target, &[source]);
+        let pretty = |tag: &SavedTag| crate::snbt::pretty_saved(tag.value(), tag.order()).plain();
+        assert_eq!(
+            pretty(&appended),
+            "{x: [{q: 3, a: 4}, {a: 4, q: 3}, {q: 3, a: 4}]}"
+        );
+        let mut data = appended.value().clone();
+        let target = path("x[1]");
+        assert_eq!(target.remove(&mut data), 1);
+        let removed = appended.after_removal(data, target.saved_paths(appended.value()));
+        assert_eq!(pretty(&removed), "{x: [{q: 3, a: 4}, {q: 3, a: 4}]}");
     }
 
     #[test]
