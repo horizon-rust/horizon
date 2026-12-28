@@ -1,3 +1,0 @@
-ids = ["method:FeatureType::place", "method:FeatureContext::block_entity"]
-why = "A feature could leave partial terrain behind after declining or failing placement, and could not load a block entity into a live chunk."
-migrate = "Return Ok(true) to commit blocks, block entities and updates. Ok(false) discards them without disabling the feature. An explicit error or panic disables the type for the session. Use context.block_entity after setting the block, omit id or supply the matching entity type, and check its result."
