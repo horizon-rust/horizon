@@ -84,7 +84,6 @@ def main():
         'A pearl-owned chunk remains entity-ticking after its owner leaves for longer than the ender-pearl ticket '
         'timeout.',
         step_seconds=6.0,
-        share=True,
     )
     print(f'ender-pearl ticket: {len(lines)} lines identical')
 

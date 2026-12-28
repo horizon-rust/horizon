@@ -38,7 +38,7 @@ def check(vanilla, _):
 
 def main():
     lines = locator.one_player(NAME, SCRIPT, shown, check, 'A player dying and respawning in a hardcore world on a '
-                               'dedicated server: the respawn and the game mode it is sent (spectator).', share=True)
+                               'dedicated server: the respawn and the game mode it is sent (spectator).')
     print(f'hardcore respawn: {len(lines)} lines identical')
 
 
