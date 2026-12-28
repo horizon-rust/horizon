@@ -230,7 +230,7 @@ impl SpriteAnimation {
         scratch
     }
     /// The frames' width and height when they are not square.
-    pub(crate) fn shape(&self) -> Option<[u32; 2]> {
+    pub(crate) fn frame_shape(&self) -> Option<[u32; 2]> {
         self.shape
     }
     pub fn pixels(&self, frame: usize) -> &[u8] {

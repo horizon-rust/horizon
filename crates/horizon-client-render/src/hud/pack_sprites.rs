@@ -147,7 +147,7 @@ impl PackSpriteAtlas {
                 // The shared atlas squares an animation's frames; vanilla keeps their own shape.
                 let shape = animations
                     .get(&rect_key(r))
-                    .and_then(|animation| animation.shape())
+                    .and_then(|animation| animation.frame_shape())
                     .filter(|shape| w == h && shape.iter().max() == Some(&w));
                 (id, shape.unwrap_or([w, h]))
             })
