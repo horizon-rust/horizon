@@ -123,7 +123,10 @@ impl Launcher {
                     self.follow_min_launcher(cx);
                 }
                 // The page reads is_prepared when drawn; `changed` redraws it.
-                Msg::Reused(_) => self.refresh_installed(),
+                Msg::Reused(_) => {
+                    self.disk.invalidate();
+                    self.refresh_installed();
+                }
                 Msg::Keychain(said) => self.keychain = said,
                 Msg::Owner(owns) => self.owner = Some(owns),
                 Msg::AccountHead(uuid, url, face, failed) => {
@@ -403,11 +406,7 @@ impl Launcher {
                     }
                     self.start_next_install();
                 }
-                // A measurement of an earlier installed list can arrive after the newer one.
-                Msg::DiskUse(disk, total) if measures(&disk, &self.disk_for) => {
-                    (self.disk, self.disk_total) = (disk, total);
-                }
-                Msg::DiskUse(..) => {}
+                Msg::DiskUse(request, rows, total) => self.disk.finish(&request, rows, total),
                 Msg::Storage(result) => self.storage_arrived(result),
                 Msg::Imported(result) => {
                     let dropped_route = self.active_build_import_route.take();
@@ -687,6 +686,7 @@ impl Launcher {
                     let error = result.err();
                     match job {
                         Job::Prepare => {
+                            self.disk.invalidate();
                             self.preparing = false;
                             let job = self.prepare_job.take();
                             let cancelled = job.as_ref().is_some_and(|job| job.cancelled());
@@ -1168,23 +1168,8 @@ fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path
     }
 }
 
-/// Whether `disk` measured exactly the versions `installed`.
-fn measures(disk: &[(String, u64)], installed: &[String]) -> bool {
-    disk.iter().map(|(tag, _)| tag).eq(installed)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    #[test]
-    fn a_disk_measurement_of_an_earlier_installed_list_is_dropped() {
-        let of = |tags: &[&str]| tags.iter().map(|t| (t.to_string(), 7)).collect::<Vec<_>>();
-        let installed = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        assert!(super::measures(&of(&["a", "b"]), &installed(&["a", "b"])));
-        assert!(!super::measures(&of(&["a", "b"]), &installed(&["a"])));
-        assert!(!super::measures(&of(&["a"]), &installed(&[])));
-        assert!(super::measures(&of(&[]), &installed(&[])));
-    }
-
     use super::*;
     use gpui::VisualContext as _;
     use std::path::Path;
