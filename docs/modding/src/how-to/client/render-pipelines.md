@@ -189,6 +189,9 @@ pipeline registered, and there is no `position` (zero) or `frame.eye`. The pipel
 with no texture, scene depth, buffers or depth writes; otherwise the call answers `Invalid`, as it does
 outside `render_hand`. The last call in a hook wins, and the hook names it again each frame.
 
+A `discard` here cuts a real hole: that fragment leaves no depth either, so a later part of the hand
+behind it can show through.
+
 **Under a shader pack** the call is accepted and not applied: the pack shades the hand itself, so the
 hand looks as it would without the mod.
 
