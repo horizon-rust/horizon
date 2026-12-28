@@ -1205,6 +1205,7 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let light = texture(&gpu.device, "fixture lightmap", [16, 16]);
     let light = light.create_view(&Default::default());

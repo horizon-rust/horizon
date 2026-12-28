@@ -2,8 +2,6 @@
 //! RGBA8 (not sRGB or HDR) so the second shader can read the original bytes.
 use std::{collections::HashMap, sync::Arc};
 
-use wgpu::util::DeviceExt as _;
-
 use super::{Blend, HudBatch, HudVertex, pack_text::PackText};
 use crate::gfx::{core_models::Gui, frame_targets, upload::Uploads};
 
@@ -56,7 +54,10 @@ impl HudBatch {
         let clip = clip.map(|c| c.map(f32::to_bits));
         // Unlike a regular core model, this range belongs to a single item even when
         // subsequent draws use the same material. Preserve the vertices for fallback.
-        self.blends.retain(|(range, _)| range.start < start as u32);
+        self.blends.truncate(
+            self.blends
+                .partition_point(|(range, _)| range.start < start as u32),
+        );
         if let Some((range, _)) = self.blends.last_mut() {
             range.end = range.end.min(start as u32);
         }
@@ -100,6 +101,7 @@ impl Surface {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         use wgpu::{TextureFormat, TextureUsages};
         frame_targets::checked(device, frame_targets::Kind::ItemPicture, || {
@@ -137,12 +139,16 @@ impl Surface {
 pub(super) struct Pictures {
     surfaces: Vec<Surface>,
     used: HashMap<u64, usize>,
+    vertices: Vec<HudVertex>,
+    buffer: Option<wgpu::Buffer>,
 }
 
 impl Pictures {
     pub(super) fn clear(&mut self) {
         self.used.clear();
         self.surfaces.clear();
+        self.vertices = Vec::new();
+        self.buffer = None;
     }
 
     pub(super) fn group(&self, id: u64) -> Option<&wgpu::BindGroup> {
@@ -176,6 +182,26 @@ impl Pictures {
             if size.iter().any(|&v| v == 0 || v > limit) || area > PIXEL_BUDGET - pixels {
                 continue;
             }
+            let bytes = (picture.vertices.len() * std::mem::size_of::<HudVertex>()) as u64;
+            if self.buffer.as_ref().is_none_or(|b| b.size() < bytes) {
+                let capacity = bytes.next_power_of_two();
+                if capacity > device.limits().max_buffer_size {
+                    continue;
+                }
+                let Some(buffer) =
+                    frame_targets::checked(device, frame_targets::Kind::ItemPicture, || {
+                        device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("Oversized GUI item model"),
+                            size: capacity,
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        })
+                    })
+                else {
+                    continue;
+                };
+                self.buffer = Some(buffer);
+            }
             let i = self.used.len();
             if self.surfaces.get(i).is_none_or(|s| s.size != size) {
                 let Some(surface) = Surface::new(device, pack, size) else {
@@ -189,20 +215,15 @@ impl Pictures {
             }
             pixels += area;
             let surface = &self.surfaces[i];
-            let vertices: Vec<_> = picture
-                .vertices
-                .iter()
-                .map(|v| HudVertex {
+            self.vertices.clear();
+            self.vertices
+                .extend(picture.vertices.iter().map(|v| HudVertex {
                     pos: v.pos.map(|p| p * batch.scale),
                     depth: v.depth * batch.scale,
                     ..*v
-                })
-                .collect();
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Oversized GUI item model"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
+                }));
+            let buffer = self.buffer.as_ref().expect("picture vertex storage");
+            uploads.buffer(encoder, buffer, 0, bytemuck::cast_slice(&self.vertices));
             item.prepare_projection(
                 uploads,
                 encoder,
@@ -234,7 +255,7 @@ impl Pictures {
                 ..Default::default()
             });
             pass.set_vertex_buffer(0, buffer.slice(..));
-            item.draw_picture(&mut pass, vertices.len() as u32, picture.block_light);
+            item.draw_picture(&mut pass, self.vertices.len() as u32, picture.block_light);
             self.used.insert(picture.id(), i);
         }
         self.surfaces.truncate(self.used.len());
