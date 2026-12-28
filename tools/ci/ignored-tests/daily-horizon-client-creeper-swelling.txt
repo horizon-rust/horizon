@@ -1,0 +1,2 @@
+horizon-client game::native_entity_state::creeper_swelling_tests::entity_creeper_swelling_reads_a_creeper_on_the_server lib daily resources
+horizon-client game::native_entity_state::creeper_swelling_tests::entity_creeper_swelling_reads_a_creeper_on_a_client lib daily resources
