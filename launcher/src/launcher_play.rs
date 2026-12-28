@@ -342,7 +342,8 @@ impl Launcher {
                 .items_center()
                 .justify_center()
                 .bg(crate::glass_ui::scrim())
-                .child(
+                .child(crate::a11y::dialog(
+                    "build-import-card",
                     if t.glass {
                         crate::glass_ui::dialog_plate(horizon_theme::glass::radius::MODAL)
                     } else {
@@ -351,6 +352,7 @@ impl Launcher {
                             .rounded(px(16.))
                             .shadow_lg()
                     }
+                    .id("build-import-card")
                     .w(px(520.))
                     .p(px(28.))
                     .flex()
@@ -407,7 +409,8 @@ impl Launcher {
                                     })),
                                 ),
                         ),
-                ),
+                    tr("Import an unsigned build?"),
+                )),
         )
     }
 

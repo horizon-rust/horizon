@@ -416,8 +416,10 @@ impl Launcher {
                 .justify_center()
                 .p(px(24.))
                 .bg(crate::glass_ui::scrim())
-                .child(
+                .child(crate::a11y::dialog(
+                    "held-update-card",
                     plate
+                        .id("held-update-card")
                         .w(px(560.))
                         .max_w_full()
                         .p(px(28.))
@@ -442,7 +444,8 @@ impl Launcher {
                         .children(changed.then(|| note(held_update::changed().into(), t.danger)))
                         .children(self.held.error.clone().map(|e| note(e, t.danger)))
                         .child(foot),
-                ),
+                    trf("Update {instance}?", &[("instance", &w.name)]),
+                )),
         )
     }
 

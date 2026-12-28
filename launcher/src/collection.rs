@@ -299,6 +299,11 @@ impl Launcher {
             .bg(t.page)
             .child(self.collection.body_scroll.wrap(body, &t))
             .child(answers);
+        let card = crate::a11y::dialog(
+            "consent-card",
+            card.id("consent-card"),
+            tr("Data collection"),
+        );
         div()
             .id("consent")
             .absolute()

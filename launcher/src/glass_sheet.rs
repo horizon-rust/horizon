@@ -563,6 +563,7 @@ impl Launcher {
                 motion::eased(motion::POP),
                 |d, p| d.opacity(p),
             );
+        let sheet = crate::a11y::dialog("instance-sheet", sheet, tr("Edit instance"));
         Some(
             div()
                 .id("instance-sheet-layer")
@@ -629,7 +630,8 @@ impl Launcher {
             .justify_center()
             .bg(ui::scrim().opacity(0.4))
             .occlude()
-            .child(
+            .child(crate::a11y::dialog(
+                "discard-prompt",
                 ui::dialog_plate(radius::MODAL)
                     .id("discard-prompt")
                     .occlude()
@@ -675,7 +677,8 @@ impl Launcher {
                                     })),
                             ),
                     ),
-            )
+                tr("Discard your changes?"),
+            ))
     }
 
     /// General's rows: a copy, a desktop shortcut and the folder.
