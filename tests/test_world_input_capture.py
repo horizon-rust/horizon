@@ -170,6 +170,9 @@ impl Replay { fn playing(&self) -> bool { self.driver.is_some() } }
 struct Options { offscreen: bool }
 #[derive(Default)]
 struct ServerPacks { prompt: Option<()> }
+#[derive(Default)]
+struct SessionJoins { asking: bool }
+impl SessionJoins { fn asking(&self) -> bool { self.asking } }
 struct PadMenu { os_hidden: bool }
 struct Pad { menu: PadMenu }
 struct Game {
@@ -184,7 +187,7 @@ struct Game {
     unclaimed_window: bool, scripted: bool, focus_after_run: Option<bool>, applied_focus: Vec<bool>,
     unclaimed_modifiers: Option<u8>, applied_modifiers: Vec<u8>, native_screen_pointer: ModScreenPointer,
     mouse_grab_hook_active: bool, grab_vetoed: bool, player: Option<()>, over_playing: bool, remote_loading: bool,
-    clicks: Clicks,
+    clicks: Clicks, session_joins: SessionJoins,
 }
 impl Default for Game {
     fn default() -> Self {
@@ -200,6 +203,7 @@ impl Default for Game {
             unclaimed_window: false, scripted: false, focus_after_run: None, applied_focus: Vec::new(),
             unclaimed_modifiers: None, applied_modifiers: Vec::new(),
             native_screen_pointer: ModScreenPointer::default(), clicks: Clicks::default(),
+            session_joins: SessionJoins::default(),
             mouse_grab_hook_active: false, grab_vetoed: false, player: Some(()), over_playing: false, remote_loading: false }
     }
 }
@@ -294,6 +298,16 @@ fn main() {
         game.capture(true);
         assert!(!game.captured);
         game.command_prompt = None;
+        game.capture(true);
+        assert!(game.captured);
+    }
+    // So does a mod's session join question.
+    {
+        let mut game = Game::default();
+        game.session_joins.asking = true;
+        game.capture(true);
+        assert!(!game.captured);
+        game.session_joins.asking = false;
         game.capture(true);
         assert!(game.captured);
     }

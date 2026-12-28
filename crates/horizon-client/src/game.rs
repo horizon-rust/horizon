@@ -10316,6 +10316,12 @@ impl Game<'_> {
         if let Some(mut draw) = self.reload_overlay_draw.take() {
             hud.append(&mut draw);
         }
+        // Last, so no mod draws over the question or relabels its buttons.
+        self.draw_session_join_prompt(&mut hud);
+        if self.session_joins.asking() {
+            // A controller's pointer belongs over it.
+            self.draw_pad_over_hud(&mut hud);
+        }
         self.resolve_inline_profiles(&hud.inline_profiles);
         if let Some((frame, style, logo)) = reload {
             frame.draw(&mut hud, &self.gui.atlas, &style, &logo);
@@ -11208,6 +11214,11 @@ impl Game<'_> {
                         self.advancements_scroll(scaled(raw_x) as f32, d);
                     }
                 }
+                WindowEvent::MouseInput { state, button, .. } if self.session_joins.asking() => {
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        self.session_join_prompt_click();
+                    }
+                }
                 WindowEvent::MouseInput { state, button, .. } if self.command_prompt.is_some() => {
                     if state == ElementState::Pressed && button == MouseButton::Left {
                         self.command_prompt_click();
@@ -11216,11 +11227,6 @@ impl Game<'_> {
                 WindowEvent::MouseInput { state, button, .. } if self.link_prompt.is_some() => {
                     if state == ElementState::Pressed && button == MouseButton::Left {
                         self.link_prompt_click();
-                    }
-                }
-                WindowEvent::MouseInput { state, button, .. } if self.session_joins.asking() => {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        self.session_join_prompt_click();
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } if self.code_of_conduct.is_some() => {
@@ -11554,6 +11560,13 @@ impl Game<'_> {
                     }
                 }
                 // ConfirmScreen.keyPressed: Escape answers no.
+                WindowEvent::KeyboardInput { event, .. } if self.session_joins.asking() => {
+                    if event.state == ElementState::Pressed
+                        && let PhysicalKey::Code(key) = event.physical_key
+                    {
+                        self.session_join_prompt_key(key);
+                    }
+                }
                 WindowEvent::KeyboardInput { event, .. } if self.command_prompt.is_some() => {
                     if event.state == ElementState::Pressed
                         && let PhysicalKey::Code(key) = event.physical_key
@@ -11566,13 +11579,6 @@ impl Game<'_> {
                         && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
                     {
                         self.answer_link_prompt(false);
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. } if self.session_joins.asking() => {
-                    if event.state == ElementState::Pressed
-                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                    {
-                        self.answer_session_join_prompt(false);
                     }
                 }
                 // CodeOfConductScreen.shouldCloseOnEsc is false: no key leaves the screen.

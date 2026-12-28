@@ -72,7 +72,6 @@ impl Game<'_> {
         self.draw_code_of_conduct(batch);
         self.apply_pending_mod_link();
         self.draw_link_prompt(batch);
-        self.draw_session_join_prompt(batch);
         self.draw_command_prompt(batch);
         // The ToastManager draws over every screen, the title and the
         // options included: the narrator's and the mods' toasts follow the

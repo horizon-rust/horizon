@@ -1,2 +1,6 @@
-# A mod session join asks before it joins and holds the input.
-horizon-client game::native_session_join::tests::the_question_holds_the_input_until_answered lib daily resources
+# A mod session join asks before it joins, and the question holds the input.
+horizon-client game::native_session_join::tests::a_mod_turned_off_is_not_asked_about lib daily resources
+horizon-client game::native_session_join::tests::another_prompt_withdraws_the_question lib daily resources
+horizon-client game::native_session_join::tests::refocusing_and_losing_focus_leave_the_question_alone lib daily resources
+horizon-client game::native_session_join::tests::yes_waits_its_delay_and_escape_says_no lib daily resources
+horizon-client game::native_session_join::tests::nothing_under_the_question_shows_through lib daily resources

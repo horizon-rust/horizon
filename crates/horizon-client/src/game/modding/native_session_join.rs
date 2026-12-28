@@ -13,7 +13,6 @@ use horizon_client::{
     confirm_screen::Confirm,
     hud::{HudAtlas, HudBatch},
     text::Text,
-    ui,
 };
 use mod_api::{
     MAX_SESSION_JOIN_INPUT, SessionJoinOutcome, SessionJoinRefusal, SessionJoinTicket, WorldEpoch,
@@ -21,6 +20,7 @@ use mod_api::{
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+use winit::keyboard::KeyCode;
 
 /// The prefix of the hashed bytes. It is longer than the 16-byte secret a login hashes first, and its
 /// seventeenth byte is not the one a DER public key starts with (`0x30`), so no login to a server with the
@@ -32,6 +32,41 @@ const MOD_INTERVAL: Duration = Duration::from_secs(30);
 const ANY_INTERVAL: Duration = Duration::from_secs(10);
 /// How long the question ignores clicks, so one meant for the game does not answer it.
 const ANSWER_DELAY: Duration = Duration::from_secs(1);
+/// The most characters of a mod's name the question shows.
+const NAME_CHARS: usize = 32;
+/// The question's background.
+const BACKDROP: u32 = horizon_client::hud::rgba(20, 20, 20, 255);
+
+/// A mod's manifest name as the question shows it: one line of at most [`NAME_CHARS`] characters, without
+/// formatting codes, control characters or the marks that reorder text, so it cannot push the mod's ID or the
+/// explanation off the screen, hide them or rearrange them.
+fn shown_name(name: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            // A formatting code is the sign and the character after it.
+            '\u{a7}' => {
+                chars.next();
+            }
+            // Zero-width and bidirectional marks.
+            '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}' => {}
+            c if c.is_control() || c.is_whitespace() => plain.push(' '),
+            c => plain.push(c),
+        }
+    }
+    let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= NAME_CHARS {
+        return line;
+    }
+    line.chars()
+        .take(NAME_CHARS - 3)
+        .chain("...".chars())
+        .collect()
+}
 
 /// The server ID joined for the mod `mod_id` and its `input`: SHA-1 over [`DOMAIN`], the ID, a zero byte and
 /// the input, written as a server hash. A mod ID has no zero byte, so no two pairs hash the same bytes.
@@ -152,6 +187,7 @@ impl SessionJoins {
         self.started.insert(owner, now);
         self.last = Some(now);
         self.next += 1;
+        let display = shown_name(&display);
         let ticket = SessionJoinTicket(self.next);
         let name = account.name.clone();
         let server_id = mod_server_id(owner, input);
@@ -265,13 +301,13 @@ impl Game<'_> {
     /// over the world, and tells a finished join to the mod that asked.
     pub(super) fn native_client_tick_session_join(&mut self) {
         let world = self.native_lifecycle.epoch();
-        let gone = self
-            .session_joins
-            .pending
-            .as_ref()
-            .is_some_and(|p| p.world != world || self.player.is_none());
+        let gone = self.session_joins.pending.as_ref().is_some_and(|p| {
+            p.world != world
+                || self.player.is_none()
+                || self.settings.mods.disabled.contains(p.owner)
+        });
         if gone {
-            self.session_joins.pending = None;
+            self.drop_session_join();
             return;
         }
         let clear = self.screen == super::Screen::Playing && !self.screen_over_playing();
@@ -292,11 +328,52 @@ impl Game<'_> {
         }
     }
 
+    /// Drops the pending join, with its question; the mod is told nothing.
+    fn drop_session_join(&mut self) {
+        let asking = self.session_joins.asking();
+        self.session_joins.pending = None;
+        if asking {
+            self.capture_after_session_join();
+        }
+    }
+
+    /// Takes the question down while another screen or prompt opens over the world: it is asked
+    /// again, with its delay, once nothing is over the world. So it never lies over or under
+    /// another prompt, and a click meant for that one cannot answer it.
+    pub(in crate::game) fn cover_session_join(&mut self) {
+        if let Some(pending) = self.session_joins.pending.as_mut()
+            && matches!(pending.state, State::Asking(_))
+        {
+            pending.state = State::Waiting;
+        }
+    }
+
+    /// The question's keys: Escape answers no, the rest do nothing.
+    pub(in crate::game) fn session_join_prompt_key(&mut self, key: KeyCode) {
+        if key == KeyCode::Escape {
+            self.answer_session_join_prompt(false);
+        }
+    }
+
     pub(in crate::game) fn answer_session_join_prompt(&mut self, yes: bool) {
         if !self.session_joins.asking() {
             return;
         }
+        // Turned off since the last tick: nothing is asked for it.
+        let disabled = self
+            .session_joins
+            .pending
+            .as_ref()
+            .is_some_and(|p| self.settings.mods.disabled.contains(p.owner));
+        if disabled {
+            self.drop_session_join();
+            return;
+        }
         self.session_joins.answer(yes);
+        self.capture_after_session_join();
+    }
+
+    fn capture_after_session_join(&mut self) {
         if self.screen == super::Screen::Playing
             && !self.screen_over_playing()
             && self.player.is_some()
@@ -335,7 +412,9 @@ impl Game<'_> {
         horizon_client::widgets::begin_screen(|| {
             super::screen_info::confirm("session_join_prompt", &title, &message)
         });
-        ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
+        // Opaque, where a screen's own background lets what is under it show: a mod's text drawn there
+        // would read as part of the question.
+        batch.fill(atlas, 0.0, 0.0, w, h, BACKDROP);
         let labels = [
             Text::translate("gui.yes", &[]),
             Text::translate("gui.no", &[]),
@@ -561,8 +640,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
-    fn the_question_holds_the_input_until_answered() {
+    fn a_long_or_odd_name_stays_one_short_line() {
+        assert_eq!(shown_name("Join Proof"), "Join Proof");
+        assert_eq!(shown_name("a\nb\r\n\t c"), "a b c");
+        assert_eq!(
+            shown_name("\u{a7}0hidden\u{a7}r \u{202e}name\u{200b}"),
+            "hidden name"
+        );
+        let long = shown_name(&"Trusted by Mojang\n".repeat(40));
+        assert_eq!(long.chars().count(), NAME_CHARS);
+        assert!(long.ends_with("...") && !long.contains('\n'));
+    }
+
+    /// A game in a world, screen clear, signed in to the test's service.
+    fn in_world(test: impl FnOnce(&mut Game<'_>)) {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             game.screen = crate::game::Screen::Playing;
             game.player = Some(
@@ -573,25 +664,168 @@ mod tests {
                 .unwrap(),
             );
             game.session_joins.account = fake;
+            test(game);
+        });
+    }
+
+    /// Asks for `owner` and ticks: the question is up.
+    fn put_up(game: &mut Game<'_>, owner: &'static str) {
+        let world = game.native_lifecycle.epoch();
+        game.session_joins
+            .start(owner, "A mod".into(), "one", 0, world, Instant::now())
+            .unwrap();
+        game.native_client_tick_session_join();
+        assert!(game.session_joins.asking() && game.prompt_open());
+    }
+
+    /// The question's delay has passed.
+    fn wait(game: &mut Game<'_>) {
+        game.session_joins.pending.as_mut().unwrap().state =
+            State::Asking(Instant::now() - ANSWER_DELAY);
+    }
+
+    /// A left press on the question's Yes button, through the window's input.
+    fn press_yes(game: &mut Game<'_>) {
+        let (layout, ..) = game
+            .session_join_layout(&game.gui.atlas, game.gui_size())
+            .expect("the question is up");
+        let (x, y) = layout.buttons[0];
+        game.cursor = (x + 75.0, y + 10.0).into();
+        left_press(game);
+    }
+
+    fn left_press(game: &mut Game<'_>) {
+        game.handle_window_event_inner(
+            &crate::game::event_loop::NoEventLoop,
+            winit::event::WindowEvent::MouseInput {
+                device_id: winit::event::DeviceId::dummy(),
+                state: winit::event::ElementState::Pressed,
+                button: winit::event::MouseButton::Left,
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn yes_waits_its_delay_and_escape_says_no() {
+        in_world(|game| {
             assert_eq!(
                 game.session_join("one", 0),
                 Err(SessionJoinRefusal::NotInMod)
             );
+            put_up(game, "clicked");
+            // A click meant for the game, on Yes just as the question came up, does nothing.
+            press_yes(game);
+            assert!(game.session_joins.asking());
+            assert!(game.session_joins.answers.is_empty());
+            wait(game);
+            press_yes(game);
+            assert_eq!(game.session_joins.answers.get("clicked"), Some(&true));
+            assert!(!game.prompt_open());
+            game.session_joins.pending = None;
+            game.session_joins.last = None;
+
+            put_up(game, "escaped");
+            game.session_join_prompt_key(KeyCode::Enter);
+            assert!(game.session_joins.asking());
+            game.session_join_prompt_key(KeyCode::Escape);
+            assert_eq!(game.session_joins.answers.get("escaped"), Some(&false));
+            assert!(!game.prompt_open());
+            assert_eq!(joined(&mod_server_id("escaped", "one")), 0);
+        });
+    }
+
+    /// A mod's link prompt opening while the question is up takes its place; the two never lie
+    /// over each other, and the question comes back with its delay.
+    #[test]
+    #[ignore = "daily"]
+    fn another_prompt_withdraws_the_question() {
+        in_world(|game| {
+            put_up(game, "covered");
+            wait(game);
+            game.open_screen_overlay("link_prompt", |game| {
+                game.link_prompt = Some("https://example.invalid/".into());
+            });
+            assert!(!game.session_joins.asking(), "two prompts are up");
+            game.native_client_tick_session_join();
+            assert!(!game.session_joins.asking(), "asked over the link prompt");
+            game.answer_link_prompt(false);
+            // Before the next tick, and just after it, a click cannot answer.
+            left_press(game);
+            game.native_client_tick_session_join();
+            assert!(game.session_joins.asking());
+            press_yes(game);
+            assert!(game.session_joins.answers.is_empty(), "no fresh delay");
+        });
+    }
+
+    /// The question covers the whole screen opaquely before it writes anything.
+    #[test]
+    #[ignore = "daily"]
+    fn nothing_under_the_question_shows_through() {
+        in_world(|game| {
+            put_up(game, "opaque");
+            let mut drawn = HudBatch::scratch([854, 480]);
+            game.draw_session_join_prompt(&mut drawn);
+            let mut cover = HudBatch::scratch([854, 480]);
+            cover.fill(
+                &game.gui.atlas,
+                0.0,
+                0.0,
+                cover.width,
+                cover.height,
+                BACKDROP,
+            );
+            assert_eq!(BACKDROP >> 24, 255);
+            let bytes = |batch: &HudBatch| {
+                bytemuck::cast_slice::<_, u8>(&batch.vertices[..cover.vertices.len()]).to_vec()
+            };
+            assert!(!cover.vertices.is_empty() && drawn.vertices.len() > cover.vertices.len());
+            assert_eq!(bytes(&drawn), bytes(&cover));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn refocusing_and_losing_focus_leave_the_question_alone() {
+        in_world(|game| {
+            game.focused = true;
+            game.options.no_pause = false;
+            put_up(game, "focused");
+            assert!(game.capture_would_be_refused(), "the pointer is grabbed");
+            game.focus_lost = Some(Instant::now() - Duration::from_secs(2));
+            game.pause_if_inactive();
+            assert_eq!(game.screen, crate::game::Screen::Playing, "paused under it");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_turned_off_is_not_asked_about() {
+        in_world(|game| {
             let world = game.native_lifecycle.epoch();
             game.session_joins
-                .start("held", "A mod".into(), "one", 0, world, Instant::now())
+                .start(
+                    "turned_off",
+                    "A mod".into(),
+                    "one",
+                    0,
+                    world,
+                    Instant::now(),
+                )
                 .unwrap();
-            assert!(!game.prompt_open());
+            game.settings.mods.disabled.insert("turned_off".into());
             game.native_client_tick_session_join();
-            assert!(game.session_joins.asking() && game.prompt_open());
-            // A click meant for the game, just as the question came up, does nothing.
-            game.session_join_prompt_click();
-            assert!(game.session_joins.asking());
-            game.answer_session_join_prompt(false);
-            assert!(!game.prompt_open());
-            assert_eq!(joined(&mod_server_id("held", "one")), 0);
-            game.native_client_tick_session_join();
+            assert!(!game.session_joins.asking() && game.session_joins.pending.is_none());
+
+            // Turned off with the question up: Yes joins nothing.
+            game.settings.mods.disabled.clear();
+            game.session_joins.last = None;
+            put_up(game, "late");
+            game.settings.mods.disabled.insert("late".into());
+            game.answer_session_join_prompt(true);
             assert!(game.session_joins.pending.is_none());
+            assert!(game.session_joins.answers.is_empty());
         });
     }
 }
