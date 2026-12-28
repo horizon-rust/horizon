@@ -38,7 +38,6 @@ enum Intent {
 #[derive(Clone, Copy)]
 struct Finger {
     id: u64,
-    since: Instant,
     at: (f32, f32),
 }
 
@@ -50,6 +49,9 @@ pub(super) struct MenuTouch {
     primary: Option<Finger>,
     /// The second finger of a two-finger gesture.
     second: Option<Finger>,
+    /// When the gesture's first finger landed (`TAP_TIME` runs from here).
+    two_since: Option<Instant>,
+    two_start_mid: (f32, f32),
     two_travel: f32,
     /// Where the primary finger landed, so its displacement before the
     /// second finger can be measured against the tap slop.
@@ -93,15 +95,18 @@ impl MenuTouch {
         }
         match (self.primary, self.second) {
             (None, _) => {
-                self.primary = Some(Finger { id, at, since: now });
+                self.primary = Some(Finger { id, at });
+                self.two_since = Some(now);
                 self.primary_start = at;
                 self.primary_moved = false;
                 vec![Intent::Press(at)]
             }
             (Some(_), None) => {
                 // The second finger gives up the press and starts a
-                // two-finger gesture from the fingers' midpoint.
-                self.second = Some(Finger { id, at, since: now });
+                // two-finger gesture from the fingers' midpoint; `two_since`
+                // stays at the first finger's contact time.
+                self.second = Some(Finger { id, at });
+                self.two_start_mid = midpoint(self.primary.unwrap().at, at);
                 self.two_travel = 0.0;
                 self.wheel_rest = 0.0;
                 self.two_tap = !self.primary_moved;
@@ -176,6 +181,7 @@ impl MenuTouch {
         }
         if self.second.is_none() {
             self.primary = None;
+            self.two_since = None;
             return if clean {
                 vec![Intent::Release(at)]
             } else {
@@ -188,6 +194,7 @@ impl MenuTouch {
         // down is dead until it lifts.
         let primary = self.primary.take().unwrap();
         let second = self.second.take().unwrap();
+        let since = self.two_since.take();
         let (lifted, other) = if was_primary {
             (primary, second)
         } else {
@@ -200,7 +207,7 @@ impl MenuTouch {
         if clean
             && self.two_tap
             && self.two_travel + last_travel < TAP_SLOP_PX
-            && now.duration_since(primary.since) < TAP_TIME
+            && since.is_some_and(|s| now.duration_since(s) < TAP_TIME)
         {
             vec![Intent::RightClick(midpoint(at, other.at))]
         } else {
