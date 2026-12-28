@@ -467,11 +467,12 @@ VANILLA_ATTEMPTS = 5
 
 
 def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, *, fast=False, share=False,
-               exact_steps=()):
+               after_setup_rate=None, exact_steps=()):
     """A harness of one player, Alice: on each server she joins, then runs `script`, a list of (step, client
     actions) that each last `step_seconds` at the default 20 ticks a second. With share=True, each server gets a copy
     of the run-keyed pristine flat template. With fast=True, scripts independent of wall time share that template and
-    run those same ticks at 80 ticks a second.
+    run those same ticks at 80 ticks a second. If the first step sets its own tick rate, `after_setup_rate`
+    schedules clock queries after that step without changing the server rate or the minimum tick count.
     Consecutive `exact_steps` run frozen with exactly that many ticks between actions.
     The lines `shown(transcript)` keeps must match vanilla's exactly, and
     `check(vanilla's shown lines, vanilla's transcript)` returns why vanilla's run is no proof (the script did
@@ -516,6 +517,7 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
                     joined = ['Alice']
                     session.wait(server, joined, ticks, rate=rate)
                     frozen_at = None
+                    poll_rate = rate
                     for step, actions in script:
                         if step in exact_steps and frozen_at is None:
                             server.console('tick freeze')
@@ -527,9 +529,10 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None, 
                         for action in actions:
                             session.act(server, joined, action)
                         if frozen_at is None:
-                            session.wait(server, joined, ticks, rate=rate)
+                            session.wait(server, joined, ticks, rate=poll_rate)
                         else:
                             frozen_at = session.frozen_step(server, joined, frozen_at, ticks)
+                        poll_rate = after_setup_rate or rate
                     if frozen_at is not None:
                         server.console('tick unfreeze')
                     if facts:
