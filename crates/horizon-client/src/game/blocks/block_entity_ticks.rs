@@ -6,6 +6,7 @@
 //! own passes.
 use super::Game;
 use crate::game::published_loops::{Attributed, LoopFlow, LoopMod};
+use horizon_client::join_seq::{JoinList, ListStamp};
 use horizon_client::{
     Result,
     block_entities::{Pos, Ticking},
@@ -258,8 +259,41 @@ impl<N: LoopMod, T: BlockEntityTickSlot> BlockEntityTickSlot for Attributed<N, T
     }
 }
 
+/// The vehicle and item lists as a pass last looked at where their entities are. A write since
+/// then may have put one over a hopper, unless it went through [`write_in_place`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) struct PassStamps {
+    pub(in crate::game) carts: ListStamp,
+    pub(in crate::game) boats: ListStamp,
+    pub(in crate::game) dropped: ListStamp,
+}
+impl PassStamps {
+    pub(super) fn of(game: &Game<'_>) -> Self {
+        Self {
+            carts: game.carts.stamp(),
+            boats: game.boats.stamp(),
+            dropped: game.dropped.stamp(),
+        }
+    }
+}
+/// Writes `list` in a way that moves and adds no entity (the items one holds, a removal): `known`,
+/// the stamp a block entity pass holds of it, follows. It stays behind when something else wrote
+/// the list before, so the pass still looks. `write` must run no mod code.
+pub(in crate::game) fn write_in_place<T, const DIRECT: bool, R>(
+    list: &mut JoinList<T, DIRECT>,
+    known: Option<&mut ListStamp>,
+    write: impl FnOnce(&mut JoinList<T, DIRECT>) -> R,
+) -> R {
+    let known = known.filter(|known| **known == list.stamp());
+    let result = write(list);
+    if let Some(known) = known {
+        *known = list.stamp();
+    }
+    result
+}
 /// A pass's working state: the item and mob caches and the spawners ticked so far.
 type PassScratch = (
+    Option<PassStamps>,
     Option<crate::game::machines::ItemColumns>,
     Option<crate::game::potent_sulfur::PassMobs>,
     Vec<Pos>,
@@ -274,10 +308,12 @@ struct Enclosing<'g, 'a> {
 impl Drop for Enclosing<'_, '_> {
     fn drop(&mut self) {
         // A pass that ended early left its own; a pass in progress is known by them.
+        self.game.pass_stamps = None;
         self.game.item_columns = None;
         self.game.pass_mobs = None;
         if let Some(scratch) = self.scratch.take() {
             (
+                self.game.pass_stamps,
                 self.game.item_columns,
                 self.game.pass_mobs,
                 self.game.spawner_tick_positions,
@@ -405,6 +441,7 @@ impl Game<'_> {
         // Only a pass in progress holds item columns: every pass drops them as it ends.
         let scratch = self.item_columns.is_some().then(|| {
             (
+                self.pass_stamps.take(),
                 self.item_columns.take(),
                 self.pass_mobs.take(),
                 std::mem::take(&mut self.spawner_tick_positions),
@@ -432,15 +469,7 @@ impl Game<'_> {
         this.wake_hoppers_near_vehicles();
         // Items spawned in the entity pass, after the pickup's wake scan (a laid egg).
         this.wake_hoppers_near_items();
-        let mut vehicles = (this.carts.stamp(), this.boats.stamp());
-        let mut dropped = this.dropped.stamp();
-        let hopper_hooked = [
-            mod_api::HookId::InventoryMoveItem,
-            mod_api::HookId::HopperInventorySearch,
-            mod_api::HookId::PrepareHopperTransfer,
-        ]
-        .into_iter()
-        .any(mod_api::__private::listened);
+        this.pass_stamps = Some(PassStamps::of(this));
         // The game's own loop reads the pending-entity set in place; a mod's slot may change it
         // mid-pass, so it keeps the start-of-pass copy.
         let levels = this.tickets.levels();
@@ -470,29 +499,22 @@ impl Game<'_> {
         let mut last_chunk_ticking = false;
         let mut idx = 0usize;
         let mut last_order: Option<u64> = None;
-        // What ran in the visit before: nothing that can move a vehicle or a dropped item (`None`),
-        // a hopper alone, which moves neither and only takes from them (`Some(true)`), or more.
-        let mut visited: Option<bool> = None;
         loop {
             // A vehicle or an item a spawner or a mod just put or moved over a hopper later in the
-            // list is seen this tick, also when a slot then skipped the block entity it was
-            // asked about.
-            if let Some(hopper_alone) = visited.take() {
-                let written = (this.carts.stamp(), this.boats.stamp());
-                if vehicles != written {
-                    vehicles = written;
-                    if !hopper_alone {
-                        this.wake_hoppers_near_vehicles();
-                    }
+            // list is seen this tick, whatever let the mod run: a slot that then skipped the block
+            // entity, or a hook or part a hopper reached. What a hopper itself writes moves
+            // nothing and is already known (`write_in_place`).
+            let now = PassStamps::of(this);
+            if let Some(known) = this.pass_stamps.replace(now)
+                && known != now
+            {
+                if (known.carts, known.boats) != (now.carts, now.boats) {
+                    this.wake_hoppers_near_vehicles();
                 }
-                let written = this.dropped.stamp();
-                if dropped != written {
-                    dropped = written;
-                    if !hopper_alone {
-                        // The columns hold only while no item moves.
-                        this.item_columns = Some(Default::default());
-                        this.wake_hoppers_near_items();
-                    }
+                if known.dropped != now.dropped {
+                    // The columns hold only while no item moves.
+                    this.item_columns = Some(Default::default());
+                    this.wake_hoppers_near_items();
                 }
             }
             let ticker = if let Some(all) = &all {
@@ -578,7 +600,6 @@ impl Game<'_> {
             if rests {
                 continue;
             }
-            visited = Some(false);
             match slot.before(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -686,9 +707,6 @@ impl Game<'_> {
                 this.dim.id(),
                 chunk,
             );
-            visited = Some(
-                kind == TickedKind::Hopper && !S::RECHECK && !hopper_hooked && tick_post.is_none(),
-            );
             if let Some((block, state, entity)) = tick_post {
                 this.native_block_entity_tick_post(&block, state, entity);
             }
@@ -701,6 +719,7 @@ impl Game<'_> {
         }
         horizon_threads::work::clear_work();
         // Items move between passes: the columns hold for this one only.
+        this.pass_stamps = None;
         this.item_columns = None;
         this.pass_mobs = None;
         this.tick_sign_editors();

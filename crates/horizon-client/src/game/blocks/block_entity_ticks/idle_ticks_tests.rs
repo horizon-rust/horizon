@@ -1,6 +1,6 @@
 //! Block entities with nothing to do are left out of the pass or answered early: what they do
 //! must stay what a full tick of every one of them does.
-use super::{BlockEntityTick, BlockEntityTickSlot, LoopFlow};
+use super::{BlockEntityTick, BlockEntityTickSlot, LoopFlow, PassStamps};
 use crate::game::Game;
 use crate::game::game_tests::tests::server_game;
 use crate::game::minecarts::{CartKind, Minecart};
@@ -41,6 +41,10 @@ impl BlockEntityTickSlot for Arrive {
         LoopFlow::Continue
     }
     fn after(&mut self, tick: &mut BlockEntityTick<'_, '_>) {
+        if tick.pos == HOPPER {
+            // Taking from the minecart or the item is no reason to look for moved ones.
+            assert_eq!(tick.game.pass_stamps, Some(PassStamps::of(tick.game)));
+        }
         if !self.skip && tick.pos == FIRST {
             self.calls += 1;
             if self.calls == self.at {

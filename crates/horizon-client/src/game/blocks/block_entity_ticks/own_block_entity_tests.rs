@@ -481,26 +481,40 @@ fn a_part_on_a_vanilla_block_hears_its_existing_block_entity_tick() {
     );
 }
 
-/// A part that hears one hopper's tick (`block_entity_tick_post`) and moves a chest minecart
-/// over a sleeping hopper later in the list: that one takes from it in the same pass, with no
-/// inventory hook listened to.
+/// A chest minecart moved over a sleeping hopper by mod code that an earlier hopper's tick runs is
+/// taken from in the same pass: with only a listener of that tick (`block_entity_tick_post`), and
+/// with only one of the chest that hopper pulls from (`contents_changed`).
 #[test]
 #[ignore = "daily"]
-fn a_minecart_a_hoppers_post_listener_moves_is_taken_from_in_the_same_pass() {
+fn a_minecart_moved_by_what_a_hopper_runs_is_taken_from_in_the_same_pass() {
     use crate::game::minecarts::{CartKind, Minecart};
     use horizon_client::items::ItemStack;
     use std::sync::atomic::{AtomicBool, Ordering};
     if run_fresh_cases(
-        "game::block_entity_ticks::own_block_entity_tests::a_minecart_a_hoppers_post_listener_moves_is_taken_from_in_the_same_pass",
+        "game::block_entity_ticks::own_block_entity_tests::a_minecart_moved_by_what_a_hopper_runs_is_taken_from_in_the_same_pass",
         "HORIZON_OWN_BLOCK_ENTITIES_CHILD",
-        &["run"],
+        &["post", "contents"],
     ) {
         return;
     }
     const FIRST: Pos = (1, 64, 1);
+    const CHEST: Pos = (1, 65, 1);
     const LATER: Pos = (5, 64, 5);
     static CART: OnceLock<EntityRef> = OnceLock::new();
     static MOVE: AtomicBool = AtomicBool::new(false);
+    fn push(host: &mut dyn ServerHost) {
+        if MOVE.swap(false, Ordering::SeqCst) {
+            let cart = *CART.get().unwrap();
+            assert!(cart.teleport_to(host, [5.5, 65.1, 5.5], None));
+        }
+    }
+    struct Chest;
+    #[mod_api::horizon_part]
+    impl BlockPart for Chest {
+        fn contents_changed(&self, host: &mut dyn ServerHost, _: &mut ContentsChangedEvent) {
+            push(host);
+        }
+    }
     struct Push;
     #[mod_api::horizon_part]
     impl BlockPart for Push {}
@@ -511,23 +525,33 @@ fn a_minecart_a_hoppers_post_listener_moves_is_taken_from_in_the_same_pass() {
             host: &mut dyn ServerHost,
             event: &mut BlockEntityTickPostEvent<'_>,
         ) {
-            if event.entity.position(host) == Some([1, 64, 1]) && MOVE.swap(false, Ordering::SeqCst)
-            {
-                let cart = *CART.get().unwrap();
-                assert!(cart.teleport_to(host, [5.5, 65.1, 5.5], None));
+            if event.entity.position(host) == Some([1, 64, 1]) {
+                push(host);
             }
         }
     }
-    struct Pusher;
+    struct Pusher {
+        contents: bool,
+    }
     #[mod_api::__subscriptions]
     impl Hooks for Pusher {
         fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
-            let hopper = r.block_key("minecraft:hopper");
-            r.block_entity_part_on_block(hopper, Push);
+            if self.contents {
+                let chest = r.block_key("minecraft:chest");
+                r.block_part(chest, Chest);
+            } else {
+                let hopper = r.block_key("minecraft:hopper");
+                r.block_entity_part_on_block(hopper, Push);
+            }
         }
     }
-    let mods: Mods = vec![ModEntry::new("tick_post", Box::new(Pusher))].into();
-    let placed = [(FIRST, "minecraft:hopper"), (LATER, "minecraft:hopper")];
+    let contents = std::env::var("HORIZON_OWN_BLOCK_ENTITIES_CHILD").unwrap() == "contents";
+    let mods: Mods = vec![ModEntry::new("push", Box::new(Pusher { contents }))].into();
+    let placed = [
+        (FIRST, "minecraft:hopper"),
+        (CHEST, "minecraft:chest"),
+        (LATER, "minecraft:hopper"),
+    ];
     with_machines(mods, &placed, |game| {
         game.next_entity += 1;
         let id = game.next_entity;
@@ -535,6 +559,10 @@ fn a_minecart_a_hoppers_post_listener_moves_is_taken_from_in_the_same_pass() {
         cart.items = vec![Some(ItemStack::new("minecraft:stone", 64)); 27];
         game.carts.push(cart);
         assert!(CART.set(game.entity(id).unwrap()).is_ok());
+        let Some(BlockEntity::Chest(items)) = game.world.block_entities.get_mut(&CHEST) else {
+            panic!("no chest");
+        };
+        items[0] = Some(ItemStack::new("minecraft:stone", 64));
         let pass = |game: &mut Game<'_>| {
             game.world.game_time += 1;
             // The first hopper ticks in every pass: only the later one sleeps.
@@ -546,7 +574,13 @@ fn a_minecart_a_hoppers_post_listener_moves_is_taken_from_in_the_same_pass() {
         }
         assert!(game.world.block_entities.is_asleep(&LATER));
         MOVE.store(true, Ordering::SeqCst);
-        pass(game);
+        // The first hopper pulls, which the chest's listener hears, once in 8 ticks.
+        for _ in 0..8 {
+            pass(game);
+            if !MOVE.load(Ordering::SeqCst) {
+                break;
+            }
+        }
         assert!(!MOVE.load(Ordering::SeqCst), "the listener moved the cart");
         let held: u32 = match game.world.block_entities.get(&LATER) {
             Some(BlockEntity::Chest(items)) => items.iter().flatten().map(|s| s.count).sum(),
