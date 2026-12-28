@@ -2025,6 +2025,9 @@ struct Game<'a> {
     /// Collidable mod-declared general entities for this tick's mob movement
     /// ([`horizon_client::mobs::MobWorld::solid_entities`]), rebuilt with `leash_boats`.
     solid_general_entities: Vec<(u32, Option<u32>, horizon_core::geometry::Aabb)>,
+    /// The boats and minecarts for this tick's mob cramming
+    /// ([`horizon_client::mobs::MobWorld::vehicles`]), brought up to date with `leash_boats`.
+    vehicle_boxes: horizon_client::mobs::vehicle_boxes::VehicleBoxes,
     boat_models: boats::BoatModels,
     /// EndCrystalModel's baked layer.
     crystal_model: Option<horizon_client::mobs::Part>,
@@ -10611,6 +10614,7 @@ impl Game<'_> {
         // The pack reload's progress overlay takes no input
         // (`LoadingOverlay`): `spawn_pack_reload` released what was held.
         // A mod that hid it in `reload_overlay` keeps input live instead.
+        // Movement mappings still reach `KeyMapping.set` while it is up.
         if self.reload_overlay_shown()
             && !matches!(
                 &event,
@@ -10620,6 +10624,9 @@ impl Game<'_> {
                     | WindowEvent::RedrawRequested
             )
         {
+            if let WindowEvent::KeyboardInput { event, .. } = &event {
+                let _ = self.dispatch_window_key(event.physical_key, event.state, event.repeat);
+            }
             return;
         }
         if self.pending_save.is_some() {
@@ -12104,6 +12111,14 @@ impl Game<'_> {
         let PhysicalKey::Code(key) = physical_key else {
             return Ok(false);
         };
+        // The resource reload's `LoadingOverlay` gates clicks, scroll, IME and
+        // `Minecraft.handleKeybinds`, but `KeyMapping.set` for movement mappings does not
+        // check `gui.overlay() == null`: in multiplayer the player can walk while it fades out.
+        if self.reload_overlay_shown() {
+            let canceled = self.key_press_canceled(key, pressed, repeat);
+            self.reload_overlay_key(key, pressed, repeat, canceled);
+            return Ok(false);
+        }
         if self.key_press_canceled(key, pressed, repeat) {
             return Ok(false);
         }
@@ -12675,6 +12690,7 @@ impl<'a> Game<'a> {
             leash_boats: Vec::new(),
             stand_targets: Vec::new(),
             solid_general_entities: Vec::new(),
+            vehicle_boxes: Default::default(),
             boat_models: prepared.boat_models,
             crystal_model: prepared.crystal_model,
             cushion_model: prepared.cushion_model,

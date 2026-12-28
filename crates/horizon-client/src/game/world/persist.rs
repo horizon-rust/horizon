@@ -502,16 +502,11 @@ fn drop_saved_ticks(chunk: &mut horizon_client::chunk::Chunk) {
 /// Older builds saved cured villagers with pickup disabled. Only repair
 /// saved trees, before the vehicle loaders split off their passengers.
 pub(super) fn repair_legacy_villager_pickup(tag: &mut Tag) {
-    use horizon_client::gossip::{GossipType, Gossips};
-
     entity_nbt::for_each_rider(tag, repair_legacy_villager_pickup);
     if matches!(tag.get("CanPickUpLoot"), Some(Tag::Byte(0)))
         && tag.get("horizon:pickup_off").is_none()
         && entity_nbt::kind(tag).as_deref() == Some("minecraft:villager")
-        && let Some(gossips) = tag.get("Gossips")
-        && Gossips::from_nbt(gossips)
-            .entries()
-            .any(|(_, kind, value)| kind == GossipType::MajorPositive && value > 0)
+        && entity_nbt::was_cured(tag)
         && let Some(flag) = tag.get_mut("CanPickUpLoot")
     {
         *flag = Tag::Byte(1);
@@ -2381,10 +2376,8 @@ impl Game<'_> {
             }
         }
         for stand in self.armor_stands.iter_mut() {
-            for (slot, item) in stand.equipment.iter_mut().enumerate() {
-                if let Some(item) = item {
-                    add(stand.id, slot as u16, item);
-                }
+            for (slot, item) in stand.equipment.stacks_mut() {
+                add(stand.id, slot as u16, item);
             }
         }
         let mut boats: HashMap<_, Vec<_>> = HashMap::new();
@@ -2403,10 +2396,8 @@ impl Game<'_> {
             let id = mob.id;
             let species = mob.species();
             let extra = &mut mob.extra;
-            for (slot, item) in extra.equipment.iter_mut().enumerate() {
-                if let Some(item) = item {
-                    add(id, slot as u16, item);
-                }
+            for (slot, item) in extra.equipment.stacks_mut() {
+                add(id, slot as u16, item);
             }
             for (slot, item) in extra.items.iter_mut().enumerate() {
                 if let Some(item) = item {
