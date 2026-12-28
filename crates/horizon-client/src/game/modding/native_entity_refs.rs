@@ -1660,7 +1660,7 @@ pub(super) mod tests {
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command
                 .args([
-                    "--ignored",
+                    "--include-ignored",
                     "--exact",
                     name,
                     "--nocapture",
