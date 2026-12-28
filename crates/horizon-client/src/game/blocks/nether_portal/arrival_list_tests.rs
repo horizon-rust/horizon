@@ -466,10 +466,42 @@ fn a_late_arrivals_write_failure_prevents_autosave_success() {
         light_the_exit(&mut region);
         region.land_portal_arrivals();
         resident(server, region, shared);
+        // The server writes the shulker before the region can finish. Its stack ID must
+        // only reach the ledger on the retry, even if the chunk is no longer dirty.
+        use horizon_core::provenance::{BLOCK_SELF_SLOT, Loaded, Location, StackId};
+        let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+            "[antidupe]\nenabled=true\nlog=''",
+            &server.world_root,
+        ) else {
+            panic!("expected ledger")
+        };
+        server
+            .lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .set_provenance(Some(sink.clone()));
+        server.save.set_provenance(true);
+        let state = server
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:shulker_box")
+            .unwrap();
+        let id = StackId::from_raw(77);
+        let at = Location::Block {
+            dim: horizon_client::lan::provenance::dimension_id(server.dim.id()),
+            pos: [4802, 64, 2],
+            slot: BLOCK_SELF_SLOT,
+        };
+        server.world.set(4802, 64, 2, state).unwrap();
+        server.world.set_block_stack_id((4802, 64, 2), id);
+        server.world.mark_dirty((300, 0));
         server.message = None;
         server.save_game_with(false).unwrap();
         // Drain the first snapshot and every player while the region still owes its part.
         assert!(!server.finish_player_autosaves(true).unwrap());
+        assert!(!sink.live_at(id, at));
         assert!(server.message.is_none());
         assert_eq!(on_their_way(server, &[uuid]), [true]);
 
@@ -485,11 +517,13 @@ fn a_late_arrivals_write_failure_prevents_autosave_success() {
         server.save_portal_arrivals(false);
         server.finish_player_autosaves(true).unwrap_err();
         server.finish_player_autosaves(false).unwrap();
+        assert!(!sink.live_at(id, at));
         assert!(server.message.is_none());
         assert_eq!(on_their_way(server, &[uuid]), [true]);
 
         std::fs::remove_dir(blocker).unwrap();
         server.save_game().unwrap();
+        assert!(sink.live_at(id, at));
         assert!(server.message.is_some());
         assert_eq!(on_their_way(server, &[uuid]), [false]);
     });
@@ -509,7 +543,9 @@ fn an_arrival_in_a_region_that_came_home_before_its_save_is_kept() {
             region.land_portal_arrivals();
             assert_eq!(cows(&region, uuid), 1);
             resident(server, region, shared);
+            server.message = None;
             server.save_game_with(false).unwrap();
+            assert!(!server.finish_player_autosaves(true).unwrap());
             // A save with an entity pass outstanding fails.
             let pass = fails.then(horizon_client::join_seq::visibility::PassLease::enter);
             server.land_residents();
@@ -519,7 +555,11 @@ fn an_arrival_in_a_region_that_came_home_before_its_save_is_kept() {
             server.finish_arrivals_save();
             save(server);
             assert_eq!(on_their_way(server, &[uuid]), [fails]);
+            server.finish_player_autosaves(true).unwrap();
+            assert_eq!(server.message.is_some(), !fails);
+            server.message = None;
             server.save_game().unwrap();
+            assert!(server.message.is_some());
             assert_eq!(on_the_disk(server, uuid), 1);
             assert_eq!(on_their_way(server, &[uuid]), [false]);
         });

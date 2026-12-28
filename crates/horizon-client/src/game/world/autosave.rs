@@ -81,6 +81,7 @@ impl Game<'_> {
         }
         self.save.check_storage()?;
         self.check_player_saves()?;
+        self.publish_save_seals();
         self.notify_game_saved(false);
         Ok(true)
     }
@@ -342,15 +343,14 @@ impl Game<'_> {
         // A chunk whose stored entities do not read holds up nobody who landed elsewhere.
         self.arrivals_saved_here(arrivals, region_round.unwrap_or(0));
         startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
-        let players = startup::quiet_time("save.players", || self.finish_player_autosaves(wait));
+        let players_finished =
+            startup::quiet_time("save.players", || self.finish_player_autosaves(wait))
+                .inspect_err(|_| {
+                    if let Some(partial) = &limbo_error {
+                        log::error!("the save also failed in part: {partial}");
+                    }
+                })?;
         if wait {
-            let players_finished = match (players, &limbo_error) {
-                (Err(error), Some(partial)) => {
-                    log::error!("the save also failed in part: {partial}");
-                    return Err(error);
-                }
-                (players, _) => players?,
-            };
             let mut region_flush = Ok(());
             if let Some(round) = region_round {
                 startup::quiet_time("save.region_wait", || self.wait_for_region_saves(round));
@@ -361,10 +361,6 @@ impl Game<'_> {
                 // An entity may have landed in a region between that region's save and the file above.
                 self.finish_arrivals_save();
                 self.save_portal_arrivals(true);
-            }
-            if players_finished {
-                let pending = std::mem::take(&mut self.pending_provenance_saves);
-                self.publish_provenance_census(horizon_core::provenance::Pass::Save, &pending);
             }
             if let Err(error) = region_flush {
                 if let Some(partial) = limbo_error {
@@ -378,33 +374,28 @@ impl Game<'_> {
                 return Err(error);
             }
             self.check_portal_arrivals_saved()?;
-            self.notify_game_saved(true);
-            if players_finished
-                && let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance())
-            {
-                sink.flush(horizon_core::provenance::Flush::Save);
-            }
-        } else {
-            let players_finished = players.inspect_err(|_| {
-                if let Some(partial) = &limbo_error {
-                    log::error!("the save also failed in part: {partial}");
-                }
-            })?;
             if players_finished {
-                let pending = std::mem::take(&mut self.pending_provenance_saves);
-                self.publish_provenance_census(horizon_core::provenance::Pass::Save, &pending);
+                self.publish_save_seals();
             }
+            self.notify_game_saved(true);
+        } else {
             if let Some(error) = limbo_error {
                 return Err(error);
             }
             self.complete_autosave(players_finished, false)?;
-            if players_finished
-                && let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance())
-            {
-                sink.flush(horizon_core::provenance::Flush::Save);
-            }
         }
         Ok(())
+    }
+
+    /// Keep the chunk census through a pending or failed metadata/arrivals write. A retry
+    /// can finish the save without rewriting those already clean chunks.
+    fn publish_save_seals(&mut self) {
+        use horizon_core::provenance::{Flush, Pass};
+        let pending = std::mem::take(&mut self.pending_provenance_saves);
+        self.publish_provenance_census(Pass::Save, &pending);
+        if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
+            sink.flush(Flush::Save);
+        }
     }
 
     fn notify_game_saved(&mut self, wait: bool) {

@@ -2806,6 +2806,7 @@ impl Game<'_> {
     pub(super) fn arrivals_region_home(&mut self, saved: u64) {
         if (self.portals.saving).is_some_and(|(_, round)| saved < round) {
             self.portals.saving = None;
+            self.pending_autosave_notification = false;
         }
     }
 
