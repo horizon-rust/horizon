@@ -1092,25 +1092,41 @@ pub fn worlds_at_stake_grouped(mods: &[String], build: &str, world: &str) -> Str
 /// The worlds saved with mods that the build after a failed start goes on without. Not all of
 /// those misfit: some are only left out to find what stopped the game.
 pub(super) fn worlds_after_failed_start(saved: &[(&crate::worlds::World, Vec<String>)]) -> String {
-    let mut ids: Vec<&String> = saved.iter().flat_map(|(_, mods)| mods).collect();
-    ids.sort();
-    ids.dedup();
-    let mut lines = vec![tr("The game failed to start.").to_owned()];
-    if let [id] = ids[..] {
-        let worlds: Vec<String> = saved.iter().map(|(world, _)| world.name.clone()).collect();
-        lines.push(trf(
+    let built = match saved {
+        [(_, first), rest @ ..] if first.len() == 1 && rest.iter().all(|(_, m)| m == first) => trf(
             "The game will be built without {mod}, which stays installed.",
-            &[("mod", id)],
-        ));
-        lines.push(worlds_body(id, &worlds));
-    } else {
-        lines.extend(saved.iter().map(|(world, mods)| match &mods[..] {
-            [id] => worlds_body(id, std::slice::from_ref(&world.name)),
-            _ => worlds_body_grouped(&list(mods.iter().cloned()), &world.name),
-        }));
-        lines.push(tr("The game will be built without them; they stay installed.").to_owned());
-    }
+            &[("mod", &first[0])],
+        ),
+        _ => tr("The game will be built without them; they stay installed.").to_owned(),
+    };
+    let mut lines = vec![tr("The game failed to start.").to_owned()];
+    lines.extend(worlds_without(saved));
+    lines.push(built);
     lines.join("\n")
+}
+
+/// What opening each world without the mods beside it does.
+pub fn worlds_without(saved: &[(&crate::worlds::World, Vec<String>)]) -> Vec<String> {
+    if let [(_, first), rest @ ..] = saved {
+        if first.len() == 1 && rest.iter().all(|(_, mods)| mods == first) {
+            let worlds: Vec<String> = saved.iter().map(|(world, _)| world.name.clone()).collect();
+            return vec![worlds_body(&first[0], &worlds)];
+        }
+    }
+    (saved.iter())
+        .map(|(world, mods)| match &mods[..] {
+            [name] => worlds_body(name, std::slice::from_ref(&world.name)),
+            _ => worlds_body_grouped(&list(mods.iter().cloned()), &world.name),
+        })
+        .collect()
+}
+
+/// What an update that puts an older version of a mod in place can lose.
+pub fn goes_back(name: &str, from: &str, to: &str) -> String {
+    trf(
+        "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.",
+        &[("mod", name), ("installed", from), ("version", to)],
+    )
 }
 
 /// The one world saved with `mods`, and what opening it without them does.

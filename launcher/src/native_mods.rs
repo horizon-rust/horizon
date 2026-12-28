@@ -2779,6 +2779,21 @@ fn guard_worlds(
     Ok(())
 }
 
+/// The part of a trial build's key that says what its check left out: that can differ between two
+/// builds of the same files, and one must not replace the other for the instances that play it. A
+/// mod that didn't compile isn't in it: the build that remembers that is looked up without it.
+fn trial_key(key: &str, left_out: &[LeftOut]) -> String {
+    let mut off: Vec<&str> = (left_out.iter())
+        .filter(|l| matches!(l.why, Why::Unfit(_) | Why::Newer(_)))
+        .map(|l| l.id.as_str())
+        .collect();
+    off.sort_unstable();
+    match off.is_empty() {
+        true => format!("{key}:trial"),
+        false => format!("{key}:trial:without:{}", off.join(":")),
+    }
+}
+
 /// [`guard_worlds`] for a build kept from earlier, perhaps from another instance: what it left out
 /// (`kept`) is switched off here too, so the worlds of this instance are asked about unless this
 /// build already did, for the mods in `asked`.
@@ -3316,7 +3331,7 @@ fn pipeline(
             })
         });
     let key = linked.as_deref().or(platform_key);
-    let trial_key = trial_build.then(|| format!("{}:trial", key.unwrap_or_default()));
+    let trial_key = trial_build.then(|| trial_key(key.unwrap_or_default(), &left_out));
     let version = version_by(
         RULES,
         &revision,
@@ -5138,7 +5153,7 @@ pub(crate) mod tests {
     }
 
     /// Saves a world `name` with the mod `id` into the game folder `home`.
-    pub(super) fn save_world(home: &Path, name: &str, id: &str) {
+    pub(crate) fn save_world(home: &Path, name: &str, id: &str) {
         let world = home.join("saves").join(name);
         fs::create_dir_all(&world).unwrap();
         let record = Tag::compound([
@@ -5246,6 +5261,25 @@ pub(crate) mod tests {
         ));
         assert_eq!(fs::read_dir(backups).unwrap().count(), 1);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Another instance's build of the same files must not take the place of one that has the mod.
+    #[test]
+    fn a_trial_build_without_a_mod_is_another_build() {
+        let left = |id: &str, why| LeftOut {
+            id: id.into(),
+            version: "1".into(),
+            why,
+        };
+        let unfit = |id| left(id, Why::Unfit("changed".into()));
+        let all = trial_key("key", &[]);
+        let without = trial_key("key", &[unfit("map"), unfit("hud")]);
+        assert_ne!(all, without);
+        assert_ne!(without, trial_key("key", &[unfit("map")]));
+        assert_eq!(without, trial_key("key", &[unfit("hud"), unfit("map")]));
+        // Found again without compiling it once more.
+        let failed = left("map", Why::DidNotBuild(None));
+        assert_eq!(all, trial_key("key", &[failed]));
     }
 
     #[test]

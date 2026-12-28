@@ -312,11 +312,8 @@ impl Launcher {
                 t.muted,
             ));
         }
-        if !worlds.is_empty() {
-            notes = notes.child(note(
-                native_mods::fit::update_worlds(&held_update::world_names(worlds)),
-                t.warn,
-            ));
+        if let Some(check) = check.filter(|c| !c.worlds.is_empty()) {
+            notes = notes.child(note(held_update::worlds_text(check), t.warn));
         }
         notes = notes.child(note(
             tr("If you stay, you can update later from Home.").into(),

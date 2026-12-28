@@ -434,9 +434,10 @@ impl Launcher {
                     .map(|line| text_in(13., pal.ink).child(line)),
             );
         if back_up {
-            body = body.child(
-                text_in(13., pal.warn).child(native_mods::fit::update_worlds(&check.worlds)),
-            );
+            body = body.child(text_in(13., pal.warn).child(match &check.along {
+                Some(along) => held_update::worlds_text(along),
+                None => native_mods::fit::update_worlds(&check.worlds),
+            }));
         }
         // The default choice first.
         let choices = div().flex().flex_wrap().gap(px(8.));

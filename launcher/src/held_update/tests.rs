@@ -917,12 +917,18 @@ fn an_update_asks_about_a_tried_mod_only_when_the_build_dropped_it() {
     };
     let home = two_instances(&root);
     publish(NOV_22);
-    world(&home, "hills", "Hollow Hills");
+    let folder = home.join(crate::native_mods::INSTALLED);
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("memo.hmod");
+    native_status::tests::write_memo_bundle(&file, "1", std::time::SystemTime::now());
+    fs::write(home.join("horizon-mods.txt"), "mod.memo:true\n").unwrap();
+    let sha = native_status::digest_of_archive(&file).unwrap();
+    crate::native_mods::tests::save_world(&home, "Hollow Hills", "memo");
     let was = instances::find("modded").unwrap();
     let plan = judge(&was, NOV_21, NOV_22, |_, _| {
         Ok(Mods {
             total: 1,
-            trials: vec![("ores".into(), "1".into())],
+            trials: vec![("memo".into(), "1".into())],
             ..Mods::default()
         })
     })
@@ -933,22 +939,33 @@ fn an_update_asks_about_a_tried_mod_only_when_the_build_dropped_it() {
     fs::write(dir.join(backend::COMPLETE), "").unwrap();
     let after = NativeAfter {
         home: tempfile::tempdir().unwrap(),
-        mods: Vec::new(),
+        mods: native_status::enabled_now(&home),
     };
+    assert_eq!(after.mods, [("memo".into(), "1".into(), Some(sha.clone()))]);
     let check = plan.for_native().unwrap();
-    let switch = |record: &str, agreed: &BackUp| {
-        fs::write(dir.join("native-mods.json"), record).unwrap();
+    let memo = serde_json::json!([{"id": "memo", "version": "1", "sha256": sha, "trial": true}]);
+    let tried = serde_json::json!({"mods": memo, "left_out": []});
+    let dropped = serde_json::json!({"mods": [], "left_out": memo});
+    let switch = |record: &serde_json::Value, agreed: &BackUp| {
+        fs::write(dir.join("native-mods.json"), record.to_string()).unwrap();
         switch_native_with(&was, &check, &after, agreed, built, |_, mods, before| {
             before(mods)
         })
     };
     // Left out of the build, with a world the build didn't ask about.
-    let dropped = r#"{"mods":[],"left_out":[{"id":"ores"}]}"#;
-    assert_eq!(switch(dropped, &BackUp::Ask), Err(changed().into()));
+    assert_eq!(switch(&dropped, &BackUp::Ask), Err(changed().into()));
     assert_eq!(plays("modded"), NOV_21);
     assert!(!home.join("backups").exists());
+    // Nor when the worlds can't be read.
+    let (saves, aside) = (home.join("saves"), home.join("aside"));
+    fs::rename(&saves, &aside).unwrap();
+    fs::write(&saves, "").unwrap();
+    assert!(switch(&dropped, &BackUp::Ask).is_err());
+    assert_eq!(plays("modded"), NOV_21);
+    fs::remove_file(&saves).unwrap();
+    fs::rename(&aside, &saves).unwrap();
     // Nothing was left out.
-    switch(r#"{"mods":[],"left_out":[]}"#, &BackUp::Ask).unwrap();
+    switch(&tried, &BackUp::Ask).unwrap();
     let now = instances::find("modded").unwrap();
     assert_eq!(now.version.as_deref(), Some(built));
     assert!(!home.join("backups").exists());
@@ -959,9 +976,38 @@ fn an_update_asks_about_a_tried_mod_only_when_the_build_dropped_it() {
     })
     .unwrap();
     let worlds = worlds::list(&home);
-    let agreed = BackUp::shown(&[(&worlds[0], vec!["ores".into()])]);
-    switch(dropped, &agreed).unwrap();
+    let agreed = BackUp::shown(&[(&worlds[0], vec!["memo".into()])]);
+    switch(&dropped, &agreed).unwrap();
     assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
+}
+
+#[test]
+fn the_worlds_of_an_update_are_named_with_what_happens_to_their_mods() {
+    let home = tempfile::tempdir().unwrap();
+    world(home.path(), "hills", "Hollow Hills");
+    let text = |mods| {
+        let worlds = at_stake(home.path(), &mods).unwrap();
+        worlds_text(&Check {
+            on: NOV_21.into(),
+            to: NOV_22.into(),
+            mods,
+            worlds,
+        })
+    };
+    let off = text(mods(vec![], vec![unfit("ores")]));
+    assert!(
+        off.contains("without ores") && off.contains("Hollow Hills"),
+        "{off}"
+    );
+    let older = Fitting {
+        drops: true,
+        ..fitting("ores")
+    };
+    let back = text(mods(vec![older], vec![]));
+    assert!(
+        back.contains("Go back from ores") && !back.contains("without"),
+        "{back}"
+    );
 }
 
 #[test]
