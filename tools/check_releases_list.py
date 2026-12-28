@@ -73,7 +73,8 @@ def nightly_revisions(body: dict) -> list[str]:
         if not isinstance(row, dict) or not isinstance(row.get("tag"), str):
             raise ValueError("invalid release tag")
         name = row["tag"]
-        if not name.startswith(("nightly-", "sdk-")):
+        nightly = name == "nightly" or name.startswith("nightly-")
+        if not nightly and not name.startswith("sdk-"):
             continue
         files = row.get("files")
         if not isinstance(files, list) or not all(
@@ -85,7 +86,7 @@ def nightly_revisions(body: dict) -> list[str]:
             continue
         if len(pins) != 1 or not isinstance(pins[0], str) or not re.fullmatch("[0-9a-f]{64}", pins[0]):
             raise ValueError(f"{name} must pin sdk.json exactly once with its SHA-256")
-        if name.startswith("nightly-"):
+        if nightly:
             nightlies.append((name, pins[0]))
         elif re.fullmatch("sdk-[0-9a-f]{40}", name):
             sdks.setdefault(pins[0], set()).add(name[4:])

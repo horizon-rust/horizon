@@ -59,6 +59,17 @@ class CheckReleasesListTests(unittest.TestCase):
             path.write_text(json.dumps(body), encoding="utf-8")
             self.assertEqual(check.main(args), 0)
 
+    def test_bare_nightly_needs_its_own_source_pin(self) -> None:
+        commit = "d" * 40
+        body = {
+            "objects": {"horizon-mixins@abc1234": {}},
+            "tags": [self._index("nightly", "4" * 64), self._index(f"sdk-{commit}", "4" * 64)],
+        }
+        self.assertEqual(
+            check.missing_pins(body, mixins_rev="abc1234", nightly_sources=True),
+            [f"horizon@{commit}"],
+        )
+
     def test_nightly_sources_rejects_missing_ambiguous_or_mismatched_sdk(self) -> None:
         nightly = self._index("nightly-2026-12-27-bbbbbbb", "2" * 64)
         one = self._index(f"sdk-{'b' * 40}", "2" * 64)
