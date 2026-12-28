@@ -4136,7 +4136,7 @@ mod tests {
             "test setup must evict the baked model"
         );
 
-        let mut scratch = Vec::with_capacity(8);
+        let scratch = Vec::with_capacity(8);
         let cap_before = scratch.capacity();
         let hit = r.resolve_with_rule_into(
             &stack,
