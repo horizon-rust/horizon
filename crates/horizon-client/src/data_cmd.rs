@@ -124,12 +124,27 @@ pub fn saved_result(
     path: &NbtPath,
     sources: &[SavedTag],
 ) -> SavedTag {
+    let mut next = old.edited(value);
+    if op == Op::Set {
+        if let Some(source) = sources.last() {
+            let initial = source.copied();
+            let repeated = std::cell::OnceCell::new();
+            for (position, first) in path.saved_set_targets(old, &next) {
+                let source = if first {
+                    &initial
+                } else {
+                    repeated.get_or_init(|| initial.copied())
+                };
+                next.inherit(&position, source);
+            }
+        }
+        return next;
+    }
     let paths: std::collections::BTreeSet<_> = path
         .saved_paths(old.value())
         .into_iter()
-        .chain(path.saved_paths(&value))
+        .chain(path.saved_paths(next.value()))
         .collect();
-    let mut next = old.edited(value);
     let mut combined = SavedTag::default();
     if op == Op::Merge {
         for source in sources {
@@ -143,11 +158,7 @@ pub fn saved_result(
                 field.merge(&combined);
                 field
             }
-            Op::Set => {
-                let Some(source) = sources.last() else { break };
-                let first = source.copied();
-                if n == 0 { first } else { first.copied() }
-            }
+            Op::Set => unreachable!(),
             Op::Insert(_) | Op::Prepend | Op::Append => {
                 let mut field = old
                     .at(position)
@@ -271,6 +282,52 @@ mod tests {
     }
     fn path(s: &str) -> NbtPath {
         NbtPath::parse(s).unwrap()
+    }
+
+    #[test]
+    fn set_keeps_equal_elements_unless_the_whole_list_is_rebuilt() {
+        let saved = |text| horizon_core::nbt::parse_saved_snbt(text).unwrap().0;
+        let source = saved("{q:3,a:4}");
+        let set = |initial, target| {
+            let target = path(target);
+            let initial = saved(initial);
+            let mut value = initial.value().clone();
+            let changed = modify(
+                Op::Set,
+                &mut value,
+                &target,
+                std::slice::from_ref(source.value()),
+            )
+            .unwrap();
+            let result = saved_result(
+                Op::Set,
+                &initial,
+                value,
+                &target,
+                std::slice::from_ref(&source),
+            );
+            (
+                changed,
+                crate::snbt::pretty_saved(result.value(), result.order()).plain(),
+            )
+        };
+        for selector in ["x[][0]", "x[][{a:4}]"] {
+            let (changed, result) = set("{x:[[{a:4,q:3}],[{a:4,q:5}]]}", selector);
+            assert_eq!(changed, 1);
+            assert_eq!(result, "{x: [[{a: 4, q: 3}], [{q: 3, a: 4}]]}");
+        }
+        let (changed, result) = set("{x:[[{a:4,q:3}],[{a:4,q:3},{a:4,q:5}]]}", "x[][]");
+        assert_eq!(changed, 1);
+        assert_eq!(
+            result,
+            "{x: [[{a: 4, q: 3}], [{q: 3, a: 4}, {q: 3, a: 4}]]}"
+        );
+        let (changed, result) = set("{x:{a:4,q:3}}", "x");
+        assert_eq!(changed, 0);
+        assert_eq!(result, "{x: {q: 3, a: 4}}");
+        let (changed, result) = set("{x:[]}", "x[{a:5}]");
+        assert_eq!(changed, 1);
+        assert_eq!(result, "{x: [{q: 3, a: 4}]}");
     }
 
     #[test]

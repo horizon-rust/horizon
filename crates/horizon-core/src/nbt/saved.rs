@@ -398,7 +398,7 @@ impl SavedTag {
             order: self.order.child(name).clone(),
         })
     }
-    fn value_at(&self, path: &[SavedStep]) -> Option<&Tag> {
+    pub fn value_at(&self, path: &[SavedStep]) -> Option<&Tag> {
         path.iter()
             .try_fold(&self.value, |value, step| match (value, step) {
                 (Tag::Compound(fields), SavedStep::Field(name)) => fields.get(name),

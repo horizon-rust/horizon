@@ -213,9 +213,7 @@ pub fn data_modify(host: &mut dyn DataHost, ctx: &Context) -> R<i32> {
         // edit that changed it and still counted nothing (a wildcard set
         // that clears an array, then rejects the value) stays. An entity's
         // or a block's data is a copy.
-        if op == Op::Set
-            && target_path.puts_equal_child()
-            && !ordered.is_empty()
+        if !ordered.is_empty()
             && let Some((storage, id)) = host.storage_target()
         {
             let before = storage.get_saved(id);

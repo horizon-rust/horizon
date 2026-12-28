@@ -2,7 +2,7 @@
 //! `{root:match}`, with get, set, insert and remove on a tag tree, and the
 //! partial NBT comparison (`NbtUtils.compareNbt`) selectors and conditions use.
 pub use horizon_core::nbt::compare_nbt;
-use horizon_core::nbt::{Compound, JavaString, SavedStep, Tag, parse_snbt};
+use horizon_core::nbt::{Compound, JavaString, SavedStep, SavedTag, Tag, parse_snbt};
 
 /// An error carrying the translation key and its arguments.
 #[derive(Clone, Debug, PartialEq)]
@@ -283,32 +283,103 @@ impl NbtPath {
             }
         }
     }
-    /// The plain child node performs the put even when the value compares
-    /// equal. A different table can therefore survive a failed storage set.
-    pub fn puts_equal_child(&self) -> bool {
-        matches!(self.nodes.last(), Some(Node::Child(_)))
-    }
-
     /// The concrete fields and list indices traversed by a saved-data
     /// selection. Numeric array elements carry no compound order.
     pub fn saved_paths(&self, root: &Tag) -> Vec<Vec<SavedStep>> {
+        Self::positions(&self.nodes, root)
+    }
+
+    fn selected(path: &[SavedStep], node: &Node, index: Option<usize>) -> Vec<SavedStep> {
+        let mut selected = path.to_vec();
+        if let Some(i) = index {
+            selected.push(SavedStep::Index(i));
+        } else if let Node::Child(name) | Node::MatchChild(name, _) = node {
+            selected.push(SavedStep::Field(key(name)));
+        }
+        selected
+    }
+
+    fn positions(nodes: &[Node], root: &Tag) -> Vec<Vec<SavedStep>> {
         let mut current = vec![(root, Vec::new())];
-        for node in &self.nodes {
+        for node in nodes {
             let mut next = Vec::new();
             for (parent, path) in current {
                 Self::step(node, parent, |value, index| {
-                    let mut selected = path.clone();
-                    if let Some(i) = index {
-                        selected.push(SavedStep::Index(i));
-                    } else if let Node::Child(name) | Node::MatchChild(name, _) = node {
-                        selected.push(SavedStep::Field(key(name)));
-                    }
-                    next.push((value, selected));
+                    next.push((value, Self::selected(&path, node, index)));
                 });
             }
             current = next;
         }
         current.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// The source passed to NbtPath.set is copied once, then that copy
+    /// is copied again for subsequent supplier calls. A comparison can
+    /// consume the first copy without installing it. Return only installed
+    /// targets and whether each received the initial copy.
+    pub fn saved_set_targets(&self, old: &SavedTag, new: &SavedTag) -> Vec<(Vec<SavedStep>, bool)> {
+        let Some((last, prefix)) = self.nodes.split_last() else {
+            return vec![];
+        };
+        let parents = Self::positions(prefix, old.value())
+            .into_iter()
+            .chain(Self::positions(prefix, new.value()))
+            .collect::<std::collections::BTreeSet<_>>();
+        let initial_index = Node::Index(0);
+        let mut first = true;
+        let mut targets = Vec::new();
+        for path in parents {
+            let Some(after) = new.value_at(&path) else {
+                continue;
+            };
+            let before = old.value_at(&path);
+            // Numeric arrays cannot carry compound history, but even a
+            // rejected add or set may consume the supplier's first copy.
+            let array_len = match before {
+                Some(Tag::ByteArray(values)) => Some(values.len()),
+                Some(Tag::IntArray(values)) => Some(values.len()),
+                Some(Tag::LongArray(values)) => Some(values.len()),
+                _ => None,
+            };
+            if let Some(len) = array_len {
+                let len = len as i64;
+                if matches!(last, Node::AllElements)
+                    || matches!(last, Node::Index(i) if (-len..len).contains(&i64::from(*i)))
+                {
+                    first = false;
+                }
+                continue;
+            }
+            // A plain child always puts. A wildcard rebuilds the entire
+            // list if any element changed. An empty matched list accepts
+            // its first element even when it fails the pattern.
+            let (selector, parent) = match last {
+                Node::Child(_) => (last, after),
+                Node::AllElements if before == Some(after) => {
+                    if matches!(after, Tag::List(_)) {
+                        first = false;
+                    }
+                    continue;
+                }
+                Node::AllElements => (last, after),
+                Node::MatchElement(_)
+                    if before.is_none() || matches!(before, Some(Tag::List(v)) if v.is_empty()) =>
+                {
+                    (&initial_index, after)
+                }
+                _ => (last, before.unwrap_or(after)),
+            };
+            Self::step(selector, parent, |_, index| {
+                let position = Self::selected(&path, selector, index);
+                if matches!(last, Node::Child(_) | Node::AllElements)
+                    || old.value_at(&position) != new.value_at(&position)
+                {
+                    targets.push((position, first));
+                }
+                first = false;
+            });
+        }
+        targets
     }
 
     /// Array tags read as lists of their elements.
