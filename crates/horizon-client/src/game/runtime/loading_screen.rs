@@ -71,6 +71,9 @@ fn stop_for_error(event_loop: &ActiveEventLoop) {
 pub(super) struct Loading {
     pub(super) window: Option<Arc<Window>>,
     pub(super) renderer: Option<Renderer>,
+    /// Set when the world renderer has replaced the title renderer while the last
+    /// world tables are still loading. Its build time goes in the handoff log.
+    pub(super) world_renderer_time: Option<Duration>,
     /// The boot screen's atlas, until the pack's GUI atlas replaces it.
     pub(super) boot: horizon_client::hud::HudAtlas,
     pub(super) gui: Option<UiResources>,
@@ -180,17 +183,40 @@ impl Loading {
             || self.menu.pending.is_some()
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
     }
-    /// `start_game` joins the world resources before the mods hear `client_setup`, and that join
-    /// blocks the event loop, as does the one of the textures' upload. The game takes over only
-    /// once both workers are done, so the title keeps answering meanwhile (#21696). A failed
-    /// worker is done as well: the join reports it.
-    fn world_resources_done(&self) -> bool {
-        match &self.loaded {
-            Some(Ok(loaded)) => {
-                (loaded.rest_loader.as_ref()).is_none_or(|loader| loader.handle.is_finished())
-                    && (loaded.renderer_upload.as_ref()).is_none_or(|upload| upload.is_finished())
-            }
-            _ => true,
+    /// The renderer needs the uploaded textures and the core pack. Only `start_game`
+    /// needs the remaining world tables (before `client_setup`). With an entry queued,
+    /// build the renderer under the loading overlay, then keep drawing and handling
+    /// Escape until that worker finishes. Leave a browsable title responsive (#21696).
+    fn poll_handoff(&mut self) -> Result<Option<(Loaded, Duration)>> {
+        if self.menu.reload_packs || !self.ready_for_handoff() {
+            return Ok(None);
+        }
+        let rest_done = |loaded: &Loaded| {
+            (loaded.rest_loader.as_ref()).is_none_or(|loader| loader.handle.is_finished())
+        };
+        let build_early = self.menu.pending.is_some() && self.world_renderer_time.is_none();
+        if let Some(Ok(loaded)) = &self.loaded
+            && ((!build_early && !rest_done(loaded))
+                || (loaded.renderer_upload.as_ref()).is_some_and(|upload| !upload.is_finished()))
+        {
+            return Ok(None);
+        }
+        let Some(result) = self.loaded.take() else {
+            return Ok(None);
+        };
+        let mut loaded = result?;
+        let build_time = if let Some(time) = self.world_renderer_time.take() {
+            time
+        } else {
+            self.build_world_renderer(&mut loaded)?
+        };
+        // The worker may have finished during the build. Its join still reports errors.
+        if rest_done(&loaded) {
+            Ok(Some((loaded, build_time)))
+        } else {
+            self.world_renderer_time = Some(build_time);
+            self.loaded = Some(Ok(loaded));
+            Ok(None)
         }
     }
     /// The boot sound's volume. The sound is a Horizon extra; a fork without them boots silent.
@@ -360,6 +386,7 @@ impl Loading {
         if let Some(Ok(loaded)) = &mut self.loaded {
             loaded.renderer_upload = None;
         }
+        self.world_renderer_time = None;
         let lost = self.renderer.take().and_then(|old| old.graphics_api());
         let picked = self.settings.horizon.effective_api().with_env();
         let (preferred, fallback) = recovery_apis(self.device_recoveries, lost, picked)?;
@@ -591,21 +618,12 @@ impl Loading {
             );
         }
     }
-    pub(super) fn finish(
-        &mut self,
-        mut loaded: Loaded,
-    ) -> Result<Option<Box<dyn GameApp<'static>>>> {
-        let handoff_at = Instant::now();
-        let mut options = self.options.take().ok_or("loading already finished")?;
-        options.resources = loaded.root.clone();
-        // StartupMenu owns world selection until it can hand it to Game.
-        options.world = None;
-        options.server = None;
-        let gui = self.gui.take().ok_or("missing menu bundle")?;
+    fn build_world_renderer(&mut self, loaded: &mut Loaded) -> Result<Duration> {
+        let options = self.options.as_ref().ok_or("loading already finished")?;
+        let gui = self.gui.as_ref().ok_or("missing menu bundle")?;
         let window = self.window.clone().ok_or("window closed")?;
-        // Keep the loader's device and swap in the real textures in one step. The loading
-        // screen draws no frame after this, so the world renderer takes its atlas texture: a
-        // phone never holds two (#15608), and the menu doesn't wait for another one (#27765).
+        // Transfer the atlas with the surface. Any further loading frames use the
+        // new renderer, so a phone never holds two copies (#15608, #27765).
         let mut previous = self.renderer.take();
         let atlas = previous.as_mut().and_then(|renderer| {
             renderer.release_surface();
@@ -631,7 +649,7 @@ impl Loading {
                 window.clone(),
                 options.offscreen,
                 &loaded.pack,
-                &gui,
+                gui,
                 previous,
                 prepared,
                 api,
@@ -671,7 +689,24 @@ impl Loading {
             "Horizon: world renderer ready after {} ms",
             self.started.elapsed().as_millis()
         );
-        let renderer_ms = renderer_at.elapsed().as_millis();
+        self.renderer = Some(renderer);
+        Ok(renderer_at.elapsed())
+    }
+
+    fn finish(
+        &mut self,
+        mut loaded: Loaded,
+        renderer_time: Duration,
+    ) -> Result<Option<Box<dyn GameApp<'static>>>> {
+        let handoff_at = Instant::now();
+        let mut options = self.options.take().ok_or("loading already finished")?;
+        options.resources = loaded.root.clone();
+        // StartupMenu owns world selection until it can hand it to Game.
+        options.world = None;
+        options.server = None;
+        let gui = self.gui.take().ok_or("missing menu bundle")?;
+        let window = self.window.clone().ok_or("window closed")?;
+        let renderer = self.renderer.take().ok_or("missing world renderer")?;
         // Audio is created on the main thread, after the core is ready.
         let audio = if !options.execution_role.is_client() {
             Audio::silent(&loaded.pack.source)
@@ -743,8 +778,8 @@ impl Loading {
         game.settings.save(&Game::options_path());
         log::info!(
             "Horizon: startup handoff {} ms (renderer {} ms, start_game {} ms)",
-            handoff_at.elapsed().as_millis(),
-            renderer_ms,
+            (handoff_at.elapsed() + renderer_time).as_millis(),
+            renderer_time.as_millis(),
             game_ms
         );
         Ok(Some(app_hook::app_for(game)))
@@ -805,17 +840,10 @@ impl ApplicationHandler for App {
                 if loading.window.is_none() {
                     return;
                 }
-                match if loading.menu.reload_packs
-                    || !loading.ready_for_handoff()
-                    || !loading.world_resources_done()
-                {
-                    None
-                } else {
-                    loading.loaded.take()
-                } {
-                    None => Step::Waiting,
-                    Some(Err(e)) => Step::Failed(e.into()),
-                    Some(Ok(loaded)) => match loading.finish(loaded) {
+                match loading.poll_handoff() {
+                    Ok(None) => Step::Waiting,
+                    Err(e) => Step::Failed(e),
+                    Ok(Some((loaded, time))) => match loading.finish(loaded, time) {
                         Ok(Some(game)) => Step::Ready(game),
                         Ok(None) => Step::Done,
                         Err(e) => Step::Failed(e),
