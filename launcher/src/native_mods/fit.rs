@@ -47,6 +47,7 @@ pub enum Verdict {
         made_for: String,
         why: String,
         unchecked: bool,
+        retry: bool,
         age: Age,
     },
     /// It changes game code or names the game's internals (`why`: the table that does, or
@@ -78,6 +79,10 @@ impl Verdict {
             self,
             Self::MadeFor | Self::Fits { .. } | Self::Untested { .. }
         )
+    }
+
+    pub(crate) fn retry(&self) -> bool {
+        matches!(self, Self::Patch { retry: true, .. })
     }
 
     /// The pinned build when it is known to be newer and the mod cannot run here.
@@ -117,7 +122,7 @@ pub(super) fn trial(
     verdict: Verdict,
     check: impl FnOnce(
         &horizon_platform::mod_package::manifest::Native,
-    ) -> Result<(), horizon_platform::patch_fit::Refusal>,
+    ) -> Result<(), sdk_cache::PatchError>,
 ) -> Verdict {
     use horizon_platform::patch_fit::Refusal::*;
     let n = project.bundle.native();
@@ -143,7 +148,21 @@ pub(super) fn trial(
         }
     }
     let made_for = n.horizon.clone();
-    let result = check(n);
+    let result =
+        match check(n) {
+            Ok(()) => Ok(()),
+            Err(sdk_cache::PatchError::Refused(reason)) => Err(reason),
+            Err(sdk_cache::PatchError::Transport) => return Verdict::Patch {
+                unchecked: true,
+                retry: true,
+                age: sdk_cache::age(&made_for, build),
+                made_for,
+                why: tr(
+                    "Could not download the older game code. Try again or update without this mod.",
+                )
+                .to_owned(),
+            },
+        };
     let unchecked =
         matches!(result, Err(Unverified(_))) && matches!(verdict, Verdict::NoList { .. });
     let why = match result {
@@ -187,6 +206,7 @@ pub(super) fn trial(
     };
     Verdict::Patch {
         unchecked,
+        retry: false,
         age: sdk_cache::age(&made_for, build),
         made_for,
         why,
@@ -809,7 +829,22 @@ fn update_headline(build: &str, total: usize, off: usize, trials: usize) -> Stri
 /// downloaded (design-fit §10.1). Name the mods that will be switched off and those only the
 /// build can tell about (`untested`).
 pub fn update_summary(build: &str, total: usize, off: &[LeftOut], untested: &[String]) -> String {
-    let head = update_headline(build, total, off.len(), untested.len());
+    update_preview(build, total, off, untested, false)
+}
+
+pub(super) fn update_preview(
+    build: &str,
+    total: usize,
+    off: &[LeftOut],
+    untested: &[String],
+    retry: bool,
+) -> String {
+    // A transport failure says nothing about whether the mod needs an update.
+    let head = if retry {
+        trf("Move to {build}?", &[("build", build)])
+    } else {
+        update_headline(build, total, off.len(), untested.len())
+    };
     if off.is_empty() && untested.is_empty() {
         return head;
     }
@@ -818,6 +853,11 @@ pub fn update_summary(build: &str, total: usize, off: &[LeftOut], untested: &[St
         .map(|left| {
             let name = &left.id;
             match &left.why {
+                Why::Unfit(why) | Why::Newer(why) if retry => trf(
+                    "{mod}: left out. {why}",
+                    &[("mod",name),("why",why)],
+                ),
+                Why::Needs(_) if retry=>left.label(),
                 Why::Newer(why) => trf(
                     "{mod} does not: {why}. It will be switched off. To use it, update this instance to the version it was made for.",
                     &[("mod", name), ("why", why.trim_end_matches('.'))],
@@ -864,12 +904,6 @@ fn update_off(name: &str, why: &str) -> String {
     trf(
         "{mod} does not: {why}. It will be switched off until its author makes a version that fits.",
         &[("mod", name), ("why", why.trim_end_matches('.'))],
-    )
-}
-
-pub fn trial_worlds(worlds: &[String]) -> String {
-    trf("These worlds use mods that the build may leave out. Opening a world without them can permanently remove their blocks and items. Back up first: {worlds}.",
-        &[("worlds",&worlds.join(", "))],
     )
 }
 
@@ -1053,6 +1087,38 @@ pub fn worlds_at_stake_grouped(mods: &[String], build: &str, world: &str) -> Str
         &[("mods", &named), ("build", build)],
     );
     format!("{headline}\n{}", worlds_body_grouped(&named, world))
+}
+
+/// The worlds saved with mods that the build after a failed start goes on without. Not all of
+/// those misfit: some are only left out to find what stopped the game.
+pub(super) fn worlds_after_failed_start(saved: &[(&crate::worlds::World, Vec<String>)]) -> String {
+    let built = match saved {
+        [(_, first), rest @ ..] if first.len() == 1 && rest.iter().all(|(_, m)| m == first) => trf(
+            "The game will be built without {mod}, which stays installed.",
+            &[("mod", &first[0])],
+        ),
+        _ => tr("The game will be built without them; they stay installed.").to_owned(),
+    };
+    let mut lines = vec![tr("The game failed to start.").to_owned()];
+    lines.extend(worlds_without(saved));
+    lines.push(built);
+    lines.join("\n")
+}
+
+/// What opening each world without the mods beside it does.
+pub fn worlds_without(saved: &[(&crate::worlds::World, Vec<String>)]) -> Vec<String> {
+    if let [(_, first), rest @ ..] = saved {
+        if first.len() == 1 && rest.iter().all(|(_, mods)| mods == first) {
+            let worlds: Vec<String> = saved.iter().map(|(world, _)| world.name.clone()).collect();
+            return vec![worlds_body(&first[0], &worlds)];
+        }
+    }
+    (saved.iter())
+        .map(|(world, mods)| match &mods[..] {
+            [name] => worlds_body(name, std::slice::from_ref(&world.name)),
+            _ => worlds_body_grouped(&list(mods.iter().cloned()), &world.name),
+        })
+        .collect()
 }
 
 /// The one world saved with `mods`, and what opening it without them does.

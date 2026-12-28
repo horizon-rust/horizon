@@ -247,6 +247,7 @@ impl Launcher {
                 held_update::headline(check)
             }
         };
+        let retry = failed.is_none() && check.is_some_and(|c| c.mods.retry());
         let changed = again.is_some() && failed.is_none();
         let worlds = check.map_or(&[][..], |c| &c.worlds);
         // Staying is the way that loses nothing: the main choice whenever a mod is left out.
@@ -311,15 +312,8 @@ impl Launcher {
                 t.muted,
             ));
         }
-        if !worlds.is_empty() {
-            notes = notes.child(note(
-                if check.is_some_and(|c| !c.mods.trials.is_empty()) {
-                    native_mods::fit::trial_worlds(&held_update::world_names(worlds))
-                } else {
-                    native_mods::fit::update_worlds(&held_update::world_names(worlds))
-                },
-                t.warn,
-            ));
+        if let Some(check) = check.filter(|c| !c.worlds.is_empty()) {
+            notes = notes.child(note(held_update::worlds_text(check), t.warn));
         }
         notes = notes.child(note(
             tr("If you stay, you can update later from Home.").into(),
@@ -353,6 +347,15 @@ impl Launcher {
                             cx.notify();
                         })),
                 )
+                .children(retry.then(|| {
+                    let id = w.id.clone();
+                    button("held-update-retry", tr("Try again"), Kind::Secondary, &t)
+                        .track_focus(&self.held.without_focus)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.ask_held(id.clone());
+                            cx.notify();
+                        }))
+                }))
                 .children(failed.as_ref().map(|failed| {
                     let label = held_update::go_on_without(failed);
                     button("held-update-without", label, Kind::Secondary, &t)
@@ -376,7 +379,7 @@ impl Launcher {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                     match ev.keystroke.key.as_str() {
                         "escape" if this.held.busy.is_none() => this.stay_held(),
                         "tab" => {
@@ -385,7 +388,9 @@ impl Launcher {
                             let failed = this
                                 .held_now()
                                 .and_then(|w| this.held_again(w)?.failed.as_ref());
-                            stops.extend(failed.map(|_| &this.held.without_focus));
+                            if retry || failed.is_some() {
+                                stops.push(&this.held.without_focus);
+                            }
                             let at = stops.iter().position(|stop| stop.is_focused(window));
                             let next = match (at, ev.keystroke.modifiers.shift) {
                                 (None, _) => 0,
@@ -511,6 +516,7 @@ impl Launcher {
             ..Fitting::default()
         };
         let unfit = |id: &str, name: &str, why: String| Unfit {
+            retry: false,
             id: id.into(),
             name: name.into(),
             version: "1.0.0".into(),
@@ -606,7 +612,7 @@ fn hollow_hills() -> horizon_launcher::worlds::World {
         version: None,
         size: 0,
         icon: None,
-        mods: Vec::new(),
+        mods: vec!["deep-caves".into(), "lanterns".into()],
     }
 }
 
