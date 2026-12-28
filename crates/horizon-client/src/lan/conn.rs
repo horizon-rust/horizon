@@ -4909,21 +4909,31 @@ mod tests {
         server.reader.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
         let (events, _receiver) = super::super::event_channel_with_capacity(1 << 20);
         let mut io = ConfigIo::new(&mut server, Transport::empty(), events).unwrap();
-        let mut left = Duration::from_millis(300);
+        let allowance = Duration::from_millis(300);
+        let mut left = allowance;
         let start = Instant::now();
         let mut read = 0;
         let ended = loop {
-            match recv_within(&mut io, &mut left) {
-                Ok(_) => read += 1,
-                Err(ended) => break ended,
-            }
+            let before = left;
+            let packet = recv_within(&mut io, &mut left);
             assert!(start.elapsed() < Duration::from_secs(5), "never ran out");
+            match packet {
+                Ok(_) => {
+                    read += 1;
+                    assert!(left <= before, "a packet renewed the allowance");
+                }
+                Err(ended) => {
+                    assert!(before < allowance, "successful reads spent no time");
+                    break ended;
+                }
+            }
         };
         assert!(read > 1, "the packets were read: {read}");
-        assert!(left.is_zero());
         assert_eq!(ended, horizon_protocol::Error::timed_out().to_string());
-        // A used-up allowance ends at once, as a read timeout too.
-        let again = recv_within(&mut io, &mut left).unwrap_err();
+        // The socket can time out before the measured waits add up to exactly
+        // the allowance. Check the zero case directly while packets keep coming.
+        let mut exhausted = Duration::ZERO;
+        let again = recv_within(&mut io, &mut exhausted).unwrap_err();
         assert_eq!(again, horizon_protocol::Error::timed_out().to_string());
     }
 
