@@ -792,8 +792,8 @@ fn pack_text_global_initializers_see_each_glyph_vertex_uv() {
          in vec2 fromGlobal; in vec2 fromMain; out vec4 fragColor;\n\
          vec2 pixel = gl_FragCoord.xy;\n\
          void main() {\n\
-             bool matchesUV = distance(fromGlobal, fromMain) < 0.0001 && pixel == gl_FragCoord.xy;\n\
-             fragColor = matchesUV ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);\n\
+             bool matchesUV = distance(fromGlobal, fromMain) < 0.0001;\n\
+             fragColor = vec4(pixel * 64.0 / 255.0, matchesUV ? 1.0 : 0.0, 1);\n\
          }\n",
     );
     let root = crate::resource_source::ResourceSource::directory(dir.path().to_owned());
@@ -816,10 +816,16 @@ fn pack_text_global_initializers_see_each_glyph_vertex_uv() {
     gpu.prepare(&batch);
     let (pixels, _) = gpu.draw(&batch, 0.0, 0.0, true);
     let clear = [0; 4];
-    let green = [0, 255, 0, 255];
+    // Red and green hold the global's `gl_FragCoord` in 64ths of a pixel, blue the UV match. GL
+    // counts pixel centres from the bottom left, so the top row of the 4x2 target is y = 1.5.
+    let at = |x: f32, y: f32| [(x * 64.0) as u8, (y * 64.0) as u8, 255, 255];
     assert_eq!(
         pixels.as_chunks::<4>().0,
-        [green, green, clear, clear, green, green, clear, clear],
+        [
+            [at(0.5, 1.5), at(1.5, 1.5), clear, clear],
+            [at(0.5, 0.5), at(1.5, 0.5), clear, clear],
+        ]
+        .concat(),
     );
 }
 
