@@ -30,6 +30,21 @@ def tick(number, entities=None):
                                 'fluid': []}}
 
 
+def mounted_tick(number):
+    rider = entity()
+    cart = entity(uuid='00000000-0000-0000-0000-000000000002', kind='minecraft:minecart')
+    other = entity(uuid='00000000-0000-0000-0000-000000000003')
+    cart.update(id=8, health=None)
+    other.update(id=9)
+    row = tick(number, [rider, cart, other])
+    row['dispatch'] = [
+        {'uuid': cart['uuid'], 'type': cart['type'], 'passenger': False},
+        {'uuid': rider['uuid'], 'type': rider['type'], 'passenger': True},
+        {'uuid': other['uuid'], 'type': other['type'], 'passenger': False},
+    ]
+    return row
+
+
 def diffs(a_rows, b_rows, strict=False):
     a = {('minecraft:overworld', r['tick']): r for r in a_rows}
     b = {('minecraft:overworld', r['tick']): r for r in b_rows}
@@ -63,6 +78,128 @@ class StateDumpDiffTest(unittest.TestCase):
         self.assertIn('rand_value', strict_paths)
         self.assertIn('counters.next_entity', strict_paths)
         self.assertTrue(any(p.endswith('.id') for p in strict_paths))
+
+    def test_dispatch_cli_rebases_and_catches_swap_even_with_identical_terminal_state(self):
+        left = [mounted_tick(t) for t in (11, 12, 13)]
+        right = [mounted_tick(t) for t in (71, 72, 73)]
+        # Numeric IDs and the order of the post-tick walk are not dispatch order.
+        for row in right:
+            row['entities'].reverse()
+            for e in row['entities']:
+                e['id'] += 5000
+            row['counters']['next_entity'] += 5000
+
+        def compare():
+            return subprocess.run(
+                [sys.executable, state_dump.__file__, 'diff', self.write(left), self.write(right),
+                 '--dispatch', '--base-a', '10', '--base-b', '70', '--ticks', '3'],
+                capture_output=True, text=True, timeout=15)
+
+        same = compare()
+        self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+        events = right[1]['dispatch']
+        events[1], events[2] = events[2], events[1]
+        changed = compare()
+        self.assertEqual(changed.returncode, 1, changed.stdout + changed.stderr)
+        self.assertIn('first difference: dimension=minecraft:overworld tick=2 ', changed.stdout)
+        self.assertIn('field=dispatch[1]', changed.stdout)
+        self.assertIn('00000000-0000-0000-0000-000000000001', changed.stdout)
+        self.assertIn('00000000-0000-0000-0000-000000000003', changed.stdout)
+
+    def test_swapping_identical_type_and_role_still_names_the_two_uuids(self):
+        a = mounted_tick(4)
+        a['dispatch'][1]['passenger'] = False
+        b = copy.deepcopy(a)
+        b['dispatch'][1:] = reversed(b['dispatch'][1:])
+        # Byte-for-byte identical state. Even sorting by passenger status or comparing
+        # only type + passenger would miss this change between the two pig roots.
+        first = state_dump.diff_tick(a, b, False, dispatch=True)[0]
+        self.assertEqual(first, (('dispatch', 1), a['dispatch'][1], a['dispatch'][2]))
+
+    def test_frozen_repeat_preserves_dispatch_and_uses_latest_state(self):
+        running = mounted_tick(6)
+        frozen = {**mounted_tick(6), 'dispatch': None}
+        frozen['entities'][0]['health'] = 4
+        nether = {**mounted_tick(6), 'dimension': 'minecraft:the_nether', 'dispatch': []}
+        rows = state_dump.load_dump(self.write([running, nether, frozen, frozen]), 5)
+        actual = rows[('minecraft:overworld', 1)]
+        self.assertEqual(actual['dispatch'], running['dispatch'])
+        self.assertEqual(rows[('minecraft:the_nether', 1)]['dispatch'], [])
+        self.assertEqual(actual['entities'][0]['health'], 4)
+        later = {**mounted_tick(6), 'dispatch': []}
+        self.assertEqual(state_dump.load_dump(self.write([running, later]))[
+            ('minecraft:overworld', 6)]['dispatch'], [])
+
+    def test_dispatch_compares_roles_types_omissions_and_extra_turns(self):
+        row = mounted_tick(1)
+        cart, pig, other = row['dispatch']
+        for events, slot in [
+                ([cart, {**pig, 'passenger': False}, other], 1),
+                ([{**cart, 'type': 'minecraft:chest_minecart'}, pig, other], 0),
+                ([cart, pig], 2), ([cart, pig, other, other], 3)]:
+            with self.subTest(events=events):
+                diff = state_dump.diff_tick(row, {**row, 'dispatch': events}, False, dispatch=True)
+                self.assertEqual(diff[0][0], ('dispatch', slot))
+
+    def test_dispatch_also_checks_state_and_reports_later_order_drift(self):
+        a = [mounted_tick(1), mounted_tick(2)]
+        b = copy.deepcopy(a)
+        b[0]['entities'][0]['motion'][2] = 0.125
+        b[1]['dispatch'].reverse()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = state_dump.run_diff(self.write(a), self.write(b), [], False,
+                                         window=2, dispatch=True, fixture=True)
+        self.assertEqual(result, 1)
+        self.assertIn('first difference: dimension=minecraft:overworld tick=1 ', out.getvalue())
+        self.assertIn('entities[minecraft:pig/00000000-0000-0000-0000-000000000001].motion[2]', out.getvalue())
+        self.assertIn('first dispatch difference: dimension=minecraft:overworld tick=2 ', out.getvalue())
+        self.assertIn('field=dispatch[0]', out.getvalue())
+
+    def test_dispatch_rejects_uncaptured_passes_and_anonymous_or_unmounted_fixture(self):
+        anonymous = mounted_tick(1)
+        anonymous['dispatch'][0]['uuid'] = None
+        numeric = mounted_tick(1)
+        numeric['entities'][0]['uuid'] = 7
+        duplicate = mounted_tick(1)
+        duplicate['entities'][0]['uuid'] = duplicate['entities'][1]['uuid']
+        unmounted = mounted_tick(1)
+        unmounted['dispatch'][1]['passenger'] = False
+        for row, fixture in ((tick(1), False), (anonymous, False), (numeric, False), (duplicate, False),
+                             (unmounted, True), ({**mounted_tick(1), 'dispatch': None}, False),
+                             ({**mounted_tick(1), 'dispatch': []}, True)):
+            path = self.write([row])
+            errors = io.StringIO()
+            with self.subTest(row=row), contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+                result = state_dump.run_diff(path, path, [], False, window=1, dispatch=True, fixture=fixture)
+                self.assertEqual(result, 2)
+                self.assertIn('minecraft:overworld tick=1', errors.getvalue())
+
+    def test_first_state_drift_follows_dispatch_even_with_an_earlier_order_difference(self):
+        a = [mounted_tick(1), mounted_tick(2)]
+        b = copy.deepcopy(a)
+        b[0]['dispatch'].reverse()
+        # The cart went first even though the rider is stored first. A missing
+        # state row must be reported in that same order as a changed one.
+        b[1]['entities'][0]['health'] = 4
+        del b[1]['entities'][1]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            result = state_dump.run_diff(self.write(a), self.write(b), [], False,
+                                         window=2, dispatch=True, fixture=True)
+        self.assertEqual(result, 1)
+        self.assertIn('first difference: dimension=minecraft:overworld tick=1 ', out.getvalue())
+        self.assertIn('first entity state difference: dimension=minecraft:overworld tick=2 ', out.getvalue())
+        self.assertIn('field=entities[minecraft:minecart/00000000-0000-0000-0000-000000000002]', out.getvalue())
+
+    def test_dispatch_rng_filter_does_not_change_ordinary_dump_comparison(self):
+        a, b = mounted_tick(1), mounted_tick(1)
+        b['level_random']['state'] = 100
+        b['entities'][0]['random']['state'] = 200
+        self.assertEqual(state_dump.diff_tick(a, b, False, dispatch=True), [])
+        paths = [state_dump.path_text(p) for p, _, _ in state_dump.diff_tick(a, b, False)]
+        self.assertIn('level_random.state', paths)
+        self.assertIn('entities[minecraft:pig/00000000-0000-0000-0000-000000000001].random.state', paths)
+        self.assertEqual(state_dump.diff_tick(a, b, True, dispatch=True), state_dump.diff_tick(a, b, False))
 
     def test_last_frozen_line_wins(self):
         frozen = tick(0)

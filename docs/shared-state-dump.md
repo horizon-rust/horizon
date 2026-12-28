@@ -28,6 +28,7 @@ between ticks. Numbers are JSON numbers; a non-finite float is written as
 | `rand_value` | `Level.randValue`, the LCG behind random-tick positions |
 | `counters.next_entity` | the process entity-id counter's next value (vanilla writes its counter + 1; Horizon's field holds the last assigned id, so its writer writes it + 1) |
 | `entities` | every entity the level holds, in each engine's own list order |
+| `dispatch` | optional array of `{uuid, type, passenger}` in tick order, or `null` on an idle frozen call |
 | `block_entities` | every block entity, sorted by position |
 | `scheduled_ticks.block` / `.fluid` | pending scheduled ticks, sorted by `(trigger_tick, type, pos, priority, sub_tick_order)` |
 
@@ -106,7 +107,7 @@ Volatile fields, ignored unless `--strict`, each with its reason:
 python3 tools/state_dump.py run --binary <state-digest horizon-client> --out OUT
 ```
 
-`--binary` must be built with `--features state-digest`. The scene (fixed
+`--binary` must enable `horizon-client/state-digest` (build command below). The scene (fixed
 world seed, flat world, frozen before setup, a few summoned entities with
 fixed UUIDs, a chest, a hopper, a dispenser, falling sand and flowing water,
 then 20 stepped ticks) runs on vanilla's dedicated server with
@@ -119,6 +120,61 @@ A clean diff needs the randoms synced before the setup on both sides, which
 the runner does (`digest-sync` on Horizon's console; the dump agent's
 first-tick sync on vanilla's server thread, where the seed agent's
 uniquifier lives).
+
+## Comparing entity dispatch and state
+
+```sh
+cargo build --profile fast -p horizon-game --no-default-features --features horizon-client/state-digest
+out=$(mktemp -d)
+python3 tools/state_dump.py run --dispatch --ticks 4 --binary target/fast/horizon-client --out "$out"
+```
+
+This runs one fixed scene on both dedicated servers. A pig joins **before**
+its minecart, then another pig joins. While the level is frozen the first pig
+mounts the cart. The three UUIDs end in `1`, `2`, `3`. The level's entity
+list can still start with `1`, but vanilla dispatches cart `2`, passenger `1`,
+then pig `3`. The runner checks that vanilla actually dispatched all three,
+with the rider mounted, on every stepped tick. Only the recorded dispatches
+determine the order.
+
+`--dispatch` adds `-Dhorizon.stateDump.dispatch=true` to the vanilla agent's
+JVM and `HORIZON_STATE_DUMP_DISPATCH=1` alongside `HORIZON_STATE_DUMP` on
+Horizon. Vanilla records the turns that reach `Entity.commonTick` in
+`ServerLevel.tickNonPassenger` and `tickPassenger`, including nested riders
+that pass the passenger eligibility checks. Horizon records the entity
+families of the shared dump at their server tick sites, with the parallel
+tick off for this scene. The trace is independent of whether the entity
+survives the tick. A frozen `null` preserves the previous dispatch for that
+dimension and game time while updating state. `[]` means an actual running
+pass with no dispatches.
+
+Use the two base ticks printed by `run` to replay the comparison.
+
+```sh
+python3 tools/state_dump.py diff "$out/vanilla.jsonl" "$out/horizon.jsonl" \
+    --dispatch --base-a "$vanilla_base" --base-b "$horizon_base" --ticks 4
+```
+
+This also accepts two Horizon captures. `--ticks N` with `--dispatch` checks
+relative ticks **1 through N** (the setup at 0 was frozen). Use `--dimension`
+as for ordinary dumps. `--dispatch` requires a trace and a UUID and type for
+every entity. Each UUID can appear only once in the final state. The diff
+compares each slot in order, including the passenger flag, then checks each
+entity's position, motion, rotation and health by identity. It also compares
+block entities and scheduled ticks. The two servers sync at different times,
+so the comparison excludes RNG streams along with the
+usual volatile fields. `--strict` restores those fields. Ordinary `diff`
+still compares RNG streams and will also compare dispatch if present. The
+Horizon-only digest format and its two-run comparison are unchanged.
+
+A mismatch exits 1 and prints the first differing tick, field and both values.
+For a swapped pair this includes the zero-based `dispatch[i]` and both
+UUIDs/types, even if an earlier state difference was also reported. When
+several entities differ on the same tick, the first state difference follows
+the first dump's dispatch order. Missing ticks in the requested window or
+missing trace data exit 2. Run
+`python3 -m unittest tests.test_state_dump` for the controlled swap and
+ID-renumbering checks without launching a server.
 
 ## Sessions on both servers
 

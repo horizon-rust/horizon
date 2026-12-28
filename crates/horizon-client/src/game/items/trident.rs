@@ -984,6 +984,8 @@ impl Game<'_> {
             {
                 continue;
             }
+            #[cfg(feature = "state-digest")]
+            self.trace_dispatch(&self.tridents[i], false);
             let mut t = self.tridents.remove(i);
             t.previous = t.position;
             t.age += 1;

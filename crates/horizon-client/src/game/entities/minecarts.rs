@@ -930,6 +930,9 @@ impl Game<'_> {
         slot: usize,
         index: &mut CartIndex,
     ) -> bool {
+        // A player-driven cart reaches this from the rider's turn and skips the cart batch.
+        #[cfg(feature = "state-digest")]
+        self.trace_dispatch(c, false);
         #[cfg(not(test))]
         let cache_enabled = true;
         #[cfg(test)]

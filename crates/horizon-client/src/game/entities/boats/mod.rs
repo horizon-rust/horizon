@@ -672,6 +672,8 @@ impl Game<'_> {
                     // Its rider's client moves it, but the server still wears
                     // off its damage and then burns it.
                     if ticking(p.x.floor() as i32, p.z.floor() as i32) {
+                        #[cfg(feature = "state-digest")]
+                        self.trace_dispatch(&self.boats[i], false);
                         if driven.contains(&id) {
                             self.boats.update(i, |b| b.wear_off_hurt());
                         }
@@ -724,6 +726,8 @@ impl Game<'_> {
                 else {
                     break 'boat;
                 };
+                #[cfg(feature = "state-digest")]
+                self.trace_dispatch(&self.boats[i], false);
                 self.boats.update(i, |b| b.wear_off_hurt());
                 // Entity.baseTick burns it before it moves; the fire may break it.
                 if !self.boat_fire_tick(i) && !self.boat_below_world(i) {

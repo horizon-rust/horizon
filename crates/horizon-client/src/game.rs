@@ -1840,6 +1840,9 @@ struct Game<'a> {
     orb_grid: item_entities::OrbGrid,
     xp_delay: u32,
     ordered: ordered_tick::OrderedTicks,
+    /// The current server level's dispatches, including entities gone by the dump walk.
+    #[cfg(feature = "state-digest")]
+    state_dispatch: Option<RefCell<Vec<serde_json::Value>>>,
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
@@ -12667,6 +12670,8 @@ impl<'a> Game<'a> {
             orb_grid: Default::default(),
             xp_delay: 0,
             ordered: Default::default(),
+            #[cfg(feature = "state-digest")]
+            state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
             swings_started: 0,

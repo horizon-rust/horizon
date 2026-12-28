@@ -51,6 +51,25 @@ public final class StateDump {
     private static boolean syncParams;
     private static boolean synced;
     private static boolean failed;
+    // Dedicated server thread, one level at a time. Capture identity before tick/rideTick
+    // can discard or transform the entity; getAllEntities() cannot recover this sequence.
+    private static final StringBuilder dispatch = StateDumpAgent.DISPATCH ? new StringBuilder() : null;
+
+    public static void tickRoot(Entity entity) {
+        dispatch(entity, false);
+    }
+
+    public static void tickPassenger(Entity entity) {
+        dispatch(entity, true);
+    }
+
+    private static void dispatch(Entity entity, boolean passenger) {
+        if (!dispatch.isEmpty()) dispatch.append(',');
+        dispatch.append("{\"passenger\":").append(passenger);
+        dispatch.append(",\"type\":").append(quoted(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString()));
+        dispatch.append(",\"uuid\":").append(quoted(entity.getUUID().toString())).append('}');
+        entity.commonTick();
+    }
 
     private static Field entityRandom;
     private static Field levelRandValue;
@@ -61,6 +80,7 @@ public final class StateDump {
 
     /** The rewritten ServerLevel.tick's entry hook. */
     public static void beforeTick(Object object) {
+        if (dispatch != null) dispatch.setLength(0);
         ServerLevel level = (ServerLevel) object;
         if (syncParams && !synced && Level.OVERWORLD.equals(level.dimension())) {
             synced = true;
@@ -145,6 +165,14 @@ public final class StateDump {
         counter.setAccessible(true);
         sb.append(((java.util.concurrent.atomic.AtomicInteger) counter.get(null)).get() + 1);
         sb.append("},\"dimension\":").append(quoted(level.dimension().identifier().toString()));
+        if (dispatch != null) {
+            sb.append(",\"dispatch\":");
+            if (level.tickRateManager().runsNormally() || !dispatch.isEmpty()) {
+                sb.append('[').append(dispatch).append(']');
+            } else {
+                sb.append("null");
+            }
+        }
         sb.append(",\"entities\":[");
         first = true;
         for (Entity entity : level.getAllEntities()) {

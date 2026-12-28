@@ -427,6 +427,8 @@ impl Game<'_> {
                     continue;
                 }
             }
+            #[cfg(feature = "state-digest")]
+            self.trace_dispatch(&items[i], false);
             // `ItemEntity.tick` first discards an entity whose stack has gone
             // empty, before it moves, ages or merges.
             if items[i].stack.is_empty() {
