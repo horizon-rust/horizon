@@ -4895,13 +4895,14 @@ mod tests {
     /// by itself runs out of the steps' allowance, however often it sends.
     #[test]
     fn a_trickle_of_packets_does_not_stretch_the_configuration_steps() {
+        const INTERVAL: Duration = Duration::from_millis(20);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             let mut client = Connection::from_stream(TcpStream::connect(address).unwrap()).unwrap();
             let pong = cfg::Serverbound::Pong(cfg::Ping { id: 1 }).encode();
             while client.send(&pong).is_ok() {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(INTERVAL);
             }
         });
         let (stream, _) = listener.accept().unwrap();
@@ -4930,8 +4931,10 @@ mod tests {
         };
         assert!(read > 1, "the packets were read: {read}");
         assert_eq!(ended, horizon_protocol::Error::timed_out().to_string());
-        // The socket can time out before the measured waits add up to exactly
-        // the allowance. Check the zero case directly while packets keep coming.
+        // The socket timer and the measured waits need not agree to the
+        // nanosecond. There shouldn't be another packet's wait left, though.
+        assert!(left < INTERVAL, "timed out with {left:?} still available");
+        // Check the zero case directly while packets keep coming.
         let mut exhausted = Duration::ZERO;
         let again = recv_within(&mut io, &mut exhausted).unwrap_err();
         assert_eq!(again, horizon_protocol::Error::timed_out().to_string());
