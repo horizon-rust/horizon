@@ -10,6 +10,7 @@ use horizon_client::motion::{MotionWorld, PlayerMotion};
 use horizon_client::{chunk::Chunk, entities::ItemEntity, items::ItemStack};
 use horizon_core::{geometry::Vec3, position::BlockPos};
 use mod_api::{BlockPart, Hooks, StepOnEvent};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const PLAIN: &str = "steps:plain";
@@ -50,6 +51,7 @@ impl BlockPart for Slow {
     }
 }
 
+static PANICKED: AtomicBool = AtomicBool::new(false);
 struct Panics;
 #[mod_api::horizon_part]
 impl BlockPart for Panics {
@@ -59,7 +61,20 @@ impl BlockPart for Panics {
         *event.velocity = [99.0; 3];
         *event.stuck = [1.0; 3];
         event.damage = 100.0;
+        PANICKED.store(true, Ordering::Relaxed);
         panic!("a part panicked after editing the step");
+    }
+}
+
+struct Consume;
+#[mod_api::horizon_part]
+impl BlockPart for Consume {
+    fn item_after_vertical_collision(
+        &self,
+        _: mod_api::HostSide,
+        _: &mut mod_api::ItemAfterVerticalCollisionEvent<'_>,
+    ) -> mod_api::Flow {
+        mod_api::Flow::Cancel
     }
 }
 
@@ -143,6 +158,9 @@ impl Hooks for Probe {
     fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
         for name in [PAD, "minecraft:stone"] {
             let key = r.block_key(name);
+            if name == PAD {
+                r.block_part(key, Consume);
+            }
             r.block_part(key, Slow);
             r.block_part(key, Panics);
             r.block_part(key, BadSpeed);
@@ -357,10 +375,28 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
     )
     .unwrap()
     .unwrap();
-    let mut item = ItemEntity::new(92, boxed, at, Vec3::ZERO, 0.0);
-    item.health = 2;
-    game.dropped.push(item);
-    in_level(Some(OVERWORLD), || game.tick_items());
+    let registry = game.pack.assets.registry;
+    let land_box = |game: &mut Game<'_>, id, floor| {
+        game.world
+            .set(8, 63, 8, registry.default_state(floor).unwrap())
+            .unwrap();
+        let mut item = ItemEntity::new(
+            id,
+            boxed.clone(),
+            Vec3::new(8.5, 64.1, 8.5),
+            Vec3::new(0.0, -0.3, 0.0),
+            0.0,
+        );
+        item.health = 2;
+        game.dropped.push(item);
+        in_level(Some(OVERWORLD), || game.tick_items());
+    };
+    // Only the pad consumes the landing box. On stone the same step damage
+    // kills it and spills the contents.
+    land_box(game, 94, PAD);
+    assert!(probe.take().is_empty(), "consumed item must not step");
+    assert!(game.dropped.is_empty(), "consumed box must not spill");
+    land_box(game, 92, "minecraft:stone");
     assert!(matches!(
         probe.take().as_slice(),
         [Heard::Step { entity, client: false, .. }] if entity.id() == 92
@@ -372,7 +408,6 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
 
     // Repeating the same tick may skip an inert vanilla floor. The glass
     // listener still has to see a stationary mannequin on every tick.
-    let registry = game.pack.assets.registry;
     game.world
         .set(8, 63, 8, registry.default_state("minecraft:glass").unwrap())
         .unwrap();
@@ -425,7 +460,30 @@ fn step_parts_predict_and_commit_before_inside() {
     ) {
         return;
     }
-    let client = std::env::var(CASE).unwrap() == "client";
+    if std::env::var(CASE).unwrap() == "client" {
+        run_contacts(true);
+        return;
+    }
+
+    // Only the isolated server case installs the process-wide panic hook.
+    // A panic after editing must neither crash the server nor write a report.
+    let home = tempfile::tempdir().unwrap();
+    let previous = std::panic::take_hook();
+    horizon_client::crash::install(home.path().to_path_buf(), "client");
+    let result = std::thread::Builder::new()
+        .name(horizon_client::crash::INTEGRATED_SERVER_THREAD.into())
+        .stack_size(crate::game::integrated::server_thread_stack())
+        .spawn(|| run_contacts(false))
+        .unwrap()
+        .join();
+    std::panic::set_hook(previous);
+    result.unwrap();
+    assert!(PANICKED.load(Ordering::Relaxed));
+    assert!(!horizon_client::crash::server_crashed());
+    assert!(!home.path().join("crash-reports").exists());
+}
+
+fn run_contacts(client: bool) {
     let probe = Probe::default();
     let mods: mod_api::Mods = vec![mod_api::ModEntry::new("steps", Box::new(probe.clone()))].into();
     mod_platform::__private::install(mods.clone());

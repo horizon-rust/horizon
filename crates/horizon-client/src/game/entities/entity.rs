@@ -1213,18 +1213,7 @@ impl Game<'_> {
         if !client && let Some((on, distance)) = step.landed() {
             self.item_fall_on(item.id, on, distance);
         }
-        if !no_physics
-            && item.on_ground
-            && item.health > 0
-            && mod_api::__private::has_scoped_hook(mod_api::HookId::StepOn)
-            && self.item_step_parts(item, client)
-        {
-            return (false, true, landed, step.original_movement(), Vec::new());
-        }
-        if !client {
-            // `Entity.applyEffectsFromBlocks`' checkInsideBlocks, at the batch.
-            self.sweep_item_inside(item);
-        }
+        // A landing can consume the stack without loot before a step can damage it.
         if let Some(pos) = step.vertical_contact {
             let state = self.world.block(pos.x, pos.y, pos.z);
             let position = item.position;
@@ -1254,6 +1243,18 @@ impl Game<'_> {
             if discarded || item.stack.count == 0 {
                 return (false, true, landed, step.original_movement(), Vec::new());
             }
+        }
+        if !no_physics
+            && item.on_ground
+            && item.health > 0
+            && mod_api::__private::has_scoped_hook(mod_api::HookId::StepOn)
+            && self.item_step_parts(item, client)
+        {
+            return (false, true, landed, step.original_movement(), Vec::new());
+        }
+        if !client {
+            // `Entity.applyEffectsFromBlocks`' checkInsideBlocks, at the batch.
+            self.sweep_item_inside(item);
         }
         let mut bubble_surfaces = Vec::new();
         let alive =

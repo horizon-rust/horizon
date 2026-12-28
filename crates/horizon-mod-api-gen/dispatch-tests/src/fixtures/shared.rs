@@ -25,6 +25,9 @@ impl ItemStack {
 enum StackWriteError {}
 mod content {
     pub(super) mod crash {
+        pub fn catch_in_recovery_scope<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        }
         pub fn current_native_mod() -> Option<&'static str> {
             None
         }
@@ -127,8 +130,8 @@ mod generated {
         // The generated standalone-model dispatch builds the stub `Answered` and names the type through this path.
         pub(super) use super::super::Answered;
         pub(super) use super::super::{
-            Command, Config, Dispensed, InteractionResult, MapDecoration, MapInfo, Minimap, MinimapMarker, Screen,
-            Zoom,
+            Command, Config, Dispensed, InteractionResult, MapDecoration, MapInfo, Minimap,
+            MinimapMarker, Screen, Zoom,
         };
         pub struct FluidModel;
         #[derive(Clone, Copy)]

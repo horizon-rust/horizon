@@ -936,12 +936,12 @@ pub(super) fn emit<'a>(
                     let mut candidate = StepOnEvent {{
                         velocity: &mut velocity, stuck: &mut stuck, damage: 0.0, ..{event}
                     }};
-                    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {{
+                    let answer = super::content::crash::catch_in_recovery_scope(|| {{
                         super::contain_listener_refusal(|| {{
                             {callee}.step_on(&mut candidate);
                             true
                         }})
-                    }}));
+                    }});
                     let total = {event}.damage + candidate.damage;
                     if matches!(answer, Ok(true)) && candidate.damage >= 0.0 && total.is_finite()
                         && candidate.velocity.iter().all(|v| v.is_finite())
