@@ -15,7 +15,9 @@ use horizon_world::collision_context::CollisionContext;
 use mod_api::__private::game::Fields;
 use mod_api::{PlayerInput, SimulatedMove};
 use std::io;
-use std::ops::ControlFlow;
+
+#[path = "native_bots/no_collision.rs"]
+mod no_collision;
 
 /// The most block cells `native_collision_boxes` looks at: a box of about 100 blocks a side.
 const COLLISION_CELLS: usize = 1_000_000;
@@ -83,7 +85,7 @@ fn input_flags(input: &PlayerInput) -> u8 {
 }
 
 // Native mods use these; nothing in Horizon does.
-impl Game<'_> {
+impl<'r> Game<'r> {
     /// One tick of the server player's own movement from `input`, as their client would play
     /// it (`LocalPlayer.aiStep` and `Player.travel`): walking and strafing (`forward` and
     /// `strafe`, -1..1), jumping, sneaking (slower, and held at edges), sprinting (with a
@@ -266,8 +268,8 @@ impl Game<'_> {
     /// collision shape that shares volume with the box, as world-space boxes (a stair gives two,
     /// a fence its post), under the empty collision context (no entity: scaffolding and powder
     /// snow as for nothing standing on them). Entities and the world border are not in it. For a
-    /// bot's own collision checks and pathfinding. None as for `scan_block_collisions`: on a
-    /// server another level than the one in place, on a client a level it neither shows nor
+    /// bot's own collision checks and pathfinding. None on a failed read, on a
+    /// server for another level than the one in place, on a client a level it neither shows nor
     /// views, a box that isn't a box (not numbers, or min past max), and one over about a
     /// million blocks. API @API:player_bots@.
     pub(super) fn level_collision_boxes(
@@ -275,77 +277,57 @@ impl Game<'_> {
         level: mod_api::LevelRef,
         aabb: [f64; 6],
     ) -> Option<Vec<[f64; 6]>> {
+        let bounds = aabb_of(aabb)?;
+        let mut columns = self.collision_columns(level)?;
+        let scan = BlockCollisionScan::new(
+            &mut columns,
+            CollisionContext::empty(false),
+            bounds,
+            false,
+            COLLISION_CELLS,
+        )
+        .ok()?;
         let mut boxes = Vec::new();
-        self.scan_block_collisions(level, aabb, |found| {
-            boxes.extend(found.iter().copied().map(corners));
-            ControlFlow::Continue(())
-        })?;
+        for hit in scan {
+            boxes.extend(hit.ok()?.shape.boxes().iter().copied().map(corners));
+        }
         Some(boxes)
     }
 
-    /// Whether any block collision shape is in `aabb`, the block half of
-    /// `CollisionGetter.noCollision` negated: `level_collision_boxes`'s walk, stopped at the
-    /// first shape. None as for that.
+    /// The block half of `CollisionGetter.noCollision`, negated. Use the same walk as
+    /// `level_collision_boxes`, stopping at the first shape without building a list.
     pub(super) fn level_has_collisions(
         &self,
         level: mod_api::LevelRef,
         aabb: [f64; 6],
     ) -> Option<bool> {
-        let mut any = false;
-        self.scan_block_collisions(level, aabb, |found| {
-            any = !found.is_empty();
-            if any {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })?;
-        Some(any)
+        BlockCollisionScan::any_collision(
+            &mut self.collision_columns(level)?,
+            CollisionContext::empty(false),
+            aabb_of(aabb)?,
+            false,
+            COLLISION_CELLS,
+        )
+        .ok()
     }
 
-    /// `Level.getBlockCollisions(null, aabb)`'s walk, each block's world-space boxes to `visit`
-    /// until it breaks. None for a box that isn't one, one over `COLLISION_CELLS` and a read
-    /// error; on a server for another level than the one in place, on a client for a level
-    /// `client_view_world` doesn't name and a walk that reaches a column the client doesn't
-    /// hold (vanilla's walk passes a missing chunk as empty).
-    fn scan_block_collisions(
-        &self,
-        level: mod_api::LevelRef,
-        aabb: [f64; 6],
-        mut visit: impl FnMut(&[Aabb]) -> ControlFlow<()>,
-    ) -> Option<()> {
-        let bounds = aabb_of(aabb)?;
+    /// All three collision reads walk the level in place on a server or the client's own
+    /// or viewed world. A missing column is empty on a server and unknown on a client.
+    fn collision_columns(&self, level: mod_api::LevelRef) -> Option<ScanColumns<'_, 'r>> {
         let (world, refuse_missing) = if self.is_logical_server() {
             (self.level_in_place(level).then_some(&self.world)?, false)
         } else {
             (self.client_view_world(level)?, true)
         };
-        let mut scene = ScanColumns {
+        Some(ScanColumns {
             scene: SceneCollisions {
                 world,
                 binding: self.collision,
                 subject: None,
             },
             refuse_missing,
-        };
-        let Ok(scan) = BlockCollisionScan::new(
-            &mut scene,
-            CollisionContext::empty(false),
-            bounds,
-            false,
-            COLLISION_CELLS,
-        ) else {
-            return None;
-        };
-        for hit in scan {
-            let Ok(hit) = hit else {
-                return None;
-            };
-            if visit(hit.shape.boxes()).is_break() {
-                break;
-            }
-        }
-        Some(())
+            ignored: [None; 2],
+        })
     }
 }
 
@@ -354,6 +336,8 @@ impl Game<'_> {
 struct ScanColumns<'w, 'r> {
     scene: SceneCollisions<'w, 'r>,
     refuse_missing: bool,
+    /// The rail support and uphill neighbour ignored by an experimental minecart.
+    ignored: [Option<BlockPos>; 2],
 }
 
 impl<'w> BlockCollisionWorld for ScanColumns<'w, '_> {
@@ -368,7 +352,9 @@ impl<'w> BlockCollisionWorld for ScanColumns<'w, '_> {
         }
     }
     fn collision_block(&mut self, chunk: Self::Chunk, p: BlockPos) -> io::Result<CollisionBlock> {
-        self.scene.collision_block(chunk, p)
+        let mut block = self.scene.collision_block(chunk, p)?;
+        block.empty_shape |= self.ignored.contains(&Some(p));
+        Ok(block)
     }
     fn is_suffocating(
         &mut self,
