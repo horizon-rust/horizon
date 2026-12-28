@@ -272,7 +272,7 @@ impl Launcher {
 
     /// Live player count on Official Horizon SMP (telemetry at runtime, or debug preview override).
     pub(crate) fn official_smp_players(&self) -> Option<u64> {
-        self.official_players.or_else(preview_online)
+        self.counts.official.or_else(preview_online)
     }
 
     pub(crate) fn official_smp_action(&self) -> JoinAction {

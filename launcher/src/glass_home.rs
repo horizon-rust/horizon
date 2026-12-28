@@ -371,7 +371,7 @@ impl Launcher {
                 .hover(|s| s.text_color(white(ink::FULL)))
                 .child(label)
         };
-        let playing = self.playing.map(|count| {
+        let playing = self.counts.playing.map(|count| {
             let label = format!(
                 "· {}",
                 trf("{count} playing now", &[("count", &thousands(count))])
@@ -387,7 +387,7 @@ impl Launcher {
         let official = self
             .official_smp_address()
             .is_none()
-            .then_some(self.official_players)
+            .then_some(self.counts.official)
             .flatten()
             .map(|count| {
                 link(

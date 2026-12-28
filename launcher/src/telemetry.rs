@@ -4,6 +4,8 @@
 //! Also the live count's side here: what the "I'm playing" ping holds, in words, and reading
 //! how many play now (`horizon_telemetry::live`).
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Instant;
 
 use horizon_telemetry::payload::{Bug, Crash, Perf, System, Timings};
 use horizon_telemetry::scrub::Scrubber;
@@ -78,36 +80,6 @@ pub fn stats_url(website: &str) -> Option<String> {
         .then(|| format!("{site}/stats"))
 }
 
-/// Sends [`playing_now`] to the window as `Msg::Playing` now and every minute, on its own
-/// thread. Nothing at all when sending is turned off.
-pub fn watch_playing(tx: std::sync::mpsc::Sender<backend::Msg>) {
-    if horizon_telemetry::endpoint().is_none() {
-        return;
-    }
-    std::thread::spawn(move || {
-        while tx.send(backend::Msg::Playing(playing_now())).is_ok() {
-            std::thread::sleep(horizon_telemetry::live::INTERVAL);
-        }
-    });
-}
-
-/// The official server's address from links.json once read (`set_official_server`; empty: none),
-/// the built-in one until then.
-static OFFICIAL_SERVER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
-
-/// The official server [`watch_official`] asks from now on: `Links::official_server`.
-pub fn set_official_server(address: &str) {
-    *OFFICIAL_SERVER.write().unwrap_or_else(|e| e.into_inner()) = Some(address.trim().to_owned());
-}
-
-fn official_server() -> String {
-    OFFICIAL_SERVER
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_else(|| crate::server_list::OFFICIAL_ADDRESS.to_owned())
-}
-
 /// A server's players by its server-list status ping, as the game's Multiplayer list sends it
 /// (through the address's SRV record), with a 3-second timeout. None when it doesn't answer.
 pub fn server_players(address: &str) -> Option<horizon_telemetry::server_status::Players> {
@@ -127,23 +99,66 @@ pub fn official_players(address: &str) -> Option<u64> {
     server_players(address).map(|players| players.online)
 }
 
-/// Sends [`official_players`] to the window as `Msg::OfficialPlayers` now and every minute, on
-/// its own thread. Nothing when `HORIZON_TELEMETRY_URL=off` (tests and automated runs) turns the
-/// live count off too.
-pub fn watch_official(tx: std::sync::mpsc::Sender<backend::Msg>) {
-    if horizon_telemetry::endpoint().is_none() {
-        return;
+/// The launcher's background counts. Each refresh owns its reply channel so turning
+/// the ping off discards even replies that arrive after it is turned back on.
+#[derive(Default)]
+pub struct PlayerCounts {
+    pub playing: Option<u64>,
+    pub official: Option<u64>,
+    next: Option<Instant>,
+    replies: Option<mpsc::Receiver<Count>>,
+}
+
+enum Count {
+    Playing(Option<u64>),
+    Official(Option<u64>),
+}
+
+impl PlayerCounts {
+    /// Called at startup and when the player changes the ping switch.
+    pub fn set_ping(&mut self, enabled: bool) {
+        *self = Self {
+            next: enabled.then(Instant::now),
+            ..Self::default()
+        };
     }
-    std::thread::spawn(move || {
-        while tx
-            .send(backend::Msg::OfficialPlayers(official_players(
-                &official_server(),
-            )))
-            .is_ok()
-        {
-            std::thread::sleep(horizon_telemetry::live::INTERVAL);
+
+    /// The window drains replies alongside the other background work.
+    pub fn tick(&mut self, address: &str) -> bool {
+        self.update(Instant::now(), |tx| {
+            let official = tx.clone();
+            let address = address.to_owned();
+            std::thread::spawn(move || {
+                let _ = tx.send(Count::Playing(playing_now()));
+            });
+            std::thread::spawn(move || {
+                let _ = official.send(Count::Official(official_players(&address)));
+            });
+        })
+    }
+
+    fn update(&mut self, now: Instant, request: impl FnOnce(mpsc::Sender<Count>)) -> bool {
+        let Some(next) = self.next else {
+            return false;
+        };
+        if now >= next {
+            let (tx, rx) = mpsc::channel();
+            self.replies = Some(rx);
+            self.next = Some(now + horizon_telemetry::live::INTERVAL);
+            request(tx);
         }
-    });
+        let mut changed = false;
+        if let Some(rx) = &self.replies {
+            for reply in rx.try_iter() {
+                match reply {
+                    Count::Playing(count) => self.playing = count,
+                    Count::Official(count) => self.official = count,
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 pub fn home() -> PathBuf {

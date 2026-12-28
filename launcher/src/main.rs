@@ -635,10 +635,7 @@ struct Launcher {
     collection: collection::Collection,
     /// Settings' "Connect an AI agent" (`agents_page`).
     agents: agents_page::AgentsUi,
-    /// How many play Horizon now, while the server answers ("N playing now" on the Play page).
-    playing: Option<u64>,
-    /// How many play on the official server now, while it answers ("M on the official SMP").
-    official_players: Option<u64>,
+    counts: telemetry::PlayerCounts,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     _appearance: Subscription,

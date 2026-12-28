@@ -1,5 +1,43 @@
 use super::*;
 
+#[test]
+fn disabling_the_ping_stops_both_counts_and_discards_late_replies() {
+    use std::time::Duration;
+
+    let mut counts = PlayerCounts::default();
+    let later = Instant::now() + Duration::from_secs(60);
+    counts.set_ping(false);
+    assert!(!counts.update(later, |_| panic!(
+        "requested counts with ping off at startup"
+    )));
+
+    counts.set_ping(true);
+    assert!(counts.update(later, |tx| {
+        tx.send(Count::Playing(Some(125))).unwrap();
+        tx.send(Count::Official(Some(9))).unwrap();
+    }));
+    assert_eq!((counts.playing, counts.official), (Some(125), Some(9)));
+
+    let refresh = later + Duration::from_secs(60);
+    let mut delayed = None;
+    counts.update(refresh, |tx| delayed = Some(tx));
+    let delayed = delayed.unwrap();
+    counts.set_ping(false);
+    assert_eq!((counts.playing, counts.official), (None, None));
+    let resume = refresh + Duration::from_secs(120);
+    assert!(!counts.update(resume, |_| panic!("requested counts after opt-out")));
+
+    counts.set_ping(true);
+    assert!(counts.update(resume, |tx| {
+        tx.send(Count::Playing(Some(200))).unwrap();
+        tx.send(Count::Official(Some(14))).unwrap();
+    }));
+    let _ = delayed.send(Count::Playing(Some(130)));
+    let _ = delayed.send(Count::Official(Some(10)));
+    counts.update(resume, |_| panic!("duplicate refresh"));
+    assert_eq!((counts.playing, counts.official), (Some(200), Some(14)));
+}
+
 /// The official server's count through its SRV record, from the live server (network):
 /// `cargo test --lib official_count -- --ignored`. Its port 25565 is another server.
 #[test]

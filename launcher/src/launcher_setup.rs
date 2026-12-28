@@ -333,8 +333,7 @@ impl Launcher {
             client_vars: Vec::new(),
             collection: collection::Collection::load(),
             agents: agents_page::AgentsUi::default(),
-            playing: None,
-            official_players: None,
+            counts: Default::default(),
             tx,
             rx,
             _appearance: appearance,
@@ -463,8 +462,7 @@ impl Launcher {
             // What the game and the launcher kept, if the player allows it and there is a server.
             this.mod_preview_from_env();
             telemetry::send_in_background();
-            telemetry::watch_playing(this.tx.clone());
-            telemetry::watch_official(this.tx.clone());
+            this.sync_player_counts();
         }
         Self::read_controllers(window, cx);
         this

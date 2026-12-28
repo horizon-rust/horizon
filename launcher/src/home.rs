@@ -45,7 +45,7 @@ impl Launcher {
         what.push(tr(if prepared { "Ready" } else { "Needs preparing" }).to_string());
         // The exact count, a link to the page with its history and peaks.
         let ink = c(n.ink);
-        let playing = self.playing.map(|count| {
+        let playing = self.counts.playing.map(|count| {
             let label = format!(
                 "· {}",
                 trf("{count} playing now", &[("count", &thousands(count))])
@@ -66,7 +66,7 @@ impl Launcher {
         let official = self
             .official_smp_address()
             .is_none()
-            .then_some(self.official_players)
+            .then_some(self.counts.official)
             .flatten()
             .map(|count| {
                 div()

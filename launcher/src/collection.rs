@@ -122,12 +122,25 @@ impl Launcher {
             .children(open.then(|| div().child(tr(full))))
     }
 
+    pub(crate) fn sync_player_counts(&mut self) {
+        self.counts.set_ping(
+            !self.settings.ping_off
+                && !specimen::wanted()
+                && horizon_telemetry::endpoint().is_some(),
+        );
+    }
+
+    fn set_ping_off(&mut self, off: bool) {
+        self.settings.ping_off = off;
+        self.sync_player_counts();
+        self.save_settings();
+    }
+
     /// The "I'm playing" ping's switch (`Settings::ping_off`), on by default.
     pub(crate) fn ping_switch(&self, id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         switch(id, !self.settings.ping_off, &self.theme).on_click(cx.listener(
             |this, _: &ClickEvent, _, cx| {
-                this.settings.ping_off = !this.settings.ping_off;
-                this.save_settings();
+                this.set_ping_off(!this.settings.ping_off);
                 cx.notify();
             },
         ))
@@ -275,8 +288,7 @@ impl Launcher {
             .child(
                 button("ask-none", "Turn everything off", Kind::Secondary, &t).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings.ping_off = true;
-                        this.save_settings();
+                        this.set_ping_off(true);
                         this.answer_consent(Choices::NONE);
                         cx.notify();
                     }),
