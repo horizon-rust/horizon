@@ -14,8 +14,9 @@ script, oracle or probe is new or changed since the merge base with
 listed with --known-failures may still fail (they fail on the integration
 branch too); any other failing harness fails the gate. CI runs the
 same Rust and Python checks; the harnesses are the part CI cannot run.
-The result in .local/gate.json records the final HEAD and dirty flag and
-notes if either differs from the start of the run.
+The result in .local/gate.json records the final HEAD (commit) and worktree
+state (final_dirty). changed_during_run flags a difference in either value
+since the start. The legacy dirty flag also covers a changed checkout.
 """
 
 import argparse
@@ -110,9 +111,11 @@ def main():
                 print(f"Full log: {log}")
             break
         print(f"ok ({seconds}s)")
-    commit, dirty = worktree_state()
-    RESULT.write_text(json.dumps({"commit": commit, "dirty": dirty, "changed_during_run": (commit, dirty) != initial,
-                                  "passed": passed, "quick": args.quick,
+    commit, final_dirty = worktree_state()
+    changed = (commit, final_dirty) != initial
+    # Older supervisors trust a clean result at HEAD even if some checks ran on a different commit.
+    RESULT.write_text(json.dumps({"commit": commit, "dirty": final_dirty or changed, "final_dirty": final_dirty,
+                                  "changed_during_run": changed, "passed": passed, "quick": args.quick,
                                   "parity": not (args.quick or args.no_parity), "steps": results,
                                   "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
     print("Gate passed." if passed else "Gate failed.")

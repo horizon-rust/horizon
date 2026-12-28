@@ -80,9 +80,21 @@ class GateRunnerStatusTests(unittest.TestCase):
                     self.assertEqual(gate.main(), status)
                 report = json.loads(result.read_text())
                 self.assertEqual(report["passed"], status == 0)
-                self.assertEqual(report["dirty"], dirty)
+                self.assertEqual(report["final_dirty"], dirty)
+                self.assertEqual(report["dirty"], name != "clean")  # Earlier supervisors only know this flag.
                 current = subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=root, text=True).strip()
                 self.assertEqual(report["commit"], current)
-                with mock.patch.object(supervise, "ROOT", root), contextlib.redirect_stdout(io.StringIO()) as output:
-                    supervise.status(argparse.Namespace(base="base", push_to="integration"))
-                self.assertEqual("changed during run" in output.getvalue(), name != "clean")
+
+                def status_line():
+                    with mock.patch.object(supervise, "ROOT", root), contextlib.redirect_stdout(io.StringIO()) as output:
+                        supervise.status(argparse.Namespace(base="base", push_to="integration"))
+                    return output.getvalue()
+
+                line = status_line()
+                self.assertEqual("changed during run" in line, name != "clean")
+                if name == "new commit":
+                    self.assertNotIn("older commit", line)
+                    subprocess.run([*git, "commit", "-qm", "later", "--allow-empty"], cwd=root, check=True)
+                    later = status_line()
+                    self.assertIn("older commit", later)
+                    self.assertIn("changed during run", later)
