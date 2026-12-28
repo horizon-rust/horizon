@@ -1,6 +1,7 @@
 //! On-demand GUI pictures. The atlas keeps weak references; only a frame and
 //! the renderer keep decoded pixels/textures alive, so leaving the screen frees both.
 use super::*;
+use crate::gfx::frame_targets;
 use std::sync::{
     Weak,
     atomic::{AtomicU64, Ordering},
@@ -525,10 +526,7 @@ impl HudRenderer {
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 self.pictures.entry(picture.id)
             {
-                let memory = picture
-                    .pack_only
-                    .then(|| device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                let descriptor = wgpu::TextureDescriptor {
                     label: Some("GUI picture"),
                     size: wgpu::Extent3d {
                         width: picture.width,
@@ -542,21 +540,25 @@ impl HudRenderer {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                     texture_binding_view_dimension: None,
-                });
-                if let Some(scope) = memory
-                    && let Some(error) = pollster::block_on(scope.pop())
-                {
-                    log::warn!("GUI atlas upload failed; drawing sprites natively: {error}");
-                    self.pack_sprite_upload_failed = true;
-                    continue;
-                }
-                uploads.texture(
-                    encoder,
-                    texture.as_image_copy(),
-                    picture.width,
-                    picture.height,
-                    &picture.pixels,
-                );
+                };
+                let texture = if picture.pack_only {
+                    let Some(texture) = pack_atlas_texture(device, encoder, picture, &descriptor)
+                    else {
+                        self.pack_sprite_upload_failed = true;
+                        continue;
+                    };
+                    texture
+                } else {
+                    let texture = device.create_texture(&descriptor);
+                    uploads.texture(
+                        encoder,
+                        texture.as_image_copy(),
+                        picture.width,
+                        picture.height,
+                        &picture.pixels,
+                    );
+                    texture
+                };
                 let view = texture.create_view(&Default::default());
                 let sampler = device.create_sampler(&sampler_descriptor(picture.flags));
                 if let Some(pack) = &self.pack_blit {
@@ -613,6 +615,56 @@ impl HudRenderer {
             }
         }
     }
+}
+
+/// The pack shader's GUI atlas with its pixels staged, or `None` where there is no room for either:
+/// the sprites have a native draw to fall back on, so neither may end the frame. Its staging buffer
+/// is its own, as one that failed must not stay in the shared belt.
+fn pack_atlas_texture(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    picture: &Picture,
+    descriptor: &wgpu::TextureDescriptor<'_>,
+) -> Option<wgpu::Texture> {
+    let row = picture.width as usize * 4;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+    let size = padded as u64 * u64::from(picture.height);
+    if size > device.limits().max_buffer_size {
+        log::warn!(
+            "GUI atlas is over the GPU's buffer limit: sprites draw without the pack shader"
+        );
+        return None;
+    }
+    let (texture, staging) = frame_targets::checked(device, frame_targets::Kind::GuiAtlas, || {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GUI atlas upload"),
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        (device.create_texture(descriptor), staging)
+    })?;
+    {
+        let mut view = staging.slice(..).get_mapped_range_mut().ok()?;
+        for (i, src) in picture.pixels.chunks_exact(row).enumerate() {
+            view.slice(i * padded..i * padded + row)
+                .copy_from_slice(src);
+        }
+    }
+    staging.unmap();
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded as u32),
+                rows_per_image: None,
+            },
+        },
+        texture.as_image_copy(),
+        descriptor.size,
+    );
+    Some(texture)
 }
 
 #[cfg(test)]

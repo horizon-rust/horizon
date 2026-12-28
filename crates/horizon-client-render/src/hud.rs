@@ -34,6 +34,7 @@ mod material_name_tests;
 mod menu_pictures;
 mod model_reducing;
 mod pack_sprites;
+pub use pack_sprites::GuiAtlasLayout;
 pub(crate) use pack_sprites::GuiQuad;
 mod pack_text;
 pub mod pictures;

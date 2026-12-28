@@ -1477,12 +1477,20 @@ fn gui_atlas_sprite_runs_the_pack_shader_with_stitched_uvs_and_corner_texels() {
         ([red, red, green, green].repeat(2).concat(), vec![255; 8]),
     );
 
-    // The same extracted batch must still draw if compiling/installing the GPU program fails.
-    gpu.hud.set_blit_shader(&gpu.device, None);
-    gpu.prepare(&full);
-    let (rgba, mask) = gpu.draw(&full, 0.0, 0.0, true);
-    assert_eq!(mask, [255, 255, 0, 0, 0, 0, 0, 0]);
-    assert!(rgba[..8].iter().any(|&component| component != 0));
+    // The same extracted batch must still draw natively when the atlas finds no video memory (and
+    // it isn't tried again each frame), or if compiling/installing the GPU program fails.
+    gpu.hud.install_atlas(&gpu.device, &atlas);
+    crate::gfx::frame_targets::NO_ROOM.set(1);
+    for shader in [true, true, false] {
+        if !shader {
+            gpu.hud.set_blit_shader(&gpu.device, None);
+        }
+        gpu.prepare(&full);
+        assert_eq!(crate::gfx::frame_targets::NO_ROOM.get(), 0);
+        let (rgba, mask) = gpu.draw(&full, 0.0, 0.0, true);
+        assert_eq!(mask, [255, 255, 0, 0, 0, 0, 0, 0]);
+        assert!(rgba[..8].iter().any(|&component| component != 0));
+    }
 }
 
 /// The shader's GUI atlas is uploaded when a sprite first draws, after the frame's animation
@@ -1504,16 +1512,16 @@ fn an_animated_gui_sprite_shows_its_current_frame_when_the_pack_atlas_first_draw
         .join("assets/minecraft/textures/gui/sprites/hud");
     fs::create_dir_all(&gui).unwrap();
     let (red, green) = ([255u8, 0, 0, 255], [0u8, 255, 0, 255]);
-    let mut png = png::Encoder::new(fs::File::create(gui.join("hotbar.png")).unwrap(), 2, 4);
+    let mut png = png::Encoder::new(fs::File::create(gui.join("hotbar.png")).unwrap(), 4, 4);
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
     png.write_header()
         .unwrap()
-        .write_image_data(&[[red; 4], [green; 4]].concat().concat())
+        .write_image_data(&[[red; 8], [green; 8]].concat().concat())
         .unwrap();
     fs::write(
         gui.join("hotbar.png.mcmeta"),
-        r#"{"animation":{"frametime":1,"width":2,"height":2}}"#,
+        r#"{"animation":{"frametime":1,"width":4,"height":2}}"#,
     )
     .unwrap();
     write_gui_fixture_shader(
@@ -1556,6 +1564,9 @@ fn an_animated_gui_sprite_shows_its_current_frame_when_the_pack_atlas_first_draw
             blend: crate::hud_layout::Blend::Textured,
         }],
     );
+    // The frame keeps its own shape, which the shared atlas squares.
+    let (rect, _) = &atlas.pack_sprite_atlas.as_ref().unwrap().animated[0];
+    assert_eq!(rect.texels((32, 32)), (4, 2));
     for (tick, want) in [(1, green), (2, red), (3, green)] {
         gpu.hud.pack_sprite_animation.as_mut().unwrap().clock = Some(pack_sprites::Clock {
             tick,
