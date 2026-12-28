@@ -1159,6 +1159,17 @@ impl Hub {
         hub
     }
 
+    /// Bind a newly lent shell before it encodes any chunks. A level can reopen with the
+    /// same name but a different type and height while this shell is in the spare pool.
+    pub fn bind_region_dimension(&mut self, from: &Hub) {
+        self.config.levels.clone_from(&from.config.levels);
+        if self.config.dimension == from.config.dimension {
+            self.refresh_dimension_shape();
+        } else {
+            self.set_dimension(&from.config.dimension);
+        }
+    }
+
     /// What a region's hub reads of the server's each tick: the rules and settings the game set on it.
     pub fn copy_region_settings(&mut self, from: &Hub) {
         self.ticks = self.ticks.max(from.ticks);
@@ -8567,6 +8578,11 @@ impl Hub {
             entering.weather,
         );
         self.config.dimension = dimension.to_owned();
+        self.refresh_dimension_shape();
+    }
+
+    fn refresh_dimension_shape(&mut self) {
+        let dimension = &self.config.dimension;
         self.dimension_type = self
             .sync
             .id(

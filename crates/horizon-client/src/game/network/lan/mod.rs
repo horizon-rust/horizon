@@ -201,8 +201,7 @@ impl LanHost {
         dim: super::Dim,
         guests: Vec<horizon_client::lan::guest::Guest>,
     ) {
-        // A shell kept from another level (a spare game is reused) holds that level's players.
-        r.hub.set_dimension(&self.hub.config.dimension.clone());
+        r.hub.bind_region_dimension(&self.hub);
         r.hub.copy_region_settings(&self.hub);
         r.native_commands_sent = self.native_commands_sent;
         r.sleep_ignored = self.sleep_ignored.clone();

@@ -12,7 +12,7 @@ against vanilla's 24.
 **`chunk::LevelShape`** is one level's shape: `min_y`, `height`, `logical_height`, `sky_light`, checked as the
 dimension type codec checks them (`LevelShape::new`). **`LevelShapes`** holds the three built-in levels
 and the world's extra levels in login order. As runtime levels open and close, the server keeps only
-the 64 most recently used nonempty lists of extra levels and any older lists still in use by readers.
+the 64 most recently published nonempty lists of extra levels and any older lists still in use by readers.
 This is separate from the [cap on open levels](modding/src/how-to/world/runtime-levels.md#the-cap).
 
 - **Where it comes from.** A local world's shapes are its dimension types, its enabled data packs' over
