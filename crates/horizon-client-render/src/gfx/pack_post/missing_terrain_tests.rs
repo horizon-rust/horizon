@@ -1,7 +1,6 @@
-//! A pack with no program for terrain draws none (#10455): Iris 1.11.7 drew no terrain, solid
-//! or translucent, into any buffer or depth with probe packs of ours having no gbuffers
-//! programs. The game hands the pack its terrain, so it doesn't draw it either. The programs
-//! here are original and cut down.
+//! A pack with no program for terrain leaves it to the game: Iris 1.12.5 drew solid,
+//! translucent and Nether-folder terrain with probe packs of ours having only `final` or
+//! `composite`. The programs here are original and cut down.
 use super::destination_tests::Fixture;
 use std::io::{Cursor, Write};
 
@@ -41,10 +40,10 @@ fn takes_terrain(programs: &[&str]) -> Option<(bool, bool)> {
 }
 
 #[test]
-fn a_pack_without_terrain_programs_takes_terrain_from_the_game() {
+fn a_pack_without_terrain_programs_leaves_terrain_to_the_game() {
     let _gpu = crate::gfx::test_gpu::lock();
     let Some(taken) = takes_terrain(&["composite"]) else {
         return;
     };
-    assert_eq!(taken, (true, true));
+    assert_eq!(taken, (false, false));
 }
