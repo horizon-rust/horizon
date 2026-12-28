@@ -896,7 +896,7 @@ impl ResourceSource {
                 return None;
             }
             #[cfg(windows)]
-            return directory::fingerprint(root, top, kinds);
+            return directory::fingerprint(root, &directory::list_under(root, top, kinds));
         }
         let mut hash = DefaultHasher::new();
         let mut archives = HashMap::new();
@@ -1064,6 +1064,13 @@ mod tests {
                 "assets/demo/textures/one.png"
             ]
         );
+        assert_eq!(
+            source.list_under("assets", &["textures"]),
+            [
+                "assets/alias/textures/one.png",
+                "assets/demo/textures/one.png"
+            ]
+        );
         let first = source.fingerprint_under("assets", &["textures"]).unwrap();
         fs::write(fixture.0.join("assets/demo/textures/one.png"), b"changed").unwrap();
         assert_ne!(
@@ -1103,7 +1110,9 @@ mod tests {
             actual
         };
         let old = check();
-        write(names[1], b"changed");
+        let alias = fixture.0.join("other-link.png");
+        fs::hard_link(fixture.0.join(names[1]), &alias).unwrap();
+        fs::write(alias, b"changed").unwrap();
         assert_ne!(check(), old);
     }
 
@@ -1113,6 +1122,14 @@ mod tests {
         let files: &[(&str, &[u8])] = &[
             ("assets/demo/a/file.json", b"nested"),
             ("assets/demo/a.json", b"flat"),
+            (
+                "assets/demo/polytone/config_entries/nested/test.json",
+                b"config",
+            ),
+            (
+                "assets/other/Polytone/config_entries/test.json",
+                b"wrong case",
+            ),
             ("data/demo/tags/item/test.json", b"tag"),
             ("data/demo/recipe/test.json", b"recipe"),
         ];
@@ -1142,9 +1159,12 @@ mod tests {
                 );
             }
         }
-        assert_eq!(folder.namespaces("assets"), ["demo"]);
-        assert_eq!(archive.namespaces("assets"), ["demo"]);
         for source in [&folder, &archive] {
+            assert_eq!(source.namespaces("assets"), ["demo", "other"]);
+            assert_eq!(
+                source.list_under("assets", &["polytone/config_entries"]),
+                ["assets/demo/polytone/config_entries/nested/test.json"]
+            );
             assert!(!source.contains("missing"));
             assert!(!source.contains("../escape"));
             assert!(source.namespaces("../assets").is_empty());
