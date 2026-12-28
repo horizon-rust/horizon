@@ -790,8 +790,9 @@ fn pack_text_global_initializers_see_each_glyph_vertex_uv() {
          }\n",
         "#version 330\n\
          in vec2 fromGlobal; in vec2 fromMain; out vec4 fragColor;\n\
+         vec2 pixel = gl_FragCoord.xy;\n\
          void main() {\n\
-             bool matchesUV = distance(fromGlobal, fromMain) < 0.0001;\n\
+             bool matchesUV = distance(fromGlobal, fromMain) < 0.0001 && pixel == gl_FragCoord.xy;\n\
              fragColor = matchesUV ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);\n\
          }\n",
     );
