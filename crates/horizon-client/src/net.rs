@@ -1589,6 +1589,9 @@ fn login_once(
     let mut rate_limited: Option<crate::auth::JoinError> = None;
     let profile = loop {
         let (id, payload) = c.recv().map_err(e)?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(aborted(lang));
+        }
         // Disconnect, CustomQuery and CookieRequest have the same layout in
         // every version the adapters speak: the old RSA login and the pinned
         // one share them, so only the key, compression and finished handling

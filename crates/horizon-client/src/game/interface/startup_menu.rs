@@ -1316,6 +1316,7 @@ impl Loading {
             {
                 if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
                     self.menu.pending = None;
+                    horizon_client::net::early_login::cancel();
                 }
             }
             _ if self.gui.is_none() || self.menu.pending.is_some() => {}

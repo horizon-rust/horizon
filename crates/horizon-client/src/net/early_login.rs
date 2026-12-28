@@ -43,14 +43,28 @@ struct Shared {
 }
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(State::Running),
+            changed: Condvar::new(),
+            cancelled: AtomicBool::new(false),
+            reached: AtomicU8::new(Reached::Connecting as u8),
+            counters: Mutex::new(None),
+        }
+    }
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
     /// Publishes the outcome and holds it until it is taken, cancelled or `held_for` has passed.
+    /// A rate limit has no connection to close, and stays: the game still has to wait it out.
     fn finish(&self, finished: Finished, held_for: Duration) {
+        let rate_limited = matches!(finished.0, Ok(LoginAttempt::RateLimited(_)));
         let mut state = self.state();
         *state = State::Done(Box::new(finished));
         self.changed.notify_all();
+        if rate_limited {
+            return;
+        }
         let (mut state, _) = self
             .changed
             .wait_timeout_while(state, held_for, |state| {
@@ -112,13 +126,7 @@ impl EarlyLogin {
         held_for: Duration,
     ) -> Option<Self> {
         let (send, events) = event_channel();
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State::Running),
-            changed: Condvar::new(),
-            cancelled: AtomicBool::new(false),
-            reached: AtomicU8::new(Reached::Connecting as u8),
-            counters: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new());
         let early = Self {
             address: address.to_owned(),
             uuid: auth.uuid,
@@ -205,5 +213,23 @@ impl Drop for EarlyLogin {
         // Under the lock, so the login's thread is not between its check and its wait.
         let _state = self.shared.state();
         self.shared.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::JoinError;
+
+    /// Otherwise a long load would have the game ask again before the wait it was given is over.
+    #[test]
+    fn a_rate_limit_outlasts_the_hold() {
+        let shared = Shared::new();
+        let limited = LoginAttempt::RateLimited(JoinError::Unavailable);
+        shared.finish((Ok(limited), None), Duration::ZERO);
+        assert!(matches!(
+            &*shared.state(),
+            State::Done(finished) if matches!(finished.0, Ok(LoginAttempt::RateLimited(_)))
+        ));
     }
 }
