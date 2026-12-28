@@ -1,9 +1,11 @@
 //! Everything that is not UI: GitHub, installs, resource preparation, the game's processes and
 //! updates. The GUI, the CLI and the MCP server all go through this module. Functions here
 //! block; the GUI runs them on threads and reads their messages.
+use crate::download_retry::Failure as DownloadFailure;
 use crate::i18n::trf;
 use crate::{account, mojang, sources};
 use horizon_platform::{prepare, prepared_files};
+pub use horizon_release_sign::dist_store::ReleaseSource;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,7 +25,7 @@ pub fn issues_url() -> String {
     horizon_addresses::ISSUES.to_owned()
 }
 pub const README_URL: &str = horizon_addresses::LAUNCHER_README;
-/// The players' page on connecting an AI agent (the website's docs/agents.md).
+/// The players' page on connecting an AI agent (https://playhorizon.dev/docs/agents).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
 /// tag it builds (no version-bump commits); other builds say Cargo.toml's.
@@ -514,7 +516,7 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
 }
 
 /// [`get`], with `None` when the server answers 404: a file that may not exist (a prebuilt game).
-pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, String> {
+pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, DownloadFailure> {
     // Followed hop by hop, each hop judged by `secure_url` before it is asked for: a
     // loopback-initial agent does not follow redirects itself (see `agent`), and an https
     // agent's own following is https-only already, so a 3xx reaching here is one of ours to
@@ -522,7 +524,7 @@ pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, St
     let mut current = url.to_owned();
     for _ in 0..=5 {
         if !crate::proxy::secure_url(&current) {
-            return Err(trf("{url} must use HTTPS", &[("url", current.as_str())]));
+            return Err(trf("{url} must use HTTPS", &[("url", current.as_str())]).into());
         }
         let mut request = agent(&current).get(&current);
         // CI runners share addresses and hit GitHub's anonymous rate limit; they pass their own token.
@@ -543,26 +545,30 @@ pub(crate) fn get_unless_missing(url: &str) -> Result<Option<ureq::Response>, St
                         if current.starts_with("https://api.github.com/")
                             && rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
                     {
-                        "GitHub's rate limit was reached. Try again in a few minutes.".into()
+                        DownloadFailure::GitHubRateLimit
                     }
-                    ureq::Error::Status(code, _) => format!("{current} answered {code}"),
-                    ureq::Error::Transport(t) => format!("No connection: {t}"),
+                    ureq::Error::Status(code, _) => {
+                        DownloadFailure::Http(code, format!("{current} answered {code}"))
+                    }
+                    ureq::Error::Transport(t) => {
+                        DownloadFailure::Offline(format!("No connection: {t}"))
+                    }
                 });
             }
         };
         if (300..400).contains(&response.status()) {
             let Some(location) = response.header("Location").map(str::to_owned) else {
-                return Err(format!("{current} answered {}", response.status()));
+                return Err(format!("{current} answered {}", response.status()).into());
             };
             let Some(target) = crate::proxy::redirect_target(&current, &location) else {
-                return Err(format!("{current} answered {}", response.status()));
+                return Err(format!("{current} answered {}", response.status()).into());
             };
             current = target;
             continue;
         }
         return Ok(Some(response));
     }
-    Err(format!("{url} redirected too many times"))
+    Err(format!("{url} redirected too many times").into())
 }
 
 /// Whether a status with these headers is GitHub's rate limit: always a 429; a 403 only with
@@ -724,33 +730,70 @@ const FRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The signed lists for one operation ([`crate::dist::snapshot`]), refreshed first when the last
 /// refresh is older than [`FRESH`] (`fresh`: always). A refresh that fails keeps the record, so
 /// offline still works; without a record its error is said.
-fn release_list_with(fresh: bool) -> Result<crate::dist::Snapshot, String> {
+fn release_list_with(fresh: bool) -> Result<(crate::dist::Snapshot, ReleaseSource), String> {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let due = fresh || {
         let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
         last.is_none_or(|t| t.elapsed() >= FRESH)
     };
-    let refreshed = if due {
-        let refreshed = crate::dist::refresh();
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-        refreshed
-    } else {
-        Ok(())
-    };
-    // An invalid `HORIZON_DIST` fails both the same way: said once.
-    crate::dist::snapshot().map_err(|e| match refreshed {
-        Err(why) if why != e => format!("{e} ({why})"),
-        _ => e,
-    })
+    if !due {
+        return crate::dist::snapshot().map(|s| (s, ReleaseSource::Stored));
+    }
+    let mut confirmed = horizon_release_sign::dist_store::ReleaseConfirmation::default();
+    let refreshed = crate::dist::refresh_with_confirmation(&mut confirmed);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    match refreshed {
+        // Keep the snapshot that was checked, not a later read of a possibly different record.
+        Ok(r) => Ok((r.snapshot, r.release_source)),
+        // An invalid `HORIZON_DIST` fails both the same way: said once.
+        Err(why) => {
+            crate::launcher_log::outcome("Refresh signed lists", false);
+            let snapshot = crate::dist::snapshot().map_err(|e| {
+                if why == e {
+                    e
+                } else {
+                    format!("{e} ({why})")
+                }
+            })?;
+            let source = confirmed.source(&snapshot);
+            Ok((snapshot, source))
+        }
+    }
 }
 
 pub(crate) fn release_list() -> Result<crate::dist::Snapshot, String> {
-    release_list_with(false)
+    release_list_with(false).map(|(snapshot, _)| snapshot)
+}
+
+/// A window may display a stored list, but only a confirmed one clears a failed Stable offer.
+pub struct ReleaseCatalog {
+    pub builds: Vec<Release>,
+    pub source: ReleaseSource,
+}
+
+impl ReleaseCatalog {
+    /// Only a network read started after the most recent failure permits another offer.
+    pub fn clears_stable_failure(&self, requested: u64, current: u64) -> bool {
+        self.source == ReleaseSource::Network && requested == current
+    }
+}
+
+pub fn release_catalog() -> Result<ReleaseCatalog, String> {
+    let (snapshot, source) = release_list_with(false)?;
+    Ok(ReleaseCatalog {
+        builds: game_releases(snapshot.releases()?),
+        source,
+    })
 }
 
 /// The game's builds as the bases list them now, never only the record.
 pub fn releases_from_network() -> Result<Vec<Release>, String> {
-    Ok(game_releases(release_list_with(true)?.releases()?))
+    let (snapshot, source) = release_list_with(true)?;
+    let list = snapshot.releases()?;
+    if source == ReleaseSource::Stored {
+        return Err("No host confirmed the saved releases list.".into());
+    }
+    Ok(game_releases(list))
 }
 
 /// The tags in `list` that pass `keep`, newest first, with the file named `asset`.
@@ -799,7 +842,7 @@ fn is_launcher_tag(tag: &str) -> bool {
 /// The newest Nightly with a build for this platform is current. Launcher, SDK and tool tags
 /// are left out.
 pub fn releases() -> Result<Vec<Release>, String> {
-    Ok(game_releases(release_list()?.releases()?))
+    Ok(release_catalog()?.builds)
 }
 
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
@@ -825,7 +868,10 @@ fn game_releases_with(
     asset: Option<&str>,
     fallback: Option<&str>,
 ) -> Vec<Release> {
-    let keep = |tag: &str| is_game_tag(tag) || horizon_release_sign::is_nightly(tag);
+    let keep = |tag: &str| {
+        (is_game_tag(tag) || horizon_release_sign::is_nightly(tag))
+            && crate::browser::safe_name(tag).is_some()
+    };
     let mut out = parse_releases(list, asset, keep);
     if fallback.is_some() {
         // The same releases in the same order: only the asset looked for differs.
@@ -835,12 +881,18 @@ fn game_releases_with(
             }
         }
     }
-    for r in &mut out {
+    out.retain_mut(|r| {
         if horizon_release_sign::is_nightly(&r.tag) {
-            let version = crate::nightly::version_of(r);
+            let Some(version) = crate::nightly::version_of(r) else {
+                return false;
+            };
+            if crate::browser::safe_name(&version).is_none() {
+                return false;
+            }
             r.nightly = Some(std::mem::replace(&mut r.tag, version));
         }
-    }
+        true
+    });
     // Nightlies of one day keep the list's order. `parse_releases` sorted the `nightly` alias by
     // its tag, which has no date, so ties go back to the list's order, not the stable one.
     let rank = |r: &Release| {
@@ -1410,7 +1462,9 @@ fn listed_asset<'a>(
 }
 
 mod developer_play;
-pub use developer_play::{client_as, client_as_with_recheck, client_leaving_unsaved};
+pub use developer_play::{
+    client_as, client_as_with_recheck, client_leaving_unsaved, client_with_refusal,
+};
 
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
@@ -1563,13 +1617,17 @@ pub fn is_prepared(tag: &str) -> bool {
         &PREPARED,
         &version_dir(tag),
         std::time::Instant::now(),
-        || prepared_at(&resources(tag)),
+        || {
+            complete_reports_for(tag);
+            prepared_at(&resources(tag))
+        },
     )
 }
 
 /// Whether `tag` is prepared, checked on the disk now: `research-lock.json`, the manifest and
 /// every prepared table are read. The answer replaces the one [`is_prepared`] keeps.
 pub fn check_prepared(tag: &str) -> bool {
+    complete_reports_for(tag);
     checked_prepared(
         &PREPARED,
         &version_dir(tag),
@@ -1587,6 +1645,19 @@ fn checked_prepared(
     let prepared = prepared_at(resources);
     lock_prepared(cache).put(dir, prepared, now);
     prepared
+}
+
+/// Completes the runtime reports before a launch, page or hosted server judges the prepared
+/// folder. Older preparations left them in `.local/datagen/out/reports`, and copies made by
+/// `reuse_prepared` leave them out until a matching source is found.
+pub(crate) fn complete_reports_for(tag: &str) -> bool {
+    complete_reports(&versions_dir(), &prepared_in(tag))
+}
+
+/// The same report repair for callers that validate an explicit versions directory, such as the
+/// managed-server setup tests.
+pub(crate) fn complete_reports_in(versions: &Path, tag: &str) -> bool {
+    complete_reports(versions, tag)
 }
 
 /// Marks `tag`'s prepared resources (its base's, for a native build) as needing a new
@@ -1624,12 +1695,14 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     if read_json(&resources.join(RESOURCES_MANIFEST)).is_none() {
         return false;
     }
-    // Left by a damaged report, until a copy or a preparation puts a whole one there.
-    if resources.join(REPORT_DAMAGED).exists()
-        && !RUNTIME_REPORTS
-            .iter()
-            .all(|name| readable(&resources.join(name)))
+    if !REQUIRED_RUNTIME_REPORTS
+        .iter()
+        .all(|name| readable(&resources.join(name)))
     {
+        return false;
+    }
+    // A missing command report is optional unless we removed a damaged report.
+    if resources.join(REPORT_DAMAGED).exists() && !readable(&resources.join("commands.json")) {
         return false;
     }
     let Ok(entries) = fs::read_dir(resources) else {
@@ -1883,10 +1956,18 @@ const SHARED_RESOURCES: [&str; 2] = ["assets", "data"];
 /// from before `REPLACES_SHARED_FILES` writes into them, which would change every version that
 /// has the file.
 fn replaces_shared_files(dir: &Path) -> bool {
-    fs::read_to_string(dir.join(PREPARER_CRATE).join("src/lib.rs")).is_ok_and(|lib| {
-        lib.lines()
-            .any(|line| line == "pub const REPLACES_SHARED_FILES: bool = true;")
-    })
+    preparer_says(dir, "pub const REPLACES_SHARED_FILES: bool = true;")
+}
+
+/// Whether the game in version folder `dir` can use another version's data file
+/// (`prepared_files::adopt`). One that can't would have to write its own at its first start.
+fn adopts_data_file(dir: &Path) -> bool {
+    preparer_says(dir, "pub const ADOPTS_DATA_FILE: bool = true;")
+}
+
+fn preparer_says(dir: &Path, declaration: &str) -> bool {
+    fs::read_to_string(dir.join(PREPARER_CRATE).join("src/lib.rs"))
+        .is_ok_and(|lib| lib.lines().any(|line| line == declaration))
 }
 
 /// Puts the prepared resources at `from` into the new folder `to`, leaving out `skip`. With
@@ -2026,7 +2107,7 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             held: Some(held),
         };
         let _ = fs::remove_dir_all(&partial);
-        // Without the data file: it names its own root, so the copy could not use it.
+        // Without the data file: it names its own root, so the copy has to adopt it (below).
         let data_file = from.join(prepared_files::FILE_NAME);
         // Either version may prepare again later, with its own preparer.
         let link = replaces_shared_files(&source) && replaces_shared_files(&target);
@@ -2037,6 +2118,14 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             // The copy too: a preparation may have been writing the donor's meanwhile.
             if has_cut_off_report(&partial) {
                 return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            // Before the rename: Play may add to the new version's files as soon as they are
+            // there (`complete_assets_in`). Without one, `write_data_file` writes it.
+            if link && adopts_data_file(&target) {
+                let place = prepare::clone_link_or_copy;
+                if let Err(e) = prepared_files::adopt(&partial, &to, &from, readers(), place) {
+                    eprintln!("{tag}: the data file of {other} was not shared: {e}");
+                }
             }
             let _ = fs::remove_dir_all(&to);
             fs::rename(&partial, &to).map(|_| true)
@@ -2119,6 +2208,7 @@ pub(crate) fn reuse_prepared_for(tag: &str) {
     let about = crate::native_mods::about(tag);
     let tag = about.as_ref().map_or(tag, |about| about.base.as_str());
     reuse_prepared(&versions_dir(), tag);
+    complete_reports_for(tag);
     complete_assets(tag);
     forget_prepared();
     spawn_cache_preparation(tag);
@@ -2153,8 +2243,12 @@ fn write_data_file(resources: &Path) -> std::io::Result<()> {
     if !prepared_at(resources) || resources.join(prepared_files::FILE_NAME).exists() {
         return Ok(());
     }
-    let readers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    prepared_files::write_with_readers(resources, readers)
+    prepared_files::write_with_readers(resources, readers())
+}
+
+/// How many threads read a version's prepared files, for its data file.
+fn readers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
 /// Runs the game once without a window (`--warm-cache`) so the snapshots it keeps in the game
@@ -2221,6 +2315,9 @@ fn reuse_prepared_in(versions: &Path) -> Vec<(String, String)> {
 /// The data generator reports the game reads at run time: the built-in registries' network ids
 /// (without them no server can be joined or hosted) and the command tree.
 const RUNTIME_REPORTS: [&str; 2] = ["registries.json", "commands.json"];
+/// Only the registry report is required for game startup. The command report is optional and is
+/// repaired when a matching source is available.
+const REQUIRED_RUNTIME_REPORTS: [&str; 1] = ["registries.json"];
 
 /// Left in resources a damaged report was removed from (`prepared_at`).
 const REPORT_DAMAGED: &str = "horizon-report-damaged";
@@ -4326,7 +4423,8 @@ impl Logged {
                         }
                     }
                     Msg::Exit(_, result) => {
-                        *e.lock().unwrap_or_else(|e| e.into_inner()) = Some(result)
+                        *e.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(result.map_err(String::from))
                     }
                     _ => {}
                 }
@@ -4428,7 +4526,7 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 /// page's Refresh).
 pub fn releases_and_updates(
     fresh: bool,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<ReleaseCatalog, String>),
 ) -> Result<Updates, String> {
     releases_and_updates_with(
         || release_list_with(fresh),
@@ -4439,18 +4537,18 @@ pub fn releases_and_updates(
 }
 
 fn releases_and_updates_with(
-    load: impl FnOnce() -> Result<crate::dist::Snapshot, String>,
+    load: impl FnOnce() -> Result<(crate::dist::Snapshot, ReleaseSource), String>,
     installed: impl FnOnce() -> Vec<String>,
     launchers: impl FnOnce(&horizon_release_sign::dist::Releases) -> Vec<Release>,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<ReleaseCatalog, String>),
 ) -> Result<Updates, String> {
     let snapshot = load();
-    let list = match snapshot
+    let (list, source) = match snapshot
         .as_ref()
         .map_err(String::clone)
-        .and_then(|s| s.releases())
+        .and_then(|(s, source)| s.releases().map(|list| (list, *source)))
     {
-        Ok(list) => list,
+        Ok(found) => found,
         Err(e) => {
             on_releases(Err(e.clone()));
             return Err(e);
@@ -4460,7 +4558,10 @@ fn releases_and_updates_with(
     let installed_versions = installed();
     let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
-    on_releases(Ok(releases));
+    on_releases(Ok(ReleaseCatalog {
+        builds: releases,
+        source,
+    }));
     Ok(Updates {
         horizon,
         launcher: launcher_update(&launchers(list)),
@@ -4698,7 +4799,7 @@ fn parse_version_output(out: &str) -> Option<&str> {
 /// older one over it.
 pub(crate) fn installed_launcher_version(path: &Path) -> Option<String> {
     let mut cmd = crate::process::command(path);
-    crate::update_handoff::without_handoff_env(&mut cmd)
+    crate::update_handoff::handoff_env(&mut cmd, false)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -4718,7 +4819,7 @@ pub(crate) fn launcher_version_within(
 ) -> Option<String> {
     use std::time::{Duration, Instant};
     let mut cmd = crate::process::command(path);
-    crate::update_handoff::without_handoff_env(&mut cmd)
+    crate::update_handoff::handoff_env(&mut cmd, false)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -5037,7 +5138,7 @@ pub fn update_work_dir() -> PathBuf {
 }
 
 /// How long a stage whose process has gone is kept: the installer may still be working from it.
-/// The window marks it when it hands it over ([`mark_handed_over`]), so this counts from there.
+/// The window marks it when it hands it over ([`PendingUpdate::hand_over`]), so this counts from there.
 const STAGE_GRACE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const HANDED_OVER: &str = "handed-over";
 const UNPACKED: &str = "unpacked";
@@ -5092,11 +5193,49 @@ pub fn remove_stage(work: &Path, payload: &Path) {
     }
 }
 
-/// The window is about to start the installer for `staged`: from here its folder is in use by a
-/// process no other launcher can tell from its name.
-pub fn mark_handed_over(staged: &Staged) {
-    if let Some(stage) = stage_folder(&update_work_dir(), &staged.payload) {
-        let _ = fs::write(stage.join(HANDED_OVER), b"");
+/// Owns the exact directory created by this worker, even during download or a data move.
+struct StageDirectory {
+    path: PathBuf,
+    handed_over: bool,
+}
+
+impl Drop for StageDirectory {
+    fn drop(&mut self) {
+        if !self.handed_over {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// The worker, its queued message and the window pass this single cleanup owner along.
+pub struct PendingUpdate {
+    directory: StageDirectory,
+    staged: Staged,
+}
+
+impl PendingUpdate {
+    pub(crate) fn prepare(
+        work: &Path,
+        fill: impl FnOnce(&Path) -> Result<Staged, String>,
+    ) -> Result<Self, String> {
+        let directory = StageDirectory {
+            path: new_stage_folder(work)?,
+            handed_over: false,
+        };
+        let staged = fill(&directory.path)?;
+        Ok(Self { directory, staged })
+    }
+
+    pub(crate) fn hand_over(
+        mut self,
+        spawn: impl FnOnce(&Staged) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Other launchers cannot identify the installer by the worker's PID. Start the
+        // grace period before spawning, but leave cleanup armed until the spawn succeeds.
+        let _ = fs::write(self.directory.path.join(HANDED_OVER), b"");
+        spawn(&self.staged)?;
+        self.directory.handed_over = true;
+        Ok(())
     }
 }
 
@@ -5230,18 +5369,15 @@ pub(crate) fn already_in_place(installed: Option<&str>, tag: &str) -> bool {
 /// working; `restart` starts the new one. When the file there already is that release or
 /// a newer one (updated from the command line or another window), there is nothing to do.
 pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
-    if let Some(staged) = stage_update(release, &progress)? {
-        let work = update_work_dir();
+    if let Some(pending) = stage_update(release, &progress)? {
         let target = update_target();
-        let placed = lock_update(&update_lock_file(&target)).and_then(|_lock| {
-            // An installer may have put this release in while this one downloaded.
-            if already_in_place(installed_launcher_version(&target).as_deref(), &staged.tag) {
-                return Ok(());
-            }
-            place_checked(&work, &staged, place_staged)
-        });
-        remove_stage(&work, &staged.payload);
-        placed?;
+        let _lock = lock_update(&update_lock_file(&target))?;
+        // An installer may have put this release in while this one downloaded.
+        let staged = &pending.staged;
+        if !already_in_place(installed_launcher_version(&target).as_deref(), &staged.tag) {
+            let work = pending.directory.path.parent().expect("stage under work");
+            place_checked(work, staged, place_staged)?;
+        }
     }
     progress(1.0);
     Ok(())
@@ -5251,7 +5387,10 @@ pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), Stri
 /// ([`place_checked`] does, in this process or in the installer `update_handoff` starts), in a new
 /// stage folder that no other launcher writes to. None when the file there already is that release
 /// or a newer one.
-pub fn stage_update(release: &Release, progress: impl Fn(f32)) -> Result<Option<Staged>, String> {
+pub fn stage_update(
+    release: &Release,
+    progress: impl Fn(f32),
+) -> Result<Option<PendingUpdate>, String> {
     let target = launcher_version(&release.tag).unwrap_or("0");
     if installed_launcher_version(&update_target())
         .is_some_and(|v| v != VERSION && compare_launcher_versions(&v, target).is_ge())
@@ -5263,18 +5402,17 @@ pub fn stage_update(release: &Release, progress: impl Fn(f32)) -> Result<Option<
         launcher_pinned(&crate::dist::snapshot()?, &release.tag, &own_tag(), asset)?;
     let work = update_work_dir();
     remove_abandoned_stages(&work, std::time::SystemTime::now(), process_alive);
-    let stage = new_stage_folder(&work)?;
-    // The proof stays with the stage: the handoff checks it again with the roles of its day.
-    let staged = [horizon_release_sign::SUMS, horizon_release_sign::SIGNATURE]
-        .iter()
-        .zip(&proof)
-        .try_for_each(|(name, bytes)| fs::write(stage.join(name), bytes))
-        .map_err(|e| e.to_string())
-        .and_then(|()| fill_stage(&stage, &release.tag, &pinned, &progress));
-    if staged.is_err() {
-        let _ = fs::remove_dir_all(&stage);
-    }
-    staged.map(Some)
+    PendingUpdate::prepare(&work, |stage| {
+        // The proof stays with the stage: the handoff checks it again with the roles of its day.
+        for (name, bytes) in [horizon_release_sign::SUMS, horizon_release_sign::SIGNATURE]
+            .into_iter()
+            .zip(proof)
+        {
+            fs::write(stage.join(name), bytes).map_err(|e| e.to_string())?;
+        }
+        fill_stage(stage, &release.tag, &pinned, &progress)
+    })
+    .map(Some)
 }
 
 /// The launcher archive `asset` of `tag`, as the snapshot offers it ([`offered_launcher`]), with
@@ -5537,10 +5675,7 @@ fn restart_command(
     for_minimum: bool,
 ) -> Command {
     let mut cmd = Command::new(target);
-    crate::update_handoff::without_handoff_env(&mut cmd).args(args);
-    if for_minimum {
-        cmd.env(crate::update_handoff::MIN_RESTARTED_ENV, "1");
-    }
+    crate::update_handoff::handoff_env(&mut cmd, for_minimum).args(args);
     cmd
 }
 
@@ -5555,8 +5690,6 @@ pub enum Job {
 pub struct Running {
     pub child: Arc<Mutex<Child>>,
     pub stdin: Option<ChildStdin>,
-    /// Set before `Msg::Exit` when the game refused its folder leases (exit 78).
-    pub leases_refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub use crate::run_leases::control::startup_cleanup;
@@ -5697,6 +5830,54 @@ mod tests {
             "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         ]);
         assert_eq!(get_bytes(&local).unwrap(), b"body");
+    }
+
+    #[test]
+    fn offline_releases_stay_visible_but_only_a_host_can_confirm_the_same_build_again() {
+        use horizon_release_sign::dist_store::{refresh, Anchor};
+        let keys = crate::dist::tests::Keys::new();
+        let roles = keys.roles(1);
+        let anchor = Anchor {
+            root: keys.root(),
+            chain: &[&roles],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let bases = ["https://dl.example/{tag}/{file}".to_owned()];
+        let bytes = keys.releases_at(
+            1,
+            1,
+            serde_json::json!([{
+                "tag": "v0.3.0", "title": "Stable", "sums": "0".repeat(64), "files": []
+            }]),
+        );
+        let check = |online: bool| {
+            let result = refresh(dir.path(), &anchor, &bases, |url, _| {
+                if online && url.ends_with("/releases.json") {
+                    Ok(bytes.clone())
+                } else {
+                    Err("offline".into())
+                }
+            })
+            .unwrap();
+            let mut shown = None;
+            releases_and_updates_with(
+                || Ok((result.snapshot, result.release_source)),
+                Vec::new,
+                launcher_releases_in,
+                |catalog| shown = Some(catalog.unwrap()),
+            )
+            .unwrap();
+            let catalog = shown.unwrap();
+            assert_eq!(catalog.builds[0].tag, "v0.3.0");
+            catalog
+        };
+        let early = check(true);
+        assert!(early.clears_stable_failure(0, 0));
+        // A failure arrives while the first result is queued. A cached read
+        // can't clear it either, even when requested after that failure.
+        assert!(!early.clears_stable_failure(0, 1));
+        assert!(!check(false).clears_stable_failure(1, 1));
+        assert!(check(true).clears_stable_failure(1, 1));
     }
 
     /// A launcher installs only when its `SHA256SUMS` is the one the list pins and is signed for
@@ -8523,6 +8704,18 @@ pub fn {f}("
         }
     }
 
+    #[test]
+    fn game_releases_require_safe_install_names_and_valid_nightly_dates() {
+        let list = serde_json::json!([
+            {"tag_name":"nightly","name":"Nightly 2026-02-30 · abc","assets":[]},
+            {"tag_name":"v1./bad","assets":[]},
+            {"tag_name":"v1.2","assets":[]}
+        ]);
+        let releases = game_releases_with(&listed(&list), None, None);
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].tag, "v1.2");
+    }
+
     /// The Nightly is the only build Horizon ships (docs/release-flow.md): every launcher takes the
     /// current one as its update, over every release; the last week's are listed, never offered.
     #[test]
@@ -8819,6 +9012,9 @@ pub fn {f}("
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(RESOURCES_MANIFEST), "{}").unwrap();
+        for name in REQUIRED_RUNTIME_REPORTS {
+            fs::write(dir.join(name), "{}").unwrap();
+        }
         fs::write(dir.join("items.json"), "{}").unwrap();
         let version = dir.join("version-folder");
         let cache = Mutex::new(PreparedCache::default());
@@ -8890,6 +9086,19 @@ pub fn {f}("
         assert!(!prepared_at(&dir), "no manifest is not prepared");
 
         fs::write(dir.join(RESOURCES_MANIFEST), "{}").unwrap();
+        for name in REQUIRED_RUNTIME_REPORTS {
+            fs::write(dir.join(name), "{}").unwrap();
+        }
+        assert!(prepared_at(&dir));
+
+        // A missing command report is accepted so an older installation can be repaired from a
+        // matching source, while a killed export that left an empty one needs preparation again.
+        fs::write(dir.join("commands.json"), "").unwrap();
+        assert!(
+            !prepared_at(&dir),
+            "an empty command report is not prepared"
+        );
+        fs::write(dir.join("commands.json"), "{}\n").unwrap();
         assert!(prepared_at(&dir));
 
         // A killed export left the biggest table empty: Play must prepare
@@ -8903,6 +9112,141 @@ pub fn {f}("
         fs::write(dir.join(RESOURCES_MANIFEST), "").unwrap();
         assert!(!prepared_at(&dir), "an empty manifest is not prepared");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ready_rejects_a_version_without_runtime_reports() {
+        const ROOT: &str = "READY_MISSING_RUNTIME_REPORTS_ROOT";
+        if std::env::var_os(ROOT).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::ready_rejects_a_version_without_runtime_reports",
+                ])
+                .env(ROOT, root.path())
+                .env("HORIZON_LAUNCHER_HOME", root.path())
+                .env("HORIZON_HOME", root.path().join("home"))
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let tag = "nightly-missing-runtime-reports";
+        let version = version_dir(tag);
+        fs::create_dir_all(version.join(".local/horizon-client/26.4")).unwrap();
+        fs::write(version.join(COMPLETE), "").unwrap();
+        fs::write(
+            version.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4","server_sha1":"server"}}"#,
+        )
+        .unwrap();
+        fs::write(resources(tag).join(RESOURCES_MANIFEST), "{}").unwrap();
+        assert_eq!(
+            ready(tag),
+            Err(NotReady::Unprepared(tag.to_owned())),
+            "a manifest without registries.json must be prepared again"
+        );
+
+        // The launcher page's cached preparation check repairs an older folder from its own
+        // generator output before deciding whether Play needs preparation.
+        let scratch_tag = "nightly-scratch-runtime-reports";
+        let scratch = version_dir(scratch_tag);
+        fs::create_dir_all(scratch.join(".local/horizon-client/26.4")).unwrap();
+        fs::write(scratch.join(COMPLETE), "").unwrap();
+        fs::write(
+            scratch.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4","server_sha1":"scratch"}}"#,
+        )
+        .unwrap();
+        fs::write(resources(scratch_tag).join(RESOURCES_MANIFEST), "{}").unwrap();
+        fs::create_dir_all(scratch.join(".local/datagen/out/reports")).unwrap();
+        fs::write(
+            scratch.join(".local/datagen/out/reports/registries.json"),
+            "{}",
+        )
+        .unwrap();
+        assert!(!resources(scratch_tag).join("registries.json").exists());
+        assert!(is_prepared(scratch_tag));
+        assert!(resources(scratch_tag).join("registries.json").is_file());
+
+        // A report-less donor is what older `reuse_prepared` could copy before readiness checked
+        // runtime reports. The current copy refuses that donor, and the new version remains
+        // unprepared instead of starting with a manifest that cannot load its registries.
+        let source = version_dir("nightly-report-donor");
+        fs::create_dir_all(source.join(".local/horizon-client/26.4.1")).unwrap();
+        fs::write(source.join(COMPLETE), "").unwrap();
+        fs::write(
+            source.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4.1","client_sha1":"client","server_sha1":"donor"}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("mods/horizon/src/test/java/dev/horizonlab/parity"))
+            .unwrap();
+        fs::write(
+            source.join(
+                "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java",
+            ),
+            "",
+        )
+        .unwrap();
+        fs::create_dir_all(source.join(PREPARER_CRATE).join("src")).unwrap();
+        fs::write(
+            source.join(PREPARER_CRATE).join("src/lib.rs"),
+            include_str!("../../crates/horizon-prepare/src/lib.rs"),
+        )
+        .unwrap();
+        fs::write(
+            resources("nightly-report-donor").join(RESOURCES_MANIFEST),
+            r#"{"schema":7}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(resources("nightly-report-donor").join("worldgen")).unwrap();
+        fs::write(
+            resources("nightly-report-donor").join("worldgen/biomes.json"),
+            "{}",
+        )
+        .unwrap();
+        let target = "nightly-report-copy";
+        let target_dir = version_dir(target);
+        fs::create_dir_all(target_dir.join(".local/horizon-client/26.4.1")).unwrap();
+        fs::write(target_dir.join(COMPLETE), "").unwrap();
+        fs::write(
+            target_dir.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4.1","client_sha1":"client","server_sha1":"target"}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(target_dir.join("mods/horizon/src/test/java/dev/horizonlab/parity"))
+            .unwrap();
+        fs::write(
+            target_dir.join(
+                "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java",
+            ),
+            "",
+        )
+        .unwrap();
+        fs::create_dir_all(target_dir.join(PREPARER_CRATE).join("src")).unwrap();
+        fs::write(
+            target_dir.join(PREPARER_CRATE).join("src/lib.rs"),
+            include_str!("../../crates/horizon-prepare/src/lib.rs"),
+        )
+        .unwrap();
+        assert_eq!(reuse_prepared(&versions_dir(), target), None);
+        // Different server pins correctly prevent a report copy, so this is the no-source case.
+        fs::write(
+            target_dir.join("research-lock.json"),
+            r#"{"minecraft":{"version":"26.4.1","client_sha1":"client","server_sha1":"donor"}}"#,
+        )
+        .unwrap();
+        assert_eq!(reuse_prepared(&versions_dir(), target), None);
+        assert!(!resources(target).join(RESOURCES_MANIFEST).exists());
+        fs::remove_dir_all(source).unwrap();
+        assert_eq!(
+            ready(target),
+            Err(NotReady::Unprepared(target.to_owned())),
+            "reuse without a same-jar report source must still ask for preparation"
+        );
     }
 
     #[test]
@@ -8920,6 +9264,9 @@ pub fn {f}("
         assert!(!resources.join(FILE_NAME).exists());
 
         fs::write(resources.join(RESOURCES_MANIFEST), "{}").unwrap();
+        for name in REQUIRED_RUNTIME_REPORTS {
+            fs::write(resources.join(name), "{}").unwrap();
+        }
         write_data_file(&resources).unwrap();
         let written = fs::read(resources.join(FILE_NAME)).unwrap();
         let held = b"{\"stick\":1}";
@@ -8932,20 +9279,29 @@ pub fn {f}("
         fs::remove_dir_all(&resources).unwrap();
     }
 
+    fn fresh_versions(name: &str) -> PathBuf {
+        let versions =
+            std::env::temp_dir().join(format!("horizon-launcher-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&versions);
+        versions
+    }
+
+    fn version_writer(versions: &Path) -> impl Fn(&str, &str, &str) + '_ {
+        move |tag: &str, path: &str, text: &str| {
+            let path = versions.join(tag).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
     #[test]
     fn a_new_version_reuses_resources_prepared_by_a_compatible_one() {
-        let versions =
-            std::env::temp_dir().join(format!("horizon-launcher-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&versions);
+        let versions = fresh_versions("test");
         let oracle = "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java";
         let camera = "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaCameraOracle.java";
         let collision =
             "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaCollisionOracle.java";
-        let write = |tag: &str, path: &str, text: &str| {
-            let path = versions.join(tag).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let write = version_writer(&versions);
         let release = |tag: &str, minecraft: &str| {
             write(tag, COMPLETE, "");
             let lock = serde_json::json!({"minecraft": {"version": minecraft, "client_sha1": "c", "server_sha1": "s"}});
@@ -8963,6 +9319,13 @@ pub fn {f}("
                 &format!(".local/horizon-client/{minecraft}/{RESOURCES_MANIFEST}"),
                 &manifest.to_string(),
             );
+            for name in REQUIRED_RUNTIME_REPORTS {
+                write(
+                    tag,
+                    &format!(".local/horizon-client/{minecraft}/{name}"),
+                    "{}",
+                );
+            }
             write(
                 tag,
                 &format!(".local/horizon-client/{minecraft}/worldgen/biomes.json"),
@@ -9054,16 +9417,8 @@ pub fn {f}("
 
     #[test]
     fn prepared_resources_follow_the_preparers_output_version() {
-        let versions = std::env::temp_dir().join(format!(
-            "horizon-launcher-output-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&versions);
-        let write = |tag: &str, path: &str, text: &str| {
-            let path = versions.join(tag).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let versions = fresh_versions("output-test");
+        let write = version_writer(&versions);
         let lib = "crates/horizon-prepare/src/lib.rs";
         // A preparer with its sources (as releases ship them) and the exporters it runs.
         let release = |tag: &str, code: &str| {
@@ -9087,6 +9442,9 @@ pub fn {f}("
                 &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
                 r#"{"schema": 7}"#,
             );
+            for name in REQUIRED_RUNTIME_REPORTS {
+                write(tag, &format!(".local/horizon-client/26.3/{name}"), "{}");
+            }
             write(tag, ".local/horizon-client/26.3/facts.json", tag);
         };
         let facts = |tag: &str| {
@@ -9150,16 +9508,8 @@ pub fn {f}("
 
     #[test]
     fn an_interrupted_copy_is_swept_and_the_next_one_completes() {
-        let versions = std::env::temp_dir().join(format!(
-            "horizon-launcher-sweep-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&versions);
-        let write = |tag: &str, path: &str, text: &str| {
-            let path = versions.join(tag).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let versions = fresh_versions("sweep-test");
+        let write = version_writer(&versions);
         let release = |tag: &str| {
             write(tag, COMPLETE, "");
             let lock = serde_json::json!({
@@ -9175,6 +9525,9 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
+        for name in REQUIRED_RUNTIME_REPORTS {
+            write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
+        }
         write(
             "v1",
             ".local/horizon-client/26.3/worldgen/biomes.json",
@@ -9217,16 +9570,8 @@ pub fn {f}("
 
     #[test]
     fn a_native_build_never_copies_resources_into_its_own_folder() {
-        let versions = std::env::temp_dir().join(format!(
-            "horizon-launcher-native-copy-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&versions);
-        let write = |tag: &str, path: &str, text: &str| {
-            let path = versions.join(tag).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let versions = fresh_versions("native-copy-test");
+        let write = version_writer(&versions);
         let lock = serde_json::json!({
             "minecraft": {"version": "26.3", "client_sha1": "c", "server_sha1": "s"}
         });
@@ -9246,6 +9591,9 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
+        for name in REQUIRED_RUNTIME_REPORTS {
+            write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
+        }
         write(
             "v1",
             ".local/horizon-client/26.3/worldgen/biomes.json",
@@ -9278,11 +9626,7 @@ pub fn {f}("
 
     #[test]
     fn a_recycled_pid_does_not_block_resource_reuse() {
-        let versions = std::env::temp_dir().join(format!(
-            "horizon-launcher-copy-lock-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&versions);
+        let versions = fresh_versions("copy-lock-test");
         let parent = versions.join("v2/.local/horizon-client");
         fs::create_dir_all(&parent).unwrap();
         let lock_of = |partial: &Path| {
@@ -9329,16 +9673,8 @@ pub fn {f}("
 
     #[test]
     fn reuse_prepared_creates_missing_parent_before_locking() {
-        let versions = std::env::temp_dir().join(format!(
-            "horizon-launcher-missing-parent-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&versions);
-        let write = |tag: &str, path: &str, text: &str| {
-            let path = versions.join(tag).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let versions = fresh_versions("missing-parent-test");
+        let write = version_writer(&versions);
         let lock = serde_json::json!({
             "minecraft": {"version": "26.3", "client_sha1": "c", "server_sha1": "s"}
         });
@@ -9353,6 +9689,9 @@ pub fn {f}("
             &format!(".local/horizon-client/26.3/{RESOURCES_MANIFEST}"),
             r#"{"schema": 7}"#,
         );
+        for name in REQUIRED_RUNTIME_REPORTS {
+            write("v1", &format!(".local/horizon-client/26.3/{name}"), "{}");
+        }
         write(
             "v1",
             ".local/horizon-client/26.3/worldgen/biomes.json",
@@ -9422,10 +9761,17 @@ pub fn {f}("
             &format!("{root}/{RESOURCES_MANIFEST}"),
             b"{\"schema\": 7}",
         );
+        for name in REQUIRED_RUNTIME_REPORTS {
+            write("v1", &format!("{root}/{name}"), b"{}");
+        }
         write("v1", &format!("{root}/worldgen/biomes.json"), b"{}");
         write("v1", &format!("{root}/{sound}"), &texture);
         write("v1", &format!("{root}/{tag_file}"), b"[1]");
+        let big = "assets/minecraft/textures/a.png";
+        write("v1", &format!("{root}/{big}"), &texture);
+        write_data_file(&versions.join("v1").join(root)).unwrap();
         assert_eq!(reuse_prepared(versions, "v2"), Some("v1".into()));
+        assert!(prepared_files::usable(&versions.join("v2").join(root)));
         let at = |tag: &str, name: &str| versions.join(tag).join(root).join(name);
         for name in [sound, tag_file, "worldgen/biomes.json", RESOURCES_MANIFEST] {
             assert_eq!(
@@ -9440,13 +9786,15 @@ pub fn {f}("
         let tags = ["v1".to_string(), "v2".to_string()];
         let (each, total) = disk_use_of(versions, &tags);
         let size = texture.len() as u64;
-        assert!(each.iter().all(|(_, bytes)| *bytes >= size), "{each:?}");
+        // The sound, the texture and the data file's copy of the texture.
+        assert!(each.iter().all(|(_, bytes)| *bytes >= 3 * size), "{each:?}");
         if cfg!(windows) {
-            assert!(total < 2 * size, "{total} for {each:?}");
+            assert!(total < 4 * size, "{total} for {each:?}");
         }
 
         // A version whose preparer writes into the files gets its own copies.
         assert!(reuse_prepared(versions, "old").is_some());
+        assert!(!at("old", prepared_files::FILE_NAME).exists());
         fs::write(at("old", sound), b"written in place").unwrap();
         for tag in ["v1", "v2"] {
             assert_eq!(fs::read(at(tag, sound)).unwrap(), texture, "{tag}");
@@ -9458,20 +9806,13 @@ pub fn {f}("
         fs::remove_dir_all(versions.join("v1")).unwrap();
         assert_eq!(fs::read(at("v2", sound)).unwrap(), texture);
         assert_eq!(fs::read(at("v2", tag_file)).unwrap(), b"[1]");
+        assert!(prepared_files::usable(&versions.join("v2").join(root)));
     }
 
     #[test]
     fn prepared_versions_get_the_run_time_reports_without_preparing_again() {
-        let versions = std::env::temp_dir().join(format!(
-            "horizon-launcher-reports-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&versions);
-        let write = |tag: &str, path: &str, text: &str| {
-            let path = versions.join(tag).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let versions = fresh_versions("reports-test");
+        let write = version_writer(&versions);
         let release = |tag: &str, server: &str| {
             write(tag, COMPLETE, "");
             let lock = serde_json::json!({"minecraft": {"version": "26.3", "client_sha1": "c", "server_sha1": server}});
@@ -9525,16 +9866,8 @@ pub fn {f}("
 
     #[test]
     fn a_damaged_report_is_never_copied_and_is_repaired_or_asks_for_prepare() {
-        let versions = std::env::temp_dir().join(format!(
-            "horizon-launcher-damaged-report-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&versions);
-        let write = |tag: &str, path: &str, text: &str| {
-            let path = versions.join(tag).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let versions = fresh_versions("damaged-report-test");
+        let write = version_writer(&versions);
         let lock = serde_json::json!({"minecraft": {"version": "26.3", "client_sha1": "c", "server_sha1": "s"}});
         let release = |tag: &str| {
             write(tag, COMPLETE, "");
@@ -9558,6 +9891,19 @@ pub fn {f}("
 
         // The first donor in line is cut off: the next one serves, and it repairs the first.
         prepared("v1", "{\"good\": {}}\n");
+        // Older preparers skip damaged files that are still present.
+        let commands = resources("v1").join("commands.json");
+        fs::write(&commands, zeros).unwrap();
+        write("v1", ".local/datagen/out/reports/commands.json", zeros);
+        assert!(!complete_reports(&versions, "v1"));
+        assert!(!commands.exists());
+        assert!(!versions
+            .join("v1/.local/datagen/out/reports/commands.json")
+            .exists());
+        assert!(!prepared_at(&resources("v1")));
+        fs::write(&commands, "{}").unwrap();
+        assert!(prepared_at(&resources("v1")));
+
         // Cut off where its ends still look whole.
         prepared("v2", "{\"cut\": {}");
         release("v3");
@@ -10310,6 +10656,7 @@ pub fn {f}("
         assert_eq!(crash_summary("no report"), None);
         let stale = "Description: Horizon crashed\n\nresources do not match Horizon's pinned data version\nPrepare resources with the launcher, or: horizon-prepare --prepare\n\n\tat main\n";
         assert!(crash_needs_prepare(&crash_summary(stale).unwrap()));
+        assert!(crash_needs_prepare("Run horizon-prepare again"));
         assert!(!crash_needs_prepare("panicked at src/game.rs:10:5: boom"));
         let log = dir.join("latest.log");
         fs::write(&log, "a\nb\nc\n").unwrap();
@@ -10445,7 +10792,6 @@ pub fn {f}("
             running: Running {
                 child: Arc::new(Mutex::new(child)),
                 stdin: None,
-                leases_refused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
             log: Arc::new(Mutex::new(std::collections::VecDeque::from([
                 "one".to_owned()

@@ -588,8 +588,8 @@ impl Game<'_> {
                             hurt
                         })
                         .unwrap_or(false);
-                    if hurt && let Some(host) = self.lan.as_mut() {
-                        host.mob_players.insert(id, conn);
+                    if hurt {
+                        self.bind_mob_attacker(id, Some(conn));
                     }
                     hurt
                 } else {
@@ -896,16 +896,7 @@ impl Game<'_> {
             self.resolve_player_responsible(id, damage);
             if damage.attacker == Some(Who::Player) {
                 self.remember_mob_player_credit(id);
-                if let Some(host) = self.lan.as_mut() {
-                    match self.lan_acting {
-                        Some(conn) => {
-                            host.mob_players.insert(id, conn);
-                        }
-                        None => {
-                            host.mob_players.remove(&id);
-                        }
-                    }
-                }
+                self.bind_mob_attacker(id, self.lan_acting);
             }
             if health_changed {
                 self.mob_damage_event(id);
@@ -1447,10 +1438,8 @@ impl Game<'_> {
 
     // ---- /attribute ---------------------------------------------------------------------
 
-    /// The attribute id without `minecraft:`, as the attribute map names it.
     fn attribute_description(attribute: &str) -> Text {
-        let short = attribute.trim_start_matches("minecraft:");
-        Text::translate(&format!("attribute.name.{short}"), &[])
+        Text::translate(&attribute_translation_key(attribute), &[])
     }
     /// Read arms follow `AttributeCommand.getAttributeValue` and
     /// `AttributeCommand.getAttributeModifier`: effective values include modeled
@@ -2978,9 +2967,30 @@ mod allay_owner_damage_tests {
     }
 }
 
+/// `attribute.name.<path>` for a vanilla attribute, `attribute.name.<ns>.<path>`
+/// for a mod's (`Registrar::declare_attribute`).
+fn attribute_translation_key(attribute: &str) -> String {
+    let short = attribute.trim_start_matches("minecraft:");
+    format!("attribute.name.{}", short.replace(':', "."))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{look_at, spread_position_safe, take_new_reinforcements};
+    use super::{
+        attribute_translation_key, look_at, spread_position_safe, take_new_reinforcements,
+    };
+
+    #[test]
+    fn attribute_translation_keys_drop_minecraft_and_dot_mod_namespaces() {
+        assert_eq!(
+            attribute_translation_key("minecraft:max_health"),
+            "attribute.name.max_health"
+        );
+        assert_eq!(
+            attribute_translation_key("mymod:spell_power"),
+            "attribute.name.mymod.spell_power"
+        );
+    }
     use horizon_client::mobs::{MobEvent, Who};
     use horizon_gameplay::commands::sound::playsound_placement;
 
@@ -3113,46 +3123,19 @@ mod tests {
 
 #[cfg(test)]
 mod vehicle_damage_command_tests {
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use crate::game::Game;
     use horizon_client::chunk::Chunk;
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
     /// A server game with commands allowed and chunk 0 0 force-loaded.
     pub(super) fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                .join(format!("h050-{:?}", std::thread::current().id())),
+                .join(format!("h050-{:?}", std::thread::current().id()))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
 
@@ -3543,7 +3526,7 @@ mod attribute_tests;
 
 #[cfg(test)]
 mod attribute_modifier_command_tests {
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use crate::game::Game;
     use horizon_client::chunk::Chunk;
     use horizon_client::motion::PlayerMotion;
     use horizon_client_core::nbt_value::text;
@@ -3554,41 +3537,14 @@ mod attribute_modifier_command_tests {
 
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join(format!(
                 "attribute-modifier-{:?}",
                 std::thread::current().id()
-            )),
+            ))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
         game.world

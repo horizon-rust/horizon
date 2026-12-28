@@ -741,6 +741,43 @@ impl LevelAccess for GameLevel<'_> {
             _ => None,
         }
     }
+    fn before_can_be_replaced(
+        &self,
+        ticks: &Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+        context: &PlacementContext,
+        replaceable: &mut Option<bool>,
+    ) {
+        // Asked on both sides, as vanilla asks `BlockBehaviour.canBeReplaced`.
+        if crate::game::api_values::block_state::block_listens(
+            mod_api::HookId::CanBeReplaced,
+            state,
+        ) {
+            let key = (pos.x, pos.y, pos.z);
+            let block_entity = self
+                .api_level
+                .zip(self.world.block_entities.generation(&key))
+                .map(|(level, generation)| {
+                    mod_api::__private::game::block_entity_ref(
+                        level,
+                        [pos.x, pos.y, pos.z],
+                        generation,
+                    )
+                });
+            super::mod_api_host::LevelView::new(self, ticks).native_can_be_replaced(
+                native_hooks::CanBeReplacedCall {
+                    dimension: self.dimension,
+                    pos,
+                    state,
+                    block_entity,
+                    context,
+                    stack: self.placed_stack.as_ref(),
+                    replaceable,
+                },
+            );
+        }
+    }
     #[allow(clippy::option_option)]
     fn before_state_for_placement(
         &self,
@@ -1434,8 +1471,16 @@ impl LevelAccess for GameLevel<'_> {
             horizon_client::save::decode_block_entity_for_block(&tag, name)
         {
             entity.clean_stacks(&self.items.component_defaults);
+            let resolves = matches!(&entity, BlockEntity::Sign(sign) if sign.allow_op_features);
             self.world.block_entities.insert(key, entity);
-            if tag.get("LootTable").is_some() || tag.get(horizon_client::block_entity_nbt::WAITING_LOOT).is_some() {
+            if resolves && !self.client_side {
+                self.emit(LevelEvent::OperatorSignText { pos });
+            }
+            if tag.get("LootTable").is_some()
+                || tag
+                    .get(horizon_client::block_entity_nbt::WAITING_LOOT)
+                    .is_some()
+            {
                 self.emit(LevelEvent::ContainerLootTable { pos, tag });
             }
         }

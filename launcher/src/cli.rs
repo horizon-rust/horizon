@@ -42,6 +42,10 @@ use std::process::Command;
     about = "Installs, prepares and starts Horizon. Without a subcommand, opens the window."
 )]
 struct Cli {
+    // Distinguish the launcher's own shortcut from a manually added executable.
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true)]
+    steam_launcher: bool,
     /// Print JSON instead of text, where a command has something to report
     #[arg(long, global = true)]
     json: bool,
@@ -133,7 +137,7 @@ enum AccountCmd {
     },
     /// Renew an account's session now, even when its access token is still fresh
     Refresh { who: String },
-    /// Sign out: the account's tokens leave the keychain (and the secrets file, where it kept them)
+    /// Sign out and remove this account's tokens from the launcher's secrets file on macOS or its credential store on other systems
     SignOut {
         /// Its name or UUID
         who: String,
@@ -768,6 +772,10 @@ enum Cmd {
         /// starts its Minecraft: Java Edition, downloaded with its Java the first time
         #[arg(long)]
         instance: Option<String>,
+        // Private to generated shortcuts. Steam can strip quoting from arguments.
+        #[cfg(target_os = "linux")]
+        #[arg(long, hide = true, conflicts_with = "instance")]
+        steam_instance: Option<String>,
         /// Open or create this world (a folder under saves) at once
         #[arg(long)]
         world: Option<String>,
@@ -840,9 +848,8 @@ enum Cmd {
         /// (default: the native mods installed and turned on in the instance). Server exports
         /// also read wasm internals declarations from .hmod packages directly in this folder
         folder: Option<PathBuf>,
-        /// Export mode: build a standalone dedicated-server engine into this folder instead of
-        /// an instance's build. Needs a mod FOLDER; no instance is read or changed, and no
-        /// launcher config is written
+        /// Export a standalone dedicated server from FOLDER. Approval stays with the launcher
+        /// and does not travel with the export
         #[arg(
             long = "server-output",
             value_name = "DIR",
@@ -867,7 +874,8 @@ enum Cmd {
         /// plays (rebuilds the mods for that pinned SDK)
         #[arg(long, conflicts_with = "version")]
         update: bool,
-        /// Allow native code for this install (remembered; revoke in Settings, Storage)
+        /// Approve this group of sources and resolved dependencies until they change.
+        /// Revoke in Settings > Storage
         #[arg(long)]
         trust_native_code: bool,
         /// Native mods use the pinned SDK's optimized compilation settings.
@@ -1254,6 +1262,15 @@ pub fn run() -> Option<i32> {
         return Some(1);
     }
     let command = cli.command?;
+    #[cfg(target_os = "linux")]
+    let from_steam = matches!(
+        &command,
+        Cmd::Play {
+            steam_instance: Some(_),
+            ..
+        }
+    ) && !cli.json
+        && (std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some());
     // A command may return or exec before background work finishes; only the GUI defers this.
     crate::startup::cleanup_updates();
     // Never log arguments (paths, credentials, etc.) or account activity.
@@ -1278,7 +1295,7 @@ pub fn run() -> Option<i32> {
         _ => false,
     };
     if !settings_only {
-        // A build or a pack install retries this migration and requires its save to succeed.
+        // Retire the old permission format for launchers sharing this home.
         let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
     }
     held_update::finish_started();
@@ -1305,9 +1322,37 @@ pub fn run() -> Option<i32> {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
+            #[cfg(target_os = "linux")]
+            if from_steam {
+                let _ = STEAM_ERROR.set(e);
+                return None;
+            }
             1
         }
     })
+}
+
+#[cfg(target_os = "linux")]
+fn steam_refusal(refused: account::NoOwner) -> String {
+    match refused.keyring {
+        Some(why) => format!(
+            "{why} {}",
+            tr("For keyring errors, unlock the keyring in Desktop Mode and check Settings → Accounts before trying again.")
+        ),
+        None => refused.in_window(),
+    }
+}
+
+/// The GUI takes over when direct Play fails and Steam hides stderr.
+#[cfg(target_os = "linux")]
+static STEAM_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(super) fn steam_error() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(error) = STEAM_ERROR.get() {
+        return Some(error.clone());
+    }
+    None
 }
 
 fn json(value: serde_json::Value) {
@@ -1501,6 +1546,9 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 );
                 return Ok(0);
             }
+            if trust_native_code {
+                native_mods::trust_native_code();
+            }
             let diagnostics = native_mods::Diagnostics { timings, verbose };
             let progress = native_progress(std::io::stderr().is_terminal());
             let steps = |step| {
@@ -1509,8 +1557,8 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 }
             };
             if let Some(output) = server_output {
-                // Export mode: a standalone server engine in `output`. No instance is read
-                // or changed, and no launcher config is written; `folder` is required (clap).
+                // Export mode records approval against the required source folder.
+                // It does not read or change any instance.
                 let folder = folder.unwrap();
                 let base = match &version {
                     Some(v) => backend::resolve_version(Some(v))?,
@@ -1605,10 +1653,12 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                             ],
                         );
                     }
-                    let error = String::from(error);
-                    if error.starts_with(native_mods::MISMATCH) {
+                    if let native_mods::Failed::Mismatch(_) = error {
+                        let error = error.to_string();
                         trf("{error} Run `cargo horizon-mod update --horizon {commit}` in each mod's folder to pin it to this game, then build again.", &[("error", &error), ("commit", &base)])
-                    } else { error }
+                    } else {
+                        String::from(error)
+                    }
                 })?;
             println!(
                 "{}",
@@ -1671,6 +1721,8 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             allow_jar_downloads,
             version,
             instance,
+            #[cfg(target_os = "linux")]
+            steam_instance,
             world,
             creative,
             join,
@@ -1678,7 +1730,38 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             arg,
             account,
         } => {
+            #[cfg(target_os = "linux")]
+            let instance = match &steam_instance {
+                Some(encoded) => horizon_launcher::steam::instance(encoded).map_err(|error| {
+                    trf(
+                        "Steam could not start this instance. {error}",
+                        &[("error", &error)],
+                    )
+                })?,
+                None => instances::for_launch(instance.as_deref())?,
+            };
+            #[cfg(not(target_os = "linux"))]
             let instance = instances::for_launch(instance.as_deref())?;
+            #[cfg(not(target_os = "linux"))]
+            let steam_instance: Option<String> = None;
+            let explain = |error: String| {
+                if steam_instance.is_some() {
+                    trf(
+                        "Steam could not start “{name}”. {error}",
+                        &[("name", &instance.name), ("error", &error)],
+                    )
+                } else {
+                    error
+                }
+            };
+            let play = |cmd, recheck| {
+                let run = |cmd| attached_with_recheck(cmd, recheck);
+                #[cfg(target_os = "linux")]
+                if steam_instance.is_some() {
+                    return horizon_launcher::steam::play(cmd, &instance.launch, run);
+                }
+                horizon_launcher::launch::wrap(cmd, &instance.launch).and_then(run)
+            };
             if instance.java.is_some() {
                 if version.is_some()
                     || world.is_some()
@@ -1701,18 +1784,17 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 if let Some(e) = account::take_unsaved() {
                     eprintln!("{e}");
                 }
-                let mut cmd = cmd?;
+                let mut cmd = cmd.map_err(explain)?;
                 cmd.args(arg);
                 let vars = instance.vars(cmd.get_program());
                 cmd.envs(vars.iter().map(|(k, v)| (k, v)));
                 let started = std::time::Instant::now();
-                let played =
-                    horizon_launcher::launch::wrap(cmd, &instance.launch).and_then(attached);
+                let played = play(cmd, None);
                 if let Err(e) = instances::record_play(&instance.id, started.elapsed()) {
                     eprintln!("Play time not saved: {e}");
                 }
                 after_exit(&instance, &vars);
-                return played;
+                return played.map_err(explain);
             }
             // Who plays this launch only.
             let who = match account {
@@ -1732,11 +1814,22 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                     .iter()
                     .for_each(|line| eprintln!("{line}"));
             }
-            let (mut cmd, recheck) = backend::client_as_with_recheck(
-                &instance.resolve_version(version.as_deref())?,
-                who.as_deref(),
-            )?;
-            instances::apply(&mut cmd, &instance)?;
+            let tag = instance
+                .resolve_version(version.as_deref())
+                .map_err(explain)?;
+            #[cfg(target_os = "linux")]
+            let (mut cmd, recheck) = if steam_instance.is_some() {
+                let result = backend::client_with_refusal(&tag, who.as_deref(), steam_refusal);
+                if let Some(e) = account::take_unsaved() {
+                    eprintln!("{e}");
+                }
+                result.map_err(explain)?
+            } else {
+                backend::client_as_with_recheck(&tag, who.as_deref())?
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (mut cmd, recheck) = backend::client_as_with_recheck(&tag, who.as_deref())?;
+            instances::apply(&mut cmd, &instance).map_err(explain)?;
             if let Some(code) = join {
                 backend::join_friend(&mut cmd, &code)?;
             }
@@ -1760,14 +1853,13 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 &instance.launch,
                 horizon_launcher::jars::Permission::headless(allow_jar_downloads),
             )
-            .map_err(|error| error.to_string())?;
-            let played = horizon_launcher::launch::wrap(cmd, &instance.launch)
-                .and_then(|cmd| attached_with_recheck(cmd, recheck));
+            .map_err(|error| explain(error.to_string()))?;
+            let played = play(cmd, recheck);
             if let Err(e) = instances::record_play(&instance.id, started.elapsed()) {
                 eprintln!("Play time not saved: {e}");
             }
             after_exit(&instance, &vars);
-            return played;
+            return played.map_err(explain);
         }
         Cmd::Server {
             dir,
@@ -1992,8 +2084,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 serve now, even ones older than those it had."
             );
             horizon_launcher::dist::reset()?;
-            horizon_launcher::dist::refresh()?;
-            horizon_launcher::dist::snapshot()?.releases()?;
+            horizon_launcher::dist::refresh()?.snapshot.releases()?;
             println!("Horizon's update lists were fetched again.");
         }
         Cmd::BugReport { text, log } => {
@@ -2254,7 +2345,12 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     } else {
                         " "
                     };
-                    // Why it couldn't be checked (a keyring that didn't answer, #12179).
+                    if cfg!(target_os = "macos")
+                        && status.state == account::session::State::SignInRequired
+                    {
+                        println!("{mark} {}  {}  {}", a.name, a.uuid, status.message);
+                        continue;
+                    }
                     let why = match status.state {
                         account::session::State::Retry => format!(": {}", status.message),
                         _ => String::new(),
@@ -2512,7 +2608,7 @@ fn servers(action: ServersCmd, as_json: bool) -> Result<(), String> {
         }
         ServersCmd::SetUp { version } => {
             let tag = backend::resolve_version(version.as_deref())?;
-            servers::set_up(&tag)?;
+            servers::set_up(&tag).map_err(|error| error.message)?;
             println!(
                 "Servers run Horizon {}",
                 servers::runtime_release().unwrap_or(tag)
@@ -3141,7 +3237,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
         println!("{}", instance_line(i, selected));
     };
     let changed = |i: instances::Instance| {
-        let selected = i.id == instances::selected().id;
+        let selected = i.matches_home_id(&instances::selected().id);
         match as_json {
             true => json(value(&i, selected)),
             false => line(&i, selected),
@@ -3152,9 +3248,14 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             let selected = instances::selected().id;
             let all = instances::list();
             if as_json {
-                json(all.iter().map(|i| value(i, i.id == selected)).collect());
+                json(
+                    all.iter()
+                        .map(|i| value(i, i.matches_home_id(&selected)))
+                        .collect(),
+                );
             } else {
-                all.iter().for_each(|i| line(i, i.id == selected));
+                all.iter()
+                    .for_each(|i| line(i, i.matches_home_id(&selected)));
                 if let Some(total) = total_line(&all, instances::total_played()) {
                     println!("{total}");
                 }
@@ -4021,6 +4122,22 @@ mod storage_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn steam_explains_only_a_keyring_failure_with_the_storage_option() {
+        let missing = account::NoOwner { keyring: None };
+        let window = missing.in_window();
+        assert_eq!(steam_refusal(missing), window);
+        let away = account::NoOwner {
+            keyring: Some("wallet unavailable".into()),
+        };
+        let message = steam_refusal(away);
+        assert!(message.starts_with("wallet unavailable "));
+        assert!(message.contains(tr(
+            "For keyring errors, unlock the keyring in Desktop Mode and check Settings → Accounts before trying again."
+        )));
+    }
 
     #[test]
     fn direct_pack_plays_inherit_the_launchers_no_ai_choice() {
