@@ -32,7 +32,7 @@ less on Windows than one made there.
 
 A recording finds a function by its name and the shape of its code. Cargo changes the names in a crate when its version,
 features, dependencies or profile change, and in every crate that uses it. After 12 hours and 123 commits only 38% of the
-functions that ran still had their counts. So the tool first corrects the names (`tools/recording_fit.py`), and then 93% had
+functions that ran still had their counts. So the tool first corrects the names (`tools/recording_fit.py`), and then 95% had
 them. For that, Cargo goes through the build once without compiling anything: 15 seconds on 4 cores.
 
 A function whose code changed is compiled as in a normal build. Make a new recording now and then, and always for a new
@@ -40,12 +40,13 @@ version of Rust: the tool stops when the recording is from another version, or f
 `used`, named after its content, so another recording always compiles again.
 
 Measured with a recording 104 commits old, on GitHub's machines with 4 cores, commit `8cd4cdeea1`, on 2026-12-28. Both builds
-ran one after the other on the same machine. The build time is for the whole tool, the correction included.
+ran one after the other on the same machine. The build time is for the whole tool, the correction included. These
+builds had counts for 93% of the functions: a mistake in the correction was fixed after them.
 
 | | Release build | Tuned build with a stored recording |
 | --- | --- | --- |
 | Build time, Linux, two machines | 25 min 11 s, 22 min 11 s | 22 min 9 s, 19 min 57 s |
-| Build time, Windows | 48 min 0 s | 42 min 24 s |
+| Build time, Windows, two machines | 48 min 0 s, 53 min 7 s | 42 min 24 s, 45 min 52 s |
 | Game file, Linux and Windows | 280 MB, 239 MB | 239 MB, 207 MB |
 | `/pregen` 71x71, processor ms per chunk, Linux, two machines | 8.5, 5.9 | 7.7, 5.7 |
 | The same on Windows, two machines | 8.6, 8.8 | 7.9, 8.0 |

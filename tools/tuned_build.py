@@ -163,7 +163,8 @@ def write_scenes(world: Path) -> None:
         json.dumps({"pack": {"description": "scenes", "min_format": 101, "max_format": 999999}}), encoding="utf-8")
     for name in SCENES:
         for step, lines in (("setup", stress_scenes.setup(name, first=name == SCENES[0])), ("cleanup", stress_scenes.cleanup(name))):
-            # The last line answers. A function with a line that the game can't read isn't there at all.
+            # The last line answers: the function ran to its end. One with a line that the game can't read isn't there at all.
+            # A command that finds nothing to do says nothing, as before with one command at a time.
             (functions / f"{name}_{step}.mcfunction").write_text("\n".join([*lines, f'tellraw @a "{name} {step} done"']) + "\n",
                                                                  encoding="utf-8")
 
@@ -246,8 +247,7 @@ def named(recording: Path, folder: Path) -> Path:
     """A copy of the recording that is named after what it holds: Cargo compiles again when a flag changes, and is not
     known to when only a file that a flag names does."""
     folder.mkdir(parents=True, exist_ok=True)
-    with recording.open("rb") as file:
-        copy = folder / f"{hashlib.file_digest(file, 'sha256').hexdigest()[:16]}.profdata"
+    copy = folder / f"{hashlib.sha256(recording.read_bytes()).hexdigest()[:16]}.profdata"
     if not copy.exists():
         # Under its name only when it is whole.
         os.replace(shutil.copy2(recording, folder / "copying"), copy)

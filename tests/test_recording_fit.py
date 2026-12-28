@@ -39,6 +39,13 @@ class RecordingFitTests(unittest.TestCase):
         self.assertEqual(set(fitted), {(old.replace(CLIENT, CLIENT_NOW), "11"), ("main", "7")})
         self.assertEqual(unclear, [])
 
+    def test_places_in_a_name_move_with_a_longer_number(self):
+        # rustc's own names of one function in two Horizon commits: `B11_` points behind the longer number, `B2_` before it.
+        old = "_RINvNtNtCsNVSoZTQHKD_14horizon_client4game3tnt15tnt_blast_ownerNCNvMB2_NtB4_4Game15set_blast_owner0NCB11_s_0EB6_"
+        now = "_RINvNtNtCsgOJgR1uYSK8_14horizon_client4game3tnt15tnt_blast_ownerNCNvMB2_NtB4_4Game15set_blast_owner0NCB12_s_0EB6_"
+        fitted, _ = self.fit(recording(function(old)), {"horizon_client": {"gOJgR1uYSK8": "lib"}})
+        self.assertEqual(set(fitted), {(now, "11")})
+
     def test_a_type_whose_name_looks_like_a_crate_is_no_crate(self):
         name = f"_RNvXs_NtCs{CLIENT}_4game5machoNtB4_6CsSlotNtNtCs{CORE}_4core3fmt7Display3fmt"
         fitted, _ = self.fit(recording(function(name)), {"game": {CLIENT_NOW: "lib"}})
