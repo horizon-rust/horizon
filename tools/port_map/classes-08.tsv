@@ -106,7 +106,7 @@ CopyComponentsFunction.Builder	skip:java		builder (build, exclude, include)
 CopyCustomDataFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	gap: context provider only, command storage is unavailable to loot
 CopyCustomDataFunction.copyData	skip:java		builder factory
 CopyCustomDataFunction.Builder.copy	skip:java		builder
-CopyCustomDataFunction.CopyOperation.apply	port	crates/horizon-world/src/loot.rs::apply_copy_ops	gap: replace, append and merge on supported NBT paths, no array element paths
+CopyCustomDataFunction.CopyOperation.apply	port	crates/horizon-world/src/loot.rs::apply_copy_ops	gap: no array element paths, APPEND misses empty wildcard targets and grows an indexed list at its length
 CopyNameFunction.run	missing		minor: no vanilla loot table uses copy_name
 EnchantedCountIncreaseFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	enchanted_count_increase arm
 EnchantedCountIncreaseFunction.Builder.build	skip:java		builder
