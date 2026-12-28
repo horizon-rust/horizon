@@ -59,6 +59,8 @@ pub(crate) struct FragmentGlue<'a> {
     pub prelude: &'a str,
     /// A GLSL expression of the vanilla colour `hz_color`.
     pub color: &'a str,
+    /// True if the target already stores texels in GL's bottom-to-top row order.
+    pub bottom_up: bool,
 }
 
 /// The height of a fragment stage's target, for GL's window space: the pack's own
@@ -972,10 +974,13 @@ fn rewrite(
                 return Err("no colour output".into());
             }
             let pack = rename_main(&out[pack_start..]);
-            let gl = gl_window_space(&pack).unwrap_or_else(|| GlWindow {
-                code: pack,
-                ..Default::default()
-            });
+            let gl = (!glue.bottom_up)
+                .then(|| gl_window_space(&pack))
+                .flatten()
+                .unwrap_or_else(|| GlWindow {
+                    code: pack,
+                    ..Default::default()
+                });
             let (before, pack, after) = (gl.before, gl.code, gl.after);
             let mut code = format!("{}{before}{pack}{after}", &out[..pack_start]);
             writeln!(
@@ -1616,6 +1621,7 @@ mod tests {
         let output = FragmentGlue {
             prelude: "",
             color: "hz_color",
+            bottom_up: false,
         };
         for defines in [&["PER_FACE_LIGHTING"][..], &[]] {
             translate_core_mapped(
