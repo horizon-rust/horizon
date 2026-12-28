@@ -592,6 +592,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let below_state = self.below_state(pos);
                 // Ask for the actual candidate, which can be a sapling rather than the item.
                 let state = if b.is_block(below_state, n.bamboo_sapling) {
+                    if !self.signals().can_grow_bamboo_sapling(below(pos)) {
+                        return Some(None);
+                    }
                     table.set_int(default, p.age, 0)
                 } else if b.is_block(below_state, n.bamboo) {
                     let age = if table.int(below_state, p.age) > 0 {

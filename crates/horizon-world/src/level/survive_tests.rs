@@ -7,6 +7,8 @@ use super::*;
 struct Soil {
     inner: TestLevel,
     soil: Option<(BlockStateId, BlockStateId, BlockPos, bool)>,
+    /// A second plant the same planter always lets stand.
+    also_supports: Option<(BlockStateId, BlockStateId, BlockPos)>,
     /// A plant and the one state its own `mayPlaceOn` allows.
     plant: Option<(BlockStateId, BlockStateId)>,
 }
@@ -41,7 +43,9 @@ impl LevelAccess for Soil {
         ground_pos: BlockPos,
         sustains: &mut Option<bool>,
     ) {
-        if let Some((plant, soil, pos, answer)) = self.soil
+        if self.also_supports == Some((state, ground, ground_pos)) {
+            *sustains = Some(true);
+        } else if let Some((plant, soil, pos, answer)) = self.soil
             && (state, ground, ground_pos) == (plant, soil, pos)
         {
             *sustains = Some(answer);
@@ -66,6 +70,7 @@ impl Soil {
         Self {
             inner: TestLevel::new(b),
             soil: None,
+            also_supports: None,
             plant: None,
         }
     }
@@ -229,6 +234,26 @@ fn special_plants_obey_the_soil_without_losing_their_other_guards() {
     assert!(survives(&level, cactus));
 }
 
+fn bamboo_on(pos: BlockPos) -> PlaceContext {
+    PlaceContext {
+        clicked_pos: pos,
+        face: Direction::Up,
+        hit: horizon_core::geometry::Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 1.0,
+            f64::from(pos.z) + 0.5,
+        ),
+        inside: false,
+        source: PlacementSource::Player {
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+        },
+        item: "minecraft:bamboo".into(),
+        can_use_game_master_blocks: false,
+    }
+}
+
 #[test]
 #[ignore = "daily"]
 fn bamboo_placement_uses_the_candidate_state_and_rechecks_when_the_soil_changes() {
@@ -245,19 +270,7 @@ fn bamboo_placement_uses_the_candidate_state_and_rechecks_when_the_soil_changes(
     let ground = BlockPos::new(4, 63, 4);
     let pos = ground.offset(0, 1, 0);
     let above = pos.offset(0, 1, 0);
-    let ctx = PlaceContext {
-        clicked_pos: ground,
-        face: Direction::Up,
-        hit: horizon_core::geometry::Vec3::new(4.5, 64.0, 4.5),
-        inside: false,
-        source: PlacementSource::Player {
-            yaw: 0.0,
-            pitch: 0.0,
-            sneaking: false,
-        },
-        item: "minecraft:bamboo".into(),
-        can_use_game_master_blocks: false,
-    };
+    let ctx = bamboo_on(ground);
     let placement = |level: &mut Soil, ticks: &mut Ticks| {
         b.state_for_placement(level, ticks, b.block(bamboo), &ctx)
     };
@@ -283,6 +296,73 @@ fn bamboo_placement_uses_the_candidate_state_and_rechecks_when_the_soil_changes(
     level.soil = Some((sapling, sand, ground, false));
     b.set_block(&mut level, &mut ticks, ground, sand, flags::UPDATE_ALL);
     assert_eq!(level.block_state(pos), b.air());
+}
+
+#[test]
+#[ignore = "daily"]
+fn bamboo_growth_needs_support_for_the_replacement_stalk() {
+    let f = fixture();
+    let b = &f.behaviours;
+    let state = |name: &str| f.registry.default_state(name).unwrap();
+    let sapling = state("minecraft:bamboo_sapling");
+    let stalk = state("minecraft:bamboo");
+    let sand = state("minecraft:sand");
+    let stone = state("minecraft:stone");
+    let ground = BlockPos::new(4, 63, 4);
+    let pos = ground.offset(0, 1, 0);
+    let above = pos.offset(0, 1, 0);
+    let mut level = Soil::new(b);
+    let mut ticks = Ticks::new(0);
+    ticks.add_empty_chunk(ChunkPos::new(0, 0)).unwrap();
+    level.set_raw(ground, sand);
+    level.also_supports = Some((sapling, sand, ground));
+    level.soil = Some((stalk, sand, ground, false));
+    assert!(matches!(
+        b.place_block(&mut level, &mut ticks, &bamboo_on(ground)),
+        PlaceOutcome::Placed { state, .. } if state == sapling
+    ));
+
+    // Neither growth nor placing another bamboo should leave a dangling upper block.
+    *level.random() = LegacyRandom::new(0);
+    b.random_tick(&mut level, &mut ticks, pos);
+    assert_eq!(level.block_state(pos), sapling);
+    assert_eq!(level.block_state(above), b.air());
+    assert!(!b.use_bone_meal(&mut level, &mut ticks, pos, Direction::Up, None, None));
+    assert_eq!(
+        b.place_block(&mut level, &mut ticks, &bamboo_on(pos)),
+        PlaceOutcome::Failed
+    );
+    assert_eq!(level.block_state(above), b.air());
+    // An independent shape update can come from a command or another block.
+    b.set_block(&mut level, &mut ticks, above, stalk, flags::UPDATE_ALL);
+    assert_eq!(level.block_state(above), stalk);
+    assert_eq!(level.block_state(pos), sapling);
+    level.set_raw(above, b.air());
+
+    // A grant for just the sapling on stone does not transfer to the stalk.
+    level.set_raw(ground, stone);
+    level.also_supports = Some((sapling, stone, ground));
+    level.soil = None;
+    assert!(!b.grow_crop(&mut level, &mut ticks, pos, None));
+    level.soil = Some((stalk, stone, ground, true));
+    assert!(
+        b.placement_preview(&mut level, &mut ticks, &bamboo_on(pos))
+            .is_some_and(|plan| plan.pos == above && plan.state == stalk)
+    );
+    assert!(b.grow_crop(&mut level, &mut ticks, pos, None));
+    assert_eq!(level.block_state(pos), stalk);
+    assert_eq!(b.block(level.block_state(above)), b.block(stalk));
+
+    // The same random tick grows an ordinary sapling without either soil answer.
+    level.set_raw(above, b.air());
+    level.set_raw(pos, sapling);
+    level.set_raw(ground, sand);
+    level.also_supports = None;
+    level.soil = None;
+    *level.random() = LegacyRandom::new(0);
+    b.random_tick(&mut level, &mut ticks, pos);
+    assert_eq!(level.block_state(pos), stalk);
+    assert_eq!(b.block(level.block_state(above)), b.block(stalk));
 }
 
 #[test]

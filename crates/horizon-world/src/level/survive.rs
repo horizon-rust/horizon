@@ -384,14 +384,34 @@ impl<L: LevelAccess + ?Sized> Signals<'_, L> {
         ground: BlockStateId,
         ground_pos: BlockPos,
     ) -> bool {
+        self.bamboo_soil_answer(state, ground, ground_pos)
+            .unwrap_or_else(|| self.b.in_set(ground, &self.b.tags.supports_bamboo))
+    }
+
+    fn bamboo_soil_answer(
+        &self,
+        state: BlockStateId,
+        ground: BlockStateId,
+        ground_pos: BlockPos,
+    ) -> Option<bool> {
         let b = self.b;
-        if !b.is_block(ground, b.named.bamboo)
-            && !b.is_block(ground, b.named.bamboo_sapling)
-            && let Some(answer) = self.soil_answer(state, ground, ground_pos)
-        {
-            return answer;
+        if b.is_block(ground, b.named.bamboo) || b.is_block(ground, b.named.bamboo_sapling) {
+            return None;
         }
-        b.in_set(ground, &b.tags.supports_bamboo)
+        self.soil_answer(state, ground, ground_pos)
+    }
+
+    /// Placing bamboo above a sapling turns its base into a default stalk. Check
+    /// that replacement before writing the upper block or consuming bone meal.
+    pub(super) fn can_grow_bamboo_sapling(&self, pos: BlockPos) -> bool {
+        let b = self.b;
+        let ground = self.below_state(pos);
+        let answer = |plant| self.bamboo_soil_answer(b.default_of(plant), ground, below(pos));
+        answer(b.named.bamboo).unwrap_or_else(|| {
+            // A sapling-only grant on nonstandard soil cannot support the stalk.
+            // With no answers vanilla leaves survival to the shape update.
+            b.in_set(ground, &b.tags.supports_bamboo) || answer(b.named.bamboo_sapling).is_none()
+        })
     }
 
     /// `VegetationBlock.mayPlaceOn` (virtual) for `state`'s block.

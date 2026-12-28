@@ -1397,7 +1397,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             self.set_block_and_update(grow, state);
         }
     }
+    /// `BambooSaplingBlock.growBamboo`.
     pub(crate) fn bamboo_sapling_grow(&mut self, pos: BlockPos) {
+        if !self.signals().can_grow_bamboo_sapling(pos) {
+            return;
+        }
         let b = self.b;
         let bamboo = b.default_of(b.named.bamboo);
         let state = b.table.set_text(bamboo, b.props.leaves, "small");
