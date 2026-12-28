@@ -193,6 +193,16 @@ impl StartupMenu {
             None => game.title = None,
         }
         game.pending_entry = self.pending.take();
+        // The player went elsewhere while the game loaded.
+        if !matches!(
+            game.pending_entry,
+            Some(PendingWorldEntry::Server {
+                quick_play: true,
+                ..
+            })
+        ) {
+            horizon_client::net::early_login::cancel();
+        }
         game.perf = std::mem::take(&mut self.perf);
         game.mod_jobs = std::mem::take(&mut self.mod_jobs);
         game.cursor = self.cursor;
