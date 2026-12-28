@@ -79,7 +79,8 @@ impl Historical {
         }
         self.requests += 1;
         let url = format!(
-            "https://raw.githubusercontent.com/horizon-rust/horizon/{commit}/{}",
+            "{}{commit}/{}",
+            horizon_addresses::GITHUB_RAW_REPO_PREFIX,
             file.path
         );
         let result = fetch(&url).and_then(|response| self.receive(response, stop));
