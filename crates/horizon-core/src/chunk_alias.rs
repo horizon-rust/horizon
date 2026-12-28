@@ -77,6 +77,14 @@ impl LevelAlias {
             alias.aliases_near(cx, cz, reach, &mut |[x, z]| out((x, z)));
         }
     }
+    /// The copy of a stored chunk nearest a block point. Keep the result in chunks so a
+    /// copy just beyond the last representable block cannot wrap onto the opposite edge.
+    #[inline]
+    pub fn nearest_chunk(&self, cx: i32, cz: i32, near: [f64; 2]) -> [i32; 2] {
+        self.0
+            .as_ref()
+            .map_or([cx, cz], |alias| alias.nearest(cx, cz, near))
+    }
     /// Block column (`x`, `z`) at its alias nearest the nearest of `near` (block points, such as
     /// the players): where something kept at a stored position acts on entities. Itself without
     /// an alias or points.
@@ -144,7 +152,7 @@ impl ChunkAlias for RepeatX {
         }
     }
     fn nearest(&self, cx: i32, cz: i32, near: [f64; 2]) -> [i32; 2] {
-        let (period, middle) = (f64::from(self.0 * 16), f64::from(cx * 16) + 8.0);
+        let (period, middle) = (f64::from(self.0) * 16.0, f64::from(cx) * 16.0 + 8.0);
         [
             cx + ((near[0] - middle) / period).round() as i32 * self.0,
             cz,
