@@ -2251,11 +2251,7 @@ mod tests {
         let saved = fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(saved.contains("settingsVersion:1\n"));
         // Simulate the previous build saving the profile without its new marker.
-        fs::write(
-            dir.join(FILE),
-            saved.replace("settingsVersion:1\n", ""),
-        )
-        .unwrap();
+        fs::write(dir.join(FILE), saved.replace("settingsVersion:1\n", "")).unwrap();
         assert_eq!(cache_choices(&Graphics::load(&dir)), expected);
         let _ = fs::remove_dir_all(&dir);
     }
