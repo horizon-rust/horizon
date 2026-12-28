@@ -64,6 +64,7 @@ fn a_servers_custom_enchantment_book_gives_an_anvil_result() {
 #[test]
 #[ignore = "daily"]
 fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
+    use horizon_client::menu::Input;
     use horizon_protocol::packets::{
         configuration::{RegistryTags, TagEntry, UpdateTags},
         play::{self, Clientbound as C},
@@ -108,8 +109,7 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
             .unwrap()
             .id("minecraft:stick")
             .unwrap();
-        // An anvil left open across the tag update: the sword previews under
-        // the prepared table, then the packet alone must refresh it away.
+        // The sword already has an offer when the tags change.
         let mut book = ItemStack::new("minecraft:enchanted_book", 1);
         book.set_crafting_enchantments(vec![("minecraft:sharpness".into(), 1)]);
         let mut station = Station::new(Kind::Anvil, [0, 64, 0]);
@@ -128,8 +128,24 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
             }],
         }))
         .unwrap();
-        // No explicit station_changed: installing the tags refreshed it.
-        assert!(game.station.as_ref().unwrap().result.is_none());
+        // `ClientPacketListener.handleUpdateTags` leaves the existing offer
+        // alone. Moving an unrelated stack must not invalidate it either.
+        assert!(game.station.as_ref().unwrap().result.is_some());
+        *game.slot_mut(9) = Some(ItemStack::new("minecraft:stone", 1));
+        assert!(game.click_open_inventory(Some(9), 0, Input::Pickup));
+        assert!(game.click_open_inventory(Some(10), 0, Input::Pickup));
+        let station = game.station.as_ref().unwrap();
+        assert_eq!(station.anvil.cost, 1);
+        assert!(station.result.is_some());
+
+        // Replacing the same book runs `ItemCombinerMenu.slotsChanged`
+        // against the new tags. The sword is no longer eligible.
+        for _ in 0..2 {
+            assert!(game.click_open_inventory(Some(super::super::INPUT + 1), 0, Input::Pickup));
+        }
+        let station = game.station.as_ref().unwrap();
+        assert!(station.inputs[1].is_some());
+        assert!(station.result.is_none());
 
         let preview = |game: &mut Game<'_>, item: &str| {
             let mut book = ItemStack::new("minecraft:enchanted_book", 1);

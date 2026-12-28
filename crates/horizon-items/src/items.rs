@@ -1031,6 +1031,19 @@ impl Items {
         overlay: &PackOverlay,
         defaults: &ItemDefaults,
     ) -> Result<Self> {
+        Self::load_with_enchantments(root, registry, facts, overlay, defaults, None)
+    }
+
+    /// `MinecraftServer.reloadResources` rebinds tags on the world's existing
+    /// enchantments. The component and recipe codecs must see the same entries.
+    pub fn load_with_enchantments(
+        root: &Path,
+        registry: &BlockRegistry,
+        facts: &BlockFacts,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+        kept: Option<&crate::enchant::Enchantments>,
+    ) -> Result<Self> {
         let mut block_for_item: HashMap<&str, BlockStateId> = HashMap::new();
         for (i, s) in facts.states.iter().enumerate() {
             let default = registry.default_state(&s.name);
@@ -1074,7 +1087,7 @@ impl Items {
                 block_for_item.entry(item).or_insert(state);
             }
         }
-        let mut items = Self::load_with(root, &block_for_item, overlay, defaults)?;
+        let mut items = Self::load_with(root, &block_for_item, overlay, defaults, kept)?;
         items.block_items = Arc::new(
             facts
                 .states
@@ -1110,7 +1123,7 @@ impl Items {
     /// Every item's defaults, tags and block-to-item identities, without
     /// placement state ids (for headless tools that never place blocks).
     pub fn catalog(root: &Path, overlay: &PackOverlay, defaults: &ItemDefaults) -> Result<Self> {
-        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults)?;
+        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults, None)?;
         items.block_items = Arc::new(ingredient_defaults::block_items(root)?);
         ingredient_defaults::load_component_damage_registry(root, overlay, &mut items)?;
         Ok(items)
@@ -1123,7 +1136,7 @@ impl Items {
         defaults: &ItemDefaults,
         damage: horizon_client_core::registries::RegistryIds,
     ) -> Result<Self> {
-        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults)?;
+        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults, None)?;
         items.block_items = Arc::new(ingredient_defaults::block_items(root)?);
         Arc::make_mut(&mut items.component_registry)
             .by_registry
@@ -1135,6 +1148,7 @@ impl Items {
         block_for_item: &HashMap<&str, BlockStateId>,
         overlay: &PackOverlay,
         defaults: &ItemDefaults,
+        kept: Option<&crate::enchant::Enchantments>,
     ) -> Result<Self> {
         let entity_tag_order = load_tag_lists(root, "entity_type", overlay)?;
         let entity_tags = tag_sets(&entity_tag_order);
@@ -1401,8 +1415,8 @@ impl Items {
             horizon_world::loot::load_global_loot_modifiers(root, overlay, &loot);
         let predicates = horizon_world::loot::load_predicates(root, overlay)?;
         let registry_order = registry_order(root, &order);
-        let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
-            root, overlay, defaults,
+        let enchantments = Arc::new(crate::enchant::Enchantments::load_with_kept(
+            root, overlay, defaults, kept,
         )?);
         let stew_holders = Arc::new(crate::flowers::SuspiciousStewHolders::load(root)?);
         let mut table = Self {

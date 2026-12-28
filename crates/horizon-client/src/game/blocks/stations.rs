@@ -720,16 +720,6 @@ impl Game<'_> {
         }
         s.result = result;
     }
-    /// The server's tags changed under an open anvil (`/reload`): its preview
-    /// follows the received tags at once, not on the next input change. The
-    /// cached `AnvilUpdateEvent` answer was computed under the old tags, so
-    /// forget it or unchanged inputs would restore the stale result.
-    pub(super) fn refresh_open_anvil(&mut self) {
-        if let Some(s) = self.station.as_mut().filter(|s| s.kind == Kind::Anvil) {
-            s.anvil_answer = None;
-            self.station_changed();
-        }
-    }
     /// `slotsChanged` / `createResult` for the open station.
     pub(super) fn station_changed(&mut self) {
         let Some(mut s) = self.station.take() else {
@@ -1094,7 +1084,7 @@ impl Game<'_> {
     /// server does it.
     pub(super) fn combiner_session_end(
         &mut self,
-        menu: &horizon_client::menu::Menu,
+        menu: &mut horizon_client::menu::Menu,
         predicting: bool,
     ) {
         let Some(s) = self.station.as_mut() else {
@@ -1107,7 +1097,11 @@ impl Game<'_> {
             s.anvil.only_renaming = menu.anvil.only_renaming;
             s.anvil.result = s.result.clone();
         }
-        self.station_after_input();
+        // `ItemCombinerMenu.slotsChanged`: changing a player slot does not
+        // recreate the anvil result, even if a reload changed its eligibility.
+        if kind != Kind::Anvil || menu.anvil_created() {
+            self.station_after_input();
+        }
         if !menu.combined || predicting {
             return;
         }

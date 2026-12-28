@@ -255,8 +255,43 @@ fn vanilla_providers() -> HashMap<String, EnchantmentProvider> {
         ),
     ])
 }
+/// `RegistryDataLoader.WORLD_REGISTRIES`: the entries selected at world open.
+/// Keep their named holder sets so a reload can bind exclusive sets and
+/// provider pools to new tags without reading replacement definitions.
+#[derive(Default)]
+struct Definitions {
+    entries: BTreeMap<String, Value>,
+    providers: HashMap<String, Value>,
+}
+
+impl Definitions {
+    fn load(
+        root: &Path,
+        overlay: &horizon_world::loot::PackOverlay,
+        defaults: &horizon_world::item_defaults::ItemDefaults,
+    ) -> crate::Result<Self> {
+        // The registry lists entries sorted by id, like the data-pack loader.
+        let mut files: BTreeMap<String, Value> =
+            crate::items::data_files(root, "enchantment", overlay)
+                .into_iter()
+                .collect();
+        if files.values().any(HolderSetBinding::needed) {
+            let binding =
+                HolderSetBinding::load(root, overlay, defaults, files.keys().cloned().collect())?;
+            for (id, value) in &mut files {
+                binding.bind(id, value)?;
+            }
+        }
+        Ok(Self {
+            entries: files,
+            providers: crate::items::data_files(root, "enchantment_provider", overlay),
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct Enchantments {
+    definitions: Arc<Definitions>,
     pub list: Vec<Enchantment>,
     index: HashMap<Arc<str>, usize>,
     custom_damage: HashMap<Arc<str>, Vec<DamageValueEffect>>,
@@ -276,6 +311,7 @@ pub struct Enchantments {
 impl Default for Enchantments {
     fn default() -> Self {
         Self {
+            definitions: Default::default(),
             list: Vec::new(),
             index: HashMap::new(),
             custom_damage: HashMap::new(),
@@ -507,6 +543,15 @@ impl Enchantments {
         overlay: &horizon_world::loot::PackOverlay,
         defaults: &horizon_world::item_defaults::ItemDefaults,
     ) -> crate::Result<Self> {
+        Self::load_with_kept(root, overlay, defaults, None)
+    }
+
+    pub(crate) fn load_with_kept(
+        root: &Path,
+        overlay: &horizon_world::loot::PackOverlay,
+        defaults: &horizon_world::item_defaults::ItemDefaults,
+        kept: Option<&Self>,
+    ) -> crate::Result<Self> {
         let data = root.join("data/minecraft");
         let namespaces = other_namespaces(root);
         let tags: HashMap<String, Vec<Arc<str>>> =
@@ -535,18 +580,10 @@ impl Enchantments {
             // Small tools/fixtures may not carry the prepared catalog.
             Err(_) => unordered(read_tag_dir(&data, "damage_type", overlay)),
         };
-        // The registry lists entries sorted by id, like the data-pack loader.
-        let mut files: BTreeMap<String, Value> =
-            crate::items::data_files(root, "enchantment", overlay)
-                .into_iter()
-                .collect();
-        if files.values().any(HolderSetBinding::needed) {
-            let binding =
-                HolderSetBinding::load(root, overlay, defaults, files.keys().cloned().collect())?;
-            for (id, value) in &mut files {
-                binding.bind(id, value)?;
-            }
-        }
+        let definitions = match kept {
+            Some(open) => open.definitions.clone(),
+            None => Arc::new(Definitions::load(root, overlay, defaults)?),
+        };
         let read_lang = |path: &Path| {
             let mut map = HashMap::new();
             if let Ok(b) = horizon_core::prepared_files::read(path) {
@@ -587,7 +624,8 @@ impl Enchantments {
             }
         }
         let mut custom_damage = HashMap::new();
-        let list = files
+        let list = definitions
+            .entries
             .iter()
             .filter_map(|(id, v)| {
                 match resolve_damage_effects(
@@ -633,12 +671,13 @@ impl Enchantments {
         // `enchantment_provider` files over vanilla's code registrations,
         // their holder sets resolved against the tags loaded above.
         let mut providers = vanilla_providers();
-        for (id, v) in crate::items::data_files(root, "enchantment_provider", overlay) {
-            if let Some(provider) = parse_provider(&v, &tags) {
-                providers.insert(id, provider);
+        for (id, v) in &definitions.providers {
+            if let Some(provider) = parse_provider(v, &tags) {
+                providers.insert(id.clone(), provider);
             }
         }
         Ok(Self {
+            definitions,
             list,
             index,
             custom_damage,
@@ -2739,6 +2778,7 @@ pub mod tests {
             );
         }
         Enchantments {
+            definitions: Default::default(),
             list,
             index,
             custom_damage: HashMap::new(),

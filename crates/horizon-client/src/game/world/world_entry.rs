@@ -801,12 +801,16 @@ impl Game<'_> {
             let mut items = if let Some(rest) = shared {
                 (*rest.items).clone()
             } else {
-                Items::load(
+                Items::load_with_enchantments(
                     root,
                     self.pack.assets.registry,
                     self.res.facts(),
                     &overlay,
                     self.res.item_defaults(),
+                    self.world_tables
+                        .as_ref()
+                        .filter(|_| reload)
+                        .map(|tables| tables.items.enchantments.as_ref()),
                 )?
             };
             class_tags::install(&mut items, self.res.facts());
