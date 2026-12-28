@@ -1447,12 +1447,19 @@ impl Graphics {
                 _ => {}
             }
         }
-        // Before the block entity caches were on by default, a saved file wrote each cache's
-        // off value. A file without the version marker is migrated once; files saved since then
-        // keep an explicit off.
-        if settings_version < 1 {
+        // Before #27261 the six model caches defaulted off and sign text stayed on. Only that
+        // complete legacy default pattern is migrated; mixed or explicitly all-off profiles keep
+        // their choices, even when an older build removed the version marker on a downgrade.
+        if settings_version < 1
+            && !g.cache_shulker_boxes
+            && g.cache_signs
+            && !g.cache_decorated_pots
+            && !g.cache_bells
+            && !g.cache_chests
+            && !g.cache_banners
+            && !g.cache_copper_golem_statues
+        {
             g.cache_shulker_boxes = true;
-            g.cache_signs = true;
             g.cache_decorated_pots = true;
             g.cache_bells = true;
             g.cache_chests = true;
@@ -2142,25 +2149,115 @@ mod tests {
             ),
             Graphics::default()
         );
-        // An old file saved the block entity caches as off before they became on by default:
-        // it loads as the current default and the next save marks the migration done. A file
-        // saved after the migration keeps an explicit off.
-        let old = Graphics::parse(
-            "blockEntityCache:false\nblockEntityCacheShulkerBoxes:false\nblockEntityCacheChests:false\n",
-        );
-        assert!(old.cache_shulker_boxes);
-        assert!(old.cache_chests);
-        assert!(old.cache_signs && old.cache_bells && old.cache_banners);
-        assert!(old.cache_decorated_pots && old.cache_copper_golem_statues);
-        let saved = old.serialize();
-        assert!(saved.contains("settingsVersion:1"));
-        assert_eq!(Graphics::parse(&saved), old);
-        let current = Graphics::parse(&saved.replace(
-            "blockEntityCacheChests:true",
-            "blockEntityCacheChests:false",
+    }
+
+    fn cache_choices(g: &Graphics) -> [bool; 7] {
+        [
+            g.cache_shulker_boxes,
+            g.cache_signs,
+            g.cache_decorated_pots,
+            g.cache_bells,
+            g.cache_chests,
+            g.cache_banners,
+            g.cache_copper_golem_statues,
+        ]
+    }
+
+    #[test]
+    fn block_entity_cache_migration_preserves_explicit_choices() {
+        let legacy = Graphics::parse(concat!(
+            "blockEntityCacheShulkerBoxes:false\n",
+            "blockEntityCacheSigns:true\n",
+            "blockEntityCacheDecoratedPots:false\n",
+            "blockEntityCacheBells:false\n",
+            "blockEntityCacheChests:false\n",
+            "blockEntityCacheBanners:false\n",
+            "blockEntityCacheCopperGolemStatues:false\n",
         ));
-        assert!(!current.cache_chests);
-        assert!(current.cache_signs);
+        assert_eq!(cache_choices(&legacy), [true; 7]);
+        let saved = legacy.serialize();
+        assert!(saved.starts_with("settingsVersion:1\n"));
+        assert_eq!(Graphics::parse(&saved), legacy);
+
+        let one_off = Graphics::parse("blockEntityCacheChests:false\n");
+        assert_eq!(
+            cache_choices(&one_off),
+            [true, true, true, true, false, true, true]
+        );
+
+        let mixed = Graphics::parse(concat!(
+            "blockEntityCacheShulkerBoxes:false\n",
+            "blockEntityCacheSigns:true\n",
+            "blockEntityCacheDecoratedPots:true\n",
+            "blockEntityCacheBells:false\n",
+            "blockEntityCacheChests:true\n",
+            "blockEntityCacheBanners:false\n",
+            "blockEntityCacheCopperGolemStatues:true\n",
+        ));
+        let expected = [false, true, true, false, true, false, true];
+        assert_eq!(cache_choices(&mixed), expected);
+        let versioned = mixed.serialize();
+        assert_eq!(cache_choices(&Graphics::parse(&versioned)), expected);
+        // The previous build drops the marker when it saves a versioned profile.
+        let downgraded = versioned.replace("settingsVersion:1\n", "");
+        assert_eq!(cache_choices(&Graphics::parse(&downgraded)), expected);
+
+        let all_off = Graphics::parse(concat!(
+            "blockEntityCacheShulkerBoxes:false\n",
+            "blockEntityCacheSigns:false\n",
+            "blockEntityCacheDecoratedPots:false\n",
+            "blockEntityCacheBells:false\n",
+            "blockEntityCacheChests:false\n",
+            "blockEntityCacheBanners:false\n",
+            "blockEntityCacheCopperGolemStatues:false\n",
+        ));
+        assert_eq!(cache_choices(&all_off), [false; 7]);
+    }
+
+    #[test]
+    fn block_entity_cache_migration_round_trips_through_the_file() {
+        let dir = scratch("block-entity-cache-migration");
+        fs::write(
+            dir.join(FILE),
+            concat!(
+                "blockEntityCacheShulkerBoxes:false\n",
+                "blockEntityCacheSigns:true\n",
+                "blockEntityCacheDecoratedPots:false\n",
+                "blockEntityCacheBells:false\n",
+                "blockEntityCacheChests:false\n",
+                "blockEntityCacheBanners:false\n",
+                "blockEntityCacheCopperGolemStatues:false\n",
+            ),
+        )
+        .unwrap();
+        let loaded = Graphics::load(&dir);
+        assert_eq!(cache_choices(&loaded), [true; 7]);
+        loaded.try_save(&dir).unwrap();
+        let saved = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(saved.starts_with("settingsVersion:1\n"));
+        assert_eq!(cache_choices(&Graphics::load(&dir)), [true; 7]);
+
+        let mut mixed = Graphics::load(&dir);
+        mixed.cache_shulker_boxes = false;
+        mixed.cache_signs = true;
+        mixed.cache_decorated_pots = true;
+        mixed.cache_bells = false;
+        mixed.cache_chests = true;
+        mixed.cache_banners = false;
+        mixed.cache_copper_golem_statues = true;
+        mixed.try_save(&dir).unwrap();
+        let expected = [false, true, true, false, true, false, true];
+        assert_eq!(cache_choices(&Graphics::load(&dir)), expected);
+        let saved = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(saved.contains("settingsVersion:1\n"));
+        // Simulate the previous build saving the profile without its new marker.
+        fs::write(
+            dir.join(FILE),
+            saved.replace("settingsVersion:1\n", ""),
+        )
+        .unwrap();
+        assert_eq!(cache_choices(&Graphics::load(&dir)), expected);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
