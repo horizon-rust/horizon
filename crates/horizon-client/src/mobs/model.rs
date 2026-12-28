@@ -339,12 +339,16 @@ impl Part {
     /// and the identity pose, so unbent it draws as before. Only the underlying player model closes
     /// both cut ends, hidden inside the box until it bends. A second child (`Limb::filler`) holds
     /// the sides of a band about the joint, at a zero scale until a bend opens a gap for it to
-    /// fill. Armour (a part without a sleeve, trouser leg or jacket) gets neither caps nor a band.
+    /// fill. Armour gets neither caps nor a band, even when it has empty outer layer parts.
     /// Its texture can stop short of the joint, leaving a copied end floating below the sleeve.
     pub fn split_limbs(&mut self) {
         for limb in &LIMBS {
             if let Some(part) = self.find_mut(limb.part) {
-                let body = part.children.iter().any(|c| c.name == limb.overlay);
+                // Vanilla armour keeps the sleeve, pants and jacket names with no polygons.
+                let body = part
+                    .children
+                    .iter()
+                    .any(|c| c.name == limb.overlay && !c.polygons.is_empty());
                 part.split_at_joint(limb, body.then_some(limb.filler), true);
                 if let Some(overlay) = part.find_mut(limb.overlay) {
                     overlay.split_at_joint(limb, Some(limb.filler_overlay), false);
@@ -604,24 +608,38 @@ mod limb_tests {
 
     #[test]
     fn split_armour_keeps_only_the_original_end_faces() {
-        for (name, half, lo, hi) in [
-            ("right_arm", "right_forearm", [-4., -3., -3.], [2., 11., 3.]),
-            ("left_arm", "left_forearm", [-2., -3., -3.], [3., 11., 3.]),
-            ("right_leg", "right_shin", [-3., -1., -3.], [3., 13., 3.]),
-            ("body", "chest", [-5., -1., -3.], [5., 13., 3.]),
+        for (limb, lo, hi) in [
+            (&LIMBS[0], [-4., -3., -3.], [2., 11., 3.]),
+            (&LIMBS[1], [-2., -3., -3.], [3., 11., 3.]),
+            (&LIMBS[2], [-3., -1., -3.], [3., 13., 3.]),
+            (&LIMBS[4], [-5., -1., -3.], [5., 13., 3.]),
         ] {
-            let mut armour = cube(name, lo, hi, Vec::new());
-            armour.split_limbs();
-            let turned = armour.children.iter().find(|c| c.name == half).unwrap();
-            let mut ends: Vec<_> = armour
-                .polygons
-                .iter()
-                .chain(&turned.polygons)
-                .filter(|p| p.normal[1] != 0.0)
-                .map(|p| p.vertices[0][1])
-                .collect();
-            ends.sort_by(f32::total_cmp);
-            assert_eq!(ends, [lo[1], hi[1]], "{name}");
+            let empty = Part {
+                name: limb.overlay.into(),
+                pose: IDENTITY,
+                polygons: Vec::new(),
+                children: Vec::new(),
+            };
+            for children in [Vec::new(), vec![empty]] {
+                let mut armour = cube(limb.part, lo, hi, children);
+                armour.split_limbs();
+                let turned = armour
+                    .children
+                    .iter()
+                    .find(|c| c.name == limb.half)
+                    .unwrap();
+                let mut ends: Vec<_> = armour
+                    .polygons
+                    .iter()
+                    .chain(&turned.polygons)
+                    .filter(|p| p.normal[1] != 0.0)
+                    .map(|p| p.vertices[0][1])
+                    .collect();
+                ends.sort_by(f32::total_cmp);
+                assert_eq!(ends, [lo[1], hi[1]], "{}", limb.part);
+                assert!(!armour.has_part(limb.filler));
+                assert!(!armour.has_part(limb.filler_overlay));
+            }
         }
     }
 
