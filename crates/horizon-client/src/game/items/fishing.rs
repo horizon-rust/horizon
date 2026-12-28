@@ -853,18 +853,29 @@ impl Game<'_> {
                 .find(|dim| dim.key() == key);
             origin
                 .and_then(|dim| {
-                    self.in_guest_level(dim.id().into(), |game, _| {
-                        Some(game.retrieve_hook_extracted(rod, &mut hook))
+                    self.in_guest_level(dim.id().into(), |game, home| {
+                        // The list holds the players of the owner's level.
+                        let targets = std::mem::take(&mut game.creatures.hook_targets);
+                        game.refresh_hook_targets();
+                        let damage = game.retrieve_hook_extracted(rod, &mut hook, home);
+                        game.creatures.hook_targets = targets;
+                        Some(damage)
                     })
                 })
                 .unwrap_or(0)
         } else {
-            self.retrieve_hook_extracted(rod, &mut hook)
+            self.retrieve_hook_extracted(rod, &mut hook, self.dim)
         };
         self.hook.retire_extracted(id, join);
         damage
     }
-    fn retrieve_hook_extracted(&mut self, rod: &ItemStack, hook: &mut Hook) -> u32 {
+    /// Runs in the hook's level. `home` is the owner's.
+    fn retrieve_hook_extracted(
+        &mut self,
+        rod: &ItemStack,
+        hook: &mut Hook,
+        home: super::Dim,
+    ) -> u32 {
         let Some(p) = self.player.as_ref() else {
             return 0;
         };
@@ -1010,12 +1021,8 @@ impl Game<'_> {
                 // would split it and draw a merge id from the level random.
                 // The catch spawns by the hook, but the orb is in owner.level().
                 let pos = [owner.x, owner.y + 0.5, owner.z + 0.5];
-                if let Some(guest) = self
-                    .lan_acting
-                    .and_then(|conn| self.lan.as_ref()?.hub.guest(conn))
-                    && guest.dimension != self.dim.id()
-                {
-                    self.in_guest_level(guest.dimension, |game, _| {
+                if home != self.dim {
+                    self.in_guest_level(home.id().into(), |game, _| {
                         game.add_orb(pos, xp);
                         Some(())
                     });
