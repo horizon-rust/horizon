@@ -49,11 +49,19 @@ fn moving_camera_keeps_the_exact_walk_through_edits_and_frustum_crossings() {
         let radius = if frame < 55 { 16 } else { 12 };
         let graph = (frame >= 32).then_some(17);
         let reach = |k: SectionKey| graph.is_none() || (k.0 + k.1 + k.2).rem_euclid(3) != 0;
-        got.clear();
         expected.clear();
-        r.walk_camera(camera, radius, &view, graph, reach, &mut got);
         r.visible(camera, radius, &view, reach, |_, _| false, &mut expected);
-        assert_eq!(got, expected, "frame {frame}");
+        // Stop before edits and changes of view, and mid-flight before a small
+        // step that can bring previously rejected fringe sections into view.
+        let repeats = match frame {
+            4 | 11 | 19 | 25 | 31 | 49 | 54 | 63 | 81 | 106 | 111 => 5,
+            _ => 1,
+        };
+        for repeat in 0..repeats {
+            got.clear();
+            r.walk_camera(camera, radius, &view, graph, reach, &mut got);
+            assert_eq!(got, expected, "frame {frame}, repeat {repeat}");
+        }
     }
 }
 

@@ -477,10 +477,20 @@ impl<T> Resident<T> {
 #[derive(Default)]
 struct Flight {
     key: Option<FlightKey>,
-    region: Option<[DVec3; 2]>,
+    region: FlightRegion,
     candidates: Vec<Visible>,
     /// For each candidate slot: the column to retest, or ALWAYS for the interior.
     edges: Vec<u32>,
+}
+
+#[derive(Default)]
+enum FlightRegion {
+    #[default]
+    Empty,
+    /// Sorted candidates for the box, with distances last computed at `camera`.
+    Moving { lo: DVec3, hi: DVec3, camera: DVec3 },
+    /// The candidates are now the exact visible list, including the fringe tests.
+    Still(DVec3),
 }
 
 const ALWAYS: u32 = u32::MAX;
@@ -517,20 +527,31 @@ impl<T> Resident<T> {
         // walk. Only build candidates once two consecutive frames share the same key.
         if self.flight.key.as_ref() != Some(&key) || !camera.is_finite() {
             self.flight.key = Some(key);
-            self.flight.region = None;
+            self.flight.region = FlightRegion::Empty;
             return self.visible(camera, radius, view, reachable, |_, _| false, out);
         }
         let flight = &mut self.flight;
-        let fresh = !flight
-            .region
-            .is_some_and(|[lo, hi]| camera.cmpge(lo).all() && camera.cmple(hi).all());
+        let (fresh, stopped) = match &mut flight.region {
+            FlightRegion::Still(at) if *at == camera => {
+                out.extend_from_slice(&flight.candidates);
+                return;
+            }
+            FlightRegion::Moving { lo, hi, camera: at }
+                if camera.cmpge(*lo).all() && camera.cmple(*hi).all() =>
+            {
+                let stopped = *at == camera;
+                *at = camera;
+                (false, stopped)
+            }
+            _ => (true, false),
+        };
         let min_y = self.min_y;
         if fresh {
             // For any camera in [lo, hi], origins lie between those evaluated at
             // hi and lo respectively, including the exact f64 -> f32 rounding.
             let lo = camera - DVec3::splat(2.0);
             let hi = camera + DVec3::splat(2.0);
-            flight.region = Some([lo, hi]);
+            flight.region = FlightRegion::Moving { lo, hi, camera };
             flight.candidates.clear();
             flight.edges.resize(self.items.len(), ALWAYS);
 
@@ -631,16 +652,18 @@ impl<T> Resident<T> {
                 }
             }
         }
-        for v in &mut flight.candidates {
-            let p = origin(v.key, min_y, camera);
-            v.origin = p.as_vec3().to_array();
-            let d = p + DVec3::splat(8.0);
-            // Same addition order as walk_unsorted (XZ first), including ties.
-            v.distance = ((d.x * d.x + d.z * d.z) + d.y * d.y).to_bits();
-        }
         let list = &mut flight.candidates;
-        if fresh || !reorder_nearby(list) {
-            sort_visible(list);
+        if !stopped {
+            for v in &mut *list {
+                let p = origin(v.key, min_y, camera);
+                v.origin = p.as_vec3().to_array();
+                let d = p + DVec3::splat(8.0);
+                // Same addition order as walk_unsorted (XZ first), including ties.
+                v.distance = ((d.x * d.x + d.z * d.z) + d.y * d.y).to_bits();
+            }
+            if fresh || !reorder_nearby(list) {
+                sort_visible(list);
+            }
         }
         out.reserve(list.len());
         for (i, &v) in list.iter().enumerate() {
@@ -664,6 +687,12 @@ impl<T> Resident<T> {
                 }
             }
             out.push(v);
+        }
+        if stopped {
+            // Reuse the same allocation. Once the camera moves we must rebuild the
+            // wider candidate set, including sections just outside this exact view.
+            list.clone_from(out);
+            flight.region = FlightRegion::Still(camera);
         }
     }
 }
