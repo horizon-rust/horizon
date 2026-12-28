@@ -1878,6 +1878,21 @@ pub trait LevelsBackendMut {
         entity: Option<EntityRef>,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
     /// Side: server.
+    /// Roll a named table with the supplied [`LootRoll`] parameters. As with `roll_loot`, the
+    /// table's sequence or the level random advances and the split stacks are returned without
+    /// spawning drops. An omitted block state or block entity stays absent even at a loaded origin.
+    /// Returns `Ok(None)` before drawing for a missing table, an unavailable level, a stale handle,
+    /// invalid state, excessive NBT depth, non-finite origin or radius, or luck outside vanilla's
+    /// attribute range (-1024 through 1024). An invalid tool returns a stack error. An empty roll is
+    /// `Ok(Some(Vec::new()))`.
+    #[access(WorldOnly)]
+    fn level_roll_loot_with(
+        &mut self,
+        level: LevelRef,
+        table: &str,
+        roll: &LootRoll,
+    ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
+    /// Side: server.
     /// Send `ServerLevel.destroyBlockProgress` in this level: stages 0..9 show a crack,
     /// any other stage removes it. A machine uses a stable negative breaker id.
     /// Inside a transaction, notices wait for the root commit in call order; abort publishes

@@ -75,10 +75,8 @@ impl<R: RandomSource> LootContext<'_, R> {
             }
         }
     }
-    /// The context a mod's own loot kind sees in this engine: the block and
-    /// the tool it has, and a seed from the roll's random. The entity, the
-    /// damage, the player and the biome belong to the main loot engine's
-    /// rolls; they are None here (docs/modding/src/how-to/native-mods.md).
+    /// The context a mod's own loot kind sees in this engine, including a
+    /// captured THIS_ENTITY when this roll has its predicate facts.
     pub(super) fn native_loot_context(
         &self,
         random: &mut R,
@@ -86,7 +84,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         horizon_world::loot::LootContext {
             queried_table_id: self.query.id(),
             queried_stack: self.query.queried_stack.clone(),
-            entity: None,
+            entity: self.target.map(|(entity, _)| entity),
             damage: None,
             player: None,
             block: (!self.block.is_empty()).then_some(self.block),

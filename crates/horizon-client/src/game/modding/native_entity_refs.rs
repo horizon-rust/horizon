@@ -17,6 +17,8 @@ mod display_query_tests;
 pub(in crate::game) mod dragon_parts_table;
 #[path = "native_entity_refs/dragon_query.rs"]
 mod dragon_query;
+#[path = "native_entity_refs/roll_loot.rs"]
+mod roll_loot;
 #[cfg(test)]
 #[path = "native_entity_refs/roll_loot_tests.rs"]
 mod roll_loot_tests;
@@ -643,49 +645,6 @@ impl Game<'_> {
         let mut drops =
             self.with_level(|_, level, _| level.block_drops_of(at, state, tool, entity));
         self.search_drop_maps(&mut drops, Some(pos.map(|v| f64::from(v) + 0.5)), false);
-        Some(drops)
-    }
-    /// One roll of the world's loot table `table` (`LootTable.getRandomItems`) with `origin` as
-    /// ORIGIN, `tool` as TOOL and `entity` as THIS_ENTITY when given: the context
-    /// `/loot … fish <table> <pos> <tool>` gives. It draws from the table's random sequence,
-    /// else the level random, and the stacks come split to their stack sizes. None for a
-    /// missing table, a stale handle or one of a parked level, a client, and an `entity` that
-    /// names nothing.
-    pub(super) fn level_roll_loot(
-        &mut self,
-        level: LevelRef,
-        table: &str,
-        origin: [f64; 3],
-        tool: Option<&ItemStack>,
-        entity: Option<EntityRef>,
-    ) -> Option<Vec<ItemStack>> {
-        if !self.is_logical_server()
-            || !self.level_handle_current(level)
-            || self.dim.key() != level.dimension()
-            || !world_items!(self).has_loot_table(table)
-        {
-            return None;
-        }
-        if let Some(entity) = entity {
-            self.native_entity_target(entity)?;
-        }
-        let place = self.loot_place_at(origin, None);
-        let mut drops = horizon_world::loot::with_native_loot_place(place, || {
-            let this_entity = entity.is_some();
-            match world_items!(self).loot_sequence(table) {
-                Some(sequence) => {
-                    let random = self.rand_sequences.get(&sequence, self.level.seed);
-                    world_items!(self).roll_loot_table(table, tool, this_entity, random)
-                }
-                None => world_items!(self).roll_loot_table(
-                    table,
-                    tool,
-                    this_entity,
-                    &mut self.world.random,
-                ),
-            }
-        })?;
-        self.search_drop_maps(&mut drops, Some(origin), false);
         Some(drops)
     }
     /// Set a block through Level.setBlock. Typed errors distinguish stale/unavailable
