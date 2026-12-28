@@ -6152,9 +6152,9 @@ impl Game<'_> {
                 .view_frustum
                 .as_ref()
                 .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-            for (pos, radius, strength) in casters {
+            for caster in casters {
                 if let Some(view) = shadow_view
-                    && !horizon_client::shadows::in_view(view, camera, pos, radius, strength)
+                    && !horizon_client::shadows::in_view(view, camera, &caster)
                 {
                     continue;
                 }
@@ -6172,9 +6172,7 @@ impl Game<'_> {
                     },
                     sprite,
                     camera,
-                    pos,
-                    radius,
-                    strength,
+                    &caster,
                     ambient,
                     darken,
                     &mut out,
