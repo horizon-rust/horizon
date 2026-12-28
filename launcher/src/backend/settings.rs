@@ -709,7 +709,37 @@ impl Settings {
 
     fn save_in(&self, dir: &Path) -> Result<(), String> {
         let _guard = Self::lock(dir)?;
-        self.write_locked(dir)
+        Self::write_locked(dir, self)
+    }
+
+    /// Refresh the selection older launchers read, under the same lock as a window save.
+    /// Write only the two selection fields so preferences from newer launchers survive.
+    /// An update uses the pre-download list to recognize a legacy follower.
+    pub(super) fn edit_selection(
+        before: Option<&[String]>,
+        change: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<(), String> {
+        let dir = data_dir();
+        let _guard = Self::lock(&dir)?;
+        let mut existing = None;
+        let mut saved = Self::read_checked(&dir.join("settings.json"), |text| {
+            let mut saved = Self::parse_checked(text)?;
+            let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)?;
+            if let Some(before) = before.filter(|_| !fields.contains_key("following")) {
+                saved.adopt_legacy_selection(before);
+            }
+            existing = Some(fields);
+            Ok(saved)
+        })?;
+        if !change(&mut saved) {
+            return Ok(());
+        }
+        let Some(mut fields) = existing else {
+            return Self::write_locked(&dir, &saved);
+        };
+        fields.insert("selected".into(), saved.selected.into());
+        fields.insert("following".into(), saved.following.into());
+        Self::write_locked(&dir, &fields)
     }
 
     /// Reads and edits the current settings under the same lock used to replace them.
@@ -729,7 +759,7 @@ impl Settings {
             Ok(settings)
         })?;
         if change(&mut settings)? {
-            settings.write_locked(dir)?;
+            Self::write_locked(dir, &settings)?;
         }
         Ok(settings)
     }
@@ -873,13 +903,13 @@ impl Settings {
         lock_update(&dir.join("settings.lock"))
     }
 
-    fn write_locked(&self, dir: &Path) -> Result<(), String> {
+    fn write_locked(dir: &Path, settings: &impl serde::Serialize) -> Result<(), String> {
         // A write that stops halfway leaves settings.json unreadable, and `load` answers
         // defaults for it: the file is replaced only once it is whole.
         let path = dir.join("settings.json");
         let tmp = dir.join(format!("settings.{}.tmp", std::process::id()));
         let json =
-            serde_json::to_vec_pretty(self).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::to_vec_pretty(settings).map_err(|e| format!("{}: {e}", path.display()))?;
         let written = write_owner_only(&tmp, &json).and_then(|()| fs::rename(&tmp, &path));
         if let Err(e) = written {
             let _ = fs::remove_file(&tmp);

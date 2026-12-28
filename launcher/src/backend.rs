@@ -4128,15 +4128,16 @@ pub fn remove_version(tag: &str) -> Result<(), String> {
 }
 
 fn refresh_selection_after_removal(tag: &str) -> Result<(), String> {
-    let mut settings = Settings::load_checked()?;
-    if [settings.selected.as_deref(), settings.following.as_deref()].contains(&Some(tag)) {
+    Settings::edit_selection(None, |settings| {
+        if ![settings.selected.as_deref(), settings.following.as_deref()].contains(&Some(tag)) {
+            return false;
+        }
         let newest =
             crate::nightly::latest_for(crate::instances::Channel::Nightly, &installed(), None);
         settings.selected = newest.clone();
         settings.following = newest;
-        settings.save()?;
-    }
-    Ok(())
+        true
+    })
 }
 
 /// How many of the newest managed versions of each kind stay installed by default.
@@ -4643,10 +4644,9 @@ fn install_tag_with(
             eprintln!("Could not mark updated Nightly {}: {e}", release.tag);
         }
     }
-    if as_update {
-        let mut settings = Settings::load_for_install(&before);
-        if downgrade.is_none()
-            && settings.apply_install(
+    if as_update && downgrade.is_none() {
+        Settings::edit_selection(Some(&before), |settings| {
+            settings.apply_install(
                 &release.tag,
                 &before,
                 &installed(),
@@ -4655,9 +4655,7 @@ fn install_tag_with(
                     instance: None,
                 },
             )
-        {
-            settings.save()?;
-        }
+        })?;
     } else if let Some(target) = target {
         crate::instances::finish_manual_install(&target, &release.tag)?;
     }
@@ -10424,6 +10422,77 @@ pub fn {f}("
             tags(&["v0.2.88", "v0.2.85", "v0.2.80"])
         );
         assert!(stale_versions(&installed, 9, &[], |_| false).is_empty());
+    }
+
+    #[test]
+    fn cli_update_keeps_the_settings_saved_during_download() {
+        const HERE: &str = "backend::tests::cli_update_keeps_the_settings_saved_during_download";
+        if std::env::var_os("HORIZON_TEST_CLI_UPDATE").is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--include-ignored", "--exact", HERE])
+                .env("HORIZON_TEST_CLI_UPDATE", "1")
+                .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
+                .env("HORIZON_HOME", root.path().join("game"))
+                .env(
+                    "HORIZON_LAUNCHER_LOCATION_FILE",
+                    root.path().join("location.json"),
+                )
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let path = data_dir().join("settings.json");
+        let update = |tag: &str, during: &str| {
+            let release = Release {
+                tag: tag.into(),
+                name: tag.into(),
+                body: String::new(),
+                date: String::new(),
+                time: String::new(),
+                asset: Some(("fixture".into(), 1)),
+                withdrawn: false,
+                prerelease: false,
+                nightly: None,
+                minecraft: None,
+            };
+            install_tag_with(
+                tag,
+                true,
+                || Ok(vec![release]),
+                |_| {
+                    let dir = version_dir(tag);
+                    fs::create_dir_all(&dir).unwrap();
+                    fs::write(dir.join(COMPLETE), "").unwrap();
+                    fs::write(&path, during).unwrap();
+                    Ok(())
+                },
+            )
+        };
+
+        let result = update("v0.2.96", "{");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        assert!(result.unwrap_err().contains("settings.json"));
+
+        let mut latest = serde_json::json!({
+            "selected": "v0.2.96", "prune_old_versions": false,
+            "game_args": "--changed", "future_preference": {"enabled": true}
+        });
+        update("v0.2.97", &latest.to_string()).unwrap();
+        latest["selected"] = "v0.2.97".into();
+        latest["following"] = "v0.2.97".into();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, latest);
+
+        let pick = r#"{"selected":"v0.2.96","following":null,"prune_old_versions":false}"#;
+        update("v0.2.98", pick).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), pick);
     }
 
     #[test]
