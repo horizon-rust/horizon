@@ -103,6 +103,8 @@ mod inside_walk_tests {
     fn install_walk_hooks() {
         let _ = crate::block_contact::HOOKS.set(crate::block_contact::Hooks {
             step_on: |_, _| {},
+            step_listens: |_| false,
+            step_parts: |_, _, _, _, _| unreachable!(),
             any_inside: || ENABLED.load(Ordering::SeqCst),
             inside_listens: |_| ENABLED.load(Ordering::SeqCst),
             pass_listens: |_| false,
@@ -1568,7 +1570,8 @@ pub fn finish_tick(
             let at = m.position;
             let [bx, by, bz] = m.block_on_legacy(w);
             let below = w.world.block(bx, by, bz);
-            let mut inert = is_inert_static_mannequin_below(&w.facts.get(below).name);
+            let mut inert = is_inert_static_mannequin_below(&w.facts.get(below).name)
+                && !crate::block_contact::step_listens(below);
             if inert {
                 let body = m.bounds_at(at).deflate(Vec3::new(1.0e-5, 1.0e-5, 1.0e-5));
                 let lo = body.min_position();
@@ -1689,6 +1692,19 @@ pub fn tick_static_mannequin(m: &mut Mob, world_revision: u64, bottom_y: i32) ->
     tick_swing(m);
     true
 }
+
+fn contact_body(m: &Mob) -> mod_api::SweptEntity {
+    mod_api::SweptEntity::new(
+        m.position,
+        m.previous,
+        m.velocity,
+        m.extra.avatar_pose == crate::pose::Pose::Crouching,
+        m.extra.crouching,
+        m.fall_distance,
+        true,
+    )
+}
+
 /// `LivingEntity.aiStep` -> `Entity.applyEffectsFromBlocks` for the blocks
 /// that hurt, hold or slide a mob: the cactus (`CactusBlock.entityInside`, 1),
 /// the cobweb (stuck at 0.25, 0.05, 0.25), the sweet berry bush
@@ -1723,15 +1739,23 @@ pub(crate) fn effects_from_blocks(
         let [x, y, z] = m.block_on_legacy(w);
         let state = w.world.block(x, y, z);
         let name: &str = &w.facts.get(state).name;
-        crate::block_contact::step_on(
-            name,
-            crate::block_contact::Contact {
-                entity: m.id as i32,
-                kind: &m.kind.id,
-                state,
-                position: horizon_core::position::BlockPos::new(x, y, z),
-            },
-        );
+        let contact = crate::block_contact::Contact {
+            entity: m.id as i32,
+            kind: &m.kind.id,
+            state,
+            position: horizon_core::position::BlockPos::new(x, y, z),
+        };
+        crate::block_contact::step_on(name, contact);
+        if let Some(step) =
+            crate::block_contact::step_parts(contact, || (contact_body(m), m.stuck_multiplier))
+        {
+            m.velocity = step.velocity;
+            m.stuck_multiplier = step.stuck;
+            if step.damage > 0.0 {
+                m.damage(level, step.damage, Damage::of(DamageKind::Generic));
+                hurt_teleports(m, w, events);
+            }
+        }
         if name == "minecraft:magma_block" && !m.stepping_carefully() {
             m.damage(level, 1.0, Damage::of(DamageKind::HotFloor));
             // Enderman.hurtServer finishes before stepOn returns; the scan
@@ -2104,15 +2128,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                     position: at,
                 },
                 precise,
-                &mod_api::SweptEntity::new(
-                    m.position,
-                    m.previous,
-                    m.velocity,
-                    m.extra.avatar_pose == crate::pose::Pose::Crouching,
-                    m.extra.crouching,
-                    m.fall_distance,
-                    true,
-                ),
+                &contact_body(m),
                 &mut staged,
                 &mut writes,
             );

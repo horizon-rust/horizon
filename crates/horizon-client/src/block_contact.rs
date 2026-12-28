@@ -1,5 +1,6 @@
-//! Synchronous mod-block contacts from the server's simulation code.
+//! Synchronous block contacts from the simulation and local movement prediction.
 use crate::health::DamageLevel;
+use horizon_core::geometry::Vec3;
 use horizon_core::position::BlockPos;
 use horizon_world::{
     level::{InsideWrite, LandingWrite},
@@ -912,11 +913,20 @@ pub struct Contact<'a> {
     pub position: BlockPos,
 }
 
+/// The accepted step edits. Only the server can receive a damage request.
+pub struct StepEffects {
+    pub velocity: Vec3,
+    pub stuck: Vec3,
+    pub damage: f32,
+}
+
 /// Where the contacts are answered: the game binds these to the hooks of the block
 /// parts, and says which block states have a part for each.
 pub struct Hooks {
     /// `Block.stepOn` for a mod block, in the dimension.
     pub step_on: fn(&str, Contact<'_>),
+    pub step_listens: fn(BlockStateId) -> bool,
+    pub step_parts: fn(&str, bool, Contact<'_>, mod_api::SweptEntity, Vec3) -> StepEffects,
     pub any_inside: fn() -> bool,
     pub inside_listens: fn(BlockStateId) -> bool,
     pub pass_listens: fn(BlockStateId) -> bool,
@@ -1008,7 +1018,7 @@ pub fn in_level<R>(dimension: Option<&'static str>, f: impl FnOnce() -> R) -> R 
     in_scope(dimension.map(LevelScope::Server), f)
 }
 
-/// Scope the local player's inside walk without authorizing server contacts.
+/// Scope predicted block contacts without authorizing server contacts.
 pub fn in_client_level<R>(dimension: &'static str, f: impl FnOnce() -> R) -> R {
     in_scope(Some(LevelScope::Client(dimension)), f)
 }
@@ -1036,6 +1046,26 @@ pub fn step_on(block: &str, contact: Contact<'_>) {
     }
 }
 
+/// `Block.stepOn` parts of the selected state, before the inside walk. Unlike the
+/// server notification these can also be attached to a vanilla block. Don't build
+/// the snapshot for a state nobody listens to.
+pub fn step_parts(
+    contact: Contact<'_>,
+    body: impl FnOnce() -> (mod_api::SweptEntity, Vec3),
+) -> Option<StepEffects> {
+    let (dimension, client) = inside_level()?;
+    let hooks = HOOKS.get()?;
+    if !(hooks.step_listens)(contact.state) {
+        return None;
+    }
+    let (body, stuck) = body();
+    let mut effects = (hooks.step_parts)(dimension, client, contact, body, stuck);
+    if client {
+        effects.damage = 0.0;
+    }
+    Some(effects)
+}
+
 /// The authoritative dimension of the current thread's server contacts.
 pub fn current_level() -> Option<&'static str> {
     match LEVEL.get() {
@@ -1044,12 +1074,17 @@ pub fn current_level() -> Option<&'static str> {
     }
 }
 
-/// The player's inside walk runs on both sides, unlike other contact hooks.
+/// The step and inside contacts run on both sides.
 pub(crate) fn inside_level() -> Option<(&'static str, bool)> {
     match LEVEL.get()? {
         LevelScope::Server(dimension) => Some((dimension, false)),
         LevelScope::Client(dimension) => Some((dimension, true)),
     }
+}
+
+/// Whether a stationary entity on this state still needs its step callback.
+pub fn step_listens(state: BlockStateId) -> bool {
+    HOOKS.get().is_some_and(|hooks| (hooks.step_listens)(state))
 }
 
 /// Whether a part of the block `state` answers `fall_on`.
