@@ -3,7 +3,7 @@
 //! repins. Each reads the pinned build's `surface.json` from `.horizon/sdk/`, or another build's
 //! small files through [`crate::sdk_fetch::fetch_build`]; none links the generator's catalog.
 use crate::sdk_fetch::{
-    Base, CACHE, PinnedSdk, Trust, ensure_sdk, fetch, fetch_build, prepared_sdk,
+    Base, PinnedSdk, Trust, ensure_sdk, fetch_build, fetch_predecessor, prepared_sdk,
 };
 use crate::uses_table::{self, Scanned, surface_of};
 use horizon_mod_package::{
@@ -300,10 +300,9 @@ fn history(project: &Path, old: &str, new: &mut PinnedSdk) -> History {
             return Err(format!("more than 128 SDK comparisons before sdk-{old}"));
         }
         // Both endpoints have already read the lists. Reuse one snapshot, including its
-        // kept-only keys offline; `fetch` still verifies every entry or fresh download.
+        // kept-only keys offline, while verifying each intermediate entry.
         let trust = trust.as_ref().map_err(Clone::clone)?;
-        let dir = project.join(CACHE).join(&build);
-        let sdk = fetch(&base, trust, &build, &dir, false)
+        let sdk = fetch_predecessor(&base, trust, project, &build)
             .map_err(|why| format!("cannot verify sdk-{build}: {why}"))?;
         current = build;
         previous = sdk.index.surface.previous;

@@ -1472,6 +1472,23 @@ pub(crate) fn fetch_build(project: &Path, text: &str) -> Result<PinnedSdk, Strin
     fetch(&base, &trust, &build, &dir, false)
 }
 
+/// Reuse an authenticated build cache, but never publish a history-only fetch there.
+/// A catalog command may finish unpacking its archive while this report is downloading.
+pub(crate) fn fetch_predecessor(
+    base: &Base,
+    trust: &Trust,
+    project: &Path,
+    build: &str,
+) -> Result<PinnedSdk, String> {
+    let cache = project.join(CACHE);
+    let entry = cache.join(build);
+    if let Some((index, surface)) = kept(trust, build, &entry, false) {
+        return Ok(pinned(index, &entry, surface));
+    }
+    let history = cache.join("history").join(build);
+    fetch(base, trust, build, &history, false)
+}
+
 /// Load a Wasm boundary on demand. Older SDKs may have no calls.json. Never substitute
 /// the source surface for a missing boundary or trust a cached file without its signed pin.
 pub(crate) fn boundary(sdk: &PinnedSdk) -> Result<mod_surface::boundary::Boundary, String> {

@@ -59,7 +59,8 @@ fetched since. Any other is fetched again once you are online.
 reads the path. An editor needs that first command too: until it runs, `horizon-mod-api`'s path does not exist.
 
 `sdk diff`, `fits` and `update` read other builds' small files (`sdk.json` and `surface.json`) into
-`.horizon/cache/<build id>/`, with the same checks. This includes skipped builds for `sdk diff` and `update`.
+`.horizon/cache/<build id>/`, with the same checks. For skipped builds, `sdk diff` and `update` reuse those
+files when available and keep any new downloads in `.horizon/cache/history/<build id>/` separately from build data.
 To repeat a comparison offline after those files have been cached, use the full commit shas so no Nightly name
 or short sha needs resolving. No compiled slices are needed for the report.
 

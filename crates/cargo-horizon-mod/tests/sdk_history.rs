@@ -154,7 +154,7 @@ fn skipped_sdk_notes_survive_pruning_and_expiry_but_not_tampering() {
     );
     assert!(online.find("first step").unwrap() < online.find("last step").unwrap());
 
-    let cache = root.join(".horizon/cache");
+    let cache = root.join(".horizon/cache/history");
     fs::remove_dir_all(&mirror).unwrap();
     let gap = run_in(&missing, &["update", "--horizon", C]);
     assert!(
