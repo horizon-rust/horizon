@@ -24,9 +24,9 @@ const MAX_NAMES: usize = FluidKind::ALL.len() + 2 * (1 << 16);
 const MAX_BLOCK_STRINGS: usize = 1 << 20;
 const MAX_BLOCK_STATES: usize = 1 << 22;
 const MAX_BLOCK_PROPERTIES: usize = 1 << 24;
-/// Most properties one state may declare. Each doubles the block's states at least, so no real
-/// block comes near.
-const MAX_STATE_PROPERTIES: usize = 64;
+/// Most properties one state may declare. A mod's block may declare properties of a single value,
+/// which add no states, so this is far above what any block has.
+const MAX_STATE_PROPERTIES: usize = 4096;
 
 type CountedHash = (usize, u64);
 
