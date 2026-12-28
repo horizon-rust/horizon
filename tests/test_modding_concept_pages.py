@@ -155,6 +155,28 @@ class ConceptPages(unittest.TestCase):
         text = "```markdown\n[example](missing.md)\n```\n\nInline `[x](gone.md)` code.\n"
         pages.validate(text, "concepts/parts/a-item.md", self.src, {})
 
+    def test_existing_targets_outside_the_book_are_not_linked_or_included(self):
+        src = self.src / "book"
+        src.mkdir()
+        (self.src / "outside.md").write_text("# Outside\n")
+        for text in ("[page](%2e%2e/outside.md)", "[ref]: <../outside.md>", "{{#include ../outside.md}}",
+                     "{{#rustdoc_include  ../outside.md}}"):
+            with self.subTest(text=text), self.assertRaisesRegex(AssertionError, "outside the book"):
+                pages.validate(text, "chapter.md", src, {})
+
+    def test_targets_are_checked_after_following_symlinks(self):
+        src = self.src / "book"
+        src.mkdir()
+        outside = self.src / "outside.md"
+        outside.write_text("# Outside\n")
+        try:
+            (src / "alias.md").symlink_to(outside)
+        except OSError as error:
+            self.skipTest(str(error))
+        for text in ("[link](alias.md)", "{{#include alias.md}}"):
+            with self.subTest(text=text), self.assertRaisesRegex(AssertionError, "outside the book"):
+                pages.validate(text, "chapter.md", src, {})
+
     def test_list_indented_fences_hide_code_and_expose_following_prose(self):
         text = (
             "# Real title\n\n"

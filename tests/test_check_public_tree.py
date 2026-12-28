@@ -1,4 +1,5 @@
 """The public-tree check scans HEAD's history, not every branch's."""
+from contextlib import chdir
 import importlib.util
 import io
 import os
@@ -29,6 +30,49 @@ def check(repo, *args):
 
 
 class HistoryScopeTests(unittest.TestCase):
+    def test_artifact_paths_are_checked_at_every_depth_in_the_index_and_history(self):
+        private = [
+            "Assets/content.dat", "src/.LOCAL/x.dat", "nested/assets/file.dat",
+            "fixtures/HORIZON-DATA.BIN", "crates/horizon-client/assets/Minecraft/pack.dat",
+            "launcher/assets/logs/capture.txt", "mods/horizon/src/main/java/dev/horizonlab/run/Local.java",
+        ]
+        public = [
+            "crates/horizon-client/assets/horizon/lang/en_us.json", "launcher/assets/logos/example.png",
+            "tools/fixtures/datapacks/horizon_worldgen_test/data/minecraft/worldgen/noise/example.json",
+        ]
+        with TemporaryDirectory() as directory:
+            git(directory, "init", "-q", "-b", "main")
+            for name in private + public:
+                path = Path(directory) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+            git(directory, "add", "-f", ".")
+            git(directory, "commit", "-qm", "fixtures")
+            for args in [(), ("--history",)]:
+                result = check(directory, *args)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(set(result.stderr.splitlines()[1:]), {"  " + p for p in private})
+
+    def test_reusing_a_retired_path_fails_even_after_removal(self):
+        module = load_check_public_tree()
+        name = "tools/logs/latest.log"
+        with TemporaryDirectory() as directory, chdir(directory):
+            git(directory, "init", "-q", "-b", "main")
+
+            def add_then_remove():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).touch()
+                git(directory, "add", "-f", name)
+                git(directory, "commit", "-qm", "log")
+                git(directory, "rm", "-q", name)
+                git(directory, "commit", "-qm", "remove")
+
+            add_then_remove()
+            module.HISTORICAL_MAIN = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+            self.assertEqual(module.retired_paths({name}, ["HEAD"]), {name})
+            add_then_remove()
+            self.assertEqual(module.retired_paths({name}, ["HEAD"]), set())
+
     def repo_with_artifact_on_a_branch(self, directory):
         git(directory, "init", "-q", "-b", "main")
         (Path(directory) / "readme.md").write_text("public\n")
