@@ -9,6 +9,7 @@ enum Decision {
     Allow,
     VetoFirst,
     VetoSecond,
+    VetoScreen,
     Discard(u32),
 }
 
@@ -57,6 +58,19 @@ impl Hooks for Watch {
             _ => {}
         }
         Flow::Continue
+    }
+
+    fn screen_opening(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        event: &mut mod_api::ScreenOpeningEvent<'_>,
+    ) -> Option<mod_api::ScreenOpening> {
+        let mut state = self.0.lock().unwrap();
+        if event.new.id == "inventory" && matches!(state.decision, Decision::VetoScreen) {
+            state.sequence.push("veto");
+            return Some(mod_api::ScreenOpening::Cancel);
+        }
+        None
     }
 
     fn container_loot_filled(
@@ -304,6 +318,21 @@ pub(super) fn exercise(game: &mut Game<'_>) {
         assert!(pending(game, BOAT));
         assert!(game.container.is_none());
         assert_eq!(game.mobs[piglin].extra.anger, 0);
+        // The local screen has its own admission, after both menu hooks.
+        // Screen hooks are heard only by the client role.
+        let role = game.options.execution_role;
+        game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
+        game.screen = Screen::Playing;
+        watch.decide(Decision::VetoScreen);
+        assert!(game.open_ridden_chest_boat());
+        assert_eq!(watch.0.lock().unwrap().sequence.last(), Some(&"veto"));
+        assert!(pending(game, BOAT));
+        assert!(game.screen == Screen::Playing);
+        assert!(game.container.is_none());
+        assert!(!game.world.block_entities.contains_key(&key(BOAT)));
+        assert_eq!(game.mobs[piglin].extra.anger, 0);
+        game.options.execution_role = role;
+
         watch.decide(Decision::Allow);
         assert!(game.open_ridden_chest_boat());
         watch.expect(7, ROWS, &["first", "second", "loot", "event"]);
@@ -337,5 +366,62 @@ pub(super) fn exercise(game: &mut Game<'_>) {
         watch.expect(12, ROWS, &["first", "second"]);
         assert!(window(game, 12).is_none());
         assert!(!game.world.block_entities.contains_key(&key(CHEST)));
+    });
+    station_during_loot(game);
+}
+
+/// An advancement reward opens a real crafting window outside Guest.menu.
+/// The in-flight vehicle open must leave it as the guest's sole window.
+fn station_during_loot(game: &mut Game<'_>) {
+    struct Table;
+    #[mod_api::__subscriptions]
+    impl Hooks for Table {
+        fn player_advancement_progress(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut mod_api::PlayerAdvancementProgressEvent<'_>,
+        ) {
+            if event.advancement == "test:vehicle" {
+                let player = host.player(event.player).unwrap();
+                let table = crate::game::native_stations_tests::menu_key("minecraft:crafting");
+                let stick = mod_api::__private::item_key("minecraft:stick").unwrap();
+                player
+                    .open_station(host, table, vec![], vec![stick])
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+    }
+
+    let files = [("advancement/test:vehicle".into(), vec![br#"{"criteria":{"loot":{"trigger":"minecraft:player_generates_container_loot","conditions":{"loot_tables":"test:first_access"}}}}"#.to_vec()])];
+    game.adv.tree = Arc::new(horizon_client::advancements::Tree::load_with(
+        &game.options.resources.join("data"),
+        &super::PackOverlay {
+            files: &files,
+            ..super::PackOverlay::NONE
+        },
+    ));
+    game.adv.loaded = true;
+    game.persist.raw.insert(
+        BOAT,
+        Tag::compound([("LootTable", Tag::String(TABLE.into()))]),
+    );
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .update_guest(12, |g| {
+            g.inventory[5] = Some(ItemStack::new("minecraft:stick", 1));
+        })
+        .unwrap();
+    let mods = vec![ModEntry::new("table", Box::new(Table))].into();
+    mod_platform::testing::with_mods(mods, || {
+        click(game, 12, BOAT, false);
+        assert!(!pending(game, BOAT));
+        let windows = game.guest_open_windows(12);
+        assert_eq!(windows.len(), 1);
+        assert!(game.is_portable_station(12, windows[0]));
+        assert!(!game.world.block_entities.contains_key(&key(BOAT)));
+        game.guest_close_all(12);
     });
 }

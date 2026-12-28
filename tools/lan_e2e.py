@@ -2731,10 +2731,11 @@ def held(game):
     return (c.get('item'), c.get('count'))
 
 
-def container_of(game, n):
-    """The open container's (most) slots by container index, Horizon's slots 300 and up."""
+def container_of(game, n=None):
+    """Container stacks by slot, including empties, optionally limited to the first n slots."""
     return {s['slot'] - 300: (s.get('item'), s.get('count'))
-            for s in game('screen').get('slots', []) if 300 <= s.get('slot', 0) < 300 + n}
+            for s in game('screen').get('slots', [])
+            if s.get('slot', 0) >= 300 and (n is None or s['slot'] < 300 + n)}
 
 
 def grid_of(game, first, last):
@@ -6377,9 +6378,10 @@ def check_minecarts(host, guest, out):
                 # The contents packet can trail OpenScreen by several ticks.
                 for _ in range(20):
                     player.wait(2)
-                    items, size = container_items(player)
+                    slots = container_of(player)
+                    items = {slot: stack for slot, stack in slots.items() if stack[0]}
                     if items:
-                        return items, size
+                        return items, len(slots)
                 raise AssertionError(f'{label}: no loot in the open cart')
 
             player('command', command='clear @s')

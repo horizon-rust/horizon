@@ -506,13 +506,9 @@ impl Game<'_> {
                     return;
                 }
             }
-            if self.container.is_some() {
-                if vehicle.index(self).is_none() || self.spectator_cannot_open_vehicle(vehicle) {
-                    return;
-                }
-                self.close_container();
+            if vehicle.index(self).is_some() && !self.spectator_cannot_open_vehicle(vehicle) {
+                self.create_vehicle_menu(vehicle);
             }
-            self.create_vehicle_menu(vehicle);
         }
     }
 
@@ -569,29 +565,26 @@ impl Game<'_> {
 
     /// `AbstractMinecartContainer.createMenu` and `AbstractChestBoat.createMenu`:
     /// recheck spectator access and unpack pending loot in the opener's turn
-    /// before sharing slots. Chest interactions notify listeners and anger
-    /// piglins after opening; spectator inspection and hoppers skip both effects.
-    fn create_vehicle_menu(&mut self, vehicle: VehicleMenu) -> bool {
-        let Some(mut i) = vehicle.index(self) else {
-            return false;
-        };
+    /// before sharing slots. Return the live index and whether we own the
+    /// new placeholder, so a failed open cannot remove another viewer's slots.
+    fn prepare_vehicle_slots(&mut self, vehicle: VehicleMenu) -> Option<(usize, bool)> {
+        let mut i = vehicle.index(self)?;
         if vehicle.pending(self, i) {
             if self.spectator_cannot_open_vehicle(vehicle) {
-                return false;
+                return None;
             }
             match vehicle.cart {
                 Some(_) => self.unpack_cart_loot(i),
                 None => self.unpack_boat_loot(i, true),
             }
-            let Some(current) = vehicle.index(self) else {
-                return false;
-            };
+            i = vehicle.index(self)?;
+            // An advancement listener can open a station or crafting table.
+            // Those windows live outside Guest.menu and also own the screen.
             if let Some(conn) = self.lan_acting
-                && !matches!(self.vehicle_viewer(conn), Some((_, None)))
+                && (self.vehicle_viewer(conn).is_none() || self.guest_window_open(conn))
             {
-                return false;
+                return None;
             }
-            i = current;
         }
         let key = vehicle.key();
         // `startOpen` shares live edits; never reset another viewer's slots.
@@ -605,7 +598,16 @@ impl Game<'_> {
                 .block_entities
                 .insert(key, BlockEntity::Chest(items));
         }
+        Some((i, new))
+    }
+
+    /// Create the admitted window before firing the chest interaction effects.
+    fn create_vehicle_menu(&mut self, vehicle: VehicleMenu) -> bool {
+        let key = vehicle.key();
         if let Some(conn) = self.lan_acting {
+            let Some((i, new)) = self.prepare_vehicle_slots(vehicle) else {
+                return false;
+            };
             let boat;
             let entity_type = match vehicle.cart {
                 Some(kind) => kind.id(),
@@ -643,8 +645,18 @@ impl Game<'_> {
                 return true;
             }
         } else {
-            self.container = Some(key);
-            self.set_screen(Screen::Inventory);
+            if !self.set_screen_with_menu(Screen::Inventory, |game| {
+                if game.container.is_some() {
+                    game.close_container();
+                }
+                if game.prepare_vehicle_slots(vehicle).is_none() {
+                    return false;
+                }
+                game.container = Some(key);
+                true
+            }) {
+                return false;
+            }
             self.capture(false);
             self.right = false;
         }
