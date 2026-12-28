@@ -6346,8 +6346,8 @@ def check_boat_shoved(host, guest, out):
 
 
 def check_minecarts(host, guest, out):
-    """#1222, #5812: the host and the guest each get into a minecart on rails with a right click, sneak out
-    beside it, and break it with their fists; also check opening a chest minecart's container."""
+    """#1222, #5812, #30250: ride and break a minecart, then take loot from both types of
+    container cart and reopen each one. The taken stack must stay gone."""
     result = {}
     spots = apart(host, guest)
     for label, player in (('host', host), ('guest', guest)):
@@ -6370,17 +6370,40 @@ def check_minecarts(host, guest, out):
             break_vehicle(player, cart['id'], 'minecart')
             result[label] = {'cart': cart['id'], 'out_at': [round(v, 2) for v in out_at], 'broken': True}
 
-            player('command', command=f'summon minecraft:chest_minecart {cx + 0.5} {y} {z + 0.5}')
-            player.wait(10)
-            player.raw('look-at', f'{cx + 0.5:.2f}', f'{y + 0.3:.2f}', f'{z + 0.5:.2f}')
-            player.raw('mouse', 'right', 'click')
-            player.raw('wait-for', 'screen', 'container', '--timeout', 10)
-            items, size = container_items(player)
-            assert size == 27, f'the {label} opened chest minecart with {size} slots, expected 27'
-            player.raw('key', 'esc', 'tap')
-            player.wait(10)
-            player('command', command=f'kill @e[type=minecraft:chest_minecart,x={cx},y={y},z={z},distance=..8]')
+            def open_cart():
+                player.raw('look-at', f'{cx + 0.5:.2f}', f'{y + 0.3:.2f}', f'{z + 0.5:.2f}')
+                player.raw('mouse', 'right', 'click')
+                player.raw('wait-for', 'screen', 'container', '--timeout', 10)
+                # The contents packet can trail OpenScreen by several ticks.
+                for _ in range(20):
+                    player.wait(2)
+                    items, size = container_items(player)
+                    if items:
+                        return items, size
+                raise AssertionError(f'{label}: no loot in the open cart')
+
+            player('command', command='clear @s')
+            for kind, expected in (('chest_minecart', 27), ('hopper_minecart', 5)):
+                player('command', command=f'kill @e[type=minecraft:item,x={cx},y={y},z={z},distance=..8]')
+                loot = '{LootTable:"minecraft:chests/spawn_bonus_chest",LootTableSeed:37L,Enabled:0b}'
+                player('command', command=f'summon minecraft:{kind} {cx + 0.5} {y} {z + 0.5} {loot}')
+                player.wait(10)
+                items, size = open_cart()
+                assert size == expected, f'{label} opened {kind} with {size} slots, expected {expected}'
+                slot = min(items)
+                taken = items.pop(slot)
+                player.raw('click-slot', 300 + slot, 'shift')
+                player.wait(5)
+                player.raw('key', 'esc', 'tap')
+                player.wait(10)
+                reopened, _ = open_cart()
+                assert reopened == items, f'{label} reopened {kind}: expected {items}, got {reopened}'
+                result[label][kind] = {'slots': size, 'taken': taken, 'left': len(reopened)}
+                player.raw('key', 'esc', 'tap')
+                player.wait(10)
+                player('command', command=f'kill @e[type=minecraft:{kind},x={cx},y={y},z={z},distance=..8]')
         finally:
+            player('command', command=f'kill @e[type=minecraft:hopper_minecart,x={cx},y={y},z={z},distance=..8]')
             player('command', command=f'kill @e[type=minecraft:chest_minecart,x={cx},y={y},z={z},distance=..8]')
             player('command', command=f'kill @e[type=minecraft:minecart,x={cx},y={y},z={z},distance=..8]')
             player('command', command=f'kill @e[type=minecraft:item,x={cx},y={y},z={z},distance=..8]')
