@@ -289,10 +289,13 @@ fn align_trials(verdicts: &mut [(String, fit::Verdict)], mods: &crate::held_upda
         let made_for = match verdict {
             Verdict::Patch { made_for, .. }
             | Verdict::Untested { made_for, .. }
-            | Verdict::DoesNotFit { made_for, .. } => made_for,
-            _ => continue,
+            | Verdict::DoesNotFit { made_for, .. }
+            | Verdict::Exact { made_for, .. }
+            | Verdict::Fits { made_for }
+            | Verdict::NoList { made_for, .. } => made_for,
+            Verdict::MadeFor => continue,
         };
-        if retry && mods.trials.iter().any(|(m, _)| m == id) {
+        if mods.trials.iter().any(|(m, _)| m == id) {
             *verdict = Verdict::Untested {
                 made_for: made_for.clone(),
                 misfits: Vec::new(),
@@ -342,4 +345,26 @@ fn historical_recovery_shows_the_trial_the_update_will_actually_make() {
     align_trials(&mut verdicts, &plan);
     assert!(verdicts[0].1.retry());
     assert!(!verdicts[0].1.usable());
+}
+
+#[test]
+fn historical_files_cached_by_the_first_pass_can_free_the_budget_for_more_trials() {
+    // When this file was beyond the first request budget, the first answer
+    // was unverified, without a transport error. The second pass has it.
+    let mut verdicts = [(
+        "hud".into(),
+        fit::Verdict::Patch {
+            made_for: "original".into(),
+            why: "unverified".into(),
+            unchecked: true,
+            retry: false,
+            age: fit::Age::Older,
+        },
+    )];
+    let plan = crate::held_update::Mods {
+        trials: vec![("hud".into(), "1".into())],
+        ..Default::default()
+    };
+    align_trials(&mut verdicts, &plan);
+    assert!(matches!(verdicts[0].1, fit::Verdict::Untested { .. }));
 }
