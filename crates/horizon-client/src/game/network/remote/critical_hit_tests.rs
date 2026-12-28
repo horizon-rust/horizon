@@ -1,6 +1,7 @@
 //! The attacking client's prediction and the server's own `Player.attack`.
 use super::*;
 use horizon_client::{entities::ArmorStand, mobs::Mob};
+use horizon_protocol::connection::{ConnReader, ConnWriter};
 use horizon_protocol::packets::play::Serverbound as S;
 use mod_api::LogicalSide::{Client, Server};
 
@@ -90,6 +91,20 @@ fn charge_sword(game: &mut Game<'_>) {
     p.speed = 0.1;
 }
 
+fn connect_attacker(game: &mut Game<'_>, external: bool) -> (ConnReader, ConnWriter) {
+    // Complete configuration before attacking. A connection alone cannot send play packets.
+    let peer = crate::game::remote::tests::connect_menu_test(game);
+    if external {
+        game.remote.as_mut().unwrap().external_server = true;
+    }
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 3.5)).unwrap());
+    game.set_mode_id(0);
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    peer
+}
+
 /// Feed the actual packet from the window's connection to a fresh server Game.
 /// The client sees a sword; the server has a bare hand (1 damage) and its own charge.
 fn strike(external: bool, server_critical: bool, expected_health: f32) -> Vec<Notice> {
@@ -101,14 +116,7 @@ fn strike(external: bool, server_critical: bool, expected_health: f32) -> Vec<No
     mod_platform::testing::with_mods(mods.into(), || {
         let mut attack = None;
         with_game(|game| {
-            let (mut reader, _writer) = crate::game::remote::tests::connect_menu_test(game);
-            // Use the fixture's real memory connection for integrated play. For a
-            // remote session set the same discriminator as connect_remote_session.
-            if external {
-                game.remote.as_mut().unwrap().external_server = true;
-            }
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 3.5)).unwrap());
-            game.set_mode_id(0);
+            let (mut reader, _writer) = connect_attacker(game, external);
             cow(game);
             charge_sword(game);
             assert!(game.remote_attack_entity(42, 2.0));
@@ -207,8 +215,8 @@ fn attacking_client_hears_criticals_without_a_sweep_listener() {
         Box::new(OnlyCritical(log.clone())),
     )];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_interaction_game(true, |game| {
-            game.remote.as_mut().unwrap().external_server = true;
+        with_game(|game| {
+            let _peer = connect_attacker(game, true);
             cow(game);
             charge_sword(game);
             assert!(game.remote_attack_entity(42, 2.0));
@@ -252,8 +260,8 @@ fn canceled_attack_target_and_dropped_attack_packet_do_not_predict_criticals() {
         decider(&log, false),
     ];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_interaction_game(true, |game| {
-            game.remote.as_mut().unwrap().external_server = true;
+        with_game(|game| {
+            let _peer = connect_attacker(game, true);
             cow(game);
             charge_sword(game);
             game.clicks.miss_time = 0;
@@ -265,6 +273,63 @@ fn canceled_attack_target_and_dropped_attack_packet_do_not_predict_criticals() {
                 *log.lock().unwrap(),
                 [Canceled, Canceled, Sweep(Client, true)]
             );
+        });
+    });
+}
+
+/// The game can still be ticking an old level when the connection has already
+/// acknowledged StartConfiguration. There is no attack for a mod to predict.
+#[test]
+#[ignore = "daily"]
+fn reconfiguring_and_disconnected_sessions_do_not_predict_criticals() {
+    use horizon_protocol::packets::{Empty, configuration as cfg, play};
+
+    let log = Log::default();
+    let mods = vec![decider(&log, false)];
+    mod_platform::testing::with_mods(mods.into(), || {
+        with_game(|game| {
+            let (mut reader, mut writer) = connect_attacker(game, true);
+            cow(game);
+            let attack = |game: &mut Game<'_>| {
+                charge_sword(game);
+                assert!(game.remote_attack_entity(42, 2.0));
+                assert_eq!(game.hand_strength.ticker, 0);
+                std::mem::take(&mut *log.lock().unwrap())
+            };
+
+            writer
+                .send(&play::Clientbound::StartConfiguration(Empty).encode())
+                .unwrap();
+            let (id, body) = reader.recv().unwrap();
+            assert_eq!(
+                S::decode(id, &body).unwrap(),
+                S::ConfigurationAcknowledged(Empty)
+            );
+            assert_eq!(attack(game), [Sweep(Client, true)]);
+
+            writer
+                .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
+                .unwrap();
+            let (id, body) = reader.recv().unwrap();
+            assert_eq!(
+                cfg::Serverbound::decode(id, &body).unwrap(),
+                cfg::Serverbound::FinishConfiguration(Empty)
+            );
+            // Play has resumed on the wire, but the game still has the old level.
+            assert_eq!(attack(game), [Sweep(Client, true)]);
+
+            // The game acknowledges the first reconfiguration, then loses the writer.
+            game.remote
+                .as_ref()
+                .unwrap()
+                .session
+                .set_client_play_epoch(1);
+            assert_eq!(
+                attack(game),
+                [Critical(Client, false, false, 1.0), Sweep(Client, false)]
+            );
+            game.remote.as_mut().unwrap().session.disconnect();
+            assert_eq!(attack(game), [Sweep(Client, true)]);
         });
     });
 }
@@ -291,8 +356,8 @@ fn remote_denial_precedes_sweep_and_requires_a_damaging_living_hit() {
         mod_api::ModEntry::new("deny", Box::new(Deny)),
     ];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_interaction_game(true, |game| {
-            game.remote.as_mut().unwrap().external_server = true;
+        with_game(|game| {
+            let _peer = connect_attacker(game, true);
             game.armor_stands
                 .push(ArmorStand::new(43, Vec3::new(0.5, 64.0, 5.5), 0.0));
             charge_sword(game);

@@ -7,8 +7,8 @@ impl Game<'_> {
         if !self.held_range_allows(distance) {
             return false;
         }
-        // A veto keeps the ordinary local swing and charge bookkeeping, but there
-        // is no outgoing hit for a mod to predict as critical.
+        // A veto or an unavailable connection leaves the ordinary local swing
+        // and charge bookkeeping, but no outgoing hit to predict as critical.
         let sent = self.send_body(S::Attack(play::Attack { id }));
         if let Some(index) = self.mobs.iter().position(|mob| mob.id as i32 == id) {
             let kind = crate::game::native_hooks::mob_kind(&self.mobs[index]);
