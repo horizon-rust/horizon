@@ -181,7 +181,7 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
     let revision = build_revision(to, None)?;
     let sdk_base = sdk_cache::reader();
     let sdk = sdk_cache::index(&sdk_base, &revision).map_err(|r| r.to_string())?;
-    let verdicts =
+    let mut verdicts =
         judge_all(&projects, &sdk, &sdk_base, true, &|| Ok(())).map_err(|r| r.to_string())?;
     let shown = sdk.shown();
     // Without the registry's answer the update is offered as it is, and that is said.
@@ -189,6 +189,9 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
         Ok(plan) => (Some(plan), Vec::new()),
         Err(why) => (None, vec![crate::held_update::unknown(&shown, &why)]),
     };
+    if let Some(plan) = &plan {
+        align_trials(&mut verdicts, &plan.mods);
+    }
     let replaced = |id: &str| {
         let plan = plan.as_ref();
         plan.is_some_and(|plan| plan.mods.fitting.iter().any(|m| m.id == id))
@@ -275,4 +278,68 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
         along,
         notes,
     })
+}
+
+/// The registry plan is checked again at the switch. Show its answer if
+/// access to an old source file changed since the local comparison.
+fn align_trials(verdicts: &mut [(String, fit::Verdict)], mods: &crate::held_update::Mods) {
+    use fit::Verdict;
+    for (id, verdict) in verdicts {
+        let retry = verdict.retry();
+        let made_for = match verdict {
+            Verdict::Patch { made_for, .. }
+            | Verdict::Untested { made_for, .. }
+            | Verdict::DoesNotFit { made_for, .. } => made_for,
+            _ => continue,
+        };
+        if retry && mods.trials.iter().any(|(m, _)| m == id) {
+            *verdict = Verdict::Untested {
+                made_for: made_for.clone(),
+                misfits: Vec::new(),
+            };
+        } else if let Some(left) = mods
+            .unfit
+            .iter()
+            .find(|m| m.id == *id && (retry || m.retry))
+        {
+            *verdict = Verdict::Patch {
+                made_for: made_for.clone(),
+                why: left.why.clone(),
+                unchecked: left.retry,
+                retry: left.retry,
+                age: fit::Age::Unknown,
+            };
+        }
+    }
+}
+
+#[test]
+fn historical_recovery_shows_the_trial_the_update_will_actually_make() {
+    let mut verdicts = [(
+        "hud".into(),
+        fit::Verdict::Patch {
+            made_for: "original".into(),
+            why: "offline".into(),
+            unchecked: true,
+            retry: true,
+            age: fit::Age::Older,
+        },
+    )];
+    let mut plan = crate::held_update::Mods {
+        trials: vec![("hud".into(), "1".into())],
+        ..Default::default()
+    };
+    align_trials(&mut verdicts, &plan);
+    assert!(matches!(verdicts[0].1, fit::Verdict::Untested { .. }));
+    plan.trials.clear();
+    plan.unfit.push(crate::held_update::Unfit {
+        id: "hud".into(),
+        name: "HUD".into(),
+        version: "1".into(),
+        why: "offline".into(),
+        retry: true,
+    });
+    align_trials(&mut verdicts, &plan);
+    assert!(verdicts[0].1.retry());
+    assert!(!verdicts[0].1.usable());
 }

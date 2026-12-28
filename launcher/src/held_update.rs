@@ -427,7 +427,7 @@ pub fn changed() -> &'static str {
 /// Workers only.
 pub fn update(id: &str, check: &Check, progress: &dyn Fn(&str, f32)) -> Result<Outcome, String> {
     update_with(id, check, |home, mods, before| {
-        next_build::install_fitting(home, &check.to, mods, before, progress)
+        next_build::install_fitting(home, &check.to, mods, before, progress, &|| Ok(()))
     })
 }
 
@@ -439,7 +439,7 @@ fn update_with(
     // A file-only update has no build result and cannot recover a failed
     // startup. Only switch_native may commit a plan that promises trials.
     if !check.mods.trials.is_empty() {
-        return Err(tr("This update needs to try native mods. Update from the launcher window so you can recover if startup fails.").into());
+        return Err(trial_window().into());
     }
     let instance = instances::find(id)?;
     carry_out(&instance, check, Goal::Held, install)
@@ -496,7 +496,16 @@ pub fn switch_native(
         after,
         agreed,
         built,
-        |home, mods, before| next_build::install_fitting(home, &check.to, mods, before, &|_, _| {}),
+        |home, mods, before| {
+            next_build::install_fitting(
+                home,
+                &check.to,
+                mods,
+                before,
+                &|_, _| {},
+                &crate::native_mods::check_cancelled,
+            )
+        },
     )
 }
 
@@ -614,6 +623,9 @@ fn carry_out(
                     &[("world", &world.name), ("error", &why)],
                 ))
             })?;
+        }
+        if matches!(goal, Goal::Native { .. }) {
+            crate::native_mods::check_cancelled().map_err(NotInstalled::Stopped)?;
         }
         if !mods.fitting.is_empty() {
             started.save(home).map_err(NotInstalled::Stopped)?;
@@ -734,6 +746,9 @@ pub fn lines(w: &Waiting) -> Vec<String> {
     }
     out.push(match &w.state {
         State::Unknown(_) => check_again(&w.name),
+        State::Ask(c) | State::Stayed(c) if c.mods.retry() && !c.mods.trials.is_empty() => {
+            trial_window().into()
+        }
         State::Ask(c) | State::Stayed(c) if c.mods.retry() => {
             format!("{}\n{}", check_again(&w.name), retry_or_skip(&w.name))
         }
@@ -784,6 +799,10 @@ pub fn unknown(build: &str, why: &str) -> String {
         "Your mods couldn't be checked against {build}. {why}",
         &[("build", build), ("why", why)],
     )
+}
+
+fn trial_window() -> &'static str {
+    tr("This update needs to try native mods. Update from the launcher window so you can recover if startup fails.")
 }
 
 fn retry_or_skip(name: &str) -> String {

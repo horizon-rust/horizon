@@ -663,10 +663,11 @@ pub(crate) fn install_fitting(
     shown: &Mods,
     before: &dyn Fn(&Mods) -> Result<(), NotInstalled>,
     progress: &dyn Fn(&str, f32),
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), NotInstalled> {
     let _game = crate::game_shader_api::for_build(home, tag);
     let published = crate::nightly::date_of(tag).is_some();
-    install_all(home, published, shown, &loaded, before, progress)
+    install_all(home, published, shown, &loaded, before, progress, stop)
 }
 
 fn install_all(
@@ -676,6 +677,7 @@ fn install_all(
     registry: &dyn Fn() -> Result<Loaded, String>,
     before: &dyn Fn(&Mods) -> Result<(), NotInstalled>,
     progress: &dyn Fn(&str, f32),
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), NotInstalled> {
     let _lock =
         crate::browser::lock_home(home).map_err(|e| NotInstalled::Stopped(e.to_string()))?;
@@ -684,8 +686,12 @@ fn install_all(
         home,
         published,
         folder: staging.path(),
-        stop: &|| Ok(()),
+        stop,
         progress,
+    };
+    let before = |mods: &Mods| {
+        stop().map_err(NotInstalled::Stopped)?;
+        before(mods)
     };
     plan(&place, registry, shown, |mods, made| {
         if !mods.same_plan(shown) {

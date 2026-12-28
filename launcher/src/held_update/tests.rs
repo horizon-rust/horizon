@@ -1198,3 +1198,31 @@ fn historical_transport_needs_explicit_cli_consent_to_skip() {
     );
     assert_eq!(plays("modded"), NOV_21);
 }
+
+#[test]
+fn historical_retry_with_other_trials_directs_the_player_to_the_window() {
+    let Some(root) =
+        own_home("historical_retry_with_other_trials_directs_the_player_to_the_window")
+    else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    let waiting = settle_with(|_, _| {
+        Ok(Mods {
+            trials: vec![("hud".into(), "1".into())],
+            ..mods(
+                vec![],
+                vec![Unfit {
+                    retry: true,
+                    ..unfit("ores")
+                }],
+            )
+        })
+    });
+    let shown = lines(&waiting[0]).join("\n");
+    assert!(
+        shown.contains("launcher window") && !shown.contains("--without-failed"),
+        "{shown}"
+    );
+}
