@@ -1026,16 +1026,13 @@ mod tests {
                 )?;
             }
             assert_eq!(reference.len(), origins.len() * (BATCH * BATCH) as usize);
-            // One thread's batches, which share their halos.
+            // One thread's batches, which share their halos. How many chunks are kept depends on
+            // the machine's free memory; the columns must not.
             let generator = super::far_generator(&terrain).expect("far generator");
             let mut worker = generator.worker();
             let shaper = generator.chunk_shaper().map(|s| &**s);
             let protos = Mutex::new(Protos::default());
-            for (origin, ready) in origins.into_iter().zip([0, 48, 48, 0, 0, 0]) {
-                // Fewer are kept when the machine is short of memory.
-                if horizon_threads::memory_budget::scaled(100, 0) == 100 {
-                    assert_eq!(protos.lock().unwrap().ready(origin), ready, "{origin:?}");
-                }
+            for origin in origins {
                 decorated_batch(
                     &mut worker,
                     &terrain.alias(),
