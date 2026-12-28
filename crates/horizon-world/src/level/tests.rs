@@ -610,6 +610,7 @@ macro_rules! forward_level_access {
 }
 
 #[test]
+#[ignore = "daily"]
 fn scheduled_ticks_past_the_limit_run_in_the_next_ticks() {
     // Fifty blocks and fifty fluids fall due at once; how many are left after each tick.
     let left = |limit: i32| {
