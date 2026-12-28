@@ -27,7 +27,7 @@ LabPBR maps.
 
 Sound effects are limited to 4 MiB encoded Ogg, 16 MiB of decoded samples, and
 90 seconds. Entries marked `stream` in `sounds.json` (music, records) are
-limited to 24 MiB encoded Ogg and are decoded while they play, keeping about
+limited to 24 MiB encoded Ogg and a 192 kHz sample rate and are decoded while they play, keeping about
 four seconds of samples each. An output admits eight live streams per player
 sharing it. A sound that exceeds a limit does not start; use `stream` for long
 music instead of buffering it as an ordinary effect.

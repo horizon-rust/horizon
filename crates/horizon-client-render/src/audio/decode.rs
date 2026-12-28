@@ -169,6 +169,8 @@ pub(super) fn decode(
 
 /// Largest streamed file, encoded: longer pack music than any prepared track (~11 MiB).
 const STREAM_ENCODED_BYTES: u64 = 24 << 20;
+/// Highest streamed sample rate: it sizes the window, and a pack's header can claim any.
+const STREAM_MAX_RATE: u32 = 192_000;
 /// Seconds a stream's window holds (vanilla queues four one-second buffers).
 pub(super) const WINDOW_SECONDS: usize = 4;
 /// Samples of the longest Vorbis packet (8192 frames, stereo).
@@ -325,6 +327,9 @@ impl StreamDecode {
             return Step::Exit;
         };
         let rate = track.rate;
+        if rate > STREAM_MAX_RATE {
+            return Step::Exit;
+        }
         let channels = track.source_channels.min(2);
         let window = rate as usize * WINDOW_SECONDS * channels;
         let looping = self.looping

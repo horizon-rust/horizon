@@ -1889,8 +1889,12 @@ fn bounded_audio_limits_duration_independently_of_size() {
 const CHIRP: &str = "chirp.ogg";
 const CHIRP_WINDOW: usize = 8_000 * decode::WINDOW_SECONDS * 2;
 
+fn chirp_source_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/audio/testdata")
+}
+
 fn chirp_source() -> ResourceSource {
-    ResourceSource::directory(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/audio/testdata"))
+    ResourceSource::directory(chirp_source_dir())
 }
 
 fn chirp_samples() -> Vec<f32> {
@@ -1928,9 +1932,15 @@ fn retained(audio: &Audio, channel: ChannelId) -> usize {
 
 /// The same samples played as a static sound, to the end.
 fn played_whole(samples: Vec<f32>, pitch: f32) -> Vec<f32> {
+    played_static(samples, |backend, channel| {
+        backend.set_pitch(channel, pitch)
+    })
+}
+
+fn played_static(samples: Vec<f32>, set: impl Fn(&mut MixerBackend, ChannelId)) -> Vec<f32> {
     let mut audio = Audio::silent(&chirp_source());
     let channel = audio.backend.create(false).unwrap();
-    audio.backend.set_pitch(channel, pitch);
+    set(&mut audio.backend, channel);
     attach(
         &audio.backend.mixer,
         channel,
@@ -2021,6 +2031,126 @@ fn stopping_a_stream_ends_its_decoder_and_keeps_the_fade_out() {
     pump(&mut job);
     audio.backend.destroy(channel);
     assert_eq!(job.step(), decode::Step::Exit);
+}
+
+#[test]
+fn a_stream_takes_filters_and_reverb_sends_as_a_static_sound_does() {
+    let effects = mod_api::SoundEffects {
+        lowpass: 700.0,
+        highpass: 100.0,
+        room: 0.5,
+        cavern: 0.25,
+        ..mod_api::SoundEffects::NONE
+    };
+    let (mut audio, channel, mut job) = streaming(false);
+    audio.backend.set_effects(channel, effects);
+    pump(&mut job);
+    let mut out = Vec::new();
+    while !audio.backend.stopped(channel) {
+        out.extend(block(&mut audio));
+        pump(&mut job);
+    }
+    let expected = played_static(chirp_samples(), |backend, channel| {
+        backend.set_effects(channel, effects)
+    });
+    assert!(out == expected);
+    assert!(out != played_whole(chirp_samples(), 1.0));
+}
+
+#[test]
+fn two_players_streams_mix_on_one_output() {
+    let (mut audio, first, mut first_job) = streaming(false);
+    let mut guest = audio.share(1);
+    let second = guest.backend.create(true).unwrap();
+    guest.backend.set_pitch(second, 1.5);
+    let mut second_job = guest
+        .backend
+        .begin_stream(second, CHIRP.to_owned(), false)
+        .unwrap();
+    pump(&mut first_job);
+    pump(&mut second_job);
+    let mut out = Vec::new();
+    while !audio.backend.stopped(first) || !guest.backend.stopped(second) {
+        out.extend(block(&mut audio));
+        pump(&mut first_job);
+        pump(&mut second_job);
+    }
+
+    let mut expected = Audio::silent(&chirp_source());
+    let samples = Some((Arc::new(chirp_samples()), 8_000, 2));
+    let channels = [1.0, 1.5].map(|pitch| {
+        let channel = expected.backend.create(false).unwrap();
+        expected.backend.set_pitch(channel, pitch);
+        attach(&expected.backend.mixer, channel, samples.clone(), false);
+        channel
+    });
+    let mut whole = Vec::new();
+    while !channels.iter().all(|&c| expected.backend.stopped(c)) {
+        whole.extend(block(&mut expected));
+    }
+    assert!(out == whole);
+}
+
+/// A scratch resource root holding `bytes` as `sound.ogg`, played as a stream to its end.
+fn play_bytes(name: &str, bytes: &[u8]) -> Vec<f32> {
+    let folder = std::env::temp_dir().join(format!("horizon-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sound.ogg"), bytes).unwrap();
+    let mut audio = Audio::silent(&ResourceSource::directory(folder.clone()));
+    let channel = audio.backend.create(true).unwrap();
+    let mut job = audio
+        .backend
+        .begin_stream(channel, "sound.ogg".to_owned(), false)
+        .unwrap();
+    let mut out = Vec::new();
+    loop {
+        match job.step() {
+            decode::Step::Again => continue,
+            decode::Step::Park(_) => {}
+            decode::Step::Exit => break,
+        }
+        out.extend(block(&mut audio));
+    }
+    drop(job);
+    while !audio.backend.stopped(channel) {
+        out.extend(block(&mut audio));
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+    out
+}
+
+#[test]
+fn a_cut_off_file_plays_to_the_cut_and_a_broken_one_stops() {
+    let bytes = std::fs::read(chirp_source_dir().join(CHIRP)).unwrap();
+    let out = play_bytes("cut-ogg", &bytes[..bytes.len() / 2]);
+    // The chirp is 13 s of 8 kHz stereo; half its bytes are some seconds of it.
+    let whole = played_whole(chirp_samples(), 1.0);
+    let heard = out.iter().rposition(|&s| s != 0.0).unwrap();
+    assert!(heard > 3 * 16_000 && heard < 10 * 16_000, "{heard}");
+    assert!(out[..heard] == whole[..heard]);
+
+    assert!(play_bytes("broken-ogg", b"OggS, but not really").is_empty());
+}
+
+/// A header claiming `rate`, its page checksum redone (Ogg: CRC-32 0x04c11db7, unreflected).
+fn with_sample_rate(mut bytes: Vec<u8>, rate: u32) -> Vec<u8> {
+    // The first page is the 30-byte identification header after a 28-byte page header.
+    bytes[40..44].copy_from_slice(&rate.to_le_bytes());
+    bytes[22..26].fill(0);
+    let crc = bytes[..58].iter().fold(0u32, |crc, &byte| {
+        (0..8).fold(crc ^ (u32::from(byte) << 24), |crc, _| {
+            (crc << 1) ^ if crc >> 31 == 1 { 0x04c1_1db7 } else { 0 }
+        })
+    });
+    bytes[22..26].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn a_stream_claiming_an_absurd_sample_rate_is_refused() {
+    let bytes = std::fs::read(chirp_source_dir().join(CHIRP)).unwrap();
+    assert!(!play_bytes("fast-ogg", &with_sample_rate(bytes.clone(), 192_000)).is_empty());
+    assert!(play_bytes("absurd-ogg", &with_sample_rate(bytes, u32::MAX)).is_empty());
 }
 
 #[test]
