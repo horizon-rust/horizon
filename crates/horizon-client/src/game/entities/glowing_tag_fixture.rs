@@ -80,7 +80,7 @@ impl Game<'_> {
             seed: 0,
             max_players: 1,
             integrated: true,
-            levels: self.level_shapes,
+            levels: self.level_shapes.clone(),
             level_seeds: self.levels.runtime.seeds(),
         };
         self.lan_host(settings, net, config)?;
