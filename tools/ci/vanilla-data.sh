@@ -21,6 +21,19 @@ fi
 [ -f "$version_json" ] || { echo "::error::no imported Minecraft version metadata"; exit 1; }
 mkdir -p .local "$shared/prepared"
 
+# The lock protects preparation; flock releases on death, mkdir is the portable fallback.
+lock="$shared/prepared/.lock"
+if command -v flock >/dev/null; then
+  exec 9>"$shared/prepared/.lock-file"
+  flock 9
+else
+  until mkdir "$lock" 2>/dev/null; do
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; fi
+    sleep 5
+  done
+  trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+fi
+
 # HORIZON_PREPARE_KEY: the same key, computed where the Git history is (tools/pr_ready.py on another machine).
 sha256() { if command -v shasum > /dev/null; then shasum -a 256; else sha256sum; fi; }
 key=${HORIZON_PREPARE_KEY:-$(python3 tools/ci/prepare_key.py)}
@@ -35,18 +48,6 @@ fi
 report_prepared() {
   echo "prepared cache footprint KiB: $(du -sk "$prepared" | cut -f1)"
 }
-# The lock protects preparation; flock releases on death, mkdir is the portable fallback.
-lock="$shared/prepared/.lock"
-if command -v flock >/dev/null; then
-  exec 9>"$shared/prepared/.lock-file"
-  flock 9
-else
-  until mkdir "$lock" 2>/dev/null; do
-    if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; fi
-    sleep 5
-  done
-  trap 'rmdir "$lock" 2>/dev/null || true' EXIT
-fi
 # A persistent cache keeps $prepared between jobs, so a job must never change it: it is only ever read here,
 # against the digest of its files written when its preparation finished, and the job gets a private copy.
 # Each file's digest, each link's target and each file's mode, then one digest of the list; the two manifest files at
@@ -202,6 +203,15 @@ if [ ! -f "$prepared/.entries" ]; then
     fi
     # Recover launcher-owned files left by an older trusted preparation without importing runtime output.
     python3 tools/ci/preparation_step.py seed-extras "$RUNNER_TEMP/seed-extras.log" python3 -m tools.ci.seed_prepared_extras "$source/horizon-client/$version" "$prepared/horizon-client/$version/"
+  fi
+  # The cache lock does not prevent edits to this checkout during a build.
+  # A split preflight supplies its key because this copy has no Git history.
+  if [ -z "${HORIZON_PREPARE_KEY:-}" ]; then
+    if ! current_key=$(python3 tools/ci/prepare_key.py) || [ "$current_key" != "$key" ]; then
+      echo "::error::preparation inputs changed or could not be verified; retry the preparation"
+      rm -rf "$prepared"
+      exit 1
+    fi
   fi
   mv "$RUNNER_TEMP/prepared-entries" "$prepared/.entries"
   if [ "$persistent" != true ]; then echo "Prepared in $((SECONDS - started)) s: $(tr '\n' ' ' < "$prepared/.entries")"; fi
