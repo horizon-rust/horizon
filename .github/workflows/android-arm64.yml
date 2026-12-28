@@ -20,8 +20,17 @@ jobs:
         with:
           persist-credentials: false
       - id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(cat tools/ci/rust-version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # An image with the exact pin and target can use them directly.
+          if rustup run "$version" rustc --version | grep -Fq "rustc $version " &&
+            rustup target list --installed --toolchain "$version" | grep -Fxq aarch64-linux-android; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+          fi
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        if: steps.rust.outputs.ready != 'true'
         with:
           toolchain: ${{ steps.rust.outputs.version }}
           targets: aarch64-linux-android
@@ -32,7 +41,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: android-arm64
+          cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true' }}
+      - name: Restore unchanged Android sources alongside their build
+        run: python3 tools/ci/platform_cache.py restore
       - name: Check the client and libraries for Android ARM64
         run: |
           ndk_bin="${ANDROID_NDK_HOME:?Android NDK is missing}/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -42,3 +54,19 @@ jobs:
           cargo check --locked --target aarch64-linux-android --no-default-features \
             -p horizon-threads -p horizon-system -p horizon-client-input -p horizon-client-render \
             -p horizon-client
+      - name: Limit the Android build before the daily cache save
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true'
+        run: python3 tools/ci/platform_cache.py bound --target aarch64-linux-android
+      - name: Replay Android with fresh checkout dates and a warm target (temporary)
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 -c "import os,subprocess,pathlib; files=subprocess.check_output(['git','ls-files','-z']).decode().split(chr(0)); print('Refresh checkout dates for',len(files)-1,'paths'); [os.utime(f) for f in files if f and pathlib.Path(f).is_file() and not pathlib.Path(f).is_symlink()]"
+          python3 tools/ci/platform_cache.py restore
+          ndk_bin="${ANDROID_NDK_HOME:?Android NDK is missing}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android21-clang"
+          export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
+          # horizon-client selects winit's NativeActivity backend for all the selected packages.
+          cargo check --locked --target aarch64-linux-android --no-default-features \
+            -p horizon-threads -p horizon-system -p horizon-client-input -p horizon-client-render \
+            -p horizon-client
+          python3 tools/ci/platform_cache.py bound --target aarch64-linux-android

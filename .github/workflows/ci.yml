@@ -380,12 +380,26 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: native-clippy
-          save-if: ${{ github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true' }}
+          cache-workspace-crates: ${{ runner.os == 'Windows' }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true' }}
+      - name: Restore unchanged Windows sources alongside their build
+        if: runner.os == 'Windows'
+        run: python tools/ci/platform_cache.py restore
       - name: Lint the server build and platform-specific crates
         run: >-
           cargo +stable clippy --all-targets --locked --no-default-features
           -p horizon-client -p horizon-threads -p horizon-perf-format
           -p horizon-perf-share -p horizon-server -- -D warnings
+      - name: Replay Clippy with fresh checkout dates and a warm target (temporary)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        run: |
+          python -c "import os,subprocess,pathlib; files=subprocess.check_output(['git','ls-files','-z']).decode().split(chr(0)); print('Refresh checkout dates for',len(files)-1,'paths'); [os.utime(f) for f in files if f and pathlib.Path(f).is_file() and not pathlib.Path(f).is_symlink()]"
+          python tools/ci/platform_cache.py restore
+          cargo +stable clippy --all-targets --locked --no-default-features -p horizon-client -p horizon-threads -p horizon-perf-format -p horizon-perf-share -p horizon-server -- -D warnings
+          python tools/ci/platform_cache.py bound
+      - name: Limit the Windows build before the daily cache save
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true'
+        run: python tools/ci/platform_cache.py bound
       - name: Test SDK module lookup on a case-insensitive filesystem
         if: runner.os == 'macOS'
         run: 'cargo +stable test --locked -p horizon-mod-api-gen --lib index::'
