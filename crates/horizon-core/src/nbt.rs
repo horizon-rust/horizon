@@ -1084,7 +1084,12 @@ struct Writer<'a> {
     canonical_nan: bool,
 }
 impl Writer<'_> {
-    fn root(&mut self, name: Option<&JavaString>, tag: &Tag) -> Result<(), Error> {
+    fn root(
+        &mut self,
+        name: Option<&JavaString>,
+        tag: &Tag,
+        order: Option<&dyn WriteOrder>,
+    ) -> Result<(), Error> {
         let id = tag.id();
         self.put(&[id])?;
         if id != 0
@@ -1092,7 +1097,7 @@ impl Writer<'_> {
         {
             self.string(name)?;
         }
-        self.payload(tag, 0)
+        self.payload(tag, 0, order)
     }
 
     fn error(&self, reason: &'static str) -> Error {
@@ -1178,7 +1183,20 @@ impl Writer<'_> {
         }
         Ok(())
     }
-    fn payload(&mut self, tag: &Tag, depth: usize) -> Result<(), Error> {
+    fn field_header(&mut self, name: &JavaString, value: &Tag) -> Result<(), Error> {
+        if matches!(value, Tag::End) {
+            return Err(self.error("End cannot be a named value"));
+        }
+        self.put(&[value.id()])?;
+        self.string(name)
+    }
+
+    fn payload(
+        &mut self,
+        tag: &Tag,
+        depth: usize,
+        order: Option<&dyn WriteOrder>,
+    ) -> Result<(), Error> {
         if self.nodes >= self.max_nodes {
             return Err(self.error("node limit exceeded"));
         }
@@ -1225,7 +1243,8 @@ impl Writer<'_> {
                 };
                 self.put(&[id])?;
                 self.count(values.len())?;
-                for value in values {
+                for (index, value) in values.iter().enumerate() {
+                    let child = order.and_then(|o| o.element(index));
                     let wrapper = matches!(value, Tag::Compound(c) if c.len() == 1 && c.contains_key(&JavaString::default()));
                     if id == 10 && (value.id() != 10 || wrapper) {
                         // Emit one synthetic compound layer without cloning the tree.
@@ -1238,21 +1257,28 @@ impl Writer<'_> {
                         self.nodes += 1;
                         self.put(&[value.id()])?;
                         self.string(&JavaString::default())?;
-                        self.payload(value, depth + 2)?;
+                        self.payload(value, depth + 2, child)?;
                         self.put(&[0])?;
                     } else {
-                        self.payload(value, depth + 1)?;
+                        self.payload(value, depth + 1, child)?;
                     }
                 }
             }
             Tag::Compound(values) => {
-                for (name, value) in values {
-                    if matches!(value, Tag::End) {
-                        return Err(self.error("End cannot be a named value"));
+                if let Some(order) = order {
+                    // Bound the temporary traversal by the remaining node budget.
+                    if values.len() > self.max_nodes - self.nodes {
+                        return Err(self.error("node limit exceeded"));
                     }
-                    self.put(&[value.id()])?;
-                    self.string(name)?;
-                    self.payload(value, depth + 1)?;
+                    for (name, value) in order.entries(values) {
+                        self.field_header(name, value)?;
+                        self.payload(value, depth + 1, order.field(name))?;
+                    }
+                } else {
+                    for (name, value) in values {
+                        self.field_header(name, value)?;
+                        self.payload(value, depth + 1, None)?;
+                    }
                 }
                 self.put(&[0])?;
             }
@@ -1281,7 +1307,7 @@ pub fn write_named(root: &NamedTag, limits: Limits) -> Result<Vec<u8>, Error> {
 
 fn write_named_parts(name: &JavaString, tag: &Tag, limits: Limits) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    write_into(Some(name), tag, limits, &mut out)?;
+    write_into(Some(name), tag, limits, &mut out, None)?;
     Ok(out)
 }
 
@@ -1294,13 +1320,32 @@ pub fn write_network(tag: &Tag, limits: Limits) -> Result<Vec<u8>, Error> {
 /// Append a file root with the same encoding as [`write_named`].
 /// Limits and error offsets are relative to the root; on error, `out`'s contents are unchanged.
 pub fn write_named_into(root: &NamedTag, limits: Limits, out: &mut Vec<u8>) -> Result<(), Error> {
-    write_into(Some(&root.name), &root.tag, limits, out)
+    write_into(Some(&root.name), &root.tag, limits, out, None)
+}
+
+/// Traversal of a saved NBT tree. Each compound must yield its own entries once.
+/// Returning `None` for a child uses ordinary key order throughout that subtree.
+pub trait WriteOrder {
+    fn entries<'a>(&self, values: &'a Compound) -> Vec<(&'a JavaString, &'a Tag)>;
+    fn field(&self, name: &JavaString) -> Option<&dyn WriteOrder>;
+    fn element(&self, index: usize) -> Option<&dyn WriteOrder>;
+}
+
+/// Append a file root like [`write_named_into`], visiting fields in the supplied
+/// order. The order belongs to the save operation, not the public NBT values.
+pub fn write_named_ordered_into(
+    root: &NamedTag,
+    limits: Limits,
+    out: &mut Vec<u8>,
+    order: &dyn WriteOrder,
+) -> Result<(), Error> {
+    write_into(Some(&root.name), &root.tag, limits, out, Some(order))
 }
 
 /// Append network NBT with the same encoding as [`write_network`].
 /// Limits and error offsets are relative to the tag; on error, `out`'s contents are unchanged.
 pub fn write_network_into(tag: &Tag, limits: Limits, out: &mut Vec<u8>) -> Result<(), Error> {
-    write_into(None, tag, limits, out)
+    write_into(None, tag, limits, out, None)
 }
 
 /// A string's lower-bound encoded size (length prefix plus one byte per unit, capped):
@@ -1382,6 +1427,7 @@ fn write_into(
     tag: &Tag,
     limits: Limits,
     out: &mut Vec<u8>,
+    order: Option<&dyn WriteOrder>,
 ) -> Result<(), Error> {
     let start = out.len();
     // Reserve the encoded size up front (bounded by the byte limit) so a fresh or
@@ -1409,7 +1455,7 @@ fn write_into(
         empty_long_strings: name.is_some(),
         canonical_nan: name.is_some(),
     }
-    .root(name, tag);
+    .root(name, tag, order);
     if result.is_err() {
         out.truncate(start);
     }
