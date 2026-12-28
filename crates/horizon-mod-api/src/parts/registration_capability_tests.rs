@@ -396,6 +396,56 @@ mod extension_tests {
         }
     }
 
+    /// Traits with a method that is compiled out, before the one both have.
+    mod gated {
+        use crate::ServerHost;
+        #[crate::extension(crate = crate)]
+        pub trait Heat: Send + Sync {
+            #[cfg(any())]
+            fn cool(&self, host: &mut dyn ServerHost, by: NoSuchType);
+            fn temperature(&self, host: &mut dyn ServerHost) -> f64;
+        }
+        pub mod without {
+            use crate::ServerHost;
+            #[crate::extension(crate = crate)]
+            pub trait Heat: Send + Sync {
+                fn temperature(&self, host: &mut dyn ServerHost) -> f64;
+            }
+        }
+        pub mod without_a_macro {
+            use crate::ServerHost;
+            #[crate::extension(crate = crate)]
+            pub trait Heat: Send + Sync {
+                #[cfg(any())]
+                no_such_macro!();
+                fn temperature(&self, host: &mut dyn ServerHost) -> f64;
+            }
+        }
+        pub mod with {
+            use crate::ServerHost;
+            #[crate::extension(crate = crate)]
+            pub trait Heat: Send + Sync {
+                #[cfg(not(any()))]
+                fn cool(&self, host: &mut dyn ServerHost, by: f64);
+                fn temperature(&self, host: &mut dyn ServerHost) -> f64;
+            }
+        }
+    }
+
+    #[test]
+    fn a_compiled_out_method_leaves_the_identity_but_keeps_its_number() {
+        use crate::Extension;
+        let gated = <dyn gated::Heat as Extension>::identity();
+        // `temperature` is method 1 in the gated trait and method 0 without the other.
+        assert_ne!(gated, <dyn gated::without::Heat as Extension>::identity());
+        assert_ne!(gated, <dyn gated::with::Heat as Extension>::identity());
+        // A macro that is compiled out is as if it weren't there.
+        assert_eq!(
+            <dyn gated::without::Heat as Extension>::identity(),
+            <dyn gated::without_a_macro::Heat as Extension>::identity()
+        );
+    }
+
     struct Hot;
     impl library::Heat for Hot {
         fn temperature(&self, _: &mut dyn ServerHost) -> f64 {

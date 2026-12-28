@@ -71,9 +71,8 @@ fn cfg_meta(meta: &Meta) -> Option<Meta> {
     }
 }
 
-fn cfg_attributes(method: &ImplItemFn) -> Vec<syn::Attribute> {
-    method
-        .attrs
+fn cfg_attributes(attributes: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attributes
         .iter()
         .filter_map(|attr| cfg_meta(&attr.meta))
         .map(|meta| syn::parse_quote!(#[#meta]))
@@ -271,13 +270,17 @@ fn expand(mut implementation: ItemImpl, export: bool) -> proc_macro2::TokenStrea
                         )
                         .into_compile_error();
                     }
-                    listeners.push((method.sig.ident.clone(), cfg_attributes(method), options))
+                    listeners.push((
+                        method.sig.ident.clone(),
+                        cfg_attributes(&method.attrs),
+                        options,
+                    ))
                 }
                 Ok(None) => {}
                 Err(error) => return error.into_compile_error(),
             }
             methods.push(method.sig.ident.clone());
-            cfgs.push(cfg_attributes(method));
+            cfgs.push(cfg_attributes(&method.attrs));
         }
     }
     let id = format_ident!("HookId");
