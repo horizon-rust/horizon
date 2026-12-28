@@ -169,29 +169,30 @@ impl Game<'_> {
                                 out,
                             );
                         };
-                        self.with_outline(|o| o.id, |_| "minecraft:experience_orb", draw)
+                        self.with_outline(|o| o.id, |_| false, |_| "minecraft:experience_orb", draw)
                     }),
                     &mut family(post, &self.falling, || {
                         self.with_outline(
                             |f| f.id,
+                            |f| super::glowing::tagged_glowing(f.saved.as_deref().map(|(_, t)| t)),
                             |_| "minecraft:falling_block",
                             self.falling_drawer(camera, alpha),
                         )
                     }),
                     &mut family(post, &self.tnts, || {
                         let draw = self.lit("minecraft:tnt", self.tnt_drawer(camera, alpha));
-                        self.with_outline(|t| t.id, |_| "minecraft:tnt", draw)
+                        self.with_outline(|t| t.id, |_| false, |_| "minecraft:tnt", draw)
                     }),
                     &mut family(post, &self.paintings, || {
                         let draw = self.lit(
                             "minecraft:painting",
                             self.painting_geometry(camera, &mut scratch.painting),
                         );
-                        self.with_outline(|p| p.id, |_| "minecraft:painting", draw)
+                        self.with_outline(|p| p.id, |_| false, |_| "minecraft:painting", draw)
                     }),
                     &mut family(post, &self.item_frames, || {
                         let draw = self.frame_geometry(camera, &mut scratch.frames);
-                        self.with_outline(|f| f.id, |f| f.kind(), draw)
+                        self.with_outline(|f| f.id, |_| false, |f| f.kind(), draw)
                     }),
                     &mut family(post, &self.armor_stands, || {
                         self.lit(
@@ -204,15 +205,14 @@ impl Game<'_> {
                             "minecraft:cushion",
                             self.cushion_geometry(camera, &mut scratch.cushion),
                         );
-                        self.with_outline(|c| c.id, |_| "minecraft:cushion", draw)
+                        self.with_outline(|c| c.id, |_| false, |_| "minecraft:cushion", draw)
                     }),
                     &mut family(post, &self.boats, || {
-                        let draw = self.boat_geometry(camera, alpha, &mut scratch.boat);
-                        self.with_outline(|b| b.id, |b| b.entity_type(), draw)
+                        self.boat_geometry(camera, alpha, &mut scratch.boat)
                     }),
                     &mut family(post, &self.carts, || {
                         let draw = self.cart_geometry(camera, alpha);
-                        self.with_outline(|c| c.id, |c| c.kind.id(), draw)
+                        self.with_outline(|c| c.id, |_| false, |c| c.kind.id(), draw)
                     }),
                     &mut family(post, self.hook.as_slice(), || {
                         self.lit("minecraft:fishing_bobber", |_, out| bobber(None, out))
@@ -221,16 +221,20 @@ impl Game<'_> {
                         self.lit("minecraft:fishing_bobber", |h, out| bobber(Some(h), out))
                     }),
                     &mut family(post, &self.tridents, || {
-                        let draw = self.trident_geometry(camera, alpha);
-                        self.with_outline(|t| t.id, |_| "minecraft:trident", draw)
+                        self.trident_geometry(camera, alpha)
                     }),
                     &mut family(post, &self.rockets, || {
                         let draw = self.rocket_geometry(camera, alpha);
-                        self.with_outline(|r| r.id, |_| "minecraft:firework_rocket", draw)
+                        self.with_outline(
+                            |r| r.id,
+                            |_| false,
+                            |_| "minecraft:firework_rocket",
+                            draw,
+                        )
                     }),
                     &mut family(post, &self.potions.thrown, || {
                         let draw = self.thrown_potion_geometry(camera, alpha);
-                        self.with_outline(|p| p.id, |p| p.kind, draw)
+                        self.with_outline(|p| p.id, |_| false, |p| p.kind, draw)
                     }),
                     &mut family(post, &self.fangs.list, || {
                         self.lit(
@@ -240,7 +244,12 @@ impl Game<'_> {
                     }),
                     &mut family(post, &self.ominous_spawners, || {
                         let draw = self.ominous_item_spawner_geometry(camera, alpha);
-                        self.with_outline(|s| s.id, |_| "minecraft:ominous_item_spawner", draw)
+                        self.with_outline(
+                            |s| s.id,
+                            |s| super::glowing::tagged_glowing(s.raw.as_deref()),
+                            |_| "minecraft:ominous_item_spawner",
+                            draw,
+                        )
                     }),
                     &mut family(post, self.dragon.iter().as_slice(), || {
                         |d, out| {
@@ -249,10 +258,7 @@ impl Game<'_> {
                             self.dragon_geometry(d, camera, alpha, out, additive);
                         }
                     }),
-                    &mut family(post, &self.crystals, || {
-                        let draw = self.end_crystal_geometry(camera);
-                        self.with_outline(|c| c.id, |_| "minecraft:end_crystal", draw)
-                    }),
+                    &mut family(post, &self.crystals, || self.end_crystal_geometry(camera)),
                     &mut family(post, &self.end.eyes, || self.eye_geometry(camera)),
                 ],
                 out,
@@ -309,6 +315,7 @@ impl Game<'_> {
         let instanced = self.instances_blocks()
             && !super::native_thing_draw::pre_listened()
             && !super::native_thing_draw::post_listened()
+            && !mod_api::__private::listened(mod_api::HookId::EntityOutline)
             && !self.remote.as_ref().is_some_and(|r| !r.glowing.is_empty());
         let falling_forward = self.camera_orientation() * -glam::Vec3::Z;
         // Blocks that fall together are mostly one state: keep the last one's tint instead of
@@ -367,7 +374,14 @@ impl Game<'_> {
             let light = self.world.light(x, y + 1, z);
             let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
             let tint = horizon_client::mobs::render::abgr(tint);
-            if instanced && self.instance_falling_block(f.state, f.start_pos, tint, o, packed, out)
+            // An instance adds no vertices for an outline to copy.
+            let glows = || {
+                super::glowing::tagged_glowing(f.saved.as_deref().map(|(_, t)| t))
+                    || self.tracked_entity_glowing(f.id)
+            };
+            if instanced
+                && !glows()
+                && self.instance_falling_block(f.state, f.start_pos, tint, o, packed, out)
             {
                 return;
             }

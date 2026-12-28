@@ -1750,6 +1750,7 @@ impl Game<'_> {
             // Frame generation and temporal upscaling follow its own flight and spin.
             self.mark_entity(out.len(), "minecraft:trident");
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(t.id));
+            let outline = self.drawn_outline(t.id, false, || "minecraft:trident");
             if !self.mod_entity_pre(camera, out, || {
                 super::native_thing_draw::Thing::new(
                     t.id,
@@ -1764,6 +1765,7 @@ impl Game<'_> {
                     self.trident_light(t),
                 ))
                 .seen(sight.camera)
+                .outlined(outline)
             }) {
                 return;
             }
@@ -1877,6 +1879,10 @@ impl Game<'_> {
                     0,
                     out,
                 );
+            }
+            // From the model on: the flames before it have no outline.
+            if let Some(rgb) = self.drawn_outline(t.id, false, || "minecraft:trident") {
+                self.mark_outline(&out[start..], rgb);
             }
             if seen {
                 self.lit_entity(start..out.len());

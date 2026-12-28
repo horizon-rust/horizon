@@ -4,6 +4,11 @@
 use super::{Game, Vertex};
 use horizon_client::{mobs::Mob, scoreboard as sb};
 
+/// Whether a saved compound has the `Glowing` tag.
+pub(super) fn tagged_glowing(tag: Option<&horizon_core::nbt::Tag>) -> bool {
+    tag.is_some_and(|t| horizon_client::entity_nbt::flag(t, "Glowing"))
+}
+
 /// `Entity.getTeamColor`: the team's colour, else white.
 pub(super) fn team_color(team: Option<&sb::Team>) -> u32 {
     team.and_then(|t| t.color.as_deref())
@@ -38,29 +43,47 @@ impl Game<'_> {
         self.entity_outline(id, kind, vanilla)
     }
 
-    /// The outline of an entity whose drawer draws none of its own, as every vanilla
+    /// The outline of an entity that is not living, `None` when it has none or no id yet.
+    /// `tagged` is for the kinds that keep their saved compound themselves, out of
+    /// [`Self::tracked_entity_glowing`]'s reach. `kind` is only asked for when an outline
+    /// may be drawn.
+    pub(super) fn drawn_outline<K: AsRef<str>>(
+        &self,
+        id: u32,
+        tagged: bool,
+        kind: impl FnOnce() -> K,
+    ) -> Option<u32> {
+        if id == 0 {
+            return None;
+        }
+        let glows = tagged || self.tracked_entity_glowing(id);
+        if !glows && !mod_api::__private::listened(mod_api::HookId::EntityOutline) {
+            return None;
+        }
+        let vanilla = glows.then(|| team_color(self.mob_team(id)));
+        self.entity_outline(id, kind().as_ref(), vanilla)
+    }
+
+    /// [`Self::drawn_outline`] for a drawer whose every vertex is outlined, as every vanilla
     /// renderer's `outlineColor` gives: what `draw` adds for a glowing entity, `of` naming
-    /// its id, and `kind` its type when an outline may be drawn.
+    /// its id. A drawer that also adds geometry vanilla does not outline (water masks,
+    /// flames, beams) marks its own model instead.
     pub(super) fn with_outline<'a, T, K: AsRef<str>>(
         &'a self,
         of: fn(&T) -> u32,
+        tagged: fn(&T) -> bool,
         kind: impl Fn(&T) -> K + 'a,
         mut draw: impl FnMut(&'a T, &mut Vec<Vertex>) + 'a,
     ) -> impl FnMut(&'a T, &mut Vec<Vertex>) + 'a
     where
         T: 'a,
     {
-        let listened = mod_api::__private::listened(mod_api::HookId::EntityOutline);
         move |entity, out| {
             let (start, job) = (out.len(), self.skin_frame.borrow().jobs.len());
             draw(entity, out);
-            let id = of(entity);
-            if id == 0 || !(listened || self.tracked_entity_glowing(id)) {
-                return;
-            }
             let posed = self.skin_frame.borrow().jobs.len() > job;
             if (out.len() > start || posed)
-                && let Some(rgb) = self.thing_outline(id, kind(entity).as_ref())
+                && let Some(rgb) = self.drawn_outline(of(entity), tagged(entity), || kind(entity))
             {
                 self.mark_outline(&out[start..], rgb);
                 if posed {
