@@ -25,6 +25,9 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Strin
 pub fn import(source: &Path, work: &Path, log: Log) -> Result<import::Pack, String> {
     let pack = import::import_with_jars(source, Some(work))?;
     fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+    if let Err(e) = import::stage_tectonic_config(source, work, &pack) {
+        log(format!("Tectonic config not staged: {e}"));
+    }
     // A bad resource-pack entry must not stop the pack's mods from importing.
     match crate::resourcepacks::stage(source, work, &pack).and_then(|r| r.save(work)) {
         Ok(()) => {}
@@ -139,7 +142,7 @@ pub fn carry(
     let minecraft = minecraft(work);
     // A data-only jar is a data pack (`datapacks`), never also a content mod.
     let chosen = |r: &inventory::Record| {
-        !datapacks::is_data_only(r, &minecraft)
+        !datapacks::is_data_mod(r, &minecraft)
             && if only.is_empty() {
                 r.class == "content"
             } else {
@@ -351,15 +354,16 @@ pub fn port(
     // The jars tell classes and tiers better than metadata alone.
     let records = inventory(work, true, log)?;
     let minecraft = minecraft(work);
-    let packs = datapacks::install(work, &records, &minecraft, log)?;
     let only: Vec<String> = records
         .iter()
-        .filter(|r| portable(r) && r.jar.is_some() && !datapacks::is_data_only(r, &minecraft))
+        .filter(|r| portable(r) && r.jar.is_some() && !datapacks::is_data_mod(r, &minecraft))
         .map(|r| r.key.clone())
         .collect();
     if !only.is_empty() {
         carry(work, resources, &only, log)?;
-    } else if packs == 0 {
+    }
+    let packs = datapacks::install(work, &records, &minecraft, log)?;
+    if only.is_empty() && packs == 0 {
         log("no portable mod has its jar: nothing to carry over".into());
     }
     Ok((fetched, report(work, log)?))
