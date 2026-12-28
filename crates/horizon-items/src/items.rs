@@ -835,13 +835,6 @@ pub fn load_tag_lists(
     kind: &str,
     overlay: &PackOverlay,
 ) -> Result<HashMap<String, Vec<String>>> {
-    let namespaces = if kind == "enchantment" {
-        // Enchantment registries also load loose definitions in unmarked roots.
-        horizon_world::json_folder::namespaces(&root.join("data"))
-    } else {
-        crate::content_namespaces::tag_namespaces(root)
-    };
-    let definitions = load_tag_definitions(root, &namespaces, kind, overlay);
     let known = match kind {
         // The instrument registry is data-driven, so its members are the
         // instruments the packs define (`load_instruments`), not a frozen
@@ -859,15 +852,30 @@ pub fn load_tag_lists(
         }
         _ => None,
     };
-    Ok(definitions
-        .build_resources(|id| {
-            known
-                .as_ref()
-                .is_none_or(|ids| ids.contains(id))
-                .then(|| id.to_owned())
-        })
+    Ok(load_tag_lists_matching(root, kind, overlay, |id| {
+        known.as_ref().is_none_or(|ids| ids.contains(id))
+    }))
+}
+
+/// `TagLoader.ElementLookup.fromFrozenRegistry`: validate each reference
+/// while building the tag, so required and optional entries behave differently.
+pub(crate) fn load_tag_lists_matching(
+    root: &Path,
+    kind: &str,
+    overlay: &PackOverlay,
+    known: impl Fn(&str) -> bool,
+) -> HashMap<String, Vec<String>> {
+    let namespaces = if kind == "enchantment" {
+        // Enchantment registries also load loose definitions in unmarked roots.
+        horizon_world::json_folder::namespaces(&root.join("data"))
+    } else {
+        crate::content_namespaces::tag_namespaces(root)
+    };
+    let definitions = load_tag_definitions(root, &namespaces, kind, overlay);
+    definitions
+        .build_resources(|id| known(id).then(|| id.to_owned()))
         .into_iter()
-        .collect())
+        .collect()
 }
 
 /// The same resource stack for gameplay and network binding. Resolve only
@@ -3537,19 +3545,20 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let e = &self.items.enchantments;
                     let book = &*stack.item == "minecraft:book";
                     let only_compatible = f["only_compatible"].as_bool().unwrap_or(true);
-                    let options: Vec<Arc<str>> = Self::enchant_pool(e, &f["options"])
+                    let options: Vec<_> = Self::enchant_pool(e, &f["options"])
                         .into_iter()
-                        .filter(|id| {
-                            book || !only_compatible || e.can_enchant(self.items, id, &stack.item)
+                        .filter_map(|id| e.get(&id))
+                        .filter(|entry| {
+                            book || !only_compatible
+                                || e.can_enchant(self.items, &entry.id, &stack.item)
                         })
                         .collect();
                     if options.is_empty() {
                         continue;
                     }
-                    let id = options
-                        [random.next_int_bound(options.len() as i32).unwrap_or(0) as usize]
-                        .clone();
-                    let max = e.get(&id).map_or(1, |d| d.max_level).max(1);
+                    let entry =
+                        options[random.next_int_bound(options.len() as i32).unwrap_or(0) as usize];
+                    let max = entry.max_level.max(1);
                     // `Mth.nextInt(random, 1, max)`: a single-level
                     // enchantment (Mending) returns 1 without drawing, so the
                     // rolls after this one keep vanilla's sequence.
@@ -3561,7 +3570,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                     if book {
                         *stack = ItemStack::new("minecraft:enchanted_book", 1);
                     }
-                    stack.enchant(&id, level);
+                    stack.enchant(&entry.id, level);
                 }
                 "minecraft:limit_count" => {
                     let count =
@@ -7514,6 +7523,116 @@ mod tests {
             {"type":"minecraft:enchant_with_levels","levels":{"type":"minecraft:constant","value":30.0}}]}]}]});
         let drops = ctx(&items, None, &props, "").evaluate(&dirt, &mut random);
         assert!(drops[0].enchantments().is_empty());
+    }
+
+    fn reload_enchantments(
+        name: &str,
+        opening: &[(&str, Value)],
+        reloading: &[(&str, Value)],
+    ) -> Items {
+        let root = std::env::temp_dir().join(format!("horizon-{name}-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("items.json"),
+            r#"{"minecraft:book":{},"minecraft:enchanted_book":{},"minecraft:diamond_sword":{},"minecraft:stick":{}}"#,
+        ).unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let load = |files: &[(&str, Value)], kept: Option<&crate::enchant::Enchantments>| {
+            let files: Vec<_> = files
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), vec![serde_json::to_vec(value).unwrap()]))
+                .collect();
+            Items::load_with(
+                &root,
+                &HashMap::new(),
+                &PackOverlay::new(&files),
+                &defaults,
+                kept,
+            )
+            .unwrap()
+        };
+        let open = load(opening, None);
+        let items = load(reloading, Some(&open.enchantments));
+        fs::remove_dir_all(root).unwrap();
+        items
+    }
+
+    #[test]
+    fn reloading_rebinds_original_enchantment_holder_set_expressions() {
+        let definition = json!({
+            "supported_items": {"type": "neoforge:or", "values": ["#test:eligible"]},
+            "primary_items": {"type": "neoforge:or", "values": ["#test:eligible"]},
+            "exclusive_set": {"type": "neoforge:or", "values": ["#test:conflicts"]}
+        });
+        let eligible = "tags/test:item/eligible";
+        let conflicts = "tags/test:enchantment/conflicts";
+        let items = reload_enchantments(
+            "holder-reload",
+            &[
+                ("enchantment/test:bound", definition),
+                ("enchantment/test:other", json!({})),
+                (eligible, json!({"values":["minecraft:diamond_sword"]})),
+                (conflicts, json!({"values":["test:other"]})),
+            ],
+            &[
+                (eligible, json!({"values":["minecraft:stick"]})),
+                (conflicts, json!({"values":[]})),
+            ],
+        );
+        let e = &items.enchantments;
+        assert!(e.is_primary(&items, e.get("test:bound").unwrap(), "minecraft:stick"));
+        assert!(!e.can_enchant(&items, "test:bound", "minecraft:diamond_sword"));
+        assert!(e.compatible("test:bound", "test:other"));
+    }
+
+    #[test]
+    fn book_loot_only_draws_from_the_open_enchantment_registry() {
+        let items = reload_enchantments(
+            "book-reload",
+            &[
+                ("enchantment/test:old", json!({"max_level":1})),
+                (
+                    "enchantment/test:rejected",
+                    json!({"effects":{"minecraft:damage":[
+                        {"effect":{"type":"missing:damage"}}
+                    ]}}),
+                ),
+            ],
+            &[
+                ("enchantment/test:new", json!({"max_level":1})),
+                (
+                    "tags/test:enchantment/required",
+                    json!({"values":["test:old","test:new"]}),
+                ),
+                (
+                    "tags/test:enchantment/optional",
+                    json!({"values":["test:old",{"id":"test:new","required":false},
+                        {"id":"test:rejected","required":false}]}),
+                ),
+            ],
+        );
+        // `TagLoader.tryBuildTag` rejects a whole tag for a missing required
+        // entry, but only skips that entry when optional.
+        assert!(items.enchantments.tag_members("test:required").is_none());
+        assert_eq!(
+            items.enchantments.tag("test:optional"),
+            &[Arc::<str>::from("test:old")]
+        );
+        let props = horizon_world::chunk::BlockProperties::new();
+        let roll = |options| {
+            let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item",
+                "name":"minecraft:book","modifier":[
+                {"type":"minecraft:enchant_randomly","options":options}]}]}]});
+            ctx(&items, None, &props, "")
+                .evaluate(&table, &mut LegacyRandom::new(0))
+                .remove(0)
+        };
+        assert_eq!(&*roll("#test:required").item, "minecraft:book");
+        assert_eq!(&*roll("test:new").item, "minecraft:book");
+        assert_eq!(
+            roll("#test:optional").stored_enchantments(),
+            [(Arc::<str>::from("test:old"), 1)]
+        );
     }
 
     /// `Mth.nextInt(random, 1, max)` returns `1` without drawing when the

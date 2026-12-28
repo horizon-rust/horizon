@@ -261,8 +261,24 @@ mod tests {
             write(data, definition("minecraft:diamond_pickaxe"));
             write(eligible, json!({"values": ["minecraft:stick"]}));
             write(conflicts, json!({"values": ["minecraft:unbreaking"]}));
+            // A new loot table sees the *original* supported_items entry
+            // and the new contents of its tag.
+            write(
+                "data/fixture/loot_table/gear.json",
+                json!({"pools": [{"rolls": 1, "entries": [{
+                    "type": "minecraft:item", "name": "minecraft:stick",
+                    "modifier": [{"type": "minecraft:enchant_randomly", "options": "fixture:test"}]
+                }]}]}),
+            );
             game.reload_datapacks(true, &features).unwrap();
             assert_eq!(facts(game), ([false, false, true], true));
+            let loot = game.server_loot.get().unwrap();
+            let drops = loot.roll_split(
+                "fixture:gear",
+                &mut horizon_core::random::LegacyRandom::new(1),
+            );
+            assert_eq!(drops.len(), 1);
+            assert_eq!(drops[0].enchantments, [("fixture:test".to_owned(), 1)]);
 
             game.open_world_datapacks(&features).unwrap();
             assert_eq!(facts(game), ([false, true, false], true));

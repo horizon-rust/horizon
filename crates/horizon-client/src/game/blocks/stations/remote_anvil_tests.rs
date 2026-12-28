@@ -70,7 +70,19 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
         play::{self, Clientbound as C},
     };
 
-    crate::game::native_entity_refs::tests::with_client_game(|game| {
+    // Even a listener which leaves the offer alone caches the result.
+    struct Listener;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Listener {
+        fn anvil_update(
+            &self,
+            _: mod_api::HostSide<'_>,
+            _: &mut mod_api::AnvilUpdateEvent<'_>,
+        ) -> mod_api::Flow {
+            mod_api::Flow::Continue
+        }
+    }
+    let check = |game: &mut Game<'_>| {
         let (pipe, _server) = Pipe::pair();
         game.connect_local(pipe, "AnvilTagTest").unwrap();
         game.handle_packet(C::Login(play::Login {
@@ -114,9 +126,9 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
         book.set_crafting_enchantments(vec![("minecraft:sharpness".into(), 1)]);
         let mut station = Station::new(Kind::Anvil, [0, 64, 0]);
         station.inputs[0] = Some(ItemStack::new("minecraft:diamond_sword", 1));
-        station.inputs[1] = Some(book);
+        station.inputs[1] = Some(book.clone());
         game.station = Some(station);
-        game.station_changed();
+        game.station_after_input();
         assert!(game.station.as_ref().unwrap().result.is_some());
         let sharp_weapons = |ids| {
             C::UpdateTags(UpdateTags {
@@ -140,8 +152,13 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
         assert_eq!(station.anvil.cost, 1);
         assert!(station.result.is_some());
 
-        // Replacing the same book runs `ItemCombinerMenu.slotsChanged`
-        // against the new tags. The sword is no longer eligible.
+        // `Slot.setByPlayer` runs even for equal-valued stacks: an
+        // identical book must not restore the hook's pre-reload result.
+        *game.slot_mut(0) = Some(book);
+        assert!(game.click_open_inventory(Some(super::super::INPUT + 1), 0, Input::Swap));
+        assert!(game.station.as_ref().unwrap().result.is_none());
+
+        // Removing and reinserting the book still uses the new tags.
         for _ in 0..2 {
             assert!(game.click_open_inventory(Some(super::super::INPUT + 1), 0, Input::Pickup));
         }
@@ -179,5 +196,43 @@ fn integrated_owner_anvil_preview_reads_the_received_item_tags() {
         assert!(game.station.as_ref().unwrap().result.is_none());
         let _ = game.integrated.take();
         let _ = game.remote.take();
+    };
+    let mods = vec![mod_api::ModEntry::new("listener", Box::new(Listener))].into();
+    mod_platform::testing::with_mods(mods, || {
+        crate::game::native_entity_refs::tests::with_client_game(check);
+    });
+}
+
+/// A predicted swap resets the box before the server replies. Typing the
+/// last name sent still changes the new item's preview.
+#[test]
+#[ignore = "daily"]
+fn a_previously_sent_name_renames_the_new_anvil_input() {
+    use horizon_client::menu::Input;
+    crate::game::native_entity_refs::tests::with_client_game(|game| {
+        let (pipe, _server) = Pipe::pair();
+        game.connect_local(pipe, "RenameTest").unwrap();
+        let mut station = Station::new(Kind::Anvil, [0; 3]);
+        station.inputs[0] = Some(ItemStack::new("minecraft:diamond_sword", 1));
+        game.station = Some(station);
+        game.station_after_input();
+        let rename = |game: &mut Game<'_>| {
+            game.station.as_mut().unwrap().rename.set_value("A");
+            game.station_text(None, false);
+            let result = game.station.as_ref().unwrap().result.as_ref().unwrap();
+            assert_eq!(result.custom_name().as_deref(), Some("A"));
+        };
+        rename(game);
+
+        let mut next = ItemStack::new("minecraft:iron_sword", 1);
+        next.data_mut().custom_name = Some(horizon_core::nbt::Tag::String("B".into()));
+        *game.slot_mut(0) = Some(next);
+        assert!(game.click_open_inventory(Some(super::super::INPUT), 0, Input::Swap));
+        assert_eq!(game.station.as_ref().unwrap().rename.value, "B");
+        rename(game);
+        assert_eq!(
+            &*game.station.as_ref().unwrap().result.as_ref().unwrap().item,
+            "minecraft:iron_sword"
+        );
     });
 }

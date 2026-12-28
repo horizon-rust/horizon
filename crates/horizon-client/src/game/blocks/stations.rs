@@ -1099,6 +1099,9 @@ impl Game<'_> {
         };
         let (pos, kind) = (s.pos, s.kind);
         if kind == Kind::Anvil {
+            // `createResult` ran even if a swap left identical inputs.
+            // Ask the hook again using the current tags, as the server does.
+            s.anvil_answer = None;
             s.anvil.cost = menu.data[0];
             s.anvil.repair_item_count_cost = menu.anvil.repair_count;
             s.anvil.only_renaming = menu.anvil.only_renaming;
@@ -1588,22 +1591,21 @@ impl Game<'_> {
     /// `AnvilScreen.onNameChanged`: caret movement and selection leave
     /// the result alone. The item's default name is sent as an empty name.
     fn anvil_name_edited(&mut self) {
-        let Some(s) = self
+        let Some(mut s) = self
             .station
-            .as_mut()
-            .filter(|s| s.kind == Kind::Anvil && s.name != s.rename.value)
+            .take_if(|s| s.kind == Kind::Anvil && s.name != s.rename.value)
         else {
             return;
         };
+        // A predicted input change can reset the box before its name is sent.
+        let previous = self.anvil_item_name(&s);
         s.name.clone_from(&s.rename.value);
-        if let Some(s) = self.station.as_ref()
-            && let Some(sent) = &s.anvil_sent
-            && *sent == self.anvil_item_name(s)
-        {
-            return;
+        let changed = self.anvil_item_name(&s) != previous;
+        self.station = Some(s);
+        if changed {
+            self.refresh_open_anvil();
+            self.remote_anvil_rename();
         }
-        self.refresh_open_anvil();
-        self.remote_anvil_rename();
     }
     /// A click in the anvil's name box (`EditBox.onClick`).
     fn anvil_name_click(&mut self, ox: f32, oy: f32) -> bool {
