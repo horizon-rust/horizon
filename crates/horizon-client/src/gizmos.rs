@@ -712,8 +712,10 @@ mod tests {
         assert_eq!(ends(&lines), ends(&vanilla));
 
         // Nothing draws wider than vanilla, whatever a crate asks for.
-        style.width = 10.0;
-        assert!(draw(style).iter().all(|l| l.width == 2.5));
+        for width in [10.0, -10.0, f32::NAN] {
+            style.width = width;
+            assert!(draw(style).iter().all(|l| l.width == 2.5), "{width}");
+        }
     }
 
     #[test]

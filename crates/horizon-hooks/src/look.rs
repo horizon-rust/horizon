@@ -123,8 +123,13 @@ impl Hitboxes {
     pub const VANILLA_WIDTH: f32 = 2.5;
     /// The width to draw with: never over vanilla's. A line is centred on the box's edge, so a
     /// wider one would show past the hitbox, and past a wall's corner, further than vanilla's.
+    /// A negative width, which the shader draws as wide as a positive one, gives vanilla's too.
     pub fn line_width(&self) -> f32 {
-        self.width.min(Self::VANILLA_WIDTH)
+        if (0.0..=Self::VANILLA_WIDTH).contains(&self.width) {
+            self.width
+        } else {
+            Self::VANILLA_WIDTH
+        }
     }
 }
 impl Default for Hitboxes {
