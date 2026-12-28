@@ -336,12 +336,11 @@ impl Part {
     /// body (and jacket) at the joint, half way down, so one half can turn on its own: a limb's
     /// lower half, the body's upper half. The part keeps the other half, its end and the half of
     /// its sides there, and a new child (`Limb::half`) the rest, with the vertices where they were
-    /// and the identity pose, so unbent it draws as before; the part (not its outer layer) closes
+    /// and the identity pose, so unbent it draws as before. Only the underlying player model closes
     /// both cut ends, hidden inside the box until it bends. A second child (`Limb::filler`) holds
     /// the sides of a band about the joint, at a zero scale until a bend opens a gap for it to
-    /// fill. An armour's part (one without a sleeve, trouser leg or jacket) gets no band: its
-    /// texture stops about the joint, so a band would show only a sliver of the edge beside it, a
-    /// thin outline off to the side of the bent limb.
+    /// fill. Armour (a part without a sleeve, trouser leg or jacket) gets neither caps nor a band.
+    /// Its texture can stop short of the joint, leaving a copied end floating below the sleeve.
     pub fn split_limbs(&mut self) {
         for limb in &LIMBS {
             if let Some(part) = self.find_mut(limb.part) {
@@ -387,10 +386,8 @@ impl Part {
         // it over the gap the bend opens, the longer the farther the outer side's far edge lies
         // from the axis (the half width for a sideways bend, the half depth for one forwards).
         let band = (hi[2] - lo[2]) * 0.25;
-        // A bend opens the halves' cut ends: a limb (not its outer layer, which is a thin shell)
-        // closes them with copies of its own ends, or the box shows hollow, its far sides culled.
-        // Each cap sits a little past the joint, the further the wider the box, so an armour's
-        // lies over the body's instead of in its plane.
+        // Only the base skin needs closed ends when bent. Armour and outer layers are shells.
+        let close_ends = first && filler.is_some();
         let cap_at = |poly: &Polygon, y: f32| {
             let mut cap = poly.clone();
             for v in &mut cap.vertices {
@@ -405,12 +402,12 @@ impl Part {
         let mut fill = Vec::with_capacity(4);
         for poly in self.polygons.drain(..) {
             if poly.normal[1] < 0.0 {
-                if first {
+                if close_ends {
                     caps.push((false, cap_at(&poly, joint - reach)));
                 }
                 upper.push(poly);
             } else if poly.normal[1] > 0.0 {
-                if first {
+                if close_ends {
                     caps.push((true, cap_at(&poly, joint + reach)));
                 }
                 lower_half.push(poly);
@@ -602,6 +599,29 @@ mod limb_tests {
                 ),
             ],
             children,
+        }
+    }
+
+    #[test]
+    fn split_armour_keeps_only_the_original_end_faces() {
+        for (name, half, lo, hi) in [
+            ("right_arm", "right_forearm", [-4., -3., -3.], [2., 11., 3.]),
+            ("left_arm", "left_forearm", [-2., -3., -3.], [3., 11., 3.]),
+            ("right_leg", "right_shin", [-3., -1., -3.], [3., 13., 3.]),
+            ("body", "chest", [-5., -1., -3.], [5., 13., 3.]),
+        ] {
+            let mut armour = cube(name, lo, hi, Vec::new());
+            armour.split_limbs();
+            let turned = armour.children.iter().find(|c| c.name == half).unwrap();
+            let mut ends: Vec<_> = armour
+                .polygons
+                .iter()
+                .chain(&turned.polygons)
+                .filter(|p| p.normal[1] != 0.0)
+                .map(|p| p.vertices[0][1])
+                .collect();
+            ends.sort_by(f32::total_cmp);
+            assert_eq!(ends, [lo[1], hi[1]], "{name}");
         }
     }
 
