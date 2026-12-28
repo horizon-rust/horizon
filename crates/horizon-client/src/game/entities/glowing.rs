@@ -20,11 +20,8 @@ impl Game<'_> {
     /// `Entity.isCurrentlyGlowing` of an entity that is not living (an item, a projectile):
     /// its `Glowing` tag, or shared flag 6 as a server sent it.
     pub(super) fn tracked_entity_glowing(&self, id: u32) -> bool {
-        self.remote_glowing(id).unwrap_or_else(|| {
-            self.persist_raw(id)
-                .and_then(|t| horizon_client::save::number(t.get("Glowing")))
-                .is_some_and(|b| b != 0)
-        })
+        self.remote_glowing(id)
+            .unwrap_or_else(|| tagged_glowing(self.persist_raw(id)))
     }
 
     /// The outline an entity is drawn with: vanilla's (`Some` team colour when it glows),
@@ -67,7 +64,8 @@ impl Game<'_> {
     /// [`Self::drawn_outline`] for a drawer whose every vertex is outlined, as every vanilla
     /// renderer's `outlineColor` gives: what `draw` adds for a glowing entity, `of` naming
     /// its id. A drawer that also adds geometry vanilla does not outline (water masks,
-    /// flames, beams) marks its own model instead.
+    /// flames, beams) marks its own model instead. What mods draw after the entity
+    /// (`render_non_living_post`) is outlined with it too.
     pub(super) fn with_outline<'a, T, K: AsRef<str>>(
         &'a self,
         of: fn(&T) -> u32,
@@ -82,9 +80,11 @@ impl Game<'_> {
             let (start, job) = (out.len(), self.skin_frame.borrow().jobs.len());
             draw(entity, out);
             let posed = self.skin_frame.borrow().jobs.len() > job;
-            if (out.len() > start || posed)
-                && let Some(rgb) = self.drawn_outline(of(entity), tagged(entity), || kind(entity))
+            let id = of(entity);
+            if (out.len() > start || posed || super::native_thing_draw::post_awaits(id))
+                && let Some(rgb) = self.drawn_outline(id, tagged(entity), || kind(entity))
             {
+                super::native_thing_draw::outline_post(id, rgb);
                 self.mark_outline(&out[start..], rgb);
                 if posed {
                     let color = horizon_client::mobs::render::abgr(rgb);

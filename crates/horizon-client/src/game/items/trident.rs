@@ -1769,7 +1769,7 @@ impl Game<'_> {
             }) {
                 return;
             }
-            draw(t, at, sight.camera, out);
+            draw(t, at, sight.camera, outline, out);
         }
     }
 
@@ -1791,7 +1791,8 @@ impl Game<'_> {
         for (trident, at, seen) in taken {
             self.mark_entity(out.len(), "minecraft:trident");
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(trident.id));
-            draw(trident, at, seen, out);
+            let outline = self.drawn_outline(trident.id, false, || "minecraft:trident");
+            draw(trident, at, seen, outline, out);
         }
         self.mark_motion(out.len(), 0);
     }
@@ -1804,10 +1805,12 @@ impl Game<'_> {
         )
     }
 
-    fn draw_tridents(
+    /// Draws a trident at `at`, `seen` by the camera or by the ray scene alone, with the
+    /// `outline` its caller resolved.
+    pub(in crate::game) fn draw_tridents(
         &self,
         camera: glam::DVec3,
-    ) -> impl Fn(&ThrownTrident, [f64; 3], bool, &mut Vec<Vertex>) + '_ {
+    ) -> impl Fn(&ThrownTrident, [f64; 3], bool, Option<u32>, &mut Vec<Vertex>) + '_ {
         let uv = self
             .gui
             .atlas
@@ -1824,7 +1827,7 @@ impl Game<'_> {
             .overlay("entity/trident/trident")
             .and_then(|e| self.gui.atlas.sprites.get(e))
             .map(|r| [r.u0, r.v0, r.u1, r.v1]);
-        move |t, at, seen, out| {
+        move |t, at, seen, outline, out| {
             let (Some(model), Some(uv)) = (&self.trident_model, uv) else {
                 return;
             };
@@ -1881,7 +1884,7 @@ impl Game<'_> {
                 );
             }
             // From the model on: the flames before it have no outline.
-            if let Some(rgb) = self.drawn_outline(t.id, false, || "minecraft:trident") {
+            if seen && let Some(rgb) = outline {
                 self.mark_outline(&out[start..], rgb);
             }
             if seen {

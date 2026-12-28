@@ -6,7 +6,11 @@ use crate::game::{
 use horizon_client::{chunk::Chunk, lan::entity::States};
 use horizon_core::{geometry::Vec3, nbt::Tag};
 use horizon_protocol::entity_data::Value;
-use std::sync::Arc;
+use mod_api::{ClientHost, EntityOutlineEvent, Hooks, ModEntry, RenderNonLivingPostEvent};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 const KINDS: [&str; 6] = [
     "armor_stand",
@@ -69,9 +73,10 @@ fn an_entity_tagged_glowing_sends_shared_flag_6() {
         assert_eq!(tagged.len(), KINDS.len(), "{tagged:?}");
         assert!(tagged.iter().all(|(_, flag)| *flag), "{tagged:?}");
 
+        // `getBooleanOr` reads a number's low byte: 256 is false.
         run(
             game,
-            "execute as @e[type=!player] run data merge entity @s {Glowing:0b}",
+            "execute as @e[type=!player] run data merge entity @s {Glowing:256}",
         );
         let cleared = glowing(game);
         assert!(cleared.iter().all(|(_, flag)| !flag), "{cleared:?}");
@@ -167,5 +172,83 @@ fn an_outline_leaves_out_water_masks_flames_and_beams() {
             c.beam = Some([0, 70, 5]);
         }
         assert_eq!(alone, outline_vertices(game), "the beam");
+    });
+}
+
+/// Draws a quad after each entity, and counts how often it is asked for a trident's outline.
+#[derive(Default)]
+struct AfterDraw {
+    trident: Arc<AtomicUsize>,
+}
+
+#[mod_api::__subscriptions]
+impl Hooks for AfterDraw {
+    fn render_non_living_post(&self, _: &dyn ClientHost, event: &mut RenderNonLivingPostEvent<'_>) {
+        let corners = [
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        assert!(
+            event
+                .draw
+                .quad("block/stone", corners, [0.0, 0.0, 16.0, 16.0], 0xFF_FFFF)
+        );
+    }
+    fn entity_outline(&self, _: &dyn ClientHost, event: &mut EntityOutlineEvent<'_>) {
+        if event.kind == "minecraft:trident" {
+            self.trident.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn what_a_mod_draws_after_a_glowing_entity_is_outlined_with_it() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let listener = AfterDraw {
+        trident: asked.clone(),
+    };
+    crate::game::native_entity_refs::tests::with_client_game(|game| {
+        own_world(game);
+        // A minecart's drawer marks nothing itself; a trident's does.
+        run(game, "summon minecart 0.5 64 5.5 {Glowing:1b,NoGravity:1b}");
+        let alone = outline_vertices(game);
+        assert!(alone > 0);
+        let mods = vec![ModEntry::new("after", Box::new(listener))].into();
+        mod_platform::testing::with_mods(mods, || {
+            assert!(outline_vertices(game) > alone);
+            run(game, "summon trident 1.5 64 5.5 {Glowing:1b,NoGravity:1b}");
+            outline_vertices(game);
+        });
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "asked once a frame");
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_trident_only_the_ray_scene_sees_has_no_camera_outline() {
+    crate::game::native_entity_refs::tests::with_client_game(|game| {
+        own_world(game);
+        run(game, "summon trident 0.5 64 5.5 {Glowing:1b,NoGravity:1b}");
+        let trident = &game.tridents[0];
+        let at = [trident.position.x, trident.position.y, trident.position.z];
+        for (seen, outlined) in [(true, true), (false, false)] {
+            game.glowing_vertices.borrow_mut().clear();
+            let mut out = Vec::new();
+            game.draw_tridents(glam::DVec3::new(0.5, 65.0, 0.0))(
+                trident,
+                at,
+                seen,
+                Some(0xFF_FFFF),
+                &mut out,
+            );
+            assert_eq!(
+                !game.glowing_vertices.borrow().is_empty(),
+                outlined,
+                "{seen}"
+            );
+        }
     });
 }
