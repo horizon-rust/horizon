@@ -11,7 +11,8 @@ pub trait Hooks {
     /// looks: its still, flowing and overlay sprites and its tint, each absent one staying
     /// vanilla's. Replaced lava is drawn see-through when a sprite it uses has translucent pixels,
     /// so water's sprites let you see into it. Only the look changes: flow, damage, fire, light and
-    /// fog stay the fluid's own. With several models for one fluid the first wins.
+    /// fog stay the fluid's own. With several models for one id the first wins, and one naming the
+    /// still fluid wins over one naming its flowing form.
     ///
     /// Asked at startup and on resource reload before baking, and only on the client.
     #[hook(

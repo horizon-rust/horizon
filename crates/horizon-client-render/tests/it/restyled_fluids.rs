@@ -104,13 +104,14 @@ fn a_model_restyles_vanillas_lava_and_water() {
             .iter()
             .all(|v| water.contains(&v.layer))
     );
-    // Packed colours hold red in the low byte. Lava's top is red, water's green, both at full shade.
-    let top = |tint: u32| {
+    // Packed colours hold red in the low byte. Lava's top is red, water's green, both at full
+    // shade, each looked for only where that fluid stands.
+    let top = |x: f32, tint: u32| {
         restyled
             .translucent
             .iter()
-            .any(|v| v.color & 0xFF_FFFF == tint)
+            .any(|v| (x - 0.01..x + 1.01).contains(&v.pos[0]) && v.color & 0xFF_FFFF == tint)
     };
-    assert!(top(0x00_00FF), "lava is not drawn with its tint");
-    assert!(top(0x00_FF00), "water is not drawn with its tint");
+    assert!(top(3.0, 0x00_00FF), "lava is not drawn with its tint");
+    assert!(top(11.0, 0x00_FF00), "water is not drawn with its tint");
 }

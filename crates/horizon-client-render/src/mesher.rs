@@ -2108,7 +2108,11 @@ impl MeshTables {
         // stays vanilla's.
         let restyled = |ids, still: u16, flow: u16, overlay: Option<u16>| {
             let over = crate::fluid_models::vanilla_override(ids)?;
-            let sprite = |name: Option<String>| name.and_then(|name| layer(&name).ok());
+            // (a name can hold a layer that is only the missing texture's)
+            let sprite = |name: Option<String>| {
+                name.filter(|name| !render.missing_sprites.contains(name))
+                    .and_then(|name| layer(&name).ok())
+            };
             let still = sprite(over.still).unwrap_or(still);
             let flow = sprite(over.flowing).unwrap_or(flow);
             let overlay = sprite(over.overlay).or(overlay);

@@ -452,27 +452,6 @@ impl RenderAssets {
         ] {
             sprites.insert(&format!("minecraft:block/{name}"))?;
         }
-        // A sprite no pack has leaves vanilla's in place, in the world and in items.
-        crate::fluid_models::set_missing_sprites(Default::default());
-        let mut missing = std::collections::HashSet::new();
-        for ids in [
-            crate::fluid_models::VANILLA_WATER,
-            crate::fluid_models::VANILLA_LAVA,
-        ] {
-            let Some(over) = crate::fluid_models::vanilla_override(ids) else {
-                continue;
-            };
-            for name in [over.still, over.flowing, over.overlay]
-                .into_iter()
-                .flatten()
-            {
-                if let Err(why) = sprites.try_insert(&name) {
-                    log::warn!("Horizon: fluid sprite {name:?}: {why}; vanilla's is drawn");
-                    missing.insert(name);
-                }
-            }
-        }
-        crate::fluid_models::set_missing_sprites(missing);
         for model in crate::fluid_models::resolved() {
             for name in [
                 Some(&model.still),
@@ -489,6 +468,24 @@ impl RenderAssets {
         // layer it needs and leave a sprite-less fluid with the missing texture.
         if crate::fluid_models::has_flat_look() {
             sprites.insert_flat(crate::fluid_render::FLAT_SPRITE)?;
+        }
+        // A sprite no pack has leaves vanilla's in place, in the world and in items. After the
+        // flat layer, so a restyle never takes the last layer a sprite-less fluid needs.
+        for ids in [
+            crate::fluid_models::VANILLA_WATER,
+            crate::fluid_models::VANILLA_LAVA,
+        ] {
+            let Some(over) = crate::fluid_models::vanilla_override(ids) else {
+                continue;
+            };
+            for name in [over.still, over.flowing, over.overlay]
+                .into_iter()
+                .flatten()
+            {
+                if let Err(why) = sprites.try_insert(&name) {
+                    log::warn!("Horizon: fluid sprite {name:?}: {why}; vanilla's is drawn");
+                }
+            }
         }
         for name in crate::fluid_models::look_sprites() {
             let _ = sprites.try_insert(&name);

@@ -9,9 +9,9 @@ pub struct FluidModel {
     pub fluid: String,
     /// Surface-at-rest sprite; absent keeps the content look.
     pub still: Option<String>,
-    /// Flowing and side sprite; absent uses the still sprite.
+    /// Flowing and side sprite; absent uses the still sprite, or keeps vanilla's for vanilla's fluid.
     pub flowing: Option<String>,
-    /// Side sprite against glass or leaves; absent uses the flowing sprite.
+    /// Side sprite against glass or leaves; absent uses the flowing sprite, or keeps vanilla's.
     pub overlay: Option<String>,
     /// `0xRRGGBB` multiplied over the sprites; absent keeps the content look's tint.
     #[wire(since = 8, absent = None)]
