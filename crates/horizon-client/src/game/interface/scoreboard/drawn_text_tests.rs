@@ -1,6 +1,6 @@
 use super::Game;
 use crate::game::native_entity_refs::tests::with_client_game;
-use horizon_client::{held::Source, hud::HudBatch};
+use horizon_client::{held::Source, hud::HudBatch, options_file::V};
 use horizon_core::nbt::Tag;
 use horizon_protocol::{
     connection::Pipe,
@@ -125,12 +125,13 @@ fn a_mod_replaces_tab_list_and_sidebar_text_only_as_drawn() {
     });
 }
 
+/// Answers a text that is only a legacy code, which draws as nothing.
 struct Blank;
 
 #[mod_api::__subscriptions]
 impl Hooks for Blank {
     fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
-        *event.text = mod_api::Text::literal("");
+        *event.text = mod_api::Text::literal("\u{a7}c");
     }
 }
 
@@ -151,6 +152,11 @@ fn a_mod_replaces_the_action_bar_titles_and_boss_bar_names_only_as_drawn() {
         game.connect_local(client, "DrawnText").unwrap();
         game.screen = crate::game::Screen::Playing;
         let text = |t: &str| Tag::String(t.into());
+        // With the text background on, an emptied text must lose its backdrop too.
+        game.settings
+            .file
+            .set("backgroundForChatOnly", V::Bool(false));
+        let mut blanked = None;
         game.handle_packet(C::SetTitleText(play::Text { text: text("Zed") }))
             .unwrap();
         game.handle_packet(C::SetSubtitleText(play::Text {
@@ -217,11 +223,29 @@ fn a_mod_replaces_the_action_bar_titles_and_boss_bar_names_only_as_drawn() {
                 vec![ModEntry::new("blank", Box::new(Blank))].into(),
                 || draw_hud_text(game),
             );
-            assert!(blank[0].vertices.is_empty() && blank[1].vertices.is_empty());
             assert!(
-                blank[2].vertices.len() < stock[2].vertices.len(),
-                "the bar stays, without its name"
+                blank[0].vertices.is_empty(),
+                "an emptied action bar has no backdrop"
             );
+            blanked = Some(blank);
+        }
+
+        // An emptied title and boss bar name draw as the server's empty ones do: the title
+        // keeps its small backdrop and the bar stays.
+        game.handle_packet(C::SetTitleText(play::Text { text: text("") }))
+            .unwrap();
+        game.titles.subtitle = None;
+        game.titles.time = 50;
+        game.handle_packet(C::BossEvent(play::BossEvent {
+            id: 1,
+            action: play::BossAction::UpdateName { name: text("") },
+        }))
+        .unwrap();
+        let empty = draw_hud_text(game);
+        let blanked = blanked.unwrap();
+        for index in [1, 2] {
+            assert!(!empty[index].vertices.is_empty());
+            assert_eq!(bytes(&blanked[index]), bytes(&empty[index]));
         }
     });
 }

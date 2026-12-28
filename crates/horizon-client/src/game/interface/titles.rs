@@ -84,6 +84,8 @@ impl Game<'_> {
         let stock = text.resolve_legacy();
         let mut drawn = stock.clone();
         self.drawn_text(kind, &mut drawn);
+        // An answer of legacy codes alone draws nothing, so resolve them before asking.
+        let drawn = drawn.resolve_legacy();
         (!drawn.is_empty() || stock.is_empty()).then_some(drawn)
     }
     /// `Hud.extractSavingIndicator`, under the screens: the option, then the
