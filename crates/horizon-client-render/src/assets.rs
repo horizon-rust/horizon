@@ -466,7 +466,8 @@ impl RenderAssets {
                 .into_iter()
                 .flatten()
             {
-                if sprites.try_insert(&name).is_err() {
+                if let Err(why) = sprites.try_insert(&name) {
+                    log::warn!("Horizon: fluid sprite {name:?}: {why}; vanilla's is drawn");
                     missing.insert(name);
                 }
             }
