@@ -2408,9 +2408,11 @@ impl MotionWorld<'_, '_, '_> {
                     position: on,
                 };
                 crate::block_contact::step_on(&block.name, contact);
-                if let Some(step) = crate::block_contact::step_parts(contact, || {
-                    (self.player.contact_body(), self.player.stuck_multiplier)
-                }) {
+                if let Some(step) =
+                    crate::block_contact::step_parts(self.loop_context, contact, || {
+                        (self.player.contact_body(), self.player.stuck_multiplier)
+                    })
+                {
                     self.player.velocity = step.velocity;
                     // Unlike makeStuckInBlock this affects only the next move:
                     // a step cannot change the landing or its impulse context.

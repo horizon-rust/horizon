@@ -4,6 +4,7 @@ use horizon_core::geometry::Vec3;
 use horizon_core::position::BlockPos;
 use horizon_world::{
     level::{InsideWrite, LandingWrite},
+    native_load_context::LoopContext,
     registry::BlockStateId,
 };
 use std::{
@@ -926,7 +927,8 @@ pub struct Hooks {
     /// `Block.stepOn` for a mod block, in the dimension.
     pub step_on: fn(&str, Contact<'_>),
     pub step_listens: fn(BlockStateId) -> bool,
-    pub step_parts: fn(&str, bool, Contact<'_>, mod_api::SweptEntity, Vec3) -> StepEffects,
+    pub step_parts:
+        fn(&str, bool, Contact<'_>, mod_api::WorldEpoch, mod_api::SweptEntity, Vec3) -> StepEffects,
     pub any_inside: fn() -> bool,
     pub inside_listens: fn(BlockStateId) -> bool,
     pub pass_listens: fn(BlockStateId) -> bool,
@@ -1050,6 +1052,7 @@ pub fn step_on(block: &str, contact: Contact<'_>) {
 /// server notification these can also be attached to a vanilla block. Don't build
 /// the snapshot for a state nobody listens to.
 pub fn step_parts(
+    context: &LoopContext,
     contact: Contact<'_>,
     body: impl FnOnce() -> (mod_api::SweptEntity, Vec3),
 ) -> Option<StepEffects> {
@@ -1058,8 +1061,11 @@ pub fn step_parts(
     if !(hooks.step_listens)(contact.state) {
         return None;
     }
+    // A client connected to a vanilla server has no matching movement mods.
+    // As with powder snow, only an open, matching world has a prediction epoch.
+    let epoch = mod_api::WorldEpoch::new(context.prediction_epoch?);
     let (body, stuck) = body();
-    let mut effects = (hooks.step_parts)(dimension, client, contact, body, stuck);
+    let mut effects = (hooks.step_parts)(dimension, client, contact, epoch, body, stuck);
     if client {
         effects.damage = 0.0;
     }

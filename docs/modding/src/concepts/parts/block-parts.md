@@ -146,9 +146,10 @@ preserves the requested resource-drop flag.
 
 `BlockPart::step_on(&self, event: &mut StepOnEvent<'_>)` runs for the block supporting a
 grounded player, mob or dropped item, before `entity_inside`. A block merely crossed by the
-body does not receive a step. `event.body` is the original `SweptEntity` snapshot, and
-`event.client_side` is true during client prediction and server replay of the same movement.
-No host is borrowed.
+body does not receive a step. `event.entity` is the stepping entity’s `EntityRef`, scoped to
+the current world. Read its motion and posture directly from the original `event.body`
+snapshot while the simulation owns the entity. No host is borrowed. `event.client_side`
+is true during client prediction and server replay of the same movement.
 
 ```rust,ignore
 fn step_on(&self, event: &mut mod_api::StepOnEvent<'_>) {

@@ -21,7 +21,7 @@ enum Heard {
     Legacy(i32, [i32; 3]),
     Step {
         client: bool,
-        id: i32,
+        entity: mod_api::EntityRef,
         kind: String,
         state: mod_api::BlockState,
         pos: BlockPos,
@@ -54,7 +54,7 @@ struct Panics;
 #[mod_api::horizon_part]
 impl BlockPart for Panics {
     fn step_on(&self, event: &mut StepOnEvent<'_>) {
-        event.entity = -1;
+        event.entity = mod_api::EntityRef::new(mod_api::WorldEpoch::new(0), u32::MAX);
         event.client_side = !event.client_side;
         *event.velocity = [99.0; 3];
         *event.stuck = [1.0; 3];
@@ -98,7 +98,7 @@ impl BlockPart for Probe {
     fn step_on(&self, event: &mut StepOnEvent<'_>) {
         self.0.lock().unwrap().push(Heard::Step {
             client: event.client_side,
-            id: event.entity,
+            entity: event.entity,
             kind: event.kind.to_owned(),
             state: event.state,
             pos: event.pos,
@@ -221,6 +221,10 @@ fn check_contacts(game: &mut Game<'_>, client: bool, probe: &Probe) {
         open_to_lan(game);
         game.options.dedicated = None;
     }
+    // The test fixture opens the lifecycle directly. Publish the same epoch
+    // to the simulation that a regular world open supplies.
+    game.refresh_prediction_epoch();
+    let epoch = game.native_lifecycle.epoch().unwrap();
     game.streaming
         .insert_remote(&mut game.world, Chunk::empty(0, 0));
     let registry = game.pack.assets.registry;
@@ -243,6 +247,15 @@ fn check_contacts(game: &mut Game<'_>, client: bool, probe: &Probe) {
     );
 
     set(game, 63, PAD);
+    if client {
+        // Until a remote server confirms matching mods, keep vanilla movement.
+        Arc::make_mut(&mut game.loop_context).prediction_epoch = None;
+        let player = player_step(game, true, Pass::Contacts);
+        assert!(probe.take().is_empty());
+        assert_eq!(player.velocity, Vec3::new(0.25, -0.1, 0.0));
+        assert_eq!(player.stuck_multiplier, Vec3::ZERO);
+        game.refresh_prediction_epoch();
+    }
     set(game, 64, "minecraft:short_grass");
     for pass in [Pass::Movement, Pass::Contacts, Pass::Replay] {
         if client && matches!(pass, Pass::Replay) {
@@ -271,7 +284,7 @@ fn check_contacts(game: &mut Game<'_>, client: bool, probe: &Probe) {
             [
                 Heard::Step {
                     client: prediction,
-                    id: 42,
+                    entity: mod_api::EntityRef::new(epoch, 42),
                     kind: "minecraft:player".into(),
                     state: state(PAD).try_into_api().unwrap(),
                     pos: BlockPos::new(8, 63, 8),
@@ -304,9 +317,12 @@ fn check_contacts(game: &mut Game<'_>, client: bool, probe: &Probe) {
     assert_eq!(item.position.x, 8.5);
     assert_eq!(item.stuck, Vec3::new(0.5, 0.25, 0.5));
     assert_eq!(item.health, if client { 5 } else { 3 });
-    assert!(
-        matches!(probe.take().as_slice(), [Heard::Step { client: side, id: 91, kind, body, .. }] if *side == client && kind == "minecraft:item" && !body.living)
-    );
+    assert!(matches!(
+        probe.take().as_slice(),
+        [Heard::Step { client: side, entity, kind, body, .. }]
+            if *side == client && *entity == mod_api::EntityRef::new(epoch, 91)
+                && kind == "minecraft:item" && !body.living
+    ));
 
     if !client {
         check_server_entities(game, probe);
@@ -323,9 +339,11 @@ fn check_contacts(game: &mut Game<'_>, client: bool, probe: &Probe) {
         game.guest_server_tick(1);
         let guest = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
         assert_eq!(guest.motion.as_ref().unwrap().health.health(), 18.0);
-        assert!(
-            matches!(probe.take().as_slice(), [Heard::Step { client: false, id: heard, .. }] if *heard == id)
-        );
+        assert!(matches!(
+            probe.take().as_slice(),
+            [Heard::Step { client: false, entity, .. }]
+                if *entity == mod_api::EntityRef::new(epoch, id as u32)
+        ));
     }
 }
 
@@ -345,11 +363,7 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
     in_level(Some(OVERWORLD), || game.tick_items());
     assert!(matches!(
         probe.take().as_slice(),
-        [Heard::Step {
-            id: 92,
-            client: false,
-            ..
-        }]
+        [Heard::Step { entity, client: false, .. }] if entity.id() == 92
     ));
     assert_eq!(game.dropped.len(), 1);
     let spilled = &game.dropped[0];
@@ -378,8 +392,8 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
         in_level(Some(OVERWORLD), || game.tick_creature_entities().unwrap());
         assert!(matches!(
             probe.take().as_slice(),
-            [Heard::Step { id: 93, client: false, kind, body, .. }]
-                if kind == "minecraft:mannequin" && body.living
+            [Heard::Step { entity, client: false, kind, body, .. }]
+                if entity.id() == 93 && kind == "minecraft:mannequin" && body.living
         ));
     }
     // A column at the feet acts after the step. Its surface pull should
@@ -389,7 +403,7 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
     in_level(Some(OVERWORLD), || game.tick_creature_entities().unwrap());
     assert!(matches!(
         probe.take().as_slice(),
-        [Heard::Step { id: 93, body, .. }] if body.velocity[1] == 0.0
+        [Heard::Step { entity, body, .. }] if entity.id() == 93 && body.velocity[1] == 0.0
     ));
     assert_ne!(game.mobs[0].velocity.y, 0.0);
     game.world

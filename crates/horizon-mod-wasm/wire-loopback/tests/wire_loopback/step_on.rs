@@ -8,7 +8,8 @@ struct Step;
 impl BlockPart for Step {
     fn step_on(&self, event: &mut StepOnEvent<'_>) {
         assert_eq!(event.dimension, "minecraft:overworld");
-        assert_eq!(event.entity, 7);
+        assert_eq!(event.entity.id(), 7);
+        assert_eq!(event.entity.epoch().get(), 23);
         assert_eq!(event.kind, "minecraft:player");
         assert_eq!(event.pos, mod_api::BlockPos::new(3, 63, 5));
         assert_eq!(event.body.position, [3.5, 64.0, 5.5]);
@@ -39,7 +40,7 @@ fn wire_loopback_step_on_returns_all_edits_or_none() {
             let mut event = StepOnEvent {
                 dimension: "minecraft:overworld",
                 client_side,
-                entity: 7,
+                entity: mod_api::EntityRef::new(mod_api::WorldEpoch::new(23), 7),
                 kind: "minecraft:player",
                 state: mod_api::BlockStateRecord::new(REGISTERED_BLOCK.get().unwrap(), 0).into(),
                 pos: mod_api::BlockPos::new(3, 63, 5),

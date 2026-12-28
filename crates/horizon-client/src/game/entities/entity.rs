@@ -1152,7 +1152,11 @@ impl Game<'_> {
             state,
             position,
         };
-        let parts = || step_parts(contact, || (item_contact_body(item), item.stuck));
+        let parts = || {
+            step_parts(&self.loop_context, contact, || {
+                (item_contact_body(item), item.stuck)
+            })
+        };
         let step = if client {
             in_client_level(self.dim.id(), parts)
         } else {

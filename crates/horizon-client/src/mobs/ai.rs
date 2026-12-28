@@ -104,7 +104,7 @@ mod inside_walk_tests {
         let _ = crate::block_contact::HOOKS.set(crate::block_contact::Hooks {
             step_on: |_, _| {},
             step_listens: |_| false,
-            step_parts: |_, _, _, _, _| unreachable!(),
+            step_parts: |_, _, _, _, _, _| unreachable!(),
             any_inside: || ENABLED.load(Ordering::SeqCst),
             inside_listens: |_| ENABLED.load(Ordering::SeqCst),
             pass_listens: |_| false,
@@ -1746,9 +1746,9 @@ pub(crate) fn effects_from_blocks(
             position: horizon_core::position::BlockPos::new(x, y, z),
         };
         crate::block_contact::step_on(name, contact);
-        if let Some(step) =
-            crate::block_contact::step_parts(contact, || (contact_body(m), m.stuck_multiplier))
-        {
+        if let Some(step) = crate::block_contact::step_parts(w.loop_context, contact, || {
+            (contact_body(m), m.stuck_multiplier)
+        }) {
             m.velocity = step.velocity;
             m.stuck_multiplier = step.stuck;
             if step.damage > 0.0 {
