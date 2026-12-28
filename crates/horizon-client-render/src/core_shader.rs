@@ -45,7 +45,8 @@ pub struct Glue<'a> {
     pub inputs: &'a [(&'a str, &'a str)],
     /// Declarations before the pack's code: the real attributes, helpers.
     pub prelude: &'a str,
-    /// Statements before the pack's `main`: `inputs` filled from the attributes.
+    /// Statements before the pack's global initializers and `main`: `inputs` filled
+    /// from the attributes.
     pub setup: &'a str,
     /// Statements after it, on `gl_Position`.
     pub finish: &'a str,
@@ -58,6 +59,8 @@ pub(crate) struct FragmentGlue<'a> {
     pub prelude: &'a str,
     /// A GLSL expression of the vanilla colour `hz_color`.
     pub color: &'a str,
+    /// True if the target already stores texels in GL's bottom-to-top row order.
+    pub bottom_up: bool,
 }
 
 /// The height of a fragment stage's target, for GL's window space: the pack's own
@@ -84,8 +87,6 @@ struct GlWindow {
     before: String,
     /// Declarations after it, where `SCREEN_HEIGHT` sees what the pack declared.
     after: String,
-    /// What `main` does before the pack's `main`.
-    setup: &'static str,
 }
 
 /// GL's window space for a pack's fragment code, as vanilla's GL runs it: `gl_FragCoord` counts
@@ -98,10 +99,17 @@ fn gl_window_space(pack: &str) -> Option<GlWindow> {
         ..Default::default()
     };
     if out.code != pack {
-        out.before.push_str("vec4 hz_gl_frag_coord;\n");
+        // Set by the first global initializer: the pack's own may read it.
+        out.before.push_str(
+            "vec4 hz_gl_frag_coord; bool hz_set_frag_coord(); \
+             bool hz_frag_coord_set = hz_set_frag_coord();\n",
+        );
         out.after.push_str(SCREEN_HEIGHT);
-        out.setup = "hz_gl_frag_coord = \
-                     vec4(gl_FragCoord.x, HZ_SCREEN_HEIGHT - gl_FragCoord.y, gl_FragCoord.zw); ";
+        out.after.push_str(
+            "bool hz_set_frag_coord() { hz_gl_frag_coord = \
+             vec4(gl_FragCoord.x, HZ_SCREEN_HEIGHT - gl_FragCoord.y, gl_FragCoord.zw); \
+             return true; }\n",
+        );
     }
     for name in ["dFdy", "dFdyFine", "dFdyCoarse"] {
         let replaced = replace_ident(&out.code, name, &format!("hz_gl_{name}"));
@@ -766,6 +774,11 @@ fn rewrite(
         for (name, ty) in glue.inputs {
             writeln!(out, "{ty} {name};").unwrap();
         }
+        if !glue.setup.is_empty() {
+            // The pack's global initializers may read the inputs, and run in file order before
+            // `main`: the first one fills them.
+            out.push_str("bool hz_setup_inputs();\nbool hz_inputs_ready = hz_setup_inputs();\n");
+        }
     }
     if let Some(glue) = fragment_glue {
         out.push_str(glue.prelude);
@@ -961,16 +974,19 @@ fn rewrite(
                 return Err("no colour output".into());
             }
             let pack = rename_main(&out[pack_start..]);
-            let gl = gl_window_space(&pack).unwrap_or_else(|| GlWindow {
-                code: pack,
-                ..Default::default()
-            });
-            let (before, pack, after, setup) = (gl.before, gl.code, gl.after, gl.setup);
+            let gl = (!glue.bottom_up)
+                .then(|| gl_window_space(&pack))
+                .flatten()
+                .unwrap_or_else(|| GlWindow {
+                    code: pack,
+                    ..Default::default()
+                });
+            let (before, pack, after) = (gl.before, gl.code, gl.after);
             let mut code = format!("{}{before}{pack}{after}", &out[..pack_start]);
             writeln!(
                 code,
                 "layout(location=0) out vec4 hz_out;\n\
-                 void main() {{ {setup}hz_main(); vec4 hz_color = hz_pack_color; hz_out = {}; }}",
+                 void main() {{ hz_main(); vec4 hz_color = hz_pack_color; hz_out = {}; }}",
                 glue.color,
             )
             .unwrap();
@@ -978,9 +994,9 @@ fn rewrite(
         }
         let pack = rename_main(&out[pack_start..]);
         if let Some(gl) = gl_window_space(&pack) {
-            let (before, pack, after, setup) = (gl.before, gl.code, gl.after, gl.setup);
+            let (before, pack, after) = (gl.before, gl.code, gl.after);
             let mut code = format!("{}{before}{pack}{after}", &out[..pack_start]);
-            writeln!(code, "void main() {{ {setup}hz_main(); }}").unwrap();
+            writeln!(code, "void main() {{ hz_main(); }}").unwrap();
             return Ok(code);
         }
         return Ok(out);
@@ -997,12 +1013,15 @@ fn rewrite(
     );
     let pack = replace_ident(&pack, "gl_VertexID", &vertex_id);
     let mut code = format!("{}{pack}", &out[..pack_start]);
-    write!(
-        code,
-        "void main() {{\n{}\nhz_main();\n{}\n}}\n",
-        glue.setup, glue.finish
-    )
-    .unwrap();
+    if !glue.setup.is_empty() {
+        writeln!(
+            code,
+            "bool hz_setup_inputs() {{\n{}\nreturn true;\n}}",
+            glue.setup
+        )
+        .unwrap();
+    }
+    writeln!(code, "void main() {{\nhz_main();\n{}\n}}", glue.finish).unwrap();
     Ok(code)
 }
 
@@ -1602,6 +1621,7 @@ mod tests {
         let output = FragmentGlue {
             prelude: "",
             color: "hz_color",
+            bottom_up: false,
         };
         for defines in [&["PER_FACE_LIGHTING"][..], &[]] {
             translate_core_mapped(

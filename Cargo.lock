@@ -2422,6 +2422,7 @@ dependencies = [
  "horizon-world",
  "rayon",
  "tempfile",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3398,6 +3399,10 @@ dependencies = [
  "horizon-server-files",
  "horizon-system",
  "horizon-world",
+ "quote",
+ "serde_json",
+ "sha2 0.10.9",
+ "syn 2.0.119",
 ]
 
 [[package]]

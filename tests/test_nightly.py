@@ -418,7 +418,7 @@ class UntrustedBuildTests(unittest.TestCase):
         # No persistent machine of ours, which keeps what an earlier job left behind (the Mac mini, gone since
         # 2026-12): only the named ephemeral images. The data jobs stay on GitHub.
         hosted = {"blacksmith-16vcpu-ubuntu-2204", "ubuntu-24.04", "blacksmith-16vcpu-windows-2025", "windows-11-vs2026-arm",
-                  "blacksmith-12vcpu-macos-15"}
+                  "blacksmith-12vcpu-macos-15", "blacksmith-8vcpu-ubuntu-2204"}
 
         def problems(game):
             found = []
@@ -443,7 +443,7 @@ class UntrustedBuildTests(unittest.TestCase):
         # The Linux legs on Blacksmith's Ubuntu 22.04 image: glibc 2.35 baseline kept.
         linux, = game["jobs"]["linux"]["strategy"]["matrix"]["include"]
         self.assertEqual((linux["os"], legs["linux-musl"]["os"]),
-                         ("blacksmith-16vcpu-ubuntu-2204", "blacksmith-16vcpu-ubuntu-2204"))
+                         ("blacksmith-16vcpu-ubuntu-2204", "blacksmith-8vcpu-ubuntu-2204"))
         for change in ({"runs-on": ["self-hosted", "macOS", "horizon-nightly"]}, {"runs-on": "${{ vars.MAC_RUNNER }}"}):
             with self.subTest(change=change):
                 mutated = copy.deepcopy(game)
@@ -1304,6 +1304,62 @@ class PrebuiltGameSecretsTests(unittest.TestCase):
             if "secrets." in line:
                 self.assertIn(real, line)
         self.assertNotIn("secrets", jobs["build"])
+
+
+class SdkPublicationTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and BASH, "needs a POSIX bash")
+    def test_an_older_authorized_build_uses_the_workflow_revision_for_its_notes(self):
+        step = yaml.safe_load((WORKFLOWS / "sdk-publish.yml").read_text())["jobs"]["publish"]["steps"][-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clone, shas = repository(root)
+            commit = shas["main"]
+            origin = root / "origin"
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+            def git(*args, text=""):
+                return subprocess.run(["git", "--git-dir", origin, *args], input=text, text=True, env=env,
+                                      capture_output=True, check=True).stdout.strip()
+
+            # Only the later workflow revision has the formatter. Leave the build checkout at the old SHA.
+            script = git("hash-object", "-w", str(WORKFLOWS.parents[1] / "tools/prebuilt_game.py"))
+            tools = git("mktree", text=f"100644 blob {script}\tprebuilt_game.py\n")
+            tree = git("mktree", text=f"040000 tree {tools}\ttools\n")
+            workflow = git("commit-tree", tree, "-p", commit, "-m", "add release notes")
+            git("update-ref", "refs/heads/main", workflow)
+            (clone / "tools").mkdir()
+            (clone / "tools/prebuilt_game.py").write_text(
+                "import os, subprocess, sys\n"
+                "assert sys.argv[1:] == ['authorize', os.environ['COMMIT']]\n"
+                "assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == sys.argv[2]\n"
+                "open('authorized', 'w').close()\n")
+            (clone / "dist").mkdir()
+            (clone / "dist/sdk.json").write_text(json.dumps({
+                "build": {"commit": commit}, "surface": {"previous": "b" * 40,
+                    "notes": [{"ids": ["hook:x"], "why": "Changed", "migrate": "Use the new form."}]}}))
+            env.update(COMMIT=commit, TAG=f"sdk-{commit}", GH_REPO="local/test", GH_TOKEN="", RUNNER_TEMP=tmp,
+                       WORKFLOW_SHA={"${{ github.workflow_sha }}": workflow}[step["env"]["WORKFLOW_SHA"]])
+            # Replace only the external release service. Read the actual file passed to release creation.
+            service = r'''
+gh() {
+  if [[ "$1" == api ]]; then echo "HTTP 404" >&2; return 1; fi
+  [[ -f authorized && "$1 $2 $3" == "release create $TAG" ]] || return 1
+  while (($#)); do
+    case "$1" in
+      --target) [[ "$2" == "$COMMIT" ]] || return 1; target=yes ;;
+      --notes-file) cat "$2" > published ;;
+    esac
+    shift
+  done
+  [[ "$target" == yes ]]
+}
+'''
+            subprocess.run([BASH, "-euo", "pipefail", "-c", service + step["run"]], env=env, cwd=clone,
+                           check=True)
+            notes = (clone / "published").read_text()
+            self.assertIn(f"signed for sdk-{commit}", notes)
+            self.assertIn("Migrate: Use the new form.", notes)
 
 
 class PrebuiltGameBaseTests(unittest.TestCase):

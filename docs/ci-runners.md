@@ -43,7 +43,8 @@ maintainers' vanilla data.
   decide or sign what players download. `tests/test_ci_runners.py` pins it.
   Not on GitHub's own runners, as the one exception: [hosted parity](#hosted-parity)'s fetch step, on Blacksmith's,
   holds the vanilla data's two secrets. It decides, signs and publishes nothing, and its token only reads.
-- **Release builds**: Linux on Blacksmith's `blacksmith-16vcpu-ubuntu-2204` (GitHub's Ubuntu 22.04 image, glibc
+- **Release builds**: Linux on Blacksmith's `blacksmith-16vcpu-ubuntu-2204`, except Alpine on
+  `blacksmith-8vcpu-ubuntu-2204` (GitHub's Ubuntu 22.04 image, glibc
   2.35 baseline; players' binaries must link against its older glibc, and our Linux machines have newer ones;
   Blacksmith lists the 22.04 image as deprecated with no removal date, and a retired pool would leave jobs queued
   and hold later Nightlies, so the way back is changing the five labels in game-build.yml and prebuilt-game-build.yml
@@ -54,6 +55,7 @@ maintainers' vanilla data.
   both Mac architectures on `blacksmith-12vcpu-macos-15`. Windows ARM64 stays on GitHub's `windows-11-vs2026-arm`.
   The Intel SDK runs x86-64 rustc under Rosetta and checks its host before compiling. The Intel game uses the
   ARM compiler with an x86-64 target. Both start their Intel binaries under Rosetta.
+  The Intel SDK uses the pinned ARM64 toolchain only for `horizon-stage`, the source generator it reuses for the API export.
   The secret-holding `exporters` and `smoke` jobs stay on GitHub's `ubuntu-24.04` for the vanilla data's two
   secrets, by [hosted parity](#hosted-parity)'s rules ([the game build's data](#the-game-builds-data)); `smoke` still
   executes the Blacksmith-built Linux archive against the private resources, so Blacksmith is trusted for the
@@ -72,7 +74,11 @@ maintainers' vanilla data.
   release builds. A pull request gets the macOS one only when it changes a Rust file that names a platform, a module only macOS builds, or what every
   crate is built with (`needs_macos_lint` in `tools/ci/rust_changes.py`). Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
   skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read (between 04:00 and 05:00 UTC only: #30207), which
-  Blacksmith's runners keep in Blacksmith's cache. The runners are disposable, so untrusted builds stay away from the
+  Blacksmith's runners keep in Blacksmith's cache. Windows Clippy and the Android check include workspace
+  products and the corresponding source dates in the same archive. The dates follow the same object and
+  checkout conversion checks as the Linux disks. Only main pushes in the 04 UTC save window can publish.
+  Above 3 GiB of target output the writer removes workspace products after checking and keeps the dependencies.
+  The Android image can preinstall the version in `tools/ci/rust-version` with the Android ARM64 target. The runners are disposable, so untrusted builds stay away from the
   Mac mini's game files and signing setup; their tokens are read-only.
   The merge queue skips them; each queued pull request was already linted.
   Windows moved off GitHub's `windows-latest` on 2026-12-23 (#27155): it finished last in most pull request runs.
@@ -106,7 +112,11 @@ touched. Then set the repository variable `QUEUE_LINT` to `off` (`gh variable se
 queue runs leave the part out and `verify` accepts that. A run that has already started doesn't change, so queue its
 entry again. Pull requests and main still lint. Delete the variable once main is fixed (`gh variable delete QUEUE_LINT`).
 
-Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
+Only `verify` is required, and it waits for all the parts. A queue entry starts the Rust test steps
+alongside scope on the same class of runner as a PR. Exactly one of the two test jobs runs when Rust
+is required. The verdict checks both results. PR verdicts use `ubuntu-slim` for the short shell step
+(set `VERIFY_BLACKSMITH=true` to use the previous pool). Queue entries retain the full runner and
+delegated merge checks. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
 fresh Blacksmith runner; main's pushes save the Rust cache pull requests read, once a day as above. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
 tests included, with `CARGO_PROFILE_TEST_OPT_LEVEL=2` so the crash and fault campaigns fit the job's budget. `verify`
@@ -124,7 +134,11 @@ Each Linux Rust job keeps its Cargo build folder between runs on a Blacksmith st
 (`tools/ci/build_folder.sh`): one disk per job, so jobs that ran side by side don't replace each other's build. A
 checkout dates every file now; the script gives each file whose Git object is the one the disk's last job saw that
 job's date back (`tools/ci/source_mtimes.py`), so Cargo rebuilds only what changed, and empties a disk past 50 GB
-(`MAX_TARGET_GB`). A failed or cancelled job leaves its disk as it found it. The jobs build with
+(`MAX_TARGET_GB`). The Rust test job instead trims superseded hashed products above 40 GiB after a successful
+workspace run on a writer, using Cargo's artifact list. Read-only runs benefit from that same disk. Its emergency
+reset is at 70 GiB or over 50 GiB with less than 18 GiB free. For a prebuilt Ubuntu runner image, install
+`libasound2-dev libudev-dev mold` before taking the image. The setup step checks package status and falls back
+to the bounded apt update and install if any are missing. A failed or cancelled job leaves its disk as it found it. The jobs build with
 incremental compilation on, except `verify-test` (`BUILD_INCREMENTAL=0`): its builds are mostly several merges
 behind the disk, where writing the incremental state cost more than reusing it saved (#27157). Testboxes mount its
 disk and build the same way. Only main's pushes and the merge queue

@@ -14,7 +14,7 @@ use crate::{
     distant_decorations::DistantDecorations,
     fast_hash::{FxHashMap, FxHasher},
     font::{Font, Glyph},
-    gfx::mark_oit,
+    gfx::{BannerDraws, mark_oit},
     hud::Rect,
     mesher::{CULL_BACK, Vertex, cull_back},
     models::load_visibility,
@@ -2354,6 +2354,7 @@ impl BlockEntityRenderer {
             None,
             0,
             false,
+            None,
         );
     }
     /// Draws block entities with only the requested renderer caches enabled.
@@ -2387,6 +2388,7 @@ impl BlockEntityRenderer {
             cache_guard.as_deref_mut(),
             0,
             true,
+            None,
         );
     }
     /// Renders cacheable block-entity models into per-section snapshots. The
@@ -2401,6 +2403,35 @@ impl BlockEntityRenderer {
         membership_revision: u64,
         section_revision: impl Fn([i32; 3]) -> Option<StaticSectionRevision>,
         out: &mut Vec<Vertex>,
+    ) -> (
+        Arc<[StaticSectionSnapshot]>,
+        Vec<[i32; 3]>,
+        StaticCacheFrameStats,
+    ) {
+        self.render_with_gpu_cache_and_banners(
+            scene,
+            blocks,
+            cache_candidates,
+            options,
+            membership_revision,
+            section_revision,
+            out,
+            None,
+        )
+    }
+
+    /// Like [`Self::render_with_gpu_cache_options`], with waving flags
+    /// drawn at their place among the other block and entity draws.
+    pub fn render_with_gpu_cache_and_banners<'a>(
+        &self,
+        scene: &Scene,
+        blocks: impl Iterator<Item = &'a ([i32; 3], u32)>,
+        cache_candidates: impl Iterator<Item = &'a ([i32; 3], u32)>,
+        options: CacheOptions,
+        membership_revision: u64,
+        section_revision: impl Fn([i32; 3]) -> Option<StaticSectionRevision>,
+        out: &mut Vec<Vertex>,
+        banners: Option<BannerDraws<'_>>,
     ) -> (
         Arc<[StaticSectionSnapshot]>,
         Vec<[i32; 3]>,
@@ -2436,6 +2467,7 @@ impl BlockEntityRenderer {
                 None,
                 0,
                 false,
+                None,
             );
             return (
                 Arc::from([]),
@@ -2474,6 +2506,7 @@ impl BlockEntityRenderer {
             cache_guard.as_deref_mut(),
             frame_stamp,
             true,
+            None,
         );
         let visible = self.render_inner(
             &shapes,
@@ -2490,6 +2523,7 @@ impl BlockEntityRenderer {
             cache_guard.as_deref_mut(),
             frame_stamp,
             false,
+            banners,
         );
         cache_guard
             .map(|mut cache| {
@@ -2544,6 +2578,7 @@ impl BlockEntityRenderer {
             cache_guard.as_deref_mut(),
             0,
             true,
+            None,
         )
         .stats
     }
@@ -2563,6 +2598,7 @@ impl BlockEntityRenderer {
         mut cache: Option<&mut StaticGeometry>,
         frame_stamp: u64,
         run_housekeeping: bool,
+        mut banners: Option<BannerDraws<'_>>,
     ) -> RenderCacheResult {
         let lights = diffuse_lights(scene.nether);
         let clear_sign_texts = self
@@ -2609,6 +2645,7 @@ impl BlockEntityRenderer {
             let (pos, state) = *block;
             let start = out.len();
             before(pos, state, start);
+            let mut instanced_flag = false;
             'draw: {
                 let kind = self.kind(state);
                 if matches!(kind, Kind::None) {
@@ -2731,6 +2768,31 @@ impl BlockEntityRenderer {
                     );
                     break 'draw;
                 }
+                let mut draw_cached_flag =
+                    |out: &mut Vec<Vertex>, origin_and_light: Option<(Vec3, u8)>| {
+                        if matches!(kind, Kind::Banner { .. })
+                            && !still
+                            && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
+                        {
+                            let (origin, packed) = origin_and_light.unwrap_or_else(|| {
+                                let packed = scene.world.light(pos[0], pos[1], pos[2]);
+                                (camera_relative(pos, scene.camera), packed)
+                            });
+                            instanced_flag = self.render_banner(
+                                shapes_ref,
+                                scene,
+                                pos,
+                                kind,
+                                Mat4::from_translation(origin),
+                                packed,
+                                lights,
+                                false,
+                                true,
+                                out,
+                                banners.as_mut(),
+                            );
+                        }
+                    };
                 let local = static_local_index(pos, section_min_y);
                 // Fast path for pass 2 of GPU static caching: entries already validated
                 // in pass 1 for this exact frame skip chest_openness, anim, and key
@@ -2747,25 +2809,7 @@ impl BlockEntityRenderer {
                         result.visible_sections.push(section);
                         active_section_pushed_visible = true;
                     }
-                    if matches!(kind, Kind::Banner { .. })
-                        && !still
-                        && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
-                    {
-                        let packed = scene.world.light(pos[0], pos[1], pos[2]);
-                        let origin = camera_relative(pos, scene.camera);
-                        self.render_banner(
-                            shapes_ref,
-                            scene,
-                            pos,
-                            kind,
-                            Mat4::from_translation(origin),
-                            packed,
-                            lights,
-                            false,
-                            true,
-                            out,
-                        );
-                    }
+                    draw_cached_flag(out, None);
                     break 'draw;
                 }
                 let current_section_revision = active_section_revision.unwrap_or_default();
@@ -2807,25 +2851,7 @@ impl BlockEntityRenderer {
                         let origin = camera_relative(pos, scene.camera);
                         append_translated(out, &entry.vertices, origin);
                     }
-                    if matches!(kind, Kind::Banner { .. })
-                        && !still
-                        && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
-                    {
-                        let packed = scene.world.light(pos[0], pos[1], pos[2]);
-                        let origin = camera_relative(pos, scene.camera);
-                        self.render_banner(
-                            shapes_ref,
-                            scene,
-                            pos,
-                            kind,
-                            Mat4::from_translation(origin),
-                            packed,
-                            lights,
-                            false,
-                            true,
-                            out,
-                        );
-                    }
+                    draw_cached_flag(out, None);
                     break 'draw;
                 }
                 if cache_only && chest_openness.is_some_and(|(open, _)| open != 0.0) {
@@ -3013,23 +3039,7 @@ impl BlockEntityRenderer {
                         result.stats.static_entities_drawn += 1;
                         append_translated(out, &entry.vertices, origin);
                     }
-                    if matches!(kind, Kind::Banner { .. })
-                        && !still
-                        && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
-                    {
-                        self.render_banner(
-                            shapes_ref,
-                            scene,
-                            pos,
-                            kind,
-                            Mat4::from_translation(origin),
-                            packed,
-                            lights,
-                            false,
-                            true,
-                            out,
-                        );
-                    }
+                    draw_cached_flag(out, Some((origin, packed)));
                     break 'draw;
                 }
                 if let Some(cache) = cache.as_deref_mut()
@@ -3053,7 +3063,7 @@ impl BlockEntityRenderer {
                 );
             }
             after(pos, state, start, out);
-            if out.len() > start && !cache_only {
+            if (out.len() > start || instanced_flag) && !cache_only {
                 result.stats.dynamic_entities_drawn += 1;
             }
         }
@@ -3813,7 +3823,7 @@ impl BlockEntityRenderer {
             }
             Kind::Banner { .. } => {
                 self.render_banner(
-                    shapes, scene, pos, kind, base, packed, lights, crumbling, false, out,
+                    shapes, scene, pos, kind, base, packed, lights, crumbling, false, out, None,
                 );
             }
             Kind::Skull {
@@ -4256,14 +4266,15 @@ impl BlockEntityRenderer {
         crumbling: bool,
         skip_pole: bool,
         out: &mut Vec<Vertex>,
-    ) {
-        let Kind::Banner { color, .. } = kind else {
-            return;
+        mut banners: Option<&mut BannerDraws<'_>>,
+    ) -> bool {
+        let Kind::Banner { color, wall, .. } = kind else {
+            return false;
         };
         let Some((main, flag, transform, main_key, flag_key)) =
             Self::banner_parts(shapes, kind, base)
         else {
-            return;
+            return false;
         };
         let phase = if pos == STANDALONE_POS {
             0.0
@@ -4320,21 +4331,61 @@ impl BlockEntityRenderer {
             draw_part(main, "root", transform, &none, paint, out);
         }
         let baked = is_baked_lights(lights);
-        let mut flag_quads: Option<FlagQuads> = None;
+        // The one waving part of the standing and wall models. A custom
+        // hierarchy or non-uniform scale needs the full normal calculation.
+        let pose = banners.as_mut().and_then(|draws| {
+            let [(name, part)] = flag.children.as_slice() else {
+                return None;
+            };
+            if baked
+                || !flag.polygons.is_empty()
+                || name != "flag"
+                || !part.children.is_empty()
+                || flag.pose[6..] != [1.0; 3]
+                || part.pose[6..] != [1.0; 3]
+            {
+                return None;
+            }
+            let mut p = part.pose;
+            wave(name, &mut p);
+            draws.pose(
+                *wall,
+                &part.polygons,
+                part_transform(part_transform(transform, flag.pose), p),
+            )
+        });
+        let mut instanced = false;
+        let mut flag_quads = None;
+        let mut emit = |paint: Paint, out: &mut Vec<Vertex>| {
+            // An emissive overlay is interleaved face by face.
+            if paint.glow.is_none()
+                && let (Some(draws), Some(pose)) = (banners.as_mut(), pose)
+                && draws.layer(
+                    out.len(),
+                    pose,
+                    paint.sprite,
+                    pack_color(paint.tint, 255, 1.0),
+                    paint.light,
+                )
+            {
+                instanced = true;
+            } else {
+                let quads = flag_quads.get_or_insert_with(|| {
+                    collect_flag_quads(flag, transform, &wave, lights, baked)
+                });
+                emit_flag_layer(quads, paint, baked, out);
+            }
+        };
         if let Some(paint) = paint(flag_texture, 0xFFFFFF) {
-            let quads = flag_quads
-                .get_or_insert_with(|| collect_flag_quads(flag, transform, &wave, lights, baked));
-            emit_flag_layer(quads, paint, baked, out);
+            emit(paint, out);
         }
         if crumbling {
-            return;
+            return instanced;
         }
         // The base colour and the patterns: `RenderTypes.bannerPattern`, which blends.
         let patterns = out.len();
         if let Some(paint) = paint("entity/banner/base", *color) {
-            let quads = flag_quads
-                .get_or_insert_with(|| collect_flag_quads(flag, transform, &wave, lights, baked));
-            emit_flag_layer(quads, paint, baked, out);
+            emit(paint, out);
         }
         let mut pattern_count = 0usize;
         (scene.banner)(pos, &mut |texture, tint| {
@@ -4343,15 +4394,13 @@ impl BlockEntityRenderer {
             }
             pattern_count += 1;
             if let Some(paint) = paint(texture, tint) {
-                let quads = flag_quads.get_or_insert_with(|| {
-                    collect_flag_quads(flag, transform, &wave, lights, baked)
-                });
-                emit_flag_layer(quads, paint, baked, out);
+                emit(paint, out);
             }
         });
         for v in &mut out[patterns..] {
             v.layer |= crate::gfx::BANNER_PATTERN;
         }
+        instanced
     }
 }
 

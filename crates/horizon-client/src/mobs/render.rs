@@ -1798,11 +1798,11 @@ fn shaking(m: &Mob) -> bool {
     match m.species() {
         Species::Strider => super::strider::suffocating(m),
         Species::ZombieVillager => super::zombie_villager::is_converting(m),
-        Species::Zombie | Species::Husk | Species::Skeleton => m.extra.counter2 > 0,
+        Species::Skeleton => m.extra.counter2 > 0,
         Species::Piglin | Species::PiglinBrute | Species::Hoglin => {
             !m.extra.flag2 && m.extra.counter2 > 0
         }
-        _ => false,
+        _ => super::undead::shivering(m),
     }
 }
 fn flip_degrees(m: &Mob) -> f32 {
@@ -3833,7 +3833,7 @@ fn render_visible_with_packs(
                 }
                 if eyes {
                     job.overlay |= u32::from(EYES_TIER) << 16;
-                    job.mode = crate::gfx::entity_skin::SkinJob::FLAT_MODEL;
+                    job.mode |= crate::gfx::entity_skin::SkinJob::FLAT_MODEL;
                 }
             }
         }

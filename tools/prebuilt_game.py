@@ -12,6 +12,7 @@ native trait mods against it with rustc alone, in seconds, without the game's so
     python3 tools/prebuilt_game.py gather LEGS DIST       # the release folder from every packing leg's DIST, once
                                                           # their build data and surface are checked equal
     python3 tools/prebuilt_game.py index DIST [--nightly NAME] [--previous BUILD DIFF]  # DIST/sdk.json
+    python3 tools/prebuilt_game.py release-notes DIST COMMIT  # Markdown from the verified SDK inventory
 
 Each OS's folder is built on that OS: the proc-macro libraries in it run inside the player's own rustc.
 The folder holds compiler outputs and game-owned registry patch crates, never vanilla data; `build` refuses any other file.
@@ -203,6 +204,15 @@ def surface_tool() -> tuple[list[str], dict | None]:
 TIMINGS = "HORIZON_SDK_TIMINGS"
 
 
+def stage_command(stage_tool: Path | None) -> list[str]:
+    """Select the source generator without changing the SDK compiler or its host."""
+    if stage_tool is not None:
+        return [str(stage_tool.resolve())]
+    if toolchain := os.environ.get("HORIZON_SDK_STAGE_TOOLCHAIN"):
+        return ["cargo", f"+{toolchain}", *STAGE_TOOL[1:]]
+    return STAGE_TOOL
+
+
 def stage(target_dir: Path, stage_tool: Path | None = None, prepare=None) -> Path:
     """A copy of HEAD's tracked source with the staging pass run over it (arismoko/horizon#589): every point method gets its
     `#[point]`, internals become public, and the build data is written with HEAD's commit in its header.
@@ -221,10 +231,9 @@ def stage(target_dir: Path, stage_tool: Path | None = None, prepare=None) -> Pat
         (staged / name).parent.mkdir(parents=True, exist_ok=True)
         (staged / name).write_bytes(data)
     arguments = [str(staged), str(staged / POINTS), str(staged / INTERNALS), commit]
-    command = [str(stage_tool.resolve())] if stage_tool is not None else STAGE_TOOL
     print(f"stage_phase=copy_setup seconds={time.monotonic() - setup_started:.3f}", flush=True)
     started = time.monotonic()
-    print(run(command + arguments, cwd=staged,
+    print(run(stage_command(stage_tool) + arguments, cwd=staged,
               env=None if stage_tool is not None else
               {**os.environ, "CARGO_TARGET_DIR": str(target_dir / "tools")}), end="")
     label = "Stage binary execution" if stage_tool is not None else "Stage release build and execution"
@@ -1164,6 +1173,56 @@ def authorize(commit: str) -> None:
         sys.exit(f"SDK publication refused: release-blocker issues {blockers} are open")
 
 
+def release_notes(dist: Path, commit: str) -> str:
+    """Format the verified inventory in comparison order. Keep note text literal, even across lines."""
+    with (dist / "sdk.json").open("rb") as source:
+        limit = 16 << 20  # cargo-horizon-mod's limit for a by-name inventory
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        sys.exit("SDK inventory too large")
+    index = json.loads(data)
+    if not re.fullmatch("[0-9a-f]{40}", commit) or index["build"]["commit"] != commit:
+        sys.exit("SDK inventory does not match the release commit")
+    body = f"Exact-build SDK for {commit}; sdk.json inventories every asset and SHA256SUMS is signed for sdk-{commit}.\n"
+    surface = index["surface"]
+    previous = surface.get("previous")
+    notes = surface.get("notes", [])
+    if previous is None and not notes:
+        return body
+    if not isinstance(previous, str) or not re.fullmatch("[0-9a-f]{40}", previous) or previous == commit:
+        sys.exit("Invalid previous SDK in inventory")
+    body += f"\n## Changes since `sdk-{previous}`\n"
+    if not notes:
+        return body + "\nNo change notes for this comparison.\n"
+
+    def literal(text: str) -> str:
+        # Indented code, not a fence that a note could close or Markdown that could ping someone.
+        return "".join(f"    {line}\n" for line in text.splitlines())
+
+    remaining = 120_000 - len(body.encode())
+    seen = set()
+    for note in notes:
+        why, migrate = note["why"], note.get("migrate")
+        ids = []
+        for item in note["ids"]:
+            key = (item, why, migrate)
+            if key not in seen:
+                ids.append(item)
+                seen.add(key)
+        if not ids:
+            continue
+        block = "\n" + literal("Items: " + ", ".join(ids)) + literal("Why: " + why)
+        if migrate:
+            block += literal("Migrate: " + migrate)
+        # Leave room for a pointer to the full inventory within GitHub's release body limit.
+        remaining -= len(block.encode())
+        if remaining < 0:
+            body += "\nSee `surface.notes` in `sdk.json` for the remaining change notes.\n"
+            break
+        body += block
+    return body
+
+
 def validate_release(dist: Path, commit: str) -> None:
     """Check every compiled slice's exact identity and inventory before signing. Never execute archive contents."""
     sys.path.insert(0, str(ROOT))
@@ -1334,9 +1393,15 @@ def main() -> None:
     validate_parser = commands.add_parser("validate-release")
     validate_parser.add_argument("dist", type=Path)
     validate_parser.add_argument("commit")
+    notes_parser = commands.add_parser("release-notes")
+    notes_parser.add_argument("dist", type=Path)
+    notes_parser.add_argument("commit")
     args = parser.parse_args()
     if args.command == "authorize":
         authorize(args.commit)
+        return
+    if args.command == "release-notes":
+        sys.stdout.write(release_notes(args.dist, args.commit))
         return
     if args.command == "validate-release":
         validate_release(args.dist.resolve(), args.commit)
