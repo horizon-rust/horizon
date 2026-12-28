@@ -225,3 +225,71 @@ fn a_marker_stand_with_no_model_outlines_no_earlier_posed_draws() {
         }
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_stand_given_the_glowing_effect_is_outlined() {
+    with_client_game(|game| {
+        let mut a = stand(game);
+        set_glowing(game, false);
+        assert!(draw(game, &a).1.is_empty());
+        a.add_effect(
+            "minecraft:glowing",
+            horizon_client::effects::EffectInstance::new("minecraft:glowing", 200, 0),
+        );
+        let (drawn, outlined) = draw(game, &a);
+        assert!(!drawn.is_empty());
+        assert_eq!(outlined.len(), drawn.len());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_stand_only_the_ray_scene_sees_has_no_outline() {
+    use horizon_client::gfx::Frustum;
+    with_client_game(|game| {
+        let a = stand(game);
+        // The camera sees what is behind it; the rays reach all around.
+        let behind = Frustum::boxed(
+            glam::Vec3::new(-64.0, -64.0, -64.0),
+            glam::Vec3::new(64.0, 64.0, -8.0),
+        );
+        game.view_frustum = Some(behind.into());
+        game.native_shaders.ray_reach = Some(Frustum::boxed(
+            glam::Vec3::splat(-144.0),
+            glam::Vec3::splat(144.0),
+        ));
+        let (drawn, outlined) = draw(game, &a);
+        assert!(drawn.is_empty());
+        assert!(!game.native_shaders.ray_only.get_mut().is_empty());
+        assert!(outlined.is_empty(), "{}", outlined.len());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_mod_lights_a_stand_that_terrain_hides() {
+    let answer: Arc<Mutex<Option<u32>>> = Arc::default();
+    let mods: mod_api::Mods =
+        vec![ModEntry::new("recolor", Box::new(Recolor(answer.clone())))].into();
+    with_mods(mods, || {
+        with_client_game(|game| {
+            let a = stand(game);
+            set_glowing(game, false);
+            game.settings.horizon.entity_culling =
+                horizon_client::graphics::EntityCullingMode::Synchronous;
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, -3.0))
+                    .unwrap(),
+            );
+            game.prepare_occlusion_culling(CAMERA);
+            crate::game::entity_culling::TERRAIN_HIDES.set(true);
+            assert!(draw(game, &a).0.is_empty(), "terrain hides an unlit stand");
+
+            *answer.lock().unwrap() = Some(0xFF_0000);
+            let (drawn, outlined) = draw(game, &a);
+            assert!(!drawn.is_empty());
+            assert_eq!(outlined.len(), drawn.len());
+        });
+    });
+}

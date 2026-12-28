@@ -3,3 +3,6 @@ horizon-client game::armor_stands::glow_tests::a_glowing_stand_outlines_what_van
 horizon-client game::armor_stands::glow_tests::a_mod_sets_and_takes_away_a_stands_outline lib daily resources
 horizon-client game::armor_stands::glow_tests::a_posed_stands_outline_copies_its_posed_draws lib daily resources
 horizon-client game::armor_stands::glow_tests::a_marker_stand_with_no_model_outlines_no_earlier_posed_draws lib daily resources
+horizon-client game::armor_stands::glow_tests::a_stand_given_the_glowing_effect_is_outlined lib daily resources
+horizon-client game::armor_stands::glow_tests::a_stand_only_the_ray_scene_sees_has_no_outline lib daily resources
+horizon-client game::armor_stands::glow_tests::a_mod_lights_a_stand_that_terrain_hides lib daily resources
