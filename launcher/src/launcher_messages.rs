@@ -50,7 +50,7 @@ impl Launcher {
     }
 
     pub(crate) fn drain(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut changed = self.disk.observe_writes(backend::version_writes());
         // A game said which shader API it serves: the packs judged by the launcher's own line
         // while it was asked are judged again.
         let answers = horizon_launcher::game_shader_api::answers();
@@ -306,6 +306,8 @@ impl Launcher {
                     }
                     match result {
                         Ok(()) => {
+                            // A different architecture can replace the same installed tag.
+                            self.disk.invalidate();
                             if as_update.is_some()
                                 && horizon_launcher::nightly::date_of(&tag).is_some()
                             {
@@ -1242,6 +1244,46 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[gpui::test]
+    fn reinstalling_the_same_version_retires_its_disk_measurement(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_VERSION_SIZE_REINSTALL";
+        if std::env::var_os(CHILD).is_none() {
+            run_status_test(
+                "launcher_messages::tests::reinstalling_the_same_version_retires_its_disk_measurement",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let tag = "v2026.12.10".to_owned();
+        let dir = backend::version_dir(&tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".installed"), "").unwrap();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            assert_eq!(this.installed, [tag.as_str()]);
+            let old = this.disk.request(&this.installed).unwrap();
+            this.tx
+                .send(Msg::Installed(tag.clone(), Err("download failed".into())))
+                .unwrap();
+            this.drain(window, cx);
+            assert!(this.disk.request(&this.installed).is_none());
+            this.tx.send(Msg::Installed(tag.clone(), Ok(()))).unwrap();
+            this.drain(window, cx);
+            assert_eq!(this.installed, [tag.as_str()]);
+            let new = this.disk.request(&this.installed).unwrap();
+            for (request, size) in [(new, 37), (old, 6)] {
+                this.tx
+                    .send(Msg::DiskUse(request, vec![(tag.clone(), size)], size))
+                    .unwrap();
+            }
+            this.drain(window, cx);
+            assert_eq!(this.disk.size(&tag), Some(37));
+            assert_eq!(this.disk.total, 37);
+        });
     }
 
     #[cfg(target_os = "linux")]

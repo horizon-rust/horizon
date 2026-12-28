@@ -5,14 +5,31 @@ use std::sync::Arc;
 pub(super) struct VersionSizes {
     /// Each scan owns a distinct allocation, even after returning to the same tags.
     request: Arc<[String]>,
+    writes: u64,
     rows: Vec<(String, u64)>,
     /// A file shared by several versions counts only once in the backend's total.
     pub(super) total: u64,
 }
 
 impl VersionSizes {
-    pub(super) fn invalidate(&mut self) {
-        *self = Self::default();
+    pub(super) fn invalidate(&mut self) -> bool {
+        if self.request.is_empty() {
+            return false;
+        }
+        *self = Self {
+            writes: self.writes,
+            ..Self::default()
+        };
+        true
+    }
+
+    /// A data file can finish after the Versions page has already measured its folder.
+    pub(super) fn observe_writes(&mut self, writes: u64) -> bool {
+        if self.writes == writes {
+            return false;
+        }
+        self.writes = writes;
+        self.invalidate()
     }
 
     pub(super) fn request(&mut self, installed: &[String]) -> Option<Arc<[String]>> {
@@ -85,8 +102,10 @@ mod tests {
         let mut disk = VersionSizes::default();
         let tags = ["a".into()];
         let before = disk.request(&tags).unwrap();
-        disk.invalidate();
+        assert!(disk.observe_writes(1));
         let after = disk.request(&tags).unwrap();
+        assert!(!disk.observe_writes(1));
+        assert!(disk.request(&tags).is_none());
         disk.finish(&before, vec![("a".into(), 6)], 6);
         assert_eq!(disk.size("a"), None);
         disk.finish(&after, vec![("a".into(), 37)], 37);
