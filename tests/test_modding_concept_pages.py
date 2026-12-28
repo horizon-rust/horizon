@@ -160,9 +160,25 @@ class ConceptPages(unittest.TestCase):
         src.mkdir()
         (self.src / "outside.md").write_text("# Outside\n")
         for text in ("[page](%2e%2e/outside.md)", "[ref]: <../outside.md>", "{{#include ../outside.md}}",
-                     "{{#rustdoc_include  ../outside.md}}"):
+                     "{{#rustdoc_include  ../outside.md}}", "{{#playground ../outside.md editable no_run}}",
+                     "{{#playpen ../outside.md}}", "{{#include ../outside.md extra}}"):
             with self.subTest(text=text), self.assertRaisesRegex(AssertionError, "outside the book"):
                 pages.validate(text, "chapter.md", src, {})
+
+    def test_file_directives_use_the_first_argument_and_the_original_path(self):
+        (self.src / "example.rs").write_text("// ANCHOR: demo\n// ANCHOR_END: demo\n")
+        for directive in ("include example.rs:demo extra", "rustdoc_include example.rs:1:2 extra",
+                          "playground example.rs editable no_run", "playpen example.rs ignore"):
+            with self.subTest(directive=directive):
+                pages.validate("{{#" + directive + "}}", "chapter.md", self.src, {})
+                missing = directive.replace("example.rs", "missing/../example.rs")
+                with self.assertRaisesRegex(AssertionError, "missing include"):
+                    pages.validate("{{#" + missing + "}}", "chapter.md", self.src, {})
+        (self.src / "absent.rs extra").touch()
+        with self.assertRaisesRegex(AssertionError, "missing include"):
+            pages.validate("{{#include absent.rs extra}}", "chapter.md", self.src, {})
+        with self.assertRaisesRegex(AssertionError, "unquoted filename"):
+            pages.validate('{{#include "example.rs"}}', "chapter.md", self.src, {})
 
     def test_targets_are_checked_after_following_symlinks(self):
         src = self.src / "book"

@@ -436,13 +436,14 @@ def retired_paths(paths, revisions):
     if not retired:
         return set()
     # A shallow checkout can lack the baseline. Do not fetch it or grant an
-    # exception without it. Use --full-history so merges cannot hide a copy
-    # added and removed again before the tip.
+    # exception without it. A merge can just drop its stale parent's copy.
+    # Exclude deletions, but keep the full history to see an earlier addition
+    # even if it is removed again before the tip.
     if subprocess.run(["git", "--no-replace-objects", "cat-file", "-e", HISTORICAL_MAIN],
                       env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True).returncode:
         return set()
     later = git_output("log", "--format=", "--name-only", "-z", "-m", "--no-renames", "--full-history",
-                       *revisions, "^" + HISTORICAL_MAIN, "--", *sorted(retired))
+                       "--diff-filter=d", *revisions, "^" + HISTORICAL_MAIN, "--", *sorted(retired))
     return retired.difference(name.lstrip("\n") for name in later.decode("utf-8").split("\0"))
 
 
@@ -460,7 +461,7 @@ def main():
     history = args.history or args.pre_push or bool(args.range)
     # Millions of entries in a long history repeat a few thousand paths: judge each path once.
     paths = paths_in_repository(history, revisions)
-    if args.history or args.pre_push:
+    if history:
         paths.difference_update(retired_paths(paths, revisions))
     rejected = sorted(path for path in paths if path and prohibited(path))
     tables = set()
