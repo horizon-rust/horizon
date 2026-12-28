@@ -143,8 +143,7 @@ fn archive_sound_decodes_like_the_original_without_unpacking() {
         .find(|name| name.ends_with(".ogg"))
         .expect("imported ogg");
     let bytes = source.read(&name).unwrap();
-    let original =
-        decode(&source, &name, DecodeLimits::STATIC, None, || false).expect("vanilla ogg decodes");
+    let original = decode(&source, &name, DecodeLimits::STATIC).expect("vanilla ogg decodes");
     assert!(!original.0.is_empty());
     let folder = std::env::temp_dir().join(format!(
         "horizon-archive-sound-{}-{}",
@@ -164,8 +163,8 @@ fn archive_sound_decodes_like_the_original_without_unpacking() {
     writer.finish().unwrap();
     let archive = ResourceSource::archive(&jar).unwrap();
     std::fs::remove_file(&jar).unwrap();
-    let archived = decode(&archive, &name, DecodeLimits::STATIC, None, || false)
-        .expect("retained archive ogg decodes");
+    let archived =
+        decode(&archive, &name, DecodeLimits::STATIC).expect("retained archive ogg decodes");
     assert_eq!(archived, original);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     std::fs::remove_dir(&folder).unwrap();
@@ -891,7 +890,7 @@ fn another_players_copy_of_a_sound_is_dropped() {
         root: ResourceSource::indexed(Default::default()),
         cache: Arc::default(),
         decoder: None,
-        stream_budget: Arc::default(),
+        stream_workers: Arc::default(),
         next: (u64::from(owner)) << 40,
         live: true,
         owner,
@@ -942,7 +941,7 @@ fn a_copy_nobody_hears_does_not_drop_another_players() {
         root: ResourceSource::indexed(Default::default()),
         cache: Arc::default(),
         decoder: None,
-        stream_budget: Arc::default(),
+        stream_workers: Arc::default(),
         next: (u64::from(owner)) << 40,
         live: true,
         owner,
@@ -1861,12 +1860,12 @@ fn bounded_audio_counts_interleaved_downmix_samples() {
     let buffer = frame(48_000, &[&[0.25], &[0.5], &[0.75], &[1.0]]);
     let limits = DecodeLimits {
         pcm_samples: 2,
-        ..DecodeLimits::STREAM
+        ..DecodeLimits::STATIC
     };
     let mut pcm = DecodedPcm::new(48_000, 4, limits).unwrap();
-    assert!(pcm.append(&buffer, None, &|| false).is_some());
+    assert!(pcm.append(&buffer).is_some());
     assert_eq!(pcm.samples, [0.5, 0.75]);
-    assert!(pcm.append(&buffer, None, &|| false).is_none());
+    assert!(pcm.append(&buffer).is_none());
     assert_eq!(pcm.samples, [0.5, 0.75]);
 }
 
@@ -1880,99 +1879,185 @@ fn bounded_audio_limits_duration_independently_of_size() {
     };
     let mut pcm = DecodedPcm::new(8_000, 1, limits).unwrap();
     for _ in 0..1_000 {
-        assert!(pcm.append(&buffer, None, &|| false).is_some());
+        assert!(pcm.append(&buffer).is_some());
     }
-    assert!(pcm.append(&buffer, None, &|| false).is_none());
+    assert!(pcm.append(&buffer).is_none());
     assert_eq!(pcm.samples.len(), 8_000);
 }
 
-#[test]
-fn bounded_stream_pcm_remains_charged_during_playback_and_pause() {
-    let mut audio = Audio::silent(&ResourceSource::indexed(Default::default()));
-    audio.backend.stream_budget = Arc::new(StreamBudget::new(1, 4));
-    let buffer = frame(48_000, &[&[0.25, 0.5], &[0.375, 0.625]]);
-    let collect = |job: &mut StreamDecode, looping| {
-        let mut pcm = StreamPcm::new(job.budget.clone());
-        let mut decoded = DecodedPcm::new(48_000, 2, DecodeLimits::STREAM).unwrap();
-        let samples = decoded
-            .append(&buffer, Some(&mut pcm), &|| false)
-            .map(|()| ((Arc::new(decoded.samples), 48_000, 2), pcm));
-        job.finish(samples, looping);
-    };
+/// 13 s of stereo chirps at 8 kHz (ffmpeg `aevalsrc`), over three stream windows long.
+const CHIRP: &str = "chirp.ogg";
+const CHIRP_WINDOW: usize = 8_000 * decode::WINDOW_SECONDS * 2;
 
-    let channel = audio.backend.create(true).unwrap();
-    collect(&mut audio.backend.begin_stream(channel).unwrap(), true);
-    let mut out = [0.0; 4];
-    audio.mix_buffer(&mut out, 2, 48_000);
-    assert_eq!(out, [0.25, 0.375, 0.25, 0.375]);
-    audio.backend.pause(channel);
-
-    let refused = audio.backend.create(true).unwrap();
-    collect(&mut audio.backend.begin_stream(refused).unwrap(), false);
-    assert!(audio.backend.stopped(refused));
-
-    audio.backend.destroy(channel);
-    let next = audio.backend.create(true).unwrap();
-    collect(&mut audio.backend.begin_stream(next).unwrap(), false);
-    audio.mix_buffer(&mut out, 2, 48_000);
-    assert_eq!(out, [0.25, 0.375, 0.0, 0.0]);
-    assert!(audio.backend.stopped(next));
+fn chirp_source() -> ResourceSource {
+    ResourceSource::directory(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/audio/testdata"))
 }
 
-#[test]
-fn bounded_stream_workers_are_shared_and_cancelled_jobs_keep_their_slot_until_exit() {
-    let mut audio = Audio::silent(&ResourceSource::indexed(Default::default()));
-    audio.backend.live = true;
-    audio.backend.stream_budget = Arc::new(StreamBudget::new(1, 4));
-    let mut guest = audio.share(1);
-    let channel = audio.backend.create(true).unwrap();
-    let job = audio.backend.begin_stream(channel).unwrap();
-    assert!(!job.cancelled());
-    audio.backend.stop(channel);
-    assert!(job.cancelled());
-
-    let refused = guest.backend.create(true).unwrap();
-    let sound = Sound {
-        location: "minecraft:empty".to_owned(),
-        volume: crate::sound_events::Sampled::Constant(1.0),
-        pitch: crate::sound_events::Sampled::Constant(1.0),
-        weight: 1,
-        event: false,
-        stream: true,
-        preload: false,
-        attenuation_distance: 16,
-    };
-    guest.backend.start(refused, &sound, true);
-    let mut stopped = Vec::new();
-    guest.backend.filter_stopped(&[(1, refused)], &mut stopped);
-    assert_eq!(stopped, [1]);
-
-    drop(job);
-    let next = guest.backend.create(true).unwrap();
-    let admitted = guest.backend.begin_stream(next).unwrap();
-    assert!(!guest.backend.stopped(next));
-    drop(admitted);
-    assert!(guest.backend.stopped(next));
+fn chirp_samples() -> Vec<f32> {
+    decode(&chirp_source(), CHIRP, DecodeLimits::STATIC)
+        .unwrap()
+        .0
 }
 
-#[test]
-fn stream_pcm_growth_waits_for_other_stream_slack_to_trim() {
-    let budget = Arc::new(StreamBudget::new(2, 16));
-    let mut first = StreamPcm::new(budget.clone());
-    assert_eq!(first.grow(4, 12, &|| false), Some(12));
-    assert!(!first.record_len(4));
+fn streaming(looping: bool) -> (Audio, ChannelId, decode::StreamDecode) {
+    let mut audio = Audio::silent(&chirp_source());
+    let channel = audio.backend.create(true).unwrap();
+    audio.backend.set_looping(channel, looping);
+    let job = audio
+        .backend
+        .begin_stream(channel, CHIRP.to_owned(), looping)
+        .unwrap();
+    (audio, channel, job)
+}
 
-    let second = std::thread::spawn(move || {
-        let mut pcm = StreamPcm::new(budget);
-        pcm.grow(8, 8, &|| false)
-    });
+/// Run the decoder as its thread would, up to where it parks.
+fn pump(job: &mut decode::StreamDecode) {
+    while job.step() == decode::Step::Again {}
+}
 
-    while !first.trim_requested() {
-        std::thread::yield_now();
+fn block(audio: &mut Audio) -> [f32; 1024] {
+    let mut out = [0.0; 1024];
+    audio.mix_buffer(&mut out, 2, 8_000);
+    out
+}
+
+fn retained(audio: &Audio, channel: ChannelId) -> usize {
+    let m = audio.backend.mixer.lock().unwrap();
+    m.channels[&channel].samples.as_ref().unwrap().0.capacity()
+}
+
+/// The same samples played as a static sound, to the end.
+fn played_whole(samples: Vec<f32>, pitch: f32) -> Vec<f32> {
+    let mut audio = Audio::silent(&chirp_source());
+    let channel = audio.backend.create(false).unwrap();
+    audio.backend.set_pitch(channel, pitch);
+    attach(
+        &audio.backend.mixer,
+        channel,
+        Some((Arc::new(samples), 8_000, 2)),
+        false,
+    );
+    let mut out = Vec::new();
+    while !audio.backend.stopped(channel) {
+        out.extend(block(&mut audio));
     }
-    first.trim(4);
-    assert_eq!(second.join().unwrap(), Some(8));
+    out
 }
+
+#[test]
+fn a_stream_sounds_as_the_file_decoded_whole() {
+    for pitch in [1.0, 1.25] {
+        let (mut audio, channel, mut job) = streaming(false);
+        audio.backend.set_pitch(channel, pitch);
+        pump(&mut job);
+        let mut out = Vec::new();
+        while !audio.backend.stopped(channel) {
+            assert_eq!(retained(&audio, channel), CHIRP_WINDOW);
+            out.extend(block(&mut audio));
+            pump(&mut job);
+        }
+        assert!(out == played_whole(chirp_samples(), pitch), "pitch {pitch}");
+        assert_eq!(audio.census()["stream_underruns"], 0);
+    }
+}
+
+#[test]
+fn a_looping_stream_continues_past_its_end_until_told_otherwise() {
+    let whole = chirp_samples();
+    let (mut audio, channel, mut job) = streaming(true);
+    pump(&mut job);
+    let mut out = Vec::new();
+    while out.len() < whole.len() * 2 {
+        out.extend(block(&mut audio));
+        pump(&mut job);
+    }
+    let twice = [whole.as_slice(), whole.as_slice()].concat();
+    assert!(out[..twice.len()] == twice[..]);
+    audio.backend.set_looping(channel, false);
+    for _ in 0..1_000 {
+        pump(&mut job);
+        block(&mut audio);
+    }
+    assert!(audio.backend.stopped(channel));
+}
+
+#[test]
+fn an_underrun_or_pause_neither_stops_nor_skips_a_stream() {
+    let (mut audio, channel, mut job) = streaming(false);
+    pump(&mut job);
+    let mut out = Vec::new();
+    let mut silent = 0;
+    while silent < 3 {
+        let block = block(&mut audio);
+        if block.iter().all(|&s| s == 0.0) {
+            silent += 1;
+        } else {
+            out.extend(block);
+        }
+    }
+    assert!(!audio.backend.stopped(channel));
+    assert_eq!(audio.census()["stream_underruns"], 3);
+    pump(&mut job);
+    audio.backend.pause(channel);
+    assert!(block(&mut audio).iter().all(|&s| s == 0.0));
+    audio.backend.unpause(channel);
+    while !audio.backend.stopped(channel) {
+        out.extend(block(&mut audio));
+        pump(&mut job);
+    }
+    assert!(out == played_whole(chirp_samples(), 1.0));
+}
+
+#[test]
+fn stopping_a_stream_ends_its_decoder_and_keeps_the_fade_out() {
+    let (mut audio, channel, mut job) = streaming(false);
+    pump(&mut job);
+    block(&mut audio);
+    audio.backend.stop(channel);
+    assert_eq!(job.step(), decode::Step::Exit);
+    assert!(block(&mut audio).iter().any(|&s| s != 0.0));
+
+    let (mut audio, channel, mut job) = streaming(true);
+    pump(&mut job);
+    audio.backend.destroy(channel);
+    assert_eq!(job.step(), decode::Step::Exit);
+}
+
+#[test]
+fn stream_decoders_are_capped_per_player_and_a_bad_file_stops_its_channel() {
+    let mut audio = Audio::silent(&chirp_source());
+    let mut guest = audio.share(1);
+    let jobs: Vec<_> = (0..crate::sound_engine::STREAMING_CHANNELS * 2)
+        .map(|_| {
+            let channel = audio.backend.create(true).unwrap();
+            let job = audio
+                .backend
+                .begin_stream(channel, "missing.ogg".to_owned(), false)
+                .unwrap();
+            (channel, job)
+        })
+        .collect();
+    let refused = guest.backend.create(true).unwrap();
+    assert!(
+        guest
+            .backend
+            .begin_stream(refused, CHIRP.to_owned(), false)
+            .is_none()
+    );
+    assert!(guest.backend.stopped(refused));
+    for (channel, job) in jobs {
+        job.run();
+        assert!(audio.backend.stopped(channel));
+    }
+    let next = guest.backend.create(true).unwrap();
+    assert!(
+        guest
+            .backend
+            .begin_stream(next, CHIRP.to_owned(), false)
+            .is_some()
+    );
+}
+
 fn await_capture_stop(audio: &mut Audio) -> Result<CaptureSnapshot> {
     let (send, recv) = std::sync::mpsc::channel();
     audio.stop_capture(move |snapshot| {
