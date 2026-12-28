@@ -173,6 +173,19 @@ fn scaling(sprite: &str, r: &Rect, widget_fallback: bool) -> Scaling {
         stretch_inner: false,
     })
 }
+/// The region `[x, y, w, h]` of a sprite `size` GUI pixels large, in its
+/// own units (`TextureAtlasSprite.getU(x / width)`).
+pub(crate) fn sub(r: Rect, size: [f32; 2], [x, y, w, h]: [f32; 4]) -> Rect {
+    let (du, dv) = ((r.u1 - r.u0) / size[0], (r.v1 - r.v0) / size[1]);
+    Rect {
+        u0: r.u0 + x * du,
+        v0: r.v0 + y * dv,
+        u1: r.u0 + (x + w) * du,
+        v1: r.v0 + (y + h) * dv,
+        w: w as u32,
+        h: h as u32,
+    }
+}
 /// `blitTiledSprite`: `src` (a region of a sprite `size` large, in its
 /// units) repeated over `dst` from its top left, the last row and column cut.
 fn tile(

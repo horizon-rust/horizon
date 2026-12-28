@@ -187,18 +187,8 @@ impl<'a> GuiQuad<'a> {
         Some(Self::sprite(atlas, id, native))
     }
 
-    pub(crate) fn crop(self, size: [f32; 2], [x, y, w, h]: [f32; 4]) -> Self {
-        let region = |r: Rect| {
-            let (du, dv) = ((r.u1 - r.u0) / size[0], (r.v1 - r.v0) / size[1]);
-            Rect {
-                u0: r.u0 + x * du,
-                v0: r.v0 + y * dv,
-                u1: r.u0 + (x + w) * du,
-                v1: r.v0 + (y + h) * dv,
-                w: w as u32,
-                h: h as u32,
-            }
-        };
+    pub(crate) fn crop(self, size: [f32; 2], src: [f32; 4]) -> Self {
+        let region = |r: Rect| crate::ui::sub(r, size, src);
         Self {
             native: region(self.native),
             pack: self.pack.map(|(picture, rect)| (picture, region(rect))),
