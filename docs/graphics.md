@@ -27,6 +27,8 @@ pack supplies the file. The selected mode is saved in `horizon-extras.txt` and i
 as textures recede.
 **Anisotropic** preserves detail at shallow angles. Select it to enable the **Anisotropic Filtering**
 slider (2×, 4× or 8×). Close-up blocks keep their sharp pixel edges in all three modes.
+Classic shader packs use their own shaders and keep nearest-neighbor sampling on the block atlas
+at 1× anisotropy in all three modes. The pack controls how that texture looks.
 
 To compare, turn off shader packs and distant terrain, set **Mipmap Levels** to 4 and look along a long
 brick floor from just above it. Keep the camera still and compare **None**, **RGSS** and **Anisotropic**
