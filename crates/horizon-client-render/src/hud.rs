@@ -1129,6 +1129,10 @@ impl HudAtlas {
             entity: self.model_shaders.has_entity(),
         }
     }
+    /// Whether a pack's `core/item` draws GUI items.
+    pub fn has_item_shader(&self) -> bool {
+        self.model_shaders.has_item()
+    }
     /// `TextureAtlas.dumpContents` for this atlas: `dir` is `screenshots/debug`,
     /// the folder `TextureUtil.getDebugTexturePath` names.
     pub fn dump_contents(&self, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
@@ -2575,11 +2579,12 @@ pub enum Blend {
     /// The same blit as the atlas tiles it draws natively, translucent: drawn unless the pack's
     /// shader draws the `PackBlit` of picture `id` after it.
     PackBlitNative(u64),
+    /// The oversized item picture `id`, drawn by the pack's `core/position_tex_color`.
     ItemPicture(u64, Option<[u32; 4]>),
-    ItemPictureNative(u64, bool, Option<[u32; 4]>),
-    /// A baked GUI item material, with `Lighting.Entry.ITEMS_3D` when true
-    /// and `ITEMS_FLAT` when false.
-    ItemModel(bool),
+    /// The same item drawn straight on the HUD, when its picture could not be made.
+    ItemPictureNative(u64, ItemMaterial, Option<[u32; 4]>),
+    /// A baked GUI item drawn by the pack's `core/item`.
+    ItemModel(ItemMaterial),
     /// [`HudBatch::blur_region`]: not drawn with the batch. The renderer blurs what was drawn
     /// before it under these quads, by the strength whose bits this holds.
     Region(u32),
@@ -2591,6 +2596,18 @@ pub enum GuiFill {
     Alpha,
     Invert,
     Additive,
+}
+
+/// Where `core/item` finds a sprite: its place in the sheet, and whether that is the blocks one.
+pub type ItemSprites = HashMap<String, (Rect, bool)>;
+
+/// What `core/item` is bound with for a GUI item's face.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ItemMaterial {
+    /// `Lighting.Entry.ITEMS_3D`, else `ITEMS_FLAT`.
+    pub block_light: bool,
+    /// The sprite is on the blocks atlas (`Sheets.cutoutBlockItemSheet`), not the items one.
+    pub blocks: bool,
 }
 
 impl Blend {
@@ -3090,7 +3107,7 @@ impl HudBatch {
         uv: [[f32; 2]; 4],
         normal: [f32; 3],
         color: u32,
-        block_light: bool,
+        material: ItemMaterial,
     ) {
         let start = self.vertices.len();
         self.quad_3d(p, uv, color);
@@ -3098,7 +3115,7 @@ impl HudBatch {
         for v in &mut self.vertices[start..] {
             v.glint_uv[0] = normal;
         }
-        self.blend_since(start, Blend::ItemModel(block_light));
+        self.blend_since(start, Blend::ItemModel(material));
     }
     /// `RenderTypes.armorCutoutNoCullGlint` (and the items' glint types) over a
     /// [`Self::quad_3d`] face: `uv` is the face's atlas UV,
@@ -5174,9 +5191,9 @@ impl HudRenderer {
                     {
                         continue;
                     }
-                    Blend::ItemModel(block_light) | Blend::ItemPictureNative(_, block_light, _) => {
+                    Blend::ItemModel(material) | Blend::ItemPictureNative(_, material, _) => {
                         if let Some(item) = &self.pack_item {
-                            item.draw(&mut pass, range.clone(), *block_light, coverage.is_some());
+                            item.draw(&mut pass, range.clone(), *material, coverage.is_some());
                             pass.set_bind_group(0, &self.group, &[]);
                             continue;
                         }

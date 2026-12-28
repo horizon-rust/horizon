@@ -1101,20 +1101,21 @@ void main() {
         true,
         &image,
         &atlas,
-        &layouts,
+        [&layouts, &HashMap::new()],
         [[glam::Vec3::Z; 2]; 2],
         (&light_view, &sampler),
     )
     .unwrap();
     gpu.hud.pack_item = Some(gui);
     let mut packed = HudBatch::scratch([4, 2]);
-    let r = installed["item/test"];
+    let (r, blocks) = installed["item/test"];
+    assert!(!blocks);
     packed.item_model_quad(
         points.map(|[x, y]| [x, y, 0.0]),
         [[(r.u0 + r.u1) * 0.5, 0.5]; 4],
         [0.0, 0.0, 1.0],
         tint,
-        false,
+        Default::default(),
     );
     let mut uploads = crate::gfx::upload::Uploads::new(&gpu.device);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -1156,10 +1157,11 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
         pack.path(),
         "item",
         "layout(std140) uniform Projection { mat4 ProjMat; };\n\
-         in vec3 Position;\n\
-         void main() { gl_Position = ProjMat * vec4(Position, 1.0); }",
-        "out vec4 fragColor;\n\
+         in vec3 Position; in vec2 UV0; out vec2 uv;\n\
+         void main() { uv = UV0; gl_Position = ProjMat * vec4(Position, 1.0); }",
+        "in vec2 uv; out vec4 fragColor; uniform sampler2D Sampler0;\n\
          void main() {\n\
+             if (textureSize(Sampler0, 0) != ivec2(2, 1) || texture(Sampler0, uv).a != 1.0) discard;\n\
              fragColor = ivec2(gl_FragCoord.xy) == ivec2(0, 0) ? vec4(1,0,1,1) : vec4(0,1,1,1);\n\
          }",
     );
@@ -1167,11 +1169,12 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
         pack.path(),
         "position_tex_color",
         "layout(std140) uniform Projection { mat4 ProjMat; };\n\
+         layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; };\n\
          in vec3 Position; in vec2 UV0; out vec2 uv; uniform sampler2D Sampler0;\n\
          void main() {\n\
              bool move = textureSize(Sampler0, 0) == ivec2(2) &&\n\
                          texelFetch(Sampler0, ivec2(0), 0).rb == vec2(1);\n\
-             gl_Position = ProjMat * vec4(Position + vec3(move ? 2.0 : 0.0, 0.0, 0.0), 1.0);\n\
+             gl_Position = ProjMat * ModelViewMat * vec4(Position + vec3(move ? 2.0 : 0.0, 0.0, 0.0), 1.0);\n\
              uv = UV0;\n\
          }",
         "in vec2 uv; out vec4 fragColor; uniform sampler2D Sampler0;\n\
@@ -1180,8 +1183,7 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
     let root = ResourceSource::directory(pack.path().into());
     let stock = ResourceSource::directory(stock.path().into());
     let mut atlas = HudAtlas::build_over(&root, &stock).unwrap();
-    // The fixture only uses the core program, not any real model material.
-    atlas.width = 1;
+    // `ui/button` is on the blocks atlas alone, as a pack's `atlases/blocks.json` can put it.
     atlas.height = 1;
     let full = Rect {
         u0: 0.0,
@@ -1191,11 +1193,15 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
         w: 1,
         h: 1,
     };
-    atlas.sprites.insert(MISSING_SPRITE.into(), full);
+    let half = Rect { u1: 0.5, ..full };
+    atlas.width = 2;
+    atlas.sprites.insert(MISSING_SPRITE.into(), half);
+    let button = Rect { u0: 0.5, ..full };
+    atlas.sprites.insert("test:ui/button".into(), button);
     let image = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
-            width: 1,
+            width: 2,
             height: 1,
             depth_or_array_layers: 1,
         },
@@ -1203,21 +1209,38 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
+    gpu.queue.write_texture(
+        image.as_image_copy(),
+        &[255, 0, 0, 0, 0, 255, 0, 255],
+        wgpu::TexelCopyBufferLayout {
+            bytes_per_row: Some(8),
+            ..Default::default()
+        },
+        image.size(),
+    );
     let light = texture(&gpu.device, "fixture lightmap", [16, 16]);
     let light = light.create_view(&Default::default());
     let sampler = gpu.device.create_sampler(&Default::default());
-    let (gui, _) = Gui::new(
+    let (gui, installed) = Gui::new(
         &gpu.device,
         &gpu.queue,
         hud_coverage::HUD_FORMAT,
         true,
         &image,
         &atlas,
-        &HashMap::from([("missingno".into(), full)]),
+        [
+            &HashMap::from([("missingno".into(), full)]),
+            &HashMap::from([
+                ("missingno".into(), half),
+                ("test:ui/button".into(), button),
+            ]),
+        ],
         [[glam::Vec3::Z; 2]; 2],
         (&light, &sampler),
     )
@@ -1230,15 +1253,20 @@ fn oversized_item_blit_moves_a_picture_by_its_gl_origin_marker() {
         [2.0, 2.0, 0.0],
         [2.0, 0.0, 0.0],
     ];
-    let uv = [[0.5; 2]; 4];
+    let (r, blocks) = installed["test:ui/button"];
+    assert!(blocks && !installed["missingno"].1);
+    let uv = [[(r.u0 + r.u1) * 0.5, 0.5]; 4];
     let normal = [0.0, 0.0, 1.0];
+    let material = ItemMaterial {
+        block_light: false,
+        blocks,
+    };
     batch.item_picture(
         [0.0, 0.0, 2.0, 2.0],
-        false,
         None,
-        [(points, uv, normal, u32::MAX)].into_iter(),
+        [(points, uv, normal, u32::MAX, material)].into_iter(),
         |b| {
-            b.item_model_quad(points, uv, normal, u32::MAX, false);
+            b.item_model_quad(points, uv, normal, u32::MAX, material);
         },
     );
     let program = atlas.blit_shader.as_deref().expect("blit core program");

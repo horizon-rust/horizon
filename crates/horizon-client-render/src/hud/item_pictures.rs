@@ -2,16 +2,18 @@
 //! RGBA8 (not sRGB or HDR) so the second shader can read the original bytes.
 use std::{collections::HashMap, sync::Arc};
 
-use super::{Blend, HudBatch, HudVertex, pack_text::PackText};
+use super::{Blend, HudBatch, HudVertex, ItemMaterial, pack_text::PackText};
 use crate::gfx::{core_models::Gui, frame_targets, upload::Uploads};
 
-/// One untriangulated item-model face; these retain Java's corner order for gl_VertexID.
-pub type ItemPictureFace = ([[f32; 3]; 4], [[f32; 2]; 4], [f32; 3], u32);
+/// One untriangulated item-model face: corners, UVs, normal, colour and material. These retain
+/// Java's corner order for gl_VertexID.
+pub type ItemPictureFace = ([[f32; 3]; 4], [[f32; 2]; 4], [f32; 3], u32, ItemMaterial);
 
 pub(super) struct ItemPicture {
     size: [f32; 2],
-    block_light: bool,
     vertices: Vec<HudVertex>,
+    /// The vertices each material draws.
+    runs: Vec<(std::ops::Range<u32>, ItemMaterial)>,
 }
 
 impl HudBatch {
@@ -20,14 +22,19 @@ impl HudBatch {
     pub fn item_picture(
         &mut self,
         [x, y, w, h]: [f32; 4],
-        block_light: bool,
         clip: Option<[f32; 4]>,
         faces: impl Iterator<Item = ItemPictureFace>,
         native: impl FnOnce(&mut Self),
     ) {
         let mut vertices = Vec::new();
-        for (points, uv, normal, color) in faces {
+        let mut runs: Vec<(std::ops::Range<u32>, ItemMaterial)> = Vec::new();
+        for (points, uv, normal, color, material) in faces {
             let normal = super::item_normal(normal);
+            let first = vertices.len() as u32;
+            match runs.last_mut() {
+                Some((run, last)) if *last == material => run.end = first + 6,
+                _ => runs.push((first..first + 6, material)),
+            }
             for i in [0, 1, 2, 0, 2, 3] {
                 vertices.push(HudVertex {
                     pos: [points[i][0] - x, points[i][1] - y],
@@ -47,21 +54,26 @@ impl HudBatch {
         }
         let picture = Arc::new(ItemPicture {
             size: [w, h],
-            block_light,
             vertices,
+            runs,
         });
         let id = picture.id();
         let clip = clip.map(|c| c.map(f32::to_bits));
-        // Unlike a regular core model, this range belongs to a single item even when
-        // subsequent draws use the same material. Preserve the vertices for fallback.
-        self.blends.truncate(
-            self.blends
-                .partition_point(|(range, _)| range.start < start as u32),
-        );
-        if let Some((range, _)) = self.blends.last_mut() {
-            range.end = range.end.min(start as u32);
+        // These runs belong to this item alone, though an item before it may share a material:
+        // the renderer skips them once the picture is drawn.
+        let first = start as u32;
+        let at = self.blends.partition_point(|(range, _)| range.end <= first);
+        let native: Vec<_> = self.blends.drain(at..).collect();
+        for (range, blend) in native {
+            if range.start < first {
+                self.blends.push((range.start..first, blend));
+            }
+            let blend = match blend {
+                Blend::ItemModel(material) => Blend::ItemPictureNative(id, material, clip),
+                other => other,
+            };
+            self.blends.push((range.start.max(first)..range.end, blend));
         }
-        self.blend_since(start, Blend::ItemPictureNative(id, block_light, clip));
         let start = self.vertices.len();
         self.core_quad(
             [[x, y], [x, y + h], [x + w, y + h], [x + w, y]],
@@ -224,15 +236,9 @@ impl Pictures {
                 }));
             let buffer = self.buffer.as_ref().expect("picture vertex storage");
             uploads.buffer(encoder, buffer, 0, bytemuck::cast_slice(&self.vertices));
-            item.prepare_projection(
-                uploads,
-                encoder,
-                batch,
-                size,
-                1.0,
-                usize::from(picture.block_light),
-                true,
-            );
+            for light in 0..2 {
+                item.prepare_projection(uploads, encoder, batch, size, 1.0, light, true);
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Oversized GUI item picture"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -255,7 +261,9 @@ impl Pictures {
                 ..Default::default()
             });
             pass.set_vertex_buffer(0, buffer.slice(..));
-            item.draw_picture(&mut pass, self.vertices.len() as u32, picture.block_light);
+            for (run, material) in &picture.runs {
+                item.draw_picture(&mut pass, run.clone(), *material);
+            }
             self.used.insert(picture.id(), i);
         }
         self.surfaces.truncate(self.used.len());

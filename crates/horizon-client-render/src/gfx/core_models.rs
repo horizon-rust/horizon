@@ -110,6 +110,11 @@ impl ModelShaders {
         self.world_item.is_some()
     }
 
+    /// Whether a pack's `core/item` draws GUI items.
+    pub(crate) fn has_item(&self) -> bool {
+        self.item.is_some()
+    }
+
     /// Whether a pack's `core/entity` draws entity models in the level.
     pub(crate) fn has_entity(&self) -> bool {
         self.entity.is_some() || self.entity_cull.is_some()
@@ -1028,15 +1033,23 @@ const GUI_LIGHT_STRIDE: u64 = 1536;
 pub(crate) struct Gui {
     variant: Variant,
     picture_pipeline: Option<super::hud_coverage::Pipeline>,
-    groups: [wgpu::BindGroup; 2],
     lights: [[Vec3; 2]; 2],
-    sheet: wgpu::Texture,
+    items: Sheet,
+    /// `Sheets.cutoutBlockItemSheet`, for sprites only the blocks atlas has.
+    blocks: Option<Sheet>,
+}
+
+/// One stitched atlas `core/item` samples, bound with each of the two GUI lightings.
+struct Sheet {
+    groups: [wgpu::BindGroup; 2],
+    texture: wgpu::Texture,
     animated: Vec<(Rect, [u32; 2])>,
 }
 
 impl Gui {
     /// `Sheets.cutoutItemSheet`: bind the stitched items image, not the GUI texture or an
     /// isolated sprite. Share the current sprite uploads with that sheet for animated icons.
+    /// `layouts`: the items atlas, then the blocks atlas.
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1044,19 +1057,11 @@ impl Gui {
         coverage: bool,
         source: &wgpu::Texture,
         atlas: &HudAtlas,
-        layout: &HashMap<String, Rect>,
+        layouts: [&HashMap<String, Rect>; 2],
         lights: [[Vec3; 2]; 2],
         lightmap: (&wgpu::TextureView, &wgpu::Sampler),
-    ) -> Option<(Self, HashMap<String, Rect>)> {
+    ) -> Option<(Self, crate::hud::ItemSprites)> {
         let program = atlas.model_shaders.item.as_ref()?;
-        let missing = layout.get("missingno")?;
-        let size = [
-            (missing.w as f32 / (missing.u1 - missing.u0)).round() as u32,
-            (missing.h as f32 / (missing.v1 - missing.v0)).round() as u32,
-        ];
-        if size.contains(&0) || size.into_iter().max()? > device.limits().max_texture_dimension_2d {
-            return None;
-        }
         let resources = Resources::new(device, queue, program, false);
         let vertex = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<crate::hud::HudVertex>() as u64,
@@ -1080,6 +1085,72 @@ impl Gui {
                     true,
                 )
             });
+        let sheet = |layout| Sheet::new(device, queue, &resources, source, atlas, layout, lightmap);
+        let (items, item_sprites) = sheet(layouts[0])?;
+        let (blocks, block_sprites) = sheet(layouts[1]).unzip();
+        // `MaterialBaker.get`: the items atlas first, then the blocks atlas.
+        let mut sprites: crate::hud::ItemSprites = block_sprites
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, rect)| (name, (rect, true)))
+            .collect();
+        sprites.extend(
+            item_sprites
+                .into_iter()
+                .map(|(name, rect)| (name, (rect, false))),
+        );
+        Some((
+            Self {
+                variant: Variant {
+                    resources,
+                    pipeline,
+                },
+                picture_pipeline,
+                lights,
+                items,
+                blocks,
+            },
+            sprites,
+        ))
+    }
+
+    pub(crate) fn animate(&self, encoder: &mut wgpu::CommandEncoder, source: &wgpu::Texture) {
+        for sheet in std::iter::once(&self.items).chain(&self.blocks) {
+            for &(from, to) in &sheet.animated {
+                copy_sprite(encoder, source, from, &sheet.texture, to);
+            }
+        }
+    }
+
+    fn group(&self, material: crate::hud::ItemMaterial) -> &wgpu::BindGroup {
+        let sheet = self
+            .blocks
+            .as_ref()
+            .filter(|_| material.blocks)
+            .unwrap_or(&self.items);
+        &sheet.groups[usize::from(material.block_light)]
+    }
+}
+
+impl Sheet {
+    /// The sheet of `layout`, and the sprites of it that `atlas` could fill.
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        resources: &Resources,
+        source: &wgpu::Texture,
+        atlas: &HudAtlas,
+        layout: &HashMap<String, Rect>,
+        lightmap: (&wgpu::TextureView, &wgpu::Sampler),
+    ) -> Option<(Self, HashMap<String, Rect>)> {
+        let missing = layout.get("missingno")?;
+        let size = [
+            (missing.w as f32 / (missing.u1 - missing.u0)).round() as u32,
+            (missing.h as f32 / (missing.v1 - missing.v0)).round() as u32,
+        ];
+        if size.contains(&0) || size.into_iter().max()? > device.limits().max_texture_dimension_2d {
+            return None;
+        }
         let sheet = try_texture(device, "Core item sheet", size)?;
         let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let sampler = material_sampler(
@@ -1141,26 +1212,16 @@ impl Gui {
         }
         Some((
             Self {
-                variant: Variant {
-                    resources,
-                    pipeline,
-                },
-                picture_pipeline,
                 groups,
-                lights,
-                sheet,
+                texture: sheet,
                 animated,
             },
             accepted,
         ))
     }
+}
 
-    pub(crate) fn animate(&self, encoder: &mut wgpu::CommandEncoder, source: &wgpu::Texture) {
-        for &(from, to) in &self.animated {
-            copy_sprite(encoder, source, from, &self.sheet, to);
-        }
-    }
-
+impl Gui {
     pub(crate) fn prepare(
         &self,
         uploads: &mut super::upload::Uploads,
@@ -1239,22 +1300,27 @@ impl Gui {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         range: Range<u32>,
-        block_light: bool,
+        material: crate::hud::ItemMaterial,
         coverage: bool,
     ) {
         pass.set_pipeline(self.variant.pipeline.get(coverage));
-        pass.set_bind_group(0, &self.groups[usize::from(block_light)], &[]);
+        pass.set_bind_group(0, self.group(material), &[]);
         pass.draw(range, 0..1);
     }
 
-    pub(crate) fn draw_picture(&self, pass: &mut wgpu::RenderPass<'_>, count: u32, light: bool) {
+    pub(crate) fn draw_picture(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: Range<u32>,
+        material: crate::hud::ItemMaterial,
+    ) {
         let pipeline = self
             .picture_pipeline
             .as_ref()
             .expect("checked picture pipeline");
         pass.set_pipeline(pipeline.get(false));
-        pass.set_bind_group(0, &self.groups[usize::from(light)], &[]);
-        pass.draw(0..count, 0..1);
+        pass.set_bind_group(0, self.group(material), &[]);
+        pass.draw(range, 0..1);
     }
 }
 

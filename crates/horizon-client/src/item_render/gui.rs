@@ -492,9 +492,13 @@ fn draw_now(
                 q.gui_glint_uv.expect("checked core item UVs"),
                 q.normal.to_array(),
                 crate::hud::rgba(r, g, b, if q.translucent { a } else { 255 }),
+                crate::hud::ItemMaterial {
+                    block_light,
+                    blocks: q.gui_blocks,
+                },
             )
         });
-        batch.item_picture(bounds, block_light, scissor, faces, draw);
+        batch.item_picture(bounds, scissor, faces, draw);
     } else {
         draw(batch);
     }
@@ -590,7 +594,10 @@ fn draw_quads_with(
                         corners.map(|v| v.glint_uv),
                         q.normal.to_array(),
                         tint,
-                        block_light,
+                        crate::hud::ItemMaterial {
+                            block_light,
+                            blocks: q.gui_blocks,
+                        },
                     );
                 }
             } else {
@@ -767,6 +774,7 @@ mod tests {
             uv: [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
             foil_uv: [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
             gui_glint_uv: None,
+            gui_blocks: false,
             normal: Vec3::Z,
             color,
             foil: Foil::None,
