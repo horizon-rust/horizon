@@ -30,12 +30,12 @@ AbstractContainerScreen.tick	missing		no closeContainer for a dead player: death
 AbstractContainerScreen.quickCraftToSlots	port	crates/horizon-client/src/game/interface/inventory_input.rs::Game::inventory_release	start, one add per slot, end
 AbstractContainerScreen.onClose	port	crates/horizon-client/src/game.rs::Game::close_container	closes the container and clears the bundle selection
 AbstractFurnaceScreen.init	inline	crates/horizon-client/src/game/interface/inventory_slots.rs::Game::draw_inventory	furnace arm centres the title
-AbstractFurnaceScreen.getRecipeBookButtonPosition	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::book_button_pos
+AbstractFurnaceScreen.getRecipeBookButtonPosition	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::book_button_rect
 AbstractFurnaceScreen.extractBackground	inline	crates/horizon-client/src/game/interface/inventory_slots.rs::Game::draw_inventory	furnace arm draws the flame and the arrow
 AbstractMountInventoryScreen.extractBackground	port	crates/horizon-client/src/game/interface/mount_menu.rs::Game::draw_mount_background	texture, chest slots, saddle and armor slot frames, mount preview
 AbstractMountInventoryScreen.extractRenderState	inline	crates/horizon-client/src/game/interface/mount_menu.rs::Game::draw_mount_background	the preview follows the cursor position
 AbstractRecipeBookScreen.init	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::recipe_book_shift	narrow test and left position shift
-AbstractRecipeBookScreen.initButton	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::recipe_book_click	the green button toggles the book; its place is book_button_pos
+AbstractRecipeBookScreen.initButton	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::recipe_book_click	the green button toggles the book; its place is book_button_rect
 AbstractRecipeBookScreen.extractRenderState	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::draw_recipe_book	in a narrow window with the book open the slots are still drawn; vanilla hides them
 AbstractRecipeBookScreen.extractSlots	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::draw_ghost	ghost recipe among the slots
 AbstractRecipeBookScreen.charTyped	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::recipe_text
@@ -115,7 +115,7 @@ CrafterScreen.extractSlot	port	crates/horizon-client/src/screen_layout.rs::craft
 CrafterScreen.extractDisabledSlot	port	crates/horizon-client/src/screen_layout.rs::crafter
 CrafterScreen.extractRenderState	port	crates/horizon-client/src/game/blocks/machines/crafter.rs::Game::draw_crafter_screen	the Click to disable slot tooltip is crafter_tooltip
 CrafterScreen.extractRedstone	port	crates/horizon-client/src/screen_layout.rs::crafter	powered or unpowered arrow
-CraftingScreen.getRecipeBookButtonPosition	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::book_button_pos
+CraftingScreen.getRecipeBookButtonPosition	port	crates/horizon-client/src/game/items/recipe_book.rs::Game::book_button_rect
 CraftingScreen.extractBackground	inline	crates/horizon-client/src/game/interface/inventory_slots.rs::Game::draw_inventory	crafting table texture
 CreativeModeInventoryScreen.tryRefreshInvalidatedTabs	port	crates/horizon-client/src/game/interface/creative_screen.rs::Game::refresh_creative_tabs	hasPermissions is canUseGameMasterBlocks && operator_items_tab; Creative::tabs_to_build decides and Creative::build rebuilds, keeping the selected tab's first row or giving way to the default tab
 CreativeModeInventoryScreen.tryRebuildTabContents	port	crates/horizon-client/src/creative.rs::Creative::rebuild	gap: minor: the tabs and search trees are rebuilt from the export when permissions change; feature flags and datapacks are not re-read
