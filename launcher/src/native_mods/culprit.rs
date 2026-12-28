@@ -92,7 +92,10 @@ pub(super) fn find(
         }
     }
     let culprit = order[works].1;
-    let error = build(&with_needs(mods, culprit)).err().filter(theirs);
+    let error = build(&with_needs(mods, culprit)).err();
+    if error.as_ref().is_some_and(|stop| !theirs(stop)) {
+        return Found::default();
+    }
     Found {
         mods: vec![mods[culprit].id.to_owned()],
         error,
@@ -289,6 +292,68 @@ fn names_the_computer(text: &str) -> bool {
     .any(|sign| text.contains(sign))
 }
 
+/// Only a rejected row or site is evidence against a mod. Damage to
+/// the SDK, a patcher failure or an unknown diagnostic stops isolation.
+fn rejected_patch(error: &str) -> bool {
+    let mut rejected = false;
+    for code in error
+        .lines()
+        .skip(1)
+        .flat_map(|line| line.trim_start().split(": "))
+    {
+        if !code.starts_with("E_") {
+            continue;
+        }
+        match code {
+            "E_MIXIN_INVALID"
+            | "E_MIXIN_TARGET_MISSING"
+            | "E_MIXIN_TARGET_AMBIGUOUS"
+            | "E_MIXIN_NOT_REPLACEABLE"
+            | "E_MIXIN_MODULE_DESTINATION"
+            | "E_MIXIN_MODULE_SOURCE"
+            | "E_MIXIN_BRIDGE_TARGET"
+            | "E_OVERWRITE_CONFLICT"
+            | "E_BRIDGE_CONFLICT"
+            | "E_BRIDGE_TARGET"
+            | "E_MODULE_CONFLICT"
+            | "E_MATCH_COUNT"
+            | "E_ORDINAL"
+            | "E_SELECTOR"
+            | "E_SLICE"
+            | "E_SLICE_COUNT"
+            | "E_SLICE_ORDER"
+            | "E_SLICE_ORDINAL"
+            | "E_SLICE_SCOPE"
+            | "E_TARGET_AMBIGUOUS"
+            | "E_TARGET_NOT_FOUND"
+            | "E_FINGERPRINT"
+            | "E_AFTER_RESULT"
+            | "E_ARGUMENT"
+            | "E_ARGUMENT_SIGNATURE"
+            | "E_CAPTURE_TYPE"
+            | "E_INVALID_BINDING"
+            | "E_INVALID_CAPTURE"
+            | "E_INVALID_HELPER"
+            | "E_LOCAL_NOT_FOUND"
+            | "E_LOCAL_NOT_VISIBLE"
+            | "E_OPERATION_SIGNATURE"
+            | "E_UNSUPPORTED_CFG"
+            | "E_UNSUPPORTED_CONTROL_FLOW"
+            | "E_UNSUPPORTED_LOCAL"
+            | "E_UNSUPPORTED_MACRO"
+            | "E_UNSUPPORTED_MACRO_SITE"
+            | "E_UNSUPPORTED_SCOPE"
+            | "E_UNSUPPORTED_SIGNATURE"
+            | "E_UNSUPPORTED_SITE"
+            | "E_VALUE_SIGNATURE"
+            | "E_VARIABLE"
+            | "E_VARIABLE_TYPE" => rejected = true,
+            _ => return false,
+        }
+    }
+    rejected
+}
+
 /// Whether `error` can be a mod's fault: not when the player stopped the build, nor when the
 /// network or the computer did.
 fn theirs(error: &Stopped) -> bool {
@@ -310,9 +375,7 @@ fn theirs(error: &Stopped) -> bool {
     // The pinned patcher diagnoses rejected sites separately from rustc.
     // Prove the failing subset by rebuilding, never trust an id in its text.
     if failed("Applying the mixins to their functions") {
-        return error
-            .lines()
-            .any(|line| line.trim_start().starts_with("E_") || line.contains(": E_"));
+        return rejected_patch(error);
     }
     if failed(RESOLVING) {
         // Cargo looked at the index and found that the crates don't go together.
@@ -383,6 +446,58 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
+
+    #[test]
+    fn a_damaged_sdk_never_leaves_out_the_mods_that_use_it() {
+        let mods = ["first", "second"].map(|id| Mod {
+            id,
+            package: id,
+            blameable: true,
+            untested: true,
+            needs: vec![],
+        });
+        for why in [
+            "game::tick: E_MIXIN_SOURCE: unexpected hash",
+            "E_MIXIN_INDEX: wrong build",
+            "E_MIXINS_PATCH: cannot apply patch",
+            "E_MATCH_COUNT: expected one site\nE_IO: read failed",
+            "E_UNKNOWN: unknown failure",
+        ] {
+            let build = |set: &[usize]| {
+                if set.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Stopped::from(format!(
+                        "Applying the mixins to their functions failed (exit status: 1).\n{why}"
+                    )))
+                }
+            };
+            let found = find(&build(&[0, 1]).unwrap_err(), &mods, build);
+            assert!(found.mods.is_empty(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_failed_confirmation_build_never_blames_a_mod_for_an_sdk_error() {
+        let mods = [Mod {
+            id: "first",
+            package: "first",
+            blameable: true,
+            untested: true,
+            needs: vec![],
+        }];
+        let failure = |code| {
+            Stopped::from(format!("Applying the mixins to their functions failed (exit status: 1).\n{code}: cannot apply"))
+        };
+        let found = find(&failure("E_MATCH_COUNT"), &mods, |set| {
+            if set.is_empty() {
+                Ok(())
+            } else {
+                Err(failure("E_MIXIN_INDEX"))
+            }
+        });
+        assert!(found.mods.is_empty());
+    }
 
     #[test]
     fn a_rejected_mixin_leaves_the_other_two_mods_buildable() {
