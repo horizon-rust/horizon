@@ -3,6 +3,7 @@
 
     nightly.py pick [--force]      which commit tonight's nightly builds: GitHub outputs and nightly-notes.md
     nightly.py rotate              renames the current `nightly` pre-release to nightly-<its date>, frees the tag
+    nightly.py not-superseded <sha>  fails when the published nightly is not an ancestor of <sha>
     nightly.py prune [--days 7]    deletes the nightly-<date> pre-releases and tags older than that, nothing else
     nightly.py prune-builds [--days 7]   deletes the nightly/build-<date>-<n> branches older than that, but the
                                    newest and any a published nightly points to (Ludovic, 2026-10-27)
@@ -658,6 +659,17 @@ def prune_builds(days: int) -> None:
           f"nightlies' and the last {days} days')")
 
 
+def not_superseded(sha: str) -> None:
+    """A run started again days later must not put its older commit over a newer Nightly."""
+    published = remote_refs("refs/tags/nightly").get("nightly")
+    if not published or published == sha:
+        return
+    status = gh("api", f"repos/{os.environ['GITHUB_REPOSITORY']}/compare/{published}...{sha}", "--jq", ".status")
+    if status != "ahead":
+        raise SystemExit(f"Nightly publication refused: {sha[:9]} is {status or 'not comparable'} to the published "
+                         f"Nightly's {published[:9]}. Start a new `nightly build` instead of running this one again.")
+
+
 def keep_source(sha: str, today: str) -> None:
     """Tags the published nightly's commit for good (source_tag); a rerun of the same build finds it there."""
     tag = source_tag(today, sha)
@@ -677,6 +689,7 @@ def main() -> None:
     sub.add_parser("pick").add_argument("--force", action="store_true")
     sub.add_parser("rotate")
     sub.add_parser("require-sdk").add_argument("sha")
+    sub.add_parser("not-superseded").add_argument("sha")
     sub.add_parser("sdk-intel").add_argument("sha")
     sub.add_parser("sdk-optional-legs").add_argument("sha")
     sub.add_parser("sdk-archives")
@@ -699,6 +712,8 @@ def main() -> None:
         pick(args.force)
     elif args.cmd == "require-sdk":
         require_sdk(args.sha)
+    elif args.cmd == "not-superseded":
+        not_superseded(args.sha)
     elif args.cmd == "sdk-intel":
         print("true" if sdk_has_intel(args.sha) else "false")
     elif args.cmd == "sdk-optional-legs":

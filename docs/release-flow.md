@@ -429,9 +429,9 @@ commits) since the commit the published Nightly was built on:
   `release-now` and `force=true`.
 - A run takes main's newest commit where `checks` passed and hosted parity's full run passed or is running its
   harnesses (a later failed run doesn't change it). In the second case it builds meanwhile, and its `parity` job holds
-  every signature and publication until that run passes; if it fails, nothing is published. For a Nightly of main's
+  the release signatures and publication until that run passes; if it fails, nothing is published. For a Nightly of main's
   newest commit, start the full run, and `nightly build` once `checks` passed and the run's shards are listed. When a failed
-  run passes after "Re-run failed jobs", the same on the Nightly publishes its builds. A dry run takes only a commit
+  run passes after "Re-run failed jobs", the same on the Nightly publishes its builds, unless a newer Nightly is out by then. A dry run takes only a commit
   where both passed. On a live run with an explicit `base`, `pick` checks the same on that commit before pushing the
   build branch, even with `force`. A run requested while `checks` is still pending must be started again once
   it passes. An existing signed SDK cannot replace expired parity evidence. If the requested SHA no longer has

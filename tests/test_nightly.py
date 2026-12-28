@@ -910,12 +910,16 @@ EOF
     def test_the_base_is_mains_green_commit_and_needs_no_sdk_yet(self):
         # The SDK of the Nightly's commit is built after this pick (nightly-build.yml), so none is looked for here.
         with patched_environment({"NIGHTLY_BASE": ""}), \
-                mock.patch.object(nightly.train, "green_main_head", return_value="a" * 40) as automatic, \
+                mock.patch.object(nightly.train, "green_main_head",
+                                  side_effect=lambda parity, going: ("c" if going else "a") * 40), \
                 mock.patch.object(nightly, "sdk_ready", side_effect=AssertionError("asked")), \
                 mock.patch.object(nightly, "is_ancestor", return_value=True), \
-                mock.patch.object(nightly, "git", side_effect=["a" * 40, NOW]):
-            self.assertEqual(nightly.green_base("horizon-rust/horizon", "").sha, "a" * 40)
-            automatic.assert_called_once_with(parity=True, going=True)
+                mock.patch.object(nightly, "git", side_effect=lambda *a: a[1] if a[0] == "rev-parse" else NOW):
+            # Only a real run here waits for harnesses still running (c); any other takes a commit they passed on (a).
+            for repo, dry, taken in (("horizon-rust/horizon", "false", "c"), ("horizon-rust/horizon", "true", "a"),
+                                     ("someone/fork", "false", "a")):
+                with self.subTest(repo=repo, dry=dry), patched_environment({"DRY_RUN": dry}):
+                    self.assertEqual(nightly.green_base(repo, "").sha, taken * 40)
         with patched_environment({"NIGHTLY_BASE": "b" * 40}), \
                 mock.patch.object(nightly.train, "green_main_head") as automatic, \
                 mock.patch.object(nightly, "is_ancestor", return_value=False), \
@@ -962,6 +966,20 @@ EOF
         self.assertIn("needs.sign.result == 'success'", jobs["publish"]["if"])
         for name in ("build", "sdk"):  # these start beside it
             self.assertEqual(jobs[name]["needs"], "pick")
+
+    def test_an_older_commit_never_replaces_the_published_nightly(self):
+        old, new = "a" * 40, "b" * 40
+        for published, status, allowed in ((None, "", True), (new, "", True), (old, "ahead", True),
+                                           (old, "behind", False), (old, "diverged", False)):
+            with self.subTest(published=published, status=status), \
+                    patched_environment({"GITHUB_REPOSITORY": "horizon-rust/horizon"}), \
+                    mock.patch.object(nightly, "remote_refs", return_value={"nightly": published} if published else {}), \
+                    mock.patch.object(nightly, "gh", return_value=status):
+                if allowed:
+                    nightly.not_superseded(new)
+                else:
+                    with self.assertRaises(SystemExit):
+                        nightly.not_superseded(new)
 
     def test_a_final_source_that_is_not_mains_commit_stops_before_pushing(self):
         with patched_environment({"GITHUB_REPOSITORY": "horizon-rust/horizon"}), \

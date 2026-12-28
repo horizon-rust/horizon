@@ -284,12 +284,28 @@ class ParityGateTests(unittest.TestCase):
                              (going([(first, None)], head_repository={"id": 12}), False)):
             with self.subTest(jobs=world.jobs), world.answers(), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(gate.newest_green(going=True), SHA if taken else None)
+                with mock.patch.object(train, "passed_on", lambda workflow, sha: workflow == "checks"), \
+                        mock.patch.object(train, "parity_gate", lambda: gate):
+                    self.assertEqual(train.green_main_head(parity=True, going=True), SHA if taken else None)
+                    self.assertIsNone(train.green_main_head(parity=True))
                 self.assertIsNone(gate.newest_green(going=True, also=lambda sha: False))
                 self.assertIsNone(gate.newest_green())
                 self.assertFalse(gate.passed(SHA))
 
+    def test_a_run_that_ends_while_the_commit_is_chosen_keeps_it(self):
+        world = World()
+        world.run.update(status="in_progress", conclusion=None)
+
+        def listed_as_running(query):
+            found = listing(query)
+            world.run.update(status="completed", conclusion="success")
+            return found
+        listing = gate.runs_of_main
+        with world.answers(), mock.patch.object(gate, "runs_of_main", listed_as_running):
+            self.assertEqual(gate.newest_green(going=True), SHA)
+
     def test_waiting_ends_with_the_runs_own_verdict(self):
-        def waited(ending):
+        def waited(ending, checks=True):
             """The answer and the number of pauses, when the run ends as `ending` makes it after the second."""
             world, ended, pauses = World(), World(), []
             ending(ended)
@@ -301,16 +317,20 @@ class ParityGateTests(unittest.TestCase):
                 if len(pauses) == 2:
                     vars(world).update(vars(ended))
             with world.answers(), mock.patch.object(gate.time, "sleep", pause), \
+                    mock.patch.object(train, "passed_on", lambda workflow, sha: workflow == "checks" and checks), \
                     contextlib.redirect_stderr(io.StringIO()):
                 return gate.wait(SHA), len(pauses)
         self.assertEqual(waited(lambda world: None), (True, 2))
         self.assertFalse(waited(lambda world: world.run.update(conclusion="failure"))[0])
         self.assertFalse(waited(lambda world: world.record.update(selection="subset"))[0])
+        self.assertFalse(waited(lambda world: None, checks=False)[0], "the checks ran again and failed")
 
     def test_waiting_outlasts_a_call_that_fails(self):
-        with World().answers(), mock.patch.object(gate.time, "sleep"), contextlib.redirect_stderr(io.StringIO()), \
-                mock.patch.object(gate, "under_way", side_effect=[SystemExit("HTTP 502")] * 5 + [False]):
-            self.assertTrue(gate.wait(SHA))
+        for name, answer in (("under_way", False), ("download", zipped(World().record))):
+            with self.subTest(call=name), World().answers(), mock.patch.object(gate.time, "sleep"), \
+                    contextlib.redirect_stderr(io.StringIO()), mock.patch.object(train, "passed_on", return_value=True), \
+                    mock.patch.object(gate, name, side_effect=[subprocess.CalledProcessError(1, "gh")] * 5 + [answer]):
+                self.assertTrue(gate.wait(SHA))
 
     def test_mains_head_gets_a_full_run_when_it_has_none(self):
         def started(change=lambda world: None):

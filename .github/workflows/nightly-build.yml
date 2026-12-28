@@ -4,7 +4,7 @@ run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.
 # train decides (release.yml, with the commit as `base`), once a night, and when a trusted
 # reviewer asks (`/nightly 2640 2642`, nightly-command.yml), it builds main plus the pull requests the reviewers
 # picked, merged in order (tools/ci/nightly_set.py), or main alone with none picked. Main is its newest commit where
-# checks passed and the vanilla harnesses passed or still run (or the `base` input). Nothing is signed or published
+# checks passed and the vanilla harnesses passed or still run (or the `base` input). No release is signed or published
 # before the harnesses pass (`parity`), nor while a release-blocker is open. It publishes the result as the `nightly` pre-release, which every launcher and
 # `horizon-server update` install. The previous nightly stays a week as nightly-<date>.
 #
@@ -171,7 +171,7 @@ jobs:
       dry_run: ${{ needs.pick.outputs.dry_run == 'true' }}
 
   # The builds start while hosted parity's full run of the commit is still going (45 min, run 52173713216). Everything
-  # that signs or publishes waits here for it, so a red run costs the builds and publishes nothing. When it is run
+  # that signs a release or publishes waits here for it, so a red run costs the builds and publishes nothing. When it is run
   # again and passes, "Re-run failed jobs" here publishes these builds. sdk-publish asks once more by itself.
   parity:
     needs: pick
@@ -450,6 +450,12 @@ jobs:
             [[ "$DRY_RUN" == true ]] || { echo "::error::Nothing published"; exit 1; }
             echo "::warning::A real run would publish nothing"
           fi
+      - name: A run started again never replaces a newer Nightly
+        if: github.run_attempt != '1' && needs.pick.outputs.dry_run != 'true' && github.repository == 'horizon-rust/horizon'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.pick.outputs.sha }}
+        run: python3 tools/ci/nightly.py not-superseded "$SHA"
       - name: Publish as the `nightly` pre-release
         if: needs.pick.outputs.dry_run != 'true'
         env:
