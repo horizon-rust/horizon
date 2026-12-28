@@ -389,10 +389,10 @@ def tagged_root(data):
     return r.payload(tag)[1]
 
 
-def schem_block_entities(path):
+def schem_block_entities(data):
     """A .schem's block entities with their tags, {(x, y, z): compound}: lra_schem reads plain values, and SNBT
     written from those would make a byte an int and an int array a list."""
-    root = tagged_root(gzip.decompress(path.read_bytes()))
+    root = tagged_root(data)
     if 'Schematic' in root and root['Schematic'][0] == 10:
         root = root['Schematic'][1]
     newer = 'Version' in root and root['Version'][1] >= 3
@@ -405,14 +405,16 @@ def structure_cells(path):
     if not path.is_file():
         raise SystemExit(f'build: {path}: no such file')
     if path.suffix == '.schem':
-        if path.read_bytes()[:2] != b'\x1f\x8b':
-            raise SystemExit(f'build: {path}: a .schem is gzipped NBT, and this file is not gzipped')
-        schem = lra_schem.read(path)
+        try:
+            raw = lra_schem.read_bytes(path)
+            schem = lra_schem.parse(raw)
+        except ValueError as exc:
+            raise SystemExit(f'build: {path}: {exc}') from exc
         check_version(path, schem['data_version'])
         if schem['entities']:
             print(f'build: {path.name} has {len(schem["entities"])} entities; they are not placed', file=sys.stderr)
         cells = {(x, y, z): (state, '') for x, y, z, state in schem['cells'] if state not in SKIP}
-        for pos, entity in schem_block_entities(path).items():
+        for pos, entity in schem_block_entities(raw).items():
             data = {k: v for k, v in entity.items() if k not in ('Id', 'id', 'Pos', 'x', 'y', 'z')}
             if pos in cells and data:
                 cells[pos] = (cells[pos][0], snbt_of((10, data)))
