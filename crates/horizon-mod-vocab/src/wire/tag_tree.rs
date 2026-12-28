@@ -131,9 +131,9 @@ pub(super) fn take(input: &mut Reader<'_>) -> Result<Tag, WireError> {
                     let len = input.take_len(4)?;
                     if len != 0 {
                         list_slots = list_slots.checked_sub(len).ok_or(WireError::Length)?;
-                        let mut values = Vec::new();
-                        values.try_reserve_exact(len).map_err(|_| WireError::Length)?;
-                        frames.push(Frame::List(len, values));
+                        let mut list = Vec::new();
+                        list.try_reserve_exact(len).map_err(|_| WireError::Length)?;
+                        frames.push(Frame::List(len, list));
                         continue;
                     }
                     Tag::List(Vec::new())
