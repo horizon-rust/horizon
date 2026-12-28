@@ -450,24 +450,26 @@ mod kept_digests {
             .find_map(|(kept, digest)| (kept == *sources).then_some(digest))
     }
 
-    /// Keeps `digest`. Two processes doing so at once may lose one's answer:
+    /// Keeps `digest`, and drops those of roots that are gone: some mod sets
+    /// get a new root at every start. Not flushed to the disk, as a start waits
+    /// for it: what a power cut leaves of the file is refused. Two processes doing so at once may lose one's answer:
     /// those files are then hashed at one more start.
     pub(super) fn put(dir: &Path, sources: Sources, digest: [u8; 32]) -> io::Result<()> {
         let _file = FILE.lock().unwrap_or_else(|e| e.into_inner());
         let mut kept = read(dir);
         // The same files' earlier states can't come back under a new time.
         kept.retain(|(old, _)| {
-            old.root != sources.root
-                || !old
-                    .files
-                    .iter()
-                    .map(|f| &f.0)
-                    .eq(sources.files.iter().map(|f| &f.0))
+            if old.root != sources.root {
+                return Path::new(&old.root).is_dir();
+            }
+            let paths = |of: &Sources| of.files.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+            paths(old) != paths(&sources)
         });
         kept.insert(0, (sources, digest));
         kept.truncate(KEPT);
         let body = postcard::to_allocvec(&kept).map_err(|e| invalid(e.to_string()))?;
-        write_snapshot(dir, FILE_NAME, MAGIC, VERSION, &[0; 32], &body)
+        let bytes = encode_snapshot(MAGIC, VERSION, &[0; 32], &body)?;
+        replace_file(dir, FILE_NAME, &bytes, false)
     }
 }
 
@@ -1075,6 +1077,17 @@ fn write_snapshot(
     fingerprint: &[u8; 32],
     serialized: &[u8],
 ) -> io::Result<()> {
+    let bytes = encode_snapshot(magic, version, fingerprint, serialized)?;
+    replace_file(dir, file_name, &bytes, true)
+}
+
+/// What [`decode_snapshot`] reads.
+fn encode_snapshot(
+    magic: &[u8; 8],
+    version: u32,
+    fingerprint: &[u8; 32],
+    serialized: &[u8],
+) -> io::Result<Vec<u8>> {
     let body = lz4_flex::compress_prepend_size(serialized);
     if body.len() + 76 > MAX_FILE_BYTES {
         return Err(invalid("snapshot cache too large"));
@@ -1085,6 +1098,12 @@ fn write_snapshot(
     bytes.extend_from_slice(fingerprint);
     bytes.extend_from_slice(&Sha256::digest(&body));
     bytes.extend_from_slice(&body);
+    Ok(bytes)
+}
+
+/// `bytes` as `dir/file_name`, put in place whole; `flush` makes sure they are on
+/// the disk before that.
+fn replace_file(dir: &Path, file_name: &str, bytes: &[u8], flush: bool) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join(file_name);
     let tmp = dir.join(format!(
@@ -1097,8 +1116,10 @@ fn write_snapshot(
             .write(true)
             .create_new(true)
             .open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
+        file.write_all(bytes)?;
+        if flush {
+            file.sync_all()?;
+        }
         fs::rename(&tmp, &path)
     })();
     if result.is_err() {
@@ -1280,15 +1301,19 @@ fn load_registry_from(dir: &Path, root: &Path) -> Option<RegistryLoad> {
     registry_snapshot::restore(snapshot).ok()
 }
 
-/// The stamp of a `facts.json` about to be read, for [`store_registry`].
-/// `None` without a cache folder, where nothing is stored.
-pub(super) fn registry_stamps_before_load(root: &Path) -> Option<SourceStamps> {
-    DIR.get()?;
-    path_stamps(&[root.join("facts.json")]).ok()
+/// `facts.json` and, for [`store_registry`], the stamp of the very file read,
+/// from before it was: its path may lead to another one by then.
+pub(super) fn read_registry_source(root: &Path) -> io::Result<(Vec<u8>, SourceStamps)> {
+    let path = root.join("facts.json");
+    let mut file = open_source(&path)?;
+    let before = vec![stamp(&path, &file)?];
+    let mut bytes = Vec::with_capacity(before[0].1 as usize);
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, before))
 }
 
-/// Keep `registry`, unless `facts.json` changed since `before`, taken before
-/// it was read.
+/// Keep `registry`, unless `facts.json` isn't the file, or not as it was, that
+/// [`read_registry_source`] took `before` of.
 pub(super) fn store_registry(
     root: &Path,
     registry: &BlockRegistry,

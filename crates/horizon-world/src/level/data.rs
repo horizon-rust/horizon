@@ -733,11 +733,9 @@ pub fn load_registry_with_flags(root: &Path) -> io::Result<(BlockRegistry, Vec<(
         return Ok(cached);
     }
     // Read whole, then parsed from the slice: see `BlockRegistry::from_facts_json_bytes`.
-    let before = cache::registry_stamps_before_load(root);
-    let loaded = BlockRegistry::from_facts_json_bytes(&fs::read(root.join("facts.json"))?)?;
-    if let Some(before) = before {
-        cache::store_registry(root, &loaded.0, &loaded.1, &before);
-    }
+    let (bytes, before) = cache::read_registry_source(root)?;
+    let loaded = BlockRegistry::from_facts_json_bytes(&bytes)?;
+    cache::store_registry(root, &loaded.0, &loaded.1, &before);
     Ok(loaded)
 }
 

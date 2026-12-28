@@ -76,14 +76,22 @@ fn keeps_change_times(volume: &libc::statfs) -> bool {
 }
 
 /// Of the open file itself, wherever its path leads by now. `None` on a file
-/// system that isn't known to keep a change time of its own (FAT, exFAT).
+/// system that isn't known to keep a change time of its own (FAT, exFAT), and
+/// for a file on a network share, which names itself NTFS whatever serves it.
 #[cfg(windows)]
 pub fn file_change(file: &File) -> Option<FileChange> {
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FileFsDeviceInformation, NtQueryVolumeInformationFile,
+    };
+    use windows_sys::Wdk::System::SystemServices::{
+        FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandle,
         GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
     };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     /// 1 January 1970 as a `FILETIME`, which counts 100 ns since 1601.
     const UNIX_EPOCH: i64 = 116_444_736_000_000_000;
     let handle = file.as_raw_handle();
@@ -105,6 +113,22 @@ pub fn file_change(file: &File) -> Option<FileChange> {
     let end = volume.iter().position(|&unit| unit == 0)?;
     let volume = String::from_utf16_lossy(&volume[..end]);
     if named == 0 || !matches!(volume.as_str(), "NTFS" | "ReFS") {
+        return None;
+    }
+    let mut device = FILE_FS_DEVICE_INFORMATION::default();
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: `file` keeps the handle open; both outputs are writable and of
+    // the size given.
+    let told = unsafe {
+        NtQueryVolumeInformationFile(
+            handle,
+            &mut status,
+            (&raw mut device).cast(),
+            size_of::<FILE_FS_DEVICE_INFORMATION>() as u32,
+            FileFsDeviceInformation,
+        )
+    };
+    if told != 0 || device.Characteristics & FILE_REMOTE_DEVICE != 0 {
         return None;
     }
     let mut times = FILE_BASIC_INFO::default();

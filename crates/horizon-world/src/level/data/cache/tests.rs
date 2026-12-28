@@ -217,7 +217,7 @@ pub(super) fn now() -> SystemTime {
 fn later() -> Option<SystemTime> {
     Some(SystemTime::now() + Duration::from_secs(86_400))
 }
-/// The file a source's path leads to while it is hashed.
+/// The file a source's path leads to while it is hashed or parsed.
 pub(super) fn open_source(path: &Path) -> io::Result<fs::File> {
     LINK.with_borrow(|link| match link {
         Some((from, to)) => match path.strip_prefix(from) {
@@ -230,9 +230,6 @@ pub(super) fn open_source(path: &Path) -> io::Result<fs::File> {
 
 fn all_stamps(root: &Path) -> SourceStamps {
     path_stamps(&source_paths(root).unwrap()).unwrap()
-}
-fn facts_stamps(root: &Path) -> SourceStamps {
-    path_stamps(&[root.join("facts.json")]).unwrap()
 }
 
 /// Forget what this process knows of the files under `root`, as a new one.
@@ -310,6 +307,20 @@ fn a_later_start_reads_the_sources_only_once_they_change() {
     put_back(&tags, "[1]", old);
     assert_eq!(start(), first);
 
+    // Another root's digest stays while that root does.
+    let kept_of = |root: &Path| {
+        let stamps = path_stamps(&[root.join("block-tags.json")]).unwrap();
+        kept_digests::sources(root, &stamps).unwrap()
+    };
+    let other = synthetic_fixture("horizon-kept-digest-other-test");
+    let gone = kept_of(&other.0);
+    kept_digests::put(&cache, kept_of(&other.0), [8; 32]).unwrap();
+    kept_digests::put(&cache, kept_of(&root.0), first).unwrap();
+    assert_eq!(kept_digests::get(&cache, &gone), Some([8; 32]));
+    drop(other);
+    kept_digests::put(&cache, kept_of(&root.0), first).unwrap();
+    assert_eq!(kept_digests::get(&cache, &gone), None);
+
     // A broken file of kept digests is as good as none.
     fs::write(&kept_file, b"broken").unwrap();
     assert_eq!(start(), first);
@@ -359,7 +370,8 @@ fn a_source_changed_since_its_caller_read_it_stops_the_store() {
 
 /// `facts.json` replaced by one of the same length and modification time and
 /// put back, over starts that keep both the digests and the registry's
-/// snapshot, and once more while a start reads it.
+/// snapshot, once more while a start reads it, and by a link that leads to
+/// another tree only while a start opens it to parse.
 #[test]
 fn a_swapped_facts_file_never_serves_the_other_ones_registry() {
     let root = synthetic_fixture("horizon-swapped-facts-test");
@@ -367,15 +379,17 @@ fn a_swapped_facts_file_never_serves_the_other_ones_registry() {
     let facts = root.0.join("facts.json");
     CLOCK.set(later());
     let old = SystemTime::now() - Duration::from_secs(86_400);
-    let install = |block: &str| {
+    let other = synthetic_fixture("horizon-swapped-facts-other-test");
+    let install_in = |root: &Path, block: &str| {
         let row = |id: &str, air: bool| format!(r#"["{id}",{air},false,"","{id}"]"#);
         let json = format!(
             r#"{{"defaults":{{"minecraft:air":0,"{block}":1}},"states":[{},{}]}}"#,
             row("minecraft:air", true),
             row(block, false),
         );
-        put_back(&facts, &json, old);
+        put_back(&root.join("facts.json"), &json, old);
     };
+    let install = |block: &str| install_in(&root.0, block);
     // `load_registry_with_flags` as a new process runs it, `then` between its
     // read and its store: the second block's name, and whether it came from a
     // snapshot.
@@ -384,9 +398,8 @@ fn a_swapped_facts_file_never_serves_the_other_ones_registry() {
         let (loaded, kept) = match load_registry_from(&cache, &root.0) {
             Some(loaded) => (loaded, true),
             None => {
-                let before = facts_stamps(&root.0);
-                let loaded =
-                    BlockRegistry::from_facts_json_bytes(&fs::read(&facts).unwrap()).unwrap();
+                let (bytes, before) = read_registry_source(&root.0).unwrap();
+                let loaded = BlockRegistry::from_facts_json_bytes(&bytes).unwrap();
                 then();
                 let _ = write_registry(&cache, &root.0, &loaded.0, &loaded.1, &before);
                 (loaded, false)
@@ -410,6 +423,14 @@ fn a_swapped_facts_file_never_serves_the_other_ones_registry() {
     assert_eq!(start(&|| install("test:six")), of("test:two", false));
     assert_eq!(start(&|| {}), of("test:six", false));
     assert_eq!(start(&|| {}), of("test:six", true));
+
+    install("test:one");
+    install_in(&other.0, "test:two");
+    LINK.set(Some((root.0.clone(), other.0.clone())));
+    // Its lookup hashes the other tree too, which has no snapshot.
+    assert_eq!(start(&|| LINK.set(None)), of("test:two", false));
+    assert_eq!(start(&|| {}), of("test:one", false));
+    assert_eq!(start(&|| {}), of("test:one", true));
 }
 
 /// An item tag file is a resolved source: changing one (here at the same
@@ -588,7 +609,14 @@ fn registry_snapshot_roundtrips_and_recovers_from_corruption() {
     // The game's cache folder, apart from the resources.
     let dir = root.0.join("game/.horizon-cache");
     assert!(load_registry_from(&dir, &root.0).is_none());
-    write_registry(&dir, &root.0, &registry, &flags, &facts_stamps(&root.0)).unwrap();
+    write_registry(
+        &dir,
+        &root.0,
+        &registry,
+        &flags,
+        &read_registry_source(&root.0).unwrap().1,
+    )
+    .unwrap();
     assert!(
         !root.0.join(REGISTRY_FILE_NAME).exists(),
         "the resource folder stays untouched"
@@ -617,7 +645,14 @@ fn registry_snapshot_roundtrips_and_recovers_from_corruption() {
         load_registry_from(&dir, &root.0).is_none(),
         "changed resource must invalidate"
     );
-    write_registry(&dir, &root.0, &registry, &flags, &facts_stamps(&root.0)).unwrap();
+    write_registry(
+        &dir,
+        &root.0,
+        &registry,
+        &flags,
+        &read_registry_source(&root.0).unwrap().1,
+    )
+    .unwrap();
     assert!(load_registry_from(&dir, &root.0).is_some());
     let cache_file = dir.join(REGISTRY_FILE_NAME);
     let mut bytes = fs::read(&cache_file).unwrap();
@@ -628,7 +663,14 @@ fn registry_snapshot_roundtrips_and_recovers_from_corruption() {
         "checksum failure must invalidate"
     );
     // A snapshot written under another key is never trusted.
-    write_registry(&dir, &root.0, &registry, &flags, &facts_stamps(&root.0)).unwrap();
+    write_registry(
+        &dir,
+        &root.0,
+        &registry,
+        &flags,
+        &read_registry_source(&root.0).unwrap().1,
+    )
+    .unwrap();
     let mut other = fs::read(&cache_file).unwrap();
     other[12] ^= 1;
     fs::write(&cache_file, other).unwrap();
