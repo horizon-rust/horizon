@@ -298,7 +298,7 @@ pub mod entity_pixel_test;
 mod fluid;
 mod prepared_model;
 mod still_skulls;
-pub use block_instances::BlockInstances;
+pub use block_instances::{BannerDraws, BlockInstances};
 #[cfg(feature = "test-support")]
 thread_local! {
     static FAIL_CLASSIC_PACK_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -431,12 +431,12 @@ fn debug_lines_opaque_first(lines: &[[f32; 8]]) -> impl Iterator<Item = &[f32; 8
 }
 
 /// Whether Translucent Batching is offered (`graphics::offer_translucent_batching`): where
-/// indirect multi-draws (`multi_draw`) take its batches, but not OpenGL's, which loop over
-/// their entries on the CPU (and without them every section is a call of its own anyway).
+/// indirect multi-draws take its batches. OpenGL needs the native list command too,
+/// otherwise the backend loops over the entries on the CPU.
 /// Frames drawn flat (Metal, Intel Gen11/Gen12's Vulkan driver) take it too: their
 /// translucent calls then come one per page of its arena rather than about one per section.
-fn translucent_batchable(info: &wgpu::AdapterInfo, multi_draw: bool) -> bool {
-    multi_draw && info.backend != wgpu::Backend::Gl
+fn translucent_batchable(info: &wgpu::AdapterInfo, multi_draw: bool, gl_multi_draw: bool) -> bool {
+    multi_draw && (info.backend != wgpu::Backend::Gl || gl_multi_draw)
 }
 
 /// The parts of a mesh's solid quads that its draws hold, each with its group: group 0's draws
@@ -671,7 +671,7 @@ pub(crate) fn texture_bytes(texture: &wgpu::Texture) -> u64 {
 /// Whether translucent quads have an arena of their own: with Translucent Batching
 /// (`batching`), unless a shader pack's frames can draw terrain flat (as for `flat_frame`),
 /// which reads them in the section arena through its tables: where flat draws exist and
-/// are on (`flat_draws`), for a `shaders/` pack's terrain programs (`terrain`) or a shadow
+/// are on (`flat_draws`), for a `shaders/` pack's terrain or water programs (`terrain`) or a shadow
 /// pass (`shadow`: a `shaders/` pack's, or the `[shadow]` of one of Horizon's own).
 fn translucent_split(batching: bool, flat_draws: bool, terrain: bool, shadow: bool) -> bool {
     batching && !(flat_draws && (terrain || shadow))
@@ -725,7 +725,8 @@ fn pack_shadow_indirect_wanted() -> bool {
 /// 0 where they are replayed draw by draw or missing (`multi_draw`): all of them under DirectX 12
 /// (`ExecuteIndirect`); on Vulkan up to `maxDrawIndirectCount` with `multiDrawIndirect`
 /// (`horizon_hdr::vulkan_multi_draw_limit`), past which wgpu-hal issues one
-/// `vkCmdDrawIndexedIndirect` a draw; none under OpenGL and Metal. wgpu reports none of it.
+/// `vkCmdDrawIndexedIndirect` a draw. Keep the shadow and quad culling paths off on Metal
+/// and OpenGL, even where GL offers native lists for translucent batching.
 fn native_multi_draw_limit(adapter: &wgpu::Adapter, multi_draw: bool) -> u32 {
     match adapter.get_info().backend {
         _ if !multi_draw => 0,
@@ -1103,6 +1104,12 @@ fn surface_pass<'e>(
 fn pack_terrain_camera(camera: DVec3) -> DVec3 {
     let whole = camera.floor();
     whole + ((camera - whole) * 65536.0).round() / 65536.0
+}
+/// Which terrain a shader pack draws this frame, solid and translucent apart: `ready` when the
+/// pack takes terrain and the frame's vertices are laid out as its programs read them, `has` what
+/// it has programs for. The game draws the rest.
+fn pack_terrain_draws(ready: bool, has: (bool, bool)) -> (bool, bool) {
+    (ready && has.0, ready && has.1)
 }
 /// A new value for `Renderer::block_entity_revision`.
 fn next_block_entity_revision() -> u64 {
@@ -3596,15 +3603,21 @@ impl Renderer {
         self.prepared_draws.extend_from_slice(draws);
     }
 
-    /// Block instances bypass the entity stream. Keep its vertices when motion
-    /// tracking, a native hook or a resource pack's entity shaders need them.
-    pub fn instances_blocks(&self) -> bool {
-        self.core_models.is_none()
-            && !self.frame_gen.on
-            && !self.draws_motion_guide()
+    /// Still heads write world depth. Frame generation and the upscaler get their camera
+    /// motion from that depth, just as for other stationary blocks. Keep custom entity
+    /// shaders and mods that read the entity stream on the ordinary path.
+    pub fn instances_still_skulls(&self) -> bool {
+        self.pack_post.is_none()
+            && self.core_models.is_none()
+            && self.executor.is_none_or(still_skulls::ordinary_entities)
             && !native_render::needs().entity_spans
             && !native_render::world_drawn_hooked()
             && BlockInstances::usable(&self.device.limits())
+    }
+
+    /// Moving blocks also need the entity stream when tracking object motion.
+    pub fn instances_blocks(&self) -> bool {
+        !self.frame_gen.on && !self.draws_motion_guide() && self.instances_still_skulls()
     }
 
     /// This frame's blocks drawn as instances, their runs among the prepared draws. Leaves
@@ -5837,7 +5850,12 @@ impl Renderer {
             }
             None => (translucent, translucent_flipped),
         };
-        let batchable = translucent_batchable(&info, multi_draw);
+        #[cfg(not(target_vendor = "apple"))]
+        let gl_multi_draw =
+            info.backend == wgpu::Backend::Gl && horizon_hdr::gl_multi_draw(&adapter);
+        #[cfg(target_vendor = "apple")]
+        let gl_multi_draw = false;
+        let batchable = translucent_batchable(&info, multi_draw, gl_multi_draw);
         crate::graphics::offer_translucent_batching(batchable);
         crate::graphics::offer_flat_pipeline(flat.is_some());
         let translucent_batching = batchable && translucent_batching;
@@ -6513,9 +6531,9 @@ impl Renderer {
     pub fn set_core_model_shaders(
         &mut self,
         atlas: &crate::hud::HudAtlas,
-        item_sheet: &std::collections::HashMap<String, crate::hud::Rect>,
+        item_sheets: [&std::collections::HashMap<String, crate::hud::Rect>; 2],
         gui_lights: [[glam::Vec3; 2]; 2],
-    ) -> std::collections::HashMap<String, crate::hud::Rect> {
+    ) -> crate::hud::ItemSprites {
         self.core_models = self.hud.atlas_texture.as_ref().and_then(|source| {
             core_models::World::new(
                 &self.device,
@@ -6534,7 +6552,7 @@ impl Renderer {
                 self.hud.pack_model_coverage(),
                 source,
                 atlas,
-                item_sheet,
+                item_sheets,
                 gui_lights,
                 (&self.lightmap_view, &self.lightmap_sampler),
             )
@@ -9112,12 +9130,13 @@ impl Renderer {
                 .and_then(|p| external::ExternalPipeline::shadow_request(p, &state))
                 .or_else(|| self.external.as_ref()?.shadow_request(&state))
         };
+        // Solid or translucent terrain: a pack may have a program for either alone.
         let pack_terrain = !frame.title
             && self
                 .pack_post
                 .as_ref()
                 .and_then(|p| p.1.as_ref())
-                .is_some_and(|p| p.has_terrain());
+                .is_some_and(|p| p.has_terrain() || p.has_water());
         // A pack drawing solid and cutout terrain with programs of their own gets each part's
         // quads in draws of their own, as Metal's two solid passes do (`PackPost::split_terrain`),
         // on the frames it draws terrain itself: those whose draws are flat as its programs
@@ -9364,7 +9383,7 @@ impl Renderer {
                 .pack_post
                 .as_ref()
                 .and_then(|p| p.1.as_ref())
-                .is_some_and(|p| p.has_terrain() || p.has_shadow());
+                .is_some_and(|p| p.has_terrain() || p.has_water() || p.has_shadow());
         if shaders_pack {
             let from = pack_terrain_camera(camera);
             let lists = self.world_views.sections.sections_mut();
@@ -10807,6 +10826,7 @@ impl Renderer {
                         &self.entity_bindings,
                         self.output.frame.format,
                         self.output.frame.linear_light,
+                        self.block_instances.replacement.take(),
                     )
                 });
         }
@@ -11504,7 +11524,13 @@ impl Renderer {
             || fg;
         // The pack's program reads the vertices this frame's draws bind.
         let matching_layout = flat_frame == self.pack_terrain_flat;
-        let pack_draws_terrain = pack_terrain && matching_layout;
+        let (pack_draws_terrain, pack_draws_water) = pack_terrain_draws(
+            pack_terrain && matching_layout,
+            self.pack_post
+                .as_ref()
+                .and_then(|p| p.1.as_ref())
+                .map_or((false, false), |p| (p.has_terrain(), p.has_water())),
+        );
         // The shadow camera's lists, drawn by the pack's shadow programs.
         let pack_draws_shadow = shadow_view.is_some() && matching_layout;
         let pack_draws_sky = pack_post
@@ -11520,12 +11546,6 @@ impl Renderer {
                 .as_ref()
                 .and_then(|p| p.1.as_ref())
                 .is_some_and(|p| p.has_celestial());
-        let pack_draws_water = pack_draws_terrain
-            && self
-                .pack_post
-                .as_ref()
-                .and_then(|p| p.1.as_ref())
-                .is_some_and(|p| p.has_water());
         let pack_draws_outline = pack_post
             && self
                 .pack_post
@@ -11866,8 +11886,26 @@ impl Renderer {
             0
         };
         {
+            let draw_sky =
+                !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky)));
+            let after_sky = pass_primitives && !pack_draws_sky && !pack_draws_terrain;
+            // The ordinary sky has no depth and fs_solid_msaa writes alpha one.
+            // Keep the seed for any other sky/terrain writer or AfterSky draws.
+            let sky = msaa
+                .filter(|_| {
+                    draw_sky
+                        && !after_sky
+                        && !native_sky_pass
+                        && !pack_post
+                        && self.external.is_none()
+                        && self.executor.is_none()
+                        && self.core_sky.is_none()
+                        && !self.custom_sky.is_drawing()
+                        && mod_celestial_vertices == 0
+                })
+                .and_then(|p| p.sky(&self.device));
             let attachments = [Some(wgpu::RenderPassColorAttachment {
-                view: world_view,
+                view: sky.map_or(world_view, |s| &s.color),
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -11963,7 +12001,7 @@ impl Renderer {
             );
             pass.set_bind_group(0, &self.group, &[]);
             pack_frame(&mut pass);
-            if !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky))) {
+            if draw_sky {
                 pass.stage(self.own_timing.as_mut(), "sky");
                 let native_sky = !frame.title
                     && frame.skybox
@@ -12073,7 +12111,7 @@ impl Renderer {
             // route does not draw its part of the world at goes with the next one it reaches.
             let mut primitive_stage = 0;
             // RenderLevelStageEvent.AfterSky: behind every terrain, once this pass drew the sky.
-            if pass_primitives && !pack_draws_sky && !pack_draws_terrain {
+            if after_sky {
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 0);
                 pass.set_bind_group(0, &self.group, &[]);
@@ -12114,11 +12152,31 @@ impl Renderer {
             };
             if let Some(msaa) = msaa {
                 drop(pass);
-                msaa.seed(&self.device, &mut encoder, world_view, world_depth);
-                let mut multisampled = msaa.begin(&mut encoder).forget_lifetime();
+                // With the sky blocked or absent, a clear may be all the world pass did.
+                // Keep a pack's earlier sky and any AfterSky primitives, including their depth.
+                let background = if sky.is_some() {
+                    msaa::Background::Clear(wgpu::Color::TRANSPARENT)
+                } else if native_sky_pass || draw_sky || after_sky {
+                    msaa::Background::World(world_view, world_depth)
+                } else {
+                    msaa::Background::Clear(clear)
+                };
+                let mut multisampled = msaa
+                    .begin(
+                        &self.device,
+                        &mut encoder,
+                        background,
+                        self.own_timing.as_mut(),
+                    )
+                    .forget_lifetime();
                 multisampled.set_bind_group(0, &self.group, &[]);
                 pack_frame(&mut multisampled);
-                pass = pack_timing::CountedPass::plain(multisampled);
+                pass = pack_timing::counted(
+                    self.own_timing.as_mut(),
+                    multisampled,
+                    world_pixels,
+                    "terrain",
+                );
             } else if let Some(surface) = &surface {
                 drop(pass);
                 pass = terrain_pass(
@@ -12684,7 +12742,14 @@ impl Renderer {
             }
             if let Some(msaa) = msaa {
                 drop(pass);
-                msaa.resolve(&mut encoder, world_view, world_depth, surface);
+                msaa.resolve(
+                    &mut encoder,
+                    world_view,
+                    world_depth,
+                    surface,
+                    sky,
+                    self.own_timing.as_mut(),
+                );
                 pass = plain_pass(&mut encoder);
             } else if surface.is_some() {
                 drop(pass);
@@ -13561,7 +13626,9 @@ impl Renderer {
             }
             let flat = self.flat.as_ref().filter(|_| flat_frame);
             self.pack_pages.clear();
-            if self.pack_terrain_storage && (pack_draws_terrain || pack_draws_shadow) {
+            if self.pack_terrain_storage
+                && (pack_draws_terrain || pack_draws_water || pack_draws_shadow)
+            {
                 self.pack_pages.extend(
                     self.arena
                         .page_buffers()
@@ -13585,6 +13652,8 @@ impl Renderer {
                     );
                     if !(if shadow {
                         pack_draws_shadow
+                    } else if matches!(list, L::Translucent) {
+                        pack_draws_water
                     } else {
                         pack_draws_terrain
                     }) {
