@@ -56,29 +56,31 @@ fn a_mod_scales_and_scrolls_a_tooltip_taller_than_the_screen() {
             assert_eq!((y, height, screen), (4, 600, 240), "taller than the screen");
             assert!(width > 0);
 
-            for bad in [
-                (0.0, [0.0, 0.0]),
-                (-1.0, [0.0, 0.0]),
-                (f32::NAN, [f32::INFINITY, 0.0]),
-            ] {
-                answer.0.lock().unwrap().0 = Some(bad);
-                same(&draw(game), &stock);
-            }
-
-            answer.0.lock().unwrap().0 = Some((0.5, [3.0, -100.0]));
-            let drawn = draw(game);
-            assert_eq!(drawn.vertices.len(), stock.vertices.len());
             let [x, y] = [x as f32, y as f32];
-            for (before, after) in stock.vertices.iter().zip(&drawn.vertices) {
-                let want = [
-                    x + (before.pos[0] - x) * 0.5 + 3.0,
-                    y + (before.pos[1] - y) * 0.5 - 100.0,
-                ];
-                assert!(
-                    (after.pos[0] - want[0]).abs() < 1e-3 && (after.pos[1] - want[1]).abs() < 1e-3,
-                    "{:?} {want:?}",
-                    after.pos
-                );
+            // What is answered, and what is used of it: each is checked on its own.
+            for ((scale, offset), (used, moved)) in [
+                ((0.0, [0.0, 0.0]), (1.0, [0.0, 0.0])),
+                ((-1.0, [0.0, 0.0]), (1.0, [0.0, 0.0])),
+                ((f32::NAN, [f32::INFINITY, 0.0]), (1.0, [0.0, 0.0])),
+                ((f32::NAN, [3.0, -100.0]), (1.0, [3.0, -100.0])),
+                ((0.5, [f32::INFINITY, 0.0]), (0.5, [0.0, 0.0])),
+                ((0.5, [3.0, -100.0]), (0.5, [3.0, -100.0])),
+            ] {
+                answer.0.lock().unwrap().0 = Some((scale, offset));
+                let drawn = draw(game);
+                assert_eq!(drawn.vertices.len(), stock.vertices.len());
+                for (before, after) in stock.vertices.iter().zip(&drawn.vertices) {
+                    let want = [
+                        x + (before.pos[0] - x) * used + moved[0],
+                        y + (before.pos[1] - y) * used + moved[1],
+                    ];
+                    assert!(
+                        (after.pos[0] - want[0]).abs() < 1e-3
+                            && (after.pos[1] - want[1]).abs() < 1e-3,
+                        "{scale} {offset:?}: {:?} {want:?}",
+                        after.pos
+                    );
+                }
             }
         });
     });
