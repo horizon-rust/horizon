@@ -3,7 +3,7 @@ pub use client::render_pipeline::{
     PackUniformDecl, PackUniformType, PackUniformValue,
 };
 pub use client::render_pipeline::{
-    PipelineBlend, PipelineBuffer, PipelineDrawError, PipelineGeometryClass, PipelineQuad,
-    PipelineTexture, PipelineTextureError, PipelineVertexFormat, RenderPipeline,
+    PipelineBlend, PipelineBuffer, PipelineDepthBias, PipelineDrawError, PipelineGeometryClass,
+    PipelineQuad, PipelineTexture, PipelineTextureError, PipelineVertexFormat, RenderPipeline,
     RenderPipelineError, RenderPipelineRef, RenderTypeRef,
 };
