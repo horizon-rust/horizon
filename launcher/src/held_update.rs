@@ -26,6 +26,12 @@ pub struct Check {
 }
 
 impl Check {
+    /// Keep the file transaction when the switch owes the player a backup.
+    pub(crate) fn for_native(self, other_exclusions: bool) -> Option<Self> {
+        (!self.mods.trials.is_empty() || !self.mods.fitting.is_empty() || other_exclusions)
+            .then_some(self)
+    }
+
     /// What moving `home` from `on` to `to` does. Workers only.
     pub(crate) fn of(home: &Path, on: &str, to: &str) -> Result<Self, String> {
         let mods = next_build::check(home, to)?;

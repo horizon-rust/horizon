@@ -524,6 +524,10 @@ fn an_update_never_promises_an_untested_replacement() {
         assert!(planner.choose(p, None, false).unwrap().is_some());
         planner.only_compared = true;
         assert!(planner.choose(p, None, false).is_err());
+        let installed = &p.versions[0];
+        assert!(planner
+            .choose_native(p, &[installed], Some(installed))
+            .is_err());
     });
 }
 

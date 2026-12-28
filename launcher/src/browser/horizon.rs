@@ -1538,7 +1538,9 @@ impl<'a> InstallPlanner<'a> {
         let build = build.ok_or_else(|| fit::not_checked(p))?;
         if let Some(v) = installed.filter(|v| offered.contains(v)) {
             let verdict = fit::fits(p, v, build, || self.checked_file(p, v))?;
-            if verdict.is_some_and(fit::Verdict::installs) {
+            if verdict == Some(fit::Verdict::Fits)
+                || (!self.only_compared && verdict.is_some_and(fit::Verdict::installs))
+            {
                 return Ok(Some(v));
             }
         }
@@ -1788,6 +1790,11 @@ impl<'a> InstallPlanner<'a> {
                             "{mod} {version} cannot be installed for this game.",
                             &[("mod", &dep.name), ("version", &dep_version.version)],
                         ));
+                    }
+                    // A checksum-pinned dependency bypasses choose(), even when it would
+                    // re-enable a disabled file. Apply the same update rule here too.
+                    if self.only_compared && dep.kind == index::Kind::NativeMod {
+                        self.choose_native(dep, &[dep_version], None)?;
                     }
                     if let Some(why) = self.probe(dep, dep_version, None)? {
                         return Err(format!("{}: {why}", dep.name));
