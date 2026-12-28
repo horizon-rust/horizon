@@ -3100,7 +3100,10 @@ impl Game<'_> {
     ) -> (usize, usize) {
         use horizon_client::mobs::render::part_matrix;
         let Some(model) = self.stand_model(a) else {
-            return (out.len(), 0);
+            return (
+                out.len(),
+                skin.as_ref().map_or(0, |skin| skin.frame.jobs.len()),
+            );
         };
         let (poses, drawn) = stand_poses(a, model, hidden);
         self.armor_stand_body(a, base, &drawn, packed, &mut skin, out);
@@ -3184,7 +3187,7 @@ impl Game<'_> {
     ) -> (usize, usize) {
         let base = glam::Mat4::from_translation(at) * local;
         let Some(model) = self.stand_model(a) else {
-            return (out.len(), 0);
+            return (out.len(), skin.frame.jobs.len());
         };
         let mut draws = self.stand_draws.borrow_mut();
         let kept = match draws.entry(a.id) {
