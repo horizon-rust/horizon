@@ -11,6 +11,9 @@ use horizon_java_properties::{civil_from_days, days_from_civil, now_millis};
 use horizon_protocol::crypto::uuid_string;
 use std::{cmp::Ordering, path::PathBuf};
 
+mod startup;
+pub use startup::load_dedicated_lists;
+
 /// A map key: a Java String.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JKey(pub String);
@@ -421,6 +424,14 @@ pub enum Change<E> {
     Removed(E),
 }
 
+/// The dedicated ban loaders and old-list converters only catch IOExceptions.
+/// A malformed document stops them before they can save a replacement.
+#[derive(Debug)]
+pub(crate) enum LoadError {
+    Read(std::io::Error),
+    Parse(String),
+}
+
 /// StoredUserList.
 pub struct UserList<E: Entry> {
     pub file: PathBuf,
@@ -583,6 +594,13 @@ impl<E: Entry> UserList<E> {
     /// StoredUserList.load: a missing file leaves the list as it is; a path that exists but cannot
     /// be read is an error, as vanilla's reader throws before it clears the map.
     pub fn load(&mut self) -> Result<(), String> {
+        self.load_detailed().map_err(|error| match error {
+            LoadError::Read(e) => format!("{}: {e}", self.file.display()),
+            LoadError::Parse(e) => e,
+        })
+    }
+
+    pub(crate) fn load_detailed(&mut self) -> Result<(), LoadError> {
         match read_saved(&self.file, |bytes| Self::whole(&read_utf8(bytes))) {
             Ok((text, copy)) => {
                 if let Some(copy) = copy {
@@ -592,10 +610,10 @@ impl<E: Entry> UserList<E> {
                         copy.display()
                     );
                 }
-                self.load_str(&text)
+                self.load_str(&text).map_err(LoadError::Parse)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("{}: {e}", self.file.display())),
+            Err(e) => Err(LoadError::Read(e)),
         }
     }
     /// `text` is a list every entry of which [`Self::load_str`] reads, none skipped.
