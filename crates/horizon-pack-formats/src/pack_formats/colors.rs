@@ -15,21 +15,38 @@ fn fluid(fog: horizon_polytone::colors::FluidFog) -> pack_palette::FluidFog {
     }
 }
 
+/// The largest colour or fluid modifier file read, and the most read from all of them: a
+/// server's pack chooses their size.
+const MAX_FILE: u64 = 1 << 20;
+const MAX_TOTAL: u64 = 8 << 20;
+
 /// The colours of every namespace's file under the pack overlay at `root`.
 pub fn read(root: &ResourceSource) -> pack_palette::PackColors {
+    let left = std::cell::Cell::new(MAX_TOTAL);
+    let text = |path: &str| {
+        let bytes = root
+            .read_limited(path, MAX_FILE.min(left.get()))
+            .inspect_err(|e| {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("Polytone {path}: {e}");
+                }
+            })
+            .ok()?;
+        left.set(left.get() - bytes.len() as u64);
+        String::from_utf8(bytes).ok()
+    };
     let colors = PackColors::from_files(root.namespaces("assets").into_iter().map(|ns| {
         let base = format!("assets/{ns}/polytone");
         (
-            root.read_to_string(&format!("{base}/color.properties"))
-                .ok(),
-            root.read_to_string(&format!("{base}/colors.json")).ok(),
+            text(&format!("{base}/color.properties")),
+            text(&format!("{base}/colors.json")),
         )
     }));
     let fogs = horizon_polytone::colors::FluidFogs::from_files(
         root.list_under("assets", &["polytone/fluid_modifiers"])
             .into_iter()
             .filter(|p| p.ends_with(".json"))
-            .filter_map(|p| root.read_to_string(&p).ok().map(|text| (p, text))),
+            .filter_map(|p| text(&p).map(|text| (p, text))),
     );
     let by_dye = |f: &dyn Fn(&str) -> Option<u32>| std::array::from_fn(|i| f(DYES[i].0));
     let env = colors.env;
@@ -61,6 +78,39 @@ pub fn read(root: &ResourceSource) -> pack_palette::PackColors {
 mod tests {
     use super::*;
     use horizon_client_render::pack_palette::{diffuse, redstone, sheep_wool, text};
+
+    #[test]
+    fn an_oversized_colour_file_is_left_out() {
+        let dir = std::env::temp_dir().join(format!("pack-big-colors-{}", std::process::id()));
+        let file = |ns: &str, name: &str, key: &str, size: u64| {
+            let path = dir.join(format!("assets/{ns}/polytone/{name}"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = format!(r#"{{"effect": {{"{key}": "00ff00"}}}}"#);
+            let padding = " ".repeat(size as usize - text.len());
+            std::fs::write(path, text + &padding).unwrap();
+        };
+        file("big", "colors.json", "speed", MAX_FILE + 1);
+        file("fits", "colors.json", "haste", MAX_FILE);
+        let colors = read(&ResourceSource::directory(dir.clone()));
+        assert_eq!(colors.effects, [("haste".to_owned(), 0x00ff00)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_colour_files_of_all_namespaces_share_one_budget() {
+        let dir = std::env::temp_dir().join(format!("pack-many-colors-{}", std::process::id()));
+        let count = MAX_TOTAL / MAX_FILE + 1;
+        for i in 0..count {
+            let path = dir.join(format!("assets/n{i:02}/polytone/colors.json"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = format!(r#"{{"effect": {{"e{i:02}": "00ff00"}}}}"#);
+            let padding = " ".repeat(MAX_FILE as usize - text.len());
+            std::fs::write(path, text + &padding).unwrap();
+        }
+        let colors = read(&ResourceSource::directory(dir.clone()));
+        assert_eq!(colors.effects.len() as u64, count - 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn a_pack_recolours_only_what_it_names() {
