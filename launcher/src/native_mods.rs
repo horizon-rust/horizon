@@ -852,6 +852,35 @@ mod across_target_tests {
     }
 
     #[test]
+    fn a_new_wasm_requirement_stops_the_retry_before_it_can_drop_another_mod() {
+        use horizon_platform::mod_package::manifest::{Dependency, Side};
+        let mut map = manifest("map", false);
+        let mut pins = manifest("pins", true);
+        pins.dependencies
+            .insert("map".into(), Dependency::Version(semver::VersionReq::STAR));
+        let broken = LeftOut {
+            id: "broken".into(),
+            version: "1".into(),
+            why: Why::DidNotBuild(None),
+        };
+        let observed = isolate::Requirements::default();
+        let attempt = |map: &Manifest| {
+            observed.check([map].into_iter())?;
+            Ok::<_, String>(isolate::affected(
+                std::slice::from_ref(&broken),
+                &[map, &pins],
+                Side::Client,
+            ))
+        };
+        assert_eq!(attempt(&map).unwrap(), std::slice::from_ref(&broken));
+        map.dependencies.insert(
+            "broken".into(),
+            Dependency::Version(semver::VersionReq::STAR),
+        );
+        assert!(attempt(&map).is_err());
+    }
+
+    #[test]
     fn changing_a_wasm_requirement_cannot_reuse_a_build_with_the_wrong_patches() {
         use horizon_platform::mod_package::manifest::{Dependency, Side};
         let mut map = manifest("map", false);
@@ -2439,6 +2468,19 @@ pub fn installed_build_grant(
     approval::build_grant(home, Target::Client, false, mods)
 }
 
+fn live_content(
+    home: &Path,
+    requirements: Option<&isolate::Requirements>,
+) -> Result<Vec<horizon_platform::mod_package::selection::SelectedPackage>, String> {
+    use horizon_platform::mod_package::{mod_list::ModList, selection::content_packages};
+    let enabled = ModList::load(home).enabled;
+    let packages: Vec<_> = content_packages(home, &enabled, &[]).collect();
+    if let Some(first) = requirements {
+        first.check(packages.iter().map(|m| &m.package.manifest))?;
+    }
+    Ok(packages)
+}
+
 /// Isolation and jar-download choices for an explicit build.
 #[derive(Default)]
 struct BuildOptions<'a> {
@@ -2451,6 +2493,7 @@ struct BuildOptions<'a> {
     replacements: Option<&'a Path>,
     /// Shared only by the automatic retries within one client build.
     first_attempt: Option<&'a mut Option<approval::BuildAuthorization>>,
+    requirements: Option<&'a isolate::Requirements>,
     skip: &'a [LeftOut],
     registry_consent: Option<&'a dyn Fn(&RegistryInventory) -> bool>,
     /// The game folder whose worlds a mod switched off for this build must not be lost from:
@@ -2854,26 +2897,24 @@ fn pipeline(
         Target::Server => horizon_platform::mod_package::manifest::Side::Server,
     };
     let instance = folder.parent().unwrap_or_else(|| Path::new("."));
-    let settings = horizon_platform::mod_package::mod_list::ModList::load(instance);
-    let content: Vec<_> = horizon_platform::mod_package::selection::content_packages(
+    let content = live_content(
         instance,
-        &settings.enabled,
-        &[],
-    )
-    .collect();
+        options
+            .requirements
+            .filter(|_| options.worlds == Some(instance)),
+    )?;
     // The wasm mods a native mod may depend on are beside its folder or the instance's: a build of
     // installed mods stages them outside it, so its game folder is `worlds`, not the staging
     // folder's parent.
     let mut wasm_mods = content.clone();
     if let Some(home) = options.worlds.filter(|home| *home != instance) {
-        let enabled = horizon_platform::mod_package::mod_list::ModList::load(home).enabled;
         wasm_mods.extend(
-            horizon_platform::mod_package::selection::content_packages(home, &enabled, &[]).filter(
-                |m| {
+            live_content(home, options.requirements)?
+                .into_iter()
+                .filter(|m| {
                     let id = &m.package.manifest.id;
                     !content.iter().any(|c| c.package.manifest.id == *id)
-                },
-            ),
+                }),
         );
     }
     if let Some(after) = options.replacements {
@@ -3869,6 +3910,7 @@ pub fn build_then<R>(
         check_cancelled()?;
         let profile = profile.unwrap_or_default();
         let mut first_attempt = None;
+        let requirements = isolate::Requirements::default();
         let built = isolated(
             |skip| {
                 pipeline(
@@ -3882,6 +3924,7 @@ pub fn build_then<R>(
                         interactive: caller == Caller::Window,
                         replacements: switch.map(|(folder, _)| folder),
                         first_attempt: Some(&mut first_attempt),
+                        requirements: Some(&requirements),
                         skip,
                         registry_consent: Some(&registry_consent),
                         worlds: Some(&instance.home),
@@ -3912,6 +3955,11 @@ pub fn build_then<R>(
             other => other,
         })?;
         check_cancelled()?;
+        // A planned switch revalidates the graph under the install lock.
+        // Manual builds also need to catch changes during the last compile.
+        if switch.is_none() && !built.left_out.is_empty() {
+            live_content(&instance.home, Some(&requirements))?;
+        }
         // A version or channel the player saved while this built wins: the build stays
         // available, the instance keeps their choice.
         match switch {

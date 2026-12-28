@@ -104,6 +104,30 @@ impl LeftOut {
     }
 }
 
+/// A retry must not leave out a new dependent behind an earlier world warning.
+/// Keep only the required edges, never a second copy of the packages.
+#[derive(Default)]
+pub(super) struct Requirements(std::cell::OnceCell<BTreeSet<(String, String)>>);
+
+impl Requirements {
+    pub(super) fn check<'a>(&self, mods: impl Iterator<Item = &'a Manifest>) -> Result<(), String> {
+        let mut edges = BTreeSet::new();
+        for m in mods {
+            for dep in from_manifest(&m.dependencies, Side::Client) {
+                if !dep.optional {
+                    edges.insert((m.id.clone(), dep.id));
+                }
+            }
+        }
+        if let Err(now) = self.0.set(edges) {
+            if self.0.get() != Some(&now) {
+                return Err(crate::held_update::changed().into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A native patch can transitively depend on a failed mod through a Wasm
 /// library outside the hashed build inputs. Never share that executable with
 /// an instance where the library has different required dependencies.
