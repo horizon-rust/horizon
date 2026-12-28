@@ -4875,6 +4875,7 @@ impl HudRenderer {
         // The pictures are made again with the new shader's bind groups.
         self.pictures.clear();
         self.pack_blit_groups.clear();
+        self.item_pictures.clear();
         self.pack_blit = shader.and_then(|shader| {
             pack_text::PackText::new(
                 device,

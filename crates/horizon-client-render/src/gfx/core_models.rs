@@ -41,6 +41,12 @@ const ITEM_PICTURE: Glue = Glue {
     ..ITEM
 };
 
+const ITEM_PICTURE_COLOR: FragmentGlue = FragmentGlue {
+    prelude: "",
+    color: "hz_color",
+    bottom_up: true,
+};
+
 /// `ModelFeatureRenderer.prepareModel`: pose and colour before the cardinal shade, and
 /// coordinates relative to the actual `RenderType` entity image rather than to our packing.
 const ENTITY: Glue = Glue {
@@ -82,6 +88,7 @@ const ITEM_WORLD: Glue = Glue {
 };
 
 const WORLD_COLOR: FragmentGlue = FragmentGlue {
+    bottom_up: false,
     prelude: "layout(std140,set=0,binding=10) uniform HorizonModelFrame { vec4 hz_frame; };",
     // An `Rgba16Float` frame holds at most 65504; neither branch writes a negative colour.
     color: "hz_frame.x != 0.0 ? vec4(min(pow(max(hz_color.rgb, vec3(0.0)), vec3(2.2)), vec3(65504.0)), hz_color.a) : vec4(max(hz_color.rgb, vec3(0.0)), hz_color.a)",
@@ -117,7 +124,7 @@ impl ModelShaders {
                 "item",
                 &["ALPHA_CUTOUT 0.1"],
                 &ITEM_PICTURE,
-                None,
+                Some(&ITEM_PICTURE_COLOR),
             )
         });
         Self {
@@ -529,6 +536,11 @@ impl Resources {
                 buffers: &[Some(buffer)],
             },
             primitive: wgpu::PrimitiveState {
+                front_face: if picture {
+                    wgpu::FrontFace::Cw
+                } else {
+                    wgpu::FrontFace::Ccw
+                },
                 cull_mode: cull.then_some(wgpu::Face::Back),
                 ..Default::default()
             },
@@ -1063,7 +1075,7 @@ impl Gui {
                     program,
                     wgpu::TextureFormat::Rgba8Unorm,
                     vertex,
-                    false,
+                    true,
                     false,
                     true,
                 )
