@@ -54,7 +54,7 @@ impl Game<'_> {
             remote
                 .tags
                 .as_ref()
-                .filter(|_| remote.has_item_tags)
+                .filter(|tags| tags.has_tag_registry(horizon_client::items::TagRegistry::Item))
                 .map(|tags| {
                     filter_item_tags(
                         &tags.item_tag_order,

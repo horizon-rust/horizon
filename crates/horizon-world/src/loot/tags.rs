@@ -1,11 +1,25 @@
 //! Engine-owned tag reads passed only while evaluating custom loot kinds.
 
+/// One tag from the current evaluator, without copying its ordered members.
+pub enum BoundTag<'a> {
+    /// This source cannot establish binding for the requested registry.
+    Unavailable,
+    /// The registry was bound without this name.
+    Missing,
+    /// Successfully bound, even if the list is empty.
+    Members(&'a [String]),
+}
+
 /// Authoritative tag reads without a game or registry borrow.
 /// Registry names are vanilla directory names (`item`, `block`, `fluid`, `entity_type`,
 /// `block_entity_type`).
 pub trait LootTags {
     /// Members of one tag in its resolved order. Unknown tags are empty.
     fn members(&self, registry: &str, tag: &str) -> Vec<String>;
+    /// Look up a single item, block or fluid tag in the successfully bound snapshot.
+    fn bound_tag(&self, _registry: &str, _tag: &str) -> BoundTag<'_> {
+        BoundTag::Unavailable
+    }
     /// Whether one registry value belongs to a tag.
     fn contains(&self, registry: &str, tag: &str, id: &str) -> bool {
         self.members(registry, tag)
@@ -27,6 +41,20 @@ pub trait LootTags {
 }
 
 impl LootTags for super::LootData {
+    fn bound_tag(&self, registry: &str, tag: &str) -> BoundTag<'_> {
+        // Items bind against item facts. Without a frozen block or fluid registry,
+        // a resource-only load cannot verify required entries.
+        match registry {
+            "item" => {}
+            "block" | "fluid" if self.frozen_tag_registries.contains(registry) => {}
+            _ => return BoundTag::Unavailable,
+        }
+        let Some(tags) = self.tags.get(registry) else {
+            return BoundTag::Unavailable;
+        };
+        tags.get(tag)
+            .map_or(BoundTag::Missing, |ids| BoundTag::Members(ids))
+    }
     fn contains(&self, registry: &str, tag: &str, id: &str) -> bool {
         self.in_tag(registry, tag, id)
     }
@@ -49,18 +77,10 @@ impl LootTags for super::LootData {
     }
 }
 
-use crate::tag_layers::TagLayers;
 use std::collections::{HashMap, HashSet};
 
-/// The loot snapshot keeps one normalized layer per successful tag. Only
-/// direct entries remain, so lookups never walk the dependency graph again.
-pub(super) type Bound = HashMap<&'static str, HashMap<String, TagLayers>>;
-
-fn bound_layers(tags: HashMap<String, Vec<String>>) -> HashMap<String, TagLayers> {
-    tags.into_iter()
-        .map(|(name, members)| (name, TagLayers::bound(members)))
-        .collect()
-}
+/// Keep the binder's ordered lists directly, without rebuilding declaration layers.
+pub(super) type Bound = HashMap<&'static str, HashMap<String, Vec<String>>>;
 
 pub(super) fn members<'a>(
     tags: &'a Bound,
@@ -70,7 +90,7 @@ pub(super) fn members<'a>(
     tags.get(registry)
         .and_then(|tags| tags.get(name))
         .into_iter()
-        .flat_map(TagLayers::bound_ids)
+        .flatten()
 }
 
 /// Bind once before walking holder sets, so predicate reads, tag entries,
@@ -158,7 +178,7 @@ pub(super) fn bind(
                 frozen.is_none_or(|names| names.contains(id))
             }
         })?;
-        bound.insert(kind, bound_layers(tags));
+        bound.insert(kind, tags);
     }
     Ok((bound, ids.into_keys().collect()))
 }
@@ -166,10 +186,11 @@ pub(super) fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tag_layers::TagLayers;
     use serde_json::json;
 
     fn resolved(tags: HashMap<String, TagLayers>) -> Bound {
-        HashMap::from([("item", bound_layers(TagLayers::resolve_all(tags, |_| true)))])
+        HashMap::from([("item", TagLayers::resolve_all(tags, |_| true))])
     }
 
     fn layers(values: Vec<serde_json::Value>) -> TagLayers {
