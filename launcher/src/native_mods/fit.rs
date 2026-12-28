@@ -829,7 +829,22 @@ fn update_headline(build: &str, total: usize, off: usize, trials: usize) -> Stri
 /// downloaded (design-fit §10.1). Name the mods that will be switched off and those only the
 /// build can tell about (`untested`).
 pub fn update_summary(build: &str, total: usize, off: &[LeftOut], untested: &[String]) -> String {
-    let head = update_headline(build, total, off.len(), untested.len());
+    update_preview(build, total, off, untested, false)
+}
+
+pub(super) fn update_preview(
+    build: &str,
+    total: usize,
+    off: &[LeftOut],
+    untested: &[String],
+    retry: bool,
+) -> String {
+    // A transport failure says nothing about whether the mod needs an update.
+    let head = if retry {
+        trf("Move to {build}?", &[("build", build)])
+    } else {
+        update_headline(build, total, off.len(), untested.len())
+    };
     if off.is_empty() && untested.is_empty() {
         return head;
     }
@@ -838,6 +853,11 @@ pub fn update_summary(build: &str, total: usize, off: &[LeftOut], untested: &[St
         .map(|left| {
             let name = &left.id;
             match &left.why {
+                Why::Unfit(why) | Why::Newer(why) if retry => trf(
+                    "{mod}: left out. {why}",
+                    &[("mod",name),("why",why)],
+                ),
+                Why::Needs(_) if retry=>left.label(),
                 Why::Newer(why) => trf(
                     "{mod} does not: {why}. It will be switched off. To use it, update this instance to the version it was made for.",
                     &[("mod", name), ("why", why.trim_end_matches('.'))],

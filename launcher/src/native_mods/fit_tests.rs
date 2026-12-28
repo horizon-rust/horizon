@@ -1186,3 +1186,20 @@ mod patches {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn historical_offline_preview_does_not_send_players_to_mod_authors() {
+    let left = LeftOut {
+        id: "hud".into(),
+        version: "1".into(),
+        why: Why::Unfit("Try again".into()),
+    };
+    let text = update_preview("Nightly", 1, &[left], &[], true);
+    assert!(
+        text.contains("Try again")
+            && text.contains("hud")
+            && !text.contains("author")
+            && !text.contains("doesn't fit"),
+        "{text}"
+    );
+}

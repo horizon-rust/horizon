@@ -555,8 +555,23 @@ fn same_native(home: &Path, plan: &Mods, built: &str, mods: &[native_status::Mod
         kept.sort();
         kept
     };
-    let made_of = native_status::built(built);
-    made_of.is_some_and(|made_of| sorted(&made_of, true) == sorted(mods, true))
+    let Some(record) = native_status::record(built) else {
+        return false;
+    };
+    // The file list includes excluded mods too. Even identical input files
+    // must not introduce a trial the player was never shown.
+    let approved = record["mods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["trial"] == true)
+        .all(|m| {
+            plan.trials
+                .iter()
+                .any(|(id, version)| m["id"] == *id && m["version"] == *version)
+        });
+    approved
+        && sorted(&native_status::parse_built(&record), true) == sorted(mods, true)
         && sorted(&native_status::enabled_now(home), false) == sorted(mods, false)
 }
 
@@ -701,6 +716,9 @@ pub fn headline(check: &Check) -> String {
     let (_, to) = names(&check.on, &check.to);
     if !check.mods.trials.is_empty() {
         return trf("Some mods may need an update for {build}. The build tries them and leaves out any that fail.", &[("build",&to)]);
+    }
+    if check.mods.retry() {
+        return trf("Move to {build}?", &[("build", &to)]);
     }
     let off = check.mods.unfit.len();
     let args = [

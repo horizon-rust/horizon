@@ -1262,3 +1262,45 @@ fn historical_exclusion_cannot_turn_into_a_trial_at_the_switch() {
     assert_eq!(result, Err(changed().into()));
     assert_eq!(plays("modded"), NOV_21);
 }
+
+#[test]
+fn historical_trial_in_the_built_record_needs_consent_even_if_the_files_match() {
+    let Some(root) =
+        own_home("historical_trial_in_the_built_record_needs_consent_even_if_the_files_match")
+    else {
+        return;
+    };
+    let home = two_instances(&root);
+    list_maps(&home, "1.0");
+    publish(NOV_22);
+    let was = instances::find("modded").unwrap();
+    let built = "native-recovered";
+    let dir = backend::version_dir(built);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(backend::COMPLETE), "").unwrap();
+    fs::write(
+        dir.join("native-mods.json"),
+        r#"{"mods":[{"id":"maps","version":"1.1","sha256":"same","trial":true}],"left_out":[]}"#,
+    )
+    .unwrap();
+    let check = Check {
+        on: NOV_21.into(),
+        to: NOV_22.into(),
+        mods: mods(vec![fitting("maps")], vec![]),
+        worlds: vec![],
+    };
+    let after = NativeAfter {
+        home: tempfile::tempdir().unwrap(),
+        mods: vec![("maps".into(), "1.1".into(), Some("same".into()))],
+    };
+    let result = switch_native_with(
+        &was,
+        &check,
+        &after,
+        &BackUp::Ask,
+        built,
+        |_, mods, before| before(mods),
+    );
+    assert_eq!(result, Err(changed().into()));
+    assert_eq!(plays("modded"), NOV_21);
+}

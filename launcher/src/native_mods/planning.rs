@@ -139,8 +139,7 @@ pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Fail
     Ok(result)
 }
 
-/// What updating an instance's native mods to a newer release or Nightly would do, told before
-/// anything is downloaded but the build's small SDK files (design-fit §10.1).
+/// What updating an instance's native mods would do, before anything is installed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UpdateCheck {
     /// The newer installed release or Nightly the update builds on.
@@ -154,7 +153,7 @@ pub struct UpdateCheck {
     pub worlds: Vec<String>,
     /// What backing them up agrees to: those worlds, for the mods named.
     pub agreed: super::BackUp,
-    /// The mods that change with the update, when any does or a mod that isn't native is left out.
+    /// The plan to recheck before applying replacements, trials or exclusions.
     pub along: Option<crate::held_update::Check>,
     /// What else the player should know: a line each.
     pub notes: Vec<String>,
@@ -184,11 +183,13 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
     let mut verdicts =
         judge_all(&projects, &sdk, &sdk_base, true, &|| Ok(())).map_err(|r| r.to_string())?;
     let shown = sdk.shown();
-    // Without the registry's answer the update is offered as it is, and that is said.
-    let (plan, mut notes) = match crate::held_update::Check::of(home, on, to) {
-        Ok(plan) => (Some(plan), Vec::new()),
-        Err(why) => (None, vec![crate::held_update::unknown(&shown, &why)]),
-    };
+    let patches = found.iter().any(|bundle| {
+        let n = bundle.native();
+        n.horizon != revision
+            && (!n.mixin.is_empty() || !n.module.is_empty() || !n.bridge.is_empty())
+    });
+    let (plan, mut notes) =
+        checked_plan(crate::held_update::Check::of(home, on, to), patches, &shown)?;
     if let Some(plan) = &plan {
         align_trials(&mut verdicts, &plan.mods);
     }
@@ -265,10 +266,11 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
         Some(along) => crate::held_update::world_names(&along.worlds),
         None => at_stake.iter().map(|(w, _)| w.name.clone()).collect(),
     };
+    let retry = retry || along.as_ref().is_some_and(|p| p.mods.retry());
     Ok(UpdateCheck {
-        retry: retry || along.as_ref().is_some_and(|p| p.mods.retry()),
+        retry,
         to: to.to_owned(),
-        summary: fit::update_summary(&shown, found.len(), &left, &untested),
+        summary: fit::update_preview(&shown, found.len(), &left, &untested, retry),
         agreed: match at_stake.is_empty() {
             true => super::BackUp::Ask,
             false => super::BackUp::shown(&at_stake),
@@ -277,6 +279,21 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
         along,
         notes,
     })
+}
+
+// A source transport failure yields a plan with retryable exclusions. If
+// another error prevents planning at all, a direct build cannot enforce the
+// patch choices. Keep the existing fallback for updates without patches.
+fn checked_plan(
+    checked: Result<crate::held_update::Check, String>,
+    patches: bool,
+    shown: &str,
+) -> Result<(Option<crate::held_update::Check>, Vec<String>), Failed> {
+    match checked {
+        Ok(plan) => Ok((Some(plan), Vec::new())),
+        Err(why) if patches => Err(Failed::Other(crate::held_update::unknown(shown, &why))),
+        Err(why) => Ok((None, vec![crate::held_update::unknown(shown, &why)])),
+    }
 }
 
 /// The registry plan is checked again at the switch. Show its answer if
@@ -395,4 +412,14 @@ fn historical_verified_change_replaces_an_inconclusive_preview() {
         fit::left_out_why(&verdicts[0].1).as_deref(),
         Some("changed function")
     );
+}
+
+#[test]
+fn historical_exclusions_cannot_bypass_the_switch_if_the_registry_also_fails() {
+    let absent = || Err("registry offline".into());
+    assert!(
+        matches!(checked_plan(absent(),true,"next"),Err(Failed::Other(why)) if why.contains("registry offline"))
+    );
+    let (plan, notes) = checked_plan(absent(), false, "next").unwrap();
+    assert!(plan.is_none() && notes[0].contains("registry offline"));
 }
