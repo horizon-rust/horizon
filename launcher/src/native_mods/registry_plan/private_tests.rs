@@ -46,6 +46,27 @@ fn a_shared_pin_must_meet_each_request_and_have_a_reachable_supplier() {
 }
 
 #[test]
+fn a_feature_removed_during_staging_does_not_move_its_former_user() {
+    let a = ("mod_a", "0.0.0", ' ', "'gate'");
+    let b = ("mod_b", "0.0.0", ' ', "'leaf'");
+    let gate = ("gate", "1.0.0", 'a', "'leaf'");
+    let old = ("leaf", "1.0.1", 'b', "");
+    let new = ("leaf", "1.0.2", 'c', "");
+    let mods = [
+        ("mod_a", &[("gate", "1")][..], text(&[a, gate, old])),
+        ("mod_b", &[("leaf", "1")][..], text(&[b, new])),
+    ];
+    let plan = read(EMPTY, &mods).unwrap();
+    let staged = lock(&[a, b, ("gate", "1.0.0", 'a', ""), new]);
+    plan.check(&staged).unwrap();
+    assert!(plan.private_changes(&staged).unwrap().is_empty());
+    let active = lock(&[a, b, gate, new]);
+    plan.check(&active).unwrap();
+    let notes = plan.private_changes(&active).unwrap();
+    assert!(matches!(&notes[..], [note] if note.contains("mod_a") && note.contains("leaf")));
+}
+
+#[test]
 fn sharing_never_imports_a_different_parents_or_an_orphans_edges() {
     let a = ("mod_a", "0.0.0", ' ', "'parent'");
     let b = ("mod_b", "0.0.0", ' ', "'parent', 'other'");
@@ -165,7 +186,7 @@ fn offline_source_and_sdk_share_installed_transitive_pins_and_features() {
     if std::env::var_os(ACTOR).is_none() {
         let isolated = tempfile::tempdir().unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "native_mods::registry_plan::private_tests::offline_source_and_sdk_share_installed_transitive_pins_and_features", "--nocapture"])
+            .args(["--include-ignored", "--exact", "native_mods::registry_plan::private_tests::offline_source_and_sdk_share_installed_transitive_pins_and_features", "--nocapture"])
             .env(ACTOR, "1").env("HORIZON_LAUNCHER_HOME", isolated.path())
             .output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -227,6 +248,15 @@ fn offline_source_and_sdk_share_installed_transitive_pins_and_features() {
             let path = dest.join("Cargo.toml");
             let mut manifest: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
             manifest.remove("workspace");
+            if bundle.manifest.id == "mod_b" {
+                // Both local versions differ from the installed lock. Their paths
+                // and dependency declarations have not changed.
+                manifest["package"]["version"] = "0.1.0".into();
+                let helper = dest.join("src/crates/helper/Cargo.toml");
+                let mut local: toml::Table = fs::read_to_string(&helper).unwrap().parse().unwrap();
+                local["package"]["version"] = "1.1.0".into();
+                fs::write(helper, local.to_string()).unwrap();
+            }
             if mode == "source" {
                 manifest["dependencies"].as_table_mut().unwrap().insert(
                     "horizon-mod-api".into(),
@@ -282,13 +312,7 @@ fn offline_source_and_sdk_share_installed_transitive_pins_and_features() {
         assert!(resolved.local.keys().any(|id| id.name == "sdk-pin"));
         assert!(!resolved.packages.keys().any(|id| id.name == "sdk-pin"));
         let changed = plan.private_changes(&resolved).unwrap();
-        assert_eq!(
-            changed
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>(),
-            ["mod_b"]
-        );
+        assert!(matches!(&changed[..], [note] if note.contains("mod_b") && note.contains("leaf")));
 
         // The helper now insists on a patch that parent-a cannot take.
         // Leave the actual transitive requirements to Cargo's index solver.

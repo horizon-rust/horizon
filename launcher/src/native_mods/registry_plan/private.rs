@@ -25,11 +25,11 @@ struct Line {
 /// mod. An orphan, a dev-only dependency removed on staging or a sibling's
 /// lock entry must not be a source of versions or feature edges.
 fn declarations<'a>(
-    owner: &'a Owned,
+    owner: &Owned,
+    lock: &'a RegistryLock,
     wanted: &'a [Wanted],
 ) -> Vec<(&'a Identity, &'a Wanted, &'a Identity)> {
-    let mut pending: Vec<_> = owner
-        .pins
+    let mut pending: Vec<_> = lock
         .local
         .keys()
         .filter(|id| id.name == owner.root)
@@ -40,9 +40,11 @@ fn declarations<'a>(
         if !seen.insert(parent) {
             continue;
         }
-        for edge in &owner.pins.local[parent].edges {
+        for edge in &lock.local[parent].edges {
             if edge.source.is_empty() {
-                pending.push(edge);
+                if owner.pins.local.keys().any(|pin| pin.name == edge.name) {
+                    pending.push(edge);
+                }
                 continue;
             }
             for ask in wanted.iter().filter(|ask| {
@@ -79,7 +81,7 @@ impl Private {
         let mut lines: Vec<(BTreeSet<Identity>, BTreeSet<&str>)> = Vec::new();
         let mut declared = Vec::new();
         for owner in owners {
-            let direct = declarations(owner, wanted);
+            let direct = declarations(owner, &owner.pins, wanted);
             let reached = owner
                 .pins
                 .used(direct.iter().map(|(_, _, id)| (*id).clone()));
@@ -138,7 +140,7 @@ impl Private {
         if !result.lines.is_empty() {
             result.wanted = wanted.to_vec();
             for owner in owners {
-                let roots = declarations(owner, wanted);
+                let roots = declarations(owner, &owner.pins, wanted);
                 let used = owner
                     .pins
                     .used(roots.into_iter().map(|(_, _, pin)| pin.clone()));
@@ -229,21 +231,26 @@ impl Private {
         &self,
         owners: &[Owned],
         resolved: &RegistryLock,
-    ) -> Result<Vec<(String, String)>, String> {
+    ) -> Result<Vec<String>, String> {
         let choices = self.choices(Some(resolved))?;
         let mut changes = Vec::new();
         if choices.iter().all(|(pin, id)| pin == id) {
             return Ok(changes);
         }
-        for owner in owners {
-            let direct = declarations(owner, &self.wanted);
-            let held = owner
-                .pins
-                .used(direct.into_iter().map(|(_, _, pin)| pin.clone()));
-            for pin in held {
-                if let Some(id) = choices.get(&pin).filter(|id| **id != pin) {
-                    let note = format!("{}: {} {}, shared with another mod, instead of {} from the mod's Cargo.lock", owner.id, id.name, id.version, pin.version);
-                    changes.push((owner.id.clone(), note));
+        for owner in owners.iter().filter(|o| self.users.contains(&o.id)) {
+            // Staging removes dev dependencies. A version still present for another
+            // mod need not be reachable from this mod in the workspace.
+            let used = |lock: &RegistryLock| {
+                let roots = declarations(owner, lock, &self.wanted);
+                lock.used(roots.into_iter().map(|(_, _, pin)| pin.clone()))
+            };
+            let staged = used(resolved);
+            for pin in used(&owner.pins) {
+                if let Some(id) = choices
+                    .get(&pin)
+                    .filter(|id| **id != pin && staged.contains(*id))
+                {
+                    changes.push(format!("{}: {} {}, shared with another mod, instead of {} from the mod's Cargo.lock", owner.id, id.name, id.version, pin.version));
                 }
             }
         }
@@ -262,7 +269,7 @@ impl Private {
         if !self.users.contains(&owner.id) {
             return Ok(BTreeSet::new());
         }
-        let direct = declarations(owner, &self.wanted);
+        let direct = declarations(owner, &owner.pins, &self.wanted);
         let mut pending = Vec::new();
         let mut shared = BTreeSet::new();
         let mut seen = BTreeSet::new();
@@ -281,14 +288,17 @@ impl Private {
                         .wanted
                         .iter()
                         .any(|ask| ask.mod_id == owner.id && ask.parent == edge.name)
-                        || owner.pins.local.contains_key(edge)
+                        || owner.pins.local.keys().any(|pin| pin.name == edge.name)
                     {
-                        if !owner
-                            .pins
-                            .local
-                            .get(parent)
-                            .is_some_and(|pin| pin.edges.contains(edge))
-                        {
+                        // A local package may have changed its own version without
+                        // changing the path edge. Registry identities stay exact.
+                        if !owner.pins.local.iter().any(|(from, pin)| {
+                            from.name == parent.name
+                                && pin
+                                    .edges
+                                    .iter()
+                                    .any(|to| to.source.is_empty() && to.name == edge.name)
+                        }) {
                             return Err(undeclared(owner, parent, edge));
                         }
                         local.push(edge);
@@ -296,7 +306,9 @@ impl Private {
                     continue;
                 }
                 let held = direct.iter().find(|(from, ask, pin)| {
-                    *from == parent && meets(edge, ask) && choices.get(*pin).unwrap_or(pin) == edge
+                    from.name == parent.name
+                        && meets(edge, ask)
+                        && choices.get(*pin).unwrap_or(pin) == edge
                 });
                 if let Some((_, _, pin)) = held {
                     pending.push((*pin, edge));

@@ -622,8 +622,7 @@ pub(super) fn compile(
     let mut lock = super::read_lock(out)?;
     let resolved = super::registry_lock::RegistryLock::parse(&lock)?;
     plan.check(&resolved)?;
-    for (id, note) in plan.private_changes(&resolved)? {
-        options.moved.borrow_mut().insert(id);
+    for note in plan.private_changes(&resolved)? {
         super::append_log(&note)?;
     }
     let mut game_names = plan.game.game_package_names();

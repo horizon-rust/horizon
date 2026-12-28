@@ -68,8 +68,8 @@ pub(super) struct Plan {
     /// The crates a mod only takes at an older version than the game's.
     kept: BTreeSet<Identity>,
     roots: BTreeSet<String>,
-    /// The mods whose crates don't go together with the game's or another mod's as they locked
-    /// them: they take the game's versions. The others keep exactly what they locked.
+    /// Mods taking the game's versions in place of their own. Private workspace
+    /// substitutions are diagnostic only and never authorize omitting a mod.
     pub moved: BTreeSet<String>,
     /// Which crates those take at the game's version, in the words of the build log.
     pub notes: Vec<String>,
@@ -359,10 +359,7 @@ impl Plan {
     }
 
     /// Record the actual versions Cargo took, not earlier candidate seeds.
-    pub(super) fn private_changes(
-        &self,
-        resolved: &RegistryLock,
-    ) -> Result<Vec<(String, String)>, String> {
+    pub(super) fn private_changes(&self, resolved: &RegistryLock) -> Result<Vec<String>, String> {
         self.private.changes(&self.owned, resolved)
     }
 
