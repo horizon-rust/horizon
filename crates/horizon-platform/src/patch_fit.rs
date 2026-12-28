@@ -42,8 +42,27 @@ pub fn check(
             (owners.next().is_none() && !modules.contains_key(&format!("{path}::{}", module.name)))
                 .then(|| path.clone())
         };
-        if parent(old).is_none() || parent(old) != parent(new) {
+        let Some(path) = parent(new).filter(|path| parent(old).as_ref() == Some(path)) else {
             return Err(Refusal::Module(module.file.clone()));
+        };
+        // Inline modules have no file of their own in the index. The mirror also
+        // merges include! files into the parent. Check every signed file it sees.
+        let missing = || Refusal::Unverified(module.file.clone());
+        let root = source(true).ok_or_else(missing)?;
+        for file in &new.crates["horizon_client"].modules[&path] {
+            let bytes = read(&root, &file.path).ok_or_else(missing)?;
+            if format!("{:x}", Sha256::digest(&bytes)) != file.sha256 {
+                return Err(missing());
+            }
+            let items = syn::parse_file(std::str::from_utf8(&bytes).map_err(|_| missing())?)
+                .map_err(|_| missing())?
+                .items;
+            if items.iter().any(|item| {
+                matches!(item, syn::Item::Mod(m)
+                if syn::ext::IdentExt::unraw(&m.ident) == module.name)
+            }) {
+                return Err(Refusal::Module(module.file.clone()));
+            }
         }
     }
     let pair = |target: &str| {
@@ -116,12 +135,16 @@ pub fn check(
     Ok(())
 }
 
-fn function(root: PathBuf, f: &Function) -> Option<ItemFn> {
-    let path = std::path::Path::new(&f.file);
+fn read(root: &std::path::Path, file: &str) -> Option<Vec<u8>> {
+    let path = std::path::Path::new(file);
     if !path.components().all(|c| matches!(c, Component::Normal(_))) {
         return None;
     }
-    let bytes = std::fs::read(root.join(path)).ok()?;
+    std::fs::read(root.join(path)).ok()
+}
+
+fn function(root: PathBuf, f: &Function) -> Option<ItemFn> {
+    let bytes = read(&root, &f.file)?;
     let span = bytes.get(f.span[0]..f.span[1])?;
     if format!("{:x}", Sha256::digest(span)) != f.sha256 {
         return None;

@@ -1086,6 +1086,19 @@ mod patches {
     }
 
     #[test]
+    fn an_inline_module_cannot_be_shadowed_by_a_patch() {
+        let mut n = patch(
+            "HEAD",
+            "[[module]]\nid='m'\nname='helper'\nfile='game.rs'\nsource='src/m.rs'",
+        );
+        n.mixin.clear();
+        assert!(matches!(
+            compare(&n, "mod helper { pub fn from_game() {} }"),
+            Err(Refusal::Module(_))
+        ));
+    }
+
+    #[test]
     fn a_bridge_stays_strict_even_beside_a_return_hook() {
         let n = patch(
             "RETURN",

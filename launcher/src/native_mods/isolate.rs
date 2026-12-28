@@ -100,6 +100,49 @@ impl LeftOut {
     }
 }
 
+/// World guards and joint resolution must include Wasm dependents, even though
+/// their crates do not appear in the native link graph.
+pub(super) fn affected(
+    left: &[LeftOut],
+    mods: &[&horizon_platform::mod_package::Manifest],
+    side: horizon_platform::mod_package::manifest::Side,
+) -> Vec<LeftOut> {
+    use horizon_platform::mod_package::dependencies::from_manifest;
+    if left.is_empty() {
+        return vec![];
+    }
+    let gone = left.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+    let code = mods
+        .iter()
+        .filter(|m| m.native.is_some() || m.wasm.is_some());
+    let deps = code
+        .map(|m| (m.id.as_str(), from_manifest(&m.dependencies, side)))
+        .collect::<Vec<_>>();
+    let needs = deps
+        .iter()
+        .map(|(id, ds)| {
+            (
+                *id,
+                ds.iter()
+                    .filter(|d| !d.optional)
+                    .map(|d| d.id.as_str())
+                    .collect(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let more = needing(&gone, &needs)
+        .into_iter()
+        .filter_map(|(id, needed)| {
+            let m = mods.iter().find(|m| m.id == id)?;
+            Some(LeftOut {
+                id,
+                version: m.version.clone(),
+                why: Why::Needs(needed),
+            })
+        });
+    left.iter().cloned().chain(more).collect()
+}
+
 /// `left` and, after them, every mod of `mods` that needs one of them (not optionally),
 /// transitively, each once.
 pub(super) fn with_dependents(left: &[LeftOut], mods: &[(&Bundle, &[Dependency])]) -> Vec<LeftOut> {

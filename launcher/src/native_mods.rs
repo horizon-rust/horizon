@@ -817,6 +817,35 @@ mod across_target_tests {
     }
 
     #[test]
+    fn a_failed_patch_leaves_its_wasm_dependents_out_of_the_retry() {
+        use horizon_platform::mod_package::manifest::{Dependency, Side};
+        let broken = manifest("broken", true);
+        let mut map = manifest("map", false);
+        map.dependencies.insert(
+            "broken".into(),
+            Dependency::Version(semver::VersionReq::STAR),
+        );
+        let mut pins = manifest("pins", true);
+        pins.dependencies
+            .insert("map".into(), Dependency::Version(semver::VersionReq::STAR));
+        let other = manifest("other", true);
+        let all = [&broken, &map, &pins, &other];
+        let failed = LeftOut {
+            id: "broken".into(),
+            version: "1".into(),
+            why: Why::DidNotBuild(None),
+        };
+        let out = isolate::affected(&[failed], &all, Side::Client);
+        let kept: Vec<_> = all
+            .into_iter()
+            .filter(|m| !out.iter().any(|o| o.id == m.id))
+            .collect();
+        dependencies::resolve_manifests(&kept, Side::Client, &dependencies::Overrides::default())
+            .unwrap();
+        assert_eq!(kept.iter().map(|m| &m.id).collect::<Vec<_>>(), [&other.id]);
+    }
+
+    #[test]
     fn only_a_wasm_dependency_with_no_native_namesake_crosses_targets() {
         let bundle = |id, native| Bundle {
             manifest: manifest(id, native),
@@ -2792,12 +2821,51 @@ fn pipeline(
             declared
         })
         .collect();
-    let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
+    let requested_ids: std::collections::HashSet<_> = requested
         .iter()
-        .zip(&declared)
-        .map(|(b, d)| (b, d.as_slice()))
+        .map(|bundle| bundle.manifest.id.as_str())
         .collect();
-    let left_out = isolate::with_dependents(options.skip, &pairs);
+    let applicable: Vec<_> = requested
+        .iter()
+        .map(|bundle| &bundle.manifest)
+        .chain(
+            content
+                .iter()
+                .filter(|source| {
+                    let manifest = &source.package.manifest;
+                    let code = manifest.native.is_some() || manifest.wasm.is_some();
+                    !code || !requested_ids.contains(manifest.id.as_str())
+                })
+                .map(|source| &source.package.manifest),
+        )
+        .chain(
+            // The instance's wasm mods, when it isn't the staging folder's parent: a native
+            // mod's wasm dependency is checked against them.
+            wasm_mods
+                .iter()
+                .map(|source| &source.package.manifest)
+                .filter(|manifest| {
+                    manifest.wasm.is_some()
+                        && !requested_ids.contains(manifest.id.as_str())
+                        && !content.iter().any(|c| c.package.manifest.id == manifest.id)
+                }),
+        )
+        .collect();
+    let excluded = isolate::affected(options.skip, &applicable, side);
+    // Disk records identify only the inputs hashed for this native build. External
+    // Wasm packages are selected again by the game when it loads the instance.
+    let requested_only = |excluded: &[LeftOut]| {
+        excluded
+            .iter()
+            .filter(|m| requested_ids.contains(m.id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let left_out = requested_only(&excluded);
+    let applicable = applicable
+        .into_iter()
+        .filter(|m| !excluded.iter().any(|l| l.id == m.id))
+        .collect::<Vec<_>>();
     let (mods, declared): (Vec<Bundle>, Vec<Vec<dependencies::Dependency>>) = mods
         .into_iter()
         .zip(declared)
@@ -2830,37 +2898,6 @@ fn pipeline(
     let overrides = dependencies::Overrides::read(
         &instance.join(horizon_platform::mod_package::mod_list::DIR),
     )?;
-    let requested_ids: std::collections::HashSet<_> = requested
-        .iter()
-        .map(|bundle| bundle.manifest.id.as_str())
-        .collect();
-    let applicable: Vec<_> = requested
-        .iter()
-        .filter(|bundle| !left_out.iter().any(|left| left.id == bundle.manifest.id))
-        .map(|bundle| &bundle.manifest)
-        .chain(
-            content
-                .iter()
-                .filter(|source| {
-                    let manifest = &source.package.manifest;
-                    let code = manifest.native.is_some() || manifest.wasm.is_some();
-                    !code || !requested_ids.contains(manifest.id.as_str())
-                })
-                .map(|source| &source.package.manifest),
-        )
-        .chain(
-            // The instance's wasm mods, when it isn't the staging folder's parent: a native
-            // mod's wasm dependency is checked against them.
-            wasm_mods
-                .iter()
-                .map(|source| &source.package.manifest)
-                .filter(|manifest| {
-                    manifest.wasm.is_some()
-                        && !requested_ids.contains(manifest.id.as_str())
-                        && !content.iter().any(|c| c.package.manifest.id == manifest.id)
-                }),
-        )
-        .collect();
     dependencies::resolve_manifests(&applicable, side, &overrides)
         .map_err(|error| error.to_string())?;
     let resolution = dependencies::resolve_links(&inputs)
@@ -2871,12 +2908,7 @@ fn pipeline(
         let ids: Vec<&str> = left.iter().map(|l| l.id.as_str()).collect();
         let _ = append_log(&format!("[{}] stopped the build: {error}", ids.join(", ")));
         if let Some(home) = options.worlds {
-            let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
-                .iter()
-                .zip(&declared)
-                .map(|(b, d)| (b, d.as_slice()))
-                .collect();
-            let going = isolate::with_dependents(&left, &pairs);
+            let going = isolate::affected(&left, &applicable, side);
             let guarded = guard_worlds(home, &going, &[], build, &options.back_up, progress);
             if let Err(stop) = guarded {
                 return stop;
@@ -2984,11 +3016,6 @@ fn pipeline(
             if target == Target::Server {
                 return Err(texts.join("\n\n").into());
             }
-            let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
-                .iter()
-                .zip(&declared)
-                .map(|(b, d)| (b, d.as_slice()))
-                .collect();
             let unfit: Vec<LeftOut> = unusable
                 .iter()
                 .filter_map(|(id, verdict)| {
@@ -3002,7 +3029,7 @@ fn pipeline(
                     Some(LeftOut::new(bundle, why))
                 })
                 .collect();
-            let left = isolate::with_dependents(&unfit, &pairs);
+            let left = isolate::affected(&unfit, &applicable, side);
             if let Some(home) = options.worlds {
                 guard_worlds(home, &left, &unusable, &shown, &options.back_up, progress)?;
             }
@@ -3018,7 +3045,7 @@ fn pipeline(
                 (texts.join("\n\n"), false)
             };
             return Err(Failed::Mods {
-                left,
+                left: requested_only(&left),
                 error,
                 compiling: false,
                 grouped,
@@ -3203,7 +3230,8 @@ fn pipeline(
     }
     if let Some(record) = kept {
         if let Some(home) = worlds {
-            guard_reused(home, &record.left_out, &left_out, &shown, back_up, progress)?;
+            let going = isolate::affected(&record.left_out, &applicable, side);
+            guard_reused(home, &going, &excluded, &shown, back_up, progress)?;
         }
         timed("native.reuse", started)?;
         progress(Step::Plan(Plan::UpToDate, profile));
