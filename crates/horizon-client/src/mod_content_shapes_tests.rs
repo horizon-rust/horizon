@@ -633,7 +633,7 @@ fn declared_waterlogged_validates_templates_and_populates_tables() {
         Ok(_) => panic!("LiquidBlock template with declared waterlogged must fail"),
     };
     assert!(
-        err.contains("wltest:bad_lava")
+        err.contains("data/wltest/horizon/block/bad_lava.json: wltest:bad_lava:")
             && err.contains("state_properties.waterlogged")
             && err.contains("minecraft:lava"),
         "{err}"
@@ -655,7 +655,7 @@ fn declared_waterlogged_validates_templates_and_populates_tables() {
         Ok(_) => panic!("all-water template with declared waterlogged must fail"),
     };
     assert!(
-        err.contains("wltest:bad_kelp")
+        err.contains("data/wltest/horizon/block/bad_kelp.json: wltest:bad_kelp:")
             && err.contains("state_properties.waterlogged")
             && err.contains("minecraft:kelp"),
         "{err}"
