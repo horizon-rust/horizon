@@ -162,7 +162,7 @@ impl Launcher {
             };
             let result = held_update::update(&w.id, &check, &step)
                 .map(|outcome| Again::of(&w.id, &check, outcome));
-            let _ = tx.send(Msg::HeldUpdated(result));
+            let _ = tx.send(Msg::HeldUpdated(Box::new(result)));
         });
     }
 
@@ -302,8 +302,10 @@ impl Launcher {
         if !worlds.is_empty() {
             notes = notes.child(note(
                 if check.is_some_and(|c| !c.mods.trials.is_empty()) {
-                    trf("These worlds use mods that the build may leave out. Opening a world without them can permanently remove their blocks and items. Back up first: {worlds}.",&[("worlds",&held_update::world_names(worlds).join(", "))])
-                } else {native_mods::fit::update_worlds(&held_update::world_names(worlds))},
+                    native_mods::fit::trial_worlds(&held_update::world_names(worlds))
+                } else {
+                    native_mods::fit::update_worlds(&held_update::world_names(worlds))
+                },
                 t.warn,
             ));
         }

@@ -491,3 +491,30 @@ fn a_native_build_gets_a_library_that_was_turned_off() {
         assert!(!crate::browser::java::is_enabled(&home, "library"));
     });
 }
+
+#[test]
+fn a_new_required_edge_stops_a_switch_planned_with_the_old_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("profile");
+    fs::create_dir_all(home.join("horizon-mods")).unwrap();
+    let index = registry(dir.path());
+    let load = || {
+        Ok(Loaded {
+            index: std::sync::Arc::new(index.clone()),
+            files: Files::LOCAL,
+            at: std::time::Instant::now(),
+        })
+    };
+    on_build(dir.path(), OLD, || {
+        let p = &index.projects[0];
+        install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+        needs(&home, "map", "coords_hud", "*");
+        needs(&home, "pins", "coords_hud", "*");
+        let plan = check_from(&home, true, load).unwrap();
+        needs(&home, "pins", "map", "*");
+        assert!(matches!(
+            install_all(&home, true, &plan, &load, &|_| Ok(()), &|_, _| {}),
+            Err(NotInstalled::Changed(_))
+        ));
+    });
+}

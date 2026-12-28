@@ -2724,6 +2724,37 @@ fn guard_worlds(
     Ok(())
 }
 
+/// A manual build can also move an instance to a new base. Hold the
+/// switch for the same backup choice even if every trial compiled.
+fn guard_trials(
+    home: &Path,
+    record: &serde_json::Value,
+    base: &str,
+    back_up: &BackUp,
+    progress: &impl Fn(Step),
+) -> Result<(), Failed> {
+    let trials: Vec<_> = record["mods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["trial"] == true)
+        .map(|m| LeftOut {
+            id: m["id"].as_str().unwrap_or_default().into(),
+            version: m["version"].as_str().unwrap_or_default().into(),
+            why: Why::OtherVersion,
+        })
+        .collect();
+    if trials.is_empty() {
+        return Ok(());
+    }
+    guard_worlds(home, &trials, &[], base, back_up, progress).map_err(|mut stop| {
+        if let Failed::Worlds(stake) = &mut stop {
+            stake.text = fit::trial_worlds(&stake.worlds);
+        }
+        stop
+    })
+}
+
 /// [`guard_worlds`] for a build kept from earlier, perhaps from another instance: what it left out
 /// (`kept`) is switched off here too, so the worlds of this instance are asked about unless this
 /// build already did, for the mods in `asked`.
@@ -3027,11 +3058,13 @@ fn pipeline(
     let judging = std::time::Instant::now();
     let mut fitted: Vec<String> = Vec::new();
     let mut untested: Vec<String> = Vec::new();
+    // Only the window can offer recovery after startup fails.
+    let can_recover = fit::TRY_PATCHES
+        && target == Target::Client
+        && options.interactive
+        && !options.external_source;
     if let Some(sdk) = &sdk {
         progress(Step::Checking(projects.len()));
-        // Only the window can offer recovery after startup fails.
-        let can_recover =
-            target == Target::Client && options.interactive && !options.external_source;
         let verdicts =
             judge_all(&projects, sdk, &sdk_base, can_recover).map_err(|r| r.to_string())?;
         let mut unusable = Vec::new();
@@ -3237,13 +3270,24 @@ fn pipeline(
     let platform_key = developer_key.as_deref().or(platform.cache_key());
     let linked =
         cross_target_key.map(|edges| format!("{}:wasm:{edges}", platform_key.unwrap_or_default()));
+    // A window trial and a strict command-line build can compile different
+    // executables from the same requested files, even after an isolation retry.
+    let trial_build = can_recover
+        && requested.iter().any(|m| {
+            m.manifest.native.as_ref().is_some_and(|n| {
+                n.horizon != revision
+                    && (!n.mixin.is_empty() || !n.module.is_empty() || !n.bridge.is_empty())
+            })
+        });
+    let key = linked.as_deref().or(platform_key);
+    let trial_key = trial_build.then(|| format!("{}:trial", key.unwrap_or_default()));
     let version = version_by(
         RULES,
         &revision,
         &mixins,
         profile,
         target,
-        linked.as_deref().or(platform_key),
+        trial_key.as_deref().or(key),
         sdk.as_ref().map(|sdk| sdk.sha256()),
         options.external_source,
         &requested,
@@ -3377,6 +3421,7 @@ fn pipeline(
             "route": route,
             "external_source": options.external_source,
             "rules": RULES,
+            "trial_build": trial_build,
             "left_out": left_out.iter().map(|left| {
                 let mut json = left.to_json();
                 json["sha256"] = serde_json::json!(digests.get(&left.id));
@@ -3393,6 +3438,7 @@ fn pipeline(
                     "sha256": digests.get(&m.manifest.id),
                     "internals": pinned.internals,
                     "renamed": renamed.contains(&m.manifest.id),
+                    "trial": trial_build && untested.contains(&m.manifest.id) && m.manifest.native.as_ref().is_some_and(|n| !n.mixin.is_empty() || !n.module.is_empty() || !n.bridge.is_empty()),
                 })
             }).collect::<Vec<_>>(),
         })
@@ -3848,6 +3894,14 @@ pub fn build_then<R>(
             },
             &progress,
         )
+        .and_then(|built| {
+            if fit::TRY_PATCHES && switch.is_none() && installed && caller == Caller::Window {
+                let record = crate::native_status::record(&built.version)
+                    .ok_or_else(|| Failed::Other(crate::held_update::changed().into()))?;
+                guard_trials(&instance.home, &record, base, &back_up, &progress)?;
+            }
+            Ok(built)
+        })
         .map_err(|failed| match failed {
             // "Stay" keeps the build the instance plays now.
             Failed::Worlds(stake) => Failed::Worlds(Box::new(AtStake {
@@ -5053,6 +5107,23 @@ pub(crate) mod tests {
         )
         .unwrap();
         fs::write(world.join("level.dat"), bytes).unwrap();
+    }
+
+    #[test]
+    fn a_successful_manual_trial_still_offers_and_makes_the_backup() {
+        let _guard = scratch_state();
+        let home = dir("manual-trial");
+        save_world(&home, "Lake", "map");
+        let record = serde_json::json!({"mods":[{"id":"map","version":"1","trial":true},{"id":"extra","version":"1"}]});
+        let start = |answer| guard_trials(&home, &record, "next", answer, &|_| {});
+        let Err(Failed::Worlds(stake)) = start(&BackUp::Ask) else {
+            panic!("trial switched without asking")
+        };
+        assert_eq!(stake.mods, ["map"]);
+        assert!(stake.text.contains("may leave out"));
+        assert!(!home.join("backups").exists());
+        start(&stake.agreed).unwrap();
+        assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
     }
 
     #[test]

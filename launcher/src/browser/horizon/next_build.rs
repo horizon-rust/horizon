@@ -44,6 +44,8 @@ pub struct Mods {
     pub unfit: Vec<Unfit>,
     /// Native patches the build can only try, by id and version.
     pub trials: Vec<(String, String)>,
+    /// Required edges the build uses to isolate failures, including unchanged files.
+    pub requirements: Box<[(String, String)]>,
     /// The mods the player goes on without though they may have a version that fits, and why.
     pub skipped: Vec<(String, String)>,
 }
@@ -62,7 +64,10 @@ impl Mods {
             left.sort();
             left
         };
-        files(self) == files(other) && left(self) == left(other) && self.trials == other.trials
+        files(self) == files(other)
+            && left(self) == left(other)
+            && self.trials == other.trials
+            && self.requirements == other.requirements
     }
 }
 
@@ -221,6 +226,16 @@ fn plan<R>(
         ..Mods::default()
     };
     mods.trials.sort();
+    mods.requirements = found
+        .iter()
+        .flat_map(|m| {
+            dependencies::from_manifest(&m.manifest.dependencies, Side::Client)
+                .into_iter()
+                .filter(|d| !d.optional)
+                .map(|d| (m.id.clone(), d.id))
+        })
+        .collect();
+    mods.requirements.sort();
     // A modpack's own mods move with it, and one from elsewhere has no other version here.
     let replaceable = |m: &&Found| {
         m.why.is_some()

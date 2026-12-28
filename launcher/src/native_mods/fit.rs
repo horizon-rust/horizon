@@ -806,6 +806,12 @@ fn update_off(name: &str, why: &str) -> String {
     )
 }
 
+pub fn trial_worlds(worlds: &[String]) -> String {
+    trf("These worlds use mods that the build may leave out. Opening a world without them can permanently remove their blocks and items. Back up first: {worlds}.",
+        &[("worlds",&worlds.join(", "))],
+    )
+}
+
 /// Said under an update's summary when worlds were saved with a mod it switches off.
 pub fn update_worlds(worlds: &[String]) -> String {
     let named = list(worlds.iter().map(|world| format!("“{world}”")));
