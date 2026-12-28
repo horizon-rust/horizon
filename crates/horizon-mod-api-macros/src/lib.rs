@@ -226,13 +226,13 @@ fn expand(mut implementation: ItemImpl, export: bool) -> proc_macro2::TokenStrea
                 .into_compile_error();
         }
     };
-    if part.is_some()
-        && let Some(item) = implementation.items.iter().find(|item| uninspectable(item))
-    {
+    // Such an item is written out as it is, but a hook it makes is in no list, so it is never called.
+    if let Some(item) = implementation.items.iter().find(|item| uninspectable(item)) {
         let ty = &implementation.self_ty;
+        let attribute = part.map_or("horizon_mod", |_| "horizon_part");
         return syn::Error::new_spanned(
             item,
-            format!("uninspectable items in impl {trait_path} for {ty} are not supported by horizon_part; write hook methods explicitly", trait_path = quote!(#trait_path), ty = quote!(#ty)),
+            format!("uninspectable items in impl {trait_path} for {ty} are not supported by {attribute}; write hook methods explicitly", trait_path = quote!(#trait_path), ty = quote!(#ty)),
         )
         .into_compile_error();
     }
@@ -654,6 +654,26 @@ mod tests {
     fn verbatim_items_are_uninspectable() {
         let item = ImplItem::Verbatim(quote!(future syntax));
         assert!(uninspectable(&item));
+    }
+
+    #[test]
+    fn a_hook_made_by_a_macro_is_refused() {
+        for (source, attribute) in [
+            ("impl mod_api::Hooks for M { hook!(); }", "horizon_mod"),
+            (
+                "impl mod_api::Hooks for M { fn tick(&self) {} hook! {} }",
+                "horizon_mod",
+            ),
+            ("impl mod_api::BlockPart for M { hook!(); }", "horizon_part"),
+        ] {
+            let implementation: ItemImpl = syn::parse_str(source).unwrap();
+            let expanded = expand(implementation, false).to_string();
+            assert!(expanded.contains("compile_error"), "{source}");
+            assert!(
+                expanded.contains(&format!("supported by {attribute};")),
+                "{expanded}"
+            );
+        }
     }
 
     #[test]
