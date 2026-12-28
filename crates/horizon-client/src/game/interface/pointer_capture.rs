@@ -94,6 +94,7 @@ impl Game<'_> {
         self.dialog_open()
             || self.code_of_conduct.is_some()
             || self.link_prompt.is_some()
+            || self.session_joins.asking()
             || self.command_prompt.is_some()
             || self.server_packs.prompt.is_some()
     }

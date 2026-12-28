@@ -388,6 +388,7 @@ impl Game<'_> {
         (
             self.command_prompt.is_some(),
             self.link_prompt.is_some(),
+            self.session_joins.asking(),
             self.code_of_conduct.is_some(),
             self.server_packs.prompt.is_some(),
         )
@@ -403,6 +404,8 @@ impl Game<'_> {
             self.answer_command_prompt(false);
         } else if self.link_prompt.is_some() {
             self.answer_link_prompt(false);
+        } else if self.session_joins.asking() {
+            self.answer_session_join_prompt(false);
         } else if self.code_of_conduct.is_some() {
         } else if self.server_packs.prompt.is_some() {
             self.answer_pack_prompt(false)?;

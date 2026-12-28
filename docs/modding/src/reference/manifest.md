@@ -121,6 +121,13 @@ websocket = true
 
 `websocket` (default off) allows `host.websocket_open` on a client; it reaches public `ws`/`wss` hosts only.
 
+`session_join` (default off) allows `host.session_join` on a client, after a question to the player that names the
+mod. See [Confirm a player's account](../how-to/client/networking.md#confirm-a-players-account).
+
+```toml
+session_join = true
+```
+
 A wasm mod adds `[wasm]` instead, written by `cargo horizon-mod build --wasm`
 ([Building to `mod.wasm`](../how-to/wasm-mods.md)):
 

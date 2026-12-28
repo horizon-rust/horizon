@@ -1229,6 +1229,8 @@ struct Game<'a> {
     insecure_chat: insecure_chat::InsecureChatWarning,
     /// The link a chat click or client mod asks to open (`ConfirmLinkScreen`).
     link_prompt: Option<String>,
+    /// A client mod's `session_join` and its question (game/modding/native_session_join.rs).
+    session_joins: native_session_join::SessionJoins,
     /// A link queued by `ClientHost::open_url` from a read-only hook, opened as
     /// `link_prompt` as soon as `&mut self` is available.
     pending_mod_link: std::cell::RefCell<Option<String>>,
@@ -11091,7 +11093,10 @@ impl Game<'_> {
                     // tells: the top one hears the wheel, as the click arms below pick it, and
                     // nothing behind it does.
                     if self.prompt_open() {
-                        if self.command_prompt.is_some() || self.link_prompt.is_some() {
+                        if self.command_prompt.is_some()
+                            || self.link_prompt.is_some()
+                            || self.session_joins.asking()
+                        {
                         } else if self.code_of_conduct.is_some() {
                             self.code_of_conduct_scroll(d);
                         } else if self.server_packs.prompt.is_none() {
@@ -11211,6 +11216,11 @@ impl Game<'_> {
                 WindowEvent::MouseInput { state, button, .. } if self.link_prompt.is_some() => {
                     if state == ElementState::Pressed && button == MouseButton::Left {
                         self.link_prompt_click();
+                    }
+                }
+                WindowEvent::MouseInput { state, button, .. } if self.session_joins.asking() => {
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        self.session_join_prompt_click();
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } if self.code_of_conduct.is_some() => {
@@ -11556,6 +11566,13 @@ impl Game<'_> {
                         && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
                     {
                         self.answer_link_prompt(false);
+                    }
+                }
+                WindowEvent::KeyboardInput { event, .. } if self.session_joins.asking() => {
+                    if event.state == ElementState::Pressed
+                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                    {
+                        self.answer_session_join_prompt(false);
                     }
                 }
                 // CodeOfConductScreen.shouldCloseOnEsc is false: no key leaves the screen.
@@ -12332,6 +12349,7 @@ impl<'a> Game<'a> {
             server_packs: Default::default(),
             insecure_chat: Default::default(),
             link_prompt: None,
+            session_joins: Default::default(),
             pending_mod_link: std::cell::RefCell::new(None),
             command_prompt: None,
             code_of_conduct: None,

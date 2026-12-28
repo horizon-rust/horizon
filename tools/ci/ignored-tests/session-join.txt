@@ -1,0 +1,2 @@
+# A mod session join asks before it joins and holds the input.
+horizon-client game::native_session_join::tests::the_question_holds_the_input_until_answered lib daily resources

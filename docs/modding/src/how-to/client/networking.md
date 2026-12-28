@@ -116,3 +116,31 @@ to a side channel of the server; the manifest declares `[native] udp_socket`. `p
 again on every send and blocks the calling thread until the name server answers, so look it up once,
 on a thread of a native mod's own, or send to the address the server gave the mod. Tests build the
 datagram a mod would receive with `UdpDatagram::new`.
+
+## Confirm a player's account
+
+A web service of your mod can check that a player owns their Minecraft account the way a server does, with
+Mojang's `hasJoined`, without your mod ever holding the access token. Declare `session_join = true` in
+`[native]`.
+
+1. Your service sends the mod a fresh random nonce.
+2. The mod calls `host.session_join(&nonce, token)`. The first time, the game asks the player, naming your mod.
+3. `client_session_joined` answers `Joined { name, server_id }`, `Declined` or `Failed`. The mod sends `name`
+   and the nonce to the service.
+4. The service derives the server ID itself (never trusting the client's) and calls
+   `GET https://sessionserver.mojang.com/session/minecraft/hasJoined?username=<name>&serverId=<server id>`.
+
+The server ID is SHA-1 over `horizon-mod-session-join/v1`, a zero byte, your mod ID, a zero byte and the input,
+printed as Minecraft prints a server hash (the digest as a signed big-endian number in hexadecimal):
+
+```python
+digest = hashlib.sha1(b"horizon-mod-session-join/v1\0" + mod_id + b"\0" + nonce).digest()
+server_id = format(int.from_bytes(digest, "big", signed=True), "x")
+```
+
+A service that picks the server ID itself and expects it joined as is does not work with this call, on purpose:
+a mod that could choose it could log in to a Minecraft server as the player.
+
+The call is refused offline, with no world open and after the player answered No (until the game closes). A mod
+may start one join every 30 seconds, all mods together one every 10, and one is pending at a time. It is native
+only: a WebAssembly mod has no `[native]` section.
