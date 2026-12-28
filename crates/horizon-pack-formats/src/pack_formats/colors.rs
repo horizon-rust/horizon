@@ -24,16 +24,24 @@ const MAX_TOTAL: u64 = 8 << 20;
 pub fn read(root: &ResourceSource) -> pack_palette::PackColors {
     let left = std::cell::Cell::new(MAX_TOTAL);
     let text = |path: &str| {
-        let bytes = root
-            .read_limited(path, MAX_FILE.min(left.get()))
-            .inspect_err(|e| {
+        let max = MAX_FILE.min(left.get());
+        if max == 0 {
+            return None;
+        }
+        match root.read_limited(path, max) {
+            Ok(bytes) => {
+                left.set(left.get() - bytes.len() as u64);
+                String::from_utf8(bytes).ok()
+            }
+            Err(e) => {
+                // A refused file was still read, up to one byte past its limit.
                 if e.kind() != std::io::ErrorKind::NotFound {
+                    left.set(left.get().saturating_sub(max + 1));
                     log::warn!("Polytone {path}: {e}");
                 }
-            })
-            .ok()?;
-        left.set(left.get() - bytes.len() as u64);
-        String::from_utf8(bytes).ok()
+                None
+            }
+        }
     };
     let colors = PackColors::from_files(root.namespaces("assets").into_iter().map(|ns| {
         let base = format!("assets/{ns}/polytone");
@@ -109,6 +117,23 @@ mod tests {
         }
         let colors = read(&ResourceSource::directory(dir.clone()));
         assert_eq!(colors.effects.len() as u64, count - 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn refused_colour_files_use_the_budget_too() {
+        let dir = std::env::temp_dir().join(format!("pack-refused-colors-{}", std::process::id()));
+        let write = |ns: &str, text: String| {
+            let path = dir.join(format!("assets/{ns}/polytone/colors.json"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for i in 0..MAX_TOTAL / MAX_FILE {
+            write(&format!("n{i:02}"), " ".repeat(MAX_FILE as usize + 1));
+        }
+        write("z", r#"{"effect": {"speed": "00ff00"}}"#.to_owned());
+        let colors = read(&ResourceSource::directory(dir.clone()));
+        assert_eq!(colors.effects, []);
         std::fs::remove_dir_all(&dir).ok();
     }
 
