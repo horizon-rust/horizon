@@ -58,6 +58,10 @@ impl Streaming {
             sections = light_chunk(&borrow(&region), &self.light_tables, self.sky_light);
             self.light_raced.remove(&(x, z));
         }
+        let alias = world.chunks.alias().clone();
+        if alias.has_topology() {
+            sections = Streaming::deoriented_light_sections(&alias, x, z, world.layout(), sections);
+        }
         let Some((first, mark_modified, changed)) = world.chunks.mutate_chunk((x, z), |chunk| {
             let chunk = Arc::make_mut(chunk);
             // Keep blocks edited since the snapshot; take only light.

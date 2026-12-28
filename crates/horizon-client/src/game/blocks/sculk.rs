@@ -2629,7 +2629,11 @@ impl Game<'_> {
         let xp = experience(self);
         if xp > 0 {
             let start = if alias.has_topology() {
-                let stored = alias.entity([at[0], at[1] + 0.5, at[2]]);
+                let image = alias.logical_chunk(key.0 >> 4, key.2 >> 4);
+                let stored = alias.stored_entity_for(
+                    [at[0], at[1] + 0.5, at[2]],
+                    image,
+                );
                 BlockPos::new(
                     stored[0].floor() as i32,
                     stored[1].floor() as i32,

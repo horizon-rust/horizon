@@ -8,6 +8,7 @@ use crate::mod_chunk_tickets::{ModTicket, ModTickets};
 use crate::section_mask::SectionMask;
 use crate::{
     chunk::Chunk,
+    chunk::Light,
     chunk::block_entity::BlockEntity,
     chunk_map::ChunkMembershipDelta,
     graphics::LeafCullingMode,
@@ -3067,13 +3068,147 @@ impl Streaming {
     fn distance(&self, x: i32, z: i32) -> i64 {
         self.ranges().job_priority(x, z)
     }
-    /// The 3x3 a light job reads: the finished columns, and for a neighbour
-    /// that will not finish (past the area), its decorated proto chunk, as
-    /// vanilla lights its last FULL ring against neighbours at FEATURES.
-    /// A proto neighbour without its view yet is checked out to a worker,
-    /// which builds the view off the server thread (`Job::LightView`); the
-    /// region is asked for again once it is back.
-    /// With `N` past 3, the columns of the larger square whose second row and column (`x`, `z`) is.
+fn oriented_light_chunk(
+    alias: &LevelAlias,
+    source: &Arc<Chunk>,
+    image: (i32, i32),
+) -> Arc<Chunk> {
+    let layout = source.layout();
+    let mut target = Chunk::with_layout(image.0, image.1, layout);
+    for y in layout.min_y()..layout.max_y() {
+        for z in 0..16 {
+            for x in 0..16 {
+                let stored = (source.x * 16 + x, y, source.z * 16 + z);
+                let logical = alias.logical_block_for3(stored.0, stored.1, stored.2, image);
+                if logical.0.div_euclid(16) == image.0
+                    && logical.2.div_euclid(16) == image.1
+                    && layout.section_index(logical.1).is_some()
+                {
+                    target.set(
+                        logical.0 & 15,
+                        logical.1,
+                        logical.2 & 15,
+                        alias.logical_state_for(source.block(x, y, z).0, image),
+                    );
+                }
+            }
+        }
+    }
+    let mut light_values = (0..layout.sections())
+        .map(|_| Box::new([0u8; 4096]))
+        .collect::<Vec<_>>();
+    for sy in 0..layout.sections() {
+        let source_section = &source.sections[sy];
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let stored = (
+                        source.x * 16 + x,
+                        layout.section_y(sy) + y,
+                        source.z * 16 + z,
+                    );
+                    let logical = alias.logical_block_for3(stored.0, stored.1, stored.2, image);
+                    let Some(target_section) = layout.section_index(logical.1) else {
+                        continue;
+                    };
+                    if logical.0.div_euclid(16) != image.0
+                        || logical.2.div_euclid(16) != image.1
+                    {
+                        continue;
+                    }
+                    let target_i = crate::chunk::index(logical.0, logical.1, logical.2);
+                    light_values[target_section][target_i] =
+                        source_section.light(crate::chunk::index(x, stored.1, z));
+                }
+            }
+        }
+    }
+    for (sy, values) in light_values.into_iter().enumerate() {
+        let section = Arc::make_mut(&mut target.sections[sy]);
+        section.light = Light::packed(values);
+    }
+    target.dynamic_pending = source.dynamic_pending;
+    for (&cell, &emission) in &source.dynamic_emission {
+        let source_section = (cell >> 12) as usize;
+        let local = (cell & 4095) as i32;
+        let Some(y) = layout
+            .section_y(source_section)
+            .checked_add((local >> 8) & 15)
+        else {
+            continue;
+        };
+        let stored = (
+            source.x * 16 + (local & 15),
+            y,
+            source.z * 16 + ((local >> 4) & 15),
+        );
+        let logical = alias.logical_block_for3(stored.0, stored.1, stored.2, image);
+        if logical.0.div_euclid(16) == image.0
+            && logical.2.div_euclid(16) == image.1
+            && let Some(cell) = target.dynamic_cell(logical.0 & 15, logical.1, logical.2 & 15)
+        {
+            target.dynamic_emission.insert(cell, emission);
+        }
+    }
+    Arc::new(target)
+}
+
+    fn deoriented_light_sections(
+        alias: &LevelAlias,
+        x: i32,
+        z: i32,
+        layout: crate::chunk::ColumnLayout,
+        logical: Vec<Light>,
+    ) -> Vec<Light> {
+        let image = alias.logical_chunk(x, z);
+        let mut stored = (0..layout.sections())
+            .map(|_| Box::new([0u8; 4096]))
+            .collect::<Vec<_>>();
+        for sy in 0..layout.sections() {
+            for y in 0..16 {
+                for z_local in 0..16 {
+                    for x_local in 0..16 {
+                        let stored_pos = (
+                            x * 16 + x_local,
+                            layout.section_y(sy) + y,
+                            z * 16 + z_local,
+                        );
+                        let logical_pos = alias.logical_block_for3(
+                            stored_pos.0,
+                            stored_pos.1,
+                            stored_pos.2,
+                            image,
+                        );
+                        let Some(logical_section) = layout.section_index(logical_pos.1) else {
+                            continue;
+                        };
+                        if logical_pos.0.div_euclid(16) != image.0
+                            || logical_pos.2.div_euclid(16) != image.1
+                        {
+                            continue;
+                        }
+                        let value = logical
+                            .get(logical_section)
+                            .map_or(0, |light| light.get(crate::chunk::index(
+                                logical_pos.0,
+                                logical_pos.1,
+                                logical_pos.2,
+                            )));
+                        stored[sy][crate::chunk::index(x_local, stored_pos.1, z_local)] = value;
+                    }
+                }
+            }
+        }
+        stored.into_iter().map(Light::packed).collect()
+    }
+
+/// The 3x3 a light job reads: the finished columns, and for a neighbour
+/// that will not finish (past the area), its decorated proto chunk, as
+/// vanilla lights its last FULL ring against neighbours at FEATURES.
+/// A proto neighbour without its view yet is checked out to a worker,
+/// which builds the view off the server thread (`Job::LightView`); the
+/// region is asked for again once it is back.
+/// With `N` past 3, the columns of the larger square whose second row and column (`x`, `z`) is.
     fn light_region<const N: usize>(
         &mut self,
         world: &World,
@@ -3083,14 +3218,26 @@ impl Streaming {
         let mut region = [const { [const { None }; N] }; N];
         let mut complete = true;
         let alias = world.chunks.alias().clone();
+        let logical_center = alias.logical_chunk(x, z);
         for dz in 0..N {
             for dx in 0..N {
-                let n = alias.stored_neighbor_from_stored(x, z, dx as i32 - 1, dz as i32 - 1);
-                region[dz][dx] = match world.chunks.get(&n) {
-                    Some(chunk) => Some(chunk.clone()),
+                let dx = dx as i32 - 1;
+                let dz = dz as i32 - 1;
+                let n = alias.stored_neighbor_from_stored(x, z, dx, dz);
+                let image = alias.logical_neighbor(logical_center.0, logical_center.1, dx, dz);
+                region[(dz + 1) as usize][(dx + 1) as usize] = match world.chunks.get(&n) {
+                    Some(chunk) => Some(if alias.has_topology() {
+                        oriented_light_chunk(&alias, chunk, image)
+                    } else {
+                        chunk.clone()
+                    }),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
                         if let Some(view) = self.light_views.get(&n) {
-                            Some(view.clone())
+                            Some(if alias.has_topology() {
+                                oriented_light_chunk(&alias, view, image)
+                            } else {
+                                view.clone()
+                            })
                         } else {
                             let proto = self.protos.get_mut(&n)?.take()?;
                             self.viewing.insert(n);
@@ -3910,7 +4057,9 @@ impl Streaming {
                         continue;
                     }
                     let has_final = keys.iter().any(|k| world.chunks.contains_key(k));
-                    if has_final && !self.saves_beside_final {
+                    if has_final && (!self.saves_beside_final || self.alias.has_topology()) {
+                        // A topology decoration image may have a noncanonical inverse. Do not
+                        // turn a lossy finished-neighbor remap into live writes.
                         self.decorated.insert((x, z));
                         self.ready.touch((x, z), ready_columns::DECORATED);
                         waiting.borrow_mut().insert((x, z), false);

@@ -8,8 +8,9 @@
 //! be read there.
 use super::{LodDetail, LodSampler, LodSource};
 use crate::fast_hash::{FxHashMap, FxHashSet};
-use crate::lod::{Column, Surface};
+use crate::lod::{Column, Span, Surface};
 use horizon_core::chunk_alias::LevelAlias;
+use horizon_world::registry::BlockStateId;
 use std::sync::{Arc, Mutex};
 
 /// The most stored chunks a sampler remembers the aliases of (`AliasSampler::asked`): each detail
@@ -77,6 +78,69 @@ impl AliasSampler {
             });
         best
     }
+    fn reindex_column(
+        &self,
+        column: &Column,
+        image: (i32, i32),
+        stored_x: i32,
+        stored_z: i32,
+    ) -> Column {
+        let map_y = |y: i32| self.alias.logical_block_for3(stored_x, y, stored_z, image).1;
+        let mut out = Column {
+            surface: None,
+            spans: super::super::lod::Spans::new(),
+        };
+        for span in column.spans.as_slice() {
+            let (a, b) = (map_y(i32::from(span.min)), map_y(i32::from(span.max)));
+            out.push(Span {
+                min: a.min(b) as i16,
+                max: a.max(b) as i16,
+                state: BlockStateId(self.alias.logical_state_for(span.state.0, image)),
+                ..*span
+            });
+        }
+        out.surface = column.surface.map(|surface| {
+            let mut mapped = surface;
+            mapped.height = map_y(surface.height);
+            mapped.water = surface.water.map(|(height, state)| {
+                (
+                    map_y(height),
+                    BlockStateId(self.alias.logical_state_for(state.0, image)),
+                )
+            });
+            mapped
+        });
+        out
+    }
+
+    /// Reindex a reflected detail array into the requested image. Translation-only aliases can
+    /// share the stored array because local X/Z ordering is unchanged.
+    fn reindex_columns(
+        &self,
+        columns: &Arc<[Column; 256]>,
+        image: (i32, i32),
+    ) -> Arc<[Column; 256]> {
+        if !self.alias.has_topology() {
+            return Arc::clone(columns);
+        }
+        Arc::new(std::array::from_fn(|i| {
+            let lx = i as i32 & 15;
+            let lz = i as i32 >> 4;
+            let stored = self.alias.stored_block_for3(
+                image.0 * 16 + lx,
+                0,
+                image.1 * 16 + lz,
+                image,
+            );
+            let source = ((stored.2 & 15) * 16 + (stored.0 & 15)) as usize;
+            self.reindex_column(
+                &columns[source],
+                image,
+                stored.0,
+                stored.2,
+            )
+        }))
+    }
 }
 
 impl LodSampler for AliasSampler {
@@ -129,7 +193,7 @@ impl LodSampler for AliasSampler {
                 asked.push(nearest);
             }
             for at in asked {
-                out.push((at, columns.clone()));
+                out.push((at, self.reindex_columns(&columns, at)));
             }
         }
         out
@@ -146,15 +210,31 @@ impl LodSampler for AliasSampler {
     }
     fn sample(&mut self, x: i32, z: i32) -> Option<Surface> {
         let (dx, dz) = self.offset(x, z);
-        self.inner.sample(x - dx, z - dz)
+        self.reindex_column(
+            &Column::from_surface(self.inner.sample(x - dx, z - dz)),
+            (x >> 4, z >> 4),
+            (x - dx) >> 4,
+            (z - dz) >> 4,
+        )
+        .surface
     }
     fn column(&mut self, x: i32, z: i32) -> Column {
         let (dx, dz) = self.offset(x, z);
-        self.inner.column(x - dx, z - dz)
+        self.reindex_column(
+            &self.inner.column(x - dx, z - dz),
+            (x >> 4, z >> 4),
+            (x - dx) >> 4,
+            (z - dz) >> 4,
+        )
     }
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> Column {
         let (dx, dz) = self.offset(x, z);
-        self.inner.reduced_column(x - dx, z - dz, width)
+        self.reindex_column(
+            &self.inner.reduced_column(x - dx, z - dz, width),
+            (x >> 4, z >> 4),
+            (x - dx) >> 4,
+            (z - dz) >> 4,
+        )
     }
     fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<Column> {
         // One offset for the whole grid: asked at once. Across an aliased edge each column is read

@@ -136,18 +136,22 @@ pub(super) fn reaching(
     // outpost piece in the same chunk): resolve that chunk once per call.
     let mut resolved: Option<((i32, i32), Vec<Arc<StructureStart>>)> = None;
     // Structure starts are generated in their logical frame. A topology query
-    // must be inverse-mapped into that frame before box and piece checks.
+    // must be inverse-mapped into the logical image represented by this stored
+    // chunk before box and piece checks.
+    let image = alias.logical_chunk(chunk.x, chunk.z);
     let query = if alias.has_topology() {
-        alias.logical_block_for3(pos[0], pos[1], pos[2], (chunk.x, chunk.z))
+        alias.logical_block_for3(pos[0], pos[1], pos[2], image)
     } else {
         alias.block3(pos[0], pos[1], pos[2])
     };
     let pos = [query.0, query.1, query.2];
     let mut images = Vec::new();
-    let (x, _, z) = alias.block3(pos[0], pos[1], pos[2]);
-    alias.aliases_near(x >> 4, z >> 4, 8, |(cx, cz)| {
-        images.push([x + (cx - (x >> 4)) * 16, pos[1], z + (cz - (z >> 4)) * 16]);
-    });
+    if alias.has_legacy_alias() {
+        let (x, _, z) = alias.block3(pos[0], pos[1], pos[2]);
+        alias.aliases_near(x >> 4, z >> 4, 8, |(cx, cz)| {
+            images.push([x + (cx - (x >> 4)) * 16, pos[1], z + (cz - (z >> 4)) * 16]);
+        });
+    }
     let at = || std::iter::once(pos).chain(images.iter().copied());
     for (id, (sx, sz)) in &chunk.structure_refs {
         if !wanted(id) {

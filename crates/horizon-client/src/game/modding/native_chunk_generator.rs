@@ -105,7 +105,18 @@ impl ChunkAccess for Converting<'_> {
         self.worker
             .state_with(self.inner.registry(), block, properties)
     }
+    fn stored_state(&self, state: BlockState) -> BlockState {
+        let original = state;
+        let Ok(engine) = self.worker.index.to_engine(state) else {
+            return original;
+        };
+        self.worker
+            .index
+            .to_api(self.inner.stored_state(engine))
+            .unwrap_or(original)
+    }
     fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool {
+        let state = self.stored_state(state);
         self.worker
             .index
             .to_engine(state)

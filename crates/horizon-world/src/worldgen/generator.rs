@@ -1629,9 +1629,13 @@ where
             self.settings.level_min_y,
             self.settings.level_height,
             obfuscate_seed(self.seed),
-            |[x, z], bottom, count, out| match biomes.chunk(ChunkPos::new(x >> 2, z >> 2)) {
-                Some(chunk) => chunk.extend_column([x, z], bottom, count, out),
-                None => out.extend((0..count).map(|_| BiomeId(0))),
+            |[x, z], bottom, count, out| {
+                let requested = ChunkPos::new(x.div_euclid(4), z.div_euclid(4));
+                let chunk = biomes.chunk(requested);
+                match chunk {
+                    Some(chunk) => chunk.extend_column([x, z], bottom, count, out),
+                    None => out.extend((0..count).map(|_| BiomeId(0))),
+                }
             },
         )
         .map_err(stage("biomes"))?;

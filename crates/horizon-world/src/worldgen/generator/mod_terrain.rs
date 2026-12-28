@@ -231,12 +231,19 @@ impl ChunkAccess for Filling<'_, '_> {
     fn state_with(&self, name: &str, properties: &[(&str, &str)]) -> BlockStateId {
         super::super::structure::legacy::block_state(self.registry, name, properties)
     }
+    fn stored_state(&self, state: BlockStateId) -> BlockStateId {
+        let image = self.logical_pos();
+        BlockStateId(
+            self.alias
+                .stored_state_for(state.0, (image.x, image.z)),
+        )
+    }
     fn set_block(&mut self, [x, y, z]: [i32; 3], state: BlockStateId) -> bool {
         let pos = self.chunk.position();
         x >> 4 == pos.x
             && z >> 4 == pos.z
             && (self.min_y..self.min_y + self.height).contains(&y)
-            && self.chunk.set_block_raw(x, y, z, state).is_ok()
+            && self.chunk.set_block_raw(x, y, z, self.stored_state(state)).is_ok()
     }
     fn set_block_entity_nbt(&mut self, nbt: horizon_core::nbt::Compound) {
         write_pending(

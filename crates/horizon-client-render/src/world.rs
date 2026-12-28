@@ -1011,11 +1011,70 @@ impl World {
             }
         }
     }
-    /// Queues the sections that draw the block at a stored position, or read it to draw theirs.
+    /// Queues the sections that draw an already stored position, without applying the level map.
     pub(crate) fn mark_drawn_dirty(&mut self, x: i32, y: i32, z: i32) {
         if let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) {
             let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
-            self.mark_sections_dirty(x, y, z, min_y, sections);
+            self.mark_sections_dirty_stored(x, y, z, min_y, sections);
+        }
+    }
+    fn mark_sections_dirty_stored(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        min_y: i32,
+        sections: i32,
+    ) {
+        if self.chunks.alias().has_topology() {
+            let alias = self.chunks.alias().clone();
+            let record_immediate = self.player_edit_depth > 0;
+            let mask = SectionMask::below(sections.max(0) as usize);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let key = alias.stored_neighbor_from_stored(x >> 4, z >> 4, dx, dz);
+                    if self.chunks.get_chunk(key.0, key.1).is_none() {
+                        continue;
+                    }
+                    self.dirty_sections.insert_column_mask(key, mask);
+                    if record_immediate {
+                        self.immediate_sections.insert_column_mask(key, mask);
+                    }
+                }
+            }
+            return;
+        }
+        let record_immediate = self.player_edit_depth > 0;
+        let below = i32::from(self.mesh_reads_two_above);
+        let mut mark = |x: i32, y: i32, z: i32| {
+            let sy = (y - min_y) >> 4;
+            let mut insert = |section| {
+                if !(0..sections).contains(&section.1) {
+                    return;
+                }
+                self.dirty_sections.insert(section);
+                if record_immediate {
+                    self.immediate_sections.insert(section);
+                }
+            };
+            insert((x >> 4, sy, z >> 4));
+            if (y & 15) <= below && sy > 0 {
+                insert((x >> 4, sy - 1, z >> 4));
+            }
+            if (y & 15) == 15 && sy + 1 < sections {
+                insert((x >> 4, sy + 1, z >> 4));
+            }
+        };
+        mark(x, y, z);
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            mark(x.wrapping_add(dx), y, z.wrapping_add(dz));
+        }
+        if (x & 15 == 0 || x & 15 == 15) && (z & 15 == 0 || z & 15 == 15) {
+            mark(
+                x.wrapping_add(if x & 15 == 0 { -1 } else { 1 }),
+                y,
+                z.wrapping_add(if z & 15 == 0 { -1 } else { 1 }),
+            );
         }
     }
     fn mark_sections_dirty(&mut self, x: i32, y: i32, z: i32, min_y: i32, sections: i32) {
@@ -1027,6 +1086,9 @@ impl World {
                 let (x, y, z) = alias.block3(x, y, z);
                 let sy = (y - min_y) >> 4;
                 let mut insert = |section| {
+                    if !(0..sections).contains(&section.1) {
+                        return;
+                    }
                     self.dirty_sections.insert(section);
                     if record_immediate {
                         self.immediate_sections.insert(section);
@@ -1042,13 +1104,13 @@ impl World {
             };
             mark(x, y, z);
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                mark(x + dx, y, z + dz);
+                mark(x.wrapping_add(dx), y, z.wrapping_add(dz));
             }
             if (x & 15 == 0 || x & 15 == 15) && (z & 15 == 0 || z & 15 == 15) {
                 mark(
-                    x + if x & 15 == 0 { -1 } else { 1 },
+                    x.wrapping_add(if x & 15 == 0 { -1 } else { 1 }),
                     y,
-                    z + if z & 15 == 0 { -1 } else { 1 },
+                    z.wrapping_add(if z & 15 == 0 { -1 } else { 1 }),
                 );
             }
             return;

@@ -53,6 +53,10 @@ pub trait ChunkAccess {
     /// A block state by block name with properties (`oak_log` with `axis=y`);
     /// missing properties keep defaults.
     fn state_with(&self, name: &str, properties: &[(&str, &str)]) -> BlockStateId;
+    /// Map a logical block state to storage orientation.
+    fn stored_state(&self, state: BlockStateId) -> BlockStateId {
+        state
+    }
     /// `setBlockState`: write `state` at `pos`, answering whether it was
     /// written. A position outside the chunk or that range is skipped.
     fn set_block(&mut self, pos: [i32; 3], state: BlockStateId) -> bool;

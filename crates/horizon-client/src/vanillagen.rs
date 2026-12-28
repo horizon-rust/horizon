@@ -406,9 +406,13 @@ impl VanillaTerrain {
         let mut ring = Vec::with_capacity(9);
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let logical = ChunkPos::new(cx + dx, cz + dz);
-                let stored = alias.chunk(logical.x, logical.z);
-                let mut proto = proto_at(&mut worker, &alias, (stored.0, stored.1))
+                let logical = ChunkPos::new(cx.wrapping_add(dx), cz.wrapping_add(dz));
+                let stored = if alias.has_topology() {
+                    alias.stored_neighbor(cx, cz, dx, dz)
+                } else {
+                    alias.chunk(logical.x, logical.z)
+                };
+                let mut proto = proto_at(&mut worker, &alias, stored)
                     .map_err(|e| ScratchError::Failed(e.to_string()))?;
                 // As generation does: the level's shape goes on the terrain before decoration
                 // reads it, and on the centre again over what decoration wrote.
@@ -439,8 +443,12 @@ impl VanillaTerrain {
                         for x in 0..16 {
                             let logical_x = cx * 16 + x;
                             let logical_z = cz * 16 + z;
-                            let (stored_x, stored_y, stored_z) =
-                                alias.block3(logical_x, y, logical_z);
+                            let (stored_x, stored_y, stored_z) = alias.stored_block_for3(
+                                logical_x,
+                                y,
+                                logical_z,
+                                (cx, cz),
+                            );
                             blocks.push(centre.block(stored_x, stored_y, stored_z));
                         }
                     }
@@ -451,10 +459,11 @@ impl VanillaTerrain {
                         for qx in 0..4 {
                             let logical_x = cx * 4 + qx;
                             let logical_z = cz * 4 + qz;
-                            let (stored_x, stored_y, stored_z) = alias.block3(
+                            let (stored_x, stored_y, stored_z) = alias.stored_block_for3(
                                 logical_x * 4 + 2,
                                 base + qy * 4 + 2,
                                 logical_z * 4 + 2,
+                                (cx, cz),
                             );
                             biomes.push(centre.biome_at(stored_x, stored_y, stored_z).to_owned());
                         }

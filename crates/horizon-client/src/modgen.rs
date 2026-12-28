@@ -116,7 +116,7 @@ struct FillingBiomes<'a> {
 
 impl ChunkBiomes for FillingBiomes<'_> {
     fn pos(&self) -> ChunkPos {
-        self.pos
+        self.logical_pos()
     }
     fn logical_pos(&self) -> ChunkPos {
         let alias = self.terrain.alias();
@@ -127,11 +127,19 @@ impl ChunkBiomes for FillingBiomes<'_> {
         self.pos
     }
     fn stored_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
-        let (x, y, z) = self.terrain.alias().block3(x, y, z);
+        let logical = self.logical_pos();
+        let (x, y, z) = self
+            .terrain
+            .alias()
+            .stored_block_for3(x, y, z, (logical.x, logical.z));
         [x, y, z]
     }
     fn logical_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
-        let (x, y, z) = self.terrain.alias().logical_block3(x, y, z);
+        let logical = self.logical_pos();
+        let (x, y, z) = self
+            .terrain
+            .alias()
+            .logical_block_for3(x, y, z, (logical.x, logical.z));
         [x, y, z]
     }
     fn level(&self) -> &str {
@@ -207,6 +215,9 @@ impl ChunkAccess for Filling<'_> {
     fn registry(&self) -> &'static BlockRegistry {
         self.terrain.registry
     }
+    fn pos(&self) -> ChunkPos {
+        self.logical_pos()
+    }
     fn logical_pos(&self) -> ChunkPos {
         let alias = self.terrain.alias();
         let (x, z) = alias.logical_chunk(self.pos.x, self.pos.z);
@@ -216,11 +227,19 @@ impl ChunkAccess for Filling<'_> {
         self.pos
     }
     fn stored_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
-        let (x, y, z) = self.terrain.alias().block3(x, y, z);
+        let logical = self.logical_pos();
+        let (x, y, z) = self
+            .terrain
+            .alias()
+            .stored_block_for3(x, y, z, (logical.x, logical.z));
         [x, y, z]
     }
     fn logical_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
-        let (x, y, z) = self.terrain.alias().logical_block3(x, y, z);
+        let logical = self.logical_pos();
+        let (x, y, z) = self
+            .terrain
+            .alias()
+            .logical_block_for3(x, y, z, (logical.x, logical.z));
         [x, y, z]
     }
     fn level(&self) -> &str {
@@ -241,6 +260,14 @@ impl ChunkAccess for Filling<'_> {
     fn state_with(&self, name: &str, properties: &[(&str, &str)]) -> BlockStateId {
         block_state(self.terrain.registry, name, properties)
     }
+    fn stored_state(&self, state: BlockStateId) -> BlockStateId {
+        let image = self.logical_pos();
+        BlockStateId(
+            self.terrain
+                .alias()
+                .stored_state_for(state.0, (image.x, image.z)),
+        )
+    }
     fn set_block(&mut self, [x, y, z]: [i32; 3], state: BlockStateId) -> bool {
         let pos = self.logical_pos();
         let inside = x >> 4 == pos.x
@@ -248,7 +275,7 @@ impl ChunkAccess for Filling<'_> {
             && (self.min_y()..self.min_y() + self.height()).contains(&y);
         if inside {
             let [x, y, z] = self.stored_block([x, y, z]);
-            self.chunk.set(x & 15, y, z & 15, state.0);
+            self.chunk.set(x & 15, y, z & 15, self.stored_state(state).0);
         }
         inside
     }
@@ -315,10 +342,11 @@ impl ChunkGenerator for ModTerrain {
                                     (chunk.min_y() >> 2) + section_y * 4 + qy,
                                     pos.z * 4 + qz,
                                 ];
-                                let (x, y, z) = alias.block3(
+                                let (x, y, z) = alias.stored_block_for3(
                                     logical[0] * 4 + 2,
                                     logical[1] * 4 + 2,
                                     logical[2] * 4 + 2,
+                                    (pos.x, pos.z),
                                 );
                                 chunk.set_biome_cell(
                                     (x >> 2) & 3,
@@ -344,7 +372,12 @@ impl ChunkGenerator for ModTerrain {
                     for z in 0..16 {
                         for x in 0..16 {
                             let source = [pos.x * 16 + x, y, pos.z * 16 + z];
-                            let target = alias.block3(source[0], source[1], source[2]);
+                            let target = alias.stored_block_for3(
+                                source[0],
+                                source[1],
+                                source[2],
+                                (pos.x, pos.z),
+                            );
                             if (target.1 - chunk.min_y()) >> 4 >= chunk.sections.len() as i32 {
                                 continue;
                             }

@@ -66,6 +66,8 @@ impl LevelAlias {
         if let Some(alias) = &alias {
             probe_idempotent(alias.as_ref());
         }
+        #[cfg(debug_assertions)]
+        topology.probe_idempotent();
         let alias = if topology.is_some() { None } else { alias };
         Self { alias, topology }
     }
@@ -297,6 +299,30 @@ impl LevelAlias {
     #[inline]
     pub fn logical_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
         self.topology.logical_entity_for(pos, image)
+    }
+
+    /// Transform a block state from logical to stored orientation for an image.
+    #[inline]
+    pub fn stored_state_for(&self, state: u32, image: (i32, i32)) -> u32 {
+        self.topology.stored_state_for(state, image)
+    }
+
+    /// Transform a block state from stored to logical orientation for an image.
+    #[inline]
+    pub fn logical_state_for(&self, state: u32, image: (i32, i32)) -> u32 {
+        self.topology.logical_state_for(state, image)
+    }
+
+    /// Transform entity rotation from logical to stored orientation for an image.
+    #[inline]
+    pub fn stored_rotation_for(&self, rotation: [f32; 2], image: (i32, i32)) -> [f32; 2] {
+        self.topology.stored_rotation_for(rotation, image)
+    }
+
+    /// Transform entity rotation from stored to logical orientation for an image.
+    #[inline]
+    pub fn logical_rotation_for(&self, rotation: [f32; 2], image: (i32, i32)) -> [f32; 2] {
+        self.topology.logical_rotation_for(rotation, image)
     }
 
     /// The stored block column (`x`, `z`) names, retaining the old alias API.

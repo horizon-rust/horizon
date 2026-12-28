@@ -54,6 +54,10 @@ pub trait ChunkAccess {
     /// A block state with partial properties; missing properties keep defaults.
     /// Resolve before the terrain-writing loop, never once per placed block.
     fn state_with(&self, block: BlockKey, properties: &[(&str, &str)]) -> BlockState;
+    /// Map a logical block state to storage orientation.
+    fn stored_state(&self, state: BlockState) -> BlockState {
+        state
+    }
     /// `setBlockState`: write `state` at `pos`, answering whether it was written. A position
     /// outside the chunk or the range [`min_y`](Self::min_y) and [`height`](Self::height) give is
     /// skipped.

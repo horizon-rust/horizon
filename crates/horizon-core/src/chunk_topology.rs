@@ -32,9 +32,11 @@ fn map_entity(pos: [f64; 3], map: impl Fn(BlockPos) -> BlockPos) -> [f64; 3] {
 /// per-call state.
 ///
 /// `stored_chunk` maps a logical chunk key to the chunk that owns its data.
-/// `stored_block` performs the corresponding block mapping and may rotate or
-/// reflect all three axes when a logical position crosses a seam. The default
-/// block mapping preserves the block's local X/Z offset in the stored chunk.
+/// A returned stored key is canonical and must be idempotent:
+/// `stored_chunk(stored_chunk(pos)) == stored_chunk(pos)`. `stored_block`
+/// performs the corresponding block mapping and may rotate or reflect all three
+/// axes when a logical position crosses a seam. The default block mapping
+/// preserves the block's local X/Z offset in the stored chunk.
 ///
 /// A topology does not change the chunk file format: the returned chunk key is
 /// still the key used by storage, saves, tickets and generation.
@@ -222,6 +224,26 @@ impl LevelTopology {
         self.0
             .as_ref()
             .map_or_else(String::new, |topology| topology.compatibility_key())
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn probe_idempotent(&self) {
+        let Some(topology) = &self.0 else {
+            return;
+        };
+        const AT: [i32; 9] = [i32::MIN, -1_000_003, -4097, -65, -1, 0, 63, 4099, i32::MAX];
+        for x in AT {
+            for z in AT {
+                let stored = topology.stored_chunk(ChunkPos::new(x, z));
+                assert_eq!(
+                    topology.stored_chunk(stored),
+                    stored,
+                    "a chunk topology must map a stored chunk to itself: ({x}, {z}) is stored at ({}, {}), which it maps on again",
+                    stored.x,
+                    stored.z,
+                );
+            }
+        }
     }
 
     /// The stored chunk for a logical chunk.
