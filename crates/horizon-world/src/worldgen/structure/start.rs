@@ -1288,6 +1288,10 @@ pub trait StartContext: JigsawContext {
     }
     fn seed(&self) -> i64;
     fn sea_level(&self) -> i32;
+    /// Tectonic's offset from the vanilla ocean monument floor, if present.
+    fn monument_offset(&self) -> Option<i32> {
+        None
+    }
     /// The level's chunk alias (none by default). With one, only stored chunks own starts: an
     /// alias of a stored chunk would build its starts again at another position (another seed),
     /// putting a second structure beside the first. A chunk beside an aliased edge gets the starts
@@ -1716,15 +1720,16 @@ fn generate(
             }
             let stub = top_of_chunk_center(context, chunk, HeightmapType::OceanFloorWg)?;
             let direction = super::legacy::random_horizontal(&mut random);
-            let piece = super::monument::MonumentBuilding::new(
+            let piece = super::monument::MonumentBuilding::new_with_floor_offset(
                 &mut random,
                 chunk.x * 16 - 29,
                 chunk.z * 16 - 29,
                 direction,
+                context.monument_offset(),
             );
             (stub, legacy(vec![piece]))
         }
-        StructureKind::Mansion => {
+        StructureKind::Mansion | StructureKind::EndCity => {
             let (x, z) = (chunk.x * 16 + 7, chunk.z * 16 + 7);
             if !context.column_has_valid_biome(x, z, context.min_y() - 1, context.max_y()) {
                 return None;
@@ -1744,8 +1749,29 @@ fn generate(
                 return None;
             }
             let start = [x, y, z];
-            let pieces = super::mansion::pieces(resources, start, rotation, &mut random)?;
-            (start, legacy(pieces))
+            let pieces = if matches!(&def.kind, StructureKind::EndCity) {
+                if !any_biome
+                    && !def
+                        .biomes
+                        .contains(&context.noise_biome(start.map(|v| v >> 2)))
+                {
+                    return None;
+                }
+                legacy(super::end_city::pieces(
+                    resources,
+                    start,
+                    rotation,
+                    &mut random,
+                )?)
+            } else {
+                legacy(super::mansion::pieces(
+                    resources,
+                    start,
+                    rotation,
+                    &mut random,
+                )?)
+            };
+            (start, pieces)
         }
         StructureKind::RuinedPortal(setups) => {
             let (position, piece) = super::ruined_portal::start(
@@ -1827,36 +1853,6 @@ fn generate(
             let pieces =
                 super::stronghold::generate(&mut random, seed, [chunk.x, chunk.z], sea, min);
             ([chunk.x * 16, 0, chunk.z * 16], legacy(pieces))
-        }
-        StructureKind::EndCity => {
-            let (x, z) = (chunk.x * 16 + 7, chunk.z * 16 + 7);
-            if !context.column_has_valid_biome(x, z, context.min_y() - 1, context.max_y()) {
-                return None;
-            }
-            let rotation = super::Rotation::random(&mut random);
-            let (sx, sz) = match rotation {
-                super::Rotation::None => (5, 5),
-                super::Rotation::Clockwise90 => (-5, 5),
-                super::Rotation::Clockwise180 => (-5, -5),
-                super::Rotation::Counterclockwise90 => (5, -5),
-            };
-            let y = corner_heights(context, x, sx, z, sz)
-                .into_iter()
-                .min()
-                .unwrap_or(0);
-            if y < 60 {
-                return None;
-            }
-            let start = [x, y, z];
-            if !any_biome
-                && !def
-                    .biomes
-                    .contains(&context.noise_biome(start.map(|v| v >> 2)))
-            {
-                return None;
-            }
-            let pieces = super::end_city::pieces(resources, start, rotation, &mut random)?;
-            (start, legacy(pieces))
         }
         StructureKind::Fortress => {
             let pieces = super::fortress::generate(&mut random, [chunk.x, chunk.z]);

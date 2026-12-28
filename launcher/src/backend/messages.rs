@@ -38,10 +38,8 @@ pub enum Msg {
     Playing(Option<u64>),
     OfficialPlayers(Option<u64>),
     Storage(Result<Box<crate::storage::Report>, String>),
-    Releases(Result<Vec<Release>, String>),
-    /// The release list as GitHub (or its mirror) answered it just now, never a kept copy: a
-    /// failed Stable download may be offered again.
-    ReleasesFromNetwork(Vec<Release>),
+    /// Stable failure generation at request time, and the resulting list.
+    Releases(u64, Result<ReleaseCatalog, String>),
     /// Home's Stable update moved on to this build, `nightly` having moved on since the offer.
     StableRetry(Release),
     Links(Links),
@@ -54,11 +52,11 @@ pub enum Msg {
     /// What each installed version takes on disk, and all of them together (`disk_use`).
     DiskUse(Vec<(String, u64)>, u64),
     Line(Job, String),
-    Exit(Job, Result<(), String>),
+    Exit(Job, Result<(), crate::refusals::ExitError>),
     /// Boxed: two releases, the largest message by far.
     Updates(Result<Box<Updates>, String>),
     LauncherProgress(f32),
-    LauncherUpdated(Result<Option<Staged>, String>),
+    LauncherUpdated(Result<Option<PendingUpdate>, String>),
     /// The restarted launcher could not start, and why.
     LauncherRestartFailed(String),
     /// `reuse_prepared_everywhere` prepared these versions.
@@ -77,6 +75,9 @@ pub enum Msg {
     AccountProgress(String, u64, crate::account::session::Phase),
     AccountHead(String, Option<String>, Option<Vec<[u8; 4]>>, bool),
     AccountRemoved(String, u64, Result<bool, String>),
+    /// The storage action's notice and a fresh status for the same sign-in.
+    #[cfg(target_os = "linux")]
+    AccountStorage(String, u64, String, crate::account::session::Status),
     JarConsent {
         jars: Vec<horizon_platform::mod_package::manifest::JarRef>,
         reply: std::sync::mpsc::Sender<bool>,
@@ -113,7 +114,7 @@ pub enum Msg {
     Held(Vec<crate::held_update::Waiting>),
     /// Where the update of a held instance is, and its end (`held_update::update`).
     HeldStep(String),
-    HeldUpdated(Result<Option<crate::held_update::Again>, String>),
+    HeldUpdated(Box<Result<Option<crate::held_update::Again>, String>>),
     /// An imported game build is installed (`build_import::import`): its version, or why not.
     Imported(Result<String, String>),
     /// A Java instance's game started from its start's thread (`java_game`, wrapped, then

@@ -751,6 +751,60 @@ impl Renderer {
             .flat_map(camera_section_blocks)
     }
 
+    /// [`Self::block_entities_for_gpu_cache`] with the still heads sorted out: `still` takes
+    /// each section's block entities and gives back those left to draw one by one. `hidden`
+    /// says whether the terrain hides the heads of the section with that lowest block.
+    pub fn block_entities_around_still_skulls(
+        &self,
+        fade_seconds: f32,
+        camera: DVec3,
+        frustum: Option<JoinedFrusta>,
+        marks: &Arc<[u8]>,
+        live: impl Fn([i32; 3], u32) -> bool,
+        hidden: impl Fn([i32; 3]) -> bool,
+        still: impl for<'b> FnOnce(Vec<SkullCandidates<'b>>) -> (Vec<Rest<'b>>, StillSkullFrame),
+    ) -> (
+        Vec<BlockEntityBlock>,
+        Vec<BlockEntityBlock>,
+        StillSkullFrame,
+    ) {
+        let min_y = self.layout.min_y();
+        let sections: Vec<_> = self
+            .block_entity_sections(fade_seconds, camera, frustum, Some(marks), true)
+            .filter(|(blocks, ..)| !blocks.is_empty())
+            .collect();
+        let candidates = sections
+            .iter()
+            .map(|&(blocks, _, visibility)| {
+                let [x, y, z] = blocks[0].0;
+                let section = [x >> 4, (y - min_y) >> 4, z >> 4];
+                let corner = [section[0] * 16, min_y + section[1] * 16, section[2] * 16];
+                SkullCandidates {
+                    section,
+                    blocks,
+                    revision: self
+                        .block_entity_section_revision(section)
+                        .unwrap_or_default(),
+                    in_view: !matches!(visibility, SectionVisibility::CacheOnly) && !hidden(corner),
+                }
+            })
+            .collect();
+        let (rest, frame) = still(candidates);
+        let (visible, cached) = collect_block_entities(
+            rest.iter()
+                .zip(&sections)
+                .map(|(rest, &(_, nearby, visibility))| (&**rest, nearby, visibility)),
+            camera,
+            frustum.as_ref(),
+            marks,
+            live,
+        );
+        (
+            visible.into_iter().copied().collect(),
+            cached.into_iter().copied().collect(),
+            frame,
+        )
+    }
     /// The GPU cache warms nearby sections even behind the camera. Long-range
     /// renderers can draw beyond that radius without warming their sections.
     pub fn block_entities_for_gpu_cache<'a>(
@@ -1123,7 +1177,7 @@ impl Renderer {
             self.translucent_batching,
             (self.flat.is_some() && self.flat_on)
                 || (pack.is_some() && self.pack_terrain_input() == TerrainInput::Section),
-            pack.is_some_and(pack_post::PackPost::has_terrain),
+            pack.is_some_and(|p| p.has_terrain() || p.has_water()),
             // One of Horizon's own packs with `[shadow]` draws from the same lists (`shadow_view`).
             pack.is_some_and(pack_post::PackPost::has_shadow) || self.native_shadow(),
         );

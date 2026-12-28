@@ -35,6 +35,20 @@ fn engine_antialiasing_is_asked_for_under_a_post_chain() {
     assert!(refused(sky).contains("frame.antialiasing needs [[post]]"));
 }
 
+/// `[frame] option` names the option that switches the pack off at 0.
+#[test]
+fn a_pack_names_the_option_it_runs_by() {
+    let text = |id: &str| {
+        format!(
+            "{SMALLEST}[frame]\noption = \"{id}\"\n[[options]]\nid = \"on\"\nname = \"On\"\n\
+             type = \"bool\"\ndefault = true\n"
+        )
+    };
+    assert_eq!(Manifest::parse(&text("on")).unwrap().runs_while, Some(0));
+    assert_eq!(Manifest::parse(SMALLEST).unwrap().runs_while, None);
+    assert!(refused(&text("off")).contains("frame.option: `off` is no option"));
+}
+
 #[test]
 fn reads_every_key_of_schema_1() {
     let m = Manifest::parse(&sample_text()).unwrap();
@@ -197,15 +211,21 @@ fn the_shadow_map_may_follow_options() {
     }
 }
 
+fn material_manifest(rest: &str) -> Result<Manifest, String> {
+    Manifest::parse(&format!(
+        "schema = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\napi = \"0.2\"\n\
+         [material]\nfile = \"m.wgsl\"\n{rest}"
+    ))
+}
+
+fn refuses_material(rest: &str, needle: &str) {
+    let e = material_manifest(rest).unwrap_err();
+    assert!(e.contains(needle), "{e}");
+}
+
 #[test]
 fn material_ids_go_by_the_first_entry_and_may_cut_shadows_whole() {
-    let manifest = |rest: &str| {
-        Manifest::parse(&format!(
-            "schema = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\napi = \"0.2\"\n\
-             [material]\nfile = \"m.wgsl\"\n{rest}"
-        ))
-    };
-    let m = manifest(
+    let m = material_manifest(
         "[shadow]\nsolid_materials = [7]\n\
          [[materials]]\nid = 7\nsprites = [\"block/oak_leaves\", \"block/*_*_leaves\"]\n\
          [[materials]]\nid = 8\nsprites = [\"block/*_leaves\", \"mod:*\"]\n",
@@ -226,24 +246,20 @@ fn material_ids_go_by_the_first_entry_and_may_cut_shadows_whole() {
         [(1, 7), (2, 8), (3, 7), (4, 8)]
     );
 
-    let refused = |rest: &str, needle: &str| {
-        let e = manifest(rest).unwrap_err().to_string();
-        assert!(e.contains(needle), "{e}");
-    };
-    refused("[[materials]]\nid = 0\nsprites = [\"a\"]\n", "1..=65535");
-    refused(
+    refuses_material("[[materials]]\nid = 0\nsprites = [\"a\"]\n", "1..=65535");
+    refuses_material(
         "[[materials]]\nid = 65536\nsprites = [\"a\"]\n",
         "1..=65535",
     );
-    refused(
+    refuses_material(
         "[[materials]]\nid = 1\nsprites = []\n",
         "needs sprites or blocks",
     );
-    refused(
+    refuses_material(
         "[[materials]]\nid = 1\nblocks = [\"oak log\"]\n",
         "has a space",
     );
-    refused(
+    refuses_material(
         "[shadow]\nsolid_materials = [3]\n",
         "no [[materials]] entry",
     );
@@ -802,13 +818,7 @@ fn a_pack_texture_is_declared_for_every_stage_and_decoded() {
 
 #[test]
 fn a_block_takes_the_colour_of_the_first_light_that_names_it() {
-    let manifest = |rest: &str| {
-        Manifest::parse(&format!(
-            "schema = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\napi = \"0.2\"\n\
-             [material]\nfile = \"m.wgsl\"\n{rest}"
-        ))
-    };
-    let m = manifest(
+    let m = material_manifest(
         "[[lights]]\ncolor = [0.2, 0.8, 1.0]\nblocks = [\"soul_*\"]\n\
          [[lights]]\ncolor = [1.0, 0.5, 0.1]\nblocks = [\"*torch\", \"mod:*_*\"]\n",
     )
@@ -818,15 +828,11 @@ fn a_block_takes_the_colour_of_the_first_light_that_names_it() {
     assert_eq!(m.light_of("mod:glow_stick"), Some([1.0, 0.5, 0.1]));
     assert_eq!(m.light_of("mod:glow"), None);
     assert_eq!(m.light_of("minecraft:stone"), None);
-    let refused = |rest: &str, needle: &str| {
-        let e = manifest(rest).unwrap_err().to_string();
-        assert!(e.contains(needle), "{e}");
-    };
-    refused(
+    refuses_material(
         "[[lights]]\ncolor = [5.0, 0.0, 0.0]\nblocks = [\"a\"]\n",
         "0..=4",
     );
-    refused(
+    refuses_material(
         "[[lights]]\ncolor = [1.0, 0.0, 0.0]\nblocks = []\n",
         "needs blocks",
     );

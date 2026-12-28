@@ -6,7 +6,7 @@ offline, creative so the bots can fly), waits for `Done`, lets `horizon-bots` jo
 then measures for a while:
 
 - MSPT (average, P50, P95, P99) from each server's own `/tick query`, asked every 5 seconds on the console:
-  vanilla's ServerTickRateManager numbers, which Horizon reproduces, so both measure themselves the same way;
+  with regions on, these times cover only the global server thread (see region_windows for worker timings).
 - RSS and CPU of the server's whole process tree, once a second; on Linux also its anonymous memory, peak RSS and
   job pool workers (threads named `horizon-worker-*`: how many, and their CPU over the window), Horizon's own memory
   report (`memory` on the engine's control endpoint) and the resident part of the guest-sized thread stacks at the end
@@ -140,6 +140,25 @@ def cpu_seconds(text):
 
 def tree_usage(root):
     """RSS (bytes) and CPU seconds of a process and all its descendants."""
+    if os.name == 'nt':
+        ps_cmd = (
+            f"$root = {root}; "
+            "$procs = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime; "
+            "$byId = @{}; foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p }; "
+            "$tree = New-Object 'System.Collections.Generic.HashSet[int]'; [void]$tree.Add($root); "
+            "$q = New-Object 'System.Collections.Generic.Queue[int]'; $q.Enqueue($root); "
+            "while ($q.Count -gt 0) { $cur = $q.Dequeue(); foreach ($p in $procs) { "
+            "if ([int]$p.ParentProcessId -eq $cur -and $tree.Add([int]$p.ProcessId)) { $q.Enqueue([int]$p.ProcessId) } } }; "
+            "$rss = [double]0; $cpu = [double]0; "
+            "foreach ($id in $tree) { if ($byId.ContainsKey($id)) { $p = $byId[$id]; "
+            "$rss += [double]$p.WorkingSetSize; $cpu += ([double]$p.KernelModeTime + [double]$p.UserModeTime) / 1e7 } }; "
+            "Write-Output \"$rss $cpu\""
+        )
+        out = subprocess.run(['powershell', '-NoProfile', '-Command', ps_cmd], capture_output=True, text=True).stdout.strip()
+        parts = out.split()
+        if len(parts) == 2:
+            return int(float(parts[0])), float(parts[1])
+        return 0, 0.0
     out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,rss=,time='], capture_output=True, text=True).stdout
     rows = {}
     for line in out.splitlines():
@@ -232,6 +251,8 @@ GUEST_STACK = (128 + 8) * 1024 * 1024
 def stack_rss(root):
     """The guest-sized thread stacks of the tree (horizon_guest_stack, 136 MiB reserved each) from
     /proc/<pid>/smaps: how many, and the bytes of them resident. Linux only, else None."""
+    if not Path('/proc/self/smaps').exists():
+        return None
     count = rss = 0
     for pid in tree_pids(root):
         try:
@@ -334,6 +355,10 @@ def seconds_to_98pct_unique(samples, bots):
     return next((s['t'] - first for s in online if s['unique'] >= 0.98 * plateau), None)
 
 
+# What horizon-server logs before it kills a game that does not stop (crates/horizon-server/src/supervisor.rs).
+KILLED_GAME = 'The game did not stop within'
+
+
 class Server:
     """A server with its console on stdin and its output collected."""
 
@@ -349,7 +374,8 @@ class Server:
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                         encoding='utf-8', errors='replace',
                                         env=lab.game_env(env))
-        threading.Thread(target=self._read, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
 
     def _read(self):
         for line in self.process.stdout:
@@ -391,14 +417,22 @@ class Server:
         self.process.stdin.flush()
 
     def stop(self):
+        """Stops the server; whether it, or the game it supervises, had to be killed for that (or still holds the
+        output, so nobody can tell)."""
+        killed = False
         if self.process.poll() is None:
             try:
                 self.console('stop')
                 self.process.wait(timeout=180)
             except (BrokenPipeError, subprocess.TimeoutExpired):
+                killed = True
                 self.process.kill()
                 self.process.wait()
+        # The last lines can still be on their way after the process has ended.
+        self.reader.join(timeout=10)
+        unread = self.reader.is_alive()
         self.log.close()
+        return killed or unread or any(KILLED_GAME in line for line in self.since(0))
 
 
 # The line every server logs once it is up: vanilla, Fabric and Horizon `[time] [Server thread/INFO]: Done (`,
@@ -1430,7 +1464,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
     except Exception as e:  # a failed run is reported, and the next one still runs
         result['error'] = str(e)
     finally:
-        server.stop()
+        if server.stop():
+            result['killed'] = True
         if args.world:
             shutil.rmtree(directory / 'world', ignore_errors=True)
     return result
@@ -1513,10 +1548,9 @@ def region_pairs(runs):
         elif not work([off, on])[0]['equal']:
             row['excluded'] = 'unequal chunk throughput'
         else:
-            for key, getter in [('cpu', lambda r: r['cpu_percent']), ('rss', lambda r: r['rss_mb']['mean']),
-                                ('mspt', lambda r: r['mspt']['average']), ('p95', lambda r: r['mspt']['p95']),
-                                ('p99', lambda r: r['mspt']['p99'])]:
-                before, after = getter(off), getter(on)
+            # Only process-wide costs cover the same work with and without region workers.
+            for key, before, after in [('cpu', off['cpu_percent'], on['cpu_percent']),
+                                       ('rss', off['rss_mb']['mean'], on['rss_mb']['mean'])]:
                 if before and after is not None:
                     row[key + '_change_pct'] = round(100 * (after / before - 1), 2)
     return rows
@@ -1711,7 +1745,7 @@ def main():
     path = args.out or out / 'report.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + '\n')
-    print(f'\n{"server":20} {"pass":8} {"bots":>4} {"start s":>8} {"MSPT":>6} {"P95":>6} {"P99":>6} {"RSS MB":>7} '
+    print(f'\n{"server":20} {"pass":8} {"bots":>4} {"start s":>8} {"scope":6} {"MSPT":>6} {"P95":>6} {"P99":>6} {"RSS MB":>7} '
           f'{"CPU %":>6} {"chunks/s":>8} {"/bot":>6} {"resent":>6} {"pulled":>6} {"joined":>6} {"join ms":>7}')
     for r in runs:
         if 'error' in r:
@@ -1719,7 +1753,8 @@ def main():
             continue
         # A mixed pass: every bot's.
         per_bot = r['chunks_per_bot'].get(r['behaviour']) or round((r['chunks_total'] or 0) / max(r['bots'], 1))
-        print(f'{r["server"]:20} {r["behaviour"]:8} {r["bots"]:>4} {r["start_seconds"]:>8} {r["mspt"]["average"]!s:>6} '
+        scope = 'global' if r.get('mspt_scope') == 'global_server_thread' else 'server'
+        print(f'{r["server"]:20} {r["behaviour"]:8} {r["bots"]:>4} {r["start_seconds"]:>8} {scope:6} {r["mspt"]["average"]!s:>6} '
               f'{r["mspt"]["p95"]!s:>6} {r["mspt"]["p99"]!s:>6} {r["rss_mb"]["mean"]!s:>7} {r["cpu_percent"]!s:>6} '
               f'{r["chunks_per_second"]!s:>8} {per_bot!s:>6} {r["resent"]!s:>6} {r["pulled_back"]!s:>6} '
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')

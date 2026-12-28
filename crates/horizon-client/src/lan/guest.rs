@@ -423,6 +423,9 @@ pub struct Guest {
     pub vehicle_order: i64,
     /// `ServerGamePacketListenerImpl.lastGoodX/Y/Z` of the vehicle it controls.
     pub vehicle_good: Option<[f64; 3]>,
+    /// `lastVehicle` and `vehicleFirstGoodX/Y/Z`: the vehicle it controlled at this server tick and
+    /// where that was, which every move until the next tick is measured from for the speed limit.
+    pub vehicle_first_good: Option<(u32, [f64; 3])>,
     pub sprinting: bool,
     pub fall_flying: bool,
     pub sleeping: bool,
@@ -782,6 +785,10 @@ pub struct Guest {
     pub moves: Vec<GuestMove>,
     /// Whether the guest was on the ground before the first of `moves`.
     pub moves_from_ground: bool,
+    /// The bursts that reached the guest's body after `moves`, which vanilla has checked by then
+    /// (`handlePlayerPositionChange`): whether each was a wind charge's, and where. They count
+    /// once the moves are checked.
+    pub bursts_after_moves: Vec<(bool, Vec3)>,
     pub(super) moves_origin: MoveOrigin,
     pub(super) movement_boundary: Option<(MoveBoundary, [f64; 3])>,
     /// `ServerPlayer.lastKnownClientMovement`: the last move accepted from
@@ -1184,6 +1191,7 @@ impl Guest {
             vehicle: None,
             vehicle_order: 0,
             vehicle_good: None,
+            vehicle_first_good: None,
             sprinting: false,
             fall_flying: false,
             sleeping: false,
@@ -1335,6 +1343,7 @@ impl Guest {
             ticks: 0,
             moves: Vec::new(),
             moves_from_ground: false,
+            bursts_after_moves: Vec::new(),
             moves_origin: MoveOrigin::default(),
             movement_boundary: None,
             known_movement: [0.0; 3],
@@ -1670,7 +1679,7 @@ impl Guest {
     }
     /// `Entity.stopRiding`: out of the vehicle it rode.
     pub fn stop_riding(&mut self) {
-        (self.vehicle, self.vehicle_good) = (None, None);
+        (self.vehicle, self.vehicle_good, self.vehicle_first_good) = (None, None, None);
     }
     /// The body remains paired while alive, or until its twentieth death tick.
     pub fn body_present(&self) -> bool {
@@ -1902,6 +1911,7 @@ impl Guest {
             self.death_canceled = false;
             self.death_time = 0;
         }
+        self.bursts_after_moves.clear();
         let mut m = self.motion.take()?;
         self.carried_attributes = Some(m.carried_attributes(restore_all));
         if restore_all {
@@ -4848,8 +4858,6 @@ mod tests {
     #[test]
     fn told_selected_records_the_predicted_drop() {
         use crate::lan::PlayerSender;
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicI32;
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut guest = Guest::new(
             Joined {

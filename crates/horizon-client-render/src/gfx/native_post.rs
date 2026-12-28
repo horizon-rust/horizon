@@ -460,7 +460,7 @@ pub struct NativeFrame {
     reflection_sampler: wgpu::Sampler,
     /// The shadow map the stages read, and the camera that draws it when the pack asks for one.
     pub shadow_map: super::native_shadow::ShadowMap,
-    shadow_camera: Option<horizon_shaders::Shadow>,
+    pub(super) shadow_camera: Option<horizon_shaders::Shadow>,
     /// `[sky] sun_path_rotation`, degrees: the tilt of the sun's and moon's path.
     sun_path_rotation: f32,
     /// This frame's `shadow_view_proj` (`write`), the Shadow Cache's key.
@@ -2938,7 +2938,6 @@ mod tests {
     /// and without it the path stays overhead, in the X-Y plane.
     #[test]
     fn sun_path_rotation_tilts_the_sun_and_moon_with_the_shadow_light() {
-        use glam::Vec3;
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         frame.sky.sun_angle = 20.0;
@@ -2986,7 +2985,6 @@ mod tests {
     /// the sun) at noon of day 4, and by night the shadow camera and light follow that moon.
     #[test]
     fn a_moon_period_moves_the_moon_and_the_night_light_with_it() {
-        use glam::Vec3;
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         let shadow = crate::gfx::native_shadow::camera(&Default::default());
@@ -4679,7 +4677,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
     /// drawn with another jitter that moved the edge a pixel, comes out blended with it.
     #[test]
     fn a_pack_without_a_chain_shows_the_world_through_taa() {
-        use glam::{DVec3, Mat4};
+        use glam::DVec3;
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device(true) else {
             eprintln!("TAA under a pack GPU skipped: no test device");
@@ -4829,7 +4827,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         world_post: &mut crate::gfx::world_post::Post,
         pixels: &[u8],
     ) -> (Vec<u8>, wgpu::TextureView) {
-        use glam::{DVec3, Mat4};
+        use glam::DVec3;
         const WINDOW: u32 = 8;
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let window = [WINDOW, WINDOW];
@@ -5016,6 +5014,41 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         assert_eq!(fields(&native.next_inputs(&frame, [4, 4], SDR)).0, 0);
     }
 
+    fn read_test_row(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        width: u32,
+    ) -> wgpu::Buffer {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        buffer
+    }
+
     /// On the layered HDR frame a pack's light is tone mapped once: by Horizon's curve,
     /// the one HDR without a pack uses, when the pack has no `[tonemap]`, else by the pack's
     /// alone, held to the headroom. In SDR Horizon's is a clip at white. An HDR output switched
@@ -5092,7 +5125,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 display = display.retargeted(&device, &queue, ScRgb);
                 display = display.retargeted(&device, &queue, Pq);
             }
-            let screen = display.frame(&device, [4, 4]);
+            let mut screen = display.frame(&device, [4, 4]);
             let usage =
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let color = texture(&device, format, usage);
@@ -5129,33 +5162,11 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             // The renderer's rule, then its curve, as it runs them after the pack's chain.
             if crate::gfx::horizon_tone_curve(hdr, true, post.tonemaps()) {
                 display.begin(&queue, true);
-                display.tonemap(&mut encoder, None);
+                if let Some((tonemapped, _)) = display.tonemap(&mut encoder, None) {
+                    screen = tonemapped;
+                }
             }
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 256,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                screen.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let buffer = read_test_row(&device, &queue, encoder, &screen, 1);
             let bytes = buffer.get_mapped_range(..).unwrap();
             half::f16::from_le_bytes([bytes[0], bytes[1]])
                 .to_f32()
@@ -5243,31 +5254,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 &src_view,
                 &dst_view,
             );
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 256,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                dst.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 2,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let buffer = read_test_row(&device, &queue, encoder, &dst, 2);
             let bytes = buffer.get_mapped_range(..).unwrap();
             std::array::from_fn(|i| {
                 half::f16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]).to_f32()
@@ -5366,31 +5353,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 pass.set_pipeline(&pipeline);
                 pass.draw(0..3, 0..1);
             }
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 256,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                target.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let buffer = read_test_row(&device, &queue, encoder, &target, 1);
             let bytes = buffer.get_mapped_range(..).unwrap();
             [bytes[0], bytes[1], bytes[2], bytes[3]]
         };

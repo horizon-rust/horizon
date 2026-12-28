@@ -588,6 +588,7 @@ impl Spares {
         let dormant = game.streaming.dormant();
         let old_streaming = std::mem::replace(&mut game.streaming, dormant);
         drop_off_thread(old_streaming);
+        game.release_region_layout();
         if let Some(host) = game.lan.as_mut() {
             host.hub.reset_region_shell();
             host.hub.abandoned = None;
@@ -1375,7 +1376,7 @@ impl Game<'_> {
     /// (copied again when they change: `/gamerule`, `/difficulty`, `/reload`).
     pub(super) fn copy_world_settings_from(&mut self, from: &Game<'_>) {
         self.level.clone_from(&from.level);
-        self.level_shapes = from.level_shapes;
+        self.level_shapes.clone_from(&from.level_shapes);
         self.world_root.clone_from(&from.world_root);
         // The level's save folder: the region saves the chunks and entities it unloads itself.
         self.save = Arc::clone(&from.save);
@@ -1849,6 +1850,11 @@ impl Game<'_> {
         w: &mut Game<'_>,
         chunks: &[ChunkPos],
     ) -> horizon_client::random_sequences::RandomSequences {
+        // Complete a deferred routine save while the region still owns all of its chunks,
+        // entities, players, and pending portal arrivals (before landing resets its save state).
+        if !self.regions.worker {
+            w.flush_pending_save_for_landing();
+        }
         // What the region remembers of entities that died there dies with them, before it is handed back: a
         // stale record would outlive its id and be inherited by whichever entity reuses it.
         w.prune_entity_memory();
@@ -2041,7 +2047,7 @@ impl Game<'_> {
 /// `HORIZON_REGIONS=1` (`[regions] enabled = true` in `server.toml` sets it; `0` or unset is off), so the generic
 /// parallel tick setting never splits a world. It also needs the parallel tick on (`HORIZON_PARALLEL_TICK=0`
 /// keeps every tick serial) and `HORIZON_REGION_THREADS=0` turns it off.
-fn region_threads_on() -> bool {
+pub(super) fn region_threads_on() -> bool {
     #[cfg(test)]
     if tests::REGIONS_FORCED.with(std::cell::Cell::get) {
         return true;
@@ -2070,6 +2076,8 @@ impl Game<'_> {
         self.take_in_level_owned();
         // Entities regions handed to this level while another was in place, and its mobs' far references.
         self.adopt_waiting_parcels();
+        // Retry any landed region save obligation or crossed-entity resave that failed earlier.
+        self.retry_pending_landed_saves();
         self.resolve_far_refs();
         // The global tick: what the regions sent since, applied to the level before it ticks.
         if region_threads_on() {
@@ -2438,7 +2446,11 @@ impl Game<'_> {
             }
             if save.0 > slot.save_sent {
                 slot.save_sent = save.0;
-                slot.post(move |w| w.take_save_ask(save));
+                slot.post(move |w| {
+                    if w.regions.saves.needs_ask(save) {
+                        w.take_save_ask(save);
+                    }
+                });
             }
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut away_out)
                 .into_iter()
@@ -2470,8 +2482,10 @@ impl Game<'_> {
             if first || std::mem::take(&mut slot.fresh) {
                 w.copy_tick_settings_from(self);
             }
-            w.take_save_ask(save);
-            slot.save_sent = save.0;
+            if save.0 > slot.save_sent {
+                w.take_save_ask(save);
+                slot.save_sent = save.0;
+            }
             w.refill_entity_ids(&pool);
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
@@ -2498,7 +2512,9 @@ impl Game<'_> {
         for slot in set.games.iter_mut().filter(|s| s.fresh && s.game.is_some()) {
             if let Some(w) = slot.game.as_deref_mut() {
                 w.copy_tick_settings_from(self);
-                w.take_save_ask(save);
+                if w.regions.saves.needs_ask(save) {
+                    w.take_save_ask(save);
+                }
                 sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
                 // What split off with it may be ground a join waits on.
                 self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
@@ -2549,7 +2565,7 @@ impl Game<'_> {
         }
     }
 
-    /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_missing`) that `shared`'s regions own.
+    /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_to_load`) that `shared`'s regions own.
     fn join_area_in_regions(&self, shared: &SetShared) -> FxHashSet<(i32, i32)> {
         if self.dim != super::Dim::Overworld {
             return FxHashSet::default();
@@ -2640,6 +2656,15 @@ impl Game<'_> {
         }
     }
 
+    /// A spare or abandoned game no longer reads its world's layout. Both the simulation
+    /// and its packet encoder's hub would otherwise keep the old snapshot alive.
+    fn release_region_layout(&mut self) {
+        self.level_shapes = horizon_client::chunk::LevelShapes::VANILLA;
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.config.levels = horizon_client::chunk::LevelShapes::VANILLA;
+        }
+    }
+
     /// Region `k` of `set`, let go by the watchdog, alone: its players are disconnected (not saved: their files
     /// are as the last save left them) and the others told they left; its sections are freed, so its chunks and
     /// entities are read again from disk by whichever game needs them next. `game` is its game as its failed tick
@@ -2698,6 +2723,7 @@ impl Game<'_> {
                 if let Some(shell) = w.lan.as_mut() {
                     kicked = shell.hub.drop_all_unsaved(&reason);
                 }
+                w.release_region_layout();
                 // It may hold anything half done: it is not dropped (a drop may write), only forgotten.
                 std::mem::forget(w);
             }
@@ -3357,6 +3383,7 @@ impl Game<'_> {
         self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::ArmorStands)?;
         let late_stands = self.late_armor_stand_joins();
+        self.ordered.hold_after_late_stands(&late_stands);
         self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))?;
         self.tick_cushions();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
@@ -3398,13 +3425,32 @@ impl Game<'_> {
         if self.region_abandoned() {
             return Ok(());
         }
-        if !late_stands.is_empty() {
-            let born = self.ordered.born;
-            let moved =
-                self.tick_armor_stands_if(|a| late_stands.contains(&a.join) && a.join < born)?;
-            if !moved.is_empty() {
-                self.position_stand_riders(&moved);
-            }
+        let late_cut = self.ordered.late_stand_cut();
+        let mut late_joins: Vec<_> = late_stands.iter().copied().collect();
+        late_joins.sort_unstable();
+        let born = self.ordered.born;
+        let mut moved_stands = Vec::new();
+        for join in late_joins {
+            let cut = join.min(self.ordered.general_min());
+            self.ordered_before_cut(cut)?;
+            let moved = self.tick_armor_stands_if(|a| a.join == join && a.join < born)?;
+            moved_stands.extend(moved);
+        }
+        if !moved_stands.is_empty() {
+            self.position_stand_riders(&moved_stands);
+        }
+        if late_cut < horizon_client::join_seq::JoinSeq::MAX {
+            let late_projectile_min = self
+                .creatures
+                .projectiles
+                .iter()
+                .filter(|p| p.join >= late_cut)
+                .map(|p| p.join)
+                .min()
+                .unwrap_or(horizon_client::join_seq::JoinSeq::MAX);
+            let cut = late_projectile_min.min(self.ordered.general_min());
+            self.ordered_before_cut(cut)?;
+            self.tick_projectiles_until(late_cut, horizon_client::join_seq::JoinSeq::MAX, false)?;
         }
         self.native_leaves_flush();
         self.recheck_golem_openers();
@@ -3467,6 +3513,7 @@ impl Game<'_> {
         // The bells' and conduits' server tickers, then hurt teleports (e.g. conduit hurting an enderman).
         self.tick_block_entity_servers();
         self.settle_hurt_teleports()?;
+        self.take_vehicle_baselines();
         lap(Phase::BlockEntities);
         steps.lap("region_block_entities");
         if self.region_abandoned() {
@@ -4694,46 +4741,7 @@ impl Game<'_> {
         );
         let (chunks_ref, seeds_ref, tick_seeds_ref) = (&chunks, &seeds, &tick_seeds);
         let scope_ref = scope.as_deref();
-        let mut mobs = Vec::new();
-        let mut dropped = Vec::new();
-        let mut orbs = Vec::new();
-        let mut projectiles = Vec::new();
-        let mut falling = Vec::new();
-        let mut paintings = Vec::new();
-        let mut item_frames = Vec::new();
-        let mut armor_stands = Vec::new();
-        let mut cushions = Vec::new();
-        let mut others = Vec::new();
-        let mut general = Vec::new();
-        let mut boats = Vec::new();
-        let mut carts = Vec::new();
-        let mut bolts = Vec::new();
-        let mut crystals = Vec::new();
-        let mut dragons = Vec::new();
-        let mut breath_clouds = Vec::new();
-        let mut tridents = Vec::new();
-        let mut rockets = Vec::new();
-        let mut ominous_spawners = Vec::new();
-        let mut tnts = Vec::new();
-        let mut hoppers = Vec::new();
-        let mut jukebox_sounds = Vec::new();
-        let mut lid_openers = Vec::new();
-        let mut knot_ids = Vec::new();
-        let mut scanned = Vec::new();
-        let mut lectern_pulses: Vec<Vec<((i32, i32, i32), i32)>> = Vec::new();
-        let mut chests = Vec::new();
-        let mut books = Vec::new();
-        let mut shulkers = Vec::new();
-        let mut bells = Vec::new();
-        let mut conduits = Vec::new();
-        let mut skulls = Vec::new();
-        let mut pots = Vec::new();
-        let mut gateway_servers = Vec::new();
-        let mut conduit_servers = Vec::new();
-        // The entities are sorted meanwhile on this thread, and the sections on a third. The lists above are
-        // assigned inside the scope: a scope's closure cannot initialise a variable declared outside it.
-        #[allow(unused_assignments)]
-        let (worlds, ticks, sections) = std::thread::scope(|scope| {
+        let parts = std::thread::scope(|scope| {
             let worlds =
                 Transfer::start(scope, move || world.lend(n, of_chunk, seeds_ref, scope_ref));
             let ticks = Transfer::start(scope, move || {
@@ -4743,28 +4751,29 @@ impl Game<'_> {
             let v3 = |p: &horizon_core::geometry::Vec3| (p.x, p.z);
             let a3 = |p: &[f64; 3]| (p[0], p[2]);
             let b3 = |p: &[i32; 3]| (f64::from(p[0]), f64::from(p[2]));
-            mobs = split_list(&mut self.mobs, regions, |m| v3(&m.position));
-            dropped = split_list(&mut self.dropped, regions, |d| v3(&d.position));
-            orbs = split_list(&mut self.orbs, regions, |o| v3(&o.position));
-            projectiles = split_list(
-                &mut self.creatures.projectiles,
-                regions,
-                |p| v3(&p.position),
-            );
-            falling = split_list(&mut self.falling, regions, |f| v3(&f.position));
-            paintings = split_list(&mut self.paintings, regions, |p| b3(&p.pos));
-            item_frames = split_list(&mut self.item_frames, regions, |f| b3(&f.pos));
-            armor_stands = split_list(&mut self.armor_stands, regions, |s| v3(&s.position));
-            cushions = split_list(&mut self.cushions, regions, |c| v3(&c.position));
-            others = split_resident(&mut self.others, regions, |o| v3(&o.position));
-            general = split_list(&mut self.resident_entities.general.rows, regions, |g| {
+            let mut mobs = split_list(&mut self.mobs, regions, |m| v3(&m.position));
+            let mut dropped = split_list(&mut self.dropped, regions, |d| v3(&d.position));
+            let mut orbs = split_list(&mut self.orbs, regions, |o| v3(&o.position));
+            let mut projectiles =
+                split_list(
+                    &mut self.creatures.projectiles,
+                    regions,
+                    |p| v3(&p.position),
+                );
+            let mut falling = split_list(&mut self.falling, regions, |f| v3(&f.position));
+            let mut paintings = split_list(&mut self.paintings, regions, |p| b3(&p.pos));
+            let mut item_frames = split_list(&mut self.item_frames, regions, |f| b3(&f.pos));
+            let mut armor_stands = split_list(&mut self.armor_stands, regions, |s| v3(&s.position));
+            let mut cushions = split_list(&mut self.cushions, regions, |c| v3(&c.position));
+            let mut others = split_resident(&mut self.others, regions, |o| v3(&o.position));
+            let mut general = split_list(&mut self.resident_entities.general.rows, regions, |g| {
                 v3(&g.position)
             });
-            boats = split_list(&mut self.boats, regions, |b| v3(&b.position));
-            carts = split_list(&mut self.carts, regions, |c| v3(&c.position));
-            bolts = split(&mut self.bolts, regions, |b| a3(&b.at));
-            crystals = split_list(&mut self.crystals, regions, |c| v3(&c.position));
-            dragons = by_region(
+            let mut boats = split_list(&mut self.boats, regions, |b| v3(&b.position));
+            let mut carts = split_list(&mut self.carts, regions, |c| v3(&c.position));
+            let mut bolts = split(&mut self.bolts, regions, |b| a3(&b.at));
+            let mut crystals = split_list(&mut self.crystals, regions, |c| v3(&c.position));
+            let mut dragons = by_region(
                 regions,
                 |d: &super::dragon::Dragon| v3(&d.position),
                 |take| {
@@ -4772,20 +4781,22 @@ impl Game<'_> {
                         .extract_if(|d| Some(d.id) != fight_dragon && take(d))
                 },
             );
-            breath_clouds = split_resident(&mut self.breath_clouds, regions, |b| a3(&b.at));
-            tridents = split_list(&mut self.tridents, regions, |t| v3(&t.position));
-            rockets = split_list(&mut self.rockets, regions, |r| v3(&r.position));
-            ominous_spawners =
+            let mut breath_clouds = split_resident(&mut self.breath_clouds, regions, |b| a3(&b.at));
+            let mut tridents = split_list(&mut self.tridents, regions, |t| v3(&t.position));
+            let mut rockets = split_list(&mut self.rockets, regions, |r| v3(&r.position));
+            let mut ominous_spawners =
                 split_resident(&mut self.ominous_spawners, regions, |o| a3(&o.position));
-            tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
-            hoppers = fx_split(&mut self.hoppers, regions, |p| block_chunk(*p));
-            jukebox_sounds = split_map(&mut self.jukebox_sounds, regions, |p| block_chunk(*p));
-            lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));
-            knot_ids = split_map(&mut self.knot_ids, regions, array_chunk);
-            scanned = self
-                .creaking
-                .split_scanned(n, |key| regions.of_chunk(key), scope_ref);
-            lectern_pulses = (0..n).map(|_| Vec::new()).collect();
+            let mut tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
+            let mut hoppers = fx_split(&mut self.hoppers, regions, |p| block_chunk(*p));
+            let mut jukebox_sounds =
+                split_map(&mut self.jukebox_sounds, regions, |p| block_chunk(*p));
+            let mut lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));
+            let mut knot_ids = split_map(&mut self.knot_ids, regions, array_chunk);
+            let mut scanned =
+                self.creaking
+                    .split_scanned(n, |key| regions.of_chunk(key), scope_ref);
+            let mut lectern_pulses: Vec<Vec<((i32, i32, i32), i32)>> =
+                (0..n).map(|_| Vec::new()).collect();
             self.lectern_pulses
                 .retain(|&(p, t)| match regions.of_chunk(block_chunk(p)) {
                     Some(r) => {
@@ -4795,73 +4806,74 @@ impl Game<'_> {
                     None => true,
                 });
             let a = &mut self.be_anims;
-            chests = fx_split(&mut a.chests, regions, array_chunk);
-            books = fx_split(&mut a.books, regions, array_chunk);
-            shulkers = fx_split(&mut a.shulkers, regions, array_chunk);
-            bells = fx_split(&mut a.bells, regions, array_chunk);
-            conduits = fx_split(&mut a.conduits, regions, array_chunk);
-            skulls = fx_split(&mut a.skulls, regions, array_chunk);
-            pots = fx_split(&mut a.pots, regions, array_chunk);
-            gateway_servers = fx_split(&mut a.gateway_servers, regions, array_chunk);
-            conduit_servers = fx_split(&mut a.conduit_servers, regions, array_chunk);
-            match (worlds.join(), ticks.join(), sections.join()) {
+            let mut chests = fx_split(&mut a.chests, regions, array_chunk);
+            let mut books = fx_split(&mut a.books, regions, array_chunk);
+            let mut shulkers = fx_split(&mut a.shulkers, regions, array_chunk);
+            let mut bells = fx_split(&mut a.bells, regions, array_chunk);
+            let mut conduits = fx_split(&mut a.conduits, regions, array_chunk);
+            let mut skulls = fx_split(&mut a.skulls, regions, array_chunk);
+            let mut pots = fx_split(&mut a.pots, regions, array_chunk);
+            let mut gateway_servers = fx_split(&mut a.gateway_servers, regions, array_chunk);
+            let mut conduit_servers = fx_split(&mut a.conduit_servers, regions, array_chunk);
+            let (worlds, ticks, sections) = match (worlds.join(), ticks.join(), sections.join()) {
                 (Ok(w), Ok(t), Ok(s)) => (w, t, s),
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => std::panic::resume_unwind(e),
+            };
+            let mut sequences = self.rand_sequences.split(n + 1);
+            // The level's own sequences stay with the level (the first of the split).
+            self.rand_sequences = sequences.remove(0);
+            let mut parts = Vec::with_capacity(n);
+            for (r, ((world, ticks), sections)) in
+                worlds.into_iter().zip(ticks).zip(sections).enumerate()
+            {
+                parts.push(RegionPart {
+                    world,
+                    ticks,
+                    sections,
+                    sequences: sequences.remove(0),
+                    mobs: std::mem::take(&mut mobs[r]),
+                    dropped: std::mem::take(&mut dropped[r]),
+                    orbs: std::mem::take(&mut orbs[r]),
+                    projectiles: std::mem::take(&mut projectiles[r]),
+                    falling: std::mem::take(&mut falling[r]),
+                    paintings: std::mem::take(&mut paintings[r]),
+                    item_frames: std::mem::take(&mut item_frames[r]),
+                    armor_stands: std::mem::take(&mut armor_stands[r]),
+                    cushions: std::mem::take(&mut cushions[r]),
+                    others: std::mem::take(&mut others[r]),
+                    general: std::mem::take(&mut general[r]),
+                    boats: std::mem::take(&mut boats[r]),
+                    carts: std::mem::take(&mut carts[r]),
+                    bolts: std::mem::take(&mut bolts[r]),
+                    crystals: std::mem::take(&mut crystals[r]),
+                    dragons: std::mem::take(&mut dragons[r]),
+                    breath_clouds: std::mem::take(&mut breath_clouds[r]),
+                    tridents: std::mem::take(&mut tridents[r]),
+                    rockets: std::mem::take(&mut rockets[r]),
+                    ominous_spawners: std::mem::take(&mut ominous_spawners[r]),
+                    tnts: std::mem::take(&mut tnts[r]),
+                    hoppers: std::mem::take(&mut hoppers[r]),
+                    jukebox_sounds: std::mem::take(&mut jukebox_sounds[r]),
+                    lid_openers: std::mem::take(&mut lid_openers[r]),
+                    knot_ids: std::mem::take(&mut knot_ids[r]),
+                    lectern_pulses: std::mem::take(&mut lectern_pulses[r]),
+                    scanned: std::mem::take(&mut scanned[r]),
+                    anims: horizon_client::block_entity_anim::BlockEntityAnims {
+                        chests: std::mem::take(&mut chests[r]),
+                        books: std::mem::take(&mut books[r]),
+                        shulkers: std::mem::take(&mut shulkers[r]),
+                        bells: std::mem::take(&mut bells[r]),
+                        conduits: std::mem::take(&mut conduits[r]),
+                        skulls: std::mem::take(&mut skulls[r]),
+                        pots: std::mem::take(&mut pots[r]),
+                        gateway_servers: std::mem::take(&mut gateway_servers[r]),
+                        conduit_servers: std::mem::take(&mut conduit_servers[r]),
+                        ..Default::default()
+                    },
+                });
             }
+            parts
         });
-        let mut sequences = self.rand_sequences.split(n + 1);
-        // The level's own sequences stay with the level (the first of the split).
-        self.rand_sequences = sequences.remove(0);
-        let mut parts = Vec::with_capacity(n);
-        for (r, ((world, ticks), sections)) in
-            worlds.into_iter().zip(ticks).zip(sections).enumerate()
-        {
-            parts.push(RegionPart {
-                world,
-                ticks,
-                sections,
-                sequences: sequences.remove(0),
-                mobs: std::mem::take(&mut mobs[r]),
-                dropped: std::mem::take(&mut dropped[r]),
-                orbs: std::mem::take(&mut orbs[r]),
-                projectiles: std::mem::take(&mut projectiles[r]),
-                falling: std::mem::take(&mut falling[r]),
-                paintings: std::mem::take(&mut paintings[r]),
-                item_frames: std::mem::take(&mut item_frames[r]),
-                armor_stands: std::mem::take(&mut armor_stands[r]),
-                cushions: std::mem::take(&mut cushions[r]),
-                others: std::mem::take(&mut others[r]),
-                general: std::mem::take(&mut general[r]),
-                boats: std::mem::take(&mut boats[r]),
-                carts: std::mem::take(&mut carts[r]),
-                bolts: std::mem::take(&mut bolts[r]),
-                crystals: std::mem::take(&mut crystals[r]),
-                dragons: std::mem::take(&mut dragons[r]),
-                breath_clouds: std::mem::take(&mut breath_clouds[r]),
-                tridents: std::mem::take(&mut tridents[r]),
-                rockets: std::mem::take(&mut rockets[r]),
-                ominous_spawners: std::mem::take(&mut ominous_spawners[r]),
-                tnts: std::mem::take(&mut tnts[r]),
-                hoppers: std::mem::take(&mut hoppers[r]),
-                jukebox_sounds: std::mem::take(&mut jukebox_sounds[r]),
-                lid_openers: std::mem::take(&mut lid_openers[r]),
-                knot_ids: std::mem::take(&mut knot_ids[r]),
-                lectern_pulses: std::mem::take(&mut lectern_pulses[r]),
-                scanned: std::mem::take(&mut scanned[r]),
-                anims: horizon_client::block_entity_anim::BlockEntityAnims {
-                    chests: std::mem::take(&mut chests[r]),
-                    books: std::mem::take(&mut books[r]),
-                    shulkers: std::mem::take(&mut shulkers[r]),
-                    bells: std::mem::take(&mut bells[r]),
-                    conduits: std::mem::take(&mut conduits[r]),
-                    skulls: std::mem::take(&mut skulls[r]),
-                    pots: std::mem::take(&mut pots[r]),
-                    gateway_servers: std::mem::take(&mut gateway_servers[r]),
-                    conduit_servers: std::mem::take(&mut conduit_servers[r]),
-                    ..Default::default()
-                },
-            });
-        }
         LevelSplit { parts, chunks }
     }
 }
@@ -5154,6 +5166,7 @@ mod idle_kick_tests;
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use horizon_core::geometry::Vec3;
 
     thread_local! {
         /// A test that ticks a whole server by regions turns them on for its own thread: the environment
@@ -5381,7 +5394,6 @@ pub(super) mod tests {
         far_chunk: i32,
         test: impl FnOnce(&mut Game<'_>, Box<Game<'static>>, Arc<SetShared>, Arc<Spares>),
     ) {
-        use horizon_core::geometry::Vec3;
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let far = f64::from(far_chunk * 16);
             game.lan
@@ -7553,7 +7565,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn worker_region_resolves_end_gateway_travel_and_arrivals() {
-        use horizon_core::geometry::Vec3;
         with_worker_region(Dim::End, |game, _| {
             let gateway = game
                 .pack
@@ -7633,7 +7644,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn worker_region_ticks_knots_eyes_general_and_spares_give_clears_state() {
-        use horizon_core::geometry::Vec3;
         struct RegionTestMod(Arc<AtomicU32>);
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for RegionTestMod {
@@ -7906,8 +7916,6 @@ pub(super) mod tests {
     fn spares_give_caps_pool_and_clears_recycled_state() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             crate::game::native_guest_turn_tests::with_guests(|game| {
-                use horizon_core::geometry::Vec3;
-
                 let spares = Spares::default();
                 let mut spare = spare_game(game);
 
@@ -7915,6 +7923,14 @@ pub(super) mod tests {
                 let chunk = Arc::new(horizon_client::chunk::Chunk::empty(3, 4));
                 spare.world.chunks.insert((3, 4), Arc::clone(&chunk));
                 let mut shell = game.lan.as_ref().unwrap().region_shell();
+                let pocket = horizon_client::chunk::ExtraLevel {
+                    id: "test:pocket",
+                    dimension_type: "minecraft:overworld",
+                    shape: horizon_client::chunk::LevelShape::OVERWORLD,
+                };
+                spare.level_shapes.set_extra(&[pocket]);
+                shell.hub.config.levels.clone_from(&spare.level_shapes);
+                shell.hub.set_dimension(pocket.id);
                 shell.hub.encoder.set_zones(vec![(-128, -128, 128, 128)]);
                 let _ = shell.hub.encoder.body_in(&chunk, &spare.world);
                 assert!(
@@ -7954,6 +7970,8 @@ pub(super) mod tests {
                 assert!(reused.streaming.paused, "dormant streamer is paused");
                 assert!(reused.streaming.own.is_none());
                 let reused_lan = reused.lan.as_ref().expect("region shell retained");
+                assert!(reused.level_shapes.extra().is_empty());
+                assert!(reused_lan.hub.config.levels.extra().is_empty());
                 assert_eq!(
                     reused_lan.hub.encoder.cache_census(),
                     [(0, 0), (0, 0)],
@@ -7987,6 +8005,26 @@ pub(super) mod tests {
                     "rebound owners still emit residency events after reset"
                 );
 
+                // Reopen the same id with a different shape. The recycled encoder must now
+                // send the new number of sections, even though the dimension name matches.
+                game.level_shapes
+                    .set_extra(&[horizon_client::chunk::ExtraLevel {
+                        dimension_type: "minecraft:the_nether",
+                        shape: horizon_client::chunk::LevelShape::NETHER,
+                        ..pocket
+                    }]);
+                reused.copy_world_settings_from(game);
+                let host = game.lan.as_mut().unwrap();
+                host.hub.config.levels.clone_from(&game.level_shapes);
+                host.hub.set_dimension(pocket.id);
+                let shell = reused.lan.as_mut().unwrap();
+                host.lend_region(shell, &[], &[], game.dim, Vec::new());
+                assert_eq!(shell.hub.config.levels, reused.level_shapes);
+                assert_eq!(
+                    shell.hub.encoder.body_alone(&chunk),
+                    host.hub.encoder.body_alone(&chunk)
+                );
+
                 // Giving more than MAX_SPARES caps retained shells at MAX_SPARES when idle,
                 // while an initial split demand above MAX_SPARES can stage the extra games.
                 spares.give(reused);
@@ -8009,8 +8047,6 @@ pub(super) mod tests {
     fn worker_region_tick_drains_residency_journal_and_maintains_encoder_cache() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, _spare, _shared, _spares| {
-                use horizon_core::geometry::Vec3;
-
                 let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
                 let producer = a.resident_entities.table.borrow().producer();
                 for id in 900..910 {
@@ -8208,7 +8244,7 @@ pub(super) mod tests {
         use crate::game::native_sound_refs::tests::packets;
         use horizon_client::lan::PlayerSender;
         use horizon_protocol::packets::play::Clientbound;
-        use std::sync::{atomic::AtomicUsize, mpsc};
+        use std::sync::mpsc;
 
         fn overlays(rx: &mpsc::Receiver<horizon_client::lan::Out>) -> usize {
             packets(rx)
@@ -8593,7 +8629,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn region_handoff_preserves_join_lifecycle_dragon_live_and_gateway_arrivals() {
-        use horizon_core::geometry::Vec3;
         use std::sync::Mutex;
 
         struct LifecycleMod {
@@ -8790,7 +8825,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn dragons_cross_regions_by_where_they_stand() {
         use crate::game::dragon::Dragon;
-        use horizon_core::geometry::Vec3;
 
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, _shared, spares| {
@@ -8843,7 +8877,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn worker_region_ticks_higher_block_entities_and_defers_mid_pass_spawns() {
         use horizon_client::projectiles::{Projectile, ProjectileKind};
-        use horizon_core::geometry::Vec3;
 
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, _shared, spares| {
@@ -8946,7 +8979,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn general_row_indexed_attachments_rebind_across_lend_parcel_and_return() {
-        use horizon_core::geometry::Vec3;
         use mod_api::{AttachmentQueries, AttachmentType, Holder};
 
         static TAG: AttachmentType<i32> = AttachmentType {
@@ -9106,7 +9138,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn worker_region_routes_foreign_end_gateway_arrival_to_server_or_owner() {
-        use horizon_core::geometry::Vec3;
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, _shared, spares| {
                 spares.give(spare);
@@ -9223,7 +9254,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn unsaved_distant_end_gateway_find_resolves_across_owner_and_updates_source() {
-        use horizon_core::geometry::Vec3;
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, _spare, shared, _spares| {
                 a.dim = Dim::End;
@@ -9385,7 +9415,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn region_worker_thread_installs_block_state_tls_and_fires_block_hooks() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
 
         const PROTECTED: [i32; 3] = [2, 64, 2];

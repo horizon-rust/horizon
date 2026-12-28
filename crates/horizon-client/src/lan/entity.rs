@@ -219,12 +219,14 @@ pub struct States {
     /// None until the slot resolves; every `i32` (including `i32::MIN`) is a
     /// valid entity id.
     resolved: Vec<Option<(i32, u128)>>,
+    drops: drop_stacks::Sources,
     slack: Slack,
 }
 
 impl States {
     /// Start a new tick's states.
     pub fn clear(&mut self) {
+        self.drops.next_tick();
         if self.slack.due(self.len, self.list.len()) {
             self.shrink_to_fit();
         }
@@ -278,6 +280,7 @@ impl States {
     /// Drops the states past this tick's, which are kept for the next ones to be written over:
     /// after a larger view they are the entities that left with it (#19332).
     pub fn shrink_to_fit(&mut self) {
+        self.drops = Default::default();
         self.list.truncate(self.len);
         self.list.shrink_to_fit();
         self.resolved.truncate(self.len);
@@ -287,6 +290,8 @@ impl States {
         &self.list[..self.len]
     }
     pub fn as_mut_slice(&mut self) -> &mut [EntityState] {
+        // A caller may replace the stack in any exported drop's metadata.
+        self.drops.forget_exported();
         &mut self.list[..self.len]
     }
 }
@@ -552,15 +557,35 @@ impl ServerEntity {
     }
     /// `new ServerEntity`: the entity as it is when it joins the level.
     fn new(e: &EntityState, kind: Option<i32>, riding: &Riding) -> Self {
-        let (range, interval, track_deltas) = if e.general {
-            tracking::general(&e.kind).unwrap_or((5, 3, true))
-        } else {
-            tracking::settings(&e.kind)
+        Self::new_after(e, kind, riding, None)
+    }
+
+    fn new_after(
+        e: &EntityState,
+        kind: Option<i32>,
+        riding: &Riding,
+        previous: Option<&Self>,
+    ) -> Self {
+        // Consecutive arrivals often share a type (a sheet of falling sand).
+        // Reuse only its interned name and type defaults, never an entity's range override.
+        let (name, (range, interval, track_deltas)) = match previous {
+            Some(s) if s.general == e.general && s.tracked.kind.as_ref() == e.kind => (
+                Arc::clone(&s.tracked.kind),
+                (s.range, s.interval, s.track_deltas),
+            ),
+            _ => {
+                let settings = if e.general {
+                    tracking::general(&e.kind).unwrap_or((5, 3, true))
+                } else {
+                    tracking::settings(&e.kind)
+                };
+                (intern_kind(&e.kind), settings)
+            }
         };
         Self {
             tracked: Arc::new(Tracked {
                 uuid: e.uuid,
-                kind: intern_kind(&e.kind),
+                kind: name,
             }),
             kind: if e.general { None } else { kind },
             range,
@@ -1929,6 +1954,7 @@ impl Entities {
         // The states stamped this tick: when that is all of them, none left.
         let mut stamped = 0;
         self.states.begin();
+        let mut previous_new = None;
         for (index, e) in entities.iter().enumerate() {
             let mut added = false;
             let s = match self.states.meet(e.id) {
@@ -1945,9 +1971,10 @@ impl Entities {
                 None => {
                     added = true;
                     let joined = self.pairing_state(e);
-                    let slot = self
-                        .states
-                        .insert(e.id, ServerEntity::new(joined, kind(&e.kind), riding));
+                    let previous = previous_new.map(|slot| self.states.at(slot));
+                    let state = ServerEntity::new_after(joined, kind(&e.kind), riding, previous);
+                    let slot = self.states.insert(e.id, state);
+                    previous_new = Some(slot);
                     self.states.met_new(e.id, slot);
                     self.states.at_mut(slot)
                 }
@@ -2439,6 +2466,7 @@ impl Entities {
 }
 
 mod cells;
+mod drop_stacks;
 #[cfg(test)]
 mod general_pair_tests;
 #[cfg(test)]

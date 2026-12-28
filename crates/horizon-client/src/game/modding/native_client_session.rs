@@ -1081,6 +1081,19 @@ fn player_skins(skins: &[(u128, String, bool, bool)]) -> mod_api::ClientPlayerSk
 pub(super) mod tests {
     use super::super::native_entity_refs::tests::with_client_game;
     use super::*;
+    use crate::game::Screen;
+    use horizon_client::items::ItemStack;
+
+    fn plain(text: &mod_api::Text) -> String {
+        let own = match &text.content {
+            mod_api::text::TextContent::Literal(words) => words.as_str(),
+            _ => "",
+        };
+        text.children
+            .iter()
+            .map(plain)
+            .fold(own.to_owned(), |all, c| all + &c)
+    }
 
     /// A pre-join server dialog reads with its title, body, typed input
     /// kinds and button labels; no logged-in session is involved in the read.
@@ -1088,16 +1101,6 @@ pub(super) mod tests {
     fn a_server_dialog_reads_with_typed_input_kinds() {
         use horizon_client::dialog::{Body, Button, Control, Dialog, Input, Kind};
         use horizon_client::text::Text as EngineText;
-        fn plain(text: &mod_api::Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
-        }
         let button = |label: &str| Button {
             label: EngineText::literal(label),
             tooltip: None,
@@ -1190,16 +1193,6 @@ pub(super) mod tests {
             ["Zed", "Steve", "Alex", "Bob"],
             "list order, then spectators last"
         );
-        fn plain(text: &mod_api::Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
-        }
         assert_eq!(plain(&list.entries[1].display), "Captain");
         assert_eq!(list.entries[1].latency, 42);
         assert_eq!(list.entries[1].uuid, 1);
@@ -1323,21 +1316,10 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn title_and_boss_bar_reads_follow_what_the_server_sent() {
         use horizon_core::nbt::Tag;
-        use horizon_protocol::packets::play::{self, Clientbound as C};
+        use horizon_protocol::packets::play::Clientbound as C;
 
         fn s(text: &str) -> Tag {
             Tag::String(text.into())
-        }
-
-        fn plain(text: &mod_api::Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
         }
 
         with_client_game(|game| {
@@ -1402,16 +1384,6 @@ pub(super) mod tests {
     #[test]
     fn the_sidebar_reads_as_the_hud_draws_it() {
         use horizon_client::scoreboard::{NumberFormat, RenderType, Scoreboard};
-        fn plain(text: &mod_api::Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
-        }
         let mut board = Scoreboard::default();
         board.add_objective(
             "kills",
@@ -1471,7 +1443,7 @@ pub(super) mod tests {
     fn fishing_hook_read_follows_the_local_players_bobber() {
         use horizon_protocol::{
             entity_data::{Value, serializer},
-            packets::play::{self, Clientbound as C},
+            packets::play::Clientbound as C,
         };
 
         with_client_game(|game| {
@@ -1610,7 +1582,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn lectern_read_follows_the_tracked_block_entity() {
         use horizon_client::containers::{BlockEntity, Lectern};
-        use horizon_client::items::ItemStack;
 
         with_client_game(|game| {
             let pos = BlockPos::new(3, 64, -2);
@@ -1893,8 +1864,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_chest_armor_moves_armor_to_slot_0_with_remote_no_menu() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             // No container open: remote_menu() is (0, "inventory").
@@ -1930,8 +1899,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_chest_armor_refuses_on_creative_screen() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             let stack = ItemStack::new("minecraft:diamond_chestplate", 1);
@@ -1956,7 +1923,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_chest_armor_refuses_with_chest_open() {
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             let stack = ItemStack::new("minecraft:diamond_chestplate", 1);
@@ -2018,7 +1984,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn can_click_menu_slot_refuses_creative_menu() {
-        use crate::game::Screen;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Creative;
@@ -2040,8 +2005,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_inventory_slots_swaps_distinct_items() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Inventory;
@@ -2072,8 +2035,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_inventory_slots_same_item_type_documented() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Inventory;
@@ -2103,8 +2064,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_inventory_slots_refuses_without_screen() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Inventory;
@@ -2256,7 +2215,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn local_equipment_reads_each_slot_from_its_own_place() {
-        use horizon_client::items::ItemStack;
         use horizon_core::equipment_slot::EquipmentSlot as Slot;
         with_client_game(|game| {
             let _server = logged_client(game);
@@ -2290,7 +2248,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn local_chest_armor_and_local_reads_smoke() {
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             assert_eq!(game.local_chest_armor(), None, "empty chest armor slot");

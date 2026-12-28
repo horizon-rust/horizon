@@ -398,7 +398,7 @@ impl Game<'_> {
         let d = [b.x - a.x, b.y - a.y, b.z - a.z];
         let at = Vec3::new(a.x + d[0] * t, a.y + d[1] * t, a.z + d[2] * t);
         // Minecraft yaw: 0 faces +Z, 90 faces -X.
-        self.yaw = (-d[0]).atan2(d[2]).to_degrees() as f32;
+        let yaw = (-d[0]).atan2(d[2]).to_degrees() as f32;
         self.pitch = flight.pitch;
         if let Some(player) = self.player.as_mut() {
             player.position = at;
@@ -408,6 +408,7 @@ impl Game<'_> {
             player.flying = true;
             self.previous_position = at;
         }
+        self.face_yaw(yaw);
         self.notify_export_view_move(at);
         if t >= 1.0
             && let Some(flight) = self.flight.take()
@@ -827,6 +828,16 @@ impl Game<'_> {
                 .ok_or_else(|| format!("missing argument {i} for {}", words[0]))
         };
         let ok = || Ok(Some(json!({ "ok": true })));
+        // Another server's world changes only through its own commands, typed as the
+        // player's; `getblock` and `container` read what this client has of it.
+        if self.integrated.is_none()
+            && self.remote.is_some()
+            && matches!(words.first(), Some(&("setblock" | "fill")))
+        {
+            let command = format!("/{}", words.join(" "));
+            self.chat_as_typed(command, json!({ "ok": true, "sent": true }), true, reply);
+            return Ok(None);
+        }
         if let Some(value) = self.block_command(&words)? {
             return Ok(Some(value));
         }
@@ -1090,16 +1101,11 @@ impl Game<'_> {
                 // `simulation blocks X1 Y1 Z1 X2 Y2 Z2`: the server's own blocks in a box. `blocks` reads this
                 // window's copy, which the server's changes reach in the next tick's broadcast.
                 if words.get(1) == Some(&"blocks") {
-                    let mut c = [0i32; 6];
-                    for (i, v) in c.iter_mut().enumerate() {
+                    let mut corners = [[0; 3]; 2];
+                    for (i, v) in corners.iter_mut().flatten().enumerate() {
                         *v = arg(i + 2)?.parse()?;
                     }
-                    let lo = [0, 1, 2].map(|i| c[i].min(c[i + 3]));
-                    let hi = [0, 1, 2].map(|i| c[i].max(c[i + 3]));
-                    let volume: i64 = (0..3).map(|i| i64::from(hi[i] - lo[i] + 1)).product();
-                    if volume > 32768 {
-                        return Err(format!("{volume} blocks; at most 32768 per request").into());
-                    }
+                    let (lo, hi) = super::agent::block_box(corners[0], corners[1])?;
                     return Ok(Some(if let Some(server) = &self.integrated {
                         server
                             .call(move |g| g.in_owner_level(move |g| g.server_blocks_json(lo, hi)))
@@ -1414,8 +1420,13 @@ impl Game<'_> {
                 ok()
             }
             "look" => {
-                self.yaw = arg(1)?.parse()?;
-                self.pitch = arg(2)?.parse::<f32>()?.clamp(-90.0, 90.0);
+                let yaw: f32 = arg(1)?.parse()?;
+                let pitch: f32 = arg(2)?.parse()?;
+                if !yaw.is_finite() || !pitch.is_finite() {
+                    return Err("look needs a finite yaw and pitch".into());
+                }
+                self.face_yaw(yaw);
+                self.pitch = pitch.clamp(-90.0, 90.0);
                 ok()
             }
             "turn" => {
@@ -1611,8 +1622,8 @@ impl Game<'_> {
                 let text = line.trim_start().strip_prefix("chat").unwrap_or("").trim();
                 if self.remote.is_some() {
                     // As typed into the chat screen: history, then the client chat event.
-                    self.handle_chat_input(text);
-                    return ok();
+                    self.chat_as_typed(text.to_owned(), json!({ "ok": true }), false, reply);
+                    return Ok(None);
                 }
                 self.require_world()?;
                 // As if typed: a client mod's command runs before the line
@@ -1693,7 +1704,7 @@ impl Game<'_> {
                 self.ui.options.show(page);
                 if page == Page::ShaderPacks {
                     self.settings.shader_packs =
-                        horizon_client::shader_pack_list::scan(&Self::shader_packs_dir());
+                        horizon_client::shader_pack_list::list(&Self::shader_packs_dir());
                     self.open_shader_options();
                 }
                 ok()
@@ -2488,16 +2499,11 @@ pub(super) fn title_owns_text(screen: &Screen, title_up: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::event_loop::NoEventLoop;
 
     #[test]
     #[ignore = "daily"]
     fn benchmark_smoke_counts_each_burst_before_the_particle_tick() {
-        struct NoLoop;
-        impl EventLoopCtl for NoLoop {
-            fn exit(&self) {}
-            fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
-        }
-
         crate::game::native_entity_refs::tests::with_client_game(|game| {
             game.options.benchmark = Some("autotune-quick".into());
             game.particles.clear();
@@ -2505,7 +2511,7 @@ mod tests {
             let command =
                 "benchmark-fixture particle campfire_signal_smoke -1100.5 117 -373 3 1 4 96";
             for _ in 0..2 {
-                let response = game.control_command(command, &reply, &NoLoop).unwrap();
+                let response = game.control_command(command, &reply, &NoEventLoop).unwrap();
                 assert_eq!(response, Some(json!({ "queued": 96 })));
                 assert!(game.particles.is_empty(), "nothing has drained the queue");
             }
@@ -2796,16 +2802,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn camera_commands_pose_status_and_turn_off_the_control_camera() {
-        struct NoLoop;
-        impl EventLoopCtl for NoLoop {
-            fn exit(&self) {}
-            fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
-        }
-
         crate::game::native_entity_refs::tests::with_client_game(|game| {
             let (reply, _) = std::sync::mpsc::channel();
             let status = game
-                .control_command("camera status", &reply, &NoLoop)
+                .control_command("camera status", &reply, &NoEventLoop)
                 .unwrap()
                 .unwrap();
             assert_eq!(status["active"], false);
@@ -2819,7 +2819,7 @@ mod tests {
                 .control_command(
                     "camera pose 12 70 -8 42 -12 --roll 15 --fov 80",
                     &reply,
-                    &NoLoop,
+                    &NoEventLoop,
                 )
                 .unwrap();
             assert_eq!(response, Some(json!({ "ok": true })));
@@ -2831,7 +2831,7 @@ mod tests {
             assert_eq!(camera.fov, Some(80.0));
 
             let error = game
-                .control_command("camera pose NaN 70 -8 42 -12", &reply, &NoLoop)
+                .control_command("camera pose NaN 70 -8 42 -12", &reply, &NoEventLoop)
                 .unwrap_err();
             assert!(error.to_string().contains("finite"), "{error}");
             let after = game.control_camera.unwrap();
@@ -2842,7 +2842,7 @@ mod tests {
             );
 
             let status = game
-                .control_command("camera status", &reply, &NoLoop)
+                .control_command("camera status", &reply, &NoEventLoop)
                 .unwrap()
                 .unwrap();
             assert_eq!(status["active"], true);
@@ -2852,7 +2852,9 @@ mod tests {
             assert_eq!(status["roll"], json!(15.0));
             assert_eq!(status["fov"], json!(80.0));
 
-            let response = game.control_command("camera off", &reply, &NoLoop).unwrap();
+            let response = game
+                .control_command("camera off", &reply, &NoEventLoop)
+                .unwrap();
             assert_eq!(response, Some(json!({ "ok": true })));
             assert!(game.control_camera.is_none());
         });
@@ -2861,16 +2863,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn camera_path_playback_interpolates_and_finishes_at_the_last_keyframe() {
-        struct NoLoop;
-        impl EventLoopCtl for NoLoop {
-            fn exit(&self) {}
-            fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
-        }
-
         crate::game::native_entity_refs::tests::with_client_game(|game| {
             let (reply, finished) = std::sync::mpsc::channel();
             assert!(
-                game.control_command("camera path play", &reply, &NoLoop)
+                game.control_command("camera path play", &reply, &NoEventLoop)
                     .is_err()
             );
             for line in [
@@ -2878,12 +2874,12 @@ mod tests {
                 "camera path add 1000 10 70 0 90 -10 --roll 20 --fov 90",
             ] {
                 assert_eq!(
-                    game.control_command(line, &reply, &NoLoop).unwrap(),
+                    game.control_command(line, &reply, &NoEventLoop).unwrap(),
                     Some(json!({ "ok": true }))
                 );
             }
             assert!(
-                game.control_command("camera path play", &reply, &NoLoop)
+                game.control_command("camera path play", &reply, &NoEventLoop)
                     .unwrap()
                     .is_none()
             );
@@ -2894,13 +2890,13 @@ mod tests {
                 (0.0, -10.0, Some(0.0), Some(70.0))
             );
             assert!(
-                game.control_command("camera pose NaN 70 0 0 0", &reply, &NoLoop)
+                game.control_command("camera pose NaN 70 0 0 0", &reply, &NoEventLoop)
                     .is_err()
             );
             assert!(game.control_camera_path.started.is_some());
             assert!(finished.try_recv().is_err());
             let status = game
-                .control_command("camera status", &reply, &NoLoop)
+                .control_command("camera status", &reply, &NoEventLoop)
                 .unwrap()
                 .unwrap();
             assert_eq!(status["path"]["playing"], true);
@@ -2939,12 +2935,13 @@ mod tests {
             );
 
             assert!(
-                game.control_command("camera path play", &reply, &NoLoop)
+                game.control_command("camera path play", &reply, &NoEventLoop)
                     .unwrap()
                     .is_none()
             );
             assert_eq!(
-                game.control_command("camera off", &reply, &NoLoop).unwrap(),
+                game.control_command("camera off", &reply, &NoEventLoop)
+                    .unwrap(),
                 Some(json!({ "ok": true }))
             );
             let cancelled: Value = serde_json::from_str(&finished.try_recv().unwrap()).unwrap();

@@ -15,10 +15,13 @@ ENCHANTMENT = {
                 'type': 'minecraft:lookup', 'values': [0, 0], 'fallback': 2}}},
         ],
         'minecraft:projectile_spread': [{'effect': {'type': 'minecraft:set', 'value': 35}}],
-        # A drop chance of 0.1 becomes 1.6.
+        # A drop chance of 0.1 becomes 1.6; at level 2 it then loses 2.
         'minecraft:equipment_drops': [
-            {'enchanted': 'attacker', 'effect': {'type': 'minecraft:multiply', 'factor': 0.5}},
-            {'enchanted': 'attacker', 'effect': {'type': 'minecraft:exponential', 'base': 2, 'exponent': 5}},
+            {'enchanted': 'attacker', 'effect': {'type': 'minecraft:all_of', 'effects': [
+                {'type': 'minecraft:multiply', 'factor': 0.5},
+                {'type': 'minecraft:exponential', 'base': 2, 'exponent': 5}]}},
+            {'enchanted': 'attacker', 'effect': {'type': 'minecraft:remove_binomial', 'chance': {
+                'type': 'minecraft:lookup', 'values': [0, 1], 'fallback': 0}}},
         ],
     },
 }
@@ -64,14 +67,16 @@ def cases(cmd, setup):
         cmd('/clear @s minecraft:arrow 0', expect_result=7),
         {'op': 'release_item'},
     ]
-    ops += setup('/kill @e[type=arrow]', '/clear @s', '/gamerule mob_drops true',
-                 '/item replace entity @s weapon.mainhand with minecraft:crossbow'
-                 '[enchantments={"crossbow_test:volley":1}]',
-                 '/summon zombie 8.5 230 12.5 {NoAI:1b,Tags:["volley_drop"],'
-                 'equipment:{head:{id:"minecraft:iron_helmet"}},drop_chances:{head:0.1f}}')
-    ops += [
-        cmd('/damage @e[tag=volley_drop,limit=1] 100 minecraft:player_attack by @s', expect_result=1),
-        {'op': 'tick', 'n': 1},
-        cmd('/execute if entity @e[type=item,nbt={Item:{id:"minecraft:iron_helmet"}}]', expect_result=1),
-    ]
+    ops += setup('/kill @e[type=arrow]', '/gamerule mob_drops true')
+    for level, drops in (1, 'if'), (2, 'unless'):
+        ops += setup('/clear @s', '/kill @e[type=item]',
+                     '/item replace entity @s weapon.mainhand with minecraft:crossbow'
+                     f'[enchantments={{"crossbow_test:volley":{level}}}]',
+                     f'/summon zombie 8.5 230 12.5 {{NoAI:1b,Tags:["volley_drop_{level}"],'
+                     'equipment:{head:{id:"minecraft:iron_helmet"}},drop_chances:{head:0.1f}}')
+        ops += [
+            cmd(f'/damage @e[tag=volley_drop_{level},limit=1] 100 minecraft:player_attack by @s', expect_result=1),
+            {'op': 'tick', 'n': 1},
+            cmd(f'/execute {drops} entity @e[type=item,nbt={{Item:{{id:"minecraft:iron_helmet"}}}}]', expect_result=1),
+        ]
     return ops + setup('/gamerule mob_drops false', '/kill @e[type=item]', '/clear @s', '/gamemode creative @s')

@@ -246,6 +246,19 @@ SAVED_LINE = ('[10:02:11] [Server thread/INFO]: Horizon: Saved reports/profile-2
               '(the file stays on your computer)')
 
 
+class ServerStopTests(unittest.TestCase):
+    def test_a_killed_game_is_seen_when_its_line_comes_after_the_server_ended(self):
+        from tools.server_bench import Server
+        # The child prints the line half a second after the server process itself has ended.
+        late = "import time; time.sleep(0.5); print('WARN The game did not stop within 120 s: killing it')"
+        killing = f"import subprocess, sys; input(); subprocess.Popen([sys.executable, '-c', {late!r}])"
+        with tempfile.TemporaryDirectory() as tmp:
+            for code, killed in (("input()", False), (killing, True)):
+                with self.subTest(killed=killed):
+                    server = Server([sys.executable, "-c", code], tmp, Path(tmp) / "server.log")
+                    self.assertEqual(server.stop(), killed)
+
+
 class ServerBenchProfileTests(unittest.TestCase):
     def test_the_report_is_asked_for_the_measure_window_with_the_given_flags(self):
         for profile, seconds, line in [('', 300, 'horizon-report 300'),
@@ -499,7 +512,10 @@ class ServerBenchWorldTests(unittest.TestCase):
                   region_windows={'region_ticks': {'ticks': 600}}, mspt={'average': 15, 'p95': 40, 'p99': 90})
         [pair] = region_pairs([on, off])
         self.assertEqual(pair['cpu_change_pct'], -25)
-        self.assertEqual(pair['p99_change_pct'], 50)
+        self.assertEqual(pair['rss_change_pct'], 0)
+        # The global thread leaves work to region workers in only one of these runs.
+        for key in ('mspt_change_pct', 'p95_change_pct', 'p99_change_pct'):
+            self.assertNotIn(key, pair)
         for change in [{'chunks_per_second': 30}, {'unique_per_second': None}, {'cpu_ms_per_player_second': None},
                        {'region_windows': None}, {'error': 'failed'}]:
             [pair] = region_pairs([dict(on, **change), off])
