@@ -3067,9 +3067,7 @@ fn pipeline(
                 let worlds = crate::worlds::list(home);
                 let saved = crate::worlds::saved_with(&worlds, &stake.mods);
                 // Only for exactly what the player agrees to: a world can change in between.
-                let same = saved.iter().map(|(w, _)| &w.name).eq(&stake.worlds)
-                    && (saved.iter()).all(|(w, mods)| stake.agreed.covers(&w.path, mods));
-                if same {
+                if options.back_up.and(BackUp::shown(&saved)) == stake.agreed {
                     stake.text = fit::worlds_after_failed_start(&saved);
                 }
             }
