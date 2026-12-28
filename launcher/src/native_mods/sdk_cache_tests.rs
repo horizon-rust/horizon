@@ -1791,3 +1791,28 @@ fn stamped_build_data_from_earlier_launcher_backfills_kept_archive() {
     );
     assert!(!kept.exists());
 }
+
+#[test]
+fn stopping_a_patch_check_keeps_the_build_data_out_of_the_cache() {
+    use horizon_platform::mod_package::build_data::ARCHIVE;
+    let fixture = Fixture::new();
+    let sdk = fixture.sdk(&[(ARCHIVE, SLICE)]).unwrap();
+    fs::write(
+        fixture
+            .scratch
+            .path()
+            .join("base")
+            .join(tag(COMMIT))
+            .join(ARCHIVE),
+        SLICE,
+    )
+    .unwrap();
+    let base = fixture.base();
+    let archive = sdk.dir.join(ARCHIVE);
+    let stamp = stamp_path(&sdk.dir.join("build-data"));
+    let stop = || Err(super::super::CANCELLED.to_owned());
+    patches::functions(&sdk, &base, &stop);
+    assert!(!archive.exists() && !stamp.exists());
+    patches::functions(&sdk, &base, &|| Ok(()));
+    assert!(archive.is_file() && stamp.is_file());
+}

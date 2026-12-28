@@ -270,6 +270,7 @@ impl LocalFit {
                         &sdk,
                         online.as_ref().unwrap_or(&self.base),
                         online.is_some(),
+                        &|| Ok(()),
                     )
                 },
             ))),

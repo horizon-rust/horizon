@@ -2609,6 +2609,7 @@ fn judge_all(
     sdk: &sdk_cache::Sdk,
     base: &sdk_cache::Base,
     can_recover: bool,
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<Vec<(String, fit::Verdict)>, sdk_cache::Refusal> {
     let mut surface: Option<std::rc::Rc<mod_surface::Surface>> = None;
     let mut game_fingerprints: Option<std::rc::Rc<std::collections::BTreeMap<String, String>>> =
@@ -2636,11 +2637,13 @@ fn judge_all(
         )?;
         let verdict = if can_recover {
             fit::trial(project, sdk.commit(), &sdk.index.build.game, verdict, |n| {
-                patches.check(n, sdk, base, true)
+                patches.check(n, sdk, base, true, stop)
             })
         } else {
             verdict
         };
+        // A stopped fetch is not evidence that a patch cannot be verified.
+        stop().map_err(|_| sdk_cache::Refusal::Cancelled)?;
         verdicts.push((project.bundle.manifest.id.clone(), verdict));
     }
     Ok(verdicts)
@@ -3134,8 +3137,8 @@ fn pipeline(
     let can_recover = target == Target::Client && options.interactive && !options.external_source;
     if let Some(sdk) = &sdk {
         progress(Step::Checking(projects.len()));
-        let verdicts =
-            judge_all(&projects, sdk, &sdk_base, can_recover).map_err(|r| r.to_string())?;
+        let verdicts = judge_all(&projects, sdk, &sdk_base, can_recover, &check_cancelled)
+            .map_err(refused_unless_stopped)?;
         let mut unusable = Vec::new();
         for (id, verdict) in verdicts {
             match verdict {
