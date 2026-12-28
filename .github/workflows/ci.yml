@@ -102,14 +102,29 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 64
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &selector-files |
+            /tools/ci/rust_changes.py
+            /tools/release_train.py
+            /tools/ci/scope_history.py
+            /crates/horizon-mod-api-gen/internals.txt
+          persist-credentials: false
+      - name: Check that the selector has the complete comparison range
+        id: history
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 tools/ci/scope_history.py >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'workflow_dispatch' && steps.history.outputs.full != 'false'
+        with:
           fetch-depth: 0
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /tools/ci/rust_changes.py
-            /tools/release_train.py
-            /tools/__init__.py
-            /crates/horizon-mod-api-gen/internals.txt
+          sparse-checkout: *selector-files
           persist-credentials: false
       # The Rust parts' answers: `required` (needs_rust) for the lint, server build and Rust tests parts, `mod_api`
       # for the mod API part, `windows_wasm_cache` for the focused Windows job, `android` for the cross-check, and
@@ -582,14 +597,18 @@ jobs:
           cargo +stable test --locked --workspace --lib --bins --tests --no-run $TIMINGS --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo-messages.json"
           # The build is done and Cargo holds no lock while tests run, so the three test phases share the 16 cores
           # (the build leaves them ~70% idle, and one binary at a time left them idle again: horizon-world's unit
-          # tests alone ran 48 s with the other binaries waiting). The unit and integration binaries run 6 at a time
+          # tests alone ran 48 s with the other binaries waiting). The unit and integration binaries run 8 at a time on the 16-core runners
           # (tools/ci/run_test_binaries.py, fed the build's own message-format output above, so Cargo runs once); the content-root
           # tests (#[ignore]d: minutes each on a laptop; they need the prepared vanilla data, so without it they pass at
           # once) and the doc tests run beside them. The target selection stays identical to the build's, to avoid
           # recompiling the workspace with a different dependency graph.
           logs="$RUNNER_TEMP/test-phases"
           mkdir -p "$logs"
-          python3 tools/ci/run_test_binaries.py --jobs 6 --from-messages "$RUNNER_TEMP/cargo-messages.json" -- cargo +stable test --locked --workspace --lib --bins --tests \
+          jobs=4
+          if [[ "$RUNNER_NAME" == blacksmith-* ]] && [ "$(nproc)" -ge 16 ]; then
+            jobs=8
+          fi
+          python3 tools/ci/run_test_binaries.py --jobs "$jobs" --from-messages "$RUNNER_TEMP/cargo-messages.json" -- cargo +stable test --locked --workspace --lib --bins --tests \
             > "$logs/unit.log" 2>&1 &
           unit=$!
           cargo +stable test --locked --workspace --lib --bins --tests mod_content::tests:: -- --ignored \
@@ -611,15 +630,6 @@ jobs:
             fi
           done
           exit $status
-      - name: Measure four, six and eight workers on the same binaries (temporary)
-        if: github.event_name == 'pull_request'
-        run: |
-          for jobs in 4 8 6 8 4; do
-            log="$RUNNER_TEMP/workers-$jobs.log"
-            python3 tools/ci/run_test_binaries.py --jobs "$jobs" --from-messages "$RUNNER_TEMP/cargo-messages.json" -- cargo +stable test --locked --workspace --lib --bins --tests > "$log" 2>&1 || { cat "$log"; exit 1; }
-            echo "workers=$jobs"
-            grep -E '^ran [0-9]+ test binaries' "$log"
-          done
       # This patched dependency is excluded from the workspace, so --workspace misses its own tests.
       - name: Test vendored wgpu-hal
         id: wgpu_hal
