@@ -163,8 +163,10 @@ pub(super) fn build(
     rustc: impl Fn(&str) -> std::process::Command,
     verbose: bool,
     progress: &dyn Fn(Step),
-) -> Result<Option<Patch>, String> {
-    let Some(prepared) = prepare(rust, game, out, projects, sdk, verbose, progress)? else {
+) -> Result<Option<Patch>, super::Stopped> {
+    let Some(prepared) = prepare(rust, game, out, projects, sdk, verbose, progress)
+        .map_err(super::Stopped::preparing_patch)?
+    else {
         return Ok(None);
     };
     // The patched crates, against the prebuilt game and the mods.

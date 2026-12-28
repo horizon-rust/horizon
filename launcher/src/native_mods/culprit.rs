@@ -296,16 +296,16 @@ fn names_the_computer(text: &str) -> bool {
 /// the SDK, a patcher failure or an unknown diagnostic stops isolation.
 fn rejected_patch(error: &str) -> bool {
     let mut rejected = false;
-    for code in error
-        .lines()
-        .skip(1)
-        .flat_map(|line| line.trim_start().split(": "))
-    {
+    for code in error.lines().flat_map(|line| line.trim_start().split(": ")) {
         if !code.starts_with("E_") {
             continue;
         }
         match code {
             "E_MIXIN_INVALID"
+            | "E_MIXIN_OVERWRITE_FINGERPRINT"
+            | "E_LOOP_UNKNOWN"
+            | "E_LOOP_ENTRY_REPLACED"
+            | "E_LOOP_HELPER"
             | "E_MIXIN_TARGET_MISSING"
             | "E_MIXIN_TARGET_AMBIGUOUS"
             | "E_MIXIN_NOT_REPLACEABLE"
@@ -360,6 +360,7 @@ fn theirs(error: &Stopped) -> bool {
     if error.is_refusal() {
         return true;
     }
+    let preparing_patch = error.preparing_patch;
     let error: &str = error;
     let failed = |step: &str| error.starts_with(&format!("{step} failed ("));
     let has = |texts: &[&str]| texts.iter().any(|text| error.contains(text));
@@ -374,7 +375,7 @@ fn theirs(error: &Stopped) -> bool {
     }
     // The pinned patcher diagnoses rejected sites separately from rustc.
     // Prove the failing subset by rebuilding, never trust an id in its text.
-    if failed("Applying the mixins to their functions") {
+    if preparing_patch || failed("Applying the mixins to their functions") {
         return rejected_patch(error);
     }
     if failed(RESOLVING) {
@@ -497,6 +498,45 @@ mod tests {
             }
         });
         assert!(found.mods.is_empty());
+    }
+
+    #[test]
+    fn direct_patch_preparation_errors_leave_the_installed_set_alone() {
+        let mods = [Mod {
+            id: "first",
+            package: "first",
+            blameable: true,
+            untested: true,
+            needs: vec![],
+        }];
+        for why in [
+            "E_MIXIN_INDEX: functions.json describes a different build",
+            "E_MIXIN_SOURCE: first:before: game::tick: unexpected hash",
+            "E_MIXINS_PATCH: cannot apply patch",
+            "source archive unavailable",
+        ] {
+            let build = |set: &[usize]| {
+                if set.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Stopped::preparing_patch(why.into()))
+                }
+            };
+            let initial = find(&build(&[0]).unwrap_err(), &mods, build);
+            assert!(initial.mods.is_empty(), "{why}");
+            let site = Stopped::preparing_patch(
+                "E_MIXIN_TARGET_MISSING: first:before: game::tick: missing".into(),
+            );
+            assert!(find(&site, &mods, build).mods.is_empty(), "{why}");
+            let reproduced = find(&site, &mods, |set| {
+                if set.is_empty() {
+                    Ok(())
+                } else {
+                    Err(site.clone())
+                }
+            });
+            assert_eq!(reproduced.mods, ["first"]);
+        }
     }
 
     #[test]
