@@ -452,6 +452,9 @@ impl RenderAssets {
         ] {
             sprites.insert(&format!("minecraft:block/{name}"))?;
         }
+        // A sprite no pack has leaves vanilla's in place, in the world and in items.
+        crate::fluid_models::set_missing_sprites(Default::default());
+        let mut missing = std::collections::HashSet::new();
         for ids in [
             crate::fluid_models::VANILLA_WATER,
             crate::fluid_models::VANILLA_LAVA,
@@ -459,11 +462,16 @@ impl RenderAssets {
             let Some(over) = crate::fluid_models::vanilla_override(ids) else {
                 continue;
             };
-            for name in [over.still, over.flowing, over.overlay].iter().flatten() {
-                // A sprite no pack has leaves vanilla's in place (`MeshTables::new`).
-                let _ = sprites.try_insert(name);
+            for name in [over.still, over.flowing, over.overlay]
+                .into_iter()
+                .flatten()
+            {
+                if sprites.try_insert(&name).is_err() {
+                    missing.insert(name);
+                }
             }
         }
+        crate::fluid_models::set_missing_sprites(missing);
         for model in crate::fluid_models::resolved() {
             for name in [
                 Some(&model.still),

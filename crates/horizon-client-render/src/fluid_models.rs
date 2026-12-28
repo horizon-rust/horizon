@@ -25,6 +25,8 @@ struct FluidData {
     /// no world model, but an item can still hold one and draw its sprite.
     tank_looks: Vec<FluidLook>,
     registered: Vec<FluidModel>,
+    /// Sprites a vanilla restyle names that the last load found no file for.
+    missing: HashSet<String>,
     /// [`item_appearance`]'s answers by fluid id, vanilla's included.
     items: HashMap<String, FluidAppearance>,
 }
@@ -33,6 +35,7 @@ impl FluidData {
     fn new() -> Self {
         let mut data = Self {
             looks: Vec::new(),
+            missing: HashSet::new(),
             tank_looks: Vec::new(),
             registered: Vec::new(),
             items: HashMap::new(),
@@ -49,6 +52,7 @@ impl FluidData {
     }
     fn set_registered(&mut self, models: Vec<FluidModel>) {
         self.registered = models;
+        self.missing.clear();
         self.reindex();
     }
     /// Resolves every fluid's item appearance (see [`item_appearance`]). A mod's world fluid
@@ -104,7 +108,7 @@ impl FluidData {
                 } else {
                     VANILLA_LAVA
                 };
-                let over = override_of(&self.registered, ids).unwrap_or_default();
+                let over = override_of(&self.registered, &self.missing, ids).unwrap_or_default();
                 let appearance = FluidAppearance {
                     still: over.still.unwrap_or_else(|| format!("minecraft:{still}")),
                     // Lava's model has no tint source: `FluidContentsTint` answers -1.
@@ -184,10 +188,23 @@ pub struct VanillaOverride {
 
 /// The first registered model naming one of `ids` ([`VANILLA_WATER`] or [`VANILLA_LAVA`]).
 pub fn vanilla_override(ids: [&str; 2]) -> Option<VanillaOverride> {
-    override_of(&data().registered, ids)
+    let data = data();
+    override_of(&data.registered, &data.missing, ids)
 }
 
-fn override_of(registered: &[FluidModel], ids: [&str; 2]) -> Option<VanillaOverride> {
+/// The sprites named by a vanilla restyle that this load has no file for: vanilla's are drawn in
+/// their place, in the world and in items. Each load replaces the last one's.
+pub fn set_missing_sprites(missing: HashSet<String>) {
+    let mut data = DATA.write().unwrap_or_else(|e| e.into_inner());
+    data.missing = missing;
+    data.reindex();
+}
+
+fn override_of(
+    registered: &[FluidModel],
+    missing: &HashSet<String>,
+    ids: [&str; 2],
+) -> Option<VanillaOverride> {
     let by_fluid = model_index(registered);
     let model = ids.iter().find_map(|id| by_fluid.get(id))?;
     let sprite = |name: &Option<String>| {
@@ -196,7 +213,7 @@ fn override_of(registered: &[FluidModel], ids: [&str; 2]) -> Option<VanillaOverr
             if !valid {
                 log::warn!("Horizon: fluid {}: bad sprite id {name:?}", model.fluid);
             }
-            valid
+            valid && !missing.contains(name)
         })
     };
     Some(VanillaOverride {
@@ -603,21 +620,33 @@ mod tests {
         ];
         // The still fluid's id comes before the flowing form's; a bad sprite id is left out.
         assert_eq!(
-            override_of(&models, VANILLA_LAVA),
+            override_of(&models, &HashSet::new(), VANILLA_LAVA),
             Some(VanillaOverride {
                 tint: Some(1),
                 ..Default::default()
             })
         );
         assert_eq!(
-            override_of(&models[..1], VANILLA_LAVA),
+            override_of(&models[..1], &HashSet::new(), VANILLA_LAVA),
             Some(VanillaOverride {
                 still: Some("a:block/goo".into()),
                 tint: Some(0x12_3456),
                 ..Default::default()
             })
         );
-        assert_eq!(override_of(&models, VANILLA_WATER), None);
+        assert_eq!(override_of(&models, &HashSet::new(), VANILLA_WATER), None);
+        // A sprite the load has no file for stays vanilla's.
+        assert_eq!(
+            override_of(
+                &models[..1],
+                &["a:block/goo".to_owned()].into(),
+                VANILLA_LAVA
+            ),
+            Some(VanillaOverride {
+                tint: Some(0x12_3456),
+                ..Default::default()
+            })
+        );
     }
 
     #[test]
