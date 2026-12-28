@@ -2,6 +2,7 @@
 //! each turned on or off with one click, Remove (to the trash, after a confirmation), and
 //! Add (a file picker) or a .zip or .hshader dropped anywhere on the section.
 use super::*;
+use crate::a11y::A11yName;
 use gpui::{ExternalPaths, Image, ImageFormat};
 use horizon_launcher::packs::{self, Kind as PackKind, Pack};
 use std::path::PathBuf;
@@ -286,7 +287,7 @@ impl Launcher {
                     ),
                 );
         } else {
-            let toggle = switch(id("toggle"), pack.enabled, &t);
+            let toggle = switch(id("toggle"), pack.enabled, &t).a11y_name(pack.title.clone());
             let flip = pack.clone();
             let toggle = if running {
                 disabled(toggle)

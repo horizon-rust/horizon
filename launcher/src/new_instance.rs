@@ -3,6 +3,7 @@
 //! its version from Mojang's public list (`minecraft_versions`), fetched once when the dialog first
 //! needs it; the game itself comes with the first Play, for an account that owns it.
 use super::*;
+use crate::a11y::A11yName;
 use crate::shell::{c, Action};
 use horizon_launcher::loaders::{self, Kind as Loader};
 use horizon_launcher::minecraft_versions::{Kind as VersionKind, Versions};
@@ -276,6 +277,7 @@ impl Launcher {
         };
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             shell::action(id, if on { Action::Raised } else { Action::Quiet }, &t)
+                .a11y_name(tr(label).to_string())
                 .h(px(26.))
                 .px(px(10.))
                 .child(shell::label(tr(label).to_string()))

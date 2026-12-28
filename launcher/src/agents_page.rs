@@ -3,6 +3,7 @@
 //! add where the client has a CLI (run only on that click, its command shown first), and a test
 //! that starts the MCP server and lists its tools. With No AI on, only the switch shows.
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::agents;
 
 #[derive(Default)]
@@ -22,8 +23,9 @@ impl Launcher {
     pub(crate) fn no_ai_row(&mut self, n: usize, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let on = backend::no_ai();
-        let toggle =
-            switch("no-ai", on, &t).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let toggle = switch("no-ai", on, &t)
+            .a11y_name(tr("No AI"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.agents.status = backend::set_no_ai(!on).err().map(|e| (false, e));
                 cx.notify();
             }));

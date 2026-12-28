@@ -2,6 +2,7 @@
 //! worlds the player switches on, written to the launcher's `exports/` folder
 //! (`horizon_launcher::export`).
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::export::{self, Format};
 use std::path::PathBuf;
 
@@ -154,11 +155,14 @@ impl Launcher {
                     .items_center()
                     .gap(px(10.))
                     .cursor_pointer()
-                    .child(switch(
-                        SharedString::from(format!("export-world-switch-{n}")),
-                        *on,
-                        &t,
-                    ))
+                    .child(
+                        switch(
+                            SharedString::from(format!("export-world-switch-{n}")),
+                            *on,
+                            &t,
+                        )
+                        .a11y_name(name.clone()),
+                    )
                     .child(
                         text(theme::LABEL)
                             .text_color(t.ink_soft)

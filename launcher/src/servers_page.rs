@@ -3,6 +3,7 @@
 //! action runs `horizon-server` or calls the running server's control API (`horizon_launcher::servers`).
 use super::line_edit::{self, Key, LineEdit};
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::heads;
 use horizon_launcher::servers::{
     self, Applied, Backup, Entry, Fix, NewServer, Problem, Status, World,
@@ -2144,12 +2145,12 @@ impl Launcher {
             .servers
             .shown_bool("server", "whitelist")
             .unwrap_or(true);
-        let toggle = switch("friends-only", friends_only, &t).on_click(cx.listener(
-            move |this, _: &ClickEvent, _, cx| {
+        let toggle = switch("friends-only", friends_only, &t)
+            .a11y_name(tr("Friends only"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_setting("server.whitelist", (!friends_only).to_string());
                 cx.notify();
-            },
-        ));
+            }));
         let add = div()
             .flex()
             .items_center()
@@ -2476,19 +2477,24 @@ impl Launcher {
             .into_any_element();
         let pvp = match (running, self.servers.pvp) {
             (true, Some(on)) => switch("pvp", on, &t)
+                .a11y_name(tr("Players can hurt each other (PvP)"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.servers.set_pvp(Some(!on));
                     this.api_command(format!("gamerule pvp {}", !on));
                     cx.notify();
                 }))
                 .into_any_element(),
-            _ => disabled(switch("pvp", true, &t)).into_any_element(),
+            _ => {
+                disabled(switch("pvp", true, &t).a11y_name(tr("Players can hurt each other (PvP)")))
+                    .into_any_element()
+            }
         };
         let accounts = self
             .servers
             .shown_bool("server", "online_mode")
             .unwrap_or(false);
         let accounts_switch = switch("online-mode", accounts, &t)
+            .a11y_name(tr("Check Minecraft accounts"))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_setting("server.online_mode", (!accounts).to_string());
                 cx.notify();
@@ -2729,7 +2735,8 @@ impl Launcher {
         let t = self.theme;
         let on = self.servers.service.unwrap_or(false);
         let idle = self.servers.busy.is_none() && self.servers.service.is_some();
-        let toggle = switch("background", on, &t);
+        let toggle =
+            switch("background", on, &t).a11y_name(tr("Run in the background and at login"));
         let toggle = if idle {
             toggle.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.server_command(
@@ -2890,12 +2897,12 @@ impl Launcher {
                 disabled(b)
             }
         };
-        let toggle = switch("auto-backup", auto, &t).on_click(cx.listener(
-            move |this, _: &ClickEvent, _, cx| {
+        let toggle = switch("auto-backup", auto, &t)
+            .a11y_name(tr("Back up automatically"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_setting("backups.every", if auto { "0".into() } else { "6h".into() });
                 cx.notify();
-            },
-        ));
+            }));
         let mut list = div().flex().flex_col();
         for (i, b) in self.servers.backups.clone().into_iter().enumerate() {
             let (when, kind) = backup_label(&b);

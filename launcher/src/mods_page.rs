@@ -9,6 +9,7 @@
 mod installed_cull;
 use super::line_edit::{self, Key, LineEdit};
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::browser::{
     self, horizon, installed, java, java_instance, Kind as PackKind, Project, Query, SourceId,
     Support,
@@ -2347,7 +2348,10 @@ impl Launcher {
             .items_center()
             .gap(px(if t.glass { 10. } else { 8. }))
             .cursor_pointer()
-            .child(widgets::switch_face("mods-everything-switch", active, &t))
+            .child(
+                widgets::switch_face("mods-everything-switch", active, &t)
+                    .a11y_name(caption.clone()),
+            )
             .child(label.child(caption))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if build {
@@ -2905,7 +2909,10 @@ impl Launcher {
                         // alone, so one shared name would slide every row's knob for another
                         // row's change, leaving on knobs on the left and the off knob on the
                         // right (#21308).
-                        .child(switch(format!("mods-switch-knob-{}", e.project), on, &t))
+                        .child(
+                            switch(format!("mods-switch-knob-{}", e.project), on, &t)
+                                .a11y_name(e.title.clone()),
+                        )
                         .child(text(theme::LABEL).text_color(t.ink_soft).child(if on {
                             tr("On")
                         } else {

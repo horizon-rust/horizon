@@ -2,6 +2,7 @@
 //! log can be shared, and only after confirmation (`horizon_launcher::game_log`).
 use super::servers_page::Field;
 use super::*;
+use crate::a11y::A11yName;
 use crate::scrollbar::TakeWheel;
 use gpui::ClipboardItem;
 use horizon_launcher::game_log::{self, Shared};
@@ -588,7 +589,7 @@ impl Launcher {
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
-            .child(switch("console-follow-switch", self.console.follow, &t))
+            .child(switch("console-follow-switch", self.console.follow, &t).a11y_name(tr("Follow")))
             .child(
                 text(theme::LABEL)
                     .text_color(t.ink_soft)

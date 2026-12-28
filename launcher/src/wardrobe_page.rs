@@ -14,6 +14,7 @@
 //! service fails; a change shows at once and waits on disk until the service takes it. The talking
 //! is `horizon_launcher::wardrobe`'s, on a background thread.
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_ui as ui;
 use gpui::RenderImage;
 use horizon_cosmetics::prefs::{self, Others, Prefs};
@@ -1576,7 +1577,7 @@ impl Launcher {
                 .items_center()
                 .gap(px(12.))
                 .cursor_pointer()
-                .child(switch(format!("{id}-switch"), on, &t))
+                .child(switch(format!("{id}-switch"), on, &t).a11y_name(tr(title)))
                 .child(
                     div()
                         .flex()

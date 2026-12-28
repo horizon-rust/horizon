@@ -1,39 +1,42 @@
 //! The blocky look's Settings page, the native build consent and the settings rows.
 use super::*;
+use crate::a11y::A11yName;
 
 impl Launcher {
     pub(crate) fn settings_page(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let toggle = switch("auto-install", self.settings.auto_install(), &t).on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| {
+        let toggle = switch("auto-install", self.settings.auto_install(), &t)
+            .a11y_name(tr("Install new versions automatically"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.settings.install_new_versions = Some(!this.settings.auto_install());
                 this.save_settings();
                 if this.settings.auto_install() {
                     this.install_update();
                 }
                 cx.notify();
-            }),
-        );
-        let prune = switch("auto-prune", self.settings.auto_prune(), &t).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
+            }));
+        let prune = switch("auto-prune", self.settings.auto_prune(), &t)
+            .a11y_name(tr("Delete old versions automatically"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.settings.prune_old_versions = Some(!this.settings.auto_prune());
                 this.save_settings();
                 cx.notify();
-            },
-        ));
+            }));
         let show_outdated = switch(
             "show-outdated-versions",
             self.settings.show_outdated_versions,
             &t,
         )
+        .a11y_name(tr("Show outdated Minecraft versions"))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.settings.show_outdated_versions = !this.settings.show_outdated_versions;
             this.save_settings();
             cx.notify();
         }));
         // Linux: the launcher's entry in the applications menu (`horizon_launcher::desktop`).
-        let menu_entry = switch("desktop-entry", self.settings.desktop_entry(), &t).on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| {
+        let menu_entry = switch("desktop-entry", self.settings.desktop_entry(), &t)
+            .a11y_name(tr("Applications menu"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 let on = !this.settings.desktop_entry();
                 this.settings.desktop_entry = Some(on);
                 this.save_settings();
@@ -43,11 +46,11 @@ impl Launcher {
                     horizon_launcher::desktop::remove()
                 };
                 cx.notify();
-            }),
-        );
+            }));
         // macOS: the launcher's command line tool on the PATH (`horizon_launcher::cli_path`).
-        let cli_path = switch("cli-path", self.settings.cli_path(), &t).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
+        let cli_path = switch("cli-path", self.settings.cli_path(), &t)
+            .a11y_name(tr("Command line"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 let on = !this.settings.cli_path();
                 this.settings.cli_path = Some(on);
                 this.save_settings();
@@ -67,8 +70,7 @@ impl Launcher {
                     ));
                 }
                 cx.notify();
-            },
-        ));
+            }));
         let horizon = horizon_row_status(
             self.updates.horizon.as_ref().map(update_name),
             self.update_error.as_deref(),

@@ -4,6 +4,7 @@
 //! trust it. Mods installed that way list where they came from, with "Check for updates".
 use super::line_edit::{self, Key, LineEdit};
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::github_mods::{self, Origin, Packed, Plan as GithubPlan, Resolved};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -665,7 +666,7 @@ impl Launcher {
         let reason = tr("Choose what to do about your worlds first");
         // A wasm or content `.hmod` copied into `horizon-mods/` by hand needs no native consent.
         let native = row.native();
-        let flip = switch(format!("native-switch-{id}"), on, &t);
+        let flip = switch(format!("native-switch-{id}"), on, &t).a11y_name(display_name.clone());
         // A retired file can't load: Remove is all its row offers. It can't be read, so it has
         // no switch (`Installed::switch`).
         right = right.when(row.switch, |right| {

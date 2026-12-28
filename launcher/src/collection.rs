@@ -1,6 +1,7 @@
 //! Data collection in the window: the question asked once (and again when what is collected
 //! changes), and its section in Settings. Everything goes through `horizon_launcher::telemetry`.
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::telemetry;
 use horizon_telemetry::{Choices, Consent, Kind as DataKind};
 
@@ -124,13 +125,13 @@ impl Launcher {
 
     /// The "I'm playing" ping's switch (`Settings::ping_off`), on by default.
     pub(crate) fn ping_switch(&self, id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        switch(id, !self.settings.ping_off, &self.theme).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
+        switch(id, !self.settings.ping_off, &self.theme)
+            .a11y_name(tr(telemetry::PING_NAME))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.settings.ping_off = !this.settings.ping_off;
                 this.save_settings();
                 cx.notify();
-            },
-        ))
+            }))
     }
 
     /// Whether the question covers the window: not answered for this consent version.
@@ -180,12 +181,12 @@ impl Launcher {
             .iter()
             .map(|&(kind, name, summary, what)| {
                 let on = draft.allows(kind);
-                let toggle = switch(kind_id("ask", kind), on, &t).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
+                let toggle = switch(kind_id("ask", kind), on, &t)
+                    .a11y_name(tr(name))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.collection.draft.set(kind, !on);
                         cx.notify();
-                    },
-                ));
+                    }));
                 (name, summary, what, toggle)
             })
             .collect();
@@ -323,8 +324,9 @@ impl Launcher {
         let mut list = div().flex().flex_col();
         for (i, &(kind, name, summary, what)) in telemetry::SWITCHES.iter().enumerate() {
             let on = !consent.needs_asking() && consent.choices.allows(kind);
-            let toggle = switch(kind_id("data", kind), on, &t).on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
+            let toggle = switch(kind_id("data", kind), on, &t)
+                .a11y_name(tr(name))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let mut choices = if this.collection.consent.needs_asking() {
                         Choices::NONE
                     } else {
@@ -333,8 +335,7 @@ impl Launcher {
                     choices.set(kind, !on);
                     this.answer_consent(choices);
                     cx.notify();
-                },
-            ));
+                }));
             list = list.child(index_row(
                 i + 1,
                 tr(name),

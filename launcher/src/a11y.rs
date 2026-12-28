@@ -184,6 +184,10 @@ mod tests {
                 0xffffff,
                 &t,
             ))
+            .child(
+                crate::switch("sample-blocky-switch", true, &t)
+                    .a11y_name(tr("Keep versions updated")),
+            )
             .child(ui::icon_button(
                 "sample-add",
                 tr("Add instance"),
@@ -203,8 +207,14 @@ mod tests {
             ));
         let controls = recorded();
         assert!(
-            controls.len() >= 9,
+            controls.len() >= 10,
             "each sample control records one: {controls:?}"
+        );
+        assert!(
+            controls
+                .iter()
+                .any(|c| c.id == "sample-blocky-switch" && c.role == Role::Switch),
+            "sample-blocky-switch records as Switch: {controls:?}"
         );
         for control in controls {
             assert!(

@@ -1148,12 +1148,12 @@ impl Launcher {
         } else {
             let switch_row = row.clone();
             div().child(
-                switch(format!("mod-switch-{}", row.file), row.on, &t).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
+                switch(format!("mod-switch-{}", row.file), row.on, &t)
+                    .a11y_name(row.name.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.switch_mod(&switch_row);
                         cx.notify();
-                    },
-                )),
+                    })),
             )
         };
         let source = if row.missing {

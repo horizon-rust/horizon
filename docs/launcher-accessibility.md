@@ -37,9 +37,9 @@ other player-facing string.
 - Glass and blocky buttons, quiet buttons, links, menu rows and dropdown choices.
 - Top-bar and pill tabs, including the open one (`aria_selected`).
 - Segmented controls, as a set of `RadioButton`s.
-- On/off switches (`aria_toggled`), including the ones drawn inside a setting row.
-  Their name is the row's label, which call sites still have to pass with
-  `a11y_name`; only some do.
+- On/off switches (`aria_toggled`) in every page and dialog, including the ones
+  drawn inside a setting row. Each switch is named by its row's label through
+  `a11y_name`, and the name goes through `tr()`.
 - Icon buttons in the launcher's chrome and pages.
 - The friend-code and settings-search text fields (`TextInput` with the current
   value).
@@ -47,7 +47,8 @@ other player-facing string.
 ## What remains
 
 - Most pages build their own inline rows, chips and menus; each needs a role and
-  a name. `a11y::role` marks the control, `a11y_name` names it.
+  a name. `a11y::role` marks the control, `a11y_name` names it. This includes
+  colour swatches, sliders, steppers, dropdown triggers and popovers.
 - Lists and dialogs need their structure exposed: `List`/`ListItem` parents,
   `Dialog` windows, and headings for their sections.
 - Focus order and live regions: what is announced when a page opens or a

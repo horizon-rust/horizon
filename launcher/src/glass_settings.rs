@@ -9,6 +9,7 @@
 //! native mods' build profile here: they are always on.
 
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
 use horizon_theme::glass::{fill, ink, radius};
 
@@ -555,6 +556,7 @@ impl Launcher {
             ),
             Some(
                 crate::switch("mods-auto-update", on, &t)
+                    .a11y_name(tr("Update registry mods automatically"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.mods_auto_update = Some(!this.settings.auto_updates_mods());
                         this.save_settings();

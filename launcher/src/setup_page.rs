@@ -7,7 +7,7 @@ use crate::sky::Sky;
 use crate::theme::{self, night, Theme};
 use crate::titlebar;
 use crate::Kind;
-use crate::{glass_ui, location_page};
+use crate::{a11y::A11yName, glass_ui, location_page};
 use gpui::{
     div, prelude::*, px, size, App, Bounds, ClickEvent, Context, Div, PathPromptOptions, Render,
     Task, Window, WindowBounds, WindowOptions,
@@ -244,12 +244,14 @@ impl Setup {
             .flex()
             .items_center()
             .gap(px(14.))
-            .child(crate::switch(id, on, &t).on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
-                    flip(&mut this.options);
-                    cx.notify();
-                },
-            )))
+            .child(
+                crate::switch(id, on, &t)
+                    .a11y_name(words.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        flip(&mut this.options);
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .flex()

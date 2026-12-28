@@ -7,6 +7,7 @@
 //! install progress and errors, the confirmation before a removal.
 
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_home_tabs::PatchNotes;
 use crate::glass_ui::{self as ui, Tone};
 use horizon_theme::glass::{ink, radius};
@@ -321,16 +322,16 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
-        let auto = switch("versions-auto-install", self.settings.auto_install(), &t).on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| {
+        let auto = switch("versions-auto-install", self.settings.auto_install(), &t)
+            .a11y_name(tr("Install new versions automatically"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.settings.install_new_versions = Some(!this.settings.auto_install());
                 this.save_settings();
                 if this.settings.auto_install() {
                     this.install_update();
                 }
                 cx.notify();
-            }),
-        );
+            }));
         let wide = self.window_width >= crate::glass_home::SIDE_BY_SIDE;
         let page_title = ui::page_head(
             tr("Versions"),

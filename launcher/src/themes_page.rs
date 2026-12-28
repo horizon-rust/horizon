@@ -1,5 +1,6 @@
 //! Settings' accent colour and Home background rows (`horizon_launcher::themes`).
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_ui as ui;
 use crate::servers_page::Field;
 use crate::theme::Night;
@@ -255,13 +256,13 @@ impl Launcher {
             .into_iter()
             .map(|(flag, name, what)| {
                 let on = self.settings.effects.get(flag);
-                let toggle = crate::switch(format!("effect-{name}"), on, &t).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
+                let toggle = crate::switch(format!("effect-{name}"), on, &t)
+                    .a11y_name(tr(name))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.settings.effects.set(flag, !on);
                         this.save_settings();
                         cx.notify();
-                    },
-                ));
+                    }));
                 index_row(
                     0,
                     tr(name),
@@ -574,6 +575,7 @@ impl Launcher {
             ),
             Some(
                 crate::switch("performance", on, &t)
+                    .a11y_name(tr("Performance mode"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.settings.performance = Some(!this.settings.performance());
                         // A painted theme's drifting sky follows it.
