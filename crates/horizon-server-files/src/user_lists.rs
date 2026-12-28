@@ -600,16 +600,18 @@ impl<E: Entry> UserList<E> {
     }
     /// `text` is a list every entry of which [`Self::load_str`] reads, none skipped.
     fn whole(text: &str) -> bool {
-        matches!(json::parse(text, false), Ok(Json::Array(items)) if items
+        matches!(json::parse(text, true), Ok(Json::Array(items)) if items
             .iter()
             .all(|item| matches!(item, Json::Object(_)) && E::from_json(item).is_some()))
     }
+    /// StoredUserList.load clears the map before Gson reads the entire array document.
+    /// Trailing data therefore fails before even the first entry can be added.
     pub fn load_str(&mut self, text: &str) -> Result<(), String> {
         self.map = JavaHashMap::default();
         if text.trim().is_empty() {
             return Ok(());
         }
-        let Json::Array(items) = json::parse(text, false)? else {
+        let Json::Array(items) = json::parse(text, true)? else {
             return Err("Expected a JSON array".into());
         };
         for item in items {
@@ -660,7 +662,7 @@ pub(crate) fn read_saved(
     if !lock.held() {
         return Ok((text, None));
     }
-    if matches!(json::parse(&text, false), Ok(Json::Array(_))) {
+    if matches!(json::parse(&text, true), Ok(Json::Array(_))) {
         // The file is whole, so no copy holds anything to recover: a copy left in place (the folder
         // or a copy could not be listed or removed) is only ever read against a cut-off file.
         for copy in crate::durable::kept_copies(file).unwrap_or_default() {
@@ -958,6 +960,32 @@ mod tests {
             assert!(loaded.is_err());
             assert!(saved_after.is_err());
             assert_eq!(std::fs::read_to_string(&copy).unwrap(), saved);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn trailing_data_invalidates_both_a_list_and_its_recovery_copy() {
+        let dir = crate::durable::scratch_dir("lists-trailing");
+        let file = dir.join("whitelist.json");
+        let valid = r#"[{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Alex"}]"#;
+        let mut white = WhiteList::new(&file);
+        white.load_str(&format!("{valid} \r\n\t")).unwrap();
+        assert_eq!(white.entries()[0].user.name, "Alex");
+
+        // A cut-off save must not restore just the first array of a malformed copy.
+        let two = format!("{valid} []");
+        let copy = crate::durable::cut_off_write_in_place(&file, two.as_bytes());
+        assert!(white.load().is_err());
+        assert!(white.is_empty());
+        assert!(copy.exists());
+
+        // Nor may a malformed primary file count as whole and discard the copy.
+        for suffix in ["[]", " // comment", "\n/* comment */"] {
+            std::fs::write(&file, format!("{valid}{suffix}")).unwrap();
+            assert!(white.load().is_err(), "{suffix:?}");
+            assert!(white.is_empty());
+            assert!(copy.exists());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

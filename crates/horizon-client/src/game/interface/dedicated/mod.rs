@@ -3818,6 +3818,15 @@ impl Game<'_> {
         true
     }
 
+    /// A server log line that is not part of an RCON command's reply.
+    pub(super) fn log_outside_rcon_reply(&self, level: &str, message: &str) {
+        let held = self.rcon_source.then(|| CAPTURE.take());
+        log(level, message);
+        if let Some(held) = held {
+            CAPTURE.set(held);
+        }
+    }
+
     /// One console line run as `RconConsoleSource` runs an RCON command: the same console at level 4,
     /// its source named `Rcon`, and the operators told when `broadcast-rcon-to-ops` is on.
     fn rcon_line(&mut self, state: &mut ServerState, line: &str) {
@@ -4098,11 +4107,7 @@ impl Game<'_> {
                 // An RCON client's `say` is `[Rcon] message`, and its reply stays empty: the line is
                 // the console's own log, not a message to the source.
                 let name = if self.rcon_source { "Rcon" } else { "Server" };
-                let held = self.rcon_source.then(|| CAPTURE.take());
-                log("INFO", &format!("[Not Secure] [{name}] {message}"));
-                if let Some(held) = held {
-                    CAPTURE.set(held);
-                }
+                self.log_outside_rcon_reply("INFO", &format!("[Not Secure] [{name}] {message}"));
                 if let Some(h) = &self.lan {
                     h.hub.say(name, &message);
                 }
