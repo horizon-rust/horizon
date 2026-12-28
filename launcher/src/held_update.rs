@@ -28,7 +28,10 @@ pub struct Check {
 impl Check {
     /// Keep the file transaction when the switch owes the player a backup.
     pub(crate) fn for_native(self, other_exclusions: bool) -> Option<Self> {
-        (!self.mods.trials.is_empty() || !self.mods.fitting.is_empty() || other_exclusions)
+        (self.mods.retry()
+            || !self.mods.trials.is_empty()
+            || !self.mods.fitting.is_empty()
+            || other_exclusions)
             .then_some(self)
     }
 
@@ -113,7 +116,9 @@ fn settle_with(check: impl Fn(&Path, &str) -> Result<Mods, String>) -> Vec<Waiti
         .filter_map(|i| {
             let (on, to) = held_back(i)?;
             let checked = judge(i, &on, &to, &check).and_then(|check| {
-                forget_fitting(i, &check.mods)?;
+                if !check.mods.retry() {
+                    forget_fitting(i, &check.mods)?;
+                }
                 Ok(check)
             });
             let state = match checked {
@@ -204,7 +209,8 @@ fn forget_fitting(i: &Instance, mods: &Mods) -> Result<(), String> {
 
 /// Nothing to ask: every mod loads, or the player already went on without those that don't.
 fn nothing_new(i: &Instance, mods: &Mods) -> bool {
-    mods.trials.is_empty()
+    !mods.retry()
+        && mods.trials.is_empty()
         && mods.fitting.is_empty()
         && mods.unfit.iter().all(|m| i.held.without.contains(&left(m)))
 }
@@ -726,8 +732,11 @@ pub fn lines(w: &Waiting) -> Vec<String> {
             out.extend(check.mods.unfit.iter().map(left_out));
         }
     }
-    out.push(match w.state {
+    out.push(match &w.state {
         State::Unknown(_) => check_again(&w.name),
+        State::Ask(c) | State::Stayed(c) if c.mods.retry() => {
+            format!("{}\n{}", check_again(&w.name), retry_or_skip(&w.name))
+        }
         _ => how(&w.name),
     });
     out
@@ -774,6 +783,13 @@ pub fn unknown(build: &str, why: &str) -> String {
     trf(
         "Your mods couldn't be checked against {build}. {why}",
         &[("build", build), ("why", why)],
+    )
+}
+
+fn retry_or_skip(name: &str) -> String {
+    trf(
+        "Try again, or go on without what failed: horizon-launcher instance version \"{instance}\" latest --without-failed",
+        &[("instance", name)],
     )
 }
 
@@ -836,6 +852,9 @@ fn update_named_with(
     let mut said = Vec::new();
     let mut tries = 0;
     loop {
+        if check.mods.retry() && !without_failed {
+            return Err(lines(&waiting(&i, on, to, State::Ask(check))).join("\n"));
+        }
         tries += 1;
         let failed = match update(&i.id, &check, progress)? {
             Outcome::Done => break,
@@ -856,10 +875,7 @@ fn update_named_with(
                 "{instance} stays on {on}.",
                 &[("instance", &i.name), ("on", &on)],
             ));
-            said.push(trf(
-                "Try again, or go on without what failed: horizon-launcher instance version \"{instance}\" latest --without-failed",
-                &[("instance", &i.name)],
-            ));
+            said.push(retry_or_skip(&i.name));
             return Err(said.join("\n"));
         }
         check = failed.plan;

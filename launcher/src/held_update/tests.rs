@@ -57,6 +57,7 @@ fn plays(id: &str) -> String {
 
 fn unfit(id: &str) -> Unfit {
     Unfit {
+        retry: false,
         id: id.into(),
         name: id.into(),
         version: "1.0".into(),
@@ -1141,4 +1142,59 @@ fn a_failed_download_before_a_trial_offers_both_plans() {
     assert!(retry.shown().mods.fitting.is_empty());
     assert_eq!(retry.shown().mods.unfit[0].id, "ores");
     assert_eq!(world_names(&retry.shown().worlds), ["Hollow Hills"]);
+}
+
+#[test]
+fn historical_transport_offers_retry_before_changing_a_held_instance() {
+    let Some(root) = own_home("historical_transport_offers_retry_before_changing_a_held_instance")
+    else {
+        return;
+    };
+    let home = two_instances(&root);
+    publish(NOV_22);
+    // A previous decision to skip a version is not consent to skip a failed check.
+    instances::edit("modded", |m| m.held.without = vec!["ores 1.0".into()]).unwrap();
+    let before = instances::find("modded").unwrap().held;
+    let waiting = settle_with(|_, _| {
+        Ok(mods(
+            vec![],
+            vec![Unfit {
+                retry: true,
+                ..unfit("ores")
+            }],
+        ))
+    });
+    assert!(
+        matches!(waiting.first().map(|w|&w.state),Some(State::Ask(c)) if c.mods.retry() && c.mods.unfit[0].id=="ores")
+    );
+    assert_eq!(plays("modded"), NOV_21);
+    assert_eq!(instances::find("modded").unwrap().held, before);
+    assert_eq!(
+        fs::read_to_string(home.join("horizon-mods.txt")).unwrap(),
+        "mod.ores:true\n"
+    );
+}
+
+#[test]
+fn historical_transport_needs_explicit_cli_consent_to_skip() {
+    let Some(root) = own_home("historical_transport_needs_explicit_cli_consent_to_skip") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    let interrupted = |_: &Path, _: &str| {
+        Ok(mods(
+            vec![],
+            vec![Unfit {
+                retry: true,
+                ..unfit("ores")
+            }],
+        ))
+    };
+    let why = update_named_with("modded", false, interrupted, &|_, _| {}).unwrap_err();
+    assert!(
+        why.contains("--without-failed") && why.contains("ores"),
+        "{why}"
+    );
+    assert_eq!(plays("modded"), NOV_21);
 }

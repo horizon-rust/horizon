@@ -345,7 +345,7 @@ impl Launcher {
         None
     }
 
-    /// The update's summary and its two choices.
+    /// The update summary and the choices available before switching.
     fn update_panel(
         &self,
         check: native_mods::UpdateCheck,
@@ -394,6 +394,8 @@ impl Launcher {
             "native-update-take",
             if back_up {
                 native_mods::fit::back_up_and_update(check.worlds.len())
+            } else if check.retry {
+                tr("Update anyway")
             } else {
                 native_mods::fit::update()
             },
@@ -435,7 +437,15 @@ impl Launcher {
         } else {
             choices.child(take).child(stay)
         };
-        self.panel().child(body.child(choices))
+        let retry = check.retry.then(|| {
+            button("native-update-retry", tr("Try again"), Kind::Secondary, &t).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.mods.native_update.borrow_mut().take();
+                    cx.notify();
+                }),
+            )
+        });
+        self.panel().child(body.child(choices.children(retry)))
     }
 
     /// After the player chose to stay: the update is one press away.

@@ -147,6 +147,8 @@ pub struct UpdateCheck {
     pub to: String,
     /// What the player reads: how many mods fit, and each one switched off and why.
     pub summary: String,
+    /// A temporary failure left mods out of this plan.
+    pub retry: bool,
     /// The worlds saved with a mod the update would switch off: then backing them up is the
     /// other choice to staying.
     pub worlds: Vec<String>,
@@ -255,12 +257,14 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
     }
     let all = crate::worlds::list(home);
     let at_stake = crate::worlds::saved_with(&all, &ids);
+    let retry = verdicts.iter().any(|(id, v)| v.retry() && !replaced(id));
     let along = plan.and_then(|plan| plan.for_native(!others.is_empty()));
     let worlds = match &along {
         Some(along) => crate::held_update::world_names(&along.worlds),
         None => at_stake.iter().map(|(w, _)| w.name.clone()).collect(),
     };
     Ok(UpdateCheck {
+        retry: retry || along.as_ref().is_some_and(|p| p.mods.retry()),
         to: to.to_owned(),
         summary: fit::update_summary(&shown, found.len(), &left, &untested),
         agreed: match at_stake.is_empty() {

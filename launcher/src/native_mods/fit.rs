@@ -47,6 +47,7 @@ pub enum Verdict {
         made_for: String,
         why: String,
         unchecked: bool,
+        retry: bool,
         age: Age,
     },
     /// It changes game code or names the game's internals (`why`: the table that does, or
@@ -78,6 +79,10 @@ impl Verdict {
             self,
             Self::MadeFor | Self::Fits { .. } | Self::Untested { .. }
         )
+    }
+
+    pub(crate) fn retry(&self) -> bool {
+        matches!(self, Self::Patch { retry: true, .. })
     }
 
     /// The pinned build when it is known to be newer and the mod cannot run here.
@@ -117,7 +122,7 @@ pub(super) fn trial(
     verdict: Verdict,
     check: impl FnOnce(
         &horizon_platform::mod_package::manifest::Native,
-    ) -> Result<(), horizon_platform::patch_fit::Refusal>,
+    ) -> Result<(), sdk_cache::PatchError>,
 ) -> Verdict {
     use horizon_platform::patch_fit::Refusal::*;
     let n = project.bundle.native();
@@ -143,7 +148,21 @@ pub(super) fn trial(
         }
     }
     let made_for = n.horizon.clone();
-    let result = check(n);
+    let result =
+        match check(n) {
+            Ok(()) => Ok(()),
+            Err(sdk_cache::PatchError::Refused(reason)) => Err(reason),
+            Err(sdk_cache::PatchError::Transport) => return Verdict::Patch {
+                unchecked: true,
+                retry: true,
+                age: sdk_cache::age(&made_for, build),
+                made_for,
+                why: tr(
+                    "Could not download the older game code. Try again or update without this mod.",
+                )
+                .to_owned(),
+            },
+        };
     let unchecked =
         matches!(result, Err(Unverified(_))) && matches!(verdict, Verdict::NoList { .. });
     let why = match result {
@@ -187,6 +206,7 @@ pub(super) fn trial(
     };
     Verdict::Patch {
         unchecked,
+        retry: false,
         age: sdk_cache::age(&made_for, build),
         made_for,
         why,
