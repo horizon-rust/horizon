@@ -452,6 +452,18 @@ impl RenderAssets {
         ] {
             sprites.insert(&format!("minecraft:block/{name}"))?;
         }
+        for ids in [
+            crate::fluid_models::VANILLA_WATER,
+            crate::fluid_models::VANILLA_LAVA,
+        ] {
+            let Some(over) = crate::fluid_models::vanilla_override(ids) else {
+                continue;
+            };
+            for name in [over.still, over.flowing, over.overlay].iter().flatten() {
+                // A sprite no pack has leaves vanilla's in place (`MeshTables::new`).
+                let _ = sprites.try_insert(name);
+            }
+        }
         for model in crate::fluid_models::resolved() {
             for name in [
                 Some(&model.still),
