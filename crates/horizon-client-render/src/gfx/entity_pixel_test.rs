@@ -978,6 +978,7 @@ mod instance_run {
 /// The boundary passes 1/128 screen pixel below the middle row's centre on the left,
 /// and as far above it on the right. Absolute f32 atlas UVs round both to the same value.
 #[test]
+#[ignore = "daily"]
 fn held_item_keeps_both_sides_of_a_texel_edge_in_a_large_atlas() {
     const ROWS: u32 = 16_384;
     let mut atlas = vec![0; ROWS as usize * 4];
