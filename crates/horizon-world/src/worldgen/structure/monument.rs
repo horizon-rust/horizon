@@ -1895,6 +1895,17 @@ mod tests {
     fn configured_monument_offset_moves_new_and_rebuilt_starts() {
         let chunk = ChunkPos::new(2, -3);
         let seed = 12345;
+        let mut vanilla_random = WorldgenRandom::new(LegacyRandom::new(0));
+        vanilla_random.set_large_feature_seed(seed, chunk.x, chunk.z);
+        let vanilla = MonumentBuilding::new_with_floor_offset(
+            &mut vanilla_random,
+            chunk.x * 16 - 29,
+            chunk.z * 16 - 29,
+            Direction::North,
+            None,
+        );
+        assert_eq!(vanilla.bounding_box().min[1], 39);
+
         let mut random = WorldgenRandom::new(LegacyRandom::new(0));
         random.set_large_feature_seed(seed, chunk.x, chunk.z);
         let fresh = MonumentBuilding::new_with_floor_offset(
@@ -1905,6 +1916,10 @@ mod tests {
             Some(-30),
         );
         assert_eq!(fresh.bounding_box().min[1], 9);
+        assert_eq!(
+            fresh.bounding_box().min[1],
+            vanilla.bounding_box().min[1] - 30
+        );
 
         let rebuilt = MonumentBuilding::regenerate_after_load_with_floor_offset(
             fresh.bounding_box(),
