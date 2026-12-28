@@ -382,6 +382,19 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
                 if kind == "minecraft:mannequin" && body.living
         ));
     }
+    // A column at the feet acts after the step. Its surface pull should
+    // change the mob's motion without leaking into the contact snapshot.
+    let column = registry.default_state("minecraft:bubble_column").unwrap();
+    game.world.set(8, 64, 8, column).unwrap();
+    in_level(Some(OVERWORLD), || game.tick_creature_entities().unwrap());
+    assert!(matches!(
+        probe.take().as_slice(),
+        [Heard::Step { id: 93, body, .. }] if body.velocity[1] == 0.0
+    ));
+    assert_ne!(game.mobs[0].velocity.y, 0.0);
+    game.world
+        .set(8, 64, 8, registry.default_state("minecraft:air").unwrap())
+        .unwrap();
     game.world
         .set(8, 63, 8, registry.default_state("minecraft:stone").unwrap())
         .unwrap();
