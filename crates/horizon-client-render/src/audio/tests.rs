@@ -165,9 +165,8 @@ fn archive_sound_decodes_like_the_original_without_unpacking() {
     writer.finish().unwrap();
     let archive = ResourceSource::archive(&jar).unwrap();
     std::fs::remove_file(&jar).unwrap();
-    let archived =
-        decode(&archive, &name, DecodeLimits::STATIC, &Mutex::default())
-            .expect("retained archive ogg decodes");
+    let archived = decode(&archive, &name, DecodeLimits::STATIC, &Mutex::default())
+        .expect("retained archive ogg decodes");
     assert_eq!(archived, original);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     std::fs::remove_dir(&folder).unwrap();
@@ -1901,9 +1900,14 @@ fn chirp_source() -> ResourceSource {
 }
 
 fn chirp_samples() -> Vec<f32> {
-    decode(&chirp_source(), CHIRP, DecodeLimits::STATIC, &Mutex::default())
-        .unwrap()
-        .0
+    decode(
+        &chirp_source(),
+        CHIRP,
+        DecodeLimits::STATIC,
+        &Mutex::default(),
+    )
+    .unwrap()
+    .0
 }
 
 fn streaming(looping: bool) -> (Audio, ChannelId, decode::StreamDecode) {
@@ -2096,6 +2100,11 @@ fn two_players_streams_mix_on_one_output() {
 
 /// A scratch resource root holding `bytes` as `sound.ogg`, played as a stream to its end.
 fn play_bytes(name: &str, bytes: &[u8]) -> Vec<f32> {
+    play_named(name, bytes).0
+}
+
+/// What played, and the files the log named as refused.
+fn play_named(name: &str, bytes: &[u8]) -> (Vec<f32>, std::collections::BTreeSet<(String, bool)>) {
     let folder = std::env::temp_dir().join(format!("horizon-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("sound.ogg"), bytes).unwrap();
@@ -2119,7 +2128,8 @@ fn play_bytes(name: &str, bytes: &[u8]) -> Vec<f32> {
         out.extend(block(&mut audio));
     }
     std::fs::remove_dir_all(&folder).unwrap();
-    out
+    let refused = audio.backend.cache.lock().unwrap().refused.clone();
+    (out, refused)
 }
 
 #[test]
@@ -2153,7 +2163,13 @@ fn with_sample_rate(mut bytes: Vec<u8>, rate: u32) -> Vec<u8> {
 fn a_stream_claiming_an_absurd_sample_rate_is_refused() {
     let bytes = std::fs::read(chirp_source_dir().join(CHIRP)).unwrap();
     assert!(!play_bytes("fast-ogg", &with_sample_rate(bytes.clone(), 192_000)).is_empty());
-    assert!(play_bytes("absurd-ogg", &with_sample_rate(bytes, u32::MAX)).is_empty());
+    let (samples, refused) = play_named("absurd-ogg", &with_sample_rate(bytes, u32::MAX));
+    assert!(samples.is_empty());
+    // Named once, as a stream, with the rate it claims.
+    assert_eq!(
+        refused,
+        std::collections::BTreeSet::from([("sound.ogg".to_owned(), true)])
+    );
 }
 
 #[test]
