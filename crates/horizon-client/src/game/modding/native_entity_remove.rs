@@ -71,14 +71,29 @@ impl Game<'_> {
         // must not notify a second time or override a passenger's veto.
         self.persist.removals.push(t);
         self.retire_vehicle_registration(t);
-        if vehicle_y.is_some() || matches!(t, Target::General(_)) {
+        if vehicle_y.is_some() {
             self.persist.notified_vehicle_removals.insert(entity.id());
         }
-        self.dismount_removed_passengers(entity.id(), vehicle_y);
+        if let Target::General(id) = t {
+            self.dismount_general_riders(id);
+        } else {
+            self.dismount_removed_passengers(entity.id(), vehicle_y);
+        }
         if vehicle_y.is_some() {
             self.score_destroyed_vehicle_once(entity.id());
         }
         self.native_entity_left(entity.id(), reason);
+    }
+
+    /// Notify a removed general vehicle's riders once, in boarding order across
+    /// all passenger types. Mark it before callbacks can reenter the sweep.
+    /// A vetoed local player keeps the row queued and retries on a later sweep.
+    fn dismount_general_riders(&mut self, vehicle: u32) {
+        if self.persist.notified_vehicle_removals.insert(vehicle) {
+            self.dismount_removed_passengers(vehicle, None);
+        } else if self.riding == Some(vehicle) {
+            self.stop_riding();
+        }
     }
 
     /// Drops `stack` at the entity's feet, `y_offset` above
@@ -262,11 +277,7 @@ impl Game<'_> {
                     if self.resident_entities.general.walking {
                         self.persist.removals.push(t);
                     } else {
-                        if self.persist.notified_vehicle_removals.insert(id) {
-                            self.dismount_removed_passengers(id, None);
-                        } else if self.riding == Some(id) {
-                            self.stop_riding();
-                        }
+                        self.dismount_general_riders(id);
                         if self.riding == Some(id) {
                             // Do not delete the vehicle under a player whose
                             // dismount was vetoed. The next sweep tries again.
