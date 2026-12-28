@@ -722,21 +722,37 @@ fn native_after_from(
             return Err(NotInstalled::Changed(mods));
         }
         let mut new = Vec::new();
+        let mut others = Vec::new();
         if let Some((_, planner)) = made {
             let paths = &planner.downloads.as_ref().expect("set by plan").paths;
             for step in &planner.steps {
-                if step.project.kind == index::Kind::NativeMod {
+                if matches!(step.project.kind, index::Kind::NativeMod | index::Kind::Mod) {
                     // One without a download is installed already, but turned off.
                     let ours = planner.installed.find(SourceId::Horizon, &step.project.id);
                     let path = (paths.get(&step.version.file.sha256).cloned())
                         .or_else(|| ours.map(|entry| home.join(&entry.file)))
                         .ok_or_else(|| Stopped(format!("{} has no file", step.project.id)))?;
+                    if step.project.kind == index::Kind::Mod {
+                        // Only the replacement files. The build reads unchanged dependencies
+                        // from the instance and these ones from the transaction.
+                        let id = Package::read(&path).map_err(Stopped)?.manifest.id;
+                        let folder = out.join(horizon_platform::mod_package::mod_list::DIR);
+                        std::fs::create_dir_all(&folder)
+                            .and_then(|_| std::fs::copy(&path, folder.join(format!("{id}.hmod"))))
+                            .map_err(|e| Stopped(e.to_string()))?;
+                        others.push(id);
+                        continue;
+                    }
                     let bundle = index::native::Bundle::read(&path).map_err(Stopped)?;
                     new.push((bundle.manifest.id, path));
                 }
             }
         }
         copy_native(home, &new, out).map_err(Stopped)?;
+        let ids = others.iter().map(String::as_str).collect::<Vec<_>>();
+        if !ids.is_empty() {
+            crate::browser::java::set_all_enabled(out, &ids, true).map_err(Stopped)?;
+        }
         Ok(crate::native_status::enabled_now(out))
     })
 }

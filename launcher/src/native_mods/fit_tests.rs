@@ -872,7 +872,8 @@ fn judge_all_loads_build_data_game_fingerprints_for_mixin_mod() {
     };
 
     let (_r1, matching_sdk, matching_base) = make_sdk(OTHER_BUILD, "fn_h1");
-    let verdicts = super::super::judge_all(&[project], &matching_sdk, &matching_base).unwrap();
+    let verdicts =
+        super::super::judge_all(&[project], &matching_sdk, &matching_base, true).unwrap();
     assert_eq!(
         verdicts,
         vec![(
@@ -885,7 +886,7 @@ fn judge_all_loads_build_data_game_fingerprints_for_mixin_mod() {
 
     let project = api::Project::read(&bundle).unwrap();
     let (_r2, changed_sdk, changed_base) = make_sdk(OTHER_BUILD, "fn_h2");
-    let verdicts = super::super::judge_all(&[project], &changed_sdk, &changed_base).unwrap();
+    let verdicts = super::super::judge_all(&[project], &changed_sdk, &changed_base, true).unwrap();
     assert_eq!(
         verdicts,
         vec![(

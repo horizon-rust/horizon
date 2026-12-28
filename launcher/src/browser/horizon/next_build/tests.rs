@@ -42,6 +42,13 @@ fn a_build_that_refuses_an_installed_mod_names_the_version_that_fits_or_leaves_i
     on_build(dir.path(), NEW, || {
         let mods = check(&index);
         assert_eq!(mods.unfit, []);
+        // The build sees the Wasm dependency graph it will actually play, while
+        // the installed version is unchanged until the transaction commits.
+        let out = tempfile::tempdir().unwrap();
+        native_after_from(&home, true, &mods, &loaded(&index), out.path()).unwrap();
+        let staged = out.path().join("horizon-mods/coords_hud.hmod");
+        assert_eq!(Package::read(&staged).unwrap().manifest.version, "2.0.0");
+        assert_eq!(fs::read(&file).unwrap(), ours);
         let fitting = &mods.fitting[0];
         assert_eq!(
             (fitting.from.as_str(), fitting.to.as_str(), fitting.drops),

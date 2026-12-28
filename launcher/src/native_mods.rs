@@ -2447,6 +2447,8 @@ struct BuildOptions<'a> {
     external_source: bool,
     /// A window can present a second prompt for newly resolved code.
     interactive: bool,
+    /// A pending update's staged dependency replacements.
+    replacements: Option<&'a Path>,
     /// Shared only by the automatic retries within one client build.
     first_attempt: Option<&'a mut Option<approval::BuildAuthorization>>,
     skip: &'a [LeftOut],
@@ -2543,6 +2545,7 @@ fn judge_all(
     projects: &[api::Project<'_>],
     sdk: &sdk_cache::Sdk,
     base: &sdk_cache::Base,
+    can_recover: bool,
 ) -> Result<Vec<(String, fit::Verdict)>, sdk_cache::Refusal> {
     let mut surface: Option<std::rc::Rc<mod_surface::Surface>> = None;
     let mut game_fingerprints: Option<std::rc::Rc<std::collections::BTreeMap<String, String>>> =
@@ -2568,7 +2571,7 @@ fn judge_all(
                 Ok(game_fingerprints.clone().expect("read above"))
             },
         )?;
-        let verdict = if fit::TRY_PATCHES {
+        let verdict = if fit::TRY_PATCHES && can_recover {
             fit::trial(project, sdk.commit(), &sdk.index.build.game, verdict, |n| {
                 patches.check(n, sdk, base, true)
             })
@@ -2842,6 +2845,14 @@ fn pipeline(
             ),
         );
     }
+    if let Some(after) = options.replacements {
+        let enabled = horizon_platform::mod_package::mod_list::ModList::load(after).enabled;
+        for new in horizon_platform::mod_package::selection::content_packages(after, &enabled, &[])
+        {
+            wasm_mods.retain(|old| old.package.manifest.id != new.package.manifest.id);
+            wasm_mods.push(new);
+        }
+    }
     let declared: Vec<Vec<dependencies::Dependency>> = mods
         .iter()
         .map(|bundle| {
@@ -3018,7 +3029,11 @@ fn pipeline(
     let mut untested: Vec<String> = Vec::new();
     if let Some(sdk) = &sdk {
         progress(Step::Checking(projects.len()));
-        let verdicts = judge_all(&projects, sdk, &sdk_base).map_err(|r| r.to_string())?;
+        // Only the window can offer recovery after startup fails.
+        let can_recover =
+            target == Target::Client && options.interactive && !options.external_source;
+        let verdicts =
+            judge_all(&projects, sdk, &sdk_base, can_recover).map_err(|r| r.to_string())?;
         let mut unusable = Vec::new();
         for (id, verdict) in verdicts {
             match verdict {
@@ -3769,7 +3784,7 @@ pub fn build_then<R>(
     asked: Asked,
     progress: impl Fn(Step),
     registry_consent: impl Fn(&RegistryInventory) -> bool,
-    switch: Option<&Switch<'_>>,
+    switch: Option<(&Path, &Switch<'_>)>,
     deliver: impl FnOnce(Result<String, Failed>) -> R,
 ) -> R {
     let Asked {
@@ -3819,6 +3834,7 @@ pub fn build_then<R>(
                     BuildOptions {
                         external_source: !installed,
                         interactive: caller == Caller::Window,
+                        replacements: switch.map(|(folder, _)| folder),
                         first_attempt: Some(&mut first_attempt),
                         skip,
                         registry_consent: Some(&registry_consent),
@@ -3845,7 +3861,7 @@ pub fn build_then<R>(
         // A version or channel the player saved while this built wins: the build stays
         // available, the instance keeps their choice.
         match switch {
-            Some(switch) => switch(&built.version)?,
+            Some((_, switch)) => switch(&built.version)?,
             None => {
                 crate::held_update::play_native(instance, &built.version)?;
             }
