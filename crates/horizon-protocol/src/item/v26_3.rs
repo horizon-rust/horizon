@@ -238,6 +238,20 @@ fn typed_data(kind: i32, r: &mut Reader, w: &mut Writer) -> Result<()> {
     Ok(())
 }
 
+/// The outer vector is already charged. Keeping a translated entry also
+/// keeps its spare capacity until the collection is written out.
+fn keep_entry(
+    r: &mut Reader,
+    entries: &mut Vec<Vec<u8>>,
+    count: usize,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    r.charge(bytes.capacity())?;
+    Reader::grow_charged(entries, count);
+    entries.push(bytes);
+    Ok(())
+}
+
 fn bees(r: &mut Reader, w: &mut Writer) -> Result<()> {
     let n = r.count(r.remaining())?;
     let mut occupants = r.vec_for(n)?;
@@ -246,9 +260,7 @@ fn bees(r: &mut Reader, w: &mut Writer) -> Result<()> {
         typed_data(component::ENTITY_DATA, r, &mut occupant)?;
         occupant.varint(r.varint()?);
         occupant.varint(r.varint()?);
-        r.charge(occupant.data.len())?;
-        Reader::grow_charged(&mut occupants, n);
-        occupants.push(occupant.data);
+        keep_entry(r, &mut occupants, n, occupant.data)?;
     }
     w.varint(occupants.len() as i32);
     for occupant in occupants {
@@ -391,9 +403,7 @@ fn block_predicates(r: &mut Reader, w: &mut Writer) -> Result<()> {
                     // Typed values may still have the older wire layout in the input slice.
                     let _pinned = ids::pinned();
                     value.write(kind, &mut component);
-                    r.charge(component.data.len())?;
-                    Reader::grow_charged(&mut exact, exact_count);
-                    exact.push(component.data);
+                    keep_entry(r, &mut exact, exact_count, component.data)?;
                 }
             } else {
                 let raw = r.varint()?;
@@ -414,9 +424,7 @@ fn block_predicates(r: &mut Reader, w: &mut Writer) -> Result<()> {
                         converted.as_deref(),
                         &mut component,
                     );
-                    r.charge(component.data.len())?;
-                    Reader::grow_charged(&mut exact, exact_count);
-                    exact.push(component.data);
+                    keep_entry(r, &mut exact, exact_count, component.data)?;
                 }
             }
         }
@@ -450,9 +458,7 @@ fn block_predicates(r: &mut Reader, w: &mut Writer) -> Result<()> {
         }
         predicate.varint(kept);
         predicate.bytes(&partials.data);
-        r.charge(predicate.data.len())?;
-        Reader::grow_charged(&mut predicates, n);
-        predicates.push(predicate.data);
+        keep_entry(r, &mut predicates, n, predicate.data)?;
     }
     w.varint(predicates.len() as i32);
     for predicate in predicates {
@@ -576,9 +582,7 @@ fn consume_effect(r: &mut Reader, w: &mut Writer) -> Result<()> {
                 let mut effect = Writer::new();
                 mob_effect(r, &mut effect)?;
                 if !effect.data.is_empty() {
-                    r.charge(effect.data.len())?;
-                    Reader::grow_charged(&mut effects, n);
-                    effects.push(effect.data);
+                    keep_entry(r, &mut effects, n, effect.data)?;
                 }
             }
             w.varint(effects.len() as i32);
@@ -814,6 +818,21 @@ mod tests {
             spent.charge(crate::buf::MAX_PACKET_HEAP - left).unwrap();
             assert!(read(kind, &mut spent).is_err(), "{old}");
         }
+    }
+
+    #[test]
+    fn a_retained_entry_must_fit_including_its_spare_capacity() {
+        let mut reader = Reader::new(&[]);
+        let mut entries = reader.vec_for(1).unwrap();
+        reader
+            .charge(crate::buf::MAX_PACKET_HEAP - size_of::<Vec<u8>>() - 16)
+            .unwrap();
+        let mut entry = Vec::with_capacity(64);
+        entry.push(1);
+        assert!(keep_entry(&mut reader, &mut entries, 1, entry).is_err());
+        assert!(entries.is_empty());
+        keep_entry(&mut reader, &mut entries, 1, vec![1]).unwrap();
+        assert_eq!(entries, [vec![1]]);
     }
 
     #[test]
