@@ -8,7 +8,7 @@
 use crate::{
     font::Font,
     hud_layout::{Blend, GuiDraw, WHITE},
-    scoreboard::{Comp, NumberFormat, Objective, RenderType, Scoreboard, comp_text},
+    scoreboard::{Comp, NumberFormat, Objective, RenderType, Scoreboard, Team, comp_text},
     text::Text,
 };
 use horizon_core::java_number::float_to_string;
@@ -408,12 +408,85 @@ pub struct TabList {
     visible: bool,
     health: HashMap<u128, HealthState>,
     cache: Option<LayoutCache>,
-    order: Option<(Vec<TabPlayer>, Scoreboard, Vec<u128>)>,
+    order: Option<(Vec<OrderKey>, Vec<u128>)>,
+}
+/// What [`sorted_players`] orders one player by.
+#[derive(Clone, Debug)]
+struct OrderKey {
+    uuid: u128,
+    name: String,
+    list_order: i32,
+    game_mode: i32,
+    team: Option<String>,
+}
+impl OrderKey {
+    fn new(p: &TabPlayer, board: &Scoreboard) -> Self {
+        Self {
+            uuid: p.uuid,
+            name: p.name.clone(),
+            list_order: p.list_order,
+            game_mode: p.game_mode,
+            team: board.players_team(&p.name).map(|t| t.name.clone()),
+        }
+    }
+    fn matches(&self, p: &TabPlayer, board: &Scoreboard) -> bool {
+        self.uuid == p.uuid
+            && self.name == p.name
+            && self.list_order == p.list_order
+            && self.game_mode == p.game_mode
+            && self.team.as_deref() == board.players_team(&p.name).map(|t| t.name.as_str())
+    }
+}
+/// What the list draws of the scoreboard for one player. A server's teams can
+/// name far more members than the list shows, so a frame compares these and
+/// never the whole [`Scoreboard`] (#29354).
+#[derive(Clone)]
+struct BoardRow {
+    /// The team's name, prefix, suffix and colour.
+    team: Option<(String, Comp, Comp, Option<String>)>,
+    /// The score in the `list` objective and its number format.
+    score: Option<(i32, Option<NumberFormat>)>,
+}
+impl BoardRow {
+    fn new(p: &TabPlayer, board: &Scoreboard, objective: Option<&Objective>) -> Self {
+        Self {
+            team: board.players_team(&p.name).map(|t| {
+                (
+                    t.name.clone(),
+                    t.prefix.clone(),
+                    t.suffix.clone(),
+                    t.color.clone(),
+                )
+            }),
+            score: objective
+                .and_then(|o| board.score(&p.name, &o.name))
+                .map(|s| (s.value, s.number_format.clone())),
+        }
+    }
+    fn matches(&self, p: &TabPlayer, board: &Scoreboard, objective: Option<&Objective>) -> bool {
+        let same_team = |(name, prefix, suffix, color): &(String, Comp, Comp, Option<String>),
+                         t: &Team| {
+            *name == t.name && *prefix == t.prefix && *suffix == t.suffix && *color == t.color
+        };
+        (match (&self.team, board.players_team(&p.name)) {
+            (Some(kept), Some(team)) => same_team(kept, team),
+            (None, None) => true,
+            _ => false,
+        }) && match (
+            &self.score,
+            objective.and_then(|o| board.score(&p.name, &o.name)),
+        ) {
+            (Some((value, format)), Some(s)) => *value == s.value && *format == s.number_format,
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 #[derive(Clone)]
 struct LayoutCache {
     players: Vec<TabPlayer>,
-    board: Scoreboard,
+    /// One for each of `players`.
+    board: Vec<BoardRow>,
     objective: Option<Objective>,
     header: Option<Text>,
     footer: Option<Text>,
@@ -457,23 +530,17 @@ impl TabList {
     }
     /// Share the cached display order with skin residency selection.
     pub fn displayed_ids(&mut self, players: &[TabPlayer], board: &Scoreboard) -> &[u128] {
-        if self.order.as_ref().is_none_or(|(old, previous, _)| {
-            old.len() != players.len()
-                || old.iter().zip(players).any(|(a, b)| {
-                    a.uuid != b.uuid
-                        || a.name != b.name
-                        || a.list_order != b.list_order
-                        || a.game_mode != b.game_mode
-                })
-                || previous != board
+        if self.order.as_ref().is_none_or(|(old, _)| {
+            old.len() != players.len() || !old.iter().zip(players).all(|(a, b)| a.matches(b, board))
         }) {
             let ids = sorted_players(players, board)
                 .iter()
                 .map(|p| p.uuid)
                 .collect();
-            self.order = Some((players.to_vec(), board.clone(), ids));
+            let keys = players.iter().map(|p| OrderKey::new(p, board)).collect();
+            self.order = Some((keys, ids));
         }
-        &self.order.as_ref().unwrap().2
+        &self.order.as_ref().unwrap().1
     }
     /// `extractRenderState`: retain text, measurements and geometry, not animated hearts.
     pub fn layout(&mut self, i: &TabInputs, font: &Font) -> Arc<[GuiDraw]> {
@@ -498,8 +565,9 @@ impl TabList {
         let flags: Vec<_> = i.players.iter().map(|p| (i.upside_down)(p.uuid)).collect();
         let valid = self.cache.as_ref().is_some_and(|c| {
             c.players == i.players
-                && c.board == *i.board
                 && c.objective.as_ref() == i.objective
+                && (c.board.iter().zip(i.players))
+                    .all(|(row, p)| row.matches(p, i.board, i.objective))
                 && c.header == self.header
                 && c.footer == self.footer
                 && c.dimensions == dimensions
@@ -521,7 +589,9 @@ impl TabList {
             };
             self.cache = Some(LayoutCache {
                 players: i.players.to_vec(),
-                board: i.board.clone(),
+                board: (i.players.iter())
+                    .map(|p| BoardRow::new(p, i.board, i.objective))
+                    .collect(),
                 objective: i.objective.cloned(),
                 header: self.header.clone(),
                 footer: self.footer.clone(),
@@ -1068,6 +1138,79 @@ mod tests {
         let second = list.layout(&inputs, &font);
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(first, second);
+    }
+
+    /// Only the listed players' teams and scores lay the list out again, not
+    /// the rest of the scoreboard (#29354).
+    #[test]
+    fn only_what_the_list_draws_of_the_scoreboard_lays_it_out_again() {
+        let font = Font::metrics(&horizon_assets::resource_source::ResourceSource::directory(
+            std::path::PathBuf::from("missing-tab-test-resources"),
+        ));
+        let mut board = Scoreboard::default();
+        let title = serde_json::json!("kills");
+        board.add_objective("kills", "dummy", title, RenderType::Integer, false, None);
+        for (team, member) in [("a", "Alice"), ("b", "Bob"), ("c", "Hidden")] {
+            board.add_team(team);
+            board.add_to_team(member, team);
+        }
+        board.score_mut("Alice", "kills").value = 1;
+        let players = [TabPlayer::new(1, "Alice"), TabPlayer::new(2, "Bob")];
+        let layout = |list: &mut TabList, board: &Scoreboard| {
+            let inputs = TabInputs {
+                replaced: None,
+                players: &players,
+                board,
+                objective: board.objective("kills"),
+                screen_width: 400,
+                online_mode: false,
+                gui_ticks: 0,
+                background: 0x20ffffff,
+                upside_down: &|_| false,
+                mark: &|_| None,
+            };
+            list.layout(&inputs, &font)
+        };
+        let mut list = TabList::default();
+        let mut shown = layout(&mut list, &board);
+
+        let unlisted: [fn(&mut Scoreboard); 4] = [
+            |b| b.team_mut("c").unwrap().prefix = serde_json::json!("[C] "),
+            |b| b.score_mut("Hidden", "kills").value = 7,
+            |b| b.remove_team("c"),
+            |b| {
+                b.add_team("d");
+            },
+        ];
+        for (n, change) in unlisted.into_iter().enumerate() {
+            change(&mut board);
+            assert!(
+                Arc::ptr_eq(&shown, &layout(&mut list, &board)),
+                "unlisted change {n}"
+            );
+        }
+
+        let listed: [fn(&mut Scoreboard); 8] = [
+            |b| b.team_mut("a").unwrap().prefix = serde_json::json!("[A] "),
+            |b| b.team_mut("a").unwrap().suffix = serde_json::json!(" *"),
+            |b| b.team_mut("a").unwrap().color = Some("red".into()),
+            |b| b.score_mut("Alice", "kills").value = 2,
+            |b| b.score_mut("Alice", "kills").number_format = Some(NumberFormat::Blank),
+            |b| b.score_mut("Bob", "kills").value = 3,
+            // Alice's team now sorts after Bob's.
+            |b| {
+                b.add_team("z");
+                b.add_to_team("Alice", "z");
+            },
+            |b| b.remove_team("z"),
+        ];
+        for (n, change) in listed.into_iter().enumerate() {
+            change(&mut board);
+            let next = layout(&mut list, &board);
+            assert_ne!(shown, next, "listed change {n}");
+            assert_eq!(next, layout(&mut TabList::default(), &board), "change {n}");
+            shown = next;
+        }
     }
 
     #[test]
