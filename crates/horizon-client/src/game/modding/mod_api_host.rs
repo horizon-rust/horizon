@@ -709,6 +709,18 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     }
 }
 
+// A reaction can itself write an attachment. Sync that edit normally without
+// feeding the listener another notification on every subsequent level pass.
+fn server_attachment_listener(namespace: &str) -> Option<&'static str> {
+    let owner = mod_api::__private::attachment_listener(namespace)?;
+    if mod_api::content::crash::current_native_call()
+        .is_some_and(|call| call.hook == "attachment_changed")
+    {
+        return None;
+    }
+    Some(owner)
+}
+
 impl mod_api::AttachmentHost for Game<'_> {
     fn attachments(
         &mut self,
@@ -716,6 +728,12 @@ impl mod_api::AttachmentHost for Game<'_> {
         access: AttachmentAccess,
     ) -> Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         self.attachment_map(holder, access)
+    }
+    fn attachment_listener(&self, namespace: &str) -> Option<&'static str> {
+        if !self.native_authoritative() {
+            return None;
+        }
+        server_attachment_listener(namespace)
     }
 }
 
@@ -730,6 +748,9 @@ impl mod_api::AttachmentHost for super::GameLevel<'_> {
         }
         self.world.attachment_syncs.insert(holder);
         world_attachments(self.world, holder)
+    }
+    fn attachment_listener(&self, namespace: &str) -> Option<&'static str> {
+        server_attachment_listener(namespace)
     }
 }
 
@@ -829,6 +850,9 @@ impl mod_api::AttachmentHost for super::native_hooks::HitLevel<'_> {
         }
         let _ = access;
         self.0.attachments(holder)
+    }
+    fn attachment_listener(&self, namespace: &str) -> Option<&'static str> {
+        server_attachment_listener(namespace)
     }
     fn read_only_attachments(&self, holder: mod_api::Holder) -> Option<&mod_api::Attachments> {
         static EMPTY: std::sync::OnceLock<mod_api::Attachments> = std::sync::OnceLock::new();
