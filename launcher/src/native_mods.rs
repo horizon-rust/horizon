@@ -829,7 +829,13 @@ mod across_target_tests {
         pins.dependencies
             .insert("map".into(), Dependency::Version(semver::VersionReq::STAR));
         let other = manifest("other", true);
-        let all = [&broken, &map, &pins, &other];
+        let mut textures = manifest("textures", false);
+        textures.wasm = None;
+        textures.dependencies.insert(
+            "broken".into(),
+            Dependency::Version(semver::VersionReq::STAR),
+        );
+        let all = [&broken, &map, &pins, &other, &textures];
         let failed = LeftOut {
             id: "broken".into(),
             version: "1".into(),
@@ -843,6 +849,29 @@ mod across_target_tests {
         dependencies::resolve_manifests(&kept, Side::Client, &dependencies::Overrides::default())
             .unwrap();
         assert_eq!(kept.iter().map(|m| &m.id).collect::<Vec<_>>(), [&other.id]);
+    }
+
+    #[test]
+    fn changing_a_wasm_requirement_cannot_reuse_a_build_with_the_wrong_patches() {
+        use horizon_platform::mod_package::manifest::{Dependency, Side};
+        let mut map = manifest("map", false);
+        let mut pins = manifest("pins", true);
+        pins.dependencies
+            .insert("map".into(), Dependency::Version(semver::VersionReq::STAR));
+        let failed = LeftOut {
+            id: "broken".into(),
+            version: "1".into(),
+            why: Why::DidNotBuild(None),
+        };
+        let before = isolate::cross_target_key(&[&map, &pins], Side::Client);
+        map.dependencies.insert(
+            "broken".into(),
+            Dependency::Version(semver::VersionReq::STAR),
+        );
+        let after = isolate::cross_target_key(&[&map, &pins], Side::Client);
+        let gone = isolate::affected(&[failed], &[&map, &pins], Side::Client);
+        assert!(gone.iter().any(|m| m.id == "pins"));
+        assert_ne!(before, after);
     }
 
     #[test]
@@ -2851,7 +2880,17 @@ fn pipeline(
                 }),
         )
         .collect();
-    let excluded = isolate::affected(options.skip, &applicable, side);
+    let cross_target_key = isolate::cross_target_key(&applicable, side);
+    // Installed content-only packages are checked by the game. Include them
+    // in the world warning even when this build stages only native code.
+    let mut all = applicable.clone();
+    all.extend(
+        wasm_mods
+            .iter()
+            .map(|m| &m.package.manifest)
+            .filter(|m| m.wasm.is_none() && !applicable.iter().any(|a| a.id == m.id)),
+    );
+    let excluded = isolate::affected(options.skip, &all, side);
     // Disk records identify only the inputs hashed for this native build. External
     // Wasm packages are selected again by the game when it loads the instance.
     let requested_only = |excluded: &[LeftOut]| {
@@ -2862,6 +2901,7 @@ fn pipeline(
             .collect::<Vec<_>>()
     };
     let left_out = requested_only(&excluded);
+    all.retain(|m| !excluded.iter().any(|l| l.id == m.id));
     let applicable = applicable
         .into_iter()
         .filter(|m| !excluded.iter().any(|l| l.id == m.id))
@@ -2908,7 +2948,7 @@ fn pipeline(
         let ids: Vec<&str> = left.iter().map(|l| l.id.as_str()).collect();
         let _ = append_log(&format!("[{}] stopped the build: {error}", ids.join(", ")));
         if let Some(home) = options.worlds {
-            let going = isolate::affected(&left, &applicable, side);
+            let going = isolate::affected(&left, &all, side);
             let guarded = guard_worlds(home, &going, &[], build, &options.back_up, progress);
             if let Err(stop) = guarded {
                 return stop;
@@ -3029,7 +3069,7 @@ fn pipeline(
                     Some(LeftOut::new(bundle, why))
                 })
                 .collect();
-            let left = isolate::affected(&unfit, &applicable, side);
+            let left = isolate::affected(&unfit, &all, side);
             if let Some(home) = options.worlds {
                 guard_worlds(home, &left, &unusable, &shown, &options.back_up, progress)?;
             }
@@ -3179,13 +3219,16 @@ fn pipeline(
     // Keep developer provenance distinct from a signed base at the same source commit.
     let developer_key = crate::developer_install::is_developer(origin)
         .then(|| format!("{}:{origin}", platform.cache_key().unwrap_or_default()));
+    let platform_key = developer_key.as_deref().or(platform.cache_key());
+    let linked =
+        cross_target_key.map(|edges| format!("{}:wasm:{edges}", platform_key.unwrap_or_default()));
     let version = version_by(
         RULES,
         &revision,
         &mixins,
         profile,
         target,
-        developer_key.as_deref().or(platform.cache_key()),
+        linked.as_deref().or(platform_key),
         sdk.as_ref().map(|sdk| sdk.sha256()),
         options.external_source,
         &requested,
@@ -3230,7 +3273,7 @@ fn pipeline(
     }
     if let Some(record) = kept {
         if let Some(home) = worlds {
-            let going = isolate::affected(&record.left_out, &applicable, side);
+            let going = isolate::affected(&record.left_out, &all, side);
             guard_reused(home, &going, &excluded, &shown, back_up, progress)?;
         }
         timed("native.reuse", started)?;

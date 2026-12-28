@@ -4,7 +4,11 @@
 //! which mods were left out and why.
 use super::Bundle;
 use crate::i18n::trf;
-use horizon_platform::mod_package::dependencies::Dependency;
+use horizon_platform::mod_package::{
+    dependencies::{from_manifest, Dependency},
+    manifest::Side,
+    Manifest,
+};
 use std::collections::BTreeSet;
 
 /// Why a mod was left out of a build.
@@ -100,22 +104,30 @@ impl LeftOut {
     }
 }
 
-/// World guards and joint resolution must include Wasm dependents, even though
-/// their crates do not appear in the native link graph.
-pub(super) fn affected(
-    left: &[LeftOut],
-    mods: &[&horizon_platform::mod_package::Manifest],
-    side: horizon_platform::mod_package::manifest::Side,
-) -> Vec<LeftOut> {
-    use horizon_platform::mod_package::dependencies::from_manifest;
+/// A native patch can transitively depend on a failed mod through a Wasm
+/// library outside the hashed build inputs. Never share that executable with
+/// an instance where the library has different required dependencies.
+pub(super) fn cross_target_key(mods: &[&Manifest], side: Side) -> Option<String> {
+    let mut edges = BTreeSet::new();
+    for manifest in mods.iter().filter(|m| m.wasm.is_some()) {
+        for dep in from_manifest(&manifest.dependencies, side) {
+            if !dep.optional {
+                edges.insert(format!("{}>{}", manifest.id, dep.id));
+            }
+        }
+    }
+    (!edges.is_empty()).then(|| edges.into_iter().collect::<Vec<_>>().join(","))
+}
+
+/// World guards and joint resolution must include Wasm and content dependents,
+/// even though their crates do not appear in the native link graph.
+pub(super) fn affected(left: &[LeftOut], mods: &[&Manifest], side: Side) -> Vec<LeftOut> {
     if left.is_empty() {
         return vec![];
     }
     let gone = left.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
-    let code = mods
+    let deps = mods
         .iter()
-        .filter(|m| m.native.is_some() || m.wasm.is_some());
-    let deps = code
         .map(|m| (m.id.as_str(), from_manifest(&m.dependencies, side)))
         .collect::<Vec<_>>();
     let needs = deps
