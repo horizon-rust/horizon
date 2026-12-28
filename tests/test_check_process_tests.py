@@ -511,6 +511,55 @@ class ProcessTests(unittest.TestCase):
             ("chained_borrow", "runs a Command"), ("reassigned_borrow", "runs a Command"),
         ])
 
+    def test_command_alias_explicit_deref_receivers(self):
+        source = """\
+            use std::process::Command as C;
+            struct Ui;
+            impl Ui { fn status(&mut self) {} }
+            #[test] fn grouped_deref() {
+                let mut c = C::new("not-run");
+                c.arg("x");
+                let b = &mut c;
+                (*b).status().unwrap();
+            }
+            #[test] fn direct_reborrow() {
+                let mut c = C::new("not-run");
+                let b = &mut c;
+                (&mut *b).output().unwrap();
+            }
+            #[test] fn bound_reborrow() {
+                let mut c = C::new("not-run");
+                let b = &mut c;
+                let r = &mut *b;
+                (*r).status().unwrap();
+            }
+            #[test] fn multi_deref() {
+                let mut c = C::new("not-run");
+                let mut b = &mut c;
+                let r = &mut b;
+                (**r).output().unwrap();
+            }
+            #[test] fn unrelated_deref() {
+                let mut c = C::new("not-run");
+                c.arg("x");
+                let mut ui = Ui;
+                let b = &mut ui;
+                (*b).status();
+            }
+            #[test] fn shadowed_deref() {
+                let mut c = C::new("not-run");
+                c.arg("x");
+                let b = &mut c;
+                let mut ui = Ui;
+                { let b = &mut ui; (*b).status(); }
+                let _ = b.get_program();
+            }
+            """
+        self.assertEqual(names(source), [
+            ("grouped_deref", "runs a Command"), ("direct_reborrow", "runs a Command"),
+            ("bound_reborrow", "runs a Command"), ("multi_deref", "runs a Command"),
+        ])
+
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/ci/check_process_tests.py")],
                                 capture_output=True, text=True)

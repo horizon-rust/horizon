@@ -384,10 +384,10 @@ def command_alias_activity(body, body_start, names, resolves, parameters=()):
                 previous.isidentifier() and previous not in {"return", "break", "yield"}
             ):
                 return False, False
-        # Peel nested groups and references, including an ungrouped borrow
-        # on a binding or assignment RHS. A tuple or unrelated expression
-        # cannot stand in for a Command receiver.
-        while values[receiver] in ("(", "&"):
+        # Peel nested groups, references and explicit dereferences, including
+        # an ungrouped borrow on a binding or assignment RHS. A tuple or
+        # unrelated expression cannot stand in for a Command receiver.
+        while values[receiver] in ("(", "&", "*"):
             if values[receiver] == "(":
                 end = ends.get(receiver)
                 if end is None:
@@ -395,8 +395,9 @@ def command_alias_activity(body, body_start, names, resolves, parameters=()):
                 closing.append(end)
                 receiver += 1
             else:
+                borrow = values[receiver] == "&"
                 receiver += 1
-                if values[receiver] == "mut":
+                if borrow and values[receiver] == "mut":
                     receiver += 1
         name = values[receiver]
         if (name in names and values[receiver + 1:receiver + 4] == ["::", "new", "("]
