@@ -187,6 +187,87 @@ impl RemoteGeneralEntities {
 }
 
 impl Game<'_> {
+    /// Client vehicle poses are interpolated, while a passenger receives no
+    /// position packets. Follow the packet's actual seat, not seat zero or
+    /// the last position sent before boarding. Handles both spawn routes.
+    fn remote_general_pose(&self, id: u32) -> Option<([f64; 3], f64)> {
+        let remote = self.remote.as_ref()?;
+        if let Some(row) = remote.general_entities.shown(id as i32) {
+            let height = crate::game::general::general_type_catalog()
+                .dimensions(row.type_slot)
+                .1;
+            return Some((row.position, height));
+        }
+        let row = self.general_row(id)?;
+        Some((row.position.components(), row.effective_dimensions().1))
+    }
+
+    fn remote_general_rider_position(&self, mut link: PassengerSeat) -> Option<[f64; 3]> {
+        let links = &self.remote.as_ref()?.passenger_vehicles;
+        let mut lift = 0.0;
+        // SetPassengers rejects cycles. Resolve the chain bottom-up without
+        // relying on the iteration order of the passenger map.
+        while let Some((mut position, height)) = self.remote_general_pose(link.vehicle) {
+            lift += height;
+            let Some(parent) = links.get(&link.vehicle) else {
+                position[1] += lift;
+                return Some(position);
+            };
+            link = *parent;
+        }
+        let mut index = 0;
+        let mut count = 0;
+        for seat in links.values().filter(|s| s.vehicle == link.vehicle) {
+            index += usize::from(seat.index < link.index);
+            count += 1;
+        }
+        let mut at = self.general_passenger_seat(link.vehicle, index, count)?;
+        at.y += lift;
+        Some(at.components())
+    }
+
+    pub(in crate::game) fn position_remote_general_riders(&mut self) {
+        let Some(remote) = self.remote.as_ref() else {
+            return;
+        };
+        if remote.passenger_vehicles.is_empty()
+            || (remote.general_entities.rows.is_empty()
+                && self.resident_entities.general.rows.is_empty())
+        {
+            return;
+        }
+        // Snapshot the edges to update, not every tracked entity. Resolve all
+        // seats before writing any so nested chains never lag a frame.
+        let mut moved = Vec::new();
+        for (&id, &link) in &remote.passenger_vehicles {
+            if self.remote_general_pose(id).is_some()
+                && let Some(at) = self.remote_general_rider_position(link)
+            {
+                moved.push((id, at));
+            }
+        }
+        let remote = self.remote.as_mut().unwrap();
+        for (id, at) in moved {
+            if let Some(row) = remote.general_entities.rows.get_mut(&(id as i32)) {
+                row.position = at;
+                row.velocity = [0.0; 3];
+            } else if let Some(row) = self
+                .resident_entities
+                .general
+                .rows
+                .iter_mut()
+                .find(|r| r.id == id)
+            {
+                row.position = Vec3::new(at[0], at[1], at[2]);
+                row.velocity = Vec3::ZERO;
+            }
+            // Preserve codec_base for future relative packets.
+            if let Some(tracked) = remote.entities.get_mut(&(id as i32)) {
+                tracked.position = at;
+            }
+        }
+    }
+
     /// Handle a `horizon:general_entity` play payload from the server.
     pub(super) fn remote_general_entity(&mut self, data: &[u8]) {
         let message = match general_entity::decode(data) {
@@ -324,6 +405,68 @@ mod tests {
             assert!(!table.spawn(spawn_msg(1, "testmod:widget", [9.0, 64.0, 9.0]), false));
             assert!(!table.spawn(spawn_msg(2, "testmod:widget", [9.0, 64.0, 9.0]), true));
             assert!(!table.contains(2));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn tracked_general_chain_uses_the_moving_boats_second_seat() {
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+        with_declared_type("widget", || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let (client, _server) = horizon_protocol::connection::Pipe::pair();
+                game.connect_local(client, "Seats").unwrap();
+                let kind = game
+                    .remote
+                    .as_ref()
+                    .unwrap()
+                    .builtin
+                    .get("minecraft:entity_type")
+                    .unwrap()
+                    .id("minecraft:oak_boat")
+                    .unwrap();
+                game.handle_packet(C::AddEntity(play::AddEntity {
+                    id: 44,
+                    uuid: 44,
+                    kind,
+                    position: [6.5, 65.0, 3.5],
+                    velocity: [0.0; 3],
+                    pitch: 0,
+                    yaw: 0,
+                    head_yaw: 0,
+                    data: 0,
+                }))
+                .unwrap();
+                for id in [7, 8, 9] {
+                    let spawn = Message::Spawn(spawn_msg(id, "testmod:widget", [0.0; 3]));
+                    game.remote_general_entity(&general_entity::encode(&spawn).unwrap());
+                    game.remote
+                        .as_mut()
+                        .unwrap()
+                        .general_entities
+                        .note_attachment_snapshot(id);
+                }
+                for (vehicle, passengers) in [(7, vec![9]), (44, vec![8, 7])] {
+                    game.handle_packet(C::SetPassengers(play::SetPassengers {
+                        vehicle,
+                        passengers,
+                    }))
+                    .unwrap();
+                }
+                for x in [6.5, 8.5] {
+                    game.boats.update(0, |boat| boat.position.x = x);
+                    game.position_riders();
+                    let rows = &game.remote.as_ref().unwrap().general_entities;
+                    // A zero-yaw oak boat seats at +0.2 and -0.6 along Z,
+                    // 3/16 of a block up. The top widget adds its parent's 1.2.
+                    for (id, y, z) in [(8, 65.1875, 3.7), (7, 65.1875, 2.9), (9, 66.3875, 2.9)] {
+                        let at = rows.shown(id).unwrap().position;
+                        assert_eq!(at[0], x);
+                        assert!((at[1] - y).abs() < 1e-6, "rider {id}: {at:?}");
+                        assert!((at[2] - z).abs() < 1e-6, "rider {id}: {at:?}");
+                    }
+                }
+            });
         });
     }
 

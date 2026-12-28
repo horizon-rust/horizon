@@ -74,27 +74,11 @@ impl Game<'_> {
         if vehicle_y.is_some() || matches!(t, Target::General(_)) {
             self.persist.notified_vehicle_removals.insert(entity.id());
         }
-        if let Target::General(id) = t {
-            self.dismount_general_riders(id);
-            for stand in self.stands_riding(id) {
-                self.dismount_stand(stand, None, Some(f64::NEG_INFINITY));
-            }
-        } else {
-            self.dismount_removed_passengers(entity.id(), vehicle_y);
-        }
+        self.dismount_removed_passengers(entity.id(), vehicle_y);
         if vehicle_y.is_some() {
             self.score_destroyed_vehicle_once(entity.id());
         }
         self.native_entity_left(entity.id(), reason);
-    }
-    /// `Entity.setRemoved` on a loaded general tree: the indexed siblings
-    /// are already in passenger order. Snapshot their ids, not their slots,
-    /// before the first callback can dismount or discard a later sibling.
-    fn dismount_general_riders(&mut self, vehicle: u32) {
-        let riders: Vec<_> = self.general_riders(vehicle).map(|row| row.id).collect();
-        for rider in riders {
-            self.stop_general_riding(rider, vehicle);
-        }
     }
 
     /// Drops `stack` at the entity's feet, `y_offset` above
@@ -244,8 +228,10 @@ impl Game<'_> {
         let pending = std::mem::take(&mut self.persist.removals);
         let mut already_marked = Vec::new();
         for &target in &pending {
-            if matches!(target, Target::Boat(_) | Target::Cart(_))
-                && !self.persist.destroying_vehicles.insert(target)
+            if matches!(
+                target,
+                Target::Boat(_) | Target::Cart(_) | Target::General(_)
+            ) && !self.persist.destroying_vehicles.insert(target)
             {
                 already_marked.push(target);
             }
@@ -271,37 +257,35 @@ impl Game<'_> {
                     }
                     self.native_entity_left(id, mod_api::LeaveReason::Discarded);
                 }
-                // A sweep from inside the rows' own tick walk would shift the
-                // places the walk reads: the row stays queued until a later one.
-                Target::General(_) if self.resident_entities.general.walking => {
-                    self.persist.removals.push(t);
-                }
-                // `/kill` has nothing to do for a general row; a discard takes
-                // it out of its list and drops its UUID and saved compound so a
-                // later row with that UUID starts clean.
                 Target::General(id) => {
-                    if self.riding == Some(id) {
-                        self.stop_riding();
+                    // Neither /kill nor discard may shift the tick walk's slots.
+                    if self.resident_entities.general.walking {
+                        self.persist.removals.push(t);
+                    } else {
+                        if self.persist.notified_vehicle_removals.insert(id) {
+                            self.dismount_removed_passengers(id, None);
+                        } else if self.riding == Some(id) {
+                            self.stop_riding();
+                        }
                         if self.riding == Some(id) {
-                            // A mount hook canceled the dismount: keep the row
-                            // and its state queued until the player can get
-                            // off, instead of deleting the vehicle out from
-                            // under them. The next sweep tries again.
+                            // Do not delete the vehicle under a player whose
+                            // dismount was vetoed. The next sweep tries again.
                             self.persist.removals.push(t);
-                            continue;
+                        } else {
+                            self.persist.notified_vehicle_removals.remove(&id);
+                            let rows = &self.resident_entities.general.rows;
+                            if let Some(i) = rows.iter().position(|row| row.id == id) {
+                                let mount = rows[i].mount;
+                                self.discard_entity(super::entity::EntityHandle::General(i));
+                                self.forget_entity(id);
+                                if let Some(vehicle) = mount {
+                                    self.release_removed_vehicle(vehicle);
+                                }
+                            }
                         }
                     }
-                    if !self.persist.notified_vehicle_removals.remove(&id) {
-                        self.dismount_general_riders(id);
-                    }
-                    let rows = &self.resident_entities.general.rows;
-                    if let Some(i) = rows.iter().position(|row| row.id == id) {
-                        let mount = rows[i].mount;
-                        self.discard_entity(super::entity::EntityHandle::General(i));
-                        self.forget_entity(id);
-                        if let Some(vehicle) = mount {
-                            self.release_removed_vehicle(vehicle);
-                        }
+                    if !already_marked.contains(&t) {
+                        self.persist.destroying_vehicles.remove(&t);
                     }
                 }
                 Target::Player | Target::Guest(_) | Target::Mob(_) => {}

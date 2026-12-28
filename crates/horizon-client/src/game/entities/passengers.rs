@@ -714,6 +714,7 @@ impl Game<'_> {
     /// its mob. A server's client places them itself too, as the server sends
     /// no passenger's position.
     pub(super) fn position_riders(&mut self) {
+        self.position_remote_general_riders();
         let blocked = self.mobs_below_off_level();
         // Passengers of a lazy vehicle are not seated until it ticks again
         // (`ServerLevel.tickPassenger`): a piston-displaced rider keeps its
@@ -1108,6 +1109,14 @@ impl Game<'_> {
         // 0.5 tall, and ModelEngine parks a model's pivot half a block below
         // its feet for exactly that.
         let remote = self.remote.as_ref()?;
+        // General rows have already followed their packet seat, including
+        // a second boat/camel seat and any declared vehicles below them.
+        if remote.general_entities.shown(vehicle as i32).is_some()
+            || self.general_row(vehicle).is_some()
+        {
+            let at = self.seat(vehicle)?.dismount();
+            return Some(glam::DVec3::new(at.x, at.y, at.z));
+        }
         let (kind, position) = remote.tracked(vehicle as i32)?;
         let position = if let Some(seat) = remote.passenger_vehicles.get(&vehicle) {
             let at =
@@ -1116,13 +1125,8 @@ impl Game<'_> {
         } else {
             position
         };
-        // A mod-declared general entity seats on top of its declared box.
         let lift = if kind == "minecraft:area_effect_cloud" {
             0.5
-        } else if let Some(row) = remote.general_entities.shown(vehicle as i32) {
-            super::general::general_type_catalog()
-                .dimensions(row.type_slot)
-                .1
         } else {
             0.0
         };
