@@ -96,6 +96,14 @@ pub(super) struct NativeLifecycle {
 }
 
 impl NativeLifecycle {
+    /// Only the outer server callbacks run between passes. In particular a
+    /// command or interaction fired *by* a tick callback is not a boundary.
+    pub(in crate::game) fn at_exchange_boundary(&self) -> bool {
+        self.read_scope
+            && mod_api::content::crash::current_native_call()
+                .is_some_and(|call| matches!(call.hook, "server_tick" | "scheduled_task"))
+    }
+
     /// A read is valid only during a tick hook with its current tick context.
     pub(super) fn permits_read(&self, context: &LifecycleContext) -> bool {
         self.read_scope

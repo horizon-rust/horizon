@@ -1,0 +1,3 @@
+horizon-client game::levels::exchange::tests::identical_chests_and_both_tick_queues_move_once_between_parked_levels lib daily resources
+horizon-client game::levels::exchange::tests::passenger_groups_move_together_with_stable_identity_and_items_travel_back lib daily resources
+horizon-client game::levels::exchange::tests::refused_exchanges_preserve_occupied_and_unavailable_regions lib daily resources
