@@ -607,7 +607,7 @@ impl Game<'_> {
         }
         let _ = self.reload_datapacks(false, &self.level.enabled_features.clone());
     }
-    #[cfg(test)]
+    /// Loads the opened world's data packs, reading all of their files now.
     pub(super) fn open_world_datapacks(
         &mut self,
         enabled_features: &[String],

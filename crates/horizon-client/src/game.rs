@@ -6817,8 +6817,9 @@ impl Game<'_> {
         self.end.set_locator(locator);
         self.share_spawn_conditions();
         self.score = Default::default();
-        let stack = startup::time("open.datapacks", || {
-            self.open_world_datapacks_with(&level.enabled_features, registry_files)
+        let stack = startup::time("open.datapacks", || match registry_files {
+            Some(files) => self.open_world_datapacks_with(&level.enabled_features, Some(files)),
+            None => self.open_world_datapacks(&level.enabled_features),
         })?;
         if let Some(tables) = &self.world_tables {
             for id in [
