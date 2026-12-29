@@ -9,8 +9,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
+from tests.environment import patched_environment
 from tests.symlinks import symlink_or_skip
 from tools.server_bench import drain, engine_memory, horizon_server_env, parse_args, spread, spread_points, worker_utilization
 from tools.server_bench import (DONE, PERF, PUMPKIN_READY, RUN_RECORD, TICK_AVERAGE, TICK_PERCENTILES, finish_profile,
@@ -78,12 +78,12 @@ class ServerBenchLogTests(unittest.TestCase):
 class ServerBenchTickReportTests(unittest.TestCase):
     def test_regions_on_overrides_inherited_switches_that_disable_regions(self):
         switches = ('HORIZON_REGIONS', 'HORIZON_PARALLEL_TICK', 'HORIZON_REGION_THREADS')
-        with patch.dict('os.environ', dict.fromkeys(switches, '0')):
+        with patched_environment(dict.fromkeys(switches, '0')):
             env = horizon_server_env(regions_on=True, region_profile=False)
         self.assertEqual([env[key] for key in switches], ['1', '1', '1'])
 
     def test_regions_off_disables_regions_and_preserves_parallel_tick(self):
-        with patch.dict('os.environ', {'HORIZON_REGIONS': 'true', 'HORIZON_PARALLEL_TICK': 'auto'}):
+        with patched_environment({'HORIZON_REGIONS': 'true', 'HORIZON_PARALLEL_TICK': 'auto'}):
             env = horizon_server_env(regions_on=False, region_profile=False)
         self.assertEqual(env['HORIZON_REGIONS'], '0')
         self.assertEqual(env['HORIZON_PARALLEL_TICK'], 'auto')
@@ -244,6 +244,33 @@ class FakeServer:
 
 SAVED_LINE = ('[10:02:11] [Server thread/INFO]: Horizon: Saved reports/profile-20261108-100211Z.hzperf '
               '(the file stays on your computer)')
+
+
+class ServerStopTests(unittest.TestCase):
+    def test_a_killed_game_is_seen_when_its_line_comes_after_the_server_ended(self):
+        from tools.server_bench import Server
+        # The child prints the line half a second after the server process itself has ended.
+        late = "import time; time.sleep(0.5); print('WARN The game did not stop within 120 s: killing it')"
+        killing = f"import subprocess, sys; input(); subprocess.Popen([sys.executable, '-c', {late!r}])"
+        with tempfile.TemporaryDirectory() as tmp:
+            for code, killed in (("input()", False), (killing, True)):
+                with self.subTest(killed=killed):
+                    server = Server([sys.executable, "-c", code], tmp, Path(tmp) / "server.log")
+                    self.assertEqual(server.stop(), killed)
+                    self.assertTrue(server.process.stdin.closed)
+                    self.assertTrue(server.process.stdout.closed)
+
+    def test_stop_handles_a_server_that_shut_its_console_first(self):
+        from tools.server_bench import Server
+        code = "import os, threading; os.close(0); print('ready', flush=True); threading.Event().wait(60)"
+        with tempfile.TemporaryDirectory() as tmp:
+            server = Server([sys.executable, "-c", code], tmp, Path(tmp) / "server.log")
+            try:
+                server.wait_for("ready", timeout=30)
+            finally:
+                killed = server.stop()
+            self.assertTrue(killed)
+            self.assertIsNotNone(server.process.poll())
 
 
 class ServerBenchProfileTests(unittest.TestCase):

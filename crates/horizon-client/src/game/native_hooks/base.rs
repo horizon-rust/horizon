@@ -643,6 +643,8 @@ impl Game<'_> {
     /// `native_world_lifecycle`'s `WorldOpenFailed`. `dedicated` tells a dedicated server from the single
     /// player one.
     pub(in crate::game) fn native_server_about_to_start(&mut self, dedicated: bool) {
+        self.native_lifecycle.services =
+            mod_api::__private::ServerServices::open(crate::game::native_lifecycle::fresh_epoch);
         self.fire_server_about_to_start(dedicated);
     }
     /// Server startup has begun, before play can be accepted.
@@ -651,6 +653,7 @@ impl Game<'_> {
     }
     /// Server teardown has finished, including the final save if possible.
     pub(in crate::game) fn native_server_stopped(&mut self, dedicated: bool) {
+        let _through_stop = self.native_lifecycle.services.stopping();
         self.fire_server_stopped(dedicated);
         self.reset_permission_service();
     }
@@ -3637,7 +3640,7 @@ impl Game<'_> {
     /// particles); `damage_multiplier` starts at 1.5 for vanilla's critical and
     /// 1.0 otherwise, and scales the damage only while `critical` ends true. Not fired for a
     /// target that is no living entity (a dragon part) or when the hit does
-    /// no damage. Fires on the Game that runs the attack.
+    /// no damage. Server only, before `native_critical_hit_v2`.
     pub(in crate::game) fn native_critical_hit(
         &mut self,
         target_kind: &str,

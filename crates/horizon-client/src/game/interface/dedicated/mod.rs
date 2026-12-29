@@ -573,8 +573,8 @@ fn convert_old_users(props: &ServerProperties, world_dir: &Path) -> bool {
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
 
 /// The world the dedicated server is about to open, for the data preload beside the resource
-/// load: `None` for a new world, whose packs and generator are not written yet, and in safe
-/// mode, which reads none of the world's packs.
+/// load: `None` in safe mode, which reads none of the world's packs, and for a new world with data
+/// packs waiting in its folder, whose selection is only made when it is created.
 pub(in crate::game) fn setup_world_dir() -> Option<PathBuf> {
     let setup = SETUP.get()?.lock().ok()?;
     let setup = setup.as_ref().filter(|setup| !setup.safe_mode)?;
@@ -582,9 +582,28 @@ pub(in crate::game) fn setup_world_dir() -> Option<PathBuf> {
         .ok()?
         .join(&setup.universe)
         .join(&setup.level_name);
-    horizon_client::save::level_dat_path(&dir)
-        .is_file()
-        .then_some(dir)
+    preloadable_world(&dir).then_some(dir)
+}
+
+/// Whether the data `dir`'s world opens with is known before the world is opened or made.
+fn preloadable_world(dir: &Path) -> bool {
+    horizon_client::save::level_dat_path(dir).is_file()
+        || std::fs::read_dir(dir.join("datapacks")).map_or(true, |mut packs| packs.next().is_none())
+}
+
+/// The preset a new world of this server is made with (`level-type`), before its generator
+/// settings are written.
+pub(in crate::game) fn setup_level_type() -> Option<String> {
+    let setup = SETUP.get()?.lock().ok()?;
+    let level_type = setup.as_ref()?.props.level_type.as_str();
+    // The two old names `resolve_world_preset` takes too.
+    let level_type = match level_type {
+        "default" => "normal",
+        "largebiomes" => "large_biomes",
+        other => other,
+    };
+    let id = horizon_core::identifier::Identifier::parse(level_type).ok()?;
+    Some(id.to_string())
 }
 /// usercache.json (Services.nameToIdCache): used by the server thread only.
 static USER_CACHE: Mutex<Option<UserCache>> = Mutex::new(None);
@@ -1064,40 +1083,22 @@ fn load_exploits() -> horizon_server_files::exploits::Exploits {
     }
 }
 
-/// `server.toml`'s `[mod_http]` (docs/modding/src/how-to/world/http-requests.md): the hosts each mod may reach with
-/// `http_get`. None without the file or the section, and (with an error logged) when it is wrong: then no mod
-/// reaches anything.
+/// The supervisor filters server.toml against local owner decisions for this exact
+/// engine. Direct launches, stale exports and missing or malformed handoffs grant nothing.
 fn load_mod_http() -> horizon_server_files::mod_http::ModHttp {
     use horizon_server_files::mod_http::ModHttp;
-    let Ok(text) = std::fs::read_to_string("server.toml") else {
+    if std::env::var("HORIZON_SUPERVISED").as_deref() != Ok("1") {
+        return ModHttp::default();
+    }
+    let Ok(text) = std::env::var("HORIZON_APPROVED_MOD_HTTP") else {
         return ModHttp::default();
     };
-    let section = toml::from_str::<toml::Table>(&text)
-        .map_err(|e| e.to_string())
-        .and_then(|mut t| match t.remove("mod_http") {
-            Some(section) => section
-                .try_into::<ModHttp>()
-                .map_err(|e| format!("[mod_http]: {e}"))
-                .and_then(|rules| rules.check().map(|()| rules)),
-            None => Ok(ModHttp::default()),
-        });
-    match section {
-        Ok(rules) => {
-            for (id, rule) in &rules.0 {
-                log(
-                    "INFO",
-                    &format!(
-                        "mod {id} may reach {} host(s) with http_get (server.toml [mod_http.{id}])",
-                        rule.hosts.len()
-                    ),
-                );
-            }
-            rules
-        }
-        Err(e) => {
+    match serde_json::from_str::<ModHttp>(&text) {
+        Ok(rules) if rules.check().is_ok() => rules,
+        _ => {
             log(
                 "ERROR",
-                &format!("server.toml: {e}; no mod reaches the network"),
+                "Invalid server approval list. Mod HTTP is disabled.",
             );
             ModHttp::default()
         }
@@ -1541,7 +1542,7 @@ impl Lists {
                 .add(BanEntry::new(ip, Some("Server".into()), None, reason))
     }
 
-    fn load() -> Self {
+    fn load() -> Result<Self> {
         let mut l = Self {
             ops: OpList::new("ops.json"),
             white: WhiteList::new("whitelist.json"),
@@ -1607,24 +1608,14 @@ impl Lists {
                 crate::game::native_server_bans::ip_record(&e),
             );
         });
-        // DedicatedPlayerList's constructor order and its LOGGER.warn lines.
-        let warn = |what: &str, r: std::result::Result<(), String>| {
-            if let Err(e) = r {
-                log("WARN", &format!("Failed to {what}: {e}"));
-            }
-        };
-        let saved = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
-        warn("load user banlist", l.bans.load());
-        warn("save user banlist", saved(l.bans.save()));
-        warn("load ip banlist", l.ip_bans.load());
-        warn("save ip banlist", saved(l.ip_bans.save()));
-        warn("load operators list", l.ops.load());
-        warn("load white-list", l.white.load());
-        warn("save operators list", saved(l.ops.save()));
-        if !l.white.file.exists() {
-            warn("save white-list", saved(l.white.save()));
-        }
-        l
+        horizon_server_files::user_lists::load_dedicated_lists(
+            &mut l.bans,
+            &mut l.ip_bans,
+            &mut l.ops,
+            &mut l.white,
+            |message| log("WARN", message),
+        )?;
+        Ok(l)
     }
     /// PlayerList.isWhiteListed.
     fn whitelisted(&self, user: &NameAndId) -> bool {
@@ -1828,7 +1819,10 @@ fn preset_dimensions(json: &str) -> Result<Tag> {
             };
             (
                 id.as_str().into(),
-                horizon_client::scoreboard::json_to_tag(&stem),
+                horizon_client::save::preset_stem_tag(
+                    &stem,
+                    horizon_client::scoreboard::json_to_tag,
+                ),
             )
         })
         .collect();
@@ -1849,6 +1843,41 @@ mod preset_dimensions_tests {
             Tag::List(entries) => entries.first(),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_dedicated_presets_null_survives_reopen_but_an_editor_can_replace_it() {
+        use horizon_client::save;
+        let dimensions = preset_dimensions(
+            r#"{"dimensions":{"overworld":{
+            "type":"overworld","generator":{"type":"test:floor","config":null,"label":""}
+        }}}"#,
+        )
+        .unwrap();
+        let world = tempfile::tempdir().unwrap();
+        save::write_world_gen_settings_with(
+            world.path(),
+            42,
+            Default::default(),
+            None,
+            None,
+            Some(dimensions),
+        )
+        .unwrap();
+        let (_, mut dimensions) = save::read_saved_preset(world.path()).unwrap();
+        let stem = dimensions.get_mut("minecraft:overworld").unwrap();
+        assert_eq!(
+            save::saved_stem_json(stem)["generator"],
+            serde_json::json!({
+                "type": "test:floor", "config": null, "label": ""
+            })
+        );
+        *stem
+            .get_mut("generator")
+            .unwrap()
+            .get_mut("config")
+            .unwrap() = Tag::Int(17);
+        assert_eq!(save::saved_stem_json(stem)["generator"]["config"], 17);
     }
 
     /// Shorthand ids `Identifier.CODEC` accepts in a preset (a bare path is
@@ -2759,7 +2788,7 @@ impl Game<'_> {
             }
             return Ok(());
         }
-        let mut lists = Lists::load();
+        let mut lists = Lists::load()?;
         lists.use_whitelist = props.white_list;
         lists.enforce_whitelist = props.enforce_whitelist;
         lists.op_level = props.op_permission_level;
@@ -3008,7 +3037,7 @@ impl Game<'_> {
             code_of_conducts,
             // DedicatedServer.serverLinks: `bug-report-link` as the only link
             // (ServerLinks.KnownLinkType.BUG_REPORT is id 0).
-            levels: self.level_shapes,
+            levels: self.level_shapes.clone(),
             horizon_clients_only: props
                 .raw
                 .get(horizon_client::lan::HORIZON_CLIENTS_ONLY)
@@ -3046,7 +3075,7 @@ impl Game<'_> {
             view_distance: props.view_distance.clamp(2, 32),
             simulation_distance: props.simulation_distance,
             dimension: self.dim.id().to_owned(),
-            levels: self.level_shapes,
+            levels: self.level_shapes.clone(),
             level_seeds: self.levels.runtime.seeds(),
             seed: self.level.seed,
             max_players: props.max_players.max(0) as usize,
@@ -3118,6 +3147,13 @@ impl Game<'_> {
                 );
             }
             host.hub.set_anticheat(anticheat);
+            let folder = std::path::Path::new("");
+            if let Err(error) = host.hub.keep_anticheat_case_numbers(folder) {
+                log(
+                    "WARN",
+                    &format!("[Anticheat] a restart may use case numbers again: {error}"),
+                );
+            }
             host.hub.set_chat_filter(chat_filter);
             host.hub.set_provenance(provenance);
             warn_removed_filter();
@@ -3558,7 +3594,12 @@ impl Game<'_> {
     /// and the starts of every chunk players had visited since the start stayed otherwise.
     /// While players are on or a `/pregen` task is left, the threads give back what their heaps
     /// hold free every [`RELEASE_WHILE_BUSY`].
-    fn give_memory_back_when_empty(&self, state: &mut ServerState, players: usize, now: Instant) {
+    fn give_memory_back_when_empty(
+        &mut self,
+        state: &mut ServerState,
+        players: usize,
+        now: Instant,
+    ) {
         let busy = players > 0 || self.pregen_level().is_some();
         if !empty_pass_due(&mut state.empty_since, &mut state.given_back, busy, now) {
             if busy && now.duration_since(state.released_at) >= RELEASE_WHILE_BUSY {
@@ -3573,6 +3614,16 @@ impl Game<'_> {
             host.hub.encoder.forget_cache();
         }
         if state.given_back == GIVE_BACK_AFTER.len() {
+            // Unloading can still write regions after the first pass. Their open files
+            // keep the headers in memory even after the last column goes.
+            for save in self.level_saves() {
+                save.close_idle_regions();
+            }
+            // The tracker reuses each entity's metadata and equipment from tick to tick.
+            // After the last guest leaves, even a small crowd can leave megabytes behind.
+            if let Some(host) = &mut self.lan {
+                host.states.shrink_to_fit();
+            }
             self.streaming.forget_kept_starts();
             for streaming in self.levels.parked_streamings() {
                 streaming.forget_kept_starts();
@@ -3829,6 +3880,15 @@ impl Game<'_> {
         true
     }
 
+    /// A server log line that is not part of an RCON command's reply.
+    pub(super) fn log_outside_rcon_reply(&self, level: &str, message: &str) {
+        let held = self.rcon_source.then(|| CAPTURE.take());
+        log(level, message);
+        if let Some(held) = held {
+            CAPTURE.set(held);
+        }
+    }
+
     /// One console line run as `RconConsoleSource` runs an RCON command: the same console at level 4,
     /// its source named `Rcon`, and the operators told when `broadcast-rcon-to-ops` is on.
     fn rcon_line(&mut self, state: &mut ServerState, line: &str) {
@@ -3985,7 +4045,7 @@ impl Game<'_> {
                 Ok(()) => log("INFO", "rng-tape done"),
                 Err(e) => log("WARN", &format!("rng-tape: {e}")),
             }
-            return;
+            return true;
         }
         match command {
             // Horizon's own, unlike its tree entry also here without the supervisor, to say why it does nothing.
@@ -4109,11 +4169,7 @@ impl Game<'_> {
                 // An RCON client's `say` is `[Rcon] message`, and its reply stays empty: the line is
                 // the console's own log, not a message to the source.
                 let name = if self.rcon_source { "Rcon" } else { "Server" };
-                let held = self.rcon_source.then(|| CAPTURE.take());
-                log("INFO", &format!("[Not Secure] [{name}] {message}"));
-                if let Some(held) = held {
-                    CAPTURE.set(held);
-                }
+                self.log_outside_rcon_reply("INFO", &format!("[Not Secure] [{name}] {message}"));
                 if let Some(h) = &self.lan {
                     h.hub.say(name, &message);
                 }
@@ -4725,6 +4781,22 @@ mod tests {
     };
     use horizon_server_files::duration::now_millis;
     use std::time::{Duration, Instant};
+
+    /// A new world's data is read early, unless packs wait in its folder for the world's making to
+    /// choose from.
+    #[test]
+    fn a_new_worlds_waiting_packs_are_not_read_early() {
+        let world = std::env::temp_dir().join(format!("horizon-new-world-{}", std::process::id()));
+        let packs = world.join("datapacks");
+        assert!(super::preloadable_world(&world));
+        std::fs::create_dir_all(&packs).unwrap();
+        assert!(super::preloadable_world(&world));
+        std::fs::write(packs.join("pack.zip"), b"").unwrap();
+        assert!(!super::preloadable_world(&world));
+        std::fs::write(world.join("level.dat"), b"").unwrap();
+        assert!(super::preloadable_world(&world), "the world's own choice");
+        std::fs::remove_dir_all(&world).unwrap();
+    }
 
     /// A cache-miss legacy owner name on an offline-mode dedicated server:
     /// vanilla's `lookupGameProfile` asks the profile service in both modes,

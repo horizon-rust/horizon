@@ -450,6 +450,16 @@ fn naming_either_dynamic_light_field_declares_both() {
 }
 
 #[test]
+fn held_light_does_not_require_item_ids_or_dynamic_lights() {
+    let manifest = post_manifest("hands", "Hands");
+    let post = "fn post(i: PostInput) -> vec4f { return vec4f(vec2f(frame.held_light), 0., 1.); }";
+    let composed = compose_post(&manifest, post);
+    assert!(composed.contains("held_light: vec2<u32>"));
+    assert!(!composed.contains("held_item: vec2<u32>"));
+    assert!(!composed.contains("dynamic_light_count: u32"));
+}
+
+#[test]
 fn naming_held_item_exposes_the_field() {
     let manifest = post_manifest("held_item", "Held item");
     let post = "fn post(input: PostInput) -> vec4<f32> { return input.color * vec4<f32>(vec2<f32>(frame.held_item), 0.0, 1.0); }";
@@ -510,6 +520,129 @@ fn texture_reads_have_a_budget() {
             "override saturation: f32 = 1.1;\noverride tonemap: u32 = 1u;\nfn post(input: PostInput) -> vec4<f32> {{\n    var c = input.color;\n{reads}    return c;\n}}\n"
         ),
         "texture reads; a stage may write 64",
+    );
+}
+
+const GRADE_OPTIONS: &str = "override saturation: f32 = 1.1;\noverride tonemap: u32 = 1u;\n";
+
+fn grade_warnings(shader: &str) -> Vec<Problem> {
+    let mut files = sample().files;
+    files.insert(GRADE.into(), shader.as_bytes().to_vec());
+    let pack = Pack::from_files(files).unwrap();
+    let (_, warnings) = check::check_with_warnings(&pack).expect("valid shader API 0.2 pack");
+    warnings.into_iter().filter(|p| p.file == GRADE).collect()
+}
+
+fn warning(shader: &str, expected: &str) {
+    let warnings = grade_warnings(shader);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].message.contains(expected), "{warnings:?}");
+}
+
+#[test]
+fn a_loop_without_a_proven_bound_is_advisory() {
+    for body in [
+        "var i = 0u; while i < tonemap { i++; }",
+        "for (var i = 0u; i < tonemap; i++) {}",
+        "for (var i = 0; i < 4; i++) { i += 1; }",
+        "for (var i: i32 = 2147483646; i <= 2147483647; i++) {}",
+    ] {
+        let shader = format!(
+            "{GRADE_OPTIONS}fn post(input: PostInput) -> vec4<f32> {{\n    {body}\n    return input.color;\n}}\n"
+        );
+        warning(&shader, "cannot bound this loop");
+    }
+    // Only Horizon's helper promises the renderer's per-cell limit.
+    let shader = "fn ray_lights_near(p: vec3<f32>) -> vec2<u32> { return vec2<u32>(u32(p.x)); }
+fn post(input: PostInput) -> vec4<f32> {
+    let near = ray_lights_near(input.color.rgb);
+    var color = input.color;
+    for (var i = 0u; i < near.y; i++) { color *= 0.5; }
+    return color;
+}
+";
+    warning(
+        &format!("{GRADE_OPTIONS}{shader}"),
+        "cannot bound this loop",
+    );
+}
+
+#[test]
+fn sampling_cost_follows_the_loops_that_actually_run() {
+    // 7 × 7 reads, then 15 on either branch. The renderer itself also
+    // reads the input color and depth, outside the pack's function.
+    let shader = "const taps: i32 = 7;
+fn tap(x: i32, y: i32) -> vec4<f32> {
+    return textureLoad(previous, vec2<i32>(x, y), 0);
+}
+fn post(input: PostInput) -> vec4<f32> {
+    var color = input.color;
+    for (var x = 0; x < taps; x++) {
+        for (var y = 0; y < taps; y++) { color += tap(x, y); }
+    }
+    if input.uv.x > 0.5 {
+        for (var j = 14; j >= 0; j--) { color += textureLoad(previous, vec2<i32>(0, j), 0); }
+    } else {
+        for (var j = 0; 30 > j; j += 2) { color += tap(j, 0); }
+    }
+    return color / 65.0;
+}
+";
+    let shader = format!("{GRADE_OPTIONS}{shader}");
+    assert!(
+        grade_warnings(&shader).is_empty(),
+        "exactly 64 texture reads"
+    );
+    for init in ["for (var j = 15;", "var j = 14; j = 15; for (;"] {
+        warning(
+            &shader.replace("for (var j = 14;", init),
+            "65 texture reads after expanding calls and loops",
+        );
+    }
+}
+
+#[test]
+fn an_early_return_skips_the_following_texture_read() {
+    let shader = "fn tap(k: i32) -> vec4<f32> {
+    if k > 30 { return textureLoad(previous, vec2<i32>(k, 0), 0); }
+    return textureLoad(previous, vec2<i32>(0, k), 0);
+}
+fn post(input: PostInput) -> vec4<f32> {
+    var color = input.color;
+    for (var i = 0; i < 64; i++) { color += tap(i); }
+    return color / 65.0;
+}
+";
+    let shader = format!("{GRADE_OPTIONS}{shader}");
+    assert!(
+        grade_warnings(&shader).is_empty(),
+        "one texture read per call"
+    );
+    warning(
+        &shader.replace("i < 64", "i < 65"),
+        "65 texture reads after expanding calls and loops",
+    );
+}
+
+#[test]
+fn each_helper_invocation_counts_toward_the_budgets() {
+    let reads = "    color += tap();\n".repeat(65);
+    warning(
+        &format!(
+            "{GRADE_OPTIONS}fn tap() -> vec4<f32> {{ return textureLoad(previous, vec2<i32>(0), 0); }}\n\
+             fn post(input: PostInput) -> vec4<f32> {{\n    var color = input.color;\n{reads}    return color;\n}}\n"
+        ),
+        "65 texture reads after expanding calls and loops",
+    );
+
+    let work = "    value += 1.0;\n".repeat(100);
+    let calls = "    value += grade(input.color.r);\n".repeat(200);
+    warning(
+        &format!(
+            "{GRADE_OPTIONS}fn grade(start: f32) -> f32 {{\n    var value = start;\n{work}    return value;\n}}\n\
+             fn post(input: PostInput) -> vec4<f32> {{\n    var value = 0.0;\n{calls}    return input.color + vec4<f32>(value);\n}}\n"
+        ),
+        "expressions after expanding calls and loops",
     );
 }
 
@@ -1519,6 +1652,18 @@ fn a_ray_from_a_vertex_shader_is_refused() {
     traced_material(&both, &keys, &[("vertex.wgsl", plain)]).unwrap();
 }
 
+#[test]
+fn vertex_pass_is_available_with_and_without_shaded_tint() {
+    let keys = "[vertex]\nfile = \"vertex.wgsl\"\n";
+    for tint in ["tint", "shaded_tint"] {
+        let vertex = format!(
+            "fn vertex(i: VertexInput) -> vec3f {{\n\
+             return i.position + select(vec3f(0.), i.{tint}.rgb, i.translucent);\n}}\n"
+        );
+        traced_material(MATERIAL, keys, &[("vertex.wgsl", &vertex)]).unwrap();
+    }
+}
+
 /// A post pass that reads the entity layer: what of an entity the sun's ray meets first.
 const ENTITY_SHADOWED: &str = "fn post(input: PostInput) -> vec4<f32> {
     let p = view_position(input.uv, input.depth);
@@ -2047,6 +2192,25 @@ fn looks_are_read_through_pointers_copies_and_other_files() {
     assert!(missed.is_empty(), "missed: {missed:?}");
     let plain = "fn vertex(input: VertexInput) -> vec3<f32> { return input.position; }\n";
     assert!(!reads_looks(PLAIN, &[], Some(plain)));
+}
+
+#[test]
+fn shadow_sprite_is_opt_in_and_keeps_the_transmission_map() {
+    let source = "fn post(input: PostInput) -> vec4<f32> {
+        let p = vec2<i32>(input.uv * vec2<f32>(textureDimensions(shadow_color)));
+        return textureLoad(shadow_color, p, 0) + textureLoad(horizon_shadow_sprite, p, 0);
+    }";
+    for settings in ["", "[shadow]\n", "[shadow]\nsprite = false\n"] {
+        assert!(post_pack(source, TONEMAP, settings).is_err());
+    }
+    let report = post_pack(source, TONEMAP, "[shadow]\nsprite = true\n").unwrap();
+    assert!(
+        report
+            .stages
+            .iter()
+            .any(|s| s.reads("horizon_shadow_sprite") && s.reads("shadow_color"))
+    );
+    assert!(!report.looks());
 }
 
 /// What doesn't read a look field leaves the looks off, however near it comes: a post pass

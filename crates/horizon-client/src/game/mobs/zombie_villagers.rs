@@ -196,11 +196,7 @@ impl Game<'_> {
             self.position_riders();
         }
         for stack in drops {
-            self.spawn_item_own(
-                stack,
-                [old.position.x, old.position.y, old.position.z],
-                10,
-            );
+            self.spawn_item_own(stack, [old.position.x, old.position.y, old.position.z], 10);
         }
         // `level.getPlayerByUUID(conversionStarter)`: the player who fed the
         // apple, if still in this level (the host or a server's guest).
@@ -421,12 +417,7 @@ pub(super) fn convert_to_villager(
                 5 => 3,
                 _ => 0,
             };
-            let inventory = &mut villager::ext_mut(to).inventory;
-            if index < inventory.len() {
-                inventory[index] = stack;
-            } else {
-                inventory.push(stack);
-            }
+            villager::set_inventory_item(to, index, Some(stack));
         } else if drops::drop_chance(from, name) > 1.0 {
             drops_out.push(stack);
         }

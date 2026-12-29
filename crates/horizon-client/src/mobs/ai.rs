@@ -103,6 +103,8 @@ mod inside_walk_tests {
     fn install_walk_hooks() {
         let _ = crate::block_contact::HOOKS.set(crate::block_contact::Hooks {
             step_on: |_, _| {},
+            step_listens: |_| false,
+            step_parts: |_, _, _, _, _, _| unreachable!(),
             any_inside: || ENABLED.load(Ordering::SeqCst),
             inside_listens: |_| ENABLED.load(Ordering::SeqCst),
             pass_listens: |_| false,
@@ -1437,11 +1439,8 @@ fn ai_and_finish_tick(
                 hurt_teleports(m, w, events);
             }
             super::equine::drop_ridden_input(m);
-            m.apply_effects_from_blocks(w, events);
         } else if m.behaviour.navigation_ticks && m.alive() && !m.ai.ai_paused {
             no_ai_navigation_step(m, w, level, events);
-        } else {
-            m.apply_effects_from_blocks(w, events);
         }
         walk_and_freeze(m, w, level, events);
         push_entities(m, w, level, events);
@@ -1568,7 +1567,8 @@ pub fn finish_tick(
             let at = m.position;
             let [bx, by, bz] = m.block_on_legacy(w);
             let below = w.world.block(bx, by, bz);
-            let mut inert = is_inert_static_mannequin_below(&w.facts.get(below).name);
+            let mut inert = is_inert_static_mannequin_below(&w.facts.get(below).name)
+                && !crate::block_contact::step_listens(below);
             if inert {
                 let body = m.bounds_at(at).deflate(Vec3::new(1.0e-5, 1.0e-5, 1.0e-5));
                 let lo = body.min_position();
@@ -1689,6 +1689,19 @@ pub fn tick_static_mannequin(m: &mut Mob, world_revision: u64, bottom_y: i32) ->
     tick_swing(m);
     true
 }
+
+fn contact_body(m: &Mob) -> mod_api::SweptEntity {
+    mod_api::SweptEntity::new(
+        m.position,
+        m.previous,
+        m.velocity,
+        m.extra.avatar_pose == crate::pose::Pose::Crouching,
+        m.extra.crouching,
+        m.fall_distance,
+        true,
+    )
+}
+
 /// `LivingEntity.aiStep` -> `Entity.applyEffectsFromBlocks` for the blocks
 /// that hurt, hold or slide a mob: the cactus (`CactusBlock.entityInside`, 1),
 /// the cobweb (stuck at 0.25, 0.05, 0.25), the sweet berry bush
@@ -1716,23 +1729,42 @@ pub(crate) fn effects_from_blocks(
     // these.
     let (tick_from, tick_to) = (m.previous, m.position);
     // Block.stepOn for the block under a mob on the ground (`getOnPosLegacy`):
-    // MagmaBlock.stepOn's hot floor, 1 damage (a mob never sneaks).
-    if m.on_ground && m.alive() {
+    // MagmaBlock.stepOn's hot floor, 1 damage, unless it steps carefully.
+    let support = (m.on_ground && m.alive()).then(|| {
         // 0.2 below the feet, or the supporting block when the centre is over
         // its edge.
         let [x, y, z] = m.block_on_legacy(w);
         let state = w.world.block(x, y, z);
         let name: &str = &w.facts.get(state).name;
-        crate::block_contact::step_on(
-            name,
-            crate::block_contact::Contact {
-                entity: m.id as i32,
-                kind: &m.kind.id,
-                state,
-                position: horizon_core::position::BlockPos::new(x, y, z),
-            },
-        );
-        if name == "minecraft:magma_block" {
+        ([x, y, z], state, name)
+    });
+    if let Some(([x, y, z], state, name)) = support {
+        let contact = crate::block_contact::Contact {
+            entity: m.id as i32,
+            kind: &m.kind.id,
+            state,
+            position: horizon_core::position::BlockPos::new(x, y, z),
+        };
+        crate::block_contact::step_on(name, contact);
+        if let Some(step) = crate::block_contact::step_parts(w.loop_context, contact, || {
+            (contact_body(m), m.stuck_multiplier)
+        }) {
+            m.velocity = step.velocity;
+            m.stuck_multiplier = step.stuck;
+            if step.damage > 0.0 {
+                m.damage(level, step.damage, Damage::of(DamageKind::Generic));
+                hurt_teleports(m, w, events);
+                if !m.alive() {
+                    return;
+                }
+            }
+        }
+    }
+    // BubbleColumnBlock.entityInside must see the step's movement edits too.
+    // Keep its existing position before the vanilla hazard and slime handling.
+    m.apply_bubbles_on_path(w, events, tick_from, tick_to);
+    if let Some(([x, y, z], _, name)) = support {
+        if name == "minecraft:magma_block" && !m.stepping_carefully() {
             m.damage(level, 1.0, Damage::of(DamageKind::HotFloor));
             // Enderman.hurtServer finishes before stepOn returns; the scan
             // below still uses the movements captured before that hurt.
@@ -1740,6 +1772,7 @@ pub(crate) fn effects_from_blocks(
         }
         // SlimeBlock.stepOn: a slow walk on slime drags the horizontal speed.
         if name == "minecraft:slime_block"
+            && !m.stepping_carefully()
             && let Some(scale) = crate::entities::slime_step_on_scale(m.velocity.y)
         {
             m.velocity.x *= scale;
@@ -1753,11 +1786,12 @@ pub(crate) fn effects_from_blocks(
         {
             events.push(MobEvent::StepBrittleIce { pos: [x, y, z] });
         }
-        // TurtleEggBlock.stepOn: a mob never steps carefully, so an egg under
-        // it breaks one time in a hundred (`destroyEgg`), unless it is a turtle
-        // or a bat or mob griefing is off (`canDestroyEgg`); the roll is the
-        // level's and comes only after those checks.
+        // TurtleEggBlock.stepOn: an egg under a mob breaks one time in a hundred
+        // (`destroyEgg`), unless the mob steps carefully, is a turtle or a bat,
+        // or mob griefing is off (`canDestroyEgg`); the roll is the level's and
+        // comes only after those checks.
         if name == "minecraft:turtle_egg"
+            && !m.stepping_carefully()
             && !matches!(m.species(), Species::Turtle | Species::Bat)
             && w.can_grief(m.id)
             && level.random().next_int_bound(100).unwrap_or(1) == 0
@@ -2102,15 +2136,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                     position: at,
                 },
                 precise,
-                &mod_api::SweptEntity::new(
-                    m.position,
-                    m.previous,
-                    m.velocity,
-                    m.extra.avatar_pose == crate::pose::Pose::Crouching,
-                    m.extra.crouching,
-                    m.fall_distance,
-                    true,
-                ),
+                &contact_body(m),
                 &mut staged,
                 &mut writes,
             );
@@ -3124,7 +3150,6 @@ fn no_ai_navigation_step(
     );
     m.travel(w, level, input, events);
     hurt_teleports(m, w, events);
-    m.apply_effects_from_blocks(w, events);
 }
 
 /// LivingEntity.aiStep (and Mob/AgeableMob/Animal additions).
@@ -3210,7 +3235,6 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
     }
     // LivingEntity.aiStep: applyEffectsFromBlocks and freezing follow travel,
     // before pushEntities (cramming) and the water hurt.
-    m.apply_effects_from_blocks(w, events);
     walk_and_freeze(m, w, level, events);
     push_entities(m, w, level, events);
     hurt_by_water(m, w, level, events);
@@ -9146,6 +9170,48 @@ mod flight_effect_fall_tests {
     use super::*;
     use std::sync::Arc;
 
+    /// Two travel steps expose both the change to velocity and the next
+    /// position. The pinned server's Cow reads its own attribute at travel.
+    fn gravity_travel(world: &MobWorld, types: &crate::mobs::MobTypes, rows: &mut Vec<String>) {
+        use horizon_world::attributes::{Modifier, Operation};
+        for base in [0.08_f64, 0.125, 0.0, -0.04] {
+            let kind = Arc::new(types.types["minecraft:cow"].clone());
+            let mut cow = Mob::new(1, kind, Vec3::new(2.5, 64.0, 2.5), 0.0);
+            if base != 0.08 {
+                cow.extra
+                    .live
+                    .edit(
+                        world.attributes,
+                        "minecraft:cow",
+                        "minecraft:gravity",
+                        true,
+                        Vec::new,
+                        |attr, observer| {
+                            attr.set_base_value(base, observer)?;
+                            if base == 0.125 {
+                                let half =
+                                    Modifier::new("test:half", -0.5, Operation::AddMultipliedBase)
+                                        .unwrap();
+                                attr.add_transient(half, observer)?;
+                            }
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+            }
+            let mut level = crate::health::TestLevel::new(0);
+            for step in 1..=2 {
+                cow.travel(world, &mut level.level(), Vec3::ZERO, &mut Vec::new());
+                rows.push(format!(
+                    "gravity {:016x} {step} {:016x} {:016x}",
+                    base.to_bits(),
+                    cow.position.y.to_bits(),
+                    cow.velocity.y.to_bits()
+                ));
+            }
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn flight_effects_reset_accumulated_fall_distance_even_without_ai() {
@@ -9213,6 +9279,7 @@ mod flight_effect_fall_tests {
                     }
                 }
                 if let Some(path) = std::env::var_os("HORIZON_MOB_FALL_RESET_OUTPUT") {
+                    gravity_travel(world, types, &mut rows);
                     std::fs::write(path, rows.join("\n") + "\n").unwrap();
                 }
                 assert!(failures.is_empty(), "fall distance differs: {failures:?}");
@@ -9347,28 +9414,54 @@ mod breathing_effect_tests {
 }
 
 #[cfg(test)]
+fn with_air_test_world(water: bool, check: impl FnOnce(&MobWorld<'_>, &super::MobTypes)) -> bool {
+    use std::sync::Arc;
+
+    let build = |world: &mut crate::world::World,
+                 registry: &horizon_world::registry::BlockRegistry| {
+        world
+            .chunks
+            .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
+        if water {
+            let state = registry.default_state("minecraft:water").unwrap();
+            for x in 0..=4 {
+                for z in 0..=4 {
+                    for y in 0..=8 {
+                        world.set(x, y, z, state).unwrap();
+                    }
+                }
+            }
+        }
+    };
+    crate::mobs::world::with_built_test_world(&[], build, check)
+}
+
+#[cfg(test)]
+fn check_dead_air(id: &str, water: bool, no_ai: bool, initial: i32) -> bool {
+    with_air_test_world(water, |w, types| {
+        let kind = std::sync::Arc::new(types.types[id].clone());
+        let mut mob = Mob::new(1, kind, Vec3::new(2.5, 3.0, 2.5), 0.0);
+        mob.no_ai = no_ai;
+        mob.no_gravity = true;
+        mob.persistent = true;
+        mob.attrs.speed = 0.0;
+        mob.health = 0.0;
+        mob.air = initial;
+        let mut events = Vec::new();
+        let mut test_level = crate::health::TestLevel::new(0);
+        base_tick(&mut mob, w, &mut test_level.level(), &mut events);
+        assert_eq!(mob.air, initial, "water={water}, NoAI={no_ai}");
+        assert_eq!(mob.health, 0.0);
+    })
+}
+
+#[cfg(test)]
 mod dolphin_noai_air_tests {
     use super::*;
     use std::sync::Arc;
 
     fn check(water: bool, no_ai: bool, initial: i32, expected: [i32; 2]) {
-        let build = |world: &mut crate::world::World,
-                     registry: &horizon_world::registry::BlockRegistry| {
-            world
-                .chunks
-                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
-            if water {
-                let water = registry.default_state("minecraft:water").unwrap();
-                for x in 0..=4 {
-                    for z in 0..=4 {
-                        for y in 0..=8 {
-                            world.set(x, y, z, water).unwrap();
-                        }
-                    }
-                }
-            }
-        };
-        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+        let ran = with_air_test_world(water, |w, types| {
             let kind = Arc::new(types.types["minecraft:dolphin"].clone());
             let mut mob = Mob::new(1, kind, Vec3::new(2.5, 3.0, 2.5), 0.0);
             mob.no_ai = no_ai;
@@ -9425,23 +9518,7 @@ mod nautilus_noai_air_tests {
     use std::sync::Arc;
 
     fn check(water: bool, no_ai: bool, initial: i32, expected: [i32; 2]) {
-        let build = |world: &mut crate::world::World,
-                     registry: &horizon_world::registry::BlockRegistry| {
-            world
-                .chunks
-                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
-            if water {
-                let state = registry.default_state("minecraft:water").unwrap();
-                for x in 0..=4 {
-                    for z in 0..=4 {
-                        for y in 0..=8 {
-                            world.set(x, y, z, state).unwrap();
-                        }
-                    }
-                }
-            }
-        };
-        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+        let ran = with_air_test_world(water, |w, types| {
             let kind = Arc::new(types.types["minecraft:nautilus"].clone());
             assert!(kind.flags.needs_water && kind.flags.breathes_water);
             let mut mob = Mob::new(1, kind, Vec3::new(2.5, 3.0, 2.5), 0.0);
@@ -9488,38 +9565,7 @@ mod nautilus_noai_air_tests {
     }
 
     fn check_dead(water: bool, no_ai: bool, initial: i32) {
-        let build = |world: &mut crate::world::World,
-                     registry: &horizon_world::registry::BlockRegistry| {
-            world
-                .chunks
-                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
-            if water {
-                let state = registry.default_state("minecraft:water").unwrap();
-                for x in 0..=4 {
-                    for z in 0..=4 {
-                        for y in 0..=8 {
-                            world.set(x, y, z, state).unwrap();
-                        }
-                    }
-                }
-            }
-        };
-        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
-            let kind = Arc::new(types.types["minecraft:nautilus"].clone());
-            let mut mob = Mob::new(1, kind, Vec3::new(2.5, 3.0, 2.5), 0.0);
-            mob.no_ai = no_ai;
-            mob.no_gravity = true;
-            mob.persistent = true;
-            mob.attrs.speed = 0.0;
-            mob.health = 0.0;
-            mob.air = initial;
-            let mut events = Vec::new();
-            let mut test_level = crate::health::TestLevel::new(0);
-            base_tick(&mut mob, w, &mut test_level.level(), &mut events);
-            assert_eq!(mob.air, initial, "water={water}, NoAI={no_ai}");
-            assert_eq!(mob.health, 0.0);
-        });
-        if !ran {
+        if !check_dead_air("minecraft:nautilus", water, no_ai, initial) {
             eprintln!("Prepared mob data unavailable; dead Nautilus coverage did not run");
         }
     }
@@ -9555,23 +9601,7 @@ mod axolotl_noai_air_tests {
     use std::sync::Arc;
 
     fn check(water: bool, no_ai: bool, initial: i32, expected: [i32; 2]) {
-        let build = |world: &mut crate::world::World,
-                     registry: &horizon_world::registry::BlockRegistry| {
-            world
-                .chunks
-                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
-            if water {
-                let state = registry.default_state("minecraft:water").unwrap();
-                for x in 0..=4 {
-                    for z in 0..=4 {
-                        for y in 0..=8 {
-                            world.set(x, y, z, state).unwrap();
-                        }
-                    }
-                }
-            }
-        };
-        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+        let ran = with_air_test_world(water, |w, types| {
             let kind = Arc::new(types.types["minecraft:axolotl"].clone());
             let mut mob = Mob::new(1, kind, Vec3::new(2.5, 3.0, 2.5), 0.0);
             mob.no_ai = no_ai;
@@ -9638,38 +9668,7 @@ mod axolotl_noai_air_tests {
     }
 
     fn check_dead(water: bool, no_ai: bool, initial: i32) {
-        let build = |world: &mut crate::world::World,
-                     registry: &horizon_world::registry::BlockRegistry| {
-            world
-                .chunks
-                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
-            if water {
-                let state = registry.default_state("minecraft:water").unwrap();
-                for x in 0..=4 {
-                    for z in 0..=4 {
-                        for y in 0..=8 {
-                            world.set(x, y, z, state).unwrap();
-                        }
-                    }
-                }
-            }
-        };
-        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
-            let kind = Arc::new(types.types["minecraft:axolotl"].clone());
-            let mut mob = Mob::new(1, kind, Vec3::new(2.5, 3.0, 2.5), 0.0);
-            mob.no_ai = no_ai;
-            mob.no_gravity = true;
-            mob.persistent = true;
-            mob.attrs.speed = 0.0;
-            mob.health = 0.0;
-            mob.air = initial;
-            let mut events = Vec::new();
-            let mut test_level = crate::health::TestLevel::new(0);
-            base_tick(&mut mob, w, &mut test_level.level(), &mut events);
-            assert_eq!(mob.air, initial, "water={water}, NoAI={no_ai}");
-            assert_eq!(mob.health, 0.0);
-        });
-        if !ran {
+        if !check_dead_air("minecraft:axolotl", water, no_ai, initial) {
             eprintln!("Prepared mob data unavailable; dead Axolotl coverage did not run");
         }
     }
@@ -10153,6 +10152,10 @@ mod hurt_teleport_contact_tests;
 #[cfg(test)]
 #[path = "slime_step_tests.rs"]
 mod slime_step_tests;
+
+#[cfg(test)]
+#[path = "careful_step_tests.rs"]
+mod careful_step_tests;
 
 #[cfg(test)]
 #[path = "contact_scan_tests.rs"]

@@ -748,11 +748,7 @@ fn sense_living(m: &mut Mob, w: &MobWorld) {
     mobs_buf.clear();
     mobs_buf.extend_from_slice(&visible.list);
     let mm = mem(m);
-    if mobs_buf.is_empty() {
-        mm.mobs.clear();
-    } else {
-        mm.mobs.set(mobs_buf);
-    }
+    mm.mobs.set_list(mobs_buf);
     mm.visible_mobs.set(visible);
 }
 /// The visible-entities memory's line-of-sight test, cached per memory.
@@ -3698,7 +3694,7 @@ fn harvest_tick(
         {
             e.inventory[slot].count -= 1;
             if e.inventory[slot].count == 0 {
-                e.inventory.remove(slot);
+                super::villager::put_container_slot(&mut e.inventory, slot, None);
             }
             cx.events.push(MobEvent::SetBlock {
                 pos: p,

@@ -37,6 +37,12 @@ impl ClosingSave {
     pub(super) fn disconnecting(&self) -> bool {
         self.disconnect_reason.is_some()
     }
+
+    /// The integrated server is saving the world as it stops.
+    #[cfg(target_os = "ios")]
+    pub(super) fn server_stopping(&self) -> bool {
+        matches!(self.stage, Stage::Server)
+    }
 }
 
 enum Stage {
@@ -350,6 +356,8 @@ impl Game<'_> {
             });
         } else {
             self.close_container();
+            // The inventory's 2x2 that waited behind a crafting table.
+            self.return_menu_items();
             self.award_custom_stat("leave_game", 1);
             self.lan_close(false);
             self.free_player_beds()?;

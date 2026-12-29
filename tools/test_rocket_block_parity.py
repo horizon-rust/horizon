@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""What a firework rocket does to the block it hits, against vanilla's server.
+"""What a firework rocket does to the block it hits, and a falling block to frogspawn, against vanilla's server.
 
 `FireworkRocketEntity.onHitBlock` always ends in `Projectile.onHitBlock`, so the block's `onProjectileHit` runs.
+`FrogspawnBlock.entityInside` breaks the spawn for a falling block and for no other entity.
 
 A dropper with one item beside the target keeps the answer: a pulse of any length empties it.
 """
@@ -150,6 +151,80 @@ block('sensor-carpet', 'white_carpet',
       [is_block('sculk_sensor[sculk_sensor_phase=inactive]', '1 -58 4')],
       'setblock 0 -59 4 minecraft:stone', 'setblock 0 -58 4 minecraft:white_carpet', SENSOR)
 
+# Keep 12 ticks from setup to action and 12 more to read, even if the client
+# stalls before an empty action. A pulse has ended but a sensor
+# that heard a landing must still fail the inactive check. A tilted leaf can
+# reset and an explosion can kill the shooter before a late control read.
+TIMED_READS = {
+    'target-pulse': ['pass', 'pass'],  # power reset, dropper fired
+    'sensor-nothing': ['pass'],
+    'sensor-rocket': ['fail'],
+    'sensor-snowball': ['fail'],
+    'sensor-carpet': ['pass'],
+    'dripleaf-nothing': ['pass'],
+    'tnt-pig-true': ['fail', 'pass_count'],
+    'tnt-pig-false': ['pass', 'pass_count'],
+}
+
+
+SPAWN = is_block('frogspawn', '0 -60 4')
+
+
+def spawn(name, action, reads=(), water='fill 0 -63 4 0 -61 4 minecraft:water', *before):
+    """`action` on frogspawn at 0 -60 4, by default on water 3 deep: is it still there, and did anything drop?"""
+    CASES.append((f'spawn-{name}', [water, 'setblock 0 -60 4 minecraft:frogspawn', *before], action,
+                  [SPAWN, 'execute if entity @e[type=minecraft:item,x=0.5,y=-60,z=4.5,distance=..4]', *reads]))
+
+
+def falling(name='sand', pos='0.5 -58 4.5', motion='0.0,0.0,0.0'):
+    return cmd(f'summon minecraft:falling_block {pos} {{BlockState:"minecraft:{name}",Time:1,Motion:[{motion}]}}')
+
+
+spawn('nothing', [])
+# The block at the bottom of the water shows that the game read which block falls: a state that it does not
+# understand is sand. The powder hardens in the first water.
+for carried in ('sand', 'red_sand', 'gravel', 'anvil', 'dragon_egg', 'stone'):
+    spawn(carried, [falling(carried)], [is_block(carried, '0 -63 4')])
+spawn('powder', [falling('white_concrete_powder')], [is_block('white_concrete', '0 -61 4')])
+spawn('shallow', [falling()], (), 'fill 0 -61 4 0 -61 4 minecraft:water')
+spawn('no-griefing', [falling()], (), 'fill 0 -63 4 0 -61 4 minecraft:water', 'gamerule minecraft:mob_griefing false')
+spawn('fast', [falling(motion='0.0,-3.0,0.0')])
+spawn('sideways', [falling(pos='0.5 -59.5 2.5', motion='0.0,0.0,0.6')])
+spawn('rising', [falling(pos='0.5 -62.5 4.5', motion='0.0,1.2,0.0')])
+# Beside it: a box 0.98 wide in the next cell does not reach it, and one over the edge breaks it.
+spawn('beside', [falling(pos='1.5 -58 4.5')], [is_block('sand', '1 -60 4')])
+spawn('edge', [falling(pos='1.2 -58 4.5')])
+# It lands in the spawn's own cell: the spawn is gone before the landing is decided, so the sand is placed.
+spawn('lands-in-it', [falling()], [is_block('sand', '0 -60 4')],
+      'setblock 0 -61 4 minecraft:oak_slab[type=top,waterlogged=true]')
+spawn('powder-lands-in-it', [falling('white_concrete_powder')],
+      [is_block(state, '0 -60 4') for state in ('white_concrete', 'white_concrete_powder')],
+      'setblock 0 -61 4 minecraft:oak_slab[type=top,waterlogged=true]')
+# A dead bush cannot stay on stone: the bush drops, and the spawn does not.
+spawn('dead-bush', [falling('dead_bush')],
+      [is_block('air', '0 -60 4'),
+       'execute if entity @e[type=minecraft:item,distance=..9,nbt={Item:{id:"minecraft:dead_bush"}}]',
+       'execute if entity @e[type=minecraft:item,distance=..9,nbt={Item:{id:"minecraft:frogspawn"}}]'],
+      'setblock 0 -61 4 minecraft:stone')
+# One that hangs still, and one that a piston pushes into the spawn's cell from beside it.
+# Its own next tick would break it there too: the unit test of the push is the proof for the piston.
+STILL = '{BlockState:"minecraft:sand",Time:1,NoGravity:1b}'
+spawn('still', [cmd(f'summon minecraft:falling_block 0.5 -59.9 4.5 {STILL}')])
+spawn('still-beside', [cmd(f'summon minecraft:falling_block 1.5 -59.9 4.5 {STILL}')])
+spawn('piston', [cmd(f'summon minecraft:falling_block 1.5 -59.9 4.5 {STILL}'),
+                 cmd('setblock 3 -60 4 minecraft:redstone_block')], [is_block('piston_head', '1 -60 4')],
+      'fill 0 -63 4 0 -61 4 minecraft:water', 'setblock 2 -60 4 minecraft:piston[facing=west]')
+# No other entity breaks it.
+spawn('item', [cmd('summon minecraft:item 0.5 -58 4.5 {Item:{id:"minecraft:sand",count:1}}')])
+spawn('tnt', [cmd('summon minecraft:tnt 0.5 -58 4.5 {fuse:80}')])
+spawn('boat', [cmd('summon minecraft:oak_boat 0.5 -58 4.5')])
+spawn('pig', [cmd('summon minecraft:pig 0.5 -58 4.5 {Silent:1b}')])
+
+# In vanilla the spawn is still there after these, and gone after every other spawn case.
+SPAWN_KEPT = {f'spawn-{name}' for name in ('nothing', 'beside', 'still-beside', 'item', 'tnt', 'boat', 'pig')}
+# What vanilla answers to the reads after the item. In the other cases each of them passes.
+SPAWN_READS = {'spawn-powder-lands-in-it': ['fail', 'pass'], 'spawn-dead-bush': ['pass', 'pass_count', 'fail']}
+
 
 def script():
     steps = [('prepare', ['chat on', 'sounds on', cmd('gamerule minecraft:spawn_mobs false'), cmd(HOME),
@@ -161,10 +236,13 @@ def script():
                  'scoreboard players set @s shots 0', 'scoreboard players set @s rings 0',
                  'fill -9 -60 4 -3 -58 4 minecraft:air', 'fill -2 -60 2 3 -55 5 minecraft:air',
                  'effect give @s minecraft:instant_health 1 4 true', 'defaultgamemode survival', 'gamemode survival @s',
+                 'fill 0 -63 4 0 -62 4 minecraft:dirt', 'setblock 0 -61 4 minecraft:grass_block',
                  'kill @e[type=!minecraft:player]',
                  'item replace entity @s hotbar.0 with minecraft:air', HOME]
         steps.append((f'{name}:setup', [cmd(c) for c in clean + setup]))
         steps.append((f'{name}:act', actions))
+        if name.startswith('spawn-'):  # a fall takes longer than a rocket's flight
+            steps.append((f'{name}:wait', []))
         if reads:
             steps.append((f'{name}:read', [cmd(c) for c in reads]))
     return steps
@@ -198,10 +276,23 @@ def shown(lines):
 
 def check(vanilla, _):
     wanted = ['target-side pass', 'target-nothing fail', 'target-snowball pass', 'crossbow-plain pass',
-              'crossbow-star pass', 'target-dispensed pass', 'target-dust-7 pass', 'target-dust-8 fail', 'target-pulse pass',
-              'bell-side heard minecraft:block.bell.use', 'pot fail', 'pot-shot-adventure pass', 'sensor-rocket fail',
+              'crossbow-star pass', 'target-dispensed pass', 'target-dust-7 pass', 'target-dust-8 fail',
+              'bell-side heard minecraft:block.bell.use', 'pot fail', 'pot-shot-adventure pass',
               'dripleaf heard minecraft:block.big_dripleaf.tilt_down']
     names = [c[0] for c in CASES]
+    # The first read of a spawn case is the frogspawn, the second a dropped item.
+    for name, _, _, reads in CASES:
+        if name.startswith('spawn-'):
+            replies = [line for line in vanilla if line.startswith(f'{name} ')]
+            rest = SPAWN_READS.get(name, ['pass'] * (len(reads) - 2))
+            expected = [f'{name} {answer}' for answer in ['pass' if name in SPAWN_KEPT else 'fail', *rest]]
+            if len(replies) != len(reads) or [replies[0], *replies[2:]] != expected:
+                return f'{name}: expected {expected} around the item read, got {replies}'
+    for name, expected in TIMED_READS.items():
+        if name in names:
+            replies = [line for line in vanilla if line.startswith(f'{name} ')]
+            if replies != [f'{name} {result}' for result in expected]:
+                return f'{name} 12 ticks after action: expected {expected}, got {replies}'
     # Every case answers with a read or a sound, so two silent games don't count as the same.
     wanted = [w for w in wanted if w.split(' ')[0] in names] + [f'{name} ' for name in names]
     missing = [w for w in wanted if not any(l.startswith(w) for l in vanilla)]
@@ -223,7 +314,8 @@ def main():
             lock, build, vanilla, _, client = sides(name, binary='unused')
             return lock, build, vanilla, vanilla, client
         locator.sides = twice
-    lines = locator.one_player(NAME, script(), shown, check, __doc__.splitlines()[0], step_seconds=0.6)
+    lines = locator.one_player(NAME, script(), shown, check, __doc__.splitlines()[0], step_seconds=0.6, fast=True,
+                               exact_steps={f'{name}:{phase}' for name in TIMED_READS for phase in ('setup', 'act', 'read')})
     print(f'rocket hits: {len(lines)} lines identical', *lines, sep='\n')
 
 

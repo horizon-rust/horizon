@@ -12,7 +12,8 @@ use horizon_shader_api::{
     check::CheckedStage,
     stages::{
         GROUP, MOTION_BINDING, POST_ALBEDO_BINDING, POST_HAND_MASK_BINDING,
-        POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING, POST_TRANSLUCENT_SURFACE_BINDING,
+        POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING, POST_SHADOW_SPRITE_BINDING,
+        POST_TRANSLUCENT_SURFACE_BINDING,
     },
 };
 
@@ -381,6 +382,7 @@ pub struct NativePost {
         wgpu::TextureView,
         wgpu::TextureView,
     ),
+    shadow_sprite: Option<wgpu::TextureView>,
     /// A black 1×1, in place of the pack's target a pass writes.
     blank: wgpu::Texture,
     /// One bind group per pass, for these world views.
@@ -460,7 +462,7 @@ pub struct NativeFrame {
     reflection_sampler: wgpu::Sampler,
     /// The shadow map the stages read, and the camera that draws it when the pack asks for one.
     pub shadow_map: super::native_shadow::ShadowMap,
-    shadow_camera: Option<horizon_shaders::Shadow>,
+    pub(super) shadow_camera: Option<horizon_shaders::Shadow>,
     /// `[sky] sun_path_rotation`, degrees: the tilt of the sun's and moon's path.
     sun_path_rotation: f32,
     /// This frame's `shadow_view_proj` (`write`), the Shadow Cache's key.
@@ -1722,6 +1724,16 @@ impl NativePost {
             texture_entry(10, float),
             texture_entry(11, wgpu::TextureSampleType::Uint),
         ];
+        let shadow_sprite = manifest.shadow.as_ref().filter(|s| s.sprite).map(|_| {
+            entries.push(texture_entry(POST_SHADOW_SPRITE_BINDING, float));
+            // An option can turn the map off while the stage still declares the binding.
+            frame
+                .shadow_map
+                .sprite_view
+                .as_ref()
+                .unwrap_or(&frame.shadow_map.color_view)
+                .clone()
+        });
         if manifest.surface_albedo {
             entries.push(texture_entry(
                 POST_ALBEDO_BINDING,
@@ -1848,6 +1860,7 @@ impl NativePost {
                 frame.shadow_map.translucent_view.clone(),
                 frame.shadow_map.color_view.clone(),
             ),
+            shadow_sprite,
             linear: sampler("Native shader pack linear", wgpu::FilterMode::Linear),
             nearest: sampler("Native shader pack nearest", wgpu::FilterMode::Nearest),
             targets: None,
@@ -2141,6 +2154,12 @@ impl NativePost {
                     resource: wgpu::BindingResource::TextureView(&self.shadow.3),
                 },
             ];
+            if let Some(sprite) = &self.shadow_sprite {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: POST_SHADOW_SPRITE_BINDING,
+                    resource: wgpu::BindingResource::TextureView(sprite),
+                });
+            }
             if self
                 .entries
                 .iter()
@@ -2630,7 +2649,7 @@ pub fn frame_inputs(
         selected_block_padding: [0; 3],
         biome_key: pack.biome_key,
         has_float_atomics: 0,
-        float_atomics_padding: [0; 2],
+        held_light: pack.native_held_light,
     }
 }
 
@@ -3199,9 +3218,11 @@ file = "selection.wgsl"
     fn held_item_frame_inputs_copy_the_hands_material_ids() {
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.pack.native_held_light = [0, 14];
         frame.pack.held_item = [12, 0];
         let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
         assert_eq!(inputs.held_item, [12, 0]);
+        assert_eq!(inputs.held_light, [0, 14]);
         frame.pack.held_item = [0, 65535];
         let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
         assert_eq!(inputs.held_item, [0, 65535]);
@@ -5014,6 +5035,41 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         assert_eq!(fields(&native.next_inputs(&frame, [4, 4], SDR)).0, 0);
     }
 
+    fn read_test_row(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        width: u32,
+    ) -> wgpu::Buffer {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        buffer
+    }
+
     /// On the layered HDR frame a pack's light is tone mapped once: by Horizon's curve,
     /// the one HDR without a pack uses, when the pack has no `[tonemap]`, else by the pack's
     /// alone, held to the headroom. In SDR Horizon's is a clip at white. An HDR output switched
@@ -5090,7 +5146,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 display = display.retargeted(&device, &queue, ScRgb);
                 display = display.retargeted(&device, &queue, Pq);
             }
-            let screen = display.frame(&device, [4, 4]);
+            let mut screen = display.frame(&device, [4, 4]);
             let usage =
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let color = texture(&device, format, usage);
@@ -5127,33 +5183,11 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             // The renderer's rule, then its curve, as it runs them after the pack's chain.
             if crate::gfx::horizon_tone_curve(hdr, true, post.tonemaps()) {
                 display.begin(&queue, true);
-                display.tonemap(&mut encoder, None);
+                if let Some((tonemapped, _)) = display.tonemap(&mut encoder, None) {
+                    screen = tonemapped;
+                }
             }
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 256,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                screen.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let buffer = read_test_row(&device, &queue, encoder, &screen, 1);
             let bytes = buffer.get_mapped_range(..).unwrap();
             half::f16::from_le_bytes([bytes[0], bytes[1]])
                 .to_f32()
@@ -5241,31 +5275,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 &src_view,
                 &dst_view,
             );
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 256,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                dst.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 2,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let buffer = read_test_row(&device, &queue, encoder, &dst, 2);
             let bytes = buffer.get_mapped_range(..).unwrap();
             std::array::from_fn(|i| {
                 half::f16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]).to_f32()
@@ -5364,31 +5374,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 pass.set_pipeline(&pipeline);
                 pass.draw(0..3, 0..1);
             }
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 256,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                target.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let buffer = read_test_row(&device, &queue, encoder, &target, 1);
             let bytes = buffer.get_mapped_range(..).unwrap();
             [bytes[0], bytes[1], bytes[2], bytes[3]]
         };

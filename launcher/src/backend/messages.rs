@@ -49,10 +49,14 @@ pub enum Msg {
     Removed(String, Result<(), String>),
     /// `prune_old_versions` ended; these versions were deleted.
     Pruned(Vec<String>),
-    /// What each installed version takes on disk, and all of them together (`disk_use`).
-    DiskUse(Vec<(String, u64)>, u64),
+    /// The scan's original request and the individual and combined sizes from `disk_use`.
+    DiskUse(Arc<[String]>, Vec<(String, u64)>, u64),
     Line(Job, String),
     Exit(Job, Result<(), crate::refusals::ExitError>),
+    /// Every `Line` of a game that went behind another one came before this.
+    BehindLinesEnd,
+    /// A game running behind another one ended: its process id.
+    BehindExit(u32, Result<(), crate::refusals::ExitError>),
     /// Boxed: two releases, the largest message by far.
     Updates(Result<Box<Updates>, String>),
     LauncherProgress(f32),
@@ -114,7 +118,7 @@ pub enum Msg {
     Held(Vec<crate::held_update::Waiting>),
     /// Where the update of a held instance is, and its end (`held_update::update`).
     HeldStep(String),
-    HeldUpdated(Result<Option<crate::held_update::Again>, String>),
+    HeldUpdated(Box<Result<Option<crate::held_update::Again>, String>>),
     /// An imported game build is installed (`build_import::import`): its version, or why not.
     Imported(Result<String, String>),
     /// A Java instance's game started from its start's thread (`java_game`, wrapped, then

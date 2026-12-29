@@ -162,7 +162,7 @@ pub use fluids::{
     fall_reset_hit, fluid_flow, update_entity_fluids, update_entity_fluids_with_budget,
     update_entity_water, water_clip,
 };
-pub use item_merge::{ItemCells, merge_with_neighbours};
+pub use item_merge::{ItemCells, merge_with_neighbours, merge_with_neighbours_if};
 pub use obstacles::ObstacleGrid;
 
 #[cfg(test)]
@@ -852,31 +852,27 @@ impl ItemEntity {
                 self.velocity.y *= -0.5;
             }
         }
-        if !no_physics {
-            // Entity.applyEffectsFromBlocks: stepOn, then checkInsideBlocks.
-            // The block sweep itself runs at the batch that ticks the item
-            // (Game::sweep_item_inside), where the level host for a part's
-            // contact is: the item's own tick sees the world read-only.
-            if self.on_ground {
-                let p = body_on_pos(
-                    world,
-                    facts,
-                    blocks,
-                    self.position,
-                    self.support.supporting_block,
-                    0.2,
-                );
-                let state = world.block(p.x, p.y, p.z);
-                crate::block_contact::step_on(
-                    &facts.get(state).name,
-                    crate::block_contact::Contact {
-                        entity: self.id as i32,
-                        kind: "minecraft:item",
-                        state,
-                        position: p,
-                    },
-                );
-            }
+        // Keep the original mod-block notification at settle, after vertical
+        // contact can consume the stack. Step parts ran before the inside walk.
+        if !no_physics && self.on_ground {
+            let position = body_on_pos(
+                world,
+                facts,
+                blocks,
+                self.position,
+                self.support.supporting_block,
+                0.2,
+            );
+            let state = world.block(position.x, position.y, position.z);
+            crate::block_contact::step_on(
+                &facts.get(state).name,
+                crate::block_contact::Contact {
+                    entity: self.id as i32,
+                    kind: "minecraft:item",
+                    state,
+                    position,
+                },
+            );
         }
         if self.velocity.subtract(step.old_velocity).length_squared() > 0.01 {
             self.needs_sync = true;
@@ -6904,11 +6900,13 @@ mod orb_lava_tests {
         });
     }
 
-    /// `Entity.applyEffectsFromBlocks` walks the tick's move: an orb that starts in a bubble
-    /// column and leaves it sideways in one tick still takes the column's last lift.
-    #[test]
-    #[ignore = "daily"]
-    fn an_orb_leaving_a_bubble_column_sideways_takes_its_last_lift() {
+    fn tick_in_lifting_column(
+        [x, z]: [i32; 2],
+        submerged: bool,
+        at: Vec3,
+        velocity: Vec3,
+        check: impl Fn(&ExperienceOrb, &OrbMove),
+    ) {
         with_fixture(|world, facts, collision, fluids, assets| {
             let registry = assets.registry;
             let mut column = registry
@@ -6919,18 +6917,24 @@ mod orb_lava_tests {
             let column = registry.id(&column).unwrap();
             world
                 .set(
-                    20,
+                    x,
                     3,
-                    20,
+                    z,
                     registry.default_state("minecraft:soul_sand").unwrap(),
                 )
                 .unwrap();
-            for y in 4..8 {
-                world.set(20, y, 20, column).unwrap();
+            let top = if submerged { 7 } else { 8 };
+            for y in 4..top {
+                world.set(x, y, z, column).unwrap();
             }
-            let mut orb = sample_orb(Vec3::new(20.5, 5.0, 20.5), 5);
-            orb.velocity = Vec3::new(1.0, 0.0, 0.0);
-            orb.tick_among(
+            if submerged {
+                world
+                    .set(x, 7, z, registry.default_state("minecraft:water").unwrap())
+                    .unwrap();
+            }
+            let mut orb = sample_orb(at, 5);
+            orb.velocity = velocity;
+            let (_, step) = orb.tick_among(
                 world,
                 facts,
                 collision,
@@ -6943,13 +6947,29 @@ mod orb_lava_tests {
                 &mut |_, _| {},
                 &[],
             );
-            assert!(
-                orb.position.x - 0.25 > 21.0,
-                "clear of the column: {:?}",
-                orb.position
-            );
-            assert!(orb.velocity.y > 0.05, "the last lift: {}", orb.velocity.y);
+            check(&orb, &step);
         });
+    }
+
+    /// `Entity.applyEffectsFromBlocks` walks the tick's move: an orb that starts in a bubble
+    /// column and leaves it sideways in one tick still takes the column's last lift.
+    #[test]
+    #[ignore = "daily"]
+    fn an_orb_leaving_a_bubble_column_sideways_takes_its_last_lift() {
+        tick_in_lifting_column(
+            [20, 20],
+            false,
+            Vec3::new(20.5, 5.0, 20.5),
+            Vec3::new(1.0, 0.0, 0.0),
+            |orb, _| {
+                assert!(
+                    orb.position.x - 0.25 > 21.0,
+                    "clear of the column: {:?}",
+                    orb.position
+                );
+                assert!(orb.velocity.y > 0.05, "the last lift: {}", orb.velocity.y);
+            },
+        );
     }
 
     /// `Entity.applyEffectsFromBlocks` walks the blocks the box sweeps, not the box around
@@ -6958,52 +6978,17 @@ mod orb_lava_tests {
     #[test]
     #[ignore = "daily"]
     fn an_orb_moving_diagonally_past_a_bubble_column_is_not_pushed() {
-        with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
-            let mut column = registry
-                .state(registry.default_state("minecraft:bubble_column").unwrap())
-                .unwrap()
-                .clone();
-            column.properties.insert("drag".into(), "false".into());
-            let column = registry.id(&column).unwrap();
-            world
-                .set(
-                    21,
-                    3,
-                    23,
-                    registry.default_state("minecraft:soul_sand").unwrap(),
-                )
-                .unwrap();
-            for y in 4..7 {
-                world.set(21, y, 23, column).unwrap();
-            }
-            world
-                .set(
-                    21,
-                    7,
-                    23,
-                    registry.default_state("minecraft:water").unwrap(),
-                )
-                .unwrap();
-            let mut orb = sample_orb(Vec3::new(20.5, 5.0, 20.5), 5);
-            orb.velocity = Vec3::new(3.0, 0.0, 3.0);
-            let (_, step) = orb.tick_among(
-                world,
-                facts,
-                collision,
-                None,
-                true,
-                &mut || 0.0,
-                None,
-                fluids,
-                crate::test_resources::server_loop_context(),
-                &mut |_, _| {},
-                &[],
-            );
-            assert!(orb.position.x > 23.0, "it went past: {:?}", orb.position);
-            assert!(orb.velocity.y < 0.0, "no lift: {}", orb.velocity.y);
-            assert!(!step.reset_fall, "the fall is kept");
-        });
+        tick_in_lifting_column(
+            [21, 23],
+            true,
+            Vec3::new(20.5, 5.0, 20.5),
+            Vec3::new(3.0, 0.0, 3.0),
+            |orb, step| {
+                assert!(orb.position.x > 23.0, "it went past: {:?}", orb.position);
+                assert!(orb.velocity.y < 0.0, "no lift: {}", orb.velocity.y);
+                assert!(!step.reset_fall, "the fall is kept");
+            },
+        );
     }
 
     /// The walk follows Entity.move's axis-ordered path, as the lava contact does: an orb
@@ -7012,56 +6997,21 @@ mod orb_lava_tests {
     #[test]
     #[ignore = "daily"]
     fn an_orb_crossing_a_bubble_column_on_its_x_leg_is_pushed() {
-        with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
-            let mut column = registry
-                .state(registry.default_state("minecraft:bubble_column").unwrap())
-                .unwrap()
-                .clone();
-            column.properties.insert("drag".into(), "false".into());
-            let column = registry.id(&column).unwrap();
-            world
-                .set(
-                    22,
-                    3,
-                    20,
-                    registry.default_state("minecraft:soul_sand").unwrap(),
-                )
-                .unwrap();
-            for y in 4..7 {
-                world.set(22, y, 20, column).unwrap();
-            }
-            world
-                .set(
-                    22,
-                    7,
-                    20,
-                    registry.default_state("minecraft:water").unwrap(),
-                )
-                .unwrap();
-            let mut orb = sample_orb(Vec3::new(20.5, 5.0, 20.5), 5);
-            orb.velocity = Vec3::new(3.0, 0.0, 3.0);
-            let (_, step) = orb.tick_among(
-                world,
-                facts,
-                collision,
-                None,
-                true,
-                &mut || 0.0,
-                None,
-                fluids,
-                crate::test_resources::server_loop_context(),
-                &mut |_, _| {},
-                &[],
-            );
-            assert!(orb.position.z > 23.0, "it went past: {:?}", orb.position);
-            assert!(
-                orb.velocity.y > 0.0,
-                "the column's lift: {}",
-                orb.velocity.y
-            );
-            assert!(step.reset_fall, "the column resets the fall");
-        });
+        tick_in_lifting_column(
+            [22, 20],
+            true,
+            Vec3::new(20.5, 5.0, 20.5),
+            Vec3::new(3.0, 0.0, 3.0),
+            |orb, step| {
+                assert!(orb.position.z > 23.0, "it went past: {:?}", orb.position);
+                assert!(
+                    orb.velocity.y > 0.0,
+                    "the column's lift: {}",
+                    orb.velocity.y
+                );
+                assert!(step.reset_fall, "the column resets the fall");
+            },
+        );
     }
 
     /// `BubbleColumnBlock.entityInside` acts only on a precise visit: a column cell the final
@@ -7071,51 +7021,24 @@ mod orb_lava_tests {
     #[test]
     #[ignore = "daily"]
     fn an_orb_rising_out_of_a_column_cell_is_pushed_by_the_cell_it_ends_in() {
-        with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
-            let mut column = registry
-                .state(registry.default_state("minecraft:bubble_column").unwrap())
-                .unwrap()
-                .clone();
-            column.properties.insert("drag".into(), "false".into());
-            let column = registry.id(&column).unwrap();
-            world
-                .set(
-                    20,
-                    3,
-                    20,
-                    registry.default_state("minecraft:soul_sand").unwrap(),
-                )
-                .unwrap();
-            for y in 4..8 {
-                world.set(20, y, 20, column).unwrap();
-            }
-            let mut orb = sample_orb(Vec3::new(20.5, 4.96, 20.5), 5);
-            orb.velocity = Vec3::new(0.0, 0.06, 0.0);
-            orb.tick_among(
-                world,
-                facts,
-                collision,
-                None,
-                true,
-                &mut || 0.0,
-                None,
-                fluids,
-                crate::test_resources::server_loop_context(),
-                &mut |_, _| {},
-                &[],
-            );
-            assert!(
-                orb.position.y > 5.0,
-                "it left the lower cell: {:?}",
-                orb.position
-            );
-            assert!(
-                (orb.velocity.y - 0.11760000097453592).abs() < 1.0e-6,
-                "one push: {}",
-                orb.velocity.y
-            );
-        });
+        tick_in_lifting_column(
+            [20, 20],
+            false,
+            Vec3::new(20.5, 4.96, 20.5),
+            Vec3::new(0.0, 0.06, 0.0),
+            |orb, _| {
+                assert!(
+                    orb.position.y > 5.0,
+                    "it left the lower cell: {:?}",
+                    orb.position
+                );
+                assert!(
+                    (orb.velocity.y - 0.11760000097453592).abs() < 1.0e-6,
+                    "one push: {}",
+                    orb.velocity.y
+                );
+            },
+        );
     }
 
     /// `Entity.baseTick`: a server orb with `remainingFireTicks > 0` is hurt for
