@@ -876,7 +876,7 @@ pub struct Attachments {
     // The same for the holder player's own client.
     owner_pending: BTreeSet<(JavaString, JavaString)>,
     // Only a subscribed write allocates the set.
-    #[allow(
+    #[expect(
         clippy::box_collection,
         reason = "Boxing the optional notice set keeps the cost per idle holder to one pointer"
     )]
