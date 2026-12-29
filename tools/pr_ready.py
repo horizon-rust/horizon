@@ -40,7 +40,6 @@ import concurrent.futures
 from contextlib import ExitStack, contextmanager, redirect_stdout
 import datetime
 import fnmatch
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -68,6 +67,7 @@ if "PARITY_SHARED" not in os.environ and not (ROOT / ".local" / "minecraft").exi
     os.environ["PARITY_SHARED"] = str(FLEET_SHARED)
 from tools import lab, parity, process_tree, release_train  # noqa: E402
 from tools.ci import cargo_timings, rust_changes  # noqa: E402
+from tools.ci.prepare_key import prepare_key as prepare_key_for_root  # noqa: E402
 
 RBUILD = Path.home() / "fleet" / "rbuild"
 LINE_LIMIT = 3000
@@ -496,11 +496,7 @@ def dependent_crates(crates, dependencies):
 
 
 def prepare_key():
-    """tools/ci/vanilla-data.sh's preparation key, for a copy without Git history."""
-    listing = git("ls-files", "-s", "crates/horizon-prepare", "mods/horizon/src/test/java", "research-lock.json",
-                  "tools/ci/vanilla-data.sh", "tools/ci/seed_prepared_extras.py", "tools/ci/prepare_vanilla_extras.py",
-                  "tools/ci/preparation_step.py", "tools/prepare_output.py")
-    return hashlib.sha256(listing.encode()).hexdigest()[:16]
+    return prepare_key_for_root(ROOT)
 
 
 class Step:
@@ -1502,12 +1498,27 @@ def run_windows(steps, verbose, environment=None, processes=None):
         finish(step, verbose)
 
 
+def builds_apart(launcher):
+    """Whether the launcher's checks can run beside the workspace's: on a machine with the cores and memory for two
+    builds (a testbox has 16 and 64 GB), and where Cargo builds it in another folder, whose lock the other doesn't hold."""
+    if not launcher or (os.cpu_count() or 1) < 16:
+        return False
+    folders = []
+    for name in (launcher[0].name, "clippy"):
+        probe = Step(name)
+        probe.timings_dir = timings_report_dir(probe)
+        folders.append(timings_target_dir(probe))
+    return folders[0] != folders[1]
+
+
 def run_checks(steps, host, verbose):
     """Runs the checks: the Python ones here beside the cargo ones on host, then the harnesses.
 
     The Python tests and the public-tree check only read files, and they took about two minutes of a warm run that
     waited for them before cargo started (114 of 213 s, 2026-11-03). Side by side, the run takes about as long as the
-    longer of the two. The harnesses build with cargo, so they still come after it. With --verbose, every check's
+    longer of the two. The launcher is its own workspace: where builds_apart, it runs beside the rest too (on a testbox
+    it took 2 min 11 s of a 6 min 52 s run, 2026-12-29). The harnesses build with cargo, so they still come after. With
+    --verbose, every check's
     output is shown, and the checks run one after another so that it doesn't interleave.
     """
     here = [step for step in steps if step.where == "here" and step.status is None]
@@ -1520,23 +1531,29 @@ def run_checks(steps, host, verbose):
         return
     processes = CheckProcesses()
     startup_finished = threading.Event()
+    launcher = [step for step in on_host if step.name.startswith("launcher ")] if host == "local" else []
+    if not builds_apart(launcher):
+        launcher = []
 
-    def run_local_checks():
+    def run_beside(group):
         startup_finished.wait()
-        run_script(beside, "local", verbose, processes)
+        run_script(group, "local", verbose, processes)
 
-    local_checks = threading.Thread(target=run_local_checks)
+    workers = [threading.Thread(target=run_beside, args=(group,)) for group in (beside, launcher) if group]
     try:
-        local_checks.start()
+        for worker in workers:
+            worker.start()
         startup_finished.set()
-        run_script(on_host, host, verbose)
-        local_checks.join()
+        run_script([step for step in on_host if step not in launcher], host, verbose)
+        for worker in workers:
+            worker.join()
     except BaseException:
         # An interrupt before start() returns releases the worker only after cancelling its checks.
         processes.stopping.set()
         startup_finished.set()
-        if local_checks.is_alive():
-            local_checks.join()
+        for worker in workers:
+            if worker.is_alive():
+                worker.join()
         raise
     run_script(after, "local", verbose)
 

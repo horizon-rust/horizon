@@ -75,6 +75,14 @@ pub(super) fn bob_offset(position: Vec3, drawn: f32, still: bool) -> f32 {
     drawn * std::f32::consts::PI * 2.0
 }
 
+/// `Entity.<init>` takes the orb's UUID from its own random before
+/// `ExperienceOrb` draws a launch direction or `Entity.load` restores a UUID.
+pub(super) fn orb_random() -> (horizon_core::random::LegacyRandom, [i32; 4]) {
+    let mut random = random_source::entity();
+    let uuid = horizon_client::save::insecure_uuid(&mut random);
+    (random, uuid)
+}
+
 /// `Player.aiStep` sees sections in traversal order and each section's orbs
 /// in the order they entered it.
 pub(super) fn touching_orbs(
@@ -204,19 +212,30 @@ fn provenance_spill_snapshot(active: bool, stack: &ItemStack) -> Option<ItemStac
     }
 }
 
+/// Whether the stack's patch neither sets nor removes `minecraft:damage_resistant`, which is
+/// all [`horizon_client::item_damage::stack_can_be_hurt_by`] reads of it.
+fn resists_as_its_item(stack: &ItemStack) -> bool {
+    stack.data().is_none_or(|data| {
+        !data
+            .other
+            .iter()
+            .any(|(key, _)| key.strip_prefix('!').unwrap_or(key) == "minecraft:damage_resistant")
+    })
+}
+
 // Each pass may replace the stack. Only reuse this pass's answer for the
-// same unpatched item and the in-fire damage type.
+// same item, a resistance its patch leaves alone and the in-fire damage type.
 fn with_fire_answer<F: Fn(&ItemStack, &str) -> bool>(
     original: &ItemStack,
     in_fire: bool,
     resolver: F,
 ) -> impl Fn(&ItemStack, &str) -> bool + use<F> {
     let in_fire_item = original.item.clone();
-    let in_fire_unpatched = original.data().is_none();
+    let in_fire_by_item = resists_as_its_item(original);
     move |stack, damage| {
         if damage == "minecraft:in_fire"
-            && in_fire_unpatched
-            && stack.data().is_none()
+            && in_fire_by_item
+            && resists_as_its_item(stack)
             && (std::sync::Arc::ptr_eq(&in_fire_item, &stack.item) || *in_fire_item == *stack.item)
         {
             in_fire
@@ -255,14 +274,53 @@ impl Game<'_> {
         }
     }
 
+    /// Item `i` of the lifted `items` merges with its neighbours, each merge first put to
+    /// the mods (`item_entity_merge`).
+    pub(in crate::game) fn merge_dropped<I>(
+        &mut self,
+        items: &mut I,
+        removed: &mut [bool],
+        cells: &mut horizon_client::entities::ItemCells,
+        i: usize,
+        age_is_ticked: bool,
+    ) where
+        I: AsRef<[horizon_client::entities::ItemEntity]>
+            + std::ops::IndexMut<usize, Output = horizon_client::entities::ItemEntity>
+            + ?Sized,
+    {
+        let dimension = self.dim.id();
+        // The stack limit and the hook both ask the game, never at once.
+        let game = std::cell::RefCell::new(self);
+        horizon_client::entities::merge_with_neighbours_if(
+            items,
+            removed,
+            cells,
+            i,
+            age_is_ticked,
+            &|stack| game.borrow().item_merge_limit(stack),
+            &|into, from| {
+                let mut canceled = false;
+                game.borrow_mut().native_item_entity_merge(
+                    dimension,
+                    into.id,
+                    &into.stack,
+                    from.id,
+                    &from.stack,
+                    &mut canceled,
+                );
+                !canceled
+            },
+        );
+    }
+
     /// Whether `stack` can be hurt by fire (`minecraft:in_fire`), which every
     /// item tick asks at least twice (the burning and the environment pass).
-    /// A stack with no component patch answers from its item's prototype
-    /// alone, so the last such item's answer is kept in `cache` and reused:
-    /// farms drop long runs of one item, and the resolver's two tree lookups
-    /// per ask dwarf the name comparison. A patched stack always asks the
-    /// resolver, and never fills the cache.
-    fn item_hurt_by_in_fire(
+    /// A stack whose patch leaves `damage_resistant` alone answers from its
+    /// item's prototype, so the last such item's answer is kept in `cache` and
+    /// reused: farms drop long runs of one item, and the resolver's two tree
+    /// lookups per ask dwarf the name comparison. A stack that patches the
+    /// component always asks the resolver, and never fills the cache.
+    pub(in crate::game) fn item_hurt_by_in_fire(
         &self,
         stack: &ItemStack,
         cache: &mut Option<(std::sync::Arc<str>, bool)>,
@@ -276,7 +334,7 @@ impl Game<'_> {
             )
             .unwrap_or(true)
         };
-        if stack.data().is_some() {
+        if !resists_as_its_item(stack) {
             return ask(stack);
         }
         if let Some((item, hurt)) = cache.as_ref()
@@ -363,7 +421,7 @@ impl Game<'_> {
         let provenance = self.lan.as_ref().is_some_and(|lan| lan.hub.provenance_on());
         let mut gone = Vec::new();
         let item_type = horizon_threads::work::entity_id("minecraft:item");
-        // The last unpatched stack's fire answer, for `item_hurt_by_in_fire`.
+        // The last prototype fire answer, for `item_hurt_by_in_fire`.
         let mut hurt_cache: Option<(std::sync::Arc<str>, bool)> = None;
         let original_len = items.len();
         for i in 0..original_len {
@@ -427,6 +485,8 @@ impl Game<'_> {
                     continue;
                 }
             }
+            #[cfg(feature = "state-digest")]
+            self.trace_dispatch(&items[i], false);
             // `ItemEntity.tick` first discards an entity whose stack has gone
             // empty, before it moves, ages or merges.
             if items[i].stack.is_empty() {
@@ -497,6 +557,20 @@ impl Game<'_> {
             }
             for splash in entered {
                 self.apply_item_splash(splash);
+            }
+            if discarded && item.health <= 0 {
+                // Step damage destroyed the moving item before its inside walk.
+                removed[i] = true;
+                if provenance && !fake_item {
+                    gone.push((Destroy::Damage, item.id, item.stack.clone()));
+                }
+                cells.remove(i, item.previous);
+                let at = item.position;
+                if let Some(spilled) = item.hurt(0) {
+                    destroyed.extend(spilled.into_iter().map(|stack| (stack, at)));
+                }
+                finish_each_item!();
+                continue;
             }
             // `Entity.baseTick`'s burning, heard where the tick started.
             let item_id = item.id;
@@ -689,15 +763,7 @@ impl Game<'_> {
                 && (alive || item.age == 6000 && item.position.y >= void)
                 && item.ticks.is_multiple_of(rate)
             {
-                let max_stack = |stack: &ItemStack| self.item_merge_limit(stack);
-                horizon_client::entities::merge_with_neighbours(
-                    &mut items,
-                    &mut removed,
-                    &mut cells,
-                    i,
-                    true,
-                    &max_stack,
-                );
+                self.merge_dropped(&mut items, &mut removed, &mut cells, i, true);
             }
             let item = &mut items[i];
             let mut alive = alive || (!item.expired(merging) && item.position.y >= void);
@@ -1078,7 +1144,7 @@ impl Game<'_> {
             roughly.map(|v| v / len)
         };
         let at = self.unstuck_orb([0, 1, 2].map(|a| at[a] + unit[a] * 0.25));
-        let mut r = random_source::entity();
+        let (mut r, uuid) = orb_random();
         let yaw = r.next_float() * 360.0;
         let p = Vec3::new(at[0], at[1], at[2]);
         let mut velocity = Vec3::new(
@@ -1091,6 +1157,7 @@ impl Game<'_> {
             velocity = Vec3::new(-velocity.x, -velocity.y, -velocity.z);
         }
         self.next_entity += 1;
+        self.persist.uuids.insert(self.next_entity, uuid);
         self.orbs.push(ExperienceOrb {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,

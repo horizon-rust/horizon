@@ -963,7 +963,10 @@ impl Game<'_> {
             && let Some(features) = self.res.behaviours().live_features()
         {
             let registries = &mut self.ui.registries.by_registry;
-            for registry in ["minecraft:worldgen/feature", "minecraft:worldgen/placed_feature"] {
+            for registry in [
+                "minecraft:worldgen/feature",
+                "minecraft:worldgen/placed_feature",
+            ] {
                 if let Some(ids) = features.registry_ids(registry) {
                     registries.entry(registry.to_owned()).or_default().ids =
                         ids.iter().cloned().collect();
@@ -1511,23 +1514,28 @@ impl Game<'_> {
             focused,
         );
     }
+    /// Ctrl+A/C/V/X in the chat's input.
+    pub(super) fn chat_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+        let m = Measure(&self.gui.atlas.font);
+        let c = chat_commands(&self.remote, &self.ui.registries);
+        if let Some(screen) = self.ui.chat_screen.as_mut() {
+            screen.shortcut(&m, &c, shortcut, &mut self.clipboard);
+        }
+    }
     /// Keys while the chat screen is open.
     pub(super) fn chat_key(&mut self, event: &KeyEvent) {
         if let Some(shortcut) = self.edit_shortcut(event) {
-            let m = Measure(&self.gui.atlas.font);
-            let c = chat_commands(&self.remote, &self.ui.registries);
-            if let Some(screen) = self.ui.chat_screen.as_mut() {
-                screen.shortcut(&m, &c, shortcut, &mut self.clipboard);
-            }
+            self.chat_shortcut(shortcut);
             return;
         }
         let PhysicalKey::Code(key) = event.physical_key else {
             return;
         };
-        self.chat_key_code(key, event.text.as_deref());
+        self.chat_key_code(key, Some(event));
     }
-    /// A key (and the text it typed) while the chat screen is open.
-    pub(super) fn chat_key_code(&mut self, key: KeyCode, typed_text: Option<&str>) {
+    /// A key that is no edit shortcut: from the window, or only a code (the
+    /// control socket, a controller's on-screen keyboard).
+    pub(super) fn chat_key_code(&mut self, key: KeyCode, event: Option<&KeyEvent>) {
         // Tab shows the list with what mods add to the text so far.
         self.ask_chat_suggestions();
         // The live modifiers, not `self.keys`: every ModifiersChanged runs
@@ -1580,7 +1588,7 @@ impl Game<'_> {
             }
             ChatAction::None => {
                 // charTyped: the text the key typed.
-                if let Some(text) = typed_text
+                if let Some(text) = event.and_then(|e| e.text.as_deref())
                     && self.types_text()
                 {
                     screen.type_text(&m, &c, text);
@@ -2719,6 +2727,9 @@ impl Game<'_> {
         &mut self,
         mut pending: horizon_client::gfx::PendingScreenshot,
     ) -> Option<std::result::Result<[u32; 2], String>> {
+        if self.options.agent_session.is_some() {
+            pending.no_replace = true;
+        }
         if !self.ui.screenshot_messages.contains(&pending.path) {
             if !pending.background {
                 return Some(pending.save().map_err(|e| e.to_string()));

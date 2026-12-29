@@ -1509,16 +1509,22 @@ fn save_bytes_match_single_batch_and_eager_paths_across_chunk_borders() {
                     set(&mut chunk, stone, (5, 64, 5));
                     set(&mut chunk, stone, (5, 65, 5));
                     let mut extras = ChunkExtras::default();
+                    extras.block_entities.push(raw(
+                        "minecraft:comparator",
+                        (14, 64, 15),
+                        "OutputSignal",
+                        1,
+                    ));
+                    extras.block_entities.push(raw(
+                        "minecraft:comparator",
+                        (15, 64, 15),
+                        "OutputSignal",
+                        2,
+                    ));
+                    extras.block_entities.push(unknown((2, 60, 2), "kept"));
                     extras
                         .block_entities
-                        .push(raw("minecraft:comparator", (14, 64, 15), "OutputSignal", 1));
-                    extras
-                        .block_entities
-                        .push(raw("minecraft:comparator", (15, 64, 15), "OutputSignal", 2));
-                    extras
-                        .block_entities
-                        .push(unknown((2, 60, 2), "kept"));
-                    extras.block_entities.push(unknown((14, 66, 15), "piston replaced"));
+                        .push(unknown((14, 66, 15), "piston replaced"));
                     extras.block_entity_sources.push((
                         (15, 65, 15),
                         raw("minecraft:hopper", (15, 65, 15), "TransferCooldown", 30),
@@ -1533,9 +1539,12 @@ fn save_bytes_match_single_batch_and_eager_paths_across_chunk_borders() {
                         set(&mut chunk, hopper, p);
                     }
                     let mut extras = ChunkExtras::default();
-                    extras
-                        .block_entities
-                        .push(raw("minecraft:comparator", (17, 64, 15), "OutputSignal", 4));
+                    extras.block_entities.push(raw(
+                        "minecraft:comparator",
+                        (17, 64, 15),
+                        "OutputSignal",
+                        4,
+                    ));
                     extras.block_entities.push(unknown((1, 62, 2), "kept"));
                     extras.block_entity_sources.push((
                         (17, 65, 15),
@@ -1564,9 +1573,12 @@ fn save_bytes_match_single_batch_and_eager_paths_across_chunk_borders() {
                     set(&mut chunk, comparator, (16, 64, 16));
                     set(&mut chunk, hopper, (16, 65, 16));
                     let mut extras = ChunkExtras::default();
-                    extras
-                        .block_entities
-                        .push(raw("minecraft:comparator", (16, 64, 16), "OutputSignal", 6));
+                    extras.block_entities.push(raw(
+                        "minecraft:comparator",
+                        (16, 64, 16),
+                        "OutputSignal",
+                        6,
+                    ));
                     extras.block_entity_sources.push((
                         (16, 65, 16),
                         raw("minecraft:hopper", (16, 65, 16), "TransferCooldown", 34),
@@ -1627,10 +1639,8 @@ fn save_bytes_match_single_batch_and_eager_paths_across_chunk_borders() {
                 .insert(BlockPos::new(x, y, z), output);
         }
         for (index, &(x, y, z)) in hopper_positions.iter().enumerate() {
-            game.hoppers.insert(
-                (x, y, z),
-                HopperState::with_cooldown(index as i32 * 5 + 1),
-            );
+            game.hoppers
+                .insert((x, y, z), HopperState::with_cooldown(index as i32 * 5 + 1));
         }
         let pistons = [
             ((16, 66, 15), Direction::East, 1),
@@ -1710,5 +1720,65 @@ fn save_bytes_match_single_batch_and_eager_paths_across_chunk_borders() {
         );
         assert_eq!(single_hash, digest(&eager), "eager saved bytes hash");
         assert_eq!(single_hash, digest(&batched), "batch saved bytes hash");
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn custom_entity_data_survives_eviction_with_lazy_uuids_and_unloaded_trees() {
+    use horizon_client::{chunk::Chunk, entity_nbt::EntityData, world::PendingEntity};
+    use horizon_core::{
+        nbt::{Limits, parse_saved_snbt},
+        position::ChunkPos,
+    };
+    use horizon_world::region::RegionFile;
+
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world_root = game.save.root.clone();
+            game.world.chunks.clear();
+            let key = (1, 0);
+            game.world
+                .chunks
+                .insert(key, Arc::new(Chunk::empty(key.0, key.1)));
+            // The orb gets its UUID at save. The pig defaults to an unloaded
+            // chunk, so its original record stays with the source chunk.
+            let (source, _) = parse_saved_snbt(
+                "{Entities:[{id:'minecraft:experience_orb',Pos:[20.5d,64d,4.5d],data:{q:3,a:4}},{id:'minecraft:pig',data:{q:5,a:6}}]}"
+            ).unwrap();
+            let data = EntityData::capture(source.value(), source.order());
+            let Some(Tag::List(entities)) = source.value().get("Entities") else {
+                unreachable!()
+            };
+            let mut cursor = 0;
+            let pending = entities
+                .iter()
+                .map(|tree| {
+                    PendingEntity::with_data(tree.clone(), data.for_pending(tree, &mut cursor))
+                })
+                .collect();
+            game.world.loaded_entities.push((key, pending));
+            game.spawn_loaded_entities();
+            assert_eq!(game.orbs.len(), 1);
+            let chunk = game.world.chunks.remove(&key).unwrap();
+            game.unload_entities(&[chunk]);
+            game.save.flush().unwrap();
+
+            let record = RegionFile::open(game.save.root.join("entities/r.0.0.mca"))
+                .unwrap()
+                .read(ChunkPos::new(1, 0))
+                .unwrap()
+                .unwrap();
+            let raw = record
+                .compression
+                .decode(&record.compressed, Limits::saved().max_bytes)
+                .unwrap();
+            for expected in [
+                b"\x0a\0\x04data\x03\0\x01q\0\0\0\x03\x03\0\x01a\0\0\0\x04\0",
+                b"\x0a\0\x04data\x03\0\x01q\0\0\0\x05\x03\0\x01a\0\0\0\x06\0",
+            ] {
+                assert!(raw.windows(expected.len()).any(|bytes| bytes == expected));
+            }
+        });
     });
 }

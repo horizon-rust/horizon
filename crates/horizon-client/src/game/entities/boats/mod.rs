@@ -21,6 +21,7 @@ pub(super) use horizon_gameplay::boats::*;
 
 use super::{Game, InteractTarget, entity::Entity, entity_culling::at, pick_view_vector};
 use horizon_client::actions::Action;
+use horizon_client::entities::body_blocks::BounceRules;
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::{
     blocks::Fluid,
@@ -213,7 +214,9 @@ impl Game<'_> {
         }
         (i64::from(y1) + 1) as f32
     }
-    fn boat_status(&self, b: &mut Boat) -> Status {
+    /// Return the status, water level and land friction. A boat driven by
+    /// another client only needs the status, without creating a probe entity.
+    fn boat_status(&self, b: &Boat) -> (Status, f64, f32) {
         let bb = b.bounds();
         let (lo, hi) = (bb.min_position(), bb.max_position());
         // isUnderwater
@@ -226,8 +229,7 @@ impl Game<'_> {
                         && max_y < f64::from(y as f32 + h)
                     {
                         if !source {
-                            b.water_level = hi.y;
-                            return Status::UnderFlowingWater;
+                            return (Status::UnderFlowingWater, hi.y, b.land_friction);
                         }
                         under = true;
                     }
@@ -235,34 +237,32 @@ impl Game<'_> {
             }
         }
         if under {
-            b.water_level = hi.y;
-            return Status::UnderWater;
+            return (Status::UnderWater, hi.y, b.land_friction);
         }
         // checkInWater
         let mut in_water = false;
-        b.water_level = -f64::MAX;
+        let mut water_level = -f64::MAX;
         for x in lo.x.floor() as i32..hi.x.ceil() as i32 {
             for y in lo.y.floor() as i32..(lo.y + 0.001).ceil() as i32 {
                 for z in lo.z.floor() as i32..hi.z.ceil() as i32 {
                     if let Some((h, _)) = self.fluid_height(x, y, z) {
                         // `float height = y + getHeight`: summed in float.
                         let level = f64::from(y as f32 + h);
-                        b.water_level = b.water_level.max(level);
+                        water_level = water_level.max(level);
                         in_water |= lo.y < level;
                     }
                 }
             }
         }
         if in_water {
-            return Status::InWater;
+            return (Status::InWater, water_level, b.land_friction);
         }
 
         let friction = self.boat_ground_friction(b, bb);
         if friction > 0.0 {
-            b.land_friction = friction;
-            Status::OnLand
+            (Status::OnLand, water_level, friction)
         } else {
-            Status::InAir
+            (Status::InAir, water_level, b.land_friction)
         }
     }
     /// `AbstractBoat.getGroundFriction`: average friction of the blocks whose
@@ -401,7 +401,7 @@ impl Game<'_> {
         }
         let had_status = std::mem::replace(&mut b.status_known, true);
         b.old_status = b.status;
-        b.status = self.boat_status(&mut b);
+        (b.status, b.water_level, b.land_friction) = self.boat_status(&b);
         b.tick_submersion();
         // `tick_boats_now` wears it off for the boats it ticks, before they burn.
         if controlled {
@@ -552,19 +552,20 @@ impl Game<'_> {
                 None,
                 &mut b.support,
             );
-            // checkFallDamage saves lastYd before the collisions below zero it.
-            b.last_yd = b.velocity.y;
             // `Entity.applyEffectsFromBlocks` sums the drop from the positions.
             b.fall_distance = self.boat_fall(&b, b.position.y - from_y);
-            if horizon_world::entity_move::horizontal_axis_blocked(movement.x, moved.x) {
-                b.velocity.x = 0.0;
-            }
-            if horizon_world::entity_move::horizontal_axis_blocked(movement.z, moved.z) {
-                b.velocity.z = 0.0;
-            }
-            if vertical_collision {
-                b.velocity.y = 0.0;
-            }
+            let rules = BounceRules {
+                gravity: b.get_gravity(),
+                // AbstractBoat.getAirDrag
+                air_drag: 1.0,
+                bounciness: 0.0,
+                living: false,
+            };
+            b.velocity = self
+                .on_blocks(b.position, b.support.supporting_block)
+                .restitute(rules, b.velocity, movement, moved);
+            // checkFallDamage saves lastYd from applyEffectsFromBlocks, after the whole move.
+            b.last_yd = b.velocity.y;
         }
         // AbstractBoat.tick's applyEffectsFromBlocks: powder snow or a cobweb makes the
         // boat stuck, which slows its next move, and resets its fall.
@@ -578,6 +579,11 @@ impl Game<'_> {
             b.support.supporting_block,
         );
         b.velocity = horizon_world::entity_move::scale_by_block_speed(b.velocity, factor);
+        // AbstractBoat.tick runs applyEffectsFromBlocks twice, and each steps on the block.
+        let on = self.on_blocks(b.position, b.support.supporting_block);
+        for _ in 0..2 {
+            b.velocity = on.slime_step(b.on_ground, b.velocity);
+        }
         Self::tick_boat_paddles(&mut b, &mut self.audio, self.remote.is_none());
         b
     }
@@ -672,6 +678,8 @@ impl Game<'_> {
                     // Its rider's client moves it, but the server still wears
                     // off its damage and then burns it.
                     if ticking(p.x.floor() as i32, p.z.floor() as i32) {
+                        #[cfg(feature = "state-digest")]
+                        self.trace_dispatch(&self.boats[i], false);
                         if driven.contains(&id) {
                             self.boats.update(i, |b| b.wear_off_hurt());
                         }
@@ -724,6 +732,8 @@ impl Game<'_> {
                 else {
                     break 'boat;
                 };
+                #[cfg(feature = "state-digest")]
+                self.trace_dispatch(&self.boats[i], false);
                 self.boats.update(i, |b| b.wear_off_hurt());
                 // Entity.baseTick burns it before it moves; the fire may break it.
                 if !self.boat_fire_tick(i) && !self.boat_below_world(i) {
@@ -785,7 +795,11 @@ impl Game<'_> {
         if driven.contains(&id) {
             let mut b = self.boats[i].clone();
             self.boat_stuck_in_blocks(&mut b);
+            let ticks = self.ticks;
             self.boats.update(i, |boat| {
+                // The guest supplies movement, but this is still the boat's
+                // server tick for `ServerLevel.tickPassenger`.
+                boat.last_tick = Some(ticks);
                 boat.stuck = b.stuck;
                 boat.fall_distance = b.fall_distance;
             });
@@ -820,10 +834,7 @@ impl Game<'_> {
     /// does not tick (`tick_boat` sets it for the others): a client's boats
     /// other than the one it drives, and a server's boats its players drive.
     pub(super) fn refresh_boat_status(&mut self, i: usize) {
-        let b = &self.boats[i];
-        let mut probe = Boat::new(b.id, b.wood.clone(), b.position, b.yaw);
-        probe.size_answer = b.size_answer;
-        let status = self.boat_status(&mut probe);
+        let (status, _, _) = self.boat_status(&self.boats[i]);
         self.boats.update(i, |b| b.status = status);
         // `oldStatus = status` runs on every boat, so the next tick has one.
         self.boats.update(i, |b| b.status_known = true);
@@ -1334,6 +1345,14 @@ impl Game<'_> {
             });
         }
     }
+    /// Player and dispenser placements both register the constructor UUID
+    /// before the stack's entity data is applied to the live boat.
+    pub(super) fn add_placed_boat(&mut self, mut boat: Boat) {
+        let uuid = horizon_client::save::insecure_uuid(&mut boat.random);
+        self.persist.uuids.insert(boat.id, uuid);
+        self.boats.push(boat);
+    }
+
     /// `BoatItem.use`: aim at a block or the water surface.
     pub(super) fn place_boat(&mut self, stack: &ItemStack) -> bool {
         let Some(boat) = self.boat_to_place(stack) else {
@@ -1346,7 +1365,7 @@ impl Game<'_> {
         );
         self.world.mark_dirty(key);
         let (id, kind, yaw) = (boat.id, boat.entity_type(), boat.yaw);
-        self.boats.push(boat);
+        self.add_placed_boat(boat);
         self.apply_item_stack_config(super::commands::Target::Boat(id), &kind, stack, true);
         // BoatItem.use: setYRot(player.getYRot()) after the stack's config.
         self.set_boat_yaw(id, yaw);
@@ -1628,34 +1647,12 @@ impl Game<'_> {
         );
         true
     }
-    /// `ContainerEntity.interactWithContainerVehicle` (`AbstractChestBoat`):
-    /// the chest's 27 slots go under a placeholder key that the menu edits; a
-    /// server hands them to the player as a `ChestMenu` (`as_guest` ->
-    /// `lan_open_container`). `AbstractChestBoat.interact` fires
-    /// `CONTAINER_OPEN` and angers the piglins that see it.
+    /// Secondary use and the inventory key while riding request the same chest menu.
     pub(super) fn open_chest_boat_container(&mut self, i: usize) {
-        let b = &self.boats[i];
-        let key = (i32::MAX - 15, super::minecarts::CART_KEY_Y, b.id as i32);
-        let at = [b.position.x, b.position.y, b.position.z];
-        let items = b.items.clone();
-        // `startOpen` shares one container, it does not reset it: a stand-in
-        // another player's menu is still editing over stays as it is.
-        if !self.world.block_entities.contains_key(&key) {
-            self.world
-                .block_entities
-                .insert(key, horizon_client::containers::BlockEntity::Chest(items));
-        }
-        self.container = Some(key);
-        self.set_screen(super::Screen::Inventory);
-        self.capture(false);
-        self.right = false;
-        let ctx = self.player_context(None);
-        self.post_game_event("minecraft:container_open", at, ctx);
-        self.anger_piglins(true);
+        self.open_vehicle_container(self.boats[i].id);
     }
-    /// `AbstractChestBoat.openCustomInventoryScreen` (`HasCustomInventoryScreen`),
-    /// the inventory key while riding a chest boat: its chest opens, not the
-    /// player's inventory.
+    /// `AbstractChestBoat.openCustomInventoryScreen`: route the rider's inventory
+    /// key to vehicle admission. The key is handled even if the menu is refused.
     pub(super) fn open_ridden_chest_boat(&mut self) -> bool {
         let Some(id) = self.riding else {
             return false;
@@ -1779,12 +1776,14 @@ impl Game<'_> {
     }
     /// Whether a spectator must be refused this boat's menu.
     pub(super) fn boat_loot_pending(&self, id: u32) -> bool {
-        (self.persist.raw.get(&id)).is_some_and(|tag| horizon_client::save::PendingContainerLoot::from_tag(tag).is_some())
+        (self.persist.raw.get(&id))
+            .is_some_and(|tag| horizon_client::save::PendingContainerLoot::from_tag(tag).is_some())
     }
 
-    /// Existing boat access routes all use the shared unpack operation.
+    /// `AbstractChestBoat.unpackLootTable`: forward the boat and optional opener
+    /// to the shared loot roll.
     pub(super) fn unpack_boat_loot(&mut self, i: usize, player: bool) {
-        let player = player.then(|| self.native_acting_player()).flatten();
+        let player = player.then(|| self.breaking_player()).flatten();
         self.unpack_loot(
             super::container_loot::LootTarget::Boat(self.boats[i].id),
             player,
@@ -1962,6 +1961,7 @@ impl Game<'_> {
             );
             let packed = (u32::from(l >> 4) * 16) | ((u32::from(l & 15) * 16) << 8);
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(b.id));
+            let outline = self.drawn_outline(b.id, false, || b.entity_type());
             if !self.mod_entity_pre(camera, out, || {
                 sprite.clear();
                 b.write_entity_type(sprite);
@@ -1970,6 +1970,7 @@ impl Game<'_> {
                     .aged(b.tick_count as f32)
                     .lit(packed)
                     .culled(culling)
+                    .outlined(outline)
             }) {
                 return;
             }
@@ -2054,6 +2055,12 @@ impl Game<'_> {
                 0,
                 out,
             );
+            // Only the hull and paddles: the water mask after them has no outline.
+            if let Some(rgb) = outline
+                && !culling.rays_only()
+            {
+                self.mark_outline(&out[entity_start..], rgb);
+            }
             // BoatRenderer.submitTypeAdditions: the water patch hides the water
             // inside the hull unless the boat is under water (RaftRenderer has none).
             if let Some(patch) = self.boat_models.water_patch.as_ref()
@@ -2093,6 +2100,8 @@ impl Game<'_> {
 mod cobweb_tests;
 #[cfg(test)]
 mod drop_tests;
+#[cfg(test)]
+mod slime_tests;
 #[cfg(test)]
 mod small_move_tests;
 #[cfg(test)]

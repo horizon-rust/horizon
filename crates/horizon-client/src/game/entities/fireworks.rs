@@ -384,7 +384,7 @@ impl Game<'_> {
             m.velocity
         };
     }
-    pub(super) fn tick_rockets(&mut self) {
+    pub(in crate::game) fn tick_rockets(&mut self) {
         self.native_rocket_sizes();
         let targets = if self.rockets.is_empty() {
             Vec::new()
@@ -404,6 +404,8 @@ impl Game<'_> {
             }
             let join = self.rockets[i].join;
             let mut r = self.rockets.extract(join).unwrap();
+            #[cfg(feature = "state-digest")]
+            self.trace_dispatch(&r, false);
             r.previous = r.position;
             // Entity.baseTick's setOldRot: where updateRotation eases from.
             let mut old_rotation = r.rotation;

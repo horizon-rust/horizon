@@ -28,11 +28,11 @@
 //! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
 //! alone by the watchdog ([`Game::let_region_go`]).
 #[cfg(test)]
-#[path = "regions/portal_ticket_tests.rs"]
-mod portal_ticket_tests;
-#[cfg(test)]
 #[path = "regions/legacy_combat_tests.rs"]
 mod legacy_combat_tests;
+#[cfg(test)]
+#[path = "regions/portal_ticket_tests.rs"]
+mod portal_ticket_tests;
 #[path = "regions/transfer.rs"]
 mod transfer;
 
@@ -607,6 +607,7 @@ impl Spares {
         }
         game.persist.uuids.clear();
         game.persist.raw.clear();
+        game.persist.custom.clear();
         game.persist.stored_items = Default::default();
         game.persist.passenger_slots.clear();
         game.entity_attachments.clear();
@@ -645,6 +646,7 @@ impl Spares {
         game.regions.entities_before_save = None;
         game.server_trips.clear();
         game.persist.unknown.clear();
+        game.persist.unknown_custom.clear();
         game.persist.anon.clear();
         game.persist.unsaved.clear();
         game.persist.no_physics.clear();
@@ -1713,6 +1715,9 @@ impl Game<'_> {
             if let Some(t) = self.persist.raw.remove(&id) {
                 w.persist.raw.insert(id, t);
             }
+            if let Some(t) = self.persist.custom.remove(&id) {
+                w.persist.custom.insert(id, t);
+            }
             if let Some(slots) = self.persist.passenger_slots.remove(&id) {
                 w.persist.passenger_slots.insert(id, slots);
             }
@@ -1758,6 +1763,13 @@ impl Game<'_> {
         for &chunk_key in w.world.chunks.keys() {
             if let Some(tags) = self.persist.unknown.remove(&chunk_key) {
                 w.persist.unknown.entry(chunk_key).or_default().extend(tags);
+                if let Some(data) = self.persist.unknown_custom.remove(&chunk_key) {
+                    w.persist
+                        .unknown_custom
+                        .entry(chunk_key)
+                        .or_default()
+                        .extend(&data);
+                }
             }
         }
         let anon_keys: Vec<_> = self
@@ -1946,11 +1958,19 @@ impl Game<'_> {
         self.persist.uuids.append(&mut w.persist.uuids);
         (self.persist.stored_items).absorb(&mut w.persist.stored_items);
         self.persist.raw.extend(w.persist.raw.drain());
+        self.persist.custom.extend(w.persist.custom.drain());
         self.persist
             .passenger_slots
             .extend(w.persist.passenger_slots.drain());
         for (key, tags) in w.persist.unknown.drain() {
             self.persist.unknown.entry(key).or_default().extend(tags);
+            if let Some(data) = w.persist.unknown_custom.remove(&key) {
+                self.persist
+                    .unknown_custom
+                    .entry(key)
+                    .or_default()
+                    .extend(&data);
+            }
         }
         self.persist.anon.extend(w.persist.anon.drain());
         self.persist.unsaved.extend(w.persist.unsaved.drain());
@@ -2687,7 +2707,9 @@ impl Game<'_> {
         let by = *(self.regions.last_writes_by).get_or_insert(now + LAST_WRITES);
         if !(self.save).wait_for_saves_together(by.saturating_duration_since(now)) {
             // Whoever reads what it queued gets it from the queue.
-            log::warn!("regions: region {uid}'s last writes are not on the disk yet: they are still queued");
+            log::warn!(
+                "regions: region {uid}'s last writes are not on the disk yet: they are still queued"
+            );
         }
         // The regions it split off before it failed are whole: they stay.
         for b in std::mem::take(&mut slot.born) {
@@ -6915,7 +6937,9 @@ pub(super) mod tests {
         view: i32,
         test: impl FnOnce(&mut Game<'_>, Arc<Spares>) + Send + 'static,
     ) {
-        crate::game::region_teleport_tests::on_server_stack(move || on_worker_region_view(dim, view, test));
+        crate::game::region_teleport_tests::on_server_stack(move || {
+            on_worker_region_view(dim, view, test)
+        });
     }
 
     /// [`with_worker_region`] on the thread it is called on, for a test that installs mods there first.
@@ -6975,6 +6999,61 @@ pub(super) mod tests {
             });
             game.bind_lan_residents();
             test(game, spares);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn custom_entity_data_moves_with_lent_parceled_and_returned_actors() {
+        use horizon_core::nbt::{Limits, NamedTag, Tag};
+        fn check(game: &mut Game<'_>, chunk: (i32, i32)) {
+            let trees = game.entity_trees_standing_in(&[chunk].into_iter().collect());
+            let record = NamedTag {
+                name: "".into(),
+                tag: Tag::compound([(
+                    "Entities",
+                    Tag::List(trees.into_iter().flat_map(|(_, tags)| tags).collect()),
+                )]),
+            };
+            let mut raw = Vec::new();
+            horizon_client::entity_nbt::write_entity_chunk_with_data(
+                &record,
+                &game.persist.custom_snapshot(),
+                Limits::default(),
+                &mut raw,
+            )
+            .unwrap();
+            // The equal-bucket pair saved in its original insertion order.
+            let expected = b"\x0a\0\x04data\x03\0\x01q\0\0\0\x05\x03\0\x01a\0\0\0\x04\0";
+            assert!(raw.windows(expected.len()).any(|bytes| bytes == expected));
+        }
+
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, spare, _shared, spares| {
+                spares.give(spare);
+                a.summon_with_nbt(
+                    "minecraft:armor_stand",
+                    [4805.5, 65.0, 4.5],
+                    "{UUID:[I;352,0,0,1],NoGravity:1b,data:{q:3,a:4,q:5}}",
+                )
+                .unwrap();
+                check(a, (300, 0));
+                let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+                check(&mut b, (300, 0));
+
+                b.armor_stands[0].position.x = 4.5;
+                b.hand_off_strays(None);
+                a.run_region_tasks();
+                check(a, (0, 0));
+                a.armor_stands[0].position.x = 4805.5;
+                a.hand_off_strays(None);
+                b.run_region_tasks();
+                check(&mut b, (300, 0));
+
+                let chunks = chunks_of(&b);
+                a.take_region_back(&mut b, &chunks);
+                check(a, (300, 0));
+            });
         });
     }
 
@@ -7151,9 +7230,10 @@ pub(super) mod tests {
             game.world.chunks.insert((8, 0), Arc::new(far));
             game.world.set(128, 64, 0, stone).unwrap();
             let packed = |game: &Game<'_>| {
-                game.world.chunks.get(&(8, 0)).is_some_and(|chunk| {
-                    chunk.sections.iter().any(|s| s.blocks.is_compressed())
-                })
+                game.world
+                    .chunks
+                    .get(&(8, 0))
+                    .is_some_and(|chunk| chunk.sections.iter().any(|s| s.blocks.is_compressed()))
             };
             assert!(!packed(game), "precondition: the far chunk starts unpacked");
             game.ticks = 0;
@@ -7172,7 +7252,8 @@ pub(super) mod tests {
     fn worker_region_does_not_emit_dedicated_tick_sample() {
         use horizon_protocol::packets::play::debug_subscription::DEDICATED_SERVER_TICK_TIME;
         with_worker_region(Dim::Overworld, |game, _| {
-            game.options.execution_role = crate::game::execution_role::ExecutionRole::DedicatedServer;
+            game.options.execution_role =
+                crate::game::execution_role::ExecutionRole::DedicatedServer;
             let hub = &mut game.lan.as_mut().unwrap().hub;
             hub.update_guest(12, |g| g.permission = 4).unwrap();
             hub.request_debug_subscriptions(12, &[DEDICATED_SERVER_TICK_TIME]);
@@ -7271,7 +7352,9 @@ pub(super) mod tests {
                 let generated = world.path().join("generated/minecraft/structures");
                 std::fs::create_dir_all(&generated).unwrap();
                 std::fs::copy(
-                    a.options.resources.join("data/minecraft/structure/empty.nbt"),
+                    a.options
+                        .resources
+                        .join("data/minecraft/structure/empty.nbt"),
                     generated.join("empty.nbt"),
                 )
                 .unwrap();
@@ -7355,7 +7438,9 @@ pub(super) mod tests {
                 let generated = world.path().join("generated/minecraft/structures");
                 std::fs::create_dir_all(&generated).unwrap();
                 std::fs::copy(
-                    a.options.resources.join("data/minecraft/structure/empty.nbt"),
+                    a.options
+                        .resources
+                        .join("data/minecraft/structure/empty.nbt"),
                     generated.join("empty.nbt"),
                 )
                 .unwrap();
@@ -7375,13 +7460,14 @@ pub(super) mod tests {
                 })
                 .unwrap();
                 assert!(
-                    born.game.run_guest_command(crate::game::lan_actions::GuestCommand {
-                        conn: 13,
-                        command: "test run minecraft:always_pass".into(),
-                        permission: 2,
-                        integrated: false,
-                        quiet: false,
-                    }),
+                    born.game
+                        .run_guest_command(crate::game::lan_actions::GuestCommand {
+                            conn: 13,
+                            command: "test run minecraft:always_pass".into(),
+                            permission: 2,
+                            integrated: false,
+                            quiet: false,
+                        }),
                     "the guest starts a game test in its region"
                 );
                 assert!(born.game.region_has_active_game_tests_for_test());
@@ -7426,9 +7512,10 @@ pub(super) mod tests {
                 // Spares::give also clears a stale runner and the tick-chart clock.
                 let mut dirty = spare_game(a);
                 dirty.install_region_game_test();
-                dirty
-                    .debug_charts
-                    .log_tick(std::time::Instant::now(), std::time::Duration::from_millis(1));
+                dirty.debug_charts.log_tick(
+                    std::time::Instant::now(),
+                    std::time::Duration::from_millis(1),
+                );
                 assert_eq!(dirty.debug_charts.tick_times.len(), 1);
                 spares.give(dirty);
                 let recycled = spares.take().unwrap();
@@ -7762,6 +7849,7 @@ pub(super) mod tests {
                             velocity: Vec3::ZERO,
                             rotation: [0.0, 0.0],
                             previous_rotation: [0.0, 0.0],
+                            on_ground: false,
                             age: 0,
                             dimensions_override: None,
                             render_bounds_override: None,
@@ -9041,6 +9129,7 @@ pub(super) mod tests {
                             velocity: Vec3::ZERO,
                             rotation: [0.0, 0.0],
                             previous_rotation: [0.0, 0.0],
+                            on_ground: false,
                             age: 0,
                             dimensions_override: None,
                             render_bounds_override: None,
