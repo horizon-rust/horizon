@@ -49,7 +49,7 @@ impl Collection {
         !self.defer_question && self.consent.needs_asking()
     }
 
-    fn record_answer(&mut self, _home: &std::path::Path, result: Result<Consent, String>) {
+    fn record_answer(&mut self, home: &std::path::Path, result: Result<Consent, String>) {
         match result {
             Ok(consent) => {
                 self.consent = consent;
@@ -57,9 +57,11 @@ impl Collection {
                 self.defer_question = false;
             }
             Err(e) => {
-                // A failed save must not trap the player here. Keep the saved choice
-                // (nothing on first run) and let them retry in Settings.
-                self.defer_question = self.consent.needs_asking();
+                // An unreadable answer disables reports and needs repair outside the
+                // prompt. On contention, keep the question and error visible for retry:
+                // another launcher may have enabled reports in the meantime.
+                self.defer_question =
+                    self.consent.needs_asking() && Consent::load_for_update(home).is_err();
                 self.note = Some(trf("Could not save your choice: {error}", &[("error", &e)]))
             }
         }
@@ -319,6 +321,13 @@ impl Launcher {
             .max_h_full()
             .bg(t.page)
             .child(self.collection.body_scroll.wrap(body, &t))
+            .children(self.collection.note.clone().map(|note| {
+                text(theme::UI)
+                    .px(px(28.))
+                    .pb(px(12.))
+                    .text_color(t.ink)
+                    .child(note)
+            }))
             .child(answers);
         div()
             .id("consent")
