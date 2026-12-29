@@ -739,3 +739,40 @@ fn confirmed_deletion_survives_a_failed_local_write() {
     assert_ne!(fresh.delete_secret, old.delete_secret);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_deletion_can_be_retried_after_changing_choices() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home("interrupted-delete");
+    answer_all(&home);
+    let old = Consent::load(&home);
+    let dir = horizon_telemetry::dir(&home);
+    let result = delete_my_data_in(&home, Some("mock".into()), |_, _, _| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        Err("offline".into())
+    });
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    let choices = Choices {
+        crashes: true,
+        ..Choices::NONE
+    };
+    let saved = answer_in(&home, choices).unwrap();
+    assert!(!saved.allows(Kind::Crash));
+    let mut retried = false;
+    delete_my_data_in(&home, Some("mock".into()), |_, id, secret| {
+        assert_eq!(id, old.install_id);
+        assert_eq!(secret, old.delete_secret);
+        retried = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(retried);
+    let fresh = Consent::load(&home);
+    assert_eq!(fresh.choices, choices);
+    assert!(fresh.allows(Kind::Crash));
+    assert_ne!(fresh.install_id, old.install_id);
+    assert_ne!(fresh.delete_secret, old.delete_secret);
+    std::fs::remove_dir_all(home).unwrap();
+}

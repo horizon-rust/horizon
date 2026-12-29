@@ -474,3 +474,22 @@ fn overlapping_flushes_send_and_count_each_batch_once() {
     .unwrap();
     assert_eq!(state["batches"], 2);
 }
+
+#[test]
+fn clearing_the_queue_without_changing_id_stops_later_batches() {
+    let home = home("cleared");
+    answer(&home, Choices::ALL);
+    for i in 0..65 {
+        leftover(&home, &crash(), &format!("{i}.json"));
+    }
+    let at_home = home.clone();
+    let (url, seen) = mock_server_with(204, move || outbox::clear(&at_home).unwrap());
+    assert_eq!(
+        upload::flush(&home, &url),
+        Flush::Sent {
+            items: 64,
+            batches: 1
+        }
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
