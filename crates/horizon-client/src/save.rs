@@ -3111,7 +3111,7 @@ fn write_region_records(
 
 /// Successful records need no bookkeeping. Rejecting a single encoding
 /// preserves its snapshot; only an I/O failure poisons the writer barrier.
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct WriteFailures {
     records: HashMap<(i32, i32), String>,
     /// Written successfully with a fallback. Only the intended snapshot is still owed.
@@ -3132,6 +3132,16 @@ impl WriteFailures {
             self.records.entry(key).or_insert_with(|| error.clone());
         }
         self.batch.get_or_insert(error);
+    }
+
+    fn merge(&mut self, other: &mut Self) {
+        for (key, error) in other.records.drain() {
+            self.records.entry(key).or_insert(error);
+        }
+        self.deferred.extend(other.deferred.drain());
+        if let Some(error) = other.batch.take() {
+            self.batch.get_or_insert(error);
+        }
     }
 }
 
@@ -3235,6 +3245,9 @@ fn write_region_batch(
             .or_default()
             .push((ChunkPos::new(x, z), record));
     }
+    let durable = horizon_world::region::sync_chunk_writes();
+    let mut prepared = Vec::with_capacity(by_region.len());
+    let mut writings = Vec::with_capacity(by_region.len());
     for ((rx, rz), mut list) in by_region {
         // An oversized record replaces its `.mcc` as it is written, which a discard cannot take back: those go last,
         // and nothing is written after a record that failed.
@@ -3259,75 +3272,155 @@ fn write_region_batch(
         let path = region_path(root, folder, rx, rz);
         // Clearing chunks of a region that doesn't exist changes nothing.
         let create = list.iter().any(|(_, r)| r.is_some());
-        let keys = || list.iter().map(|(pos, _)| (pos.x, pos.z));
         let region = match cached_region(cache, (rx, rz), &path, create) {
             Ok(Some(region)) => region,
             Ok(None) => continue,
             Err(e) => {
-                failures.fail(keys(), format!("{folder} region {rx},{rz}: {e}"));
+                let keys = list.iter().map(|(pos, _)| (pos.x, pos.z));
+                failures.fail(keys, format!("{folder} region {rx},{rz}: {e}"));
                 continue;
             }
         };
-        let Ok(mut locked) = region.lock() else {
-            failures.fail(
-                keys(),
-                format!("{folder} region {rx},{rz}: region file poisoned"),
+        writings.push(far_regions::writing(cache, (rx, rz)));
+        prepared.push((rx, rz, region, list));
+    }
+    let whole_files = failures.whole_files;
+    if prepared.len() <= 1 {
+        if let Some((rx, rz, region, list)) = prepared.into_iter().next() {
+            let (mut reg_failures, behind) = write_one_region(
+                root,
+                folder,
+                (rx, rz),
+                &region,
+                &list,
+                timestamp,
+                whole_files,
+                durable,
             );
-            continue;
-        };
-        let _writing = far_regions::writing(cache, (rx, rz));
-        let (mut changed, mut refused) = (false, false);
-        for (pos, record) in &list {
-            let result = match record {
-                Some(record) => locked.write(*pos, record).map(|()| true),
-                None => locked.clear(*pos, timestamp),
-            };
-            #[cfg(any(test, feature = "test-failing-writes"))]
-            let result =
-                match together::faults::refused(root, together::faults::RECORD, (pos.x, pos.z)) {
-                    true => Err(std::io::Error::other("refused by a test")),
-                    false => result,
-                };
-            match result {
-                Ok(written) => changed |= written,
-                Err(e) => {
-                    refused = true;
-                    failures.fail(
-                        std::iter::once((pos.x, pos.z)),
-                        format!("{folder} record {},{}: {e}", pos.x, pos.z),
-                    );
-                    if failures.whole_files {
-                        break;
-                    }
+            failures.merge(&mut reg_failures);
+            if behind {
+                let mut cache = cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                cache.behind.insert((rx, rz));
+            }
+        }
+    } else {
+        // Stage B: shard writes and `sync_shared` across disjoint `(rx, rz)` region files
+        // on the shared save worker pool so a slow `fsync` in one region never blocks others.
+        let jobs = Arc::new(prepared);
+        let root_arc: Arc<Path> = Arc::from(root);
+        let folder_arc: Arc<str> = Arc::from(folder);
+        let slots: Arc<Vec<OnceLock<(WriteFailures, bool)>>> =
+            Arc::new((0..jobs.len()).map(|_| OnceLock::new()).collect());
+        let worker_jobs = Arc::clone(&jobs);
+        let worker_root = Arc::clone(&root_arc);
+        let worker_folder = Arc::clone(&folder_arc);
+        let worker_slots = Arc::clone(&slots);
+        compression_pool::pool().run(jobs.len(), move |i| {
+            let (rx, rz, region, list) = &worker_jobs[i];
+            let outcome = write_one_region(
+                &worker_root,
+                &worker_folder,
+                (*rx, *rz),
+                region,
+                list,
+                timestamp,
+                whole_files,
+                durable,
+            );
+            let _ = worker_slots[i].set(outcome);
+        });
+        let outcomes =
+            Arc::try_unwrap(slots).expect("region writer workers finished before run() returned");
+        let mut behind_regions = Vec::new();
+        for (job, slot) in jobs.iter().zip(outcomes) {
+            if let Some((mut reg_failures, behind)) = slot.into_inner() {
+                failures.merge(&mut reg_failures);
+                if behind {
+                    behind_regions.push((job.0, job.1));
                 }
             }
         }
-        if refused && failures.whole_files {
-            locked.discard();
-            let keys = list.iter().map(|(pos, _)| (pos.x, pos.z));
-            failures.fail(
-                keys,
-                format!("{folder} region {rx},{rz}: not all of it could be written"),
-            );
-            continue;
-        }
-        // A clear retried after a failed sync changes nothing: the header in
-        // memory has the chunk gone already, but only a sync puts it on the
-        // disk.
-        let staged = changed || locked.has_staged_changes();
-        // Chunks of this region load and generate while the disk works.
-        drop(locked);
-        let durable = horizon_world::region::sync_chunk_writes();
-        if staged && let Err(e) = RegionFile::sync_shared(&region, durable) {
-            failures.fail(keys(), format!("{folder} region {rx},{rz}: {e}"));
-        }
-        if staged && !durable {
+        if !behind_regions.is_empty() {
             let mut cache = cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.behind.insert((rx, rz));
+            cache.behind.extend(behind_regions);
         }
     }
+    drop(writings);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_one_region(
+    root: &Path,
+    folder: &str,
+    (rx, rz): (i32, i32),
+    region: &Arc<Mutex<RegionFile>>,
+    list: &[(ChunkPos, Option<ChunkRecord>)],
+    timestamp: u32,
+    whole_files: bool,
+    durable: bool,
+) -> (WriteFailures, bool) {
+    #[cfg(not(any(test, feature = "test-failing-writes")))]
+    let _ = root;
+    let mut failures = WriteFailures {
+        whole_files,
+        ..WriteFailures::default()
+    };
+    let keys = || list.iter().map(|(pos, _)| (pos.x, pos.z));
+    let Ok(mut locked) = region.lock() else {
+        failures.fail(
+            keys(),
+            format!("{folder} region {rx},{rz}: region file poisoned"),
+        );
+        return (failures, false);
+    };
+    let (mut changed, mut refused) = (false, false);
+    for (pos, record) in list {
+        let result = match record {
+            Some(record) => locked.write(*pos, record).map(|()| true),
+            None => locked.clear(*pos, timestamp),
+        };
+        #[cfg(any(test, feature = "test-failing-writes"))]
+        let result = match together::faults::refused(root, together::faults::RECORD, (pos.x, pos.z))
+        {
+            true => Err(std::io::Error::other("refused by a test")),
+            false => result,
+        };
+        match result {
+            Ok(written) => changed |= written,
+            Err(e) => {
+                refused = true;
+                failures.fail(
+                    std::iter::once((pos.x, pos.z)),
+                    format!("{folder} record {},{}: {e}", pos.x, pos.z),
+                );
+                if whole_files {
+                    break;
+                }
+            }
+        }
+    }
+    if refused && whole_files {
+        locked.discard();
+        failures.fail(
+            keys(),
+            format!("{folder} region {rx},{rz}: not all of it could be written"),
+        );
+        return (failures, false);
+    }
+    // A clear retried after a failed sync changes nothing: the header in
+    // memory has the chunk gone already, but only a sync puts it on the
+    // disk.
+    let staged = changed || locked.has_staged_changes();
+    // Chunks of this region load and generate while the disk works.
+    drop(locked);
+    if staged && let Err(e) = RegionFile::sync_shared(region, durable) {
+        failures.fail(keys(), format!("{folder} region {rx},{rz}: {e}"));
+    }
+    (failures, staged && !durable)
 }
 
 /// Put on the disk what `folder`'s region files were given without waiting for it, as
@@ -3339,21 +3432,54 @@ fn sync_behind(root: &Path, cache: &RegionCache, folder: &str) -> Result<()> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    let behind = std::mem::take(&mut lock().behind);
-    let mut result = Ok(());
-    for (rx, rz) in behind {
-        let path = region_path(root, folder, rx, rz);
-        let synced = std::fs::OpenOptions::new()
+    let behind: Vec<(i32, i32)> = std::mem::take(&mut lock().behind).into_iter().collect();
+    if behind.is_empty() {
+        return Ok(());
+    }
+    let sync_one = |path: &Path| {
+        std::fs::OpenOptions::new()
             .write(true)
             .open(path)
-            .and_then(|file| file.sync_data());
-        match synced {
+            .and_then(|file| file.sync_data())
+    };
+    if behind.len() == 1 {
+        let (rx, rz) = behind[0];
+        let path = region_path(root, folder, rx, rz);
+        return match sync_one(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 lock().behind.insert((rx, rz));
-                result = Err(format!("{folder} region {rx},{rz}: {e}").into());
+                Err(format!("{folder} region {rx},{rz}: {e}").into())
             }
-            _ => {}
+            _ => Ok(()),
+        };
+    }
+    let jobs: Arc<Vec<((i32, i32), PathBuf)>> = Arc::new(
+        behind
+            .into_iter()
+            .map(|(rx, rz)| ((rx, rz), region_path(root, folder, rx, rz)))
+            .collect(),
+    );
+    let slots: Arc<Vec<OnceLock<std::io::Result<()>>>> =
+        Arc::new((0..jobs.len()).map(|_| OnceLock::new()).collect());
+    let worker_jobs = Arc::clone(&jobs);
+    let worker_slots = Arc::clone(&slots);
+    compression_pool::pool().run(jobs.len(), move |i| {
+        let _ = worker_slots[i].set(sync_one(&worker_jobs[i].1));
+    });
+    let outcomes =
+        Arc::try_unwrap(slots).expect("sync_behind workers finished before run() returned");
+    let mut result = Ok(());
+    let mut failed = Vec::new();
+    for (((rx, rz), _), slot) in jobs.iter().zip(outcomes) {
+        if let Some(Err(e)) = slot.into_inner()
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            failed.push((*rx, *rz));
+            result = Err(format!("{folder} region {rx},{rz}: {e}").into());
         }
+    }
+    if !failed.is_empty() {
+        lock().behind.extend(failed);
     }
     result
 }
