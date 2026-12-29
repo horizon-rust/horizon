@@ -3566,12 +3566,12 @@ impl Game<'_> {
         if let Some(host) = &self.lan {
             host.hub.encoder.forget_cache();
         }
-        // An open region file keeps its headers after the last column goes. Visit the caches
-        // on both passes so files used during unload can close once they have gone quiet.
-        for save in self.level_saves() {
-            save.close_unused_regions(&|_, _| true);
-        }
         if state.given_back == GIVE_BACK_AFTER.len() {
+            // Unloading can still write regions after the first pass. Their open files
+            // keep the headers in memory even after the last column goes.
+            for save in self.level_saves() {
+                save.close_idle_regions();
+            }
             // The tracker reuses each entity's metadata and equipment from tick to tick.
             // After the last guest leaves, even a small crowd can leave megabytes behind.
             if let Some(host) = &mut self.lan {
