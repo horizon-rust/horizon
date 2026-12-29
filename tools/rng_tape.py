@@ -283,8 +283,7 @@ def run_scene(binary, resources, out, ticks, max_steps, strict):
          'net.minecraft.server.Main', 'nogui'],
         vanilla_dir, dict(os.environ))
     try:
-        vanilla.wait_for('Done (')
-        vanilla.freeze()
+        vanilla.freeze_and_sync(vanilla=True)
         vanilla_before = vanilla.game_time()
         vanilla.run(SETUP)
         time.sleep(0.3)
@@ -310,10 +309,9 @@ def run_scene(binary, resources, out, ticks, max_steps, strict):
     horizon = state_dump.Server([str(binary), '--resources', str(resources), '--dedicated', '--nogui'],
                                 horizon_dir, env)
     try:
-        horizon.wait_for('Done (')
-        horizon.freeze()
+        horizon.freeze_and_sync(vanilla=False)
         horizon_before = horizon.game_time()
-        horizon.run([f'digest-sync {state_dump.SYNC[0]} {state_dump.SYNC[1]} {state_dump.SYNC[2]}'] + SETUP)
+        horizon.run(SETUP)
         horizon.run_checked(['rng-tape-load'], 'rng-tape done', 'rng-tape-load was not accepted')
         horizon.step(ticks)
         state_dump.wait_for_ticks(horizon, horizon_before, ticks, 'horizon')

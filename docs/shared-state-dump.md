@@ -61,10 +61,12 @@ A legacy random is `{"state": <48-bit state>, "cached_gaussian_bits":
 <bits|null>}`: the scrambled seed `LegacyRandomSource`/`LegacyRandom` holds,
 and the pending `nextGaussian` value's bits when one is cached. A random of
 any other vanilla implementation is `{"impl": "<simple class name>"}`: vanilla
-exposes no portable state for it. Both engines seed sync the same way the
-command harness does (docs/parity-workflow.md, "Randoms that repeat"):
-`tools/state_dump.py` gives vanilla the seed agent plus the dump agent's
-first-tick sync, and Horizon `digest-sync` under `HORIZON_TEST_SEEDS=1`.
+exposes no portable state for it. The shared runners reset the overworld
+random, the server thread's seed uniquifier and the entity ID counter once
+while each server is frozen, before any setup commands. Vanilla's dump agent
+does this on the first idle frozen overworld tick with the seed agent loaded.
+Horizon uses `digest-sync` under `HORIZON_TEST_SEEDS=1`. See
+[Randoms that repeat](parity-workflow.md#randoms-that-repeat).
 
 ### NBT in JSON
 
@@ -116,11 +118,10 @@ then 20 stepped ticks) runs on vanilla's dedicated server with
 server, both from fresh scratch worlds under `--out` (an `--out` whose server
 directories already hold a saved `world` is rejected rather than reused), and
 prints the diff. The runner freezes each server only after its `Done (` line
-and fails unless the frozen/stepping replies arrive.
-A clean diff needs the randoms synced before the setup on both sides, which
-the runner does (`digest-sync` on Horizon's console; the dump agent's
-first-tick sync on vanilla's server thread, where the seed agent's
-uniquifier lives).
+and checks the freeze, seed reset and stepping replies. Setup waits for
+confirmation of the reset on each server. A setup command can itself draw
+from the level random, so the state at relative tick 0 includes those draws.
+The diff compares the level and entity randoms independently at every tick.
 
 ## Comparing entity dispatch and state
 
@@ -162,9 +163,9 @@ as for ordinary dumps. `--dispatch` requires a trace and a UUID and type for
 every entity. Each UUID can appear only once in the final state. The diff
 compares each slot in order, including the passenger flag, then checks each
 entity's position, motion, rotation and health by identity. It also compares
-block entities and scheduled ticks. The two servers sync at different times,
-so the comparison excludes RNG streams along with the
-usual volatile fields. `--strict` restores those fields. Ordinary `diff`
+block entities and scheduled ticks. The opt-in dispatch comparison
+excludes RNG streams along with the usual volatile fields.
+`--strict` restores those fields. Ordinary `diff`
 still compares RNG streams and will also compare dispatch if present. The
 Horizon-only digest format and its two-run comparison are unchanged.
 
@@ -206,10 +207,7 @@ unknown `--session` names are rejected, so a session name means one
 definition everywhere. The matrix writes `report.txt` under `--out` with each
 session's verdict and exits 0 when every session is identical, 1 when some
 session differs, and 2 when a capture failed (the remaining sessions still
-run). It reuses `state_dump.py`'s launcher, agents and diff, and syncs the
-randoms the same way before the first step. With the current sync points —
-vanilla's agent syncs its level random on the first tick, Horizon's
-`digest-sync` runs at the freeze — the two engines draw differently between
-vanilla's sync and the freeze, so `level_random` is expected to differ from
-tick 0 (the single-scene runner above shows the same first difference); the
-report still names every later field difference per session.
+run). It reuses `state_dump.py`'s launcher, agents and diff. The reset
+precedes the first step only. Later frozen commands and stepped ticks
+continue the same streams, and the report groups differences by field
+within each session.

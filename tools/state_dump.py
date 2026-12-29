@@ -475,8 +475,18 @@ class Server:
                              + '\n'.join(replies))
         return replies
 
-    def freeze(self):
+    def freeze_and_sync(self, *, vanilla):
+        """Start the scene only once this server has acknowledged the frozen reset."""
+        self.wait_for('Done (')
+        start = len(self.lines)
         self.run_checked(['tick freeze'], 'frozen', 'tick freeze was not accepted')
+        args = ' '.join(map(str, SYNC))
+        if vanilla:
+            # The freeze reply can precede the first idle ServerLevel.tick. The agent
+            # acknowledges there, before a setup command can use any of the streams.
+            self.wait_for(f'StateDumpAgent synced {args}', start, timeout=30)
+        else:
+            self.run_checked([f'digest-sync {args}'], 'digest-sync done', 'seed sync failed')
 
     def step(self, ticks):
         self.run_checked([f'tick step {ticks}'], f'Stepping {ticks} tick(s)',
@@ -540,16 +550,12 @@ def run_scene(binary, resources, out, ticks, dispatch=False):
     sync = '|'.join(map(str, SYNC))
 
     def capture(server, name):
-        server.wait_for('Done (')
-        server.freeze()
+        server.freeze_and_sync(vanilla=name == 'vanilla')
         before = server.game_time()
-        sync_command = [f'digest-sync {SYNC[0]} {SYNC[1]} {SYNC[2]}'] if name == 'horizon' else []
         if dispatch:
-            if sync_command:
-                server.run_checked(sync_command, 'digest-sync done', 'seed sync')
             setup_dispatch(server)
         else:
-            server.run(sync_command + setup_commands())
+            server.run(setup_commands())
             time.sleep(0.3)  # frozen ticks dump the post-setup state at the base tick
         server.step(ticks)
         wait_for_ticks(server, before, ticks, name)

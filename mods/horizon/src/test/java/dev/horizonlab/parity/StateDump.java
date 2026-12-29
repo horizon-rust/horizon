@@ -82,8 +82,11 @@ public final class StateDump {
     public static void beforeTick(Object object) {
         if (dispatch != null) dispatch.setLength(0);
         ServerLevel level = (ServerLevel) object;
-        if (syncParams && !synced && Level.OVERWORLD.equals(level.dimension())) {
-            synced = true;
+        // The startup tick can consume level draws before the console freezes the server.
+        // Like Horizon's digest-sync, reset once on the server thread while the game is idle.
+        // A stepped tick is still marked frozen, but runsNormally() is true for that tick.
+        if (syncParams && !synced && Level.OVERWORLD.equals(level.dimension())
+                && level.tickRateManager().isFrozen() && !level.tickRateManager().runsNormally()) {
             try {
                 Class.forName("dev.horizonlab.parity.SeedAgent").getMethod("setUniquifier", long.class)
                     .invoke(null, uniquifier);
@@ -91,6 +94,8 @@ public final class StateDump {
                 counter.setAccessible(true);
                 ((java.util.concurrent.atomic.AtomicInteger) counter.get(null)).set((int) entityId);
                 level.getRandom().setSeed(levelSeed);
+                synced = true;
+                System.out.println("StateDumpAgent synced " + uniquifier + " " + entityId + " " + levelSeed);
             } catch (Throwable error) {
                 fail("seed sync", error);
             }

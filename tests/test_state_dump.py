@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tools import state_dump
 
@@ -234,6 +235,21 @@ class StateDumpDiffTest(unittest.TestCase):
             {('minecraft:overworld', r['tick']): r for r in b}, ['minecraft:overworld'], False)
         self.assertTrue(unbased)
 
+    def test_synced_setup_still_reports_later_level_and_entity_draws(self):
+        a = [tick(t) for t in (7, 8, 9)]
+        b = [tick(t) for t in (20, 21, 22)]
+        for row in a + b:
+            row['level_random']['state'] = 25303355100  # LegacyRandomSource seeded with 987654321
+        # A draw after setup, then an independent draw by the pig.
+        b[1]['level_random']['state'] = b[2]['level_random']['state'] = 86114374286263
+        b[2]['entities'][0]['random']['state'] = 29803012144720
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = state_dump.run_diff(self.write(a), self.write(b), [], False, 7, 20, window=2)
+        self.assertEqual(code, 1)
+        self.assertIn('first difference: dimension=minecraft:overworld tick=1 ', out.getvalue())
+        self.assertIn('field=level_random.state', out.getvalue())
+        self.assertIn('entities[minecraft:pig].random.state', out.getvalue())
+
     def test_uuid_matching_is_one_to_one(self):
         # B's extra pig (different uuid, same pos) must not steal A's pig by position:
         # the uuid match stays clean and the extra pig is reported unmatched
@@ -420,6 +436,32 @@ class StateDumpDiffTest(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'dump.jsonl'
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
         return path
+
+
+class FrozenSyncTest(unittest.TestCase):
+    def test_requires_confirmation_after_freeze_on_each_server(self):
+        marker = 'StateDumpAgent synced 424242 100000 987654321'
+
+        class Console(state_dump.Server):
+            """Replay the console replies up to process exit, without starting either game."""
+            def __init__(self, *batches):
+                self.lines = [marker, 'Done (0.1s)']  # A startup reset cannot satisfy this freeze.
+                self.log_path = 'server.log'
+                self.batches = iter(batches)
+                self.process = SimpleNamespace(poll=lambda: 0)
+
+            def run(self, commands):
+                replies = next(self.batches)
+                self.lines.extend(replies)
+                return replies
+
+        frozen = 'The game is frozen'
+        with self.assertRaises(SystemExit):
+            Console([frozen]).freeze_and_sync(vanilla=True)
+        with self.assertRaisesRegex(SystemExit, 'seed sync failed'):
+            Console([frozen], ['digest-sync: unavailable']).freeze_and_sync(vanilla=False)
+        Console([frozen, marker]).freeze_and_sync(vanilla=True)
+        Console([frozen], ['digest-sync done']).freeze_and_sync(vanilla=False)
 
 
 if __name__ == '__main__':
