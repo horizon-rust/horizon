@@ -86,6 +86,11 @@ impl Game<'_> {
         let name = team.fields().name;
         self.score.board.team(name).map(|_| name.to_owned())
     }
+    /// Team joins use the same holder keys as score writes and may mint an entity UUID.
+    fn holder_key(&mut self, holder: &ScoreHolder) -> Option<String> {
+        Some(self.score_holder_for_write(holder).ok()?.into_owned())
+    }
+
     fn team_state(&self, handle: &TeamRef) -> Option<&sb::Team> {
         if self.native_lifecycle.epoch()? != handle.fields().epoch {
             return None;
@@ -247,9 +252,7 @@ impl Game<'_> {
             return Err(TeamError::Unavailable);
         }
         let name = self.live_team(&team).ok_or(TeamError::Stale)?;
-        let key = self
-            .score_holder_for_write(&holder)
-            .map_err(|_| TeamError::UnknownHolder)?;
+        let key = self.holder_key(&holder).ok_or(TeamError::UnknownHolder)?;
         if self
             .score
             .board
