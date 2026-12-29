@@ -55,6 +55,20 @@ ORIGINAL_JDK_TOOLS = {
     # Original generator of the Java character tables: calls only the public Character API and prints ranges; no JDK implementation source.
     "tools/JavaCharacterTables.java",
     "tests/java/JfrFixture.java",
+    # The Android app's own screens (docs/android.md): original, on the public Android API only.
+    "android/app/java/dev/horizon/android/FilesProvider.java",
+    "android/app/java/dev/horizon/android/Flow.java",
+    "android/app/java/dev/horizon/android/Gyro.java",
+    "android/app/java/dev/horizon/android/Launcher.java",
+    "android/app/java/dev/horizon/android/Markdown.java",
+    "android/app/java/dev/horizon/android/Pictures.java",
+    "android/app/java/dev/horizon/android/Plate.java",
+    "android/app/java/dev/horizon/android/Scene.java",
+    "android/app/java/dev/horizon/android/SceneView.java",
+    "android/app/java/dev/horizon/android/Sheet.java",
+    "android/app/java/dev/horizon/android/Touch.java",
+    "android/app/java/dev/horizon/android/Typing.java",
+    "android/app/java/dev/horizon/android/Ui.java",
     # HISTORY-ONLY: this original comparison driver is no longer in the current tree.
     # Keep its old path allowed so --history/--pre-push accept its legitimate historical addition.
     "tools/refactors/api-pr3/JsonNbtOracle.java",

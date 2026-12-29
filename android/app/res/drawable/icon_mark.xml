@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- docs/media/brand/icon.svg for an adaptive icon: its line runs to the edge of any shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#ecedf3" android:pathData="M36.0,31.5H45.0V49.5H36.0z" />
+    <path android:fillColor="#ecedf3" android:fillAlpha="0.36" android:pathData="M36.0,54.0H45.0V72.0H36.0z" />
+    <path android:fillColor="#ecedf3" android:pathData="M63.0,31.5H72.0V49.5H63.0z" />
+    <path android:fillColor="#ecedf3" android:fillAlpha="0.36" android:pathData="M63.0,54.0H72.0V72.0H63.0z" />
+    <path android:fillColor="#9a86ff" android:pathData="M0,49.5H108V54.0H0z" />
+</vector>
