@@ -357,7 +357,7 @@ class DockerProbes:
         self.timeout = timeout
         self.deadline = deadline
 
-    def probe(self, installed_home, nightly, mod):
+    def probe(self, installed_home, nightly, mod, *, wasm=False):
         remaining = self.deadline - time.monotonic()
         if remaining < 1:
             raise AuditError("the comparison exhausted its time budget")
@@ -369,9 +369,13 @@ class DockerProbes:
         command = [docker, "run", "--rm", "--name", name, "--init", "--cap-drop", "ALL",
                    "--security-opt", "no-new-privileges", "--pids-limit", "512",
                    "--mount", f"type=bind,src={self.mirror},dst=/sdk,readonly",
-                   "--mount", f"type=bind,src={installed_home},dst=/package,readonly",
-                   self.image, "python3", "-m", "tools.ci.nightly_mod_compat", "probe",
-                   "--version", nightly.version, "--mod", mod, "--timeout", str(timeout)]
+                   "--mount", f"type=bind,src={installed_home},dst=/package,readonly"]
+        if wasm:
+            command.extend(["--network", "none", "--memory", "6g"])
+        command.extend([self.image, "python3", "-m", "tools.ci.nightly_mod_compat", "probe",
+                        "--version", nightly.version, "--mod", mod, "--timeout", str(timeout)])
+        if wasm:
+            command.append("--wasm")
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             try:
                 child = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
@@ -401,7 +405,7 @@ class DockerProbes:
         return Result(mod, response["status"], diagnostic)
 
 
-def run_probe(version, mod, timeout):
+def run_probe(version, mod, timeout, wasm=False):
     if not Path("/.dockerenv").is_file() or not MOD_ID.fullmatch(mod) or timeout < 1:
         raise AuditError("a native build probe requires its isolated Docker worker")
     root = Path("/work")
@@ -413,6 +417,10 @@ def run_probe(version, mod, timeout):
     nightly.stage(launcher.home)
     home = root / "game"
     shutil.copytree("/package", home, symlinks=True)
+    if wasm:
+        binary = mirror / nightly.version / "catalog_load"
+        os.chdir(home)
+        os.execve(binary, [str(binary), mod], launcher.environment(home))
     return launcher.probe(home, nightly, mod)
 
 
@@ -566,6 +574,7 @@ def main():
     run.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
     probe = sub.add_parser("probe")
     probe.add_argument("--version", required=True)
+    probe.add_argument("--wasm", action="store_true")
     probe.add_argument("--mod", required=True)
     probe.add_argument("--timeout", type=int, required=True)
     summary = sub.add_parser("summary")
@@ -576,7 +585,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "probe":
-            print(json.dumps(asdict(run_probe(args.version, args.mod, args.timeout))))
+            print(json.dumps(asdict(run_probe(args.version, args.mod, args.timeout, args.wasm))))
             return
         if args.command == "failure-summary":
             print(failure_summary(args.log), end="")

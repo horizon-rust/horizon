@@ -857,6 +857,8 @@ commit's source to build them ([modding/src/how-to/native-mods.md](modding/src/h
 
 ### Published native mod compatibility
 
+See also the [pre-publication catalog check](nightly-mod-check.md) and its proposed Nightly call site.
+
 Before publication, a read-only job saves the previous Nightly's name and signed SDK index. After a live
 publish, a two-core Blacksmith job checks the signed releases list about every five minutes for up to an
 hour. The Nightly tag and the SDK tag for its full commit must both pin this run's `sdk.json`. Until then
