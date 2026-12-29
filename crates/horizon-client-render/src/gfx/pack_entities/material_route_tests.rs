@@ -113,3 +113,30 @@ fn an_entitys_blended_layers_take_the_translucent_entity_program() {
     assert_eq!(shadow_program(TRANSLUCENT), ENTITY);
     assert!(!casters.cast(&name_tag, TRANSLUCENT));
 }
+
+#[test]
+fn one_entity_can_mix_hurt_glint_and_plain_draws_even_without_a_translucent_program() {
+    let glint = crate::overlay::HURT_ARMOR_GLINT;
+    assert_eq!(entity_color(glint), entity_color(1));
+    let vertices: Vec<_> = [0, 1, glint | (3 << 16), 8, 0, glint]
+        .into_iter()
+        .flat_map(|layer| {
+            [Vertex {
+                layer,
+                ..bytemuck::Zeroable::zeroed()
+            }; 4]
+        })
+        .collect();
+    let spans = [EntitySpan {
+        stage: render_stage("ENTITIES"),
+        ..Default::default()
+    }];
+    for translucent in [false, true] {
+        let mut drawn = [true; PROGRAMS];
+        drawn[TRANSLUCENT] = translucent;
+        let runs = material_runs(&vertices, &spans, drawn)
+            .map(|(_, range, _)| range)
+            .collect::<Vec<_>>();
+        assert_eq!(runs, [0..4, 4..16, 16..20, 20..24]);
+    }
+}

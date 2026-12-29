@@ -204,19 +204,17 @@ fn hurt_overlay_blends_over_shaded_model_pixels_for_one_draw_only() {
             ctx.translate(step);
             assert!(ctx.kept_model(model, &[], PANEL, TINT));
             // Even when glint is enabled its material must still carry the hurt overlay.
-            // The test frame has zero glint strength.
             ctx.set_glint(true);
             ctx.translate(step);
             assert!(ctx.model_part_with_hurt_overlay(&panel, PANEL, TINT, true));
             ctx.translate(step);
             assert!(ctx.kept_model_with_hurt_overlay(model, &[], PANEL, TINT, true));
 
-            let pixels = horizon_client::gfx::entity_pixel_test::render(
+            let pixels = horizon_client::gfx::entity_pixel_test::render_with_armor_glint(
                 &d.into_vertices(),
                 [1, 3],
                 &[0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 25],
                 Mat4::IDENTITY,
-                false,
             )
             .expect("software Vulkan entity pixels");
             // entity.fsh: 0.4 ambient on this +Z face gives tint (100, 80, 50).
@@ -224,7 +222,9 @@ fn hurt_overlay_blends_over_shaded_model_pixels_for_one_draw_only() {
             // by the test lightmap (128, 192, 255). Transparent texels leave black.
             let plain = [[0, 0, 0], [50, 60, 50], [0, 0, 0]];
             let hurt = [[39, 0, 0], [74, 42, 35], [0, 0, 0]];
-            for (column, rows) in [plain, hurt, plain, hurt, plain, plain, hurt, hurt]
+            // Glint adds (0.5 * 1.0)^2 to blue after the lightmap, only on opaque pixels.
+            let foil = [[39, 0, 64], [74, 42, 99], [0, 0, 0]];
+            for (column, rows) in [plain, hurt, plain, hurt, plain, plain, foil, foil]
                 .iter()
                 .enumerate()
             {

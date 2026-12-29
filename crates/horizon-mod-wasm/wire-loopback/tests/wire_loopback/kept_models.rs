@@ -148,6 +148,7 @@ fn a_wasm_mods_kept_model_crosses_once_and_draws_by_handle_with_its_overrides() 
         "x",
         0
     ));
+    assert!(!guest::Guest.kept_model_with_hurt_overlay(other, &[], "x", 0, true));
     guest::set_transport(None);
     assert_eq!(
         draw.parts,
@@ -170,6 +171,7 @@ fn a_wasm_mods_kept_model_crosses_once_and_draws_by_handle_with_its_overrides() 
             (model, vec![arm], "coat".into(), 0x608090, true),
             (model, vec![arm], "coat".into(), 0x608090, false),
             (other, vec![], "x".into(), 0, false),
+            (other, vec![], "x".into(), 0, true),
         ]
     );
 }
@@ -236,6 +238,7 @@ fn measure_kept_model_against_model_part_over_the_wire() {
         ));
     }
     let by_handle = started.elapsed();
+    assert!(!guest::Guest.kept_model_with_hurt_overlay(other, &[], "x", 0, true));
     guest::set_transport(None);
     println!("1000 draws of a guard tree: model_part {by_tree:?}, kept_model {by_handle:?}");
 }
