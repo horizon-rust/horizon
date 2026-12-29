@@ -69,6 +69,8 @@ pub struct Navigation {
 /// passenger's private navigation still ticks in Mob.serverAiStep.
 #[derive(Clone, Debug)]
 pub(super) struct Redirect {
+    /// The actual lender, which can be above the rider's immediate mount.
+    pub vehicle: u32,
     pub own: Navigation,
     pub body: PathMob,
     pub follow_range: f32,
@@ -153,6 +155,21 @@ fn comfortable_fall_distance(f: f32) -> i32 {
     (f + 3.0).floor() as i32
 }
 impl Mob {
+    /// Resolve a live mob's navigation while a controlling rider is ticking.
+    /// The lender's own slot contains a default navigator until the loan ends.
+    pub fn navigation_holder<'a>(&'a self, ticking: &'a Mob) -> &'a Mob {
+        if ticking
+            .ai
+            .navigation_redirect
+            .as_ref()
+            .is_some_and(|loan| loan.vehicle == self.id)
+        {
+            ticking
+        } else {
+            self
+        }
+    }
+
     /// The body the pathfinder plans for, with `LivingEntity.maxUpStep` from
     /// the mob's own attribute map (`catalog`'s, as [`Mob::max_up_step`]). `difficulty` is the
     /// level's `Difficulty.getId` (0 peaceful to 3 hard), which sets how far a chasing mob

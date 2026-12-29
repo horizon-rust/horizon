@@ -86,9 +86,11 @@ On `PathQueryError::SearchLimit`, retry next server tick.
 
 `mob.current_path(host)` reads the whole route, including nodes already passed, without using a
 search. The next node is `path.nodes.get(path.next)`. A finished path can still be present until
-the mob stops. `Ok(None)` means there is no path. Supplied paths use their last block as target and
-count as reachable, even if an obstacle later prevents movement. Reading a path longer than
-32,768 nodes returns `PathQueryError::TooLong` without truncating it.
+the mob stops. `Ok(None)` means there is no path. When a supplied path replaces the active route,
+its target is the last block and it counts as reachable, even if an obstacle later prevents
+movement. If the nodes match the active route, navigation keeps its original target, reachability
+and cursor. Reading a path longer than 32,768 nodes returns `PathQueryError::TooLong` without
+truncating it.
 
 Both calls return `PathQueryError::Unavailable` for a stale handle, client copy, dragon or mob
 known only from a tick snapshot. A goal can query its own mob and other live mobs lent to it.
