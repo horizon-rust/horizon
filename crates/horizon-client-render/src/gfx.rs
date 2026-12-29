@@ -9752,8 +9752,10 @@ impl Renderer {
                 let always = quads_able
                     && self.drew_flat == want_flat
                     && cull.hiz_read_layout().is_some()
-                    && (self.quad_cull.as_mut())
-                        .is_some_and(|q| q.wants(quads_key, Instant::now()));
+                    && self.quad_cull.as_mut().is_some_and(|q| {
+                        q.tune_layout(want_flat);
+                        q.wants(quads_key, Instant::now())
+                    });
                 cull.begin(&self.device, always).then_some(cull)
             });
         self.phase2_draws.clear();
@@ -12061,6 +12063,8 @@ impl Renderer {
             if let Some(quads) = &mut self.quad_cull {
                 // Never the same frame as the pre-pass's: a pack's terrain is not culled by quad.
                 if let Some(mark) = quads.end_frame(quads_culled)
+                    // Flat allocation can fall back even on the trial's unculled frames.
+                    && want_flat == flat_frame
                     && let Some(timer) = &mut self.gpu_timer
                 {
                     timer.mark(Some(mark));

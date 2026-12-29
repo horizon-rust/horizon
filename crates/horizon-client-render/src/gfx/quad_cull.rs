@@ -293,11 +293,22 @@ pub(super) struct Policy {
     pub flat: bool,
 }
 
+/// Only the layout of an eligible measurement matters. A frame drawing a shader
+/// pack or using another path in between leaves the measured layout alone.
+fn select_layout(tune: &mut Tune, last_flat: &mut bool, flat: bool) {
+    if *last_flat != flat {
+        *last_flat = flat;
+        // A fresh trial gets its own serial, so late results from the old one are dropped.
+        *tune = Tune::new(&QUADS);
+    }
+}
+
 pub struct QuadCull {
     pub(super) gate: Gate,
     pub(super) flat: bool,
     /// `Mode::Measured`'s choice.
     tune: Option<Tune>,
+    tuned_flat: bool,
     /// Whether the tuner has this frame cull, and the mark its GPU time comes back with.
     on: bool,
     mark: Option<u32>,
@@ -486,6 +497,7 @@ impl QuadCull {
             gate: Gate::default(),
             flat: policy.flat,
             tune: (policy.mode == Mode::Measured).then(|| Tune::new(&QUADS)),
+            tuned_flat: false,
             on: false,
             mark: None,
             first: pipeline("cull_first"),
@@ -533,6 +545,16 @@ impl QuadCull {
     pub(super) fn begin_frame(&mut self) {
         self.on = false;
         self.mark = None;
+    }
+
+    /// Start over on a layout change where both layouts can be measured.
+    pub(super) fn tune_layout(&mut self, flat: bool) {
+        if self.flat
+            && self.gate.on()
+            && let Some(tune) = &mut self.tune
+        {
+            select_layout(tune, &mut self.tuned_flat, flat);
+        }
     }
 
     /// Before a frame that could cull quads: whether it should, which also forces `cull`'s
@@ -1031,6 +1053,65 @@ mod tests {
         }
         assert!(!gate.listed(0));
         assert!(!gate.listed(super::MIN_QUADS - 1));
+    }
+
+    #[test]
+    fn quad_trials_and_delayed_times_stay_with_their_draw_layout() {
+        use super::{Key, QUADS, Tune, select_layout};
+        use std::time::{Duration, Instant};
+
+        let key = Key {
+            pixels: 2e6,
+            sections: 4_000.0,
+            msaa: false,
+        };
+        let mut tune = Tune::new(&QUADS);
+        let mut clock = Instant::now();
+        let mut last_flat = false;
+        let mut late = Vec::new();
+        // Five seconds at 100 fps leaves a trial in progress. Per-section draws
+        // benefit from culling. Save their times to also simulate a late readback.
+        for i in 0..500 {
+            clock += Duration::from_millis(10);
+            select_layout(&mut tune, &mut last_flat, false);
+            if let Some(mark) = tune.frame(key, clock) {
+                let ms = if tune.on() { 8.0 } else { 10.0 };
+                if i % 3 == 0 {
+                    tune.sample(mark, ms);
+                } else {
+                    late.push((mark, ms));
+                }
+            }
+        }
+        assert!(!late.is_empty());
+        // With flat draws, culling costs more. A sparse set of new timestamps
+        // must not be outvoted by old ones arriving during the flat trial.
+        for i in 0..700 {
+            clock += Duration::from_millis(10);
+            select_layout(&mut tune, &mut last_flat, true);
+            if let Some(mark) = tune.frame(key, clock) {
+                for (old, ms) in late.drain(..) {
+                    tune.sample(old, ms);
+                }
+                if i % 4 == 0 {
+                    tune.sample(mark, if tune.on() { 12.0 } else { 10.0 });
+                }
+            }
+        }
+        assert!(late.is_empty());
+        assert!(!tune.on());
+        // A completed decision also belongs to one layout.
+        for _ in 0..700 {
+            clock += Duration::from_millis(10);
+            select_layout(&mut tune, &mut last_flat, false);
+            if let Some(mark) = tune.frame(key, clock) {
+                tune.sample(mark, if tune.on() { 8.0 } else { 10.0 });
+            }
+        }
+        assert!(tune.on());
+        select_layout(&mut tune, &mut last_flat, true);
+        tune.frame(key, clock);
+        assert!(!tune.on());
     }
 
     #[test]
