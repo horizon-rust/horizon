@@ -458,7 +458,8 @@ if let (Some(model), Some(tree)) = (BODY.get(), BODY_TREE.get()) {
   again replaces the tree under the same handle, so an earlier `KeptModel` can carry a stale
   part count: draw with the handle the latest `keep_model` answered.
 - A `ModelPart` crosses to the game as JSON nested at most 32 containers deep, which about a
-  dozen joints in a chain reach (a wasm mod's `keep_model` then fails). For such a rig use
+  dozen joints in a chain reach (a wasm mod's `keep_model` then faults, which stops the mod;
+  it does not answer an error). For such a rig use
   `host.keep_model_parts(id, &KeptModelPart::from_tree(&tree))`: the same tree as a flat list,
   each part naming its parent, with the same `part_index` numbers in a `PartOverride`. You can
   also build the list yourself (`KeptModelPart::new(parent, pose, polygons)`): the first part
