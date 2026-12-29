@@ -313,8 +313,10 @@ fn player_locale_follows_the_clients_latest_information() {
             game.as_guest(13, |game| {
                 assert_eq!(a.locale(game).as_deref(), Some("de_de"));
                 assert_eq!(b.locale(game).as_deref(), Some("en_us"));
-            });
-        });
+            })
+            .expect("enter the nested guest turn");
+        })
+        .expect("enter the first guest turn");
         game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             g.info.language = "pt_br".into();
         });
