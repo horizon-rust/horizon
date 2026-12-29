@@ -50,6 +50,8 @@ pub const NEARBY_COOLDOWN_FRAMES: u8 = 8;
 #[derive(Default)]
 pub(super) struct NearbyCooldown {
     frames_left: u8,
+    #[cfg(feature = "test-support")]
+    test_budget: Option<Duration>,
     /// Edits offered to the last frame that it has not meshed yet.
     offered: Vec<(i32, i32, i32)>,
 }
@@ -201,6 +203,12 @@ fn mesh_within_budget(
 }
 
 impl Streaming {
+    /// Let a cross-crate camera test exercise one full frame independent of machine speed.
+    #[cfg(feature = "test-support")]
+    pub fn set_nearby_mesh_budget_for_test(&mut self, budget: Duration) {
+        self.nearby_cooldown.test_budget = Some(budget);
+    }
+
     /// Server changes arrive before worker dispatch. Give Fully Blocking a
     /// chance to take nearby edits before that dispatch consumes them. Use
     /// the previous frame's camera only to reserve work: the new camera
@@ -333,12 +341,15 @@ impl Streaming {
         let context = self.shared.context.read().unwrap().clone();
         let settings = self.mesh_settings();
         let mut uploads = Vec::with_capacity(player.len() + nearby.len());
+        let budget = NEARBY_MESH_BUDGET;
+        #[cfg(feature = "test-support")]
+        let budget = self.nearby_cooldown.test_budget.unwrap_or(budget);
         mesh_within_budget(
             &player,
             &nearby,
             &mut world.dirty_sections,
             &mut self.nearby_cooldown,
-            NEARBY_MESH_BUDGET,
+            budget,
             || start.elapsed(),
             |(x, sy, z)| {
                 // Invalidate any older in-flight worker job for this section so its stale

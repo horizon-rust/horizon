@@ -50,6 +50,9 @@ fn nearby_chunk_updates_follow_the_rendered_camera() {
             .registry
             .default_state("minecraft:stone")
             .unwrap();
+        // This checks camera selection, not whether preparation fits in 2 ms.
+        game.streaming
+            .set_nearby_mesh_budget_for_test(std::time::Duration::MAX);
         game.world.set(56, 72, 8, stone).unwrap();
         game.update_world();
         // The server change must reach the renderer without another streaming
