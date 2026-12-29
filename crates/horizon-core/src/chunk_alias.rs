@@ -9,10 +9,16 @@
 //! stored chunk have neighbours that do too. Vanilla levels have none, and every lookup then takes
 //! the path it always did.
 
+use crate::chunk_topology::LevelTopology;
 use std::sync::Arc;
 
 /// Which stored chunk each chunk position of a level names.
 pub trait ChunkAlias: std::fmt::Debug + Send + Sync {
+    /// A stable identifier for this alias implementation and its configuration.
+    /// Stateless aliases may use the default; aliases with constructor data must override it.
+    fn compatibility_key(&self) -> String {
+        std::any::type_name::<Self>().to_owned()
+    }
     /// The stored chunk that chunk (`cx`, `cz`) names: itself, when it is stored. Pure, stored
     /// chunks name themselves (`stored(stored(c)) == stored(c)`), and the neighbourhood moves
     /// along: `stored(c + d) == stored(stored(c) + d)` for every offset `d`. One chunk mapped
@@ -39,37 +45,94 @@ pub trait ChunkAlias: std::fmt::Debug + Send + Sync {
     }
 }
 
-/// A level's chunk alias, or none: what storage keys by. Cheap to clone.
+/// A level's chunk alias and coordinate topology, or none: what storage keys by. Cheap to clone.
 #[derive(Clone, Debug, Default)]
-pub struct LevelAlias(Option<Arc<dyn ChunkAlias>>);
+pub struct LevelAlias {
+    alias: Option<Arc<dyn ChunkAlias>>,
+    topology: LevelTopology,
+}
 
 impl LevelAlias {
-    /// No alias.
-    pub const NONE: Self = Self(None);
+    /// No alias or topology.
+    pub const NONE: Self = Self {
+        alias: None,
+        topology: LevelTopology::NONE,
+    };
+
+    /// Install a chunk alias, preserving the existing no-topology behavior.
     pub fn new(alias: Option<Arc<dyn ChunkAlias>>) -> Self {
+        Self::with_topology(alias, LevelTopology::NONE)
+    }
+
+    /// Install a chunk alias and a coordinate topology for the same level.
+    ///
+    /// A topology takes precedence over an alias because both describe the level's
+    /// logical-to-stored coordinate mapping. This keeps old alias mixins working
+    /// when no topology is registered, while a finite topology can provide its own
+    /// seam-aware mapping.
+    pub fn with_topology(alias: Option<Arc<dyn ChunkAlias>>, topology: LevelTopology) -> Self {
         #[cfg(debug_assertions)]
         if let Some(alias) = &alias {
             probe_idempotent(alias.as_ref());
         }
-        Self(alias)
+        #[cfg(debug_assertions)]
+        topology.probe_idempotent();
+        let alias = if topology.is_some() { None } else { alias };
+        Self { alias, topology }
     }
-    /// Whether the level has an alias.
+
+    /// Whether the level has an alias or topology.
     #[inline(always)]
     pub fn is_some(&self) -> bool {
-        self.0.is_some()
+        self.alias.is_some() || self.topology.is_some()
     }
-    /// Whether two are the same alias (the same value, not merely one that maps alike).
+
+    /// Whether a legacy whole-chunk alias is installed.
+    #[inline(always)]
+    pub fn has_legacy_alias(&self) -> bool {
+        self.alias.is_some()
+    }
+
+    /// Whether a custom topology is installed.
+    #[inline(always)]
+    pub fn has_topology(&self) -> bool {
+        self.topology.is_some()
+    }
+
+    /// The level's coordinate topology.
+    #[inline(always)]
+    pub fn topology(&self) -> &LevelTopology {
+        &self.topology
+    }
+
+    /// Whether two mappings are the same objects (not merely equivalent mappings).
     pub fn same(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
+        let aliases_same = match (&self.alias, &other.alias) {
             (None, None) => true,
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
+        };
+        aliases_same && self.topology.same(&other.topology)
+    }
+
+    /// A stable identifier for the complete mapping, including legacy aliases.
+    pub fn compatibility_key(&self) -> String {
+        if self.topology.is_some() {
+            format!("topology:{}", self.topology.compatibility_key())
+        } else if let Some(alias) = &self.alias {
+            format!("alias:{}", alias.compatibility_key())
+        } else {
+            String::new()
         }
     }
-    /// The stored chunk chunk (`cx`, `cz`) names.
+
+    /// The stored chunk (`cx`, `cz`) names.
     #[inline(always)]
     pub fn chunk(&self, cx: i32, cz: i32) -> (i32, i32) {
-        match &self.0 {
+        if self.topology.is_some() {
+            return self.topology.chunk(cx, cz);
+        }
+        match &self.alias {
             None => (cx, cz),
             Some(alias) => {
                 let [x, z] = alias.stored(cx, cz);
@@ -77,15 +140,83 @@ impl LevelAlias {
             }
         }
     }
-    /// [`ChunkAlias::aliases_near`]: none, without an alias.
+
+    /// The stored chunk reached by moving `dx`, `dz` logical chunks from (`cx`, `cz`).
+    #[inline(always)]
+    pub fn neighbor(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
+        self.stored_neighbor(cx, cz, dx, dz)
+    }
+
+    /// The stored chunk reached by moving a logical chunk step from (`cx`, `cz`).
+    #[inline(always)]
+    pub fn stored_neighbor(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.stored_neighbor(cx, cz, dx, dz);
+        }
+        self.chunk(cx.wrapping_add(dx), cz.wrapping_add(dz))
+    }
+
+    /// The stored chunk reached by moving a logical chunk step from a stored chunk.
+    #[inline(always)]
+    pub fn stored_neighbor_from_stored(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.stored_neighbor_from_stored(cx, cz, dx, dz);
+        }
+        self.chunk(cx.wrapping_add(dx), cz.wrapping_add(dz))
+    }
+
+    /// The logical chunk reached by moving a logical chunk step from (`cx`, `cz`).
+    #[inline(always)]
+    pub fn logical_neighbor(&self, cx: i32, cz: i32, dx: i32, dz: i32) -> (i32, i32) {
+        self.topology.logical_neighbor(cx, cz, dx, dz)
+    }
+
+    /// The canonical logical chunk represented by a stored chunk.
+    #[inline(always)]
+    pub fn logical_chunk(&self, cx: i32, cz: i32) -> (i32, i32) {
+        self.topology.logical_chunk(cx, cz)
+    }
+
+    /// The logical block represented by a stored block.
+    #[inline(always)]
+    pub fn logical_block3(&self, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+        self.topology.logical_block(x, y, z)
+    }
+
+    /// Map an absolute logical entity coordinate to stored space.
+    #[inline]
+    pub fn entity(&self, pos: [f64; 3]) -> [f64; 3] {
+        self.topology.entity(pos)
+    }
+
+    /// Map an absolute stored entity coordinate to logical space.
+    #[inline]
+    pub fn logical_entity(&self, pos: [f64; 3]) -> [f64; 3] {
+        self.topology.logical_entity(pos)
+    }
+
+    /// [`ChunkAlias::aliases_near`]: none, without an alias or topology.
     #[inline]
     pub fn aliases_near(&self, cx: i32, cz: i32, reach: i32, mut out: impl FnMut((i32, i32))) {
-        if let Some(alias) = &self.0 {
+        if self.topology.is_some() {
+            self.topology.aliases_near(cx, cz, reach, out);
+        } else if let Some(alias) = &self.alias {
             alias.aliases_near(cx, cz, reach, &mut |[x, z]| out((x, z)));
         }
     }
+
+    /// Block (`x`, `y`, `z`) at its topology nearest the nearest of `near`.
+    #[inline]
+    pub fn nearest_block3(&self, x: i32, y: i32, z: i32, near: &[[f64; 2]]) -> (i32, i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.nearest_block(x, y, z, near);
+        }
+        let (x, z) = self.nearest_block(x, z, near);
+        (x, y, z)
+    }
+
     /// Whether the stored chunk or any copy falls inside an inclusive chunk rectangle.
-    /// Only a custom alias can lack a bounded answer.
+    /// Returns `None` when an installed topology cannot answer the image query.
     #[inline]
     pub fn intersects_chunk_box(
         &self,
@@ -97,16 +228,24 @@ impl LevelAlias {
         if (min[0]..=max[0]).contains(&cx) && (min[1]..=max[1]).contains(&cz) {
             return Some(true);
         }
-        match &self.0 {
+        if self.topology.is_some() {
+            return None;
+        }
+        match &self.alias {
             Some(alias) => alias.intersects_chunk_box(cx, cz, min, max),
             None => Some(false),
         }
     }
+
     /// Block column (`x`, `z`) at its alias nearest the nearest of `near` (block points, such as
     /// the players): where something kept at a stored position acts on entities. Itself without
     /// an alias or points.
     pub fn nearest_block(&self, x: i32, z: i32, near: &[[f64; 2]]) -> (i32, i32) {
-        let Some(alias) = &self.0 else {
+        if self.topology.is_some() {
+            let (x, _, z) = self.topology.nearest_block(x, 0, z, near);
+            return (x, z);
+        }
+        let Some(alias) = &self.alias else {
             return (x, z);
         };
         let (cx, cz) = (x >> 4, z >> 4);
@@ -130,18 +269,100 @@ impl LevelAlias {
         }
         best.map_or((x, z), |(_, bx, bz)| (bx, bz))
     }
-    /// The stored block column block column (`x`, `z`) names: moved by its chunk's offset.
+
+    /// The stored block (`x`, `y`, `z`) names.
     #[inline(always)]
-    pub fn block(&self, x: i32, z: i32) -> (i32, i32) {
-        match &self.0 {
-            None => (x, z),
+    pub fn block3(&self, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.block(x, y, z);
+        }
+        match &self.alias {
+            None => (x, y, z),
             Some(alias) => {
                 // The stored chunk's corner plus the offset in the chunk: no intermediate that
                 // can overflow at the ends of the i32 range.
                 let [sx, sz] = alias.stored(x >> 4, z >> 4);
-                (sx.wrapping_shl(4) | (x & 15), sz.wrapping_shl(4) | (z & 15))
+                (
+                    sx.wrapping_shl(4) | (x & 15),
+                    y,
+                    sz.wrapping_shl(4) | (z & 15),
+                )
             }
         }
+    }
+
+    /// The stored block for a logical block in a requested logical image.
+    #[inline]
+    pub fn stored_block_for3(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        image: (i32, i32),
+    ) -> (i32, i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.block_for(x, y, z, image);
+        }
+        self.block3(x, y, z)
+    }
+
+    /// The logical block represented by a stored block in a requested logical image.
+    #[inline]
+    pub fn logical_block_for3(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        image: (i32, i32),
+    ) -> (i32, i32, i32) {
+        if self.topology.is_some() {
+            return self.topology.logical_block_for(x, y, z, image);
+        }
+        self.logical_block3(x, y, z)
+    }
+
+    /// Map an absolute logical entity coordinate to a requested stored image.
+    #[inline]
+    pub fn stored_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
+        self.topology
+            .stored_entity_for(pos, image)
+    }
+
+    /// The logical entity position represented by stored `pos` in an image.
+    #[inline]
+    pub fn logical_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
+        self.topology.logical_entity_for(pos, image)
+    }
+
+    /// Transform a block state from logical to stored orientation for an image.
+    #[inline]
+    pub fn stored_state_for(&self, state: u32, image: (i32, i32)) -> u32 {
+        self.topology.stored_state_for(state, image)
+    }
+
+    /// Transform a block state from stored to logical orientation for an image.
+    #[inline]
+    pub fn logical_state_for(&self, state: u32, image: (i32, i32)) -> u32 {
+        self.topology.logical_state_for(state, image)
+    }
+
+    /// Transform entity rotation from logical to stored orientation for an image.
+    #[inline]
+    pub fn stored_rotation_for(&self, rotation: [f32; 2], image: (i32, i32)) -> [f32; 2] {
+        self.topology.stored_rotation_for(rotation, image)
+    }
+
+    /// Transform entity rotation from stored to logical orientation for an image.
+    #[inline]
+    pub fn logical_rotation_for(&self, rotation: [f32; 2], image: (i32, i32)) -> [f32; 2] {
+        self.topology.logical_rotation_for(rotation, image)
+    }
+
+    /// The stored block column (`x`, `z`) names, retaining the old alias API.
+    #[inline(always)]
+    pub fn block(&self, x: i32, z: i32) -> (i32, i32) {
+        let (x, _, z) = self.block3(x, 0, z);
+        (x, z)
     }
 }
 
@@ -151,6 +372,10 @@ impl LevelAlias {
 pub struct RepeatX(pub i32);
 
 impl ChunkAlias for RepeatX {
+    fn compatibility_key(&self) -> String {
+        format!("{}:{}", std::any::type_name::<Self>(), self.0)
+    }
+
     fn stored(&self, cx: i32, cz: i32) -> [i32; 2] {
         [cx.rem_euclid(self.0), cz]
     }
@@ -215,6 +440,9 @@ mod tests {
         #[derive(Debug)]
         struct Shift;
         impl ChunkAlias for Shift {
+            fn compatibility_key(&self) -> String {
+                "test:shift".to_owned()
+            }
             fn stored(&self, cx: i32, cz: i32) -> [i32; 2] {
                 [cx.wrapping_add(1), cz]
             }

@@ -175,6 +175,88 @@ impl DimensionsRegistrar for PartRegistrar {
             generator,
         });
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn add_chunk_topology(&mut self, name: &str, topology: Arc<dyn crate::ChunkTopology>) {
+        let id = match self.owned_declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        let refusal = if !valid_level_id(&id) {
+            Some(format!(
+                "{} registered chunk topology {id:?}, whose name must be lowercase letters, digits and _ . - with / between segments, none empty, `.` or `..`",
+                self.mod_id
+            ))
+        } else if self.chunk_topologies.iter().any(|t| *t.id == *id) {
+            Some(format!("{} registered chunk topology {id} twice", self.mod_id))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            self.refused.push(refusal);
+            return;
+        }
+        self.chunk_topologies.push(ChunkTopologyInfo {
+            id: id.into(),
+            topology,
+        });
+    }
+    fn bind_topology(&mut self, dimension: &str, topology: &str) {
+        let dimension = if VANILLA_DIMENSIONS.contains(&dimension) {
+            dimension.to_owned()
+        } else {
+            match self.owned_declaration_id(dimension) {
+                Ok(id) => id,
+                Err(reason) => {
+                    self.refused.push(reason);
+                    return;
+                }
+            }
+        };
+        let topology = match self.owned_declaration_id(topology) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        let dimension = match dimension {
+            id if VANILLA_DIMENSIONS.contains(&id.as_str()) => id,
+            id if self
+                .dimensions
+                .iter()
+                .any(|info| info.mod_id == self.mod_id && *info.id == *id) => id,
+            id => {
+                self.refused.push(format!(
+                    "{} bound chunk topology {topology} to unknown dimension {id}",
+                    self.mod_id
+                ));
+                return;
+            }
+        };
+        if !self.chunk_topologies.iter().any(|t| *t.id == *topology) {
+            self.refused.push(format!(
+                "{} bound unknown chunk topology {topology} to dimension {dimension}",
+                self.mod_id
+            ));
+            return;
+        }
+        if self
+            .dimension_topologies
+            .iter()
+            .any(|(level, _)| **level == *dimension)
+        {
+            self.refused.push(format!(
+                "{} bound a chunk topology to dimension {dimension} twice",
+                self.mod_id
+            ));
+            return;
+        }
+        self.dimension_topologies
+            .push((dimension.into(), topology.into()));
+    }
     fn add_level_generator(&mut self, level: &str, generator: &str) {
         let id = match self.owned_declaration_id(generator) {
             Ok(id) => id,
