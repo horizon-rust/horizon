@@ -4795,16 +4795,13 @@ impl SaveDir {
     /// Whether the saved chunk at `x, z` is old ([`Self::old_chunk_bits`]'s test), from its
     /// record alone: false for a chunk not saved.
     pub fn is_old_chunk(&self, x: i32, z: i32) -> bool {
-        self.old_chunk_probe(x, z).unwrap_or_else(|| {
-            self.read_record_raw("region", x, z)
-                .is_some_and(|root| record_is_old(&root))
-        })
+        self.old_chunk_probe(x, z, false).unwrap_or(false)
     }
 
     /// Keep a distant search out of the gameplay file cache. A speculative read
     /// must neither report failures nor read a native backend out of order.
     /// On a race or error the search itself takes the usual locked path.
-    pub(crate) fn old_chunk_probe(&self, x: i32, z: i32) -> Option<bool> {
+    fn old_chunk_probe(&self, x: i32, z: i32, prefetch: bool) -> Option<bool> {
         let key = (x, z);
         let sequence = {
             let cache = self.old_chunks.lock().ok()?;
@@ -4813,42 +4810,77 @@ impl SaveDir {
             }
             self.sequence.load(Ordering::Relaxed)
         };
-        if self.backend.is_some()
-            || self
-                .pending
-                .lock()
-                .ok()?
-                .contains_key(&(Folder::Region, x, z))
+        if self
+            .pending
+            .lock()
+            .ok()?
+            .contains_key(&(Folder::Region, x, z))
         {
+            if prefetch {
+                return None;
+            }
+            return self
+                .try_read_record_raw("region", x, z)
+                .ok()
+                .map(|root| root.is_some_and(|root| record_is_old(&root)));
+        }
+        let old = match self.anvil_old_chunk(x, z) {
+            Some(old) => old,
+            None if prefetch => return None,
+            None => self
+                .try_read_record_raw("region", x, z)
+                .ok()?
+                .is_some_and(|root| record_is_old(&root)),
+        };
+        // A newly registered write also invalidates a read still in flight.
+        let mut cache = self.old_chunks.lock().ok()?;
+        if self.sequence.load(Ordering::Relaxed) == sequence {
+            // Enough for three full radius-50 searches. Clearing bools
+            // instead of retaining the single-query bitmap of every region
+            // keeps sparse exploration bounded.
+            if cache.len() >= 32768 {
+                cache.clear();
+            }
+            cache.insert(key, old);
+        }
+        Some(old)
+    }
+
+    fn anvil_old_chunk(&self, x: i32, z: i32) -> Option<bool> {
+        if self.backend.is_some() {
             return None;
         }
         let region = (x >> 5, z >> 5);
         // As in far_region_record, a write can move a record and reuse its
         // sectors. Check its stamp on both sides of the independent read.
-        let stamp = || {
-            Some(
-                self.regions
-                    .lock()
-                    .ok()?
-                    .written
-                    .get(&region)
-                    .copied()
-                    .unwrap_or(0),
+        let stamp = |files: &RegionFiles| files.written.get(&region).copied().unwrap_or(0);
+        let (before, cached) = {
+            let files = self.regions.lock().ok()?;
+            (
+                stamp(&files),
+                files.regions.get(&region).map(|r| r.0.clone()),
             )
         };
-        let before = stamp()?;
-        if before & 1 != 0 {
-            return None;
-        }
-        let path = self.region_path("region", region.0, region.1);
-        let record = match RegionFile::open(path) {
-            Ok(mut file) => file.read(ChunkPos::new(x, z)).ok()?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
+        let pos = ChunkPos::new(x, z);
+        let record = match cached {
+            Some(None) => None,
+            Some(Some(file)) => file.try_lock().ok()?.read(pos).ok()?,
+            None => {
+                if before & 1 != 0 {
+                    return None;
+                }
+                let path = self.region_path("region", region.0, region.1);
+                let record = match RegionFile::open(path) {
+                    Ok(mut file) => file.read(pos).ok()?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return None,
+                };
+                if stamp(&*self.regions.lock().ok()?) != before {
+                    return None;
+                }
+                record
+            }
         };
-        if stamp()? != before {
-            return None;
-        }
         let old = match record {
             None => false,
             Some(record) => record_is_old(
@@ -4857,14 +4889,6 @@ impl SaveDir {
                     .ok()?,
             ),
         };
-        // A newly registered write also invalidates a read still in flight.
-        let mut cache = self.old_chunks.lock().ok()?;
-        if self.sequence.load(Ordering::Relaxed) == sequence {
-            if cache.len() >= 32768 {
-                cache.clear();
-            }
-            cache.insert(key, old);
-        }
         Some(old)
     }
 
@@ -4876,7 +4900,7 @@ impl SaveDir {
                 crate::parallel::helper_lanes().min(8),
                 |part| {
                     let c = part[0];
-                    self.old_chunk_probe(c.x, c.z);
+                    self.old_chunk_probe(c.x, c.z, true);
                 },
             );
         }

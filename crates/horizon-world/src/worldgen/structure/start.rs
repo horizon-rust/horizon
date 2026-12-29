@@ -831,10 +831,7 @@ impl StructureRegistry {
     /// With custom placement callbacks, the next cell cannot be asked
     /// for until the previous one has been checked.
     pub(in crate::worldgen) fn can_batch_spread(&self, set: &StructureSet) -> bool {
-        self.candidate_selectors.is_none()
-            && self.spread_seed.get().is_none()
-            && set.avoid.is_none()
-            && set.exclusion.is_none()
+        self.candidate_selectors.is_none() && set.avoid.is_none() && set.exclusion.is_none()
     }
 
     pub(in crate::worldgen) fn spread_candidates(
