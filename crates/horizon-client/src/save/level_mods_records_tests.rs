@@ -677,4 +677,23 @@ fn a_replacement_with_another_block_entity_cannot_use_what_the_block_holds() {
     );
     assert_eq!(lost("minecraft:barrel", "minecraft:barrel"), None);
     assert_eq!(lost("minecraft:stone", "minecraft:barrel"), None);
+
+    // Every block has a stand-in either way, but one that cannot use what the block holds leaves
+    // the namespace partly covered, so the prompt does not say the contents are kept.
+    for (to, coverage) in [
+        ("minecraft:chest", Plain::All),
+        ("minecraft:barrel", Plain::Some),
+    ] {
+        let declared = Replacements {
+            blocks: [
+                ("minecraft:chest", to),
+                ("minecraft:barrel", "minecraft:barrel"),
+            ]
+            .map(|(id, to)| (id.to_owned(), to.to_owned()))
+            .into(),
+            ..Replacements::default()
+        };
+        let resolved = declared.resolve(["minecraft:chest", "minecraft:barrel"], [], []);
+        assert_eq!(resolved.coverage("minecraft"), coverage, "{to}");
+    }
 }

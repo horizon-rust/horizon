@@ -98,7 +98,8 @@ read as that vanilla block, with the property values both have, and its block en
 stays. A saved item stack becomes the named item, with its count and components. A block's own
 item follows its block. Use a block that keeps the same data: a barrel's contents stay in a
 `minecraft:barrel`, not in a `minecraft:stone`. A target with another kind of block entity
-keeps the data in the save but cannot use it, and the game logs a warning at load.
+keeps the data in the save but cannot use it: the game logs a warning at load, and the missing-mod
+prompt does not say your blocks keep what they hold.
 
 - The names are recorded when the world is saved with the mod, so a world not saved since you
   added them still loses the blocks.

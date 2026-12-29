@@ -212,7 +212,8 @@ pub struct Replacements {
     pub blocks: BTreeMap<String, String>,
     /// Mod item id to vanilla item id.
     pub items: BTreeMap<String, String>,
-    /// Namespaces named above that also have content with nothing to stand in for it.
+    /// Namespaces named above that also have content with nothing to stand in for it, or a block
+    /// whose stand-in cannot use what it holds ([`unreadable_block_entity`]).
     pub partial: BTreeSet<String>,
 }
 
@@ -286,10 +287,15 @@ impl Replacements {
             .map(|name| namespace_of(name))
             .chain(others);
         let replaced = resolved.namespaces();
-        let partial = lost
+        let mut partial: BTreeSet<String> = lost
             .filter(|namespace| replaced.contains(namespace))
             .map(str::to_owned)
             .collect();
+        partial.extend(
+            (resolved.blocks.iter())
+                .filter(|(id, to)| unreadable_block_entity(id, to).is_some())
+                .map(|(id, _)| namespace_of(id).to_owned()),
+        );
         resolved.partial = partial;
         resolved
     }
