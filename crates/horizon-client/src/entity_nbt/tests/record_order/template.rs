@@ -20,14 +20,13 @@ fn key(i: i32) -> String {
         .collect()
 }
 
-// Each rider has the same custom data, with a different insertion order
-// in the middle stand. All 16 keys share one Java hash.
+// The stands have equal data with opposite insertion orders.
+// All 16 keys share one Java hash.
 fn capture() -> (Vec<EntityInfo>, TemplateOrder) {
     let mut owners = EntityData::default();
-    let mut child = None;
-    for id in (1..=3).rev() {
+    let mut stand = |id: i32, child: Option<Tag>| {
         let payload = SavedTag::compound((0..16).map(|i| {
-            let i = if id == 2 { 15 - i } else { i };
+            let i = if matches!(id, 2 | 4) { 15 - i } else { i };
             (
                 JavaString::from(key(i).as_str()),
                 SavedTag::from_value(Tag::Int(i)),
@@ -45,14 +44,19 @@ fn capture() -> (Vec<EntityInfo>, TemplateOrder) {
             fields.insert("Passengers".into(), Tag::List(vec![rider]));
         }
         owners.insert(Some([id; 4]), Arc::new(payload.through_codec()));
-        child = Some(saved);
-    }
+        saved
+    };
 
+    let third = stand(3, None);
+    let middle = stand(2, Some(third));
+    let root = stand(1, Some(middle));
+    let last = stand(4, None);
     let mut order = TemplateOrder::default();
     let entities = [
-        child.unwrap(),
+        root,
         Tag::Compound(Default::default()),
         Tag::Compound(Default::default()),
+        last,
     ]
     .into_iter()
     .map(|tag| {
@@ -103,17 +107,23 @@ fn template_entity_copies_match_vanilla_through_two_reopens() {
     let path = dir.path().join("stands.nbt");
 
     // 26.4.1 on a detached ServerLevel. StructureTemplate.fillEntityList
-    // on three mounted armor stands and NbtIo.write after each save. The
-    // digests cover every uncompressed byte, including both nested UUIDs,
-    // the two empty rider entries and the reverse-inserted middle payload.
+    // on three mounted armor stands followed by an independent fourth, and
+    // NbtIo.write after each save. The digests cover every uncompressed
+    // byte, including nested UUIDs and the two empty rider entries.
     // The integer streams are from saving the result of placeEntities.
     let fresh = (
-        "783bc7abbef27370d925242004cbfbc165c84d5a1777402331615da0358042d6",
-        [12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 11, 7, 15, 13, 5, 9],
+        "8fbe0b8d878f63f31e64e9a03936dff8a75707b89cddc8aac96a22bfb0a8d994",
+        [
+            [12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 11, 7, 15, 13, 5, 9],
+            [3, 9, 14, 15, 7, 13, 11, 1, 5, 12, 4, 8, 0, 2, 10, 6],
+        ],
     );
     let reopened = (
-        "91ee4519174923921caa4d8913ba318b798cdd6e7f2e67d48b6700de68bace39",
-        [12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 13, 5, 9, 11, 7, 15],
+        "18ac932efd5e999e6e2e572007baaa9a74e618c5a30cab964f76e7eeddeb48b3",
+        [
+            [12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 13, 5, 9, 11, 7, 15],
+            [3, 9, 14, 15, 7, 13, 11, 1, 5, 12, 2, 10, 6, 4, 8, 0],
+        ],
     );
     for (digest, expected) in [fresh, reopened, fresh] {
         let file = TemplateFile::save_ordered(&root, &order).unwrap();
@@ -129,31 +139,29 @@ fn template_entity_copies_match_vanilla_through_two_reopens() {
             .into_iter()
             .map(|e| placed_entity(e, [8, 64, 0], &PlaceSettings::new(Rotation::None)))
             .collect();
-        let (actor, mut data) = {
-            let mut actors = order.placed(placed);
-            let only = actors.next().unwrap();
-            assert!(actors.next().is_none());
-            only
-        };
-        assert!(actor.get("UUID").is_none());
-        assert!(actor.get("Passengers").is_none());
-        assert_eq!(
-            actor.get("Pos"),
-            Some(&crate::save::doubles(&[9.5, 64.0, 2.5]))
-        );
-        let loaded = data
-            .take_loaded(Some([4; 4]), actor.get("data").unwrap())
-            .unwrap();
-        let mut payload = Vec::new();
-        loaded.write(Limits::default(), &mut payload).unwrap();
-        let mut reference = b"\x0a\0\0".to_vec();
-        for i in expected {
-            reference.extend([3, 0, 8]);
-            reference.extend(key(i).bytes());
-            reference.extend(i.to_be_bytes());
+        let actors: Vec<_> = order.placed(placed).collect();
+        assert_eq!(actors.len(), 2);
+        for ((actor, mut data), expected) in actors.into_iter().zip(expected) {
+            assert!(actor.get("UUID").is_none());
+            assert!(actor.get("Passengers").is_none());
+            assert_eq!(
+                actor.get("Pos"),
+                Some(&crate::save::doubles(&[9.5, 64.0, 2.5]))
+            );
+            let loaded = data
+                .take_loaded(Some([5; 4]), actor.get("data").unwrap())
+                .unwrap();
+            let mut payload = Vec::new();
+            loaded.write(Limits::default(), &mut payload).unwrap();
+            let mut reference = b"\x0a\0\0".to_vec();
+            for i in expected {
+                reference.extend([3, 0, 8]);
+                reference.extend(key(i).bytes());
+                reference.extend(i.to_be_bytes());
+            }
+            reference.push(0);
+            assert_eq!(payload, reference);
         }
-        reference.push(0);
-        assert_eq!(payload, reference);
 
         std::fs::write(&path, bytes).unwrap();
         let (tag, history) = TemplateFile::read(&path)

@@ -374,7 +374,7 @@ impl Game<'_> {
         }
         let mut order = TemplateOrder::default();
         let entities = if include_entities {
-            self.template_entities(origin, size, &mut order)
+            self.with_save_index(|game| game.template_entities(origin, size, &mut order))
         } else {
             Vec::new()
         };
@@ -398,6 +398,8 @@ impl Game<'_> {
         size: [i32; 3],
         order: &mut TemplateOrder,
     ) -> Vec<EntityInfo> {
+        use horizon_core::geometry::{Aabb, Vec3};
+
         let min = origin.map(f64::from);
         let max = [0, 1, 2].map(|i| min[i] + f64::from(size[i]));
         // Entities are kept by stored chunk; the box's position filter below stays as it was.
@@ -408,61 +410,101 @@ impl Game<'_> {
             })
             .map(|(cx, cz)| alias.chunk(cx, cz))
             .collect();
-        let trees = self.entity_chunks(&chunks, false);
-        let data = self.persist.custom_snapshot();
-        let mut out = Vec::new();
-        let mut add = |at: [f64; 3], tag: Tag| {
-            order.capture(&tag, &data);
-            let Tag::Compound(nbt) = tag else {
-                unreachable!()
-            };
-            let pos = [0, 1, 2].map(|i| at[i] - min[i]);
-            out.push(EntityInfo {
-                pos,
-                block_pos: pos.map(|v| v.floor() as i32),
-                nbt,
-            });
-        };
-        for (_, tags) in trees {
+        let mut actors = Vec::new();
+        let mut records = self.entity_chunks(&chunks, false);
+        // The chunk writer already orders the sections within each chunk.
+        // Visit the chunks themselves in EntitySectionStorage order.
+        records.sort_by_key(|&((x, z), _)| (x, z as u32 & 0x3F_FFFF));
+        for (_, tags) in records {
             for tag in tags {
                 let Some(Tag::List(pos)) = tag.get("Pos") else {
                     continue;
                 };
-                let coords: Vec<f64> = pos
-                    .iter()
-                    .filter_map(|t| match t {
-                        Tag::Double(bits) => Some(f64::from_bits(*bits)),
-                        _ => None,
-                    })
-                    .collect();
-                if coords.len() != 3 || (0..3).any(|i| coords[i] < min[i] || coords[i] >= max[i]) {
+                let [Tag::Double(x), Tag::Double(y), Tag::Double(z)] = pos.as_slice() else {
+                    continue;
+                };
+                let at = [*x, *y, *z].map(f64::from_bits);
+                if (0..3).any(|i| at[i] < min[i] || at[i] >= max[i]) {
                     continue;
                 }
                 // The UUID is part of the template. placed_entity removes
                 // it from the placement copy so each spawn gets a new one.
-                add([coords[0], coords[1], coords[2]], tag);
+                actors.push((None, at, tag));
             }
         }
         // Entity.save returns false for a rider. fillEntityList still adds
         // its empty output, independently of the vehicle's nested record.
-        if let Some(entities) = self
-            .level(self.dim.id())
-            .and_then(|level| self.level_entities_in(level, min, max))
-        {
-            for entity in entities {
-                if self.save_vehicle_of(entity.id()).is_some()
-                    && let Some(target) = self.level_entity(entity.id() as i32)
-                    && !matches!(
-                        target,
-                        super::commands::Target::Player | super::commands::Target::Guest(_)
-                    )
-                    && let Some(at) = self.target_position(target)
-                {
-                    add(at, Tag::Compound(Compound::new()));
-                }
+        let roots = actors.len();
+        let index = self.save_index();
+        let riders = index.into_iter().flat_map(|i| i.rider_ids()).chain(
+            self.resident_entities
+                .general
+                .rows
+                .iter()
+                .filter_map(|row| row.mount.map(|_| row.id)),
+        );
+        let point = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+        let area = Aabb::new(point(min), point(max));
+        let mut seen = HashSet::new();
+        for id in riders {
+            if seen.insert(id)
+                && self.save_vehicle_of(id).is_some()
+                && let Some(target) = self.level_entity(id as i32)
+                && !matches!(
+                    target,
+                    super::commands::Target::Player | super::commands::Target::Guest(_)
+                )
+                && let Some(at) = self.target_position(target)
+                && self.selector_target_bounds(target).map_or_else(
+                    || (0..3).all(|i| min[i] <= at[i] && at[i] < max[i]),
+                    |bounds| area.intersects(bounds),
+                )
+            {
+                actors.push((Some(id), at, Tag::Compound(Compound::new())));
             }
         }
-        out
+        if actors.len() > roots {
+            // EntitySectionStorage visits sections in packed order and the
+            // entities within each in admission order, riders included.
+            for (id, _, tag) in &mut actors[..roots] {
+                *id = horizon_client::entity_nbt::uuid(tag).and_then(|uuid| {
+                    // Encoding can assign a UUID after building the save index.
+                    index
+                        .and_then(|i| i.only_with_uuid(self, uuid))
+                        .or_else(|| {
+                            self.resident_entities
+                                .table
+                                .borrow_mut()
+                                .level_uuid_candidate(self.dim.key(), uuid, None)
+                                .map(|id| id.get())
+                        })
+                });
+            }
+            let admission = self.resident_entities.table.get_mut().admission_order();
+            actors.sort_by_cached_key(|&(id, at, _)| {
+                (
+                    super::entity_sections::section_order(point(at)),
+                    id.and_then(&admission),
+                    id,
+                )
+            });
+        }
+        let data = self.persist.custom_snapshot();
+        actors
+            .into_iter()
+            .map(|(_, at, tag)| {
+                order.capture(&tag, &data);
+                let Tag::Compound(nbt) = tag else {
+                    unreachable!()
+                };
+                let pos = [0, 1, 2].map(|i| at[i] - min[i]);
+                EntityInfo {
+                    pos,
+                    block_pos: pos.map(|v| v.floor() as i32),
+                    nbt,
+                }
+            })
+            .collect()
     }
 
     /// `StructureBlockEntity.saveStructure(boolean)`: the template under the
@@ -970,7 +1012,13 @@ mod tests {
                             {id:'minecraft:armor_stand',UUID:[I;3,3,3,3]}]}]}",
                 )
                 .unwrap();
-                assert_eq!(game.armor_stands.len(), 3);
+                game.summon_with_nbt(
+                    "minecraft:armor_stand",
+                    [1.5, 64.0, 2.5],
+                    "{UUID:[I;4,4,4,4],data:{a:4,q:5}}",
+                )
+                .unwrap();
+                assert_eq!(game.armor_stands.len(), 4);
                 let name = "test:mounted_stands";
                 assert!(game.save_structure_area(
                     name,
@@ -982,7 +1030,8 @@ mod tests {
                     true
                 ));
 
-                let mut seen = HashSet::from([[1; 4], [2; 4], [3; 4]]);
+                let mut seen = HashSet::from([[1; 4], [2; 4], [3; 4], [4; 4]]);
+                let mut placed = Vec::new();
                 for x in 1..=2 {
                     if x == 2 {
                         game.structure_templates.clear();
@@ -991,7 +1040,8 @@ mod tests {
                     let Some(Tag::List(entries)) = entry.tag.get("entities") else {
                         panic!()
                     };
-                    assert_eq!(entries.len(), 3);
+                    assert_eq!(entries.len(), 4);
+                    assert_eq!(uuid(entries[3].get("nbt").unwrap()), Some([4; 4]));
                     let mut tag = entries[0].get("nbt").unwrap();
                     assert_eq!(uuid(tag), Some([1; 4]));
                     for id in 2..=3 {
@@ -1002,7 +1052,7 @@ mod tests {
                         tag = &riders[0];
                         assert_eq!(uuid(tag), Some([id; 4]));
                     }
-                    for rider in &entries[1..] {
+                    for rider in &entries[1..3] {
                         assert_eq!(rider.get("nbt"), Some(&Tag::Compound(Compound::new())));
                     }
 
@@ -1013,14 +1063,18 @@ mod tests {
                         Mirror::None,
                         Rotation::None,
                     ));
-                    assert_eq!(game.armor_stands.len(), 3 + x as usize);
+                    assert_eq!(game.armor_stands.len(), 4 + 2 * x as usize);
                     let chunks = game.entity_chunks(&HashSet::from([(x, 0)]), false);
                     let [(_, roots)] = chunks.as_slice() else {
                         panic!()
                     };
-                    let [root] = roots.as_slice() else { panic!() };
-                    assert!(seen.insert(uuid(root).unwrap()));
-                    assert!(root.get("Passengers").is_none());
+                    assert_eq!(roots.len(), 2);
+                    for root in roots {
+                        let id = uuid(root).unwrap();
+                        assert!(seen.insert(id));
+                        placed.push(id);
+                        assert!(root.get("Passengers").is_none());
+                    }
                     let record = NamedTag {
                         name: "".into(),
                         tag: Tag::compound([("Entities", Tag::List(roots.clone()))]),
@@ -1033,9 +1087,24 @@ mod tests {
                         &mut raw,
                     )
                     .unwrap();
-                    let expected = b"\x0a\0\x04data\x03\0\x01q\0\0\0\x05\x03\0\x01a\0\0\0\x04\0";
-                    assert!(raw.windows(expected.len()).any(|bytes| bytes == expected));
+                    let expected = [
+                        b"\x0a\0\x04data\x03\0\x01q\0\0\0\x05\x03\0\x01a\0\0\0\x04\0",
+                        b"\x0a\0\x04data\x03\0\x01a\0\0\0\x04\x03\0\x01q\0\0\0\x05\0",
+                    ];
+                    let [first, second] = expected
+                        .map(|word| raw.windows(word.len()).position(|v| v == word).unwrap());
+                    assert!(first < second);
                 }
+                // Recapture the two placed pairs across their chunk boundary.
+                let (tag, _) = game.template_from_world([16, 64, 0], [24, 8, 8], true, true);
+                let Some(Tag::List(entries)) = tag.get("entities") else {
+                    panic!()
+                };
+                let ids: Vec<_> = entries
+                    .iter()
+                    .map(|entry| uuid(entry.get("nbt").unwrap()).unwrap())
+                    .collect();
+                assert_eq!(ids, placed);
             });
         });
     }
