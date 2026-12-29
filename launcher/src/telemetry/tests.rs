@@ -698,3 +698,44 @@ fn profiles_with_linked_telemetry_folders_are_skipped_and_their_targets_untouche
     std::fs::remove_dir_all(&main).unwrap();
     std::fs::remove_dir_all(&outside).unwrap();
 }
+
+#[test]
+fn another_launcher_cannot_save_an_answer_during_deletion() {
+    let home = temp_home("concurrent-answer");
+    answer_all(&home);
+    let old = Consent::load(&home);
+    delete_my_data_in(&home, Some("mock".into()), |_, _, _| {
+        assert!(answer_in(&home, Choices::NONE).is_err());
+        Ok(())
+    })
+    .unwrap();
+    let fresh = answer_in(&home, Choices::NONE).unwrap();
+    assert_ne!(fresh.install_id, old.install_id);
+    assert_ne!(fresh.delete_secret, old.delete_secret);
+    assert_eq!(Consent::load(&home), fresh);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn confirmed_deletion_survives_a_failed_local_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home("failed-rotation");
+    answer_all(&home);
+    let old = Consent::load(&home);
+    let dir = horizon_telemetry::dir(&home);
+    let result = delete_my_data_in(&home, Some("mock".into()), |_, id, _| {
+        assert_eq!(id, old.install_id);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        Ok(())
+    });
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    let saved = Consent::load(&home);
+    assert_ne!(saved.install_id, old.install_id);
+    assert!(!saved.allows(Kind::Crash));
+    let fresh = answer_in(&home, Choices::ALL).unwrap();
+    assert_ne!(fresh.install_id, old.install_id);
+    assert_ne!(fresh.delete_secret, old.delete_secret);
+    std::fs::remove_dir_all(home).unwrap();
+}
