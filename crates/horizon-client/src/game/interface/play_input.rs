@@ -610,6 +610,21 @@ impl Game<'_> {
         if pressed && matches!(source, Source::Keyboard | Source::Agent) {
             self.pressed_in_play(Played::KeyboardMouse);
         }
+        // A single pull can arrive as both a trigger and a mouse button.
+        // Overlapping holds share the first press as well as the last release.
+        if pressed
+            && self.settings.controller.mixed_input
+            && matches!(source, Source::Keyboard | Source::Pad)
+            && match button {
+                // In toggle mode the first press may have just turned the action off.
+                MouseButton::Left => self.left || self.settings.toggle_attack,
+                MouseButton::Right => self.right || self.settings.toggle_use,
+                _ => false,
+            }
+            && self.mouse_mapping_held_elsewhere(button, source)
+        {
+            return Ok(());
+        }
         self.apply_mouse_mapping(button, pressed, source)
     }
     /// `mouse_mapping`, for a key bound to it too: that one repeats while held.

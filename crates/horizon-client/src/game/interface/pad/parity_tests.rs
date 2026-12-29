@@ -549,3 +549,161 @@ fn the_pad_that_plays_is_not_the_last_one_touched() {
     assert_eq!(played.pad(), None, "its id may be another's now");
     assert_eq!(Played::<usize>::KeyboardMouse.pad(), None);
 }
+
+#[test]
+#[ignore = "daily"]
+fn mouse_clicks_leave_both_gameplay_sticks_live() {
+    use winit::event::{DeviceId, ElementState, WindowEvent};
+
+    playing(|game| {
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.focused = true;
+        game.settings.controller.mixed_input = true;
+        game.captured = true;
+        game.pad.feed = Some(PadState {
+            left: [0.0, 1.0],
+            right: [1.0, 0.0],
+            ..Default::default()
+        });
+        game.poll_pads(&NoEventLoop);
+        for button in [MouseButton::Left, MouseButton::Right] {
+            for state in [ElementState::Pressed, ElementState::Released] {
+                game.handle_window_event_inner(
+                    &NoEventLoop,
+                    WindowEvent::MouseInput {
+                        device_id: DeviceId::dummy(),
+                        button,
+                        state,
+                    },
+                );
+                game.poll_pads(&NoEventLoop);
+                let yaw = game.yaw;
+                game.input_look(0.02);
+                assert_ne!(game.yaw, yaw, "{button:?} {state:?} stopped looking");
+                assert_eq!(
+                    game.input_move(),
+                    Some([0.0, 1.0]),
+                    "{button:?} {state:?} stopped walking"
+                );
+                assert_eq!(
+                    if button == MouseButton::Left {
+                        game.left
+                    } else {
+                        game.right
+                    },
+                    state.is_pressed()
+                );
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn inventory_pointer_handoff_keeps_the_sticks_independent() {
+    use winit::event::{DeviceId, WindowEvent};
+
+    playing(|game| {
+        game.focused = true;
+        game.settings.controller.mixed_input = true;
+        let tilt = |game: &mut Game<'_>, left, right| {
+            game.pad.feed = Some(PadState {
+                left,
+                right,
+                ..Default::default()
+            });
+            game.poll_pads(&NoEventLoop);
+        };
+        let up = [0.0, 1.0];
+        let right = [1.0, 0.0];
+        let rest = [0.0; 2];
+        tilt(game, up, up);
+        game.screen = Screen::Inventory;
+        tilt(game, up, up);
+        game.handle_window_event_inner(
+            &NoEventLoop,
+            WindowEvent::CursorMoved {
+                device_id: DeviceId::dummy(),
+                position: winit::dpi::PhysicalPosition::new(12.0, 16.0),
+            },
+        );
+        tilt(game, right, up);
+        assert_eq!(
+            game.pad.state.left, right,
+            "the mouse stranded the inventory pointer"
+        );
+        assert_eq!(game.pad.state.right, rest, "a held look scrolled");
+        game.screen = Screen::Playing;
+        tilt(game, right, right);
+        assert_eq!(game.input_move(), None, "the old pointer tilt walked");
+        assert_eq!(game.pad.state.right, right, "the new look was lost");
+        tilt(game, up, right);
+        assert_eq!(game.input_move(), Some(up));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn overlapping_trigger_and_mouse_attack_once_until_both_release() {
+    use crate::game::input_trace::InputOrigin;
+    use winit::event::{DeviceId, ElementState, WindowEvent};
+    use winit::window::WindowId;
+
+    playing(|game| {
+        game.options.headless = true;
+        game.focused = true;
+        game.settings.controller.mixed_input = true;
+        game.captured = true;
+        let mouse = |game: &mut Game<'_>, state| {
+            game.handle_window_event(
+                &NoEventLoop,
+                WindowId::dummy(),
+                WindowEvent::MouseInput {
+                    device_id: DeviceId::dummy(),
+                    state,
+                    button: MouseButton::Left,
+                },
+                InputOrigin::User,
+            );
+        };
+        let trigger = |game: &mut Game<'_>, value| {
+            game.pad.feed = Some(PadState {
+                triggers: [0.0, value],
+                ..Default::default()
+            });
+            game.poll_pads(&NoEventLoop);
+        };
+        for mouse_first in [false, true] {
+            if mouse_first {
+                mouse(game, ElementState::Pressed);
+                trigger(game, 1.0);
+            } else {
+                trigger(game, 1.0);
+                mouse(game, ElementState::Pressed);
+            }
+            assert_eq!(game.attack_clicks.take_tick(), 1);
+            game.ticks += 1;
+            if mouse_first {
+                mouse(game, ElementState::Released);
+                assert!(game.left);
+                trigger(game, 0.0);
+            } else {
+                trigger(game, 0.0);
+                assert!(game.left);
+                mouse(game, ElementState::Released);
+            }
+            assert!(!game.left);
+        }
+
+        game.settings.toggle_attack = true;
+        for expected in [true, false] {
+            trigger(game, 1.0);
+            mouse(game, ElementState::Pressed);
+            game.ticks += 1;
+            mouse(game, ElementState::Released);
+            trigger(game, 0.0);
+            assert_eq!(game.attack_clicks.take_tick(), 1);
+            assert_eq!(game.left, expected, "one pull should toggle once");
+        }
+    });
+}

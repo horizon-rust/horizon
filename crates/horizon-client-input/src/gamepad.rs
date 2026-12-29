@@ -359,6 +359,9 @@ pub struct Activity {
     sticks: [[f32; 2]; 2],
 }
 impl Activity {
+    /// Minimum change in stick position that counts as a new input.
+    pub const STICK_CHANGE: f32 = 0.08;
+
     pub fn observe(&mut self, state: &PadState, settings: &PadSettings) -> bool {
         let mut buttons = state.buttons;
         for (i, button) in [(0, Button::LeftTrigger), (1, Button::RightTrigger)] {
@@ -382,7 +385,9 @@ impl Activity {
         {
             if length(stick) <= deadzone {
                 self.sticks[i] = [0.0; 2];
-            } else if length([stick[0] - self.sticks[i][0], stick[1] - self.sticks[i][1]]) > 0.08 {
+            } else if length([stick[0] - self.sticks[i][0], stick[1] - self.sticks[i][1]])
+                > Self::STICK_CHANGE
+            {
                 activity = true;
                 self.sticks[i] = stick;
             }
