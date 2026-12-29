@@ -22,13 +22,13 @@ use super::{
     generator::{
         DecorateStats, GenBlockStates, GeneratorData, GeneratorError, ProtoChunk, WorkerState,
     },
-    mod_features::{FaceSupport, journal},
     placement::{FeaturePlacer, LayerBlock, PlacementContext, PlacementQueryError},
     terrain::PreLightChunkStage,
     write_zone::GenerationWriteZone,
 };
 use super::{
     generator_blocks::BlockBehavior,
+    mod_features::{FaceSupport, journal},
     state_provider::{StateProviderBindings, StateProviderCatalog},
 };
 use crate::{
@@ -1036,7 +1036,9 @@ impl journal::Sink for World<'_> {
                 journal::Edit::Block(at, state, flags) => {
                     self.set_block(at, state, flags)?;
                 }
-                journal::Edit::BlockEntity(at, nbt) => self.store_block_entity(at, nbt),
+                journal::Edit::BlockEntity(at, nbt) => self
+                    .set_block_entity(at, nbt)
+                    .map_err(|_| RegionError::InvalidChunks)?,
             }
         }
         Ok(())
@@ -1258,11 +1260,6 @@ pub(crate) fn end_gateway_exit_nbt(exit: [i32; 3], exact: bool) -> horizon_core:
     nbt
 }
 impl World<'_> {
-    fn store_block_entity(&mut self, position: [i32; 3], nbt: horizon_core::nbt::Compound) {
-        self.block_entities.retain(|(p, _)| *p != position);
-        self.block_entities.push((position, nbt));
-    }
-
     fn state_center_sturdy(
         &mut self,
         state: BlockStateId,
@@ -1525,7 +1522,8 @@ impl PlacementContext for World<'_> {
         position: [i32; 3],
         nbt: horizon_core::nbt::Compound,
     ) -> Result<(), PlacementQueryError> {
-        self.store_block_entity(position, nbt);
+        self.block_entities.retain(|(p, _)| *p != position);
+        self.block_entities.push((position, nbt));
         Ok(())
     }
     /// WorldGenRegion.getBlockEntity creates the gateway's block entity when the
