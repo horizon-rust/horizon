@@ -375,7 +375,7 @@ pub struct ClientAudioOptions {
 
 /// A resource pack the player has, as the Resource Packs screen knows it.
 #[derive(Clone, Debug, PartialEq)]
-// exhaustive: the game builds it with a literal; mods only read it
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ResourcePackInfo {
     /// The pack's id: `vanilla`, `file/<name>` for a pack of the player's own, `mod/<location>`
@@ -393,6 +393,22 @@ pub struct ResourcePackInfo {
     pub compatible: bool,
     /// Whether the screen leaves it out ([`crate::PackRegistration::hidden`]).
     pub hidden: bool,
+}
+
+impl ResourcePackInfo {
+    /// A compatible pack that is off, neither required nor hidden. Assign the other fields to
+    /// change that.
+    pub fn new(id: impl Into<String>, title: crate::Text, description: crate::Text) -> Self {
+        Self {
+            id: id.into(),
+            title,
+            description,
+            enabled: false,
+            required: false,
+            compatible: true,
+            hidden: false,
+        }
+    }
 }
 
 /// A client option that [`crate::ClientHost::set_client_option`] can change.

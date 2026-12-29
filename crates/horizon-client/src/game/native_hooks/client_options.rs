@@ -148,15 +148,14 @@ fn resource_packs_snapshot(
             let info = infos.iter().find(|info| info.id == pack.id)?;
             // A text too deep for the API still leaves the pack in the list, under its id.
             let text = |text: &horizon_client::text::Text| text.try_into_api().ok();
-            Some(ResourcePackInfo {
-                id: info.id.clone(),
-                title: text(&info.title).unwrap_or_else(|| mod_api::Text::literal(&*info.id)),
-                description: text(&info.description).unwrap_or_else(|| mod_api::Text::literal("")),
-                enabled,
-                required: pack.required,
-                compatible: pack.compatible,
-                hidden: info.hidden,
-            })
+            let title = text(&info.title).unwrap_or_else(|| mod_api::Text::literal(&*info.id));
+            let description = text(&info.description).unwrap_or_else(|| mod_api::Text::literal(""));
+            let mut listed = ResourcePackInfo::new(&*info.id, title, description);
+            listed.enabled = enabled;
+            listed.required = pack.required;
+            listed.compatible = pack.compatible;
+            listed.hidden = info.hidden;
+            Some(listed)
         })
         .collect()
 }
