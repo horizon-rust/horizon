@@ -339,9 +339,15 @@ impl Names {
 
 /// The crates of `mods` (each with its Rust sources' names) that a patch crate's source can refer
 /// to: those it names, and those their own sources name, as a macro one mod exports may expand to
-/// another mod's path.
+/// another mod's path. All of them when it embeds a file, which any mod's folder can hold.
 fn named_mods<'a>(source: &str, mods: &[(&'a str, Vec<Names>)]) -> HashSet<&'a str> {
     let source = Names::read(source);
+    if ["include_str", "include_bytes"]
+        .iter()
+        .any(|embed| source.has(embed))
+    {
+        return mods.iter().map(|(krate, _)| *krate).collect();
+    }
     let mut named = HashSet::new();
     let mut unread = vec![&source];
     while let Some(names) = unread.pop() {
@@ -1051,6 +1057,10 @@ mod reuse_tests {
         assert_eq!(through, ["fnr_alpha", "fnr_beta"].into());
         let direct = super::named_mods("fn f() { fnr_beta::value() }", &mods);
         assert_eq!(direct, ["fnr_beta"].into());
+        for embed in ["include_str", "include_bytes"] {
+            let source = format!("const FILE: &[u8] = {embed}!(\"../a.txt\");");
+            assert_eq!(super::named_mods(&source, &mods).len(), 3, "{embed}");
+        }
     }
 
     #[test]
