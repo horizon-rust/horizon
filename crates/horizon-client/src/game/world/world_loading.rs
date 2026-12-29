@@ -802,6 +802,19 @@ pub(super) fn preload_launch_world(
             {
                 return;
             }
+            let new_world = crate::game::dedicated::setup_new_world();
+            let preset = new_world.as_ref().map_or_else(
+                || horizon_client::save::WorldGen::preset(&world_root).to_owned(),
+                |world| world.preset.clone(),
+            );
+            // A mod may only be ready to shape a level's terrain when the level opens.
+            let mods = horizon_mod_package::enabled::EnabledMods::read(&resources);
+            let new_world = new_world
+                .filter(|_| {
+                    mods.is_ok_and(|mods| mods.is_empty())
+                        && horizon_threads::jobs::pool().threads() > 1
+                })
+                .map(horizon_client::vanillagen::ahead::announce);
             // Errors are left for the world opening to report. The world's
             // flags from its level.dat: the feature packs a flag forces on.
             let enabled_features = horizon_client::save::Level::read(&world_root)
@@ -836,17 +849,13 @@ pub(super) fn preload_launch_world(
                     if let Err(e) = features {
                         log::warn!("Horizon: world features preload: {e}");
                     }
-                    // A new world has no settings yet: a dedicated server's are made from its
-                    // `level-type`.
-                    let preset = horizon_client::save::world_gen_settings(&world_root)
-                        .is_none()
-                        .then(crate::game::dedicated::setup_level_type)
-                        .flatten()
-                        .unwrap_or_else(|| {
-                            horizon_client::save::WorldGen::preset(&world_root).to_owned()
-                        });
-                    let _step = startup::step("worldgen.decoration");
-                    let _ = data.prepare_decoration(&preset, "minecraft:overworld");
+                    {
+                        let _step = startup::step("worldgen.decoration");
+                        let _ = data.prepare_decoration(&preset, "minecraft:overworld");
+                    }
+                    if let Some(world) = new_world {
+                        world.start(data);
+                    }
                 });
             }
             // As in `preload_world_data`: the loot data and the server's

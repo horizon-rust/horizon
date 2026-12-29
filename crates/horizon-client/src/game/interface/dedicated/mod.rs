@@ -591,19 +591,37 @@ fn preloadable_world(dir: &Path) -> bool {
         || std::fs::read_dir(dir.join("datapacks")).map_or(true, |mut packs| packs.next().is_none())
 }
 
-/// The preset a new world of this server is made with (`level-type`), before its generator
-/// settings are written.
-pub(in crate::game) fn setup_level_type() -> Option<String> {
+/// The new world this server is about to make, for the terrain made while it starts: `None` for a
+/// world that exists, or that has chunks, and with a structure seed of its own, which its
+/// generator only gets when it opens.
+pub(in crate::game) fn setup_new_world() -> Option<horizon_client::vanillagen::ahead::NewWorld> {
+    let dir = setup_world_dir()?;
+    let has_chunks = ["region", "dimensions"]
+        .iter()
+        .any(|name| dir.join(name).exists());
+    if horizon_client::save::level_dat_path(&dir).is_file() || has_chunks {
+        return None;
+    }
     let setup = SETUP.get()?.lock().ok()?;
-    let level_type = setup.as_ref()?.props.level_type.as_str();
+    let props = &setup.as_ref()?.props;
+    if parse_feature_seed_salt(props.raw.get(STRUCTURE_SEED_SALT_PROPERTY)) != Ok(0) {
+        return None;
+    }
     // The two old names `resolve_world_preset` takes too.
-    let level_type = match level_type {
+    let level_type = match props.level_type.as_str() {
         "default" => "normal",
         "largebiomes" => "large_biomes",
         other => other,
     };
-    let id = horizon_core::identifier::Identifier::parse(level_type).ok()?;
-    Some(id.to_string())
+    let preset = horizon_core::identifier::Identifier::parse(level_type).ok()?;
+    Some(horizon_client::vanillagen::ahead::NewWorld {
+        seed: props.seed,
+        preset: preset.to_string(),
+        structures: props.generate_structures,
+        // The first player's view and the neighbours its chunks read, up to the default view
+        // distance: each chunk made ahead is kept in memory until a player comes.
+        radius: props.view_distance.clamp(2, 10) + 3,
+    })
 }
 /// usercache.json (Services.nameToIdCache): used by the server thread only.
 static USER_CACHE: Mutex<Option<UserCache>> = Mutex::new(None);

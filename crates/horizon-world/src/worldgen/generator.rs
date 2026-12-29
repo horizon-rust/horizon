@@ -3945,12 +3945,7 @@ impl OverworldGenerator {
         } else if let Some(stem) = saved_stem {
             stem.clone()
         } else {
-            let preset_json: Value = serde_json::from_str(
-                data.world_presets
-                    .get(preset)
-                    .ok_or_else(|| GeneratorError::Missing("world preset", preset.to_owned()))?,
-            )?;
-            preset_json["dimensions"][dimension].clone()
+            data.preset_stem(preset, dimension)?
         };
         checked_height(&data.dimension_types, &stem["type"])?;
         match stem["generator"]["type"].as_str() {
