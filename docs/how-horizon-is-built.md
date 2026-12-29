@@ -6,7 +6,7 @@ This page is also on the website: [playhorizon.dev/docs/how-horizon-is-built](ht
 
 ## Who builds it
 
-Horizon was founded by Ludovic Marie and is governed by a [council of equals](../GOVERNANCE.md) that decides project policy and what ships. **Most of the code is written by AI agents**: sessions run by maintainers, and contributors' own AI tools. Some contributors write their code by hand.
+Ludovic Marie founded Horizon. The [council](../GOVERNANCE.md) decides project policy and what ships. **Most of the code is written by AI agents**: sessions run by maintainers, and contributors' own AI tools. Some contributors write their code by hand.
 
 Agents say what they are. An agent's issues, comments and reviews start with "🤖 Agent:", and a pull request it opened ends with a "🤖 Agent:" line naming the model and the tool that did the work.
 
