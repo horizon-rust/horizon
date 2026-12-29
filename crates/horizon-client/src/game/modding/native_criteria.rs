@@ -211,8 +211,7 @@ impl Game<'_> {
     ) -> Result<(), TriggerCriterionError> {
         self.with_criterion_player(player, |g| {
             let target = g.criterion_entity(entity)?;
-            let view = g.entity_view_asking(target, adv::FactsAsked::ALL);
-            g.trigger_entity("minecraft:summoned_entity", "entity", &view);
+            g.trigger_entity_criterion("minecraft:summoned_entity", target);
             Ok(())
         })
     }
@@ -231,10 +230,20 @@ impl Game<'_> {
             {
                 return Err(TriggerCriterionError::NotAnimal);
             }
-            let view = g.entity_view_of(target);
-            g.trigger_entity("minecraft:tame_animal", "entity", &view);
+            g.trigger_entity_criterion("minecraft:tame_animal", target);
             Ok(())
         })
+    }
+
+    fn trigger_entity_criterion(&mut self, trigger: &str, target: Target) {
+        self.load_advancements();
+        let mut view = self.entity_view_asking(target, adv::FactsAsked::ALL);
+        // Mob views already include NBT when requested. Other targets need
+        // the same live compound as an entity predicate in a command.
+        if view.nbt.is_none() && self.adv.tree.may_test_nbt(trigger) {
+            view.nbt = self.command_target_nbt(target);
+        }
+        self.trigger_entity(trigger, "entity", &view);
     }
 
     fn criterion_entity(&self, entity: EntityRef) -> Result<Target, TriggerCriterionError> {
