@@ -238,12 +238,14 @@ impl World {
             return false;
         }
         let (cx, cz) = (pos.x >> 4, pos.z >> 4);
-        let west = pos.x.saturating_sub(1) >> 4;
-        let east = pos.x.saturating_add(1) >> 4;
-        let north = pos.z.saturating_sub(1) >> 4;
-        let south = pos.z.saturating_add(1) >> 4;
-        for chunk_x in [west, cx, east] {
-            for chunk_z in [north, cz, south] {
+        // The packed bounds above make one-block offsets safe.
+        // Walking the chunk bounds visits each column coordinate once.
+        let west = (pos.x - 1) >> 4;
+        let east = (pos.x + 1) >> 4;
+        let north = (pos.z - 1) >> 4;
+        let south = (pos.z + 1) >> 4;
+        for chunk_x in west..=east {
+            for chunk_z in north..=south {
                 if (chunk_x != cx || chunk_z != cz)
                     && !self.chunks.contains_key(&(chunk_x, chunk_z))
                 {
