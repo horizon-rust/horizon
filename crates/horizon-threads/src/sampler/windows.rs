@@ -1,6 +1,6 @@
 //! Windows: one sampler thread suspends each sampled thread in turn, reads its registers, copies the top of its
-//! stack into its ring and resumes it. QueryThreadCycleTime is used only to tell whether a thread ran during a wall
-//! period; its cycle count is never converted to elapsed time. Thread CPU time comes from GetThreadTimes.
+//! stack into its ring and resumes it. CPU sample weights and wall classifications use accumulated target CPU time
+//! from GetThreadTimes, whose values are never converted from a cycle counter.
 
 use std::io;
 use std::mem::size_of;
@@ -23,7 +23,6 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentThread, GetThreadTimes, INFINITE, ResumeThread, SetThreadPriority, SetWaitableTimer,
     SuspendThread, THREAD_PRIORITY_TIME_CRITICAL, TIMER_ALL_ACCESS, WaitForSingleObject,
 };
-use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
 use super::{Regs, ThreadState};
 use crate::eh::Loaded;
@@ -70,13 +69,6 @@ impl Target {
         (ok != 0).then_some(Self(handle))
     }
 
-    fn cycles(&self) -> u64 {
-        let mut cycles = 0;
-        // SAFETY: the handle is a live thread handle with query rights; cycles is a live out-pointer.
-        unsafe { QueryThreadCycleTime(self.0, &mut cycles) };
-        cycles
-    }
-
     fn cpu_ns(&self) -> u64 {
         thread_cpu_ns_for(self.0)
     }
@@ -107,8 +99,17 @@ struct Armed {
     wall: bool,
     period: Duration,
     due: Instant,
-    /// The thread's cycle count at the last visit, used only to detect whether it ran.
-    cycles: u64,
+    /// Target CPU nanoseconds at the last visit.
+    cpu_ns: u64,
+    /// CPU nanoseconds that have not yet become CPU samples.
+    cpu_owed_ns: u64,
+    /// Cumulative wall classification state. Windows may update `GetThreadTimes` in coarse steps, so wall labels are
+    /// distributed over the samples using the cumulative CPU share.
+    wall_at: Instant,
+    wall_elapsed_ns: u64,
+    wall_cpu_ns: u64,
+    wall_samples: u64,
+    wall_running: u64,
 }
 
 /// One due sample, taken out of the sampler's list so that suspending, reading and resuming a thread does not hold
@@ -136,8 +137,46 @@ static ARMED: Condvar = Condvar::new();
 /// The timer the sampler waits on, made before its thread starts so `wake_sampler` can reach a wait in progress.
 static WAITER: OnceLock<Waiter> = OnceLock::new();
 
-/// The sampler schedules wall visits at the requested rate. CPU samples are admitted only when the target's cycle
-/// counter advanced since the preceding visit, so the cycle counter is never converted to elapsed time.
+/// Catch up for coarse Windows CPU-time accounting steps (about 16 ms at 1 kHz), but cap long sampler stalls.
+const MAX_CATCH_UP: u64 = 32;
+
+fn cpu_sample_count(owed_ns: &mut u64, delta_ns: u64, period: Duration) -> u64 {
+    let period_ns = period.as_nanos().min(u128::from(u64::MAX)).max(1) as u64;
+    let owed = owed_ns.saturating_add(delta_ns);
+    let due = owed / period_ns;
+    let count = due.min(MAX_CATCH_UP);
+    *owed_ns = if due > MAX_CATCH_UP {
+        owed % period_ns
+    } else {
+        owed - count * period_ns
+    };
+    count
+}
+
+fn wall_sample_running(
+    elapsed_ns: &mut u64,
+    cpu_ns: &mut u64,
+    samples: &mut u64,
+    running: &mut u64,
+    elapsed: u64,
+    cpu: u64,
+) -> bool {
+    *elapsed_ns = elapsed_ns.saturating_add(elapsed);
+    *cpu_ns = cpu_ns.saturating_add(cpu);
+    *samples = samples.saturating_add(1);
+    let expected = if *elapsed_ns == 0 {
+        0
+    } else {
+        (u128::from(*cpu_ns) * u128::from(*samples) / u128::from(*elapsed_ns))
+            .min(u128::from(*samples)) as u64
+    };
+    let is_running = expected > *running;
+    *running = running.saturating_add(u64::from(is_running));
+    is_running
+}
+
+/// The sampler schedules wall visits at the requested rate. CPU visits accumulate target CPU nanoseconds and turn
+/// each elapsed CPU period into one sample, so a short burst cannot earn a full sample just because a counter moved.
 #[cfg(any(test, feature = "sampling-test-support"))]
 pub(super) fn measure_cpu_hz() -> io::Result<f64> {
     Ok(1000.0)
@@ -148,17 +187,22 @@ fn arm_timer(state: &Arc<ThreadState>, hz: u32, wall: bool) -> io::Result<Timer>
     let id = sampler.next_id;
     sampler.next_id += 1;
     let period = Duration::from_nanos(1_000_000_000 / u64::from(hz.max(1)));
-    if wall {
-        state.wall_cpu_ns.store(state.target.cpu_ns(), Relaxed);
-    }
+    let now = Instant::now();
+    let cpu_ns = state.target.cpu_ns();
     sampler.armed.push(Armed {
         id,
         state: state.clone(),
         live: Arc::new(AtomicBool::new(true)),
         wall,
         period,
-        due: Instant::now() + period,
-        cycles: state.target.cycles(),
+        due: now + period,
+        cpu_ns,
+        cpu_owed_ns: 0,
+        wall_at: now,
+        wall_elapsed_ns: 0,
+        wall_cpu_ns: 0,
+        wall_samples: 0,
+        wall_running: 0,
     });
     // Under the lock: the sampler arms the same timer under it, so neither write can undo the other's deadline.
     wake_sampler();
@@ -314,9 +358,31 @@ fn run() {
             } else {
                 (armed.due + armed.period).max(now)
             };
-            let cycles = armed.state.target.cycles();
-            let wall_ran = cycles != std::mem::replace(&mut armed.cycles, cycles);
-            let count = u64::from(armed.wall || wall_ran);
+            let cpu_ns = armed.state.target.cpu_ns();
+            let cpu_delta = cpu_ns.saturating_sub(std::mem::replace(&mut armed.cpu_ns, cpu_ns));
+            let (count, wall_ran) = if armed.wall {
+                let elapsed = now
+                    .saturating_duration_since(armed.wall_at)
+                    .as_nanos()
+                    .min(u128::from(u64::MAX)) as u64;
+                armed.wall_at = now;
+                (
+                    1,
+                    wall_sample_running(
+                        &mut armed.wall_elapsed_ns,
+                        &mut armed.wall_cpu_ns,
+                        &mut armed.wall_samples,
+                        &mut armed.wall_running,
+                        elapsed,
+                        cpu_delta,
+                    ),
+                )
+            } else {
+                (
+                    cpu_sample_count(&mut armed.cpu_owed_ns, cpu_delta, armed.period),
+                    false,
+                )
+            };
             if count > 0 && armed.live.load(Acquire) {
                 visits.push(Visit {
                     state: armed.state.clone(),
@@ -324,7 +390,7 @@ fn run() {
                     wall: armed.wall,
                     count,
                     wall_ran,
-                    cpu_ns: armed.state.target.cpu_ns(),
+                    cpu_ns,
                 });
             }
         }
@@ -454,6 +520,65 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn cpu_weight_accumulates_subperiod_time_and_limits_catch_up() {
+        let period = Duration::from_millis(10);
+        let mut owed = 0;
+        assert_eq!(super::cpu_sample_count(&mut owed, 3_000_000, period), 0);
+        assert_eq!(super::cpu_sample_count(&mut owed, 8_000_000, period), 1);
+        assert_eq!(owed, 1_000_000);
+        assert_eq!(super::cpu_sample_count(&mut owed, 500_000_000, period), 32);
+        assert!(owed < period.as_nanos() as u64);
+    }
+
+    #[test]
+    fn wall_labels_track_cpu_share_over_coarse_clock_steps() {
+        let (mut elapsed, mut cpu, mut samples, mut running) = (0, 0, 0, 0);
+        for _ in 0..9 {
+            super::wall_sample_running(
+                &mut elapsed,
+                &mut cpu,
+                &mut samples,
+                &mut running,
+                1_000_000,
+                0,
+            );
+        }
+        super::wall_sample_running(
+            &mut elapsed,
+            &mut cpu,
+            &mut samples,
+            &mut running,
+            1_000_000,
+            1_000_000,
+        );
+        for _ in 0..10 {
+            super::wall_sample_running(
+                &mut elapsed,
+                &mut cpu,
+                &mut samples,
+                &mut running,
+                1_000_000,
+                0,
+            );
+        }
+        assert_eq!(running, 1);
+        assert_eq!(samples, 20);
+
+        let (mut elapsed, mut cpu, mut samples, mut running) = (0, 0, 0, 0);
+        for _ in 0..10 {
+            super::wall_sample_running(
+                &mut elapsed,
+                &mut cpu,
+                &mut samples,
+                &mut running,
+                1_000_000,
+                1_000_000,
+            );
+        }
+        assert_eq!(running, 10);
+    }
+
+    #[test]
     fn fallback_wait_rechecks_a_schedule_changed_before_wait() {
         let old = Instant::now() + Duration::from_secs(60);
         let sampler = Mutex::new(Sampler {
@@ -470,7 +595,13 @@ mod tests {
             wall: false,
             period: Duration::from_secs(1),
             due: Instant::now() + Duration::from_millis(1),
-            cycles: 0,
+            cpu_ns: 0,
+            cpu_owed_ns: 0,
+            wall_at: Instant::now(),
+            wall_elapsed_ns: 0,
+            wall_cpu_ns: 0,
+            wall_samples: 0,
+            wall_running: 0,
         });
         let after_reacquiring_the_lock = next_deadline(&sampler, old);
         assert!(after_reacquiring_the_lock < before);

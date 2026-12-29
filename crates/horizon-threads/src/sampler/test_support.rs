@@ -16,8 +16,8 @@ fn cpu_hz() -> f64 {
         .min(1000.0)
 }
 
-/// Effective CPU sampling deliveries per second when requesting 1 kHz on Windows. The sampler visits on a wall clock
-/// and admits a CPU sample when the target's cycle count advanced, so no cycle-to-time calibration is needed.
+/// Effective CPU sampling deliveries per second when requesting 1 kHz on Windows. The sampler converts accumulated
+/// target CPU nanoseconds into samples, independently of wall-clock visit cadence.
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn cpu_hz() -> f64 {
     static HZ: OnceLock<f64> = OnceLock::new();
@@ -60,7 +60,7 @@ pub fn spin_share_permille(cpu_ms: u64, spin: fn(u64)) -> u64 {
 
 /// Runs a live sampling measurement up to five times and passes on the first run whose checks all
 /// hold, panicking with every run's failure otherwise. Linux's CPU timer fires on the scheduler's tick, while Windows'
-/// cycle-based sampler schedules visits as the thread runs. A wall timer fires while the runner gets to deliver it, so
+/// sampler checks target CPU time on wall-clock visits. A wall timer fires while the runner gets to deliver it, so
 /// on a loaded runner one run can see far fewer samples, or skewed shares, than its work is worth. A sampler fault
 /// fails the same check in every run and still fails the test.
 pub fn first_passing_run(mut run: impl FnMut() -> Result<(), String>) {

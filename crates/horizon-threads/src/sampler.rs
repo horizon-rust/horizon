@@ -46,7 +46,7 @@ pub enum Kind {
     Cpu = 0,
     /// End of a tick or frame: `value` is its duration in nanoseconds, `ctx.tick` its number.
     Tick = 1,
-    /// A wall-clock sample: `value` is 1 when the thread's CPU clock advanced since its previous wall sample, else 0.
+    /// A wall-clock sample: `value` is 1 when the thread was running for its share of the wall interval, else 0.
     Wall = 2,
 }
 
@@ -442,7 +442,7 @@ fn on_sample(regs: Regs, wall: bool) {
 
 /// Writes one sample of `state` taken with the registers `regs`; `wall` is the wall-clock timer's signal, and
 /// `cpu_ns` reads the sampled thread's CPU clock, where the sample needs it. Windows also supplies `wall_ran` from
-/// whether its target cycle counter advanced; that counter is not converted to time.
+/// its accumulated target CPU-time share.
 fn record_sample(
     state: &ThreadState,
     live: Option<&AtomicBool>,
@@ -474,9 +474,11 @@ fn record_sample(
     }
     // Running means most of the interval went to CPU time; the handlers' own few microseconds don't count.
     let tag = if wall {
-        let now = cpu_ns();
-        let used = now.saturating_sub(state.wall_cpu_ns.swap(now, Relaxed));
-        let ran = wall_ran.unwrap_or(used > state.wall_period_ns.load(Relaxed) / 2);
+        let ran = wall_ran.unwrap_or_else(|| {
+            let now = cpu_ns();
+            let used = now.saturating_sub(state.wall_cpu_ns.swap(now, Relaxed));
+            used > state.wall_period_ns.load(Relaxed) / 2
+        });
         WALL | u64::from(ran)
     } else {
         0
@@ -652,10 +654,12 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
         state.producers.store(1, Release);
         *state.timer.lock().unwrap() = Some(os::arm(state, config.hz)?);
         if config.wall {
-            let period = 1_000_000_000 / u64::from(config.hz.max(1));
-            state.wall_period_ns.store(period, Relaxed);
             #[cfg(not(windows))]
-            state.wall_cpu_ns.store(0, Relaxed);
+            {
+                let period = 1_000_000_000 / u64::from(config.hz.max(1));
+                state.wall_period_ns.store(period, Relaxed);
+                state.wall_cpu_ns.store(0, Relaxed);
+            }
             *state.wall_timer.lock().unwrap() = Some(os::arm_wall(state, config.hz)?);
         }
     }
