@@ -205,6 +205,24 @@ class SourceMtimesTests(unittest.TestCase):
         self.assertGreater((self.root / "src").stat().st_mtime_ns, built["src"][1])
         self.assertEqual(self.git("ls-files", "--stage"), index)
 
+    def test_two_build_folders_get_back_only_the_dates_both_can_keep(self):
+        # A testbox builds tests and clippy in folders saved at different times, with one checkout between them.
+        other = self.root / "src/other.txt"
+        other.write_text("first\n")
+        self.commit()
+        older = self.root / "target/older.json"
+        restore_and_snapshot(self.root, older)
+        other.write_text("second\n")
+        self.commit()
+        source = self.root / "src/value.txt"
+        os.utime(source, ns=(source.stat().st_atime_ns, source.stat().st_mtime_ns + 10_000_000_000))
+        restore_and_snapshot(self.root, self.snapshot)
+        oldest = json.loads(older.read_text())
+        newer = json.loads(self.snapshot.read_text())
+        restore_and_snapshot(self.root, self.snapshot, also=[older])
+        self.assertEqual(source.stat().st_mtime_ns, oldest["src/value.txt"][1])
+        self.assertGreater(other.stat().st_mtime_ns, newer["src/other.txt"][1])
+
     def test_a_damaged_snapshot_is_ignored_with_a_warning(self):
         # A cache entry cut short: nothing is restored, every input dated now, and the job goes on.
         restore_and_snapshot(self.root, self.snapshot)
