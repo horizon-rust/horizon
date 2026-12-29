@@ -317,10 +317,8 @@ impl LevelTopology {
     pub fn block_for(&self, x: i32, y: i32, z: i32, image: (i32, i32)) -> (i32, i32, i32) {
         match &self.0 {
             Some(topology) => {
-                let pos = topology.stored_block_for(
-                    BlockPos::new(x, y, z),
-                    ChunkPos::new(image.0, image.1),
-                );
+                let pos = topology
+                    .stored_block_for(BlockPos::new(x, y, z), ChunkPos::new(image.0, image.1));
                 (pos.x, pos.y, pos.z)
             }
             None => (x, y, z),
@@ -344,10 +342,8 @@ impl LevelTopology {
     pub fn logical_block_for(&self, x: i32, y: i32, z: i32, image: (i32, i32)) -> (i32, i32, i32) {
         match &self.0 {
             Some(topology) => {
-                let pos = topology.logical_block_for(
-                    BlockPos::new(x, y, z),
-                    ChunkPos::new(image.0, image.1),
-                );
+                let pos = topology
+                    .logical_block_for(BlockPos::new(x, y, z), ChunkPos::new(image.0, image.1));
                 (pos.x, pos.y, pos.z)
             }
             None => (x, y, z),
@@ -370,22 +366,30 @@ impl LevelTopology {
 
     #[inline]
     pub fn stored_state(&self, state: u32) -> u32 {
-        self.0.as_ref().map_or(state, |topology| topology.stored_state(state))
+        self.0
+            .as_ref()
+            .map_or(state, |topology| topology.stored_state(state))
     }
 
     #[inline]
     pub fn logical_state(&self, state: u32) -> u32 {
-        self.0.as_ref().map_or(state, |topology| topology.logical_state(state))
+        self.0
+            .as_ref()
+            .map_or(state, |topology| topology.logical_state(state))
     }
 
     #[inline]
     pub fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
-        self.0.as_ref().map_or(rotation, |topology| topology.stored_rotation(rotation))
+        self.0
+            .as_ref()
+            .map_or(rotation, |topology| topology.stored_rotation(rotation))
     }
 
     #[inline]
     pub fn logical_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
-        self.0.as_ref().map_or(rotation, |topology| topology.logical_rotation(rotation))
+        self.0
+            .as_ref()
+            .map_or(rotation, |topology| topology.logical_rotation(rotation))
     }
 
     #[inline]
@@ -519,7 +523,10 @@ mod tests {
         let topology = LevelTopology::new(Some(Arc::new(FlipY)));
         assert_eq!(topology.block(1, 2, -1), (1, -3, -1));
         assert_eq!(topology.entity([1.25, 2.5, -0.75]), [1.25, -2.5, -0.75]);
-        assert_eq!(topology.logical_entity([1.25, -2.5, -0.75]), [1.25, 2.5, -0.75]);
+        assert_eq!(
+            topology.logical_entity([1.25, -2.5, -0.75]),
+            [1.25, 2.5, -0.75]
+        );
     }
 
     #[test]
