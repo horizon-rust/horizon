@@ -7001,7 +7001,7 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn custom_entity_data_moves_with_lent_parceled_and_returned_actors() {
-        use horizon_core::nbt::{Limits, NamedTag};
+        use horizon_core::nbt::{Limits, NamedTag, Tag};
         fn check(game: &mut Game<'_>, chunk: (i32, i32)) {
             let trees = game.entity_trees_standing_in(&[chunk].into_iter().collect());
             let record = NamedTag {
