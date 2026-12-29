@@ -814,37 +814,59 @@ fn pending_entity_data_is_copied_on_each_read_while_the_writer_is_held() {
     };
     let input = bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     let (payload, _) = nbt::read_saved_tag(&input, Limits::saved()).unwrap();
-    let owner = [1; 4];
-    let actor = Tag::compound([
-        ("id", string("minecraft:armor_stand")),
-        ("UUID", uuid_tag(owner)),
-        ("data", payload.value().clone()),
-    ]);
+    let payload = Arc::new(payload);
+    let actor = |owner| {
+        Tag::compound([
+            ("id", string("minecraft:armor_stand")),
+            ("UUID", uuid_tag(owner)),
+            ("data", payload.value().clone()),
+        ])
+    };
     let mut orders = EntityData::default();
-    orders.insert(Some(owner), Arc::new(payload));
+    orders.insert(Some([1; 4]), payload.clone());
+    orders.insert(Some([2; 4]), payload.clone());
     let dir = tempfile::tempdir().unwrap();
     let open = || SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
     let save = open();
     let resume = hold_after_terrain(&save, Chunk::empty(0, 0), vec![]);
+    // The full record and an addition to another chunk are visible before
+    // either has reached the disk. Reading either twice must leave it intact.
     save.save_entity_snapshot(
-        vec![((0, 0), vec![actor])],
+        vec![((0, 0), vec![actor([1; 4])])],
         HashMap::new(),
         false,
         None,
         None,
-        &EntitySnapshot::new(orders),
+        &EntitySnapshot::new(orders.clone()),
+    )
+    .unwrap();
+    let add = EntityEdit {
+        remove: HashSet::new(),
+        add: vec![actor([2; 4])],
+    };
+    save.save_together_with_data(
+        Together {
+            entities: HashMap::from([((1, 0), add)]),
+            apart: false,
+            done: None,
+        },
+        None,
+        orders,
     )
     .unwrap();
     let read = |save: &SaveDir| {
-        let mut chunk = Chunk::empty(0, 0);
-        save.read_chunk_entities(&mut chunk);
-        chunk
+        [0, 1].map(|x| {
+            let mut chunk = Chunk::empty(x, 0);
+            save.read_chunk_entities(&mut chunk);
+            chunk
+        })
     };
     let first = read(&save);
     let second = read(&save);
     drop(resume);
     save.flush().unwrap();
-    for mut chunk in [first, second, read(&open())] {
+    for mut chunk in [first, second, read(&open())].into_iter().flatten() {
+        let owner = [chunk.x + 1; 4];
         let mut orders = chunk.take_entity_data();
         let value = chunk.entities[0].get("data").unwrap();
         let raw = orders.matching(Some(owner), Some(value), &mut 0).unwrap();

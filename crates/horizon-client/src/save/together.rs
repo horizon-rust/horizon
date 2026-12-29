@@ -186,7 +186,9 @@ pub(super) fn with_edits(
     }
     let result = edits.into_iter().fold(stored, |stored, (edit, added)| {
         let edit = (*edit).clone();
-        data.extend(&added);
+        // As with a whole pending record, the reader gets one copy of
+        // each queued addition. Stored entities were copied on read.
+        data.extend(&added.copy_payloads());
         edited(&[StoredEdit { stored, edit }]).remove(0).1
     });
     let payloads = data.subset(&result);
