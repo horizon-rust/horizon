@@ -183,41 +183,47 @@ impl Loading {
             || self.menu.pending.is_some()
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
     }
+    /// `start_game` joins the world resources before the mods hear `client_setup`, and that join
+    /// blocks the event loop, as does the one of the textures' upload. The game takes over only
+    /// once both workers are done, so the title keeps answering meanwhile (#21696). A failed
+    /// worker is done as well: the join reports it.
+    fn world_resources_done(&self) -> bool {
+        match &self.loaded {
+            Some(Ok(loaded)) => {
+                (loaded.rest_loader.as_ref()).is_none_or(|loader| loader.handle.is_finished())
+                    && (loaded.renderer_upload.as_ref()).is_none_or(|upload| upload.is_finished())
+            }
+            _ => true,
+        }
+    }
     /// The renderer needs the uploaded textures and the core pack. Only `start_game`
     /// needs the remaining world tables (before `client_setup`). With an entry queued,
     /// build the renderer under the loading overlay, then keep drawing and handling
     /// Escape until that worker finishes. Leave a browsable title responsive (#21696).
-    fn poll_handoff(&mut self) -> Result<Option<(Loaded, Duration)>> {
+    fn poll_handoff(&mut self) -> Result<Option<Loaded>> {
         if self.menu.reload_packs || !self.ready_for_handoff() {
             return Ok(None);
         }
-        let rest_done = |loaded: &Loaded| {
-            (loaded.rest_loader.as_ref()).is_none_or(|loader| loader.handle.is_finished())
-        };
-        let build_early = self.menu.pending.is_some() && self.world_renderer_time.is_none();
-        if let Some(Ok(loaded)) = &self.loaded
-            && ((!build_early && !rest_done(loaded))
-                || (loaded.renderer_upload.as_ref()).is_some_and(|upload| !upload.is_finished()))
-        {
-            return Ok(None);
-        }
-        let Some(result) = self.loaded.take() else {
-            return Ok(None);
-        };
-        let mut loaded = result?;
-        let build_time = if let Some(time) = self.world_renderer_time.take() {
-            time
-        } else {
-            self.build_world_renderer(&mut loaded)?
-        };
-        // The worker may have finished during the build. Its join still reports errors.
-        if rest_done(&loaded) {
-            Ok(Some((loaded, build_time)))
-        } else {
-            self.world_renderer_time = Some(build_time);
+        if !self.world_resources_done() {
+            if self.menu.pending.is_none() || self.world_renderer_time.is_some() {
+                return Ok(None);
+            }
+            if let Some(Ok(loaded)) = &self.loaded
+                && (loaded.renderer_upload.as_ref()).is_some_and(|upload| !upload.is_finished())
+            {
+                return Ok(None);
+            }
+            let Some(mut loaded) = self.loaded.take().transpose()? else {
+                return Ok(None);
+            };
+            self.world_renderer_time = Some(self.build_world_renderer(&mut loaded)?);
             self.loaded = Some(Ok(loaded));
-            Ok(None)
+            // The worker may have finished during the build. Its join still reports errors.
+            if !self.world_resources_done() {
+                return Ok(None);
+            }
         }
+        self.loaded.take().transpose().map_err(Into::into)
     }
     /// The boot sound's volume. The sound is a Horizon extra; a fork without them boots silent.
     pub(super) fn boot_volume(&self) -> f32 {
@@ -693,11 +699,15 @@ impl Loading {
         Ok(renderer_at.elapsed())
     }
 
-    fn finish(
+    pub(super) fn finish(
         &mut self,
         mut loaded: Loaded,
-        renderer_time: Duration,
     ) -> Result<Option<Box<dyn GameApp<'static>>>> {
+        let renderer_time = if let Some(time) = self.world_renderer_time.take() {
+            time
+        } else {
+            self.build_world_renderer(&mut loaded)?
+        };
         let handoff_at = Instant::now();
         let mut options = self.options.take().ok_or("loading already finished")?;
         options.resources = loaded.root.clone();
@@ -843,7 +853,7 @@ impl ApplicationHandler for App {
                 match loading.poll_handoff() {
                     Ok(None) => Step::Waiting,
                     Err(e) => Step::Failed(e),
-                    Ok(Some((loaded, time))) => match loading.finish(loaded, time) {
+                    Ok(Some(loaded)) => match loading.finish(loaded) {
                         Ok(Some(game)) => Step::Ready(game),
                         Ok(None) => Step::Done,
                         Err(e) => Step::Failed(e),
