@@ -948,11 +948,15 @@ impl Game<'_> {
         if !self.settings.controller.trackpad_shortcuts
             || !self.settings.controller.enabled
             || !matches!(key, Home | End | PageUp | PageDown | Insert)
+            // A press that reached ordinary key handling still needs its release,
+            // even if the recipe search lost focus in the meantime.
+            || self.physical_keys.contains(&key)
             || self.title.is_some()
             || self.input_source.is_some()
             || self.dialog_open()
             || self.active_editor_overlay().is_some()
             || self.loading_overlay_preview_active()
+            || self.reload_overlay_shown()
             || self.pause
             || self.spectator()
             || self.player.is_none()

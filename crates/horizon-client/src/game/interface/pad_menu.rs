@@ -147,7 +147,7 @@ pub(super) struct MenuCursor {
     /// has it.
     pub(super) pos: Option<(f32, f32)>,
     /// The mouse moved in this inventory. A cursor left by a previous screen is not a target.
-    mouse_aimed: bool,
+    mouse_aimed: Option<u64>,
     last_poll: Option<Instant>,
     /// The stick moved the cursor last poll (it settles when let go).
     moving: bool,
@@ -702,7 +702,7 @@ impl Game<'_> {
         if !matches!(
             button,
             Button::LeftTrigger | Button::LeftBumper | Button::RightBumper
-        ) || !self.pad.menu.mouse_aimed
+        ) || self.pad.menu.mouse_aimed != Some(self.key_screen())
             || self.pad.menu.pos.is_some()
             || self.screen != Screen::Inventory
             || self.title.is_some()
@@ -1452,7 +1452,10 @@ impl Game<'_> {
     /// comes back. Called before the new screen's targets are read, so the
     /// focus is still the left screen's.
     pub(super) fn pad_remember_focus(&mut self, screen: u64) {
-        self.pad.menu.mouse_aimed = false;
+        // The new screen may already have received motion before this poll.
+        if self.pad.menu.mouse_aimed == Some(screen) {
+            self.pad.menu.mouse_aimed = None;
+        }
         self.pad.menu.left_screen = widgets::generation();
         let Some(focus) = self.pad.menu.focus else {
             return;
@@ -1611,7 +1614,7 @@ impl Game<'_> {
             let menu = &mut self.pad.menu;
             menu.keyboard = false;
             menu.slider_edit = false;
-            menu.mouse_aimed = false;
+            menu.mouse_aimed = None;
             menu.open_polls = 0;
             menu.pos = None;
             menu.repeat = None;

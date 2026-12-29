@@ -618,7 +618,7 @@ impl Game<'_> {
             }
             return;
         }
-        let activity = self.pad.activity.observe(&state, &self.settings.controller);
+        let mut activity = self.pad.activity.observe(&state, &self.settings.controller);
         for (i, (stick, deadzone)) in [
             (&mut state.left, self.settings.controller.move_deadzone),
             (&mut state.right, self.settings.controller.look_deadzone),
@@ -627,9 +627,14 @@ impl Game<'_> {
         .enumerate()
         {
             let held = self.pad_stick_held(i, *stick, deadzone);
+            let was_blocked = matches!(self.pad.blocked_sticks[i], StickBlock::Screen(_));
             if self.pad.blocked_sticks[i].blocks(*stick, held) || !self.pad_focused() {
                 *stick = [0.0; 2];
                 self.pad.peaks[i] = [0.0; 2];
+            } else if was_blocked && held {
+                // A fresh push can clear the block before Activity sees enough
+                // movement from its own last sample. Reclaim the pointer now.
+                activity = true;
             }
         }
         let edges = self.pad.edges.update(&state, threshold);

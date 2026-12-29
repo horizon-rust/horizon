@@ -462,7 +462,8 @@ impl Game<'_> {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 if self.pad.menu.real_pointer != Some(*position) {
-                    self.pad.menu.mouse_aimed = self.screen == Screen::Inventory;
+                    self.pad.menu.mouse_aimed =
+                        (self.screen == Screen::Inventory).then(|| self.key_screen());
                 }
                 self.pad.menu.real_pointer = Some(*position);
             }

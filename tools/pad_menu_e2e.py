@@ -90,6 +90,7 @@ Cases:
 - keyboard_closes_with_screen: dying with chat's keyboard up closes it: nothing is left over the death screen.
 - pointer_event_same_place: a pointer event at the place the mouse was already at keeps the pad's focus and pointer;
   the mouse moving still takes them, and a click lands where the mouse is.
+- inventory_fresh_push: take back the pointer after easing toward center with a small deadzone.
 - trackpad_shortcuts: hotbar wrap, recipe navigation and pointer ownership with trackpad keys.
 - mouse_slot_shortcuts: use the mouse to aim and controller shoulders to move and split stacks.
 - stick_trigger_click: a click on RT picks up the stack under the inventory crosshair.
@@ -4992,6 +4993,31 @@ def mouse_moves(game, x, y):
     time.sleep(SETTLE)
 
 
+def inventory_fresh_push(args, name):
+    """A low point can differ from Activity's last significant stick movement."""
+    def seed(home):
+        (home / 'horizon-controller.txt').write_text('mixedInput:true\nmoveDeadzone:0\n')
+
+    game = Game(args, name, world=True, seed=seed)
+    check = Check()
+    try:
+        game.ctl('command', 'gamemode survival')
+        game.ctl('pad', 'stick', 'left', 0.1, 0)
+        game.ctl('wait', 3)
+        game.pad('north')
+        game.wait_targets()
+        game.ctl('pad', 'stick', 'left', 0.025, 0)
+        game.ctl('wait', 3)
+        mouse_moves(game, 112, 84)
+        check(game.menu()['pointer'] is None, 'mouse did not take over')
+        game.ctl('pad', 'stick', 'left', 0.12, 0)
+        game.ctl('wait', 4)
+        check(game.menu()['pointer'] is not None, 'the first new push did not reclaim the pointer')
+    finally:
+        game.quit()
+    return check.failures
+
+
 def trackpad_shortcuts(args, name):
     """Replay the five key bindings without using the system mouse or keyboard."""
     def seed(home):
@@ -5523,6 +5549,7 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
          'inventory_mouse_to_stick': inventory_mouse_to_stick,
          'first_press_lands': first_press_lands, 'keyboard_leaves_with_pad': keyboard_leaves_with_pad,
          'keyboard_closes_with_screen': keyboard_closes_with_screen,
+         'inventory_fresh_push': inventory_fresh_push,
          'trackpad_shortcuts': trackpad_shortcuts,
          'mouse_slot_shortcuts': mouse_slot_shortcuts,
          'recipe_mouse_trigger': recipe_mouse_trigger, 'stick_trigger_click': stick_trigger_click,
