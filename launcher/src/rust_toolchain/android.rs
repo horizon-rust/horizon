@@ -174,16 +174,8 @@ exec "$tools/ld-musl-ARCH.so.1" --library-path "$root/lib:$tools" "$root/lib/rus
     -flavor gnu "$@"
 "#;
 
-/// What cargo downloads from: the crates, and the repositories of patched ones.
-const HOSTS: [&str; 4] = [
-    "index.crates.io",
-    "static.crates.io",
-    "crates.io",
-    "github.com",
-];
-
 /// A proxy on this phone for cargo, which can't look a host's address up: musl reads the name
-/// servers from a file that Android doesn't have. It takes connections to [`HOSTS`] alone, as any
+/// servers from a file that Android doesn't have. It takes connections to those hosts alone, as any
 /// app here could ask it, and passes them on as they are: cargo still checks the certificates.
 #[cfg(any(target_os = "android", test))]
 pub(super) fn relay() -> Option<String> {
@@ -220,7 +212,7 @@ fn tunnel(mut asked: std::net::TcpStream) -> std::io::Result<()> {
         .strip_prefix("CONNECT ")
         .and_then(|rest| rest.split(' ').next())
         .and_then(|target| target.strip_suffix(":443"))
-        .filter(|host| HOSTS.contains(host));
+        .filter(|host| horizon_addresses::CARGO_HOSTS.contains(host));
     let Some(host) = target else {
         return asked.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
     };
