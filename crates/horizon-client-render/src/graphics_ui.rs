@@ -92,13 +92,13 @@ impl Page {
         }
     }
     /// The page list, search headings and narrator all use this same title.
-    fn title(self, groups: &[(&str, Vec<Setting>)], s: &Settings) -> String {
+    fn title(self, groups: &[Group<Item>], s: &Settings) -> String {
         if self == Page::Advanced {
             let changed = DEFAULTS.with(|defaults| {
                 groups
                     .iter()
-                    .flat_map(|(_, rows)| rows)
-                    .filter(|r| r.item.advanced_changed(s, defaults))
+                    .flat_map(|group| &group.rows)
+                    .filter(|r| r.live && r.id.advanced_changed(s, defaults))
                     .count()
             });
             if changed > 0 {
@@ -1743,8 +1743,7 @@ impl Item {
             _ => None,
         }
     }
-    /// Count saved choices, including ones a driver cannot currently honour. A disabled
-    /// control can display Off or Auto for several different saved values.
+    /// Compare editable settings to their defaults before formatting their values.
     fn advanced_changed(self, s: &Settings, defaults: &Settings) -> bool {
         let (g, d) = (&s.horizon, &defaults.horizon);
         match self {
@@ -1761,9 +1760,6 @@ impl Item {
             Item::Horizon(H::LodDiskCache) => g.lod_disk_cache_mib != d.lod_disk_cache_mib,
             Item::Horizon(H::GraphicsApi) => g.api != d.api,
             Item::Horizon(H::TerrainPipeline) => g.terrain_pipeline != d.terrain_pipeline,
-            Item::Horizon(H::TranslucentBatching) => {
-                g.translucent_batching != d.translucent_batching
-            }
             _ => self.switch(s) != self.switch(defaults),
         }
     }
@@ -2182,18 +2178,8 @@ impl Screen for GraphicsScreen {
         ))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<Page, Item>> {
-        let sheet = |(page, groups): (Page, Vec<(&'static str, Vec<Setting>)>)| Sheet {
-            id: page,
-            name: page.title(&groups, s),
-            about: lang::get(page.about()),
-            // What the machine is doing is no setting of this screen: when the OS itself limits
-            // the machine, the page that sells power use says what, before the player blames a
-            // switch for it.
-            warning: (page == Page::Performance)
-                .then(os_limit)
-                .flatten()
-                .map(lang::get),
-            groups: groups
+        let sheet = |(page, groups): (Page, Vec<(&'static str, Vec<Setting>)>)| {
+            let groups: Vec<_> = groups
                 .into_iter()
                 .map(|(name, settings)| Group {
                     name,
@@ -2206,9 +2192,22 @@ impl Screen for GraphicsScreen {
                         })
                         .collect(),
                 })
-                .collect(),
-            listed: true,
-            heading: None,
+                .collect();
+            Sheet {
+                id: page,
+                name: page.title(&groups, s),
+                about: lang::get(page.about()),
+                // What the machine is doing is no setting of this screen: when the OS itself limits
+                // the machine, the page that sells power use says what, before the player blames a
+                // switch for it.
+                warning: (page == Page::Performance)
+                    .then(os_limit)
+                    .flatten()
+                    .map(lang::get),
+                groups,
+                listed: true,
+                heading: None,
+            }
         };
         rows()
             .into_iter()
@@ -2336,6 +2335,25 @@ mod tests {
         ui.set_focus(Some(Target::Row(item)));
     }
 
+    fn advanced_title(s: &Settings) -> String {
+        GraphicsScreen::default()
+            .sheets(s)
+            .into_iter()
+            .find(|page| page.id == Page::Advanced)
+            .unwrap()
+            .name
+    }
+
+    #[test]
+    fn advanced_counts_only_changes_the_player_can_edit() {
+        let mut s = Settings::default();
+        s.horizon.entity_culling_precheck = 0;
+        s.horizon.entity_culling = EntityCullingMode::Synchronous;
+        assert_eq!(advanced_title(&s), "Advanced");
+        s.horizon.entity_culling = EntityCullingMode::Asynchronous;
+        assert_eq!(advanced_title(&s), "Advanced: 1 changed");
+    }
+
     #[test]
     fn advanced_counts_saved_changes_and_opens_from_its_narrated_tab() {
         use crate::widgets;
@@ -2345,8 +2363,7 @@ mod tests {
         let size = (batch.width, batch.height);
         let upload = Item::Horizon(H::UploadBudget);
         assert!(!ui.listed(&s, size).iter().any(|(_, id)| *id == upload));
-        // A disabled precheck still counts. The mode on Performance does not.
-        s.horizon.entity_culling = EntityCullingMode::Synchronous;
+        s.horizon.entity_culling = EntityCullingMode::Asynchronous;
         let mut tab = |s: &Settings, expected: &str| {
             widgets::set_narrating(true);
             widgets::begin_screen(|| widgets::ScreenInfo::new("video", "Video"));
@@ -3419,6 +3436,9 @@ mod tests {
         focus_on(&mut ui, item);
         assert!(key(&mut ui, &mut s, K::Enter).is_empty());
         assert!(s.horizon.translucent_batching);
+        s.horizon.translucent_batching = false;
+        assert_eq!(advanced_title(&s), "Advanced");
+        s.horizon.translucent_batching = true;
         // Where it can, a click switches it and keeps the preset.
         crate::graphics::offer_translucent_batching(true);
         assert_eq!(item.label(&s, &NONE).plain(), "Translucent Batching: On");
@@ -3469,6 +3489,7 @@ mod tests {
             crate::graphics::offer_gpu_culling(offer);
             assert!(offer.reason().is_some());
             assert_eq!(item.blocked(&s, &NONE), offer.reason());
+            assert_eq!(advanced_title(&s), "Advanced");
             assert_eq!(item.label(&s, &NONE).plain(), "GPU Culling: Off");
             let mut ui = ui();
             let r = row(&mut ui, &s, item);
