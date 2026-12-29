@@ -142,8 +142,13 @@ unsafe fn add_full_volume_16_inner(
     assert!(offsets.len() >= size_y && fades.len() >= size_y);
     assert!(x_dx.len() >= size_x && x_fade.len() >= size_x);
     assert!(z_cell.len() >= size_z && z_dz.len() >= size_z && z_fade.len() >= size_z);
-    assert!(buffer.len() >= size_x * size_z * size_y);
-    assert!(xy_perm.len() >= size_x * size_y);
+    let xy_len = size_x.checked_mul(size_y).expect("xy_perm length overflow");
+    let buf_len = size_x
+        .checked_mul(size_z)
+        .and_then(|v| v.checked_mul(size_y))
+        .expect("volume buffer length overflow");
+    assert!(buffer.len() >= buf_len);
+    assert!(xy_perm.len() >= xy_len);
     let y_vec_end = (size_y / 16) * 16;
     let rem = size_y - y_vec_end;
     let tail_start = size_y - 16;
@@ -309,7 +314,8 @@ unsafe fn add_masked_x_slice_16_inner(
     assert!((16..=64).contains(&size_y));
     assert!(offsets.len() >= size_y && fades.len() >= size_y && xy_perm.len() >= size_y);
     assert!(z_cell.len() >= size_z && z_dz.len() >= size_z && z_fade.len() >= size_z);
-    assert!(needed_x.len() >= size_z && buffer.len() >= size_z * size_y);
+    let buf_len = size_z.checked_mul(size_y).expect("masked buffer length overflow");
+    assert!(needed_x.len() >= size_z && buffer.len() >= buf_len);
 
     let tail_start = size_y - 16;
     // SAFETY: Caller verified AVX-512F + BW + VBMI and explicit bounds above.
@@ -446,7 +452,8 @@ unsafe fn add_surface_2d_16_inner(
 ) -> usize {
     assert!(x_dx.len() >= size_x && x_fade.len() >= size_x && xy_rows.len() >= size_x);
     assert!(z_cell.len() >= size_z && z_dz.len() >= size_z && z_fade.len() >= size_z);
-    assert!(buffer.len() >= size_x * size_z);
+    let buf_len = size_x.checked_mul(size_z).expect("surface buffer length overflow");
+    assert!(buffer.len() >= buf_len);
     let x_vec_end = (size_x / 16) * 16;
     if x_vec_end == 0 {
         return 0;
