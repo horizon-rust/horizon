@@ -639,7 +639,25 @@ impl shell::Screen for ShaderScreen {
     /// The rows read the packs, the pick, its options, the Shadow Cache and the loading state.
     fn stamp(&self, s: &Settings) -> u64 {
         let packs: Vec<_> = (s.shader_packs.iter())
-            .map(|p| (&p.key, &p.title, &p.values, p.options.len(), p.pages.len()))
+            .map(|p| {
+                let profiles: Vec<_> = p
+                    .profiles
+                    .iter()
+                    .map(|q| {
+                        let vals: Vec<_> =
+                            q.values.iter().map(|&(i, v)| (i, v.to_bits())).collect();
+                        (&q.id, &q.name, vals)
+                    })
+                    .collect();
+                (
+                    &p.key,
+                    &p.title,
+                    &p.values,
+                    p.options.len(),
+                    p.pages.len(),
+                    profiles,
+                )
+            })
             .collect();
         let options = (s.shader_options.as_ref()).map(|o| (&o.pack, &o.chosen, o.changed));
         let h = &s.horizon;

@@ -352,12 +352,26 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 ## Changelog
 
 - 2026-12-29: API 0.2 (addition; an older 0.2 build refuses a pack that uses it): optional `[[profiles]]` entries
-  declare named presets (`id`, `name`, `values = { option_id = value, ... }`) for a shared nonempty subset of
-  `[[options]]`. Every profile must declare the same option IDs with unique IDs, nonempty names, typed in-range/on-step
-  values, and distinct canonical value sets. The shader settings screen shows a Profile selector on the first General
-  screen (alongside Reset, with or without `[[pages]]`), derives the active preset or `Custom` from current values
-  including pending edits, and applies only the preset's managed keys as one pending edit. Packs without `[[profiles]]`
-  keep their UI, defaults, and shader inputs unchanged.
+  declare up to 64 named presets (`id`, `name`, `values = { option_id = value, ... }`) for a shared nonempty subset of
+  `[[options]]`. Each profile `id` must start with a letter, use only letters, digits or `_`, be at most 64 characters
+  long, and not start with `horizon_`. Every profile must declare the same option IDs with unique IDs, nonempty names,
+  typed in-range/on-step values (float literals rounding to a valid `f32` slider stop are accepted), and distinct
+  canonical value sets. The shader settings screen shows a Profile selector on the first General screen (alongside
+  Reset, with or without `[[pages]]`), derives the active preset or `Custom` from current values including pending
+  edits, and applies only the preset's managed keys as one pending edit. Packs without `[[profiles]]` keep their UI,
+  defaults, and shader inputs unchanged. Example:
+
+  ```toml
+  [[profiles]]
+  id = "balanced"
+  name = "Balanced"
+  values = { bloom = true, samples = 8 }
+
+  [[profiles]]
+  id = "fast"
+  name = "Fast"
+  values = { bloom = false, samples = 4 }
+  ```
 - 2026-12-22: API 0.2 (addition, experimental; an older 0.2 build refuses a pack that uses it): a `[[textures]]` entry
   may list block sprites instead of naming a PNG: `sprites = ["block/ice", "block/slime_block"]` makes a
   `texture_2d_array<f32>` (with its `<id>_sampler`) whose layer i is the i-th name's sprite in the active resource

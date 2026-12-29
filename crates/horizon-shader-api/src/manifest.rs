@@ -2497,7 +2497,13 @@ fn check_profiles(
             }
             Some(_) => {}
         }
-        if profiles[..at].iter().any(|p| p.values == entries) {
+        if profiles[..at].iter().any(|p| {
+            p.values.len() == entries.len()
+                && p.values
+                    .iter()
+                    .zip(&entries)
+                    .all(|(&(ai, av), &(bi, bv))| ai == bi && options[ai].kind.values_equal(av, bv))
+        }) {
             return Err(fail("duplicates another profile's values".into()));
         }
         profiles.push(OptionProfile {
@@ -2536,21 +2542,14 @@ fn check_profile_value(kind: &OptionKind, value: &toml::Value) -> Result<f64, St
                 return Err("expected a finite number".into());
             }
             let v = f as f32;
-            if !v.is_finite() || !(min..=max).contains(&v) {
-                return Err(format!("{f} is not in [{min}, {max}]"));
+            if !v.is_finite() || float_grid_stop(v, min, max, step).is_none() {
+                return Err(if (min..=max).contains(&v) && v.is_finite() {
+                    format!("{f} is not a step of {step} from {min}")
+                } else {
+                    format!("{f} is not in [{min}, {max}]")
+                });
             }
-            let (min_d, max_d, step_d) = (f64::from(min), f64::from(max), f64::from(step));
-            let snapped = if v == max {
-                max
-            } else {
-                let steps = (f64::from(v) - min_d) / step_d;
-                let n = steps.round();
-                if n < 0.0 || (steps - n).abs() > 1e-4 {
-                    return Err(format!("{f} is not a step of {step} from {min}"));
-                }
-                (min_d + n * step_d).min(max_d) as f32
-            };
-            f64::from(snapped)
+            f64::from(v)
         }
         OptionKind::Choice { ref values, .. } => {
             let s = value.as_str().ok_or("expected one of the choice strings")?;
@@ -2843,4 +2842,50 @@ impl OptionKind {
             OptionKind::Choice { default, .. } => f64::from(default),
         }
     }
+
+    /// Whether two pipeline constants represent the same valid option value, matching float
+    /// literals and slider grid stops that round to the same `f32` stop (within 2 ULPs) while
+    /// keeping genuinely off-step values distinct.
+    pub fn values_equal(&self, a: f64, b: f64) -> bool {
+        match *self {
+            OptionKind::Bool { .. } => (a != 0.0) == (b != 0.0),
+            OptionKind::Float { min, max, step, .. } => {
+                let (a, b) = (a as f32, b as f32);
+                if !a.is_finite() || !b.is_finite() {
+                    return false;
+                }
+                if a == b {
+                    return true;
+                }
+                match (
+                    float_grid_stop(a, min, max, step),
+                    float_grid_stop(b, min, max, step),
+                ) {
+                    (Some(sa), Some(sb)) => sa == sb,
+                    _ => false,
+                }
+            }
+            OptionKind::Int { .. } | OptionKind::Choice { .. } => a.round() == b.round(),
+        }
+    }
+}
+
+/// Returns the snapped `f32` slider stop for `v` when it lies in `[min, max]` and rounds to a
+/// valid step of `step` from `min` (or equals `max`), tolerating up to 2 `f32` ULPs from
+/// decimal-to-binary32 rounding (such as `0.9` vs `9 * 0.1_f32` and `100.01` with `step = 0.01`).
+fn float_grid_stop(v: f32, min: f32, max: f32, step: f32) -> Option<f32> {
+    if !v.is_finite() || !(min..=max).contains(&v) {
+        return None;
+    }
+    if v == max {
+        return Some(max);
+    }
+    let (min_d, max_d, step_d) = (f64::from(min), f64::from(max), f64::from(step));
+    let n = ((f64::from(v) - min_d) / step_d).round();
+    if n < 0.0 {
+        return None;
+    }
+    let snapped = (min_d + n * step_d).min(max_d) as f32;
+    let tol = f64::from(v.abs().max(snapped.abs())) * f64::from(f32::EPSILON) * 2.0;
+    (snapped == v || (f64::from(v) - f64::from(snapped)).abs() <= tol).then_some(snapped)
 }

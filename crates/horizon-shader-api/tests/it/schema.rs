@@ -794,6 +794,45 @@ fn reads_profiles_and_refuses_invalid_definitions() {
     assert_eq!(m.profiles[2].values[2], (2, 0.0));
     assert!(Manifest::parse(base).unwrap().profiles.is_empty());
 
+    // Float literals that round to a valid f32 slider stop must pass (e.g. 100.01 in 100..=101
+    // step 0.01, and 0.9 in 0..=1 step 0.1), while genuinely off-step values stay rejected.
+    let fp_base = "schema = 1\nid = \"fp\"\nname = \"FP\"\nversion = \"1\"\napi = \"0.2\"\n\
+                   [[post]]\nfile = \"p.wgsl\"\n\
+                   [[options]]\nid = \"bias\"\nname = \"Bias\"\ntype = \"float\"\ndefault = 100.0\nmin = 100.0\nmax = 101.0\nstep = 0.01\n\
+                   [[options]]\nid = \"ratio\"\nname = \"Ratio\"\ntype = \"float\"\ndefault = 0.9\nmin = 0.0\nmax = 1.0\nstep = 0.1\n";
+    let fp_ok = format!(
+        "{fp_base}[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = 100.01, ratio = 0.9 }}\n"
+    );
+    let fp_m = Manifest::parse(&fp_ok).unwrap();
+    assert_eq!(fp_m.profiles[0].values[0].1, f64::from(100.01_f32));
+    assert_eq!(fp_m.profiles[0].values[1].1, f64::from(0.9_f32));
+    assert!(fp_m.options[1].kind.values_equal(
+        fp_m.options[1].kind.default_constant(),
+        fp_m.profiles[0].values[1].1
+    ));
+    assert!(fp_m.options[1].kind.values_equal(
+        f64::from((9.0_f64 * f64::from(0.1_f32)) as f32),
+        fp_m.profiles[0].values[1].1
+    ));
+    assert!(
+        !fp_m.options[1]
+            .kind
+            .values_equal(0.85, fp_m.profiles[0].values[1].1)
+    );
+    assert!(
+        refused(&format!(
+            "{fp_base}[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = 100.015, ratio = 0.9 }}\n"
+        ))
+        .contains("not a step of")
+    );
+    assert!(
+        refused(&format!(
+            "{fp_base}[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = 100.01, ratio = 0.9 }}\n\
+             [[profiles]]\nid = \"b\"\nname = \"B\"\nvalues = {{ bias = 100.01, ratio = 0.90000004 }}\n"
+        ))
+        .contains("duplicates another profile's values")
+    );
+
     let cases = [
         (
             "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = true }\n\

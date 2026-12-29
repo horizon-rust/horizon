@@ -833,4 +833,11 @@ fn native_profiles_show_on_general_cycle_preserve_unrelated_and_round_trip() {
             .flat_map(|sh| &sh.groups[0].rows)
             .all(|r| r.id != Item::Profile)
     );
+
+    // Changing only profile metadata must invalidate the row cache stamp.
+    let mut s = profiled_horizon_pack(false);
+    let screen = ShaderScreen::default();
+    let before = screen.stamp(&s);
+    s.shader_packs[0].profiles[0].name = "Standard".into();
+    assert_ne!(screen.stamp(&s), before);
 }

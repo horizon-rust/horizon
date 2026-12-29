@@ -119,11 +119,7 @@ impl Entry {
 }
 
 fn profile_value_matches(kind: &OptionKind, got: f64, want: f64) -> bool {
-    match kind {
-        OptionKind::Bool { .. } => (got != 0.0) == (want != 0.0),
-        OptionKind::Float { .. } => got as f32 == want as f32,
-        OptionKind::Int { .. } | OptionKind::Choice { .. } => got.round() == want.round(),
-    }
+    kind.values_equal(got, want)
 }
 
 /// The packs the Shader Packs page lists: those in `dir` ([`scan`]) and the built-in ones, but
