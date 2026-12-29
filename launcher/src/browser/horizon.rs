@@ -117,6 +117,20 @@ pub fn is_native_mod(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// What code the registry's project `id` brings, by the index already read (never the network):
+/// `native`, `wasm`, or None for content alone. Android's game runs neither yet.
+pub fn code(id: &str) -> Option<&'static str> {
+    let index = known_index()?;
+    let project = index.project(id)?;
+    match project.kind {
+        index::Kind::NativeMod => Some("native"),
+        index::Kind::Mod => (project.versions.iter())
+            .any(|v| v.wasm.is_some())
+            .then_some("wasm"),
+        _ => None,
+    }
+}
+
 /// How many of the registry's projects this Horizon left out because none of their versions
 /// passes the index's rules (mods published for the earlier mod system), by the index already
 /// read (never the network): None when no index was read.
@@ -1535,6 +1549,11 @@ impl<'a> InstallPlanner<'a> {
         let (Some(newest), true) = (first, self.downloads.is_some()) else {
             return Ok(first);
         };
+        // The app's game has no published SDK to compare a mod with, so its compile on the phone
+        // tells; a mod that fails there is left out of the build.
+        if cfg!(target_os = "android") && build.is_none_or(|build| build.sdk_id().is_none()) {
+            return Ok(first);
+        }
         let build = build.ok_or_else(|| fit::not_checked(p))?;
         if let Some(v) = installed.filter(|v| offered.contains(v)) {
             let verdict = fit::fits(p, v, build, || self.checked_file(p, v))?;

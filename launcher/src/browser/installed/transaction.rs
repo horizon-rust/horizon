@@ -114,7 +114,11 @@ pub(in crate::browser) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     return move_new_windows(from, to);
-    #[cfg(not(windows))]
+    // Android refuses hard links to every app. The folders are the app's own, under the game-home
+    // lock, so a look before the rename is enough.
+    #[cfg(target_os = "android")]
+    return vacant(to).and_then(|()| fs::rename(from, to));
+    #[cfg(not(any(windows, target_os = "android")))]
     claim_move(from, to)
 }
 
