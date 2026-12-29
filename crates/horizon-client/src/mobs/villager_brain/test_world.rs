@@ -357,6 +357,22 @@ impl Fixture {
         self.world.set(x, y, z, state).unwrap();
     }
 
+    /// The fixture's block facts with `block` as a mod's: its id `name` and its block classes.
+    pub fn facts_as(&self, block: &str, name: &str, classes: &[&str]) -> crate::blocks::BlockFacts {
+        let state = self.shared.registry.default_state(block).unwrap();
+        let mut states = self.shared.facts.states.iter().cloned().collect::<Vec<_>>();
+        states[state.0 as usize].name = name.into();
+        states[state.0 as usize].classes = classes.iter().map(|c| Arc::from(*c)).collect();
+        crate::blocks::BlockFacts {
+            states: states.into(),
+            air: self.shared.facts.air,
+            woods: Default::default(),
+            sign_texts: Default::default(),
+            experience: Default::default(),
+            contacts: Default::default(),
+        }
+    }
+
     pub fn build_cell(&mut self, cx: i32, cz: i32) {
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             for y in [64, 65] {
