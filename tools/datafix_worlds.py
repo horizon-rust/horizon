@@ -417,7 +417,7 @@ def failed(lines):
     # asynchronous log noise on slow hosts, not a failed scene command; the
     # legacy builder excludes it the same way (datafix_scene_12.FINE).
     return [l for l in lines if "can't keep up" not in l.lower()
-            and re.search(r'(Unknown|Expected|Incorrect|Invalid|Could not|Unable|Failed|That block|'
+            and re.search(r'(Unknown|Expected|Incorrect|Invalid|Could not|Unable|Failed|That block|No entity was found|'
                           r'error|Malformed|Can\'t)', l, re.I)]
 
 
@@ -507,10 +507,21 @@ class Bot:
             return False
 
     def idle(self):
+        # The pre-1.17 scene visits the End and Nether over 35 seconds. Echo
+        # the play keep-alive or the server kicks the bot before the second tp.
+        keep_alive = {
+            404: (0x21, 0x0E),  # 1.13.2
+            498: (0x20, 0x0F),  # 1.14.4
+            578: (0x21, 0x0F),  # 1.15.2
+            736: (0x20, 0x10),  # 1.16.1
+            754: (0x1F, 0x10),  # 1.16.5
+        }.get(self.protocol)
         self.sock.settimeout(1.0)
         while not self.stop.is_set():
             try:
-                self.receive()
+                pid, data = self.receive()
+                if keep_alive and pid == keep_alive[0]:
+                    self.send(keep_alive[1], data)
             except socket.timeout:
                 continue
             except (EOFError, OSError):
@@ -600,6 +611,25 @@ def build_scene(server, run, Bot, port, protocol, props, era, data_version):
     return bot
 
 
+def check_debug_spawn(world):
+    """1.13.2's debug generator must leave a complete spawn area before scene commands."""
+    import anvil_dump
+
+    data = anvil_dump.read_dat(str(world / 'level.dat'))['Data']
+    if data['DataVersion'] != 1631 or data['generatorName'] != 'debug_all_block_states':
+        raise ValueError(f'{world}: expected a 1.13.2 debug level')
+    # The server loads 25 by 25 full chunks around (0,0), surrounded by
+    # unfinished generation stages. A protochunk cannot substitute for one.
+    missing = {(x, z) for x in range(-12, 13) for z in range(-12, 13)}
+    for path in (world / 'region').glob('*.mca'):
+        for chunk in anvil_dump.region_chunks(str(path)).values():
+            level = chunk['Level']
+            if chunk['DataVersion'] == 1631 and level['Status'] in ('fullchunk', 'postprocessed'):
+                missing.discard((level['xPos'], level['zPos']))
+    if missing:
+        raise ValueError(f'{world}: missing {len(missing)} full debug spawn chunks, including {min(missing)}')
+
+
 def build(name):
     # Older protocols probe the spawn and the available items into module
     # globals. 1.12.2 relies on the defaults; build_flat sets its own origin.
@@ -615,8 +645,16 @@ def build(name):
     work = LOCAL / 'gen' / name
     if work.exists():
         shutil.rmtree(work)
+    runtime = java(version)
+    if name == '1.13.2-debug':
+        # First generation leaves moving pistons without block entities. In
+        # 1.13.2 the temporary protochunk save then throws, but the subsequent
+        # full chunk save works. Check that save and reopen the same level
+        # before running any commands, including the checked save-all flush.
+        Server(work, jar, lab.free_port(), java=runtime, props_override=props).stop()
+        check_debug_spawn(work / 'world')
     port = lab.free_port()
-    server = Server(work, jar, port, scene.experiments(data_version), java(version), props)
+    server = Server(work, jar, port, scene.experiments(data_version), runtime, props)
     problems = []
 
     def run(command):
