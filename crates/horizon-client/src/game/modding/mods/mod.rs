@@ -2178,6 +2178,7 @@ impl Game<'_> {
             .borrow_mut()
             .retire_disabled(&disabled);
         self.close_udp_sockets_of_disabled(&disabled);
+        self.native_lifecycle.websocket.retire_disabled(&disabled);
         self.mods.apply_code_switches(&disabled);
     }
 }
