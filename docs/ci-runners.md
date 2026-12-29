@@ -224,8 +224,8 @@ matches main's disk, judged by content, uncommitted files included (`source_mtim
 
 The session also mounts `verify-lint`'s disk (`-verify-lint-own`, never saved), and the wrapper points `cargo clippy` at
 it, with the settings that job builds with. The two disks share one checkout, so a file gets main's date back only when
-both saw that content, at the older of their two dates. A build script that declares no `rerun-if-changed` needs the
-exact date and would rebuild, so give each one that line. Clippy also checks all workspace crates again when its arguments
+both saw that content, at the newer of their two dates. A build script that declares no `rerun-if-changed` needs the
+exact date and would rebuild, so give each one that line. A clippy disk without its record of dates is emptied. Clippy also checks all workspace crates again when its arguments
 differ, so `verify-lint` and `pr_ready.py` run the same command.
 
 For `test`, `check`, `clippy` and `--example` builds without `--no-default-features`, the wrapper turns on Cargo's

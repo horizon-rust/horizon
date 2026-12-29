@@ -101,7 +101,9 @@ jobs:
           # Main's dates, before build_folder.sh replaces them with this ref's: the `cargo` wrapper below restores them
           # once more over the tree the CLI syncs, which dates every file that differs from this ref now.
           cp ~/horizon-target/source-mtimes-v1.json ~/.testbox-main-mtimes.json 2>/dev/null || true
-          cp ~/horizon-lint-target/source-mtimes-v1.json ~/.testbox-lint-mtimes.json 2>/dev/null || true
+          # Without its record of what it was built from, the clippy folder could pass old code as current: emptied.
+          cp ~/horizon-lint-target/source-mtimes-v1.json ~/.testbox-lint-mtimes.json 2>/dev/null \
+            || find ~/horizon-lint-target -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           cp tools/ci/source_mtimes.py ~/.testbox-source-mtimes.py
           tools/ci/build_folder.sh ~/horizon-target
           git update-index -q --refresh
@@ -172,8 +174,17 @@ jobs:
               # 10 s with this, 2026-12-29). Unstable, so with the bootstrap switch. Not with --no-default-features:
               # another member's default features would come back and nothing would check the server build. Not for
               # other builds either, whose features stay as release builds have them.
-              subcommand=$1
-              [[ "$subcommand" != +* ]] || subcommand=$2
+              # The first word that is no option (`cargo +stable -v --config x clippy`).
+              subcommand=
+              value=
+              for word in "$@"; do
+                if [ -n "$value" ]; then value=; continue; fi
+                case $word in
+                  --config | --color | -Z | -C) value=1 ;;
+                  +* | -*) ;;
+                  *) subcommand=$word; break ;;
+                esac
+              done
               if [[ " $* " != *" --no-default-features "* ]] \
                 && [[ "$subcommand" =~ ^(test|check|clippy)$ || " $* " == *" --example "* ]]; then
                 export RUSTC_BOOTSTRAP=1 CARGO_UNSTABLE_FEATURE_UNIFICATION=true \
@@ -184,7 +195,9 @@ jobs:
                 # A folder of its own, so that pr_ready.py can build the launcher beside the workspace.
                 export CARGO_TARGET_DIR="$HOME/horizon-launcher-target"
               elif [ "$subcommand" = clippy ]; then
-                export CARGO_TARGET_DIR="$HOME/horizon-lint-target" CARGO_INCREMENTAL=1 RUSTFLAGS=-Zthreads=8
+                export CARGO_TARGET_DIR="$HOME/horizon-lint-target" CARGO_INCREMENTAL=1
+                # After the caller's own (`RUSTFLAGS="-D warnings"`); without any, just what verify-lint built with.
+                export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Zthreads=8"
                 if [[ " $* " == *" --timings "* ]]; then
                   # pr_ready.py looks for the report where `cargo metadata` says, the other folder.
                   status=0

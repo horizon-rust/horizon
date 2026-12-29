@@ -3,8 +3,8 @@
 mod executable_link;
 
 fn main() {
-    // With no input declared, Cargo reruns this when the package's newest file date differs at all, even an older one
-    // (testbox.yml gives files the older of two build folders' dates).
+    // With no input declared, Cargo reruns this when the package's newest file date differs at all
+    // (testbox.yml gives files the newer of two build folders' dates).
     println!("cargo:rerun-if-changed=build.rs");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

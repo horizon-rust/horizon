@@ -90,11 +90,12 @@ def checkout_attributes(root, paths):
 
 
 def agreed(snapshots):
-    """The entries every snapshot holds with the same identity, each at its oldest date: a date that one target's
-    build folder can keep and no other takes for a change. A file they disagree on is left out, so it is dated now."""
+    """The entries every snapshot holds with the same identity, each at its newest date: a folder may hold builds
+    from other content (another feature selection's), made before the date it recorded, which an older date would
+    pass off as current. A newer one only rebuilds. A file they disagree on is left out, so it is dated now."""
     previous, *others = [load(snapshot) for snapshot in snapshots]
     for other in others:
-        previous = {name: [old[0], min(old[1], other[name][1])] for name, old in previous.items()
+        previous = {name: [old[0], max(old[1], other[name][1])] for name, old in previous.items()
                     if name in other and other[name][0] == old[0]}
     return previous
 
@@ -165,6 +166,6 @@ if __name__ == "__main__":
     parser.add_argument("--worktree", action="store_true",
                         help="judge the files as they are now, not HEAD's (testbox.yml: a session's synced tree)")
     parser.add_argument("--also", type=Path, action="append", default=[],
-                        help="another target's snapshot: only dates both agree on are restored (testbox.yml)")
+                        help="another target's snapshot: only content both agree on gets a date back (testbox.yml)")
     args = parser.parse_args()
     restore_and_snapshot(Path.cwd(), args.snapshot, args.worktree, args.also)
