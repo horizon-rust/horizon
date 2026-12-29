@@ -216,6 +216,13 @@ impl Pending {
         self.trim(limit);
     }
 
+    fn discard(&mut self, key: (i32, i32)) {
+        if let Some((_, bytes)) = self.chunks.remove(&key) {
+            self.bytes -= bytes;
+            self.order.retain(|&at| at != key);
+        }
+    }
+
     fn trim(&mut self, limit: usize) {
         while self.bytes > limit * size_of::<[Column; 256]>() {
             self.pop_front().expect("pending chunk");
@@ -228,6 +235,12 @@ impl Pending {
         self.bytes -= bytes;
         Some((key, columns))
     }
+}
+
+enum Source {
+    Observed,
+    Buffered,
+    Bobby { kept: bool },
 }
 
 /// A saved full chunk with its stored light, or `None` (`save::decode_lit`
@@ -429,7 +442,7 @@ impl ServerTerrain {
         let columns = summarize(&chunk, &bobby.kinds);
         // A seedless cache cannot be changed until the server has accepted it.
         if !self.validation_pending.load(Ordering::Acquire)
-            && let Err(e) = self.write((x, z), &columns, Some(kept))
+            && let Err(e) = self.write((x, z), &columns, Source::Bobby { kept })
         {
             self.warn_once(&e);
         }
@@ -462,49 +475,42 @@ impl ServerTerrain {
             }
             old
         });
-        let pending = self.validation_pending.load(Ordering::Acquire);
-        if self.validate_cache
-            && pending
-            && let Some(old) = &old
-        {
-            let Some(matches) = compare_columns(old, columns) else {
-                return self.buffer(key, columns);
-            };
-            let decision = {
-                let mut state = self.state.lock().unwrap();
-                state.evidence.entry(key).or_insert(matches);
-                (
-                    state.evidence.len(),
-                    state.evidence.values().filter(|matches| !**matches).count(),
-                )
-            };
-            if decision.0 >= VALIDATION_CHUNKS {
-                if decision.1 >= MISMATCHING_CHUNKS {
-                    self.invalidate_cache();
-                    return Ok(());
-                }
-                self.validation_pending.store(false, Ordering::Release);
-                self.validation_accepted.store(true, Ordering::Release);
-            }
-        }
-        if self.validate_cache && self.validation_pending.load(Ordering::Acquire) {
-            return self.buffer(key, columns);
-        }
-        if pending {
-            self.flush_pending()?;
-        }
-        if old.is_some_and(|old| *old == **columns) {
+        let mut state = self.state.lock().unwrap();
+        if self.invalidated() {
             return Ok(());
         }
-        self.write(key, columns, None)
-    }
-
-    fn buffer(&self, key: (i32, i32), columns: &Columns) -> std::io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        if !self.invalidated() && self.validation_pending.load(Ordering::Acquire) {
-            state.pending.insert(key, columns, chunk_limit());
+        let validating = self.validation_pending.load(Ordering::Acquire);
+        if validating {
+            if let Some(matches) = old.as_ref().and_then(|old| compare_columns(old, columns)) {
+                state.evidence.entry(key).or_insert(matches);
+            }
+            if state.evidence.len() < VALIDATION_CHUNKS {
+                state.pending.insert(key, columns, chunk_limit());
+                return Ok(());
+            }
+            if state.evidence.values().filter(|matches| !**matches).count() >= MISMATCHING_CHUNKS {
+                drop(state);
+                self.invalidate_cache();
+                return Ok(());
+            }
+            self.validation_pending.store(false, Ordering::Release);
+            self.validation_accepted.store(true, Ordering::Release);
         }
-        Ok(())
+        // Cancel even an in-flight flush of this key, including when the latest
+        // observation restores the original on-disk value. Compare against what
+        // is resident *now*: a flush may have completed while we were sampling.
+        state.pending.discard(key);
+        let current = state.chunks.get(&key).cloned().flatten();
+        drop(state);
+        let result = if current.as_ref() == Some(columns) {
+            Ok(())
+        } else {
+            self.write(key, columns, Source::Observed)
+        };
+        if validating {
+            return result.and(self.flush_pending());
+        }
+        result
     }
 
     /// The coordinator drains details even when no new chunks arrive.
@@ -520,17 +526,21 @@ impl ServerTerrain {
     }
 
     fn flush_pending(&self) -> std::io::Result<()> {
-        let mut pending = {
-            let mut state = self.state.lock().unwrap();
-            if self.invalidated() || self.validation_pending.load(Ordering::Acquire) {
-                return Ok(());
+        let mut result = Ok(());
+        loop {
+            let (key, columns) = {
+                let state = self.state.lock().unwrap();
+                let Some(&key) = state.pending.order.front() else {
+                    return result;
+                };
+                (key, state.pending.chunks[&key].0.clone())
+            };
+            // Compress outside the state lock. A bad region must not prevent
+            // the rest of the queue from reaching disk.
+            if let Err(error) = self.write(key, &columns, Source::Buffered) {
+                result = result.and(Err(error));
             }
-            std::mem::take(&mut state.pending)
-        };
-        while let Some((key, columns)) = pending.pop_front() {
-            self.write(key, &columns, None)?;
         }
-        Ok(())
     }
 
     fn invalidate_cache(&self) {
@@ -552,19 +562,13 @@ impl ServerTerrain {
         }
     }
 
-    /// `kept`: whether the chunk's record was in the folder before; the
-    /// columns aren't written over one another thread kept meanwhile.
-    fn write(
-        &self,
-        (x, z): (i32, i32),
-        columns: &Columns,
-        kept: Option<bool>,
-    ) -> std::io::Result<()> {
+    /// Bobby imports never overwrite records another thread kept meanwhile.
+    fn write(&self, (x, z): (i32, i32), columns: &Columns, source: Source) -> std::io::Result<()> {
         let root = NamedTag {
             name: "".into(),
             tag: encode(x, z, columns),
         };
-        let record = ChunkRecord::from_nbt(&root, Compression::Zlib, now(), Limits::default())?;
+        let record = ChunkRecord::from_nbt(&root, Compression::Zlib, now(), Limits::default());
         let mut state = self.state.lock().unwrap();
         if self.invalidated() {
             return Ok(());
@@ -573,8 +577,17 @@ impl ServerTerrain {
             state.pending.insert((x, z), columns, chunk_limit());
             return Ok(());
         }
+        if matches!(source, Source::Buffered) {
+            // After acceptance there are no more insertions. If a newer store
+            // or a budget trim removed our entry while we encoded it, skip it.
+            if state.pending.order.front() != Some(&(x, z)) {
+                return Ok(());
+            }
+            state.pending.pop_front();
+        }
+        let record = record?;
         let key = (x >> 5, z >> 5);
-        if let Some(kept) = kept
+        if let Source::Bobby { kept } = source
             && (matches!(state.chunks.get(&(x, z)), Some(Some(_)))
                 || (!kept
                     && region(&mut state.regions, &self.dir, key)
@@ -1329,6 +1342,46 @@ mod tests {
         assert_eq!(reopened.chunk(12, 0), Some(original));
         drop(reopened);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn new_observation_wins_while_a_buffered_chunk_is_being_encoded() {
+        let dir = scratch("server-terrain-flush-race");
+        let terrain = ServerTerrain::new(dir.clone());
+        let stale = columns();
+        let newer = different_columns();
+        // Pause the flusher after taking its snapshot, then evict the new
+        // observation from memory to exercise the durable ordering guarantee.
+        terrain
+            .state
+            .lock()
+            .unwrap()
+            .pending
+            .insert((3, 0), &stale, 1);
+        terrain.store((3, 0), &newer).unwrap();
+        terrain.state.lock().unwrap().chunks.clear();
+        terrain.write((3, 0), &stale, Source::Buffered).unwrap();
+        drop(terrain);
+        assert_eq!(ServerTerrain::new(dir.clone()).chunk(3, 0), Some(newer));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_region_does_not_discard_later_pending_chunks() {
+        let dir = scratch("server-terrain-flush-error");
+        let original = columns();
+        store_four(&ServerTerrain::new(dir.clone()), &original);
+        let terrain = ServerTerrain::with_bobby_and_validation(dir.clone(), None, true);
+        std::fs::create_dir(region_path(&dir, (1, 0))).unwrap();
+        terrain.store((32, 0), &original).unwrap();
+        terrain.store((64, 0), &original).unwrap();
+        for x in 0..3 {
+            terrain.store((x, 0), &original).unwrap();
+        }
+        assert!(terrain.store((3, 0), &original).is_err());
+        drop(terrain);
+        assert_eq!(ServerTerrain::new(dir.clone()).chunk(64, 0), Some(original));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
