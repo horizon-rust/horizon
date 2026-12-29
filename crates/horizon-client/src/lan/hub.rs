@@ -4305,7 +4305,7 @@ impl Hub {
     /// keep their order. The far ring's chunks the level doesn't hold go as
     /// the save's readers made them.
     fn update_chunks(&mut self, ctx: &TickCtx) {
-        self.update_chunks_in(&*ctx.world, ctx.streaming);
+        self.update_chunks_in(&*ctx.world, ctx.streaming, false);
     }
 
     /// Whether the region of an away player handles a packet of theirs on its own thread: all of them. A native
@@ -4392,7 +4392,116 @@ impl Hub {
         self.replay.extend(mine);
     }
 
-    fn update_chunks_in(&mut self, world: &World, streaming: Option<&crate::streaming::Streaming>) {
+    /// PlayerChunkSender.onChunkBatchReceivedByClient.
+    fn chunk_batch_received(&mut self, i: usize, chunks_per_tick: f32) {
+        self.guests.update(i, |g| {
+            g.unacknowledged = g.unacknowledged.saturating_sub(1);
+            // Worker decoding can put a batch's start and finish on different
+            // frames. Keep the in-process owner at its own cap so waiting
+            // for a frame cannot throttle delivery to one column per tick.
+            if g.address == super::conn::MEMORY_ADDRESS {
+                g.chunks_per_tick = MEMORY_CHUNKS_PER_TICK;
+                if g.unacknowledged == 0 {
+                    g.batch_quota = 1.0;
+                }
+                g.max_unacknowledged = 10;
+                return;
+            }
+            if g.stale_batches > 0 {
+                g.stale_batches -= 1;
+                if g.unacknowledged == 0 {
+                    g.batch_quota = 1.0;
+                }
+                return;
+            }
+            let most = if g.is_horizon() {
+                HORIZON_MAX_CHUNKS_PER_TICK
+            } else {
+                MAX_CHUNKS_PER_TICK
+            };
+            let requested = if chunks_per_tick.is_nan() {
+                0.01
+            } else {
+                chunks_per_tick.clamp(0.01, most)
+            };
+            let congested = chunk_is_throttled(g);
+            if congested {
+                let damped = (g.chunks_per_tick * 0.5).max(CHUNK_THROTTLE_BATCH as f32);
+                g.chunks_per_tick = requested.min(damped);
+                g.max_unacknowledged = g.max_unacknowledged.saturating_sub(1).max(1);
+            } else {
+                let growth_cap =
+                    (g.chunks_per_tick * CHUNK_MAX_RATE_GROWTH).max(CHUNK_INITIAL_PER_TICK);
+                g.chunks_per_tick = requested.min(growth_cap);
+                g.max_unacknowledged = (g.max_unacknowledged + 1).min(10);
+            }
+            if g.unacknowledged == 0 {
+                g.batch_quota = 1.0;
+            }
+        });
+    }
+
+    /// Between two ticks: send each player still waiting for the first view its next batch as
+    /// soon as the client has taken the last one, not at the next tick. The player only looks at
+    /// the loading screen meanwhile. Vanilla's first batch stays in its tick, and whatever else
+    /// has arrived waits for the next poll, in order. Whether an answer is still to come.
+    pub fn send_first_views(
+        &mut self,
+        world: &World,
+        streaming: Option<&crate::streaming::Streaming>,
+    ) -> bool {
+        if !self.has_first_views() {
+            return false;
+        }
+        for receipt in self.lan.poll() {
+            let (event, credit) = receipt.into_parts();
+            // Never past a raw payload that waits: its mod may still act on what follows.
+            let waits = self
+                .replay
+                .iter()
+                .any(|(event, _)| matches!(event, NetEvent::RawPayload(_)));
+            if !waits
+                && let NetEvent::Packet(conn, packet, bytes) = &event
+                && let S::ChunkBatchReceived(p) = &**packet
+                && let Some(i) = self
+                    .guests
+                    .find_index_by_conn(*conn, |g| self.sends_first_view(g))
+            {
+                self.guests[i].sender.undrained.taken(*bytes);
+                self.chunk_batch_received(i, p.chunks_per_tick);
+            } else {
+                self.replay.push((event, credit));
+            }
+        }
+        self.update_chunks_in(world, streaming, true);
+        self.guests
+            .iter()
+            .any(|g| self.sends_first_view(g) && g.unacknowledged > 0)
+    }
+
+    /// Whether [`Self::send_first_views`] has anything to do.
+    pub fn has_first_views(&self) -> bool {
+        self.guests.iter().any(|g| self.sends_first_view(g))
+    }
+
+    /// Whether [`Self::send_first_views`] is for `g`. Not for one whose view takes long: chunks
+    /// that never come must not keep the server awake.
+    fn sends_first_view(&self, g: &Guest) -> bool {
+        const TICKS: u64 = 200;
+        g.first_batch_sent
+            && !g.view_sent
+            && g.address != super::conn::MEMORY_ADDRESS
+            && self.ticks < g.placed_at + TICKS
+            && self.watches(g)
+    }
+
+    /// `first_views`: only for [`Self::send_first_views`], whose players get one batch at a time.
+    fn update_chunks_in(
+        &mut self,
+        world: &World,
+        streaming: Option<&crate::streaming::Streaming>,
+        first_views: bool,
+    ) {
         self.prepare_terrain_pass();
         if let Some(far) = self.far.as_mut() {
             far.poll();
@@ -4401,7 +4510,11 @@ impl Hub {
         let mut batches = Vec::new();
         let terrain_active = self.terrain_active();
         for i in 0..self.guests.len() {
-            if self.watches(&self.guests[i]) && !self.guests[i].credits_pending {
+            let g = &self.guests[i];
+            if first_views && !(self.sends_first_view(g) && g.unacknowledged == 0) {
+                continue;
+            }
+            if self.watches(g) && !g.credits_pending {
                 let moved =
                     terrain_active && self.guests[i].center != Some(self.guests[i].view_chunk());
                 self.update_view(i, watching);
@@ -6577,54 +6690,7 @@ impl Hub {
                         events.push(HostEvent::PlayerLoaded(conn));
                     });
                 }
-                // PlayerChunkSender.onChunkBatchReceivedByClient.
-                S::ChunkBatchReceived(p) => {
-                    self.guests.update(i, |g| {
-                        g.unacknowledged = g.unacknowledged.saturating_sub(1);
-                        // Worker decoding can put a batch's start and finish on different
-                        // frames. Keep the in-process owner at its own cap so waiting
-                        // for a frame cannot throttle delivery to one column per tick.
-                        if g.address == super::conn::MEMORY_ADDRESS {
-                            g.chunks_per_tick = MEMORY_CHUNKS_PER_TICK;
-                            if g.unacknowledged == 0 {
-                                g.batch_quota = 1.0;
-                            }
-                            g.max_unacknowledged = 10;
-                            return;
-                        }
-                        if g.stale_batches > 0 {
-                            g.stale_batches -= 1;
-                            if g.unacknowledged == 0 {
-                                g.batch_quota = 1.0;
-                            }
-                            return;
-                        }
-                        let most = if g.is_horizon() {
-                            HORIZON_MAX_CHUNKS_PER_TICK
-                        } else {
-                            MAX_CHUNKS_PER_TICK
-                        };
-                        let requested = if p.chunks_per_tick.is_nan() {
-                            0.01
-                        } else {
-                            p.chunks_per_tick.clamp(0.01, most)
-                        };
-                        let congested = chunk_is_throttled(g);
-                        if congested {
-                            let damped = (g.chunks_per_tick * 0.5).max(CHUNK_THROTTLE_BATCH as f32);
-                            g.chunks_per_tick = requested.min(damped);
-                            g.max_unacknowledged = g.max_unacknowledged.saturating_sub(1).max(1);
-                        } else {
-                            let growth_cap = (g.chunks_per_tick * CHUNK_MAX_RATE_GROWTH)
-                                .max(CHUNK_INITIAL_PER_TICK);
-                            g.chunks_per_tick = requested.min(growth_cap);
-                            g.max_unacknowledged = (g.max_unacknowledged + 1).min(10);
-                        }
-                        if g.unacknowledged == 0 {
-                            g.batch_quota = 1.0;
-                        }
-                    });
-                }
+                S::ChunkBatchReceived(p) => self.chunk_batch_received(i, p.chunks_per_tick),
                 S::Pong(p) => {
                     let heard = self.anticheat_pong(i, p.id);
                     let ticks = self.ticks;

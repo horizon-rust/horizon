@@ -2113,20 +2113,20 @@ impl Game<'_> {
         &mut self,
         next: &mut Instant,
         paused: bool,
-    ) -> Option<Duration> {
+    ) -> Result<Option<Duration>> {
         if self.is_dedicated_server() {
             horizon_threads::jobs::pool().lend_core(self.nobody_plays_yet());
         }
         let now = Instant::now();
         if !paused && self.clock.sprinting() {
             *next = now;
-            return None;
+            return Ok(None);
         }
         *next += self.clock.tick_duration();
         if *next > now {
             // The chunks loading (the players', force-loaded ones, a
             // `/pregen` task) keep the workers fed until the next tick.
-            self.pump_chunks(*next, paused);
+            self.pump_chunks(*next, paused)?;
             let now = Instant::now();
             if *next > now {
                 std::thread::sleep(*next - now);
@@ -2134,9 +2134,9 @@ impl Game<'_> {
         } else if now - *next > Duration::from_secs(2) {
             let behind = now - *next;
             *next = now;
-            return Some(behind);
+            return Ok(Some(behind));
         }
-        None
+        Ok(None)
     }
 
     /// The levels this server tick runs, in `MinecraftServer.levels` order

@@ -264,7 +264,11 @@ impl Game<'_> {
     /// Keep the workers fed until `until`: collect what they finished and
     /// hand them the next jobs as soon as each one is done, rather than once
     /// a tick.
-    pub(in crate::game) fn pump_chunks(&mut self, until: Instant, paused: bool) {
+    pub(in crate::game) fn pump_chunks(
+        &mut self,
+        until: Instant,
+        paused: bool,
+    ) -> horizon_client::Result<()> {
         // Force-loaded chunks too, a mod's held ones as `/forceload`'s: decorating in vanilla's order, a chunk
         // waits for its neighbours far more often than once a tick allows.
         // And the players' chunks while they load, as vanilla's server runs
@@ -285,20 +289,42 @@ impl Game<'_> {
         );
         let players = !paused;
         let viewed = self.viewed_level(self.dim).is_some();
-        while self.pregen_runs_here()
-            || ((players || viewed || !self.streaming.forced.is_empty()) && self.streaming.busy())
-        {
+        loop {
+            let answers = players && self.send_first_views()?;
+            let loads = self.pregen_runs_here()
+                || ((players || viewed || !self.streaming.forced.is_empty())
+                    && self.streaming.busy());
             let now = Instant::now();
-            if now >= until {
+            if !(answers || loads) || now >= until {
                 break;
             }
-            self.streaming
-                .wait((until - now).min(Duration::from_millis(5)));
+            let left = until - now;
+            if !loads {
+                std::thread::sleep(left.min(Duration::from_millis(1)));
+                continue;
+            }
+            let most = if answers { 1 } else { 5 };
+            self.streaming.wait(left.min(Duration::from_millis(most)));
             self.update_world();
         }
         self.streaming.extra.truncate(areas);
         waiting.append(&mut self.spawn_wait);
         self.spawn_wait = waiting;
+        Ok(())
+    }
+
+    /// [`horizon_client::lan::hub::Hub::send_first_views`] for the level in place.
+    fn send_first_views(&mut self) -> horizon_client::Result<bool> {
+        if !(self.lan.as_ref()).is_some_and(|host| host.hub.has_first_views()) {
+            return Ok(false);
+        }
+        // `LevelChunk.postProcessGeneration` comes before a chunk is sent
+        // (`ChunkMap.prepareTickingChunk`), and nothing it changes is sent later.
+        self.postprocess_chunks()?;
+        Ok(self.lan.as_mut().is_some_and(|host| {
+            host.hub
+                .send_first_views(&self.world, Some(&self.streaming))
+        }))
     }
 
     /// The console and the player who started the task get the progress.

@@ -3429,7 +3429,7 @@ impl Game<'_> {
             state.ticked(Instant::now());
             // MinecraftServer.runServer: a server more than a second's ticks
             // behind skips them and says so, at most every 15 seconds.
-            if let Some(behind) = self.wait_for_next_server_tick(&mut next, paused)
+            if let Some(behind) = self.wait_for_next_server_tick(&mut next, paused)?
                 && overload_warned.is_none_or(|at| at.elapsed() >= OVERLOAD_WARNING_INTERVAL)
             {
                 overload_warned = Some(Instant::now());

@@ -4615,6 +4615,55 @@ fn only_first_views_until_a_view_is_sent() {
     assert!(!hub.only_first_views(), "the smaller view was sent");
 }
 
+/// A client that has taken a batch of its first view is sent the next one before the next tick,
+/// one batch at a time; the rest of what arrived waits for the tick, in order.
+#[test]
+fn a_first_view_goes_on_between_ticks() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    hub.guests.update(0, |g| {
+        g.address = "192.0.2.1:25565".parse().unwrap();
+        g.max_unacknowledged = 1;
+    });
+    let (cx, cz) = hub.guests[0].view_chunk();
+    for x in cx - 12..=cx + 12 {
+        for z in cz - 12..=cz + 12 {
+            let mut chunk = crate::chunk::Chunk::empty(x, z);
+            chunk.lit = true;
+            world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+        }
+    }
+    hub.ticks = 10;
+    assert!(
+        !hub.send_first_views(&world, None),
+        "the first batch is the tick's"
+    );
+    assert_eq!(hub.guests[0].sent_chunks.len(), 0);
+    hub.update_chunks_in(&world, None, false);
+    let first = hub.guests[0].sent_chunks.len();
+    assert!(first > 0);
+    assert!(hub.send_first_views(&world, None), "an answer is to come");
+    assert_eq!(hub.guests[0].sent_chunks.len(), first, "not taken yet");
+
+    let conn = hub.guests[0].conn;
+    let arrive = |hub: &Hub, packet| {
+        let event = NetEvent::Packet(conn, Box::new(packet), 0);
+        hub.lan.shared.events.send(event).unwrap();
+    };
+    arrive(&hub, S::PlayerLoaded(horizon_protocol::packets::Empty));
+    arrive(
+        &hub,
+        S::ChunkBatchReceived(play::ChunkBatchReceived {
+            chunks_per_tick: 64.0,
+        }),
+    );
+    assert!(hub.send_first_views(&world, None));
+    assert!(hub.guests[0].sent_chunks.len() > first);
+    assert_eq!(hub.guests[0].unacknowledged, 1);
+    assert!(!hub.guests[0].loaded);
+    assert_eq!(hub.replay.len(), 1, "for the tick");
+}
+
 /// A single-player memory connection sends every ready view column before
 /// `PlayerLoaded`. After that, on a respawn, and for a socket guest, the
 /// batch is `chunks_per_tick` again (64). An unlit column stays out, and

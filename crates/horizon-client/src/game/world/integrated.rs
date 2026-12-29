@@ -1243,7 +1243,7 @@ impl Game<'_> {
             if self.agent.hold_server {
                 // Keep servicing control requests so the fixture can release the barrier.
                 // Unlike /tick freeze, no player's queued packets are applied here.
-                self.wait_for_next_server_tick(&mut next, true);
+                self.wait_for_next_server_tick(&mut next, true)?;
                 continue;
             }
             self.server_tick_deadline = Some(next + self.clock.tick_duration());
@@ -1297,7 +1297,7 @@ impl Game<'_> {
             }
             self.apply_publish();
             self.publish_load_view();
-            self.wait_for_next_server_tick(&mut next, paused);
+            self.wait_for_next_server_tick(&mut next, paused)?;
         }
         let failure = flags.failure.lock().unwrap().clone();
         if let Some(error) = failure {
