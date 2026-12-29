@@ -101,6 +101,10 @@ impl Game<'_> {
     /// either way.
     pub(super) fn touch_yield(&mut self) {
         self.touch_play.active = false;
+        self.touch_cancel_jump();
+    }
+
+    pub(super) fn touch_cancel_jump(&mut self) {
         self.touch_play.jump_pending = false;
     }
 
@@ -378,7 +382,7 @@ impl Game<'_> {
         self.touch_play.controls.clear();
         self.touch_drain();
         self.touch_dispatch_buttons(&PadState::default());
-        self.touch_play.jump_pending = false;
+        self.touch_cancel_jump();
     }
 
     /// The live facts the controls draw and hit-test by.

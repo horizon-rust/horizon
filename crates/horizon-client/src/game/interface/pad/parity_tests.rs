@@ -131,6 +131,12 @@ fn a_touch_jump_reaches_one_movement_tick_even_if_the_finger_lifted() {
 
         jump(game, true);
         jump(game, false);
+        game.set_screen(Screen::Paused);
+        game.set_screen(Screen::Playing);
+        assert!(!game.jump_for_tick(true));
+
+        jump(game, true);
+        jump(game, false);
         game.touch_yield();
         assert!(!game.jump_for_tick(true));
     });
