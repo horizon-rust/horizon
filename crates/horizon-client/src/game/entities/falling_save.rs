@@ -45,7 +45,7 @@ mod tests {
             assert_eq!(uuid, Some(uuid_ints(UUID)));
 
             let mut states = States::default();
-            game.lan_projectile_states(&mut states, 0);
+            game.lan_object_states(&mut states, false, 0);
             game.lan_entity_uuids(&mut states);
             let block = states
                 .as_slice()
