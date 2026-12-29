@@ -72,10 +72,6 @@ impl RedrawTiming {
     }
 
     pub fn redraw(&mut self, now: Instant, native: bool) {
-        // A hidden window can synthesize a redraw inside about_to_wait.
-        if let Some(start) = self.idle {
-            self.handler("about_to_wait", false, start, now);
-        }
         self.enter(now);
         if native && let Some(start) = self.pending.take() {
             let latency = ms(now.duration_since(start));
@@ -108,6 +104,14 @@ impl RedrawTiming {
             && previous
             && let Some(arrival) = self.arrival
         {
+            // A presentation splits the enclosing about_to_wait across two intervals.
+            if let Some(start) = self.idle {
+                add(
+                    &mut gap.handlers,
+                    "about_to_wait",
+                    arrival.duration_since(start),
+                );
+            }
             gap.redraw_setup_ms = ms(frame_start.duration_since(arrival));
             gap.cursor_visible = visible;
             gap.grabbed = grabbed;
@@ -122,16 +126,21 @@ impl RedrawTiming {
         };
         if let Some(start) = self.frame_start.take() {
             self.gap.previous_redraw_ms = ms(end.duration_since(start));
+            if self.idle.is_some() {
+                self.idle = Some(end);
+            }
         } else {
+            // Keep one callback and exclude the nested redraw from its duration.
+            if let Some(start) = &mut self.idle {
+                *start += end.duration_since(arrival);
+            }
             add(
                 &mut self.gap.skipped,
                 self.skip,
                 end.duration_since(arrival),
             );
         }
-        if self.idle.is_some() {
-            self.idle = Some(end);
-        } else {
+        if self.idle.is_none() {
             self.outside_since = Some(end);
         }
     }
@@ -140,6 +149,28 @@ impl RedrawTiming {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_synthetic_redraw_leaves_one_idle_callback() {
+        let mut r = RedrawTiming::default();
+        let base = Instant::now();
+        let at = |n| base + Duration::from_millis(n);
+        r.redraw(at(0), true);
+        r.presented(at(0), false, true, false, true);
+        r.finish_redraw(at(1));
+        r.begin_idle(at(2));
+        r.redraw(at(4), false);
+        r.skip("mod_frame_limit");
+        r.finish_redraw(at(9));
+        r.end_idle(at(12));
+        r.redraw(at(13), true);
+        r.presented(at(13), false, true, false, true);
+        let gap = r.completed.unwrap();
+        assert_eq!(gap.handlers[0].count, 1);
+        assert_eq!(gap.handlers[0].longest_ms, 5.0);
+        assert_eq!(gap.handlers[0].total_ms, 5.0);
+        assert_eq!(gap.skipped[0].total_ms, 5.0);
+    }
 
     #[test]
     fn synthetic_redraw_splits_idle_work_without_consuming_the_native_request() {
