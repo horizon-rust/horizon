@@ -869,3 +869,39 @@ fn sensor_timer_carries_overshoot_only_when_delta_exceeds_one() {
     );
     assert_eq!(brain_mut(&mut v).sensors[0], SENSOR_RATES[0]);
 }
+
+/// `SleepInBed` asks `#villagers_can_sleep_on_bed`, whatever the bed's id says.
+#[test]
+fn a_villager_goes_to_sleep_in_a_bed_by_its_tag_not_its_id() {
+    let mut fx = Fixture::new();
+    fx.set(0, 64, 0, "minecraft:red_bed");
+    for (name, tagged) in [("demo:cot", true), ("minecraft:straw_bed", false)] {
+        let facts = fx.facts_as("minecraft:red_bed", name, &["AbstractBedBlock"]);
+        let beds = tagged.then(|| name.to_owned());
+        let tags = HashMap::from([(
+            "minecraft:villagers_can_sleep_on_bed".to_owned(),
+            HashSet::from_iter(beds),
+        )]);
+        let mut w = fx.mob_world(&[], 1_000, 13_000);
+        w.facts = &facts;
+        w.block_tags = &tags;
+        let mut m = villager(1, Vec3::new(0.5, 64.0, 0.5));
+        mem(&mut m).home.set([0, 64, 0]);
+        let mut test_level = crate::health::TestLevel::new(11);
+        let mut events = Vec::new();
+        let mut cx = Bx {
+            w: &w,
+            level: &mut test_level.level(),
+            events: &mut events,
+            now: 1_000,
+            delta: 1,
+            refresh: false,
+        };
+        let mut sleep = B::SleepInBed {
+            t: timed(60, 60),
+            next_ok: 0,
+        };
+        assert_eq!(sleep.try_start(&mut m, &mut cx), tagged, "{name}");
+        assert_eq!(crate::mobs::villager::sleeping(&m), tagged, "{name}");
+    }
+}
