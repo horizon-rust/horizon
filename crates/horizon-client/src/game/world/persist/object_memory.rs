@@ -827,8 +827,7 @@ impl Game<'_> {
             0 => Vec::new(),
             _ => take(entity_nbt::MOB_PASSENGERS),
         };
-        if (riders.len() + mob_count, mobs.len())
-            != (tree.kept + tree.passengers.len(), mob_count)
+        if (riders.len() + mob_count, mobs.len()) != (tree.kept + tree.passengers.len(), mob_count)
         {
             log::warn!(
                 "Horizon: transferred vehicle topology does not match its captured object state"
@@ -967,6 +966,9 @@ impl Game<'_> {
             && let Some([x, z]) = self.saved_passenger_horizontal_position(Target::Mob(id))
             && let Tag::Compound(compound) = tag
         {
+            // `Entity.saveWithoutId` writes the rider's current Y. Seating is
+            // performed by `tickPassenger` before the save, never by the
+            // serializer itself.
             let pos = [x, self.mob_at(object).position.y, z];
             compound.insert(
                 "Pos".into(),

@@ -373,6 +373,32 @@ fn a_mod_of_a_compatible_sdk_answers_calls_without_their_codecs() {
     });
 }
 
+/// The core of the SDKs published 23 to 25 December 2026 (0342a42b the latest) changed only
+/// because a shared codec changed: its mods hash their calls with codecs, as this build's do, and
+/// without them they are refused.
+#[test]
+fn a_mod_of_a_previous_sdk_answers_calls_with_their_codecs() {
+    crate::test_stack::on_guest_stack(|| {
+        let name = import(("Host", "item_key"));
+        let now = entry(crate::calls::key(name));
+        let before = mod_api::call_layouts_before_codecs()
+            .into_iter()
+            .find(|(key, ..)| *key == now.0)
+            .map(|(key, hash, export)| (key.to_owned(), hash, export))
+            .unwrap();
+        assert_ne!(now, before, "`Identifier` crosses by a codec");
+        let previous = 0xcf60_854d_a4c8_4b29;
+        for (call, loads) in [(&now, true), (&before, false)] {
+            let module = member_of(previous, &[name], std::slice::from_ref(call), "unreachable");
+            assert_eq!(
+                load(&[("test", &module)]).is_ok(),
+                loads,
+                "{previous:x} {call:x?}"
+            );
+        }
+    });
+}
+
 /// `COMPATIBLE_CORES` holds only while the transport is what those SDKs were built with, and the
 /// core hash covers all of it: its values, its payloads, the file roots and the codecs every call
 /// shares. When this fails, the transport changed: clear the list, then put the new value here.
@@ -380,7 +406,7 @@ fn a_mod_of_a_compatible_sdk_answers_calls_without_their_codecs() {
 fn compatible_cores_end_with_the_transport() {
     use crate::calls::of_core;
     let core = *mod_api::wire::LAYOUT;
-    assert_eq!(core, 0xcf60_854d_a4c8_4b29, "{core:#x}");
+    assert_eq!(core, 0x1ec9_ef69_2f04_e811, "{core:#x}");
     assert!(of_core(core).is_some());
     assert!(of_core(core ^ 1).is_none());
 }
@@ -487,6 +513,73 @@ fn a_mod_built_before_a_type_grew_loads_and_is_spoken_to_as_then() {
         assert_eq!(revision(now), mod_api::wire::REVISION);
         let (key, hash, export) = first;
         assert!(load((key, hash ^ 1, export)).is_err());
+    })
+}
+
+/// An SDK before polygon offset still registers its own pipeline after a newer mod's decal.
+#[test]
+fn depth_bias_survives_registration_by_a_wasm_guest_of_either_revision() {
+    use mod_api::__private::game::RegistrationContextNew;
+    use mod_api::{
+        Hooks, Identifier, PipelineBlend, PipelineDepthBias, RegisterRenderPipelinesEvent,
+        RegistrationContext, RenderPipeline, WorldDepth,
+    };
+
+    crate::test_stack::on_guest_stack(|| {
+        let pipeline = |name| {
+            let id = Identifier::parse(name).unwrap();
+            RenderPipeline::new(
+                id.clone(),
+                id,
+                PipelineBlend::Translucent,
+                WorldDepth::Tested,
+            )
+        };
+        let decal = pipeline("first:decal").depth_bias(PipelineDepthBias::new(-1., -10).unwrap());
+        let key = "Hooks::register_render_pipelines";
+        // The published a397caea SDK's wire_layouts entry, before mixing in codec hashes.
+        let published = mod_api::wire::layouts_of(7, mod_api::call_layouts_before_codecs);
+        assert!(published.contains(&(key, 0x7e0b_0915_da4e_ab51, true)));
+        let old = mod_api::wire::layouts_of(7, || entry(key));
+        for (revision, tamper) in [(7, false), (7, true), (mod_api::wire::REVISION, false)] {
+            let mut second = pipeline("test:stripe");
+            let hook = if revision == 7 {
+                old.clone()
+            } else {
+                second = second.depth_bias(PipelineDepthBias::default());
+                entry(key)
+            };
+            let mut returned = [decal.clone(), second];
+            if tamper {
+                returned[0].depth = WorldDepth::ThroughWalls;
+            }
+            let mut reply = Writer::for_revision(revision);
+            reply.put(returned.as_slice());
+            let stores: String = reply
+                .bytes()
+                .iter()
+                .enumerate()
+                .map(|(i, byte)| format!("i32.const {} i32.const {byte} i32.store8 ", 2048 + i))
+                .collect();
+            let body = format!(
+                "{stores} i64.const {}",
+                (2048u64 << 32) | reply.bytes().len() as u64
+            );
+            let bytes = member(&[], &[hook], &body);
+            let module = load(&[("test", &bytes)]).unwrap().remove(0);
+            let mut pipelines = vec![decal.clone()];
+            module.register_render_pipelines(
+                &RegistrationContext::new(),
+                &mut RegisterRenderPipelinesEvent {
+                    pipelines: &mut pipelines,
+                },
+            );
+            if tamper {
+                assert_eq!(pipelines, std::slice::from_ref(&decal));
+            } else {
+                assert_eq!(pipelines, returned, "revision {revision}");
+            }
+        }
     })
 }
 

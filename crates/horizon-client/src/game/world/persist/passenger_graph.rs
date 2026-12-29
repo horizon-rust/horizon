@@ -304,13 +304,14 @@ impl Game<'_> {
             }
             // Whoever rode one that is in the level already rides `vehicle` itself.
             if let Some(rest) = self.rest_of_general_tree(&tag) {
-                log::warn!("loading the saved {kind} on a vehicle without those of it that are live");
+                log::warn!(
+                    "loading the saved {kind} on a vehicle without those of it that are live"
+                );
                 self.load_passengers(vehicle, Tag::List(rest));
                 continue;
             }
             let is_mob = self.res.mob_types().contains_key(&kind);
-            if !is_mob
-                && entity_nbt::uuid(&tag).is_some_and(|u| self.target_with_uuid(u).is_some())
+            if !is_mob && entity_nbt::uuid(&tag).is_some_and(|u| self.target_with_uuid(u).is_some())
             {
                 // Non-mob disk duplicates retain their saved slot, not a new resident.
                 self.persist
@@ -436,6 +437,7 @@ impl Game<'_> {
                     || self
                         .mob_object(parent)
                         .is_some_and(|mob| self.mob_vehicle_is_lazy(mob, &lazy, &entity_ticking))
+                    || !self.passenger_vehicle_ticked(parent)
                 {
                     return false;
                 }
@@ -483,6 +485,24 @@ impl Game<'_> {
                 moved.insert(id);
             }
         }
+    }
+
+    /// `ServerLevel.tickPassenger` seats a passenger only after its vehicle
+    /// has had its own tick. Loading or retaining a tree must leave the saved
+    /// position alone until that boundary, including for boats and minecarts.
+    fn passenger_vehicle_ticked(&self, id: u32) -> bool {
+        if self.mob_object(id).is_some() {
+            return self.creatures.ticked.contains(&id);
+        }
+        if let Some(boat) = self.boat_object(id) {
+            return boat.last_tick == Some(self.ticks);
+        }
+        if let Some(cart) = self.cart_object(id) {
+            return cart.last_tick == Some(self.ticks);
+        }
+        // General entities and the local player have their own tick paths.
+        // Their existing seating path remains authoritative.
+        true
     }
 
     /// Entity.positionRider's MoveFunction is setPos, not a teleport: no
