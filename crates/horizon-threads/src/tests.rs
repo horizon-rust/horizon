@@ -417,7 +417,7 @@ fn kept_pages_go_back() {
         return;
     }
     super::configure_allocator();
-    let use_and_free = || {
+    let use_then = |before_free: &dyn Fn()| {
         let blocks: Vec<_> = (0..64)
             .map(|_| {
                 // SAFETY: a new block of 1 MiB, written whole.
@@ -429,11 +429,13 @@ fn kept_pages_go_back() {
                 }
             })
             .collect();
+        before_free();
         for block in blocks {
             // SAFETY: allocated above and used no more.
             unsafe { libmimalloc_sys::mi_free(block) };
         }
     };
+    let use_and_free = || use_then(&|| ());
     let resident = || super::process_memory::resident_bytes().unwrap();
     let before = resident();
     let kept = super::keep_free_pages();
@@ -446,6 +448,25 @@ fn kept_pages_go_back() {
         resident() < before + 16 * MIB as u64,
         "purged at once again"
     );
+    // Threads that free while the pages go back: the next release finds what they left behind.
+    for round in 0..20 {
+        let kept = super::keep_free_pages();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    use_then(&|| {
+                        start.wait();
+                    });
+                });
+            }
+            start.wait();
+            drop(kept);
+        });
+        super::release_free_memory();
+        let left = resident().saturating_sub(before) / MIB as u64;
+        assert!(left < 16, "{left} MiB left behind in round {round}");
+    }
 }
 
 #[cfg(target_os = "linux")]

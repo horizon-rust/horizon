@@ -923,8 +923,9 @@ pub struct KeptPages(());
 
 impl Drop for KeptPages {
     fn drop(&mut self) {
-        // First what was kept, of every thread: mimalloc no longer looks for it with a delay of 0.
-        release_free_memory();
+        // First the delay, so that what other threads free from here on goes back at once. The
+        // release then gives back what was kept (our mimalloc looks for it with a delay of 0 too),
+        // and each later one what a thread that still saw the old delay left behind.
         // SAFETY: as in `keep_free_pages`.
         unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, 0) };
         release_everywhere();
