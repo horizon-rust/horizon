@@ -174,7 +174,10 @@ jobs:
               # Clippy runs on verify-lint's disk, with what verify-lint built it with: incremental, and no mold.
               subcommand=$1
               [[ "$subcommand" != +* ]] || subcommand=$2
-              if [ "$subcommand" = clippy ] && [ "$PWD" != "$top/launcher" ]; then
+              if [ "$PWD" = "$top/launcher" ]; then
+                # A folder of its own, so that pr_ready.py can build the launcher beside the workspace.
+                export CARGO_TARGET_DIR="$HOME/horizon-launcher-target"
+              elif [ "$subcommand" = clippy ]; then
                 export CARGO_TARGET_DIR="$HOME/horizon-lint-target" CARGO_INCREMENTAL=1 RUSTFLAGS=-Zthreads=8
                 if [[ " $* " == *" --timings "* ]]; then
                   # pr_ready.py looks for the report where `cargo metadata` says, the other folder.
