@@ -24,7 +24,10 @@ changing anything:
 - **the SDK/API version** — `uses.json`'s `schema` and `made_for` (the pin the hashes were taken at), plus the
   hook versions the manifest names. A build with no mod tools yet has no SDK to compile against.
 
-Before moving the pin, [check whether the mod fits](14-checking-a-mod-against-a-build.md) the target build.
+For an API-only mod, [check whether the mod fits](14-checking-a-mod-against-a-build.md) the target build
+before moving the pin. A mod that uses game internals or a `[native.*]` table targets one build.
+For those mods, review the changes to the game code you use and rebuild against the target build.
+
 To adopt that build, run this command in the mod project. Replace `BUILD` with the target Horizon
 commit and `NAME` with your test instance on that build.
 
