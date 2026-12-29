@@ -790,6 +790,12 @@ impl Launcher {
                             // The run's own game folder: an instance's or a pack's keeps its reports.
                             let home = self.client_home.clone().unwrap_or_else(backend::game_home);
                             let since = self.client_started.take();
+                            // Stop kills the Unix process group, including the holder. A racing
+                            // exit (even code 1 from an older holder) must not switch APIs.
+                            #[cfg(unix)]
+                            if stop_pressed {
+                                continue;
+                            }
                             let report =
                                 horizon_launcher::refusals::crash_report(leases_refused, || {
                                     since
