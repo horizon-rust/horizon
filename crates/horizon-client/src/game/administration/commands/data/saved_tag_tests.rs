@@ -459,3 +459,87 @@ fn custom_entity_data_keeps_independent_collision_order_through_commands() {
         );
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn copied_entity_data_survives_storage_reopen_and_a_second_entity_save() {
+    use horizon_client::{
+        command_storage::CommandStorage,
+        save::{LevelShape, SaveDir},
+    };
+    use horizon_core::{nbt::Limits, position::ChunkPos};
+    use horizon_world::region::RegionFile;
+
+    fn key(i: i32) -> String {
+        (0..4)
+            .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+            .collect()
+    }
+
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        with_command_game("entity-storage-copy", |game| {
+            let source = "00000160-0000-0000-0000-000000000001";
+            let target = "00000160-0000-0000-0000-000000000002";
+            let literal = (0..16)
+                .map(|i| format!("{}:{i}", key(i)))
+                .collect::<Vec<_>>()
+                .join(",");
+            assert!(game.run_command(&format!(
+                "summon armor_stand 4.5 200 4.5 {{UUID:[I;352,0,0,1],data:{{{literal}}}}}"
+            )));
+            // 26.4.1 EntityDataAccessor.getData and NbtPath.set, then the
+            // CommandStorage container codec and a second EntityDataAccessor.
+            // All keys collide. The first copy changes the tree's traversal.
+            let live = [12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 11, 7, 15, 13, 5, 9];
+            let copied = [12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 13, 5, 9, 11, 7, 15];
+            let check = |game: &mut Game<'_>, command: &str, order: [i32; 16]| {
+                let expected = order.map(|i| format!("{}: {i}", key(i))).join(", ");
+                let actual = say(game, command)[0].plain();
+                assert!(actual.ends_with(&format!("{{{expected}}}")), "{actual}");
+            };
+            check(game, &format!("data get entity {source} data"), live);
+            assert!(game.run_command(&format!(
+                "data modify storage test:bridge x{{p:0}}.p set from entity {source} data"
+            )));
+            check(game, "data get storage test:bridge x.p", copied);
+            game.score.storage.save(&game.world_root);
+            game.score.storage = CommandStorage::load(&game.world_root);
+            check(game, "data get storage test:bridge x.p", copied);
+            assert!(game.run_command("summon armor_stand 8.5 200 4.5 {UUID:[I;352,0,0,2]}"));
+            assert!(game.run_command(&format!(
+                "data modify entity {target} data{{p:0}}.p set from storage test:bridge x.p"
+            )));
+            check(game, &format!("data get entity {target} data.p"), copied);
+            check(game, &format!("data get entity {source} data"), live);
+
+            let chunks = game.entity_chunks(&HashSet::from([(0, 0)]), false);
+            SaveDir::new(game.world_root.clone(), LevelShape::OVERWORLD)
+                .save_entity_snapshot(
+                    chunks,
+                    Default::default(),
+                    true,
+                    None,
+                    None,
+                    &game.persist.entity_snapshot(),
+                )
+                .unwrap();
+            let record = RegionFile::open(game.world_root.join("entities/r.0.0.mca"))
+                .unwrap()
+                .read(ChunkPos::new(0, 0))
+                .unwrap()
+                .unwrap();
+            let raw = record
+                .compression
+                .decode(&record.compressed, Limits::saved().max_bytes)
+                .unwrap();
+            let mut expected = b"\x0a\0\x04data\x0a\0\x01p".to_vec();
+            for i in copied {
+                expected.extend([3, 0, 8]);
+                expected.extend(key(i).bytes());
+                expected.extend(i.to_be_bytes());
+            }
+            expected.extend([0, 0]);
+            assert!(raw.windows(expected.len()).any(|bytes| bytes == expected));
+        });
+    });
+}
