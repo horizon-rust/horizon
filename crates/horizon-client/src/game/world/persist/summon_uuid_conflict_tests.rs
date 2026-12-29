@@ -238,6 +238,53 @@ fn placing_a_boat_registers_its_uuid_before_saving() {
             Some(uuid_ints(0xe96869c4_48d34f4e_9f51a938_3a58c3da))
         );
         assert_eq!(boat.random.clone().next_int(), 1_087_463_972);
+        // A guest controls this boat. The server still checks submersion
+        // every tick, without constructing another entity.
+        repeat_seeds(0, || {
+            game.refresh_boat_status(0);
+            assert_eq!(random_source::entity().next_int(), -379_033_148);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn crossbow_and_dispenser_rockets_draw_only_from_their_own_stream() {
+    use horizon_client::{
+        items::ItemStack, lan::playerdata::uuid_ints, random_source::repeat_seeds,
+    };
+    use horizon_core::random::RandomSource;
+
+    with_game(|game, _| {
+        let stack = ItemStack::new("minecraft:firework_rocket", 1);
+        let mut bow = ItemStack::new("minecraft:crossbow", 1);
+        bow.data_mut().charged = vec![stack.clone()];
+        game.inventory[game.selected] = Some(bow.clone());
+        for player in [true, false] {
+            repeat_seeds(0, || {
+                if player {
+                    assert!(game.use_crossbow(&bow));
+                } else {
+                    game.shoot_projectile_item(
+                        Vec3::new(4.5, 80.0, 4.5),
+                        [1.0, 0.0, 0.0],
+                        &stack,
+                        1.0,
+                        1.0,
+                    );
+                }
+                let mut rocket = game.rockets.remove(0);
+                assert_eq!(
+                    game.persist.uuid_of(rocket.id),
+                    Some(uuid_ints(0xe96869c4_48d34f4e_9f51a938_3a58c3da))
+                );
+                // Two UUID longs, two motion triangles, two lifetime ints,
+                // then three spread triangles in the Java LCG.
+                assert_eq!(rocket.random.next_int(), 303_708_810);
+                game.forget_entity(rocket.id);
+                assert_eq!(random_source::entity().next_int(), 24_450_717);
+            });
+        }
     });
 }
 
