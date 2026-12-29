@@ -165,8 +165,6 @@ impl Launcher {
             instance_install: None,
             manual_install_for: None,
             install_queue: VecDeque::new(),
-            stable_install: None,
-            stable_failed: None,
             bar: (0., 0.),
             releases: Load::Loading,
             stale_list: None,
@@ -174,7 +172,7 @@ impl Launcher {
             installed_minecraft,
             installing: None,
             removing: Vec::new(),
-            disk: Vec::new(),
+            disk: Default::default(),
             storage_report: None,
             storage_pending: false,
             storage_tried: 0,
@@ -186,10 +184,7 @@ impl Launcher {
             storage_counting: None,
             storage_visit: 0,
             storage_revoke_error: None,
-            native_consent_build: None,
             native_along: None,
-            disk_for: Vec::new(),
-            disk_total: 0,
             install_error: None,
             importing_build: false,
             import_error: None,
@@ -239,8 +234,11 @@ impl Launcher {
             look: horizon_theme::glass::Glass::default_look(),
             menu_closed_at: None,
             wardrobe: None,
+            wardrobes_aside: Vec::new(),
             wardrobe_marks: Default::default(),
             wardrobe_reload: false,
+            mine_owner: None,
+            mine_unparked: None,
             shop: Default::default(),
             shop_status: None,
             shop_kept: None,
@@ -283,7 +281,9 @@ impl Launcher {
             prepare_error: None,
             prepare_fix: None,
             client: None,
-            client_error: None,
+            clients_behind: Vec::new(),
+            behind_lines: 0,
+            client_error: cli::steam_error(),
             client_started: None,
             client_home: None,
             client_build: None,
@@ -297,6 +297,8 @@ impl Launcher {
             palette_leaving: None,
             toast_seen: None,
             accounts: Accounts::load(),
+            #[cfg(target_os = "linux")]
+            storage_note: None,
             auth_status: HashMap::new(),
             auth_progress: HashMap::new(),
             profile_heads: profile_heads::Heads::default(),
@@ -636,7 +638,7 @@ impl Launcher {
         }
     }
 
-    /// The periodic check: as at startup, the release list (which Stable reads) is refreshed with
+    /// The periodic check: as at startup, the release list is refreshed with
     /// the updates, but a failed read keeps the list shown. `fresh` (a button the player pressed):
     /// the list is asked of the bases now, even if it was read minutes ago.
     pub(crate) fn check_updates(&mut self, fresh: bool) {
@@ -648,17 +650,8 @@ impl Launcher {
         self.checked = Some(Instant::now());
         self.checking_updates = true;
         let tx = self.tx.clone();
-        // A failed Stable download is offered again only after a list read from the network.
-        let failed = self.stable_failed.is_some();
         std::thread::spawn(move || {
-            if let Some(list) = failed
-                .then(backend::releases_from_network)
-                .and_then(Result::ok)
-            {
-                let _ = tx.send(Msg::ReleasesFromNetwork(list));
-            }
-            // A failed Stable's read above was already the network's.
-            let updates = backend::releases_and_updates(fresh && !failed, |releases| {
+            let updates = backend::releases_and_updates(fresh, |releases| {
                 if releases.is_ok() {
                     let _ = tx.send(Msg::Releases(releases));
                 }
@@ -771,7 +764,7 @@ impl Launcher {
             package_managed: backend::package_managed_launcher(),
             ready: matches!(self.self_update, SelfUpdate::Ready(_)),
             activity: Activity {
-                game: self.client.is_some() || self.starting_client.is_some(),
+                game: self.game_running() || self.starting_client.is_some(),
                 preparing: self.preparing,
                 installing: self.installing.is_some() || !self.removing.is_empty(),
             },
@@ -784,16 +777,18 @@ impl Launcher {
         self.hand_over_launcher_update(true, cx);
     }
 
+    /// An update must not interrupt a download or jump ahead of queued installs.
+    pub(super) fn update_waits(&self) -> bool {
+        self.installing.is_some() || !self.install_queue.is_empty()
+    }
+
     /// Installs the Horizon version the last check found, keeping the player's choice of
     /// version unless they were on the newest one.
     pub(crate) fn install_update(&mut self) {
         let Some(release) = self.updates.horizon.clone() else {
             return;
         };
-        if self.installing.is_some()
-            || !self.install_queue.is_empty()
-            || self.removing.contains(&release.tag)
-        {
+        if self.update_waits() || self.removing.contains(&release.tag) {
             return;
         }
         self.queue_install(release, InstallSource::Update);

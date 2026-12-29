@@ -642,25 +642,24 @@ pub fn settle_created_fullscreen(window: &winit::window::Window, fullscreen: boo
     }
 }
 
-/// Whether losing focus minimizes the window: on Windows, winit's exclusive fullscreen marks the
-/// window always-on-top (`EXCLUSIVE_FULLSCREEN_OR_MASK`), so Alt+Tab gives the focus away while
-/// the game keeps covering the screen (rust-windowing/winit#4840). Vanilla's GLFW minimizes a
-/// fullscreen window on focus loss (`autoIconify` in `WM_KILLFOCUS`); minimizing the exclusive
-/// window gives the screen back and restores the game fullscreen when it is chosen again.
-/// Borderless fullscreen and the other systems already let the new window show.
+/// Whether losing the focus minimizes the window, as vanilla's does: it leaves SDL's
+/// `SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS` at "auto", which minimizes an exclusive fullscreen
+/// window. Only Windows needs it: winit makes the exclusive window topmost there, so it kept
+/// covering the window Alt+Tab went to (#29249).
 fn minimizes_on_focus_loss(exclusive: bool, windows: bool) -> bool {
     exclusive && windows
 }
 
-/// On losing focus, minimizes an exclusive-fullscreen window where the system would leave it over
-/// the desktop ([`minimizes_on_focus_loss`]); elsewhere and in borderless fullscreen it leaves the
-/// window where the system put it.
+/// Minimizes a window that lost the focus if it is one that would stay over the others
+/// ([`minimizes_on_focus_loss`]). A hidden window (`--offscreen`) is left alone.
 pub fn minimize_on_focus_lost(window: &winit::window::Window) {
     let exclusive = matches!(
         window.fullscreen(),
         Some(winit::window::Fullscreen::Exclusive(_))
     );
-    if minimizes_on_focus_loss(exclusive, cfg!(target_os = "windows")) {
+    if minimizes_on_focus_loss(exclusive, cfg!(target_os = "windows"))
+        && window.is_visible() != Some(false)
+    {
         window.set_minimized(true);
     }
 }
