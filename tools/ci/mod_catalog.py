@@ -299,11 +299,11 @@ def summary(report):
         group = [r for r in rows if r["status"] == status]
         if not group:
             continue
-        print(f"\n<details{' open' if status == 'breaks' else ''}><summary>{status} ({len(group)})</summary>\n\n```")
+        print(f"\n<details{' open' if status == 'breaks' else ''}><summary>{status} ({len(group)})</summary>\n<pre>")
         for row in group:
-            reason = compat.safe_text(row["reason"]).replace("`", "'").replace("\n", " ")[:200]
+            reason = compat.safe_text(row["reason"].replace("\n", " ")[:200])
             print(f"{row['id']} ({row['kind']})  {reason}")
-        print("```\n</details>")
+        print("</pre>\n</details>")
 
 
 def main():

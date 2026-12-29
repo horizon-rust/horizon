@@ -79,7 +79,9 @@ the tools, staging SDKs and real compilation and loading.
   A missing dependency or ambiguous diagnostic stays uncertain.
 * **Breaks** gives the repeated candidate failure and the baseline outcome. The loader distinguishes
   a refused call or wire layout from missing worker inputs. The launcher's build record catches mods
-  omitted even on a successful exit.
+  omitted even on a successful exit. The unit is the requested installation. Shared refusals list
+  affected members together where the loader does not identify a single cause. Ambiguous runtime
+  errors, including failures during hook subscription, stay uncertain.
 * **Patch** excludes native mixins, bridges, modules, loops, state and internals from verdicts.
 
 ## World starts

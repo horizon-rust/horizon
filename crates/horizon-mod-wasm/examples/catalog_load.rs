@@ -28,7 +28,20 @@ fn load() {
             Refusal::Runtime(detail) if detail.contains("which no earlier member has") => "failed",
             _ => "unavailable",
         };
-        json!({"id":id,"status":status,"diagnostic":why.to_string()})
+        // The loader may return the same refusal for every linked member.
+        // Keep the requested installation as the unit of comparison.
+        let affected: Vec<_> = loaded
+            .refused
+            .iter()
+            .filter(|(_, reason)| reason == why)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let diagnostic = if affected.len() > 1 {
+            format!("shared refusal ({}): {why}", affected.join(", "))
+        } else {
+            why.to_string()
+        };
+        json!({"id":id,"status":status,"diagnostic":diagnostic.chars().take(1000).collect::<String>()})
     } else {
         // The worker stages only enabled packages. A native dependency without
         // a running library cannot prove that the Wasm installation works.
