@@ -51,7 +51,7 @@ impl Remote {
                     match event {
                         Event::Packet(p) if matches!(*p, C::LevelChunkWithLight(_)) => {
                             match self.decoder.submit(self.chunk_format.clone(), p) {
-                                None => parts.push(BundlePart::Chunk(self.chunk_format.clone())),
+                                None => parts.push(BundlePart::Chunk),
                                 Some(p) => parts.push(BundlePart::Event(Event::Packet(p))),
                             }
                         }
@@ -62,7 +62,7 @@ impl Remote {
             }
             Event::Packet(p) if matches!(*p, C::LevelChunkWithLight(_)) => {
                 match self.decoder.submit(self.chunk_format.clone(), p) {
-                    None => Received::Chunk(self.chunk_format.clone(), Some(credit)),
+                    None => Received::Chunk(Some(credit)),
                     Some(p) => Received::Event(Event::Packet(p), Some(credit)),
                 }
             }
@@ -199,7 +199,7 @@ impl Game<'_> {
                 Received::Bundle(parts, credit) => {
                     let chunk_count = parts
                         .iter()
-                        .filter(|part| matches!(part, BundlePart::Chunk(_)))
+                        .filter(|part| matches!(part, BundlePart::Chunk))
                         .count();
                     let ready = self
                         .remote
@@ -216,7 +216,7 @@ impl Game<'_> {
                         let lease = if index == last { credit.take() } else { None };
                         let item = match part {
                             BundlePart::Event(event) => Received::Event(event, lease),
-                            BundlePart::Chunk(format) => Received::Chunk(format, lease),
+                            BundlePart::Chunk => Received::Chunk(lease),
                         };
                         events.push_front((item, queued_at));
                     }
@@ -240,7 +240,7 @@ impl Game<'_> {
                 self.forget_remote_columns(&mut forgotten, true)
             });
             forgotten_credits.clear();
-            let budgeted = phase == Ingress::Frame && matches!(item, Received::Chunk(_, _));
+            let budgeted = phase == Ingress::Frame && matches!(item, Received::Chunk(_));
             if budgeted
                 && !in_bundle
                 && chunks >= CHUNK_PACKETS_PER_FRAME
@@ -259,7 +259,7 @@ impl Game<'_> {
             let started = budgeted.then(Instant::now);
             let (event, _credit) = match item {
                 Received::Event(event, credit) => (event, credit),
-                Received::Chunk(format, credit) => {
+                Received::Chunk(credit) => {
                     let Some(next) = self.remote.as_ref().map(|r| r.decoder.next(phase)) else {
                         break;
                     };
@@ -270,7 +270,7 @@ impl Game<'_> {
                                 phase == Ingress::Frame && !in_bundle,
                                 "a tick or bundle cannot pass an unfinished column"
                             );
-                            events.push_front((Received::Chunk(format, credit), queued_at));
+                            events.push_front((Received::Chunk(credit), queued_at));
                             break;
                         }
                         Next::Lost => {
@@ -281,7 +281,7 @@ impl Game<'_> {
                     self.observe_client_packet(&packet);
                     if let C::LevelChunkWithLight(p) = *packet {
                         horizon_client::spans::time("pr_chunk", || {
-                            self.remote_chunk(&p, Some((&format, column)))
+                            self.remote_chunk(&p, Some(column))
                         });
                     }
                     chunks += started.map_or(Duration::ZERO, |t| t.elapsed());
