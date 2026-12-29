@@ -76,7 +76,8 @@ the tools, staging SDKs and real compilation and loading.
   Wasm uses a 120-second compile budget because
   the containers share CPU time. Required packages are staged at their
   current hashes. Check version ranges with the game resolver before reporting a Wasm load.
-  A missing dependency or ambiguous diagnostic stays uncertain.
+  A missing dependency or ambiguous diagnostic stays uncertain. A successful native build
+  also stays uncertain if a required Wasm library failed to load or its result was inconclusive.
 * **Breaks** gives the repeated candidate failure and the baseline outcome. The loader distinguishes
   a refused call or wire layout from missing worker inputs. The launcher's build record catches mods
   omitted even on a successful exit. The unit is the requested installation. Shared refusals list

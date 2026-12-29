@@ -94,6 +94,25 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows if row["flag"]], ["user", "covers", "library"])
         self.assertEqual(rows[0]["status"], "uncertain")
 
+    def test_native_build_is_uncertain_when_a_required_wasm_library_cannot_load(self):
+        same = compat.Nightly("same", "a" * 40, "26.4.1")
+        for outcome, expected in [("failed", "uncertain"), ("unavailable", "uncertain"), ("built", "works")]:
+            with self.subTest(outcome=outcome):
+                def package(name, kind, *requires):
+                    return dict(id=name, kind=kind, requires=requires, status="uncertain", flag=True, reason="warning")
+
+                rows = [package("app", "native", "bridge"), package("independent", "native"),
+                        package("bridge", "native", "library"), package("library", "wasm")]
+                with patch.object(confirm_catalog, "stage"), patch.object(compat.DockerProbes, "probe") as probe:
+                    probe.side_effect = lambda home, build, name, wasm: compat.Result(name, outcome if wasm else "built")
+                    worker = compat.DockerProbes("worker", None, 10, 100)
+                    report = {"results": rows}
+                    confirm_catalog.run(report, None, worker, same, same, jobs=2)
+                self.assertEqual([r["status"] for r in rows[:3]], [expected, "works", expected])
+                if expected == "uncertain":
+                    self.assertIn("library", rows[0]["reason"])
+                self.assertEqual(report["regressions"], [])
+
     def test_only_a_repeat_failure_after_a_working_baseline_is_a_regression(self):
         before = compat.Nightly("before", "a" * 40, "26.3")
         after = compat.Nightly("after", "b" * 40, "26.4.1")

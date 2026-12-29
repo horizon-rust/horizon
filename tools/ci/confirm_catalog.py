@@ -71,6 +71,25 @@ def confirm(row, probe, baseline, candidate):
     return "breaks", f"{when} — {first.diagnostic}"
 
 
+def check_required_wasm(by_id):
+    """Native builds never load their Wasm dependencies. Wait for all loader results."""
+    for row in by_id.values():
+        if row["kind"] != "native" or row["status"] != "works":
+            continue
+        seen = set()
+        todo = list(row["requires"])
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            dep = by_id[name]  # stage() already checked the complete required set
+            if dep["kind"] == "wasm" and dep["status"] in ("breaks", "uncertain"):
+                row.update(status="uncertain", reason=f"required Wasm library {name}: {dep['status']}")
+                break
+            todo.extend(dep["requires"])
+
+
 def run(report, packages, worker, baseline, candidate, jobs):
     by_id = {row["id"]: row for row in report["results"]}
     download_lock = Lock()
@@ -93,6 +112,7 @@ def run(report, packages, worker, baseline, candidate, jobs):
         for row, (status, reason) in zip(flagged, pool.map(check, flagged)):
             row["warning"] = row["reason"]
             row.update(status=status, reason=reason)
+    check_required_wasm(by_id)
     report["baseline"] = baseline.commit
     report["regressions"] = [row["id"] for row in flagged if row.get("regression")]
     if report["regressions"]:

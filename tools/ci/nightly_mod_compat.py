@@ -637,7 +637,7 @@ def summarize(report):
             raise AuditError("invalid comparison scope note")
         lines.extend((f"<p>{safe_text(note)}</p>", ""))
     for status, label in (
-        ("built", "Built on both SDKs"),
+        ("built", "Built on each distinct SDK"),
         ("regression", "Built only on the baseline"),
         ("baseline_failed", "Already failing on the baseline"),
         ("exact", "Pinned to an exact build"),
@@ -694,7 +694,7 @@ def main():
             report = read_json(args.report, RESULT_LIMIT)
             print(summarize(report), end="")
             if args.require_built and not any(row["status"] == "built" for row in report["results"]):
-                raise AuditError("the smoke sample did not build any mod on both SDKs")
+                raise AuditError("the smoke sample did not build any mod")
             return
         if min(args.timeout, args.budget) < 1 or (args.limit is not None and args.limit < 1):
             parser.error("timeouts and limits must be positive")

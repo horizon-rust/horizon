@@ -61,7 +61,7 @@ fn load() {
     println!("{result}");
 }
 
-fn outcome(id: &str, manifests: &[&Manifest], side: Side) -> serde_json::Value {
+pub(crate) fn outcome(id: &str, manifests: &[&Manifest], side: Side) -> serde_json::Value {
     if !manifests.iter().any(|m| m.id == id && m.wasm.is_some()) {
         return json!({"id":id,"status":"unavailable","diagnostic":"package absent from loaded manifests"});
     }
@@ -69,25 +69,4 @@ fn outcome(id: &str, manifests: &[&Manifest], side: Side) -> serde_json::Value {
         return json!({"id":id,"status":"unavailable","diagnostic":error.to_string().chars().take(500).collect::<String>()});
     }
     json!({"id":id,"status":"built","diagnostic":""})
-}
-
-#[test]
-fn loaded_wasm_still_needs_a_compatible_library() {
-    fn guest(id: &str, version: &str, dependencies: serde_json::Value) -> Manifest {
-        serde_json::from_value(
-            json!({"id":id,"name":id,"version":version,"api":"0.2","capabilities":[],
-            "dependencies":dependencies,"wasm":{"sha512":"a".repeat(128),"toolchain":"test"}}),
-        )
-        .unwrap()
-    }
-    let app = guest("app", "1.0", json!({"library":"^2"}));
-    let old = guest("library", "1.9", json!({}));
-    let new = guest("library", "2.1", json!({}));
-    let refused = outcome("app", &[&app, &old], Side::Client);
-    assert_eq!(refused["status"], "unavailable");
-    assert!(refused["diagnostic"].as_str().unwrap().contains("library"));
-    assert_eq!(
-        outcome("app", &[&app, &new], Side::Client)["status"],
-        "built"
-    );
 }

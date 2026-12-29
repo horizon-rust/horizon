@@ -79,7 +79,8 @@ jobs:
           cp tools/ci/nightly-mod-worker/Dockerfile research-lock.json launcher/target/release/horizon-launcher "$context/"
           cp tools/lab.py "$context/tools/"
           cp tools/ci/nightly_mod_compat.py "$context/tools/ci/"
-          docker build --build-arg WORKER_UID="$(id -u)" --build-arg WORKER_GID="$(id -g)" -t nightly-mod-worker "$context"
+          docker build --build-arg WORKER_UID="$(id -u)" --build-arg WORKER_GID="$(id -g)" \
+            --build-arg RELEASE_REFRESH="${{ github.run_id }}-${{ github.run_attempt }}" -t nightly-mod-worker "$context"
       - name: Confirm warnings and repeat failures
         run: python3 -m tools.ci.confirm_catalog --root "$ROOT" >> "$GITHUB_STEP_SUMMARY"
       - name: Show the static assessment if confirmation was interrupted

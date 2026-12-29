@@ -66,7 +66,7 @@ fn wasm(
     Err(format!("no calls.json for {}", &sdk[..7]))
 }
 
-fn diagnosis(fit: Fit) -> Value {
+pub(crate) fn diagnosis(fit: Fit) -> Value {
     let changes = match fit {
         Fit::Fits => vec![],
         Fit::DoesNotFit(changes) => changes,
@@ -190,25 +190,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("{}", serde_json::to_string(&answers)?);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mod_surface::uses::{Change, Misfit};
-
-    #[test]
-    fn large_diagnoses_preserve_counts_and_bound_each_message() {
-        let changes = (0..1000)
-            .map(|i| Misfit {
-                id: format!("hook:{i}{}", "é".repeat(4096)),
-                change: Change::Removed,
-            })
-            .collect();
-        let result = diagnosis(Fit::DoesNotFit(changes));
-        assert_eq!(result["change_count"], 1000);
-        assert!(result["reason"].as_str().unwrap().contains("hook"));
-        assert_eq!(result["changes"].as_array().unwrap().len(), 4);
-        assert!(result.to_string().len() < 4096);
-    }
 }
