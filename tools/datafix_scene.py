@@ -167,6 +167,11 @@ def versioned(stack, version):
     if version < 1900:
         import datafix_scene_old
         stack = datafix_scene_old.double_quoted(stack)
+    if version >= 2700 and era(version) == A:
+        # From 1.17 a string SkullOwner triggers an asynchronous skin lookup
+        # even offline. Supply the name and offline UUID those servers save.
+        stack = stack.replace('SkullOwner:"jeb_"',
+                              'SkullOwner:{Name:"jeb_",Id:[I;-1486686880,1338913334,-2127906802,-1001941]}')
     if version < 3448:  # 1.19.4: pots hold shards, sherds were pottery_shard_*
         stack = (stack.replace('sherds:', 'shards:')
                  .replace('"minecraft:angler_pottery_sherd"', '"minecraft:pottery_shard_prize"')

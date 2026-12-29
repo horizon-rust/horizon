@@ -223,6 +223,20 @@ class LegacyScenes(unittest.TestCase):
                     self.assertIn('Id:', head)
                     self.assertIn('Properties:{textures:[{Value:', head)
 
+    def test_named_heads_keep_the_offline_identity_in_chest_and_player(self):
+        scene = datafix_worlds.scene
+        for version in (2586, 2730, 3700):
+            with self.subTest(version=version):
+                chests = [nbt for kind, nbt in scene.block_entities('A', version) if kind == 'chest']
+                for items in (chests, scene.player_commands('A', 'Upgrader', version)):
+                    head = next(item for item in items if '"jeb_"' in item)
+                    if version == 2586:
+                        self.assertIn('SkullOwner:"jeb_"', head)
+                    else:
+                        self.assertIn('Name:"jeb_"', head)
+                        # The offline profile a762f560-4fce-3236-812a-b80efff0b62b.
+                        self.assertIn('Id:[I;-1486686880,1338913334,-2127906802,-1001941]', head)
+
     def test_unfinished_debug_spawn_blocks_scene_generation(self):
         import anvil_dump
 
