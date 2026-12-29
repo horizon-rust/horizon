@@ -8,8 +8,8 @@ use horizon_gameplay::commands::{fillbiome::FillbiomeHost, host::R};
 use std::collections::BTreeSet;
 
 /// Resolves the biome at `at` in a legacy quart section using `zoom` and pre-edit loaded chunks.
-/// Reads a neighboring section's quart cell center (`4 * q + 2`) so mixed-layout neighbors match
-/// `Section::quart_biomes`; falls back to `chunk`'s own quart cell if the selected chunk is absent.
+/// Reads the chosen cell at `q << 2` to match `execute.rs`, `native_level_refs.rs`, and
+/// `world.rs`; falls back to `chunk`'s own quart cell if the selected chunk is absent.
 fn resolve_legacy_biome<'a>(
     zoom: BiomeZoom,
     chunk: &Chunk,
@@ -29,7 +29,7 @@ fn resolve_legacy_biome<'a>(
     let Some(neighbor) = get_chunk((qx >> 2, qz >> 2)) else {
         return chunk.biome(at[0], at[1], at[2]);
     };
-    neighbor.biome((qx << 2) | 2, (qy << 2) | 2, (qz << 2) | 2)
+    neighbor.biome(qx << 2, qy << 2, qz << 2)
 }
 
 /// Expands one legacy quart section of `chunk` into per-block resolved biomes against pre-edit
@@ -219,30 +219,60 @@ mod tests {
         chunk
     }
 
+    fn block_chunk(cx: i32, cz: i32, biome: u16) -> Chunk {
+        let mut chunk = quart_chunk(cx, cz, biome);
+        let values = [u32::from(biome); 4096];
+        for section_y in [0, 16] {
+            chunk.set_section_block_biomes_if_quart(section_y, &values);
+        }
+        chunk
+    }
+
+    /// Independent copy of the live lookup (`execute.rs` / `native_level_refs.rs` / `world.rs`):
+    /// block sections read directly; quart sections zoom and read the winning cell at `q << 2`.
+    fn live_biome(chunks: &HashMap<(i32, i32), Chunk>, zoom: BiomeZoom, at: [i32; 3]) -> u16 {
+        let chunk = &chunks[&(at[0] >> 4, at[2] >> 4)];
+        if chunk.block_biomes_at_y(at[1]) {
+            return chunk.biome(at[0], at[1], at[2]);
+        }
+        let [qx, qy, qz] = zoom.quart_at_block(BlockPos::new(at[0], at[1], at[2]));
+        let qy = qy.clamp(0, (chunk.sections.len() as i32 * 16 - 1) >> 2);
+        chunks.get(&(qx >> 2, qz >> 2)).map_or_else(
+            || chunk.biome(at[0], at[1], at[2]),
+            |neighbor| neighbor.biome(qx << 2, qy << 2, qz << 2),
+        )
+    }
+
     #[test]
     fn legacy_expansion_preserves_resolved_boundary_biomes_across_columns_and_sections() {
         let zoom = BiomeZoom::new(0x5eed_1234_i64);
         let plains = 1u16;
         let desert = 2u16;
         let forest = 3u16;
+        let swamp = 4u16;
         let mut chunks = HashMap::new();
         chunks.insert((0, 0), quart_chunk(0, 0, plains));
-        chunks.insert((1, 0), quart_chunk(1, 0, desert));
+        // Neighbor already uses block biomes, with `q << 2` corner (16, 12, 0) differing from its
+        // center (18, 14, 2) so reading 4 * q + 2 would give the wrong biome.
+        let mut east = block_chunk(1, 0, desert);
+        east.set_biome_block(16, 12, 0, swamp);
+        chunks.insert((1, 0), east);
 
         let pre_edit = chunks.clone();
         let get_pre = |key: (i32, i32)| pre_edit.get(&key);
 
-        // Find a block in chunk (0, 0) near x=15, y=14..=17 whose BiomeZoom selects chunk (1, 0).
+        // Find a block in legacy column (0, 0) whose BiomeZoom selects cell (4, 3, 0) in (1, 0).
         let boundary = (14..=17)
             .flat_map(|y| (0..16).map(move |z| [15, y, z]))
-            .find(|&at| resolve_legacy_biome(zoom, &pre_edit[&(0, 0)], get_pre, at) == desert)
-            .expect("expected a boundary block in (0, 0) zooming to (1, 0)");
-        let edit_z = if boundary[2] == 2 { 1 } else { 2 };
+            .find(|&at| zoom.quart_at_block(BlockPos::new(at[0], at[1], at[2])) == [4, 3, 0])
+            .expect("expected a boundary block in (0, 0) zooming to cell (4, 3, 0)");
+        assert_eq!(live_biome(&pre_edit, zoom, boundary), swamp);
+        let edit_z = if boundary[2] == 0 { 1 } else { 0 };
 
-        // Edit across both columns, both sections, and quart centers (14,14,2)/(18,14,2), leaving
-        // `boundary` outside the z range. Any mutation before expanding neighbors would leak
-        // `forest` into the expanded section(s).
-        let region = BoundingBox::from_corners([14, 14, edit_z], [18, 16, edit_z]);
+        // Edit across both columns, both sections, and the `q << 2` corners (12,12,0)/(16,12,0),
+        // leaving `boundary` outside the z range. Any mutation before expanding neighbors would
+        // leak `forest` into the expanded section(s).
+        let region = BoundingBox::from_corners([12, 12, edit_z], [16, 16, edit_z]);
         let columns = [(0, 0), (1, 0)];
         let (total, plans) = plan_fillbiome(
             zoom,
@@ -264,7 +294,7 @@ mod tests {
             }
         }
 
-        // Every untouched block in both columns and sections must match its pre-edit zoomed biome.
+        // Every untouched block in both columns and sections must match its live pre-edit biome.
         for &(cx, cz) in &columns {
             let chunk = &chunks[&(cx, cz)];
             assert!(chunk.block_biomes_at_y(0));
@@ -275,7 +305,7 @@ mod tests {
                         let expected = if region.is_inside([x, y, z]) {
                             forest
                         } else {
-                            resolve_legacy_biome(zoom, &pre_edit[&(cx, cz)], get_pre, [x, y, z])
+                            live_biome(&pre_edit, zoom, [x, y, z])
                         };
                         assert_eq!(chunk.biome(x, y, z), expected, "at ({x}, {y}, {z})");
                     }
@@ -284,18 +314,15 @@ mod tests {
         }
         assert_eq!(
             chunks[&(0, 0)].biome(boundary[0], boundary[1], boundary[2]),
-            desert
+            swamp
         );
 
         // Filling with the raw quart value (plains) must still recolor a block whose zoomed biome
-        // is desert, and leave the resolved desert count accurate.
-        let mut solo = HashMap::new();
-        solo.insert((0, 0), quart_chunk(0, 0, plains));
-        solo.insert((1, 0), quart_chunk(1, 0, desert));
+        // is swamp, and leave the resolved change count accurate.
         let (recolored, _) = plan_fillbiome(
             zoom,
             &[(0, 0)],
-            &(|key| solo.get(&key)),
+            &get_pre,
             BoundingBox::from_corners(boundary, boundary),
             None,
             plains,
