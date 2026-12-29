@@ -1557,8 +1557,19 @@ fn visibility_rows(open: &[u16; 256]) -> u64 {
     let mut region = [0u16; 256];
     let mut result = 0u64;
     for start in 0..256 {
-        while unvisited[start] != 0 {
-            let seed = unvisited[start] & unvisited[start].wrapping_neg();
+        // A region can contribute face pairs only if it touches the boundary.
+        // On the Y and Z faces the whole row is eligible, otherwise only its ends.
+        let boundary = if !(16..240).contains(&start) || matches!(start & 15, 0 | 15) {
+            u16::MAX
+        } else {
+            0x8001
+        };
+        loop {
+            let seeds = unvisited[start] & boundary;
+            if seeds == 0 {
+                break;
+            }
+            let seed = seeds & seeds.wrapping_neg();
             region[start] = fill_row(seed, unvisited[start]);
             let (mut lo, mut hi) = (start, start);
             loop {
