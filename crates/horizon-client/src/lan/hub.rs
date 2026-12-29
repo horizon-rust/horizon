@@ -50,6 +50,7 @@ mod disguise;
 pub mod word_list;
 pub use word_list::SharedChatGuard;
 mod fake_kicks;
+mod first_views;
 pub(super) mod ghost_blocks;
 mod heard_packet;
 mod item_particles;
@@ -4305,7 +4306,7 @@ impl Hub {
     /// keep their order. The far ring's chunks the level doesn't hold go as
     /// the save's readers made them.
     fn update_chunks(&mut self, ctx: &TickCtx) {
-        self.update_chunks_in(&*ctx.world, ctx.streaming, false);
+        self.update_chunks_in(&*ctx.world, ctx.streaming, None);
     }
 
     /// Whether the region of an away player handles a packet of theirs on its own thread: all of them. A native
@@ -4441,66 +4442,12 @@ impl Hub {
         });
     }
 
-    /// Between two ticks: send each player still waiting for the first view its next batch as
-    /// soon as the client has taken the last one, not at the next tick. The player only looks at
-    /// the loading screen meanwhile. Vanilla's first batch stays in its tick, and whatever else
-    /// has arrived waits for the next poll, in order. Whether an answer is still to come.
-    pub fn send_first_views(
-        &mut self,
-        world: &World,
-        streaming: Option<&crate::streaming::Streaming>,
-    ) -> bool {
-        if !self.has_first_views() {
-            return false;
-        }
-        for receipt in self.lan.poll() {
-            let (event, credit) = receipt.into_parts();
-            // Never past a raw payload that waits: its mod may still act on what follows.
-            let waits = self
-                .replay
-                .iter()
-                .any(|(event, _)| matches!(event, NetEvent::RawPayload(_)));
-            if !waits
-                && let NetEvent::Packet(conn, packet, bytes) = &event
-                && let S::ChunkBatchReceived(p) = &**packet
-                && let Some(i) = self
-                    .guests
-                    .find_index_by_conn(*conn, |g| self.sends_first_view(g))
-            {
-                self.guests[i].sender.undrained.taken(*bytes);
-                self.chunk_batch_received(i, p.chunks_per_tick);
-            } else {
-                self.replay.push((event, credit));
-            }
-        }
-        self.update_chunks_in(world, streaming, true);
-        self.guests
-            .iter()
-            .any(|g| self.sends_first_view(g) && g.unacknowledged > 0)
-    }
-
-    /// Whether [`Self::send_first_views`] has anything to do.
-    pub fn has_first_views(&self) -> bool {
-        self.guests.iter().any(|g| self.sends_first_view(g))
-    }
-
-    /// Whether [`Self::send_first_views`] is for `g`. Not for one whose view takes long: chunks
-    /// that never come must not keep the server awake.
-    fn sends_first_view(&self, g: &Guest) -> bool {
-        const TICKS: u64 = 200;
-        g.first_batch_sent
-            && !g.view_sent
-            && g.address != super::conn::MEMORY_ADDRESS
-            && self.ticks < g.placed_at + TICKS
-            && self.watches(g)
-    }
-
-    /// `first_views`: only for [`Self::send_first_views`], whose players get one batch at a time.
+    /// `only`: the guests [`Self::send_first_views`] sends to, everyone at a tick.
     fn update_chunks_in(
         &mut self,
         world: &World,
         streaming: Option<&crate::streaming::Streaming>,
-        first_views: bool,
+        only: Option<&[usize]>,
     ) {
         self.prepare_terrain_pass();
         if let Some(far) = self.far.as_mut() {
@@ -4510,11 +4457,10 @@ impl Hub {
         let mut batches = Vec::new();
         let terrain_active = self.terrain_active();
         for i in 0..self.guests.len() {
-            let g = &self.guests[i];
-            if first_views && !(self.sends_first_view(g) && g.unacknowledged == 0) {
+            if only.is_some_and(|only| !only.contains(&i)) {
                 continue;
             }
-            if self.watches(g) && !g.credits_pending {
+            if self.watches(&self.guests[i]) && !self.guests[i].credits_pending {
                 let moved =
                     terrain_active && self.guests[i].center != Some(self.guests[i].view_chunk());
                 self.update_view(i, watching);

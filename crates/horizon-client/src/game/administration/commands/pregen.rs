@@ -287,18 +287,26 @@ impl Game<'_> {
                 .filter(|(dim, _)| *dim == self.dim)
                 .map(|(_, chunk)| (*chunk, 0)),
         );
+        let pumped = self.pump_until(until, paused);
+        self.streaming.extra.truncate(areas);
+        waiting.append(&mut self.spawn_wait);
+        self.spawn_wait = waiting;
+        pumped
+    }
+
+    /// [`Self::pump_chunks`]'s passes.
+    fn pump_until(&mut self, until: Instant, paused: bool) -> horizon_client::Result<()> {
         let players = !paused;
         let viewed = self.viewed_level(self.dim).is_some();
-        loop {
+        while Instant::now() < until {
             let answers = players && self.send_first_views()?;
             let loads = self.pregen_runs_here()
                 || ((players || viewed || !self.streaming.forced.is_empty())
                     && self.streaming.busy());
-            let now = Instant::now();
-            if !(answers || loads) || now >= until {
+            if !(answers || loads) {
                 break;
             }
-            let left = until - now;
+            let left = until.saturating_duration_since(Instant::now());
             if !loads {
                 std::thread::sleep(left.min(Duration::from_millis(1)));
                 continue;
@@ -307,9 +315,6 @@ impl Game<'_> {
             self.streaming.wait(left.min(Duration::from_millis(most)));
             self.update_world();
         }
-        self.streaming.extra.truncate(areas);
-        waiting.append(&mut self.spawn_wait);
-        self.spawn_wait = waiting;
         Ok(())
     }
 

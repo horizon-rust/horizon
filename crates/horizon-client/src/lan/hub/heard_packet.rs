@@ -23,6 +23,11 @@ pub(super) struct HeardPacket {
 }
 
 impl Hub {
+    /// Whether a mod listens to `packet`: the game rules on it before the hub handles it.
+    pub(super) fn hears(&self, packet: &S) -> bool {
+        self.packets_listened || self.body_packet_ids.binary_search(&packet.id()).is_ok()
+    }
+
     /// Hands `packet` back to be handled, or keeps it for the mods and pauses the turn (None): the
     /// credits read so far go to `events` behind [`HostEvent::PacketHeard`], the packet's own stays
     /// with it. A packet the game just passed is handed back once, unasked.
@@ -34,8 +39,7 @@ impl Hub {
         credits: &mut Vec<ReceiveLease<NetEvent>>,
         events: &mut Vec<HostEvent>,
     ) -> Option<(S, Credit)> {
-        let body_listened = self.body_packet_ids.binary_search(&packet.id()).is_ok();
-        if !(self.packets_listened || body_listened) || self.heard_pass.take() == Some(conn) {
+        if !self.hears(&packet) || self.heard_pass.take() == Some(conn) {
             return Some((packet, credit));
         }
         self.heard = Some(HeardPacket {
