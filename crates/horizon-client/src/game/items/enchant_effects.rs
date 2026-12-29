@@ -825,22 +825,19 @@ impl Game<'_> {
             stack,
             victim,
             attacker,
-            Some(direct),
-            None,
+            (Some(direct), None),
             damage_type,
             bursts,
         );
     }
     /// [`Self::item_post_attack`] with `DamageSource.isDirect` in `is_direct`, for a caller that
     /// knows the entities themselves and may have no direct one. None compares the types.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::game) fn item_post_attack_from(
         &mut self,
         stack: &ItemStack,
         victim: Who,
         attacker: Option<Who>,
-        direct: Option<&str>,
-        is_direct: Option<bool>,
+        (direct, is_direct): (Option<&str>, Option<bool>),
         damage_type: &str,
         bursts: bool,
     ) {

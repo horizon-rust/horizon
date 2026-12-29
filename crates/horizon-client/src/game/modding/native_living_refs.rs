@@ -858,8 +858,7 @@ impl Game<'_> {
                     weapon,
                     victim,
                     attacker,
-                    direct,
-                    is_direct,
+                    (direct, is_direct),
                     damage_type,
                     player,
                 );
