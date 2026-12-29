@@ -100,8 +100,8 @@ impl<T: ?Sized + Extension> PartKind<T> {
 
     /// Ask the enabled Parts on this holder, in mod dispatch order and then
     /// registration order. Return `ControlFlow::Break(())` to stop early. Each
-    /// implementation is borrowed only for this visit. A lookup after a reload
-    /// sees the new tag membership.
+    /// visit selects the implementations before its first callback. A reload
+    /// during the visit cannot redirect an existing call or reorder the rest.
     pub fn visit(
         &self,
         host: &mut dyn ServerHost,
@@ -112,8 +112,15 @@ impl<T: ?Sized + Extension> PartKind<T> {
             return;
         }
         let table = host.capability_providers();
+        let identity = T::identity();
         let mut cursor = 0;
-        while let Some(part) = table.next_mod_part(self.name, T::identity(), holder, &mut cursor) {
+        // A callback can synchronously reload the tags. Finish reading this
+        // table before yielding to the caller, including across wasm imports.
+        let mut parts = Vec::new();
+        while let Some(part) = table.next_mod_part(self.name, identity, holder, &mut cursor) {
+            parts.push(part);
+        }
+        for part in parts {
             if ask(host, &*T::proxy(part)).is_break() {
                 break;
             }
@@ -242,12 +249,12 @@ fn game_parts() -> Option<Rc<Parts>> {
     GAME_PARTS.with_borrow(|lookup| lookup.parts.clone())
 }
 
-/// The game keeps the identity and the position in its resolved list. Even a
-/// retained wire resource cannot call a Part that was removed on reload.
+/// Tag expansion can change slots, but preserves dispatch order and the handler.
+/// A retained wire resource cannot call a Part that was removed on reload.
 struct BoundPart {
     name: &'static str,
     holder: PartHolder,
-    index: usize,
+    registration: (usize, usize),
     handler: std::sync::Weak<dyn ExtensionHandler>,
 }
 
@@ -255,7 +262,11 @@ impl ExtensionHandler for BoundPart {
     fn call(&self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Option<Vec<u8>> {
         let parts = game_parts()?;
         let kind = parts.mod_part_kinds.get(self.name)?;
-        let part = kind.bound.get(&self.holder)?.get(self.index)?;
+        let entries = kind.bound.get(&self.holder)?;
+        let slot = entries
+            .binary_search_by_key(&self.registration, |part| (part.mod_index, part.order))
+            .ok()?;
+        let part = &entries[slot];
         if !crate::mod_index_on(kind.mod_index) || !self.handler.ptr_eq(&Arc::downgrade(&part.part))
         {
             return None;
@@ -278,13 +289,12 @@ pub(super) fn next_mod_part(
     }
     let entries = kind.bound.get(&holder)?;
     while let Some(part) = entries.get(*index as usize) {
-        let slot = *index as usize;
         *index = index.checked_add(1)?;
         if crate::mod_index_on(part.mod_index) {
             return Some(Box::new(BoundPart {
                 name,
                 holder,
-                index: slot,
+                registration: (part.mod_index, part.order),
                 handler: Arc::downgrade(&part.part),
             }));
         }

@@ -2,7 +2,7 @@
 use super::*;
 use crate::WorldEpoch;
 use crate::wire::{Reader, Wire, WireError, Writer};
-use std::sync::Weak;
+use std::sync::{Weak, atomic::AtomicBool};
 
 /// A server service a library publishes under a namespaced key.
 ///
@@ -169,6 +169,7 @@ impl LiveService {
 
 struct ServiceSession {
     epoch: WorldEpoch,
+    closed: AtomicBool,
     entries: Box<[LiveService]>,
     scoped: HashMap<Box<str>, LiveScopedState>,
 }
@@ -183,7 +184,23 @@ pub struct ServerServices {
     session: Weak<ServiceSession>,
 }
 
+impl Drop for ServerServices {
+    fn drop(&mut self) {
+        // An abandoned region can still hold an Arc inside an active call.
+        // Its next lookup or nested call must see the end of the stop hooks.
+        if let Some(session) = &self.owner {
+            session.closed.store(true, Ordering::Release);
+        }
+    }
+}
+
 impl ServerServices {
+    fn active(&self) -> Option<Arc<ServiceSession>> {
+        self.session
+            .upgrade()
+            .filter(|s| !s.closed.load(Ordering::Acquire))
+    }
+
     /// Open between configuration and `server_about_to_start`. The world's own
     /// epoch starts later and ends before `server_stopped`, so this scope needs
     /// its own fresh generation.
@@ -211,6 +228,7 @@ impl ServerServices {
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         let session = Arc::new(ServiceSession {
             epoch: fresh_epoch(),
+            closed: AtomicBool::new(false),
             entries: entries.into_boxed_slice(),
             scoped: installed
                 .keys
@@ -241,8 +259,8 @@ impl ServerServices {
         }
     }
 
-    /// Keep the last strong reference only for the duration of the stop hooks.
-    /// Dropping the result also closes the session if a hook unwinds.
+    /// Transfer ownership to a guard for the duration of the stop hooks.
+    /// Dropping the guard closes the session even if a hook unwinds.
     #[must_use]
     pub fn stopping(&mut self) -> Self {
         Self {
@@ -253,12 +271,12 @@ impl ServerServices {
 
     /// Recover a local cell only for the current server and an enabled owner.
     pub fn scoped(&self, name: &str) -> Option<OwnProvider> {
-        self.session.upgrade()?.scoped.get(name)?.local()
+        self.active()?.scoped.get(name)?.local()
     }
 
     /// Resolve a checked handle and initialize its instance on first use.
     pub fn resolve(&self, name: &str, identity: u64) -> Option<ServerServiceRef> {
-        let session = self.session.upgrade()?;
+        let session = self.active()?;
         let slot = session
             .entries
             .binary_search_by(|entry| entry.name.as_ref().cmp(name))
@@ -288,7 +306,7 @@ impl ServerServices {
         method: u32,
         args: &[u8],
     ) -> Option<Vec<u8>> {
-        let session = self.session.upgrade()?;
+        let session = self.active()?;
         if session.epoch != handle.epoch {
             return None;
         }

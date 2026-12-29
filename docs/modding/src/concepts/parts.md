@@ -116,3 +116,7 @@ the game warns and uses the same duplicate rules as built-in Parts.
 `visit` borrows each enabled implementation for one callback, in mod dispatch order and then
 registration order within the mod. It runs on the server. With the library turned off, or when
 the holder belongs to a different registry, it visits no Parts.
+
+A visit selects the Parts before the first callback. Reloading tags from a callback cannot
+skip or repeat a Part that still applies. A removed Part stops answering calls immediately.
+New attachments become visible on the next visit.

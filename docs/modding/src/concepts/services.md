@@ -57,7 +57,8 @@ fn register_meter(r: &mut dyn Registrar) {
 The factory runs on first lookup. Every region shares this instance, so use thread-safe
 state. It is available from `server_about_to_start` through `server_stopped`. Leaving a
 world releases the instance even if a mod still has a handle. Starting another server
-creates a fresh meter on demand.
+creates a fresh meter on demand. A region still finishing a call when the stopped
+listeners return loses access to further service calls and scoped state at that point.
 
 ## Consume the service
 
