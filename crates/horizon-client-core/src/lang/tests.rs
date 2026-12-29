@@ -72,6 +72,7 @@ fn bundled_horizon_strings_follow_the_language() {
 fn commonwealth_english_uses_a_sparse_bundled_override() {
     let us = Language::load(&[], "en_us");
     assert_eq!(us.get("horizon.pvp.crosshair_colour"), Some("Color"));
+    assert_eq!(us.get("horizon.pvp.hitbox_colour"), Some("Hitbox color"));
     assert_eq!(
         us.get("horizon.screenshot.canceled"),
         Some("Screenshot canceled")
@@ -80,6 +81,14 @@ fn commonwealth_english_uses_a_sparse_bundled_override() {
         let language = Language::load(&[], code);
         assert_eq!(language.code, code);
         assert_eq!(language.get("horizon.pvp.crosshair_colour"), Some("Colour"));
+        assert_eq!(
+            language.get("horizon.pvp.hitbox_colour"),
+            Some("Hitbox colour")
+        );
+        assert_eq!(
+            language.get("horizon.pvp.header.hitboxes"),
+            Some("Hitboxes")
+        );
         assert_eq!(
             language.get("horizon.screenshot.canceled"),
             Some("Screenshot cancelled")

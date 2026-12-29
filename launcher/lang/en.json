@@ -1,4 +1,6 @@
 {
+  "A game is running or starting. Update once it is closed.": "A game is running or starting. Update once it is closed.",
+  "A running game uses the same folder. Close it before you play this instance.": "A running game uses the same folder. Close it before you play this instance.",
   "Could not download the older game code. Try again or update without this mod.": "Could not download the older game code. Try again or update without this mod.",
   "This update needs to try native mods. Update from the launcher window so you can recover if startup fails.": "This update needs to try native mods. Update from the launcher window so you can recover if startup fails.",
   "Go back to {build}": "Go back to {build}",
@@ -61,6 +63,7 @@
   "Unrecognized Steam shortcuts file. Horizon left it alone.": "Unrecognized Steam shortcuts file. Horizon left it alone.",
   "Steam shortcuts changed or conflict. Check the library and try again.": "Steam shortcuts changed or conflict. Check the library and try again.",
   "Move Horizon to a folder without shell or control characters first.": "Move Horizon to a folder without shell or control characters first.",
+  "Could not read the Minecraft profile.": "Could not read the Minecraft profile.",
   "Could not save the Steam shortcut. {error}": "Could not save the Steam shortcut. {error}",
   "Invalid Steam shortcut. Add the instance again.": "Invalid Steam shortcut. Add the instance again.",
   "Steam already has the requested state.": "Steam already has the requested state.",
@@ -332,7 +335,6 @@
   "Could not copy the build: {error}": "Could not copy the build: {error}",
   "Could not create a Windows-compatible build folder. Choose a destination with a writable parent folder whose full path contains only ASCII characters and no spaces.": "Could not create a Windows-compatible build folder. Choose a destination with a writable parent folder whose full path contains only ASCII characters and no spaces.",
   "Could not hash native mod inputs": "Could not hash native mod inputs",
-  "Could not hash patch inputs": "Could not hash patch inputs",
   "Could not import the build: {error}": "Could not import the build: {error}",
   "Could not fetch original jars for {name}: {error}": "Could not fetch original jars for {name}: {error}",
   "Could not inspect native mod {mod}'s DLL exports: {error}": "Could not inspect native mod {mod}'s DLL exports: {error}",
@@ -882,6 +884,7 @@
   "Minecraft as Mojang ships it": "Minecraft as Mojang ships it",
   "Minecraft folder": "Minecraft folder",
   "Minecraft rebuilt in Rust, with Horizon mods": "Minecraft rebuilt in Rust, with Horizon mods",
+  "Minecraft returned no Java profile for this sign-in (HTTP 404). Choose the Microsoft account you use in the official launcher or check your profile at minecraft.net.": "Minecraft returned no Java profile for this sign-in (HTTP 404). Choose the Microsoft account you use in the official launcher or check your profile at minecraft.net.",
   "Minecraft version": "Minecraft version",
   "Minecraft {version}": "Minecraft {version}",
   "Minecraft {version} with {loader}": "Minecraft {version} with {loader}",
@@ -2187,7 +2190,6 @@
   "The patch location in the game function {name} changed.": "The patch location in the game function {name} changed.",
   "The signature of the game function {name} changed.": "The signature of the game function {name} changed.",
   "This mod can no longer add its module to {name}.": "This mod can no longer add its module to {name}.",
-  "These worlds use mods that the build may leave out. Opening a world without them can permanently remove their blocks and items. Back up first: {worlds}.": "These worlds use mods that the build may leave out. Opening a world without them can permanently remove their blocks and items. Back up first: {worlds}.",
   "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.": "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.",
   "{mod} may need an update: the build tries it, and switches it off if that fails.": "{mod} may need an update: the build tries it, and switches it off if that fails.",
   "Installs {version}, the newest version that may work with this game": "Installs {version}, the newest version that may work with this game",
@@ -2233,5 +2235,7 @@
   "The other mod will be tried.": "The other mod will be tried.",
   "The other {count} will be tried.": "The other {count} will be tried.",
   "1 native mod will be tried.": "1 native mod will be tried.",
-  "{count} native mods will be tried.": "{count} native mods will be tried."
+  "{count} native mods will be tried.": "{count} native mods will be tried.",
+  "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "Reports are being sent right now, so nothing was deleted. Try again in a moment.",
+  "Nothing was deleted, as the uploads could not be paused: {error}": "Nothing was deleted, as the uploads could not be paused: {error}"
 }

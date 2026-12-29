@@ -36,6 +36,32 @@ fn suggestion_dispatcher(path: [&str; 3], provider: Suggests) -> Dispatcher {
 }
 
 #[test]
+fn ctrl_q_on_azerty_leaves_the_chat_draft_in_place() {
+    use crate::clipboard::{MemoryClipboard, edit_shortcut, shortcut_letter};
+    use winit::keyboard::{Key, PhysicalKey};
+
+    let font = font();
+    let m = Measure(&font);
+    let registries = Registries::default();
+    let c = game_commands(&registries);
+    let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
+    screen.type_text(&m, &c, "abc");
+    let history = VecDeque::new();
+    let letter = shortcut_letter(&Key::Character("q".into()), PhysicalKey::Code(K::KeyA));
+    assert_eq!(edit_shortcut(letter, true, false, false), None);
+    screen.key(&m, &c, &history, K::KeyA, false, true);
+    screen.type_text(&m, &c, "x");
+    assert_eq!(screen.input.value, "abcx");
+
+    // The layout's own A selects all.
+    let letter = shortcut_letter(&Key::Character("a".into()), PhysicalKey::Code(K::KeyQ));
+    let shortcut = edit_shortcut(letter, true, false, false).unwrap();
+    screen.shortcut(&m, &c, shortcut, &mut MemoryClipboard::default());
+    screen.type_text(&m, &c, "y");
+    assert_eq!(screen.input.value, "y");
+}
+
+#[test]
 fn a_multi_line_message_is_one_marked_log_line() {
     let line = chat_log_line("first\nsecond\r\n[12:00:00] [main/ERROR]: forged");
     assert_eq!(line.lines().count(), 1);

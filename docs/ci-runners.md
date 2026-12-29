@@ -278,7 +278,7 @@ gh workflow run parity-hosted.yml --ref <branch> -f harnesses="food light spawn_
 gh workflow run parity-hosted.yml --ref <branch> -f base=<commit>                       # what the branch's changes reach
 gh workflow run parity-hosted.yml --ref <branch> -f full=true                           # everything, as main's pushes
 gh workflow run parity-hosted.yml --ref main -f full=true                               # main's newest commit, for a Nightly
-python3 tools/parity_gate.py <full SHA>                                                 # whether a Nightly may take a commit
+python3 tools/parity_gate.py <full SHA>                                                 # whether a Nightly of a commit may be published
 ```
 
 ### The Nightly's gate
@@ -297,6 +297,9 @@ unreadable or unexpected is not green:
 
 A pull request can create artifacts, cache entries and statuses of any name, so none of those is read by its name alone.
 A push the spacing job ended is green but has no verdict, so it never counts.
+
+A Nightly may start building while the run is still going. Its `parity` job (`tools/parity_gate.py --wait`) asks the
+same questions once the run ends, before the release is signed.
 
 ### How it runs
 
@@ -532,7 +535,10 @@ checks runners may take it:
 3. A fork's pull request runs its *own* copy of the workflows, so it could name the light labels anyway. Before
    every job, the runners' `job-started.sh` (`ACTIONS_RUNNER_HOOK_JOB_STARTED`) fails any pull request event whose
    head repository isn't this one, before a line of it is on disk, unless the runner's `.env` sets
-   `HORIZON_RUNNER_POOL=checks` (only the checks runners do, the light ones never).
+   `HORIZON_RUNNER_POOL=checks` (only the checks runners do, the light ones never). It also kills the job's
+   `Runner.Worker`, since the runner would still run steps with `if: always()` after a failed hook; the job then shows
+   as failed, perhaps without the hook's message. `tools/ci/linux-runner.sh`
+   installs the same hook on a `horizon-game` runner, which holds the imported Minecraft files, without that setting.
 4. The repository asks a maintainer to approve the runs of every outside contributor's pull request (Settings →
    Actions → "Require approval for all external contributors").
 

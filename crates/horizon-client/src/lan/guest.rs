@@ -590,6 +590,8 @@ pub struct Guest {
     /// (`lan::chunk_watch`); empty while no mod listens.
     pub watched: crate::fast_hash::FxHashSet<(i32, i32)>,
     pub chunk_queue: Vec<(i32, i32)>,
+    /// The queue has run empty once since the player joined: every chunk of its view was sent.
+    pub view_sent: bool,
     /// The far ring's chunks still to send, past the view distance (`lan::far`), closest first.
     pub far_queue: Vec<(i32, i32)>,
     /// Where the bounded far-ring scan resumes; reset when the view changes.
@@ -1257,6 +1259,7 @@ impl Guest {
             referenced: Default::default(),
             watched: Default::default(),
             chunk_queue: Vec::new(),
+            view_sent: false,
             far_queue: Vec::new(),
             far_cursor: 0,
             far_retry: None,
@@ -3365,21 +3368,23 @@ fn encode_stack(
             ));
         }
         stack.added.extend(firework_components(d));
-        // A goat horn's instrument, by its `minecraft:instrument` id.
-        if let Some(id) = d
-            .other("minecraft:instrument")
-            .and_then(|t| crate::save::text(Some(t)))
-            .and_then(|name| {
+        // A direct instrument uses the shared holder codec. Keep references
+        // typed so the protocol can remap their registry id for this peer.
+        let instrument = "minecraft:instrument";
+        if let Some(value) = d.other(instrument) {
+            if matches!(value, horizon_core::nbt::Tag::Compound(_)) {
+                stack.added.extend(described(instrument, value));
+            } else if let Some(id) = tag_text(value).and_then(|name| {
                 synced_id(
-                    "minecraft:instrument",
+                    instrument,
                     &horizon_world::datafix::dynamic::namespaced(&name),
                 )
-            })
-        {
-            stack.added.push((
-                horizon_protocol::item::component::INSTRUMENT,
-                horizon_protocol::item::Component::Instrument(id),
-            ));
+            }) {
+                stack.added.push((
+                    horizon_protocol::item::component::INSTRUMENT,
+                    horizon_protocol::item::Component::Instrument(id),
+                ));
+            }
         }
         // The compass's lodestone target.
         if let Some(t) = d.other("minecraft:lodestone_tracker") {

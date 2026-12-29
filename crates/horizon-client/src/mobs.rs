@@ -98,6 +98,7 @@ pub mod raider;
 pub mod random_textures;
 pub mod ravager;
 pub mod render;
+pub mod renderer_facts;
 pub mod riders;
 pub mod seen_grid;
 pub mod sheep_dye;
@@ -1319,7 +1320,8 @@ pub struct Extra {
     pub chested: bool,
     /// The chest contents of a donkey or mule (15 slots).
     pub items: Vec<Option<crate::items::ItemStack>>,
-    /// Occupied InventoryCarrier stacks: Piglin/trader (8 slots), Pillager (5).
+    /// InventoryCarrier stacks by slot (`villager::put_container_slot`): Piglin/trader (8 slots),
+    /// Pillager (5).
     pub inventory: Vec<crate::items::ItemStack>,
     /// `AbstractHorse.temper` of every equine (horses, llamas, camels).
     /// Loaded signed values are independent of the gameplay modification cap.

@@ -1,4 +1,6 @@
 {
+  "A game is running or starting. Update once it is closed.": "游戏正在运行或启动中。请在其关闭后再更新。",
+  "A running game uses the same folder. Close it before you play this instance.": "正在运行的游戏使用同一个文件夹。请先关闭它，再启动此实例。",
   "Could not download the older game code. Try again or update without this mod.": "无法下载旧版游戏代码。请重试，或在不使用此模组的情况下更新。",
   "This update needs to try native mods. Update from the launcher window so you can recover if startup fails.": "此次更新需要试用原生模组。请在启动器窗口中更新，以便在启动失败时恢复。",
   "Go back to {build}": "回到 {build}",
@@ -61,6 +63,7 @@
   "Unrecognized Steam shortcuts file. Horizon left it alone.": "无法识别 Steam 快捷方式文件，Horizon 未作更改。",
   "Steam shortcuts changed or conflict. Check the library and try again.": "Steam 快捷方式已更改或存在冲突。请检查库后重试。",
   "Move Horizon to a folder without shell or control characters first.": "请先将 Horizon 移至路径不含命令行特殊字符或控制字符的文件夹。",
+  "Could not read the Minecraft profile.": "无法读取 Minecraft 个人资料。",
   "Could not save the Steam shortcut. {error}": "无法保存 Steam 快捷方式。{error}",
   "Invalid Steam shortcut. Add the instance again.": "Steam 快捷方式无效。请重新添加实例。",
   "Steam already has the requested state.": "无需更改 Steam 快捷方式。",
@@ -639,6 +642,7 @@
   "Minecraft as Mojang ships it": "Mojang 发布的原版 Minecraft",
   "Minecraft folder": "Minecraft 文件夹",
   "Minecraft rebuilt in Rust, with Horizon mods": "用 Rust 重写的 Minecraft，支持 Horizon 模组",
+  "Minecraft returned no Java profile for this sign-in (HTTP 404). Choose the Microsoft account you use in the official launcher or check your profile at minecraft.net.": "本次登录时，Minecraft 未返回 Java 版个人资料（HTTP 404）。请选择你在官方启动器中使用的 Microsoft 账户，或前往 minecraft.net 检查个人资料。",
   "Minecraft version": "Minecraft 版本",
   "Minecraft {version}": "Minecraft {version}",
   "Minecraft {version} with {loader}": "使用 {loader} 的 Minecraft {version}",
@@ -1607,7 +1611,6 @@
   "Could not complete game launch: {error}": "无法完成游戏启动：{error}",
   "Could not create a Windows-compatible build folder. Choose a destination with a writable parent folder whose full path contains only ASCII characters and no spaces.": "无法创建与 Windows 兼容的构建文件夹。请选择一个目标位置：其父文件夹必须可写，且完整路径只能包含 ASCII 字符且不能有空格。",
   "Could not hash native mod inputs": "无法计算原生模组输入的哈希",
-  "Could not hash patch inputs": "无法计算补丁输入的哈希",
   "Could not inspect native mod {mod}'s DLL exports: {error}": "无法检查原生模组 {mod} 的 DLL 导出：{error}",
   "Could not keep the mod tools: {why}": "无法保留模组工具：{why}",
   "Could not read instance settings: {error}": "无法读取实例设置：{error}",
@@ -2348,5 +2351,7 @@
   "The other mod will be tried.": "将尝试使用另一个模组。",
   "The other {count} will be tried.": "将尝试使用其余 {count} 个模组。",
   "1 native mod will be tried.": "将尝试使用 1 个原生模组。",
-  "{count} native mods will be tried.": "将尝试使用 {count} 个原生模组。"
+  "{count} native mods will be tried.": "将尝试使用 {count} 个原生模组。",
+  "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "正在发送报告，因此未删除任何内容。请稍后重试。",
+  "Nothing was deleted, as the uploads could not be paused: {error}": "无法暂停上传，因此未删除任何内容：{error}"
 }

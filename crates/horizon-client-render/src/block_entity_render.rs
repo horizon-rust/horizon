@@ -908,10 +908,11 @@ fn sign_text_near(scene: &Scene, pos: [i32; 3]) -> bool {
     scene.spyglass_outline || centre.distance_squared(scene.camera) < 256.0
 }
 
-/// Whether a sign's glowing text draws its outline at this distance (false for plain text).
-fn sign_outline_near(scene: &Scene, pos: [i32; 3]) -> bool {
-    (scene.sign)(pos).is_some_and(|data| data.front.glowing || data.back.glowing)
-        && sign_text_near(scene, pos)
+/// Only key the cache by distance for text whose outline can change. Glowing
+/// text is always outlined if its dye colour resolves to black after pack overrides.
+fn sign_outline_near(scene: &Scene, pos: [i32; 3], data: &SignData) -> bool {
+    let varies = |side: &SignText| side.glowing && side.text_color() != 0 && !side.is_empty();
+    (varies(&data.front) || varies(&data.back)) && sign_text_near(scene, pos)
 }
 
 fn sign_source(scene: &Scene, pos: [i32; 3]) -> Option<Box<SignSource>> {
@@ -1312,6 +1313,27 @@ pub struct TextRun<'a> {
     pub tier: u8,
 }
 
+/// The game can wrap a live block entity's draw. Selected states must stay
+/// in the frame stream, even if the stock model would normally be instanced.
+pub trait Submission {
+    /// One byte per state. Any nonzero value selects the state. The same
+    /// allocation lives through all frames using the same routing table.
+    fn states(&self) -> &Arc<[u8]>;
+
+    /// Whether a breaking overlay still has its stock model under it.
+    fn draws_crack(&self, pos: [i32; 3]) -> bool;
+
+    /// Draw instead of, or around, this renderer. The callback draws just
+    /// the stock geometry at its place in the frame's vertex stream.
+    fn submit(
+        &self,
+        pos: [i32; 3],
+        state: u32,
+        out: &mut Vec<Vertex>,
+        stock: &dyn Fn(&mut Vec<Vertex>),
+    );
+}
+
 /// Inputs from the game for one frame of block-entity rendering.
 pub struct Scene<'a> {
     pub camera: DVec3,
@@ -1364,9 +1386,21 @@ pub struct Scene<'a> {
     /// Per-block visibility for dynamic, animated, or uncached models. Bounds
     /// are world-space and conservatively include model animation extents.
     pub dynamic_visible: Option<&'a dyn Fn([i32; 3], u32, DVec3, DVec3) -> bool>,
+    /// Live world only, never item, GUI or detached block draws.
+    pub submission: Option<&'a dyn Submission>,
     /// Simple Distant Decorations: blocks past which signs draw no text and banners do
     /// not wave; 0 is off.
     pub simple_from: u32,
+}
+
+impl Scene<'_> {
+    fn submission_for(&self, state: u32) -> Option<&dyn Submission> {
+        self.submission.filter(|s| {
+            s.states()
+                .get(state as usize)
+                .is_some_and(|&mask| mask != 0)
+        })
+    }
 }
 
 /// Empty by default (a dedicated server): no state has a block entity model.
@@ -2306,8 +2340,7 @@ impl BlockEntityRenderer {
             Kind::Banner { .. } => entry.key.pose == self.banner_key_pose(scene, pos),
             Kind::CopperGolem { .. } => true,
             Kind::Sign { .. } => entry.sign.as_deref().is_some_and(|source| {
-                let near = (source.data.front.glowing || source.data.back.glowing)
-                    && sign_text_near(scene, pos);
+                let near = sign_outline_near(scene, pos, &source.data);
                 source.glyphs == scene.glyphs
                     && (source.revision.is_some() && source.revision == scene.sign_revision
                         || (scene.sign)(pos).is_some_and(|data| source.data == *data))
@@ -2438,9 +2471,8 @@ impl BlockEntityRenderer {
         StaticCacheFrameStats,
     ) {
         let shapes = self.shapes();
-        // Fast single-pass path when no static model caches are enabled (the default:
-        // `cache_signs: true`, all 6 model caches `false`). Skips `cache_candidates`,
-        // `static_geometry` locking, `cache.sweep()`, and per-section revision probes.
+        // With all caches disabled, skip `cache_candidates`, `static_geometry` locking,
+        // `cache.sweep()` and per-section revision probes.
         if !options.any_model_cache() {
             let snapshot_revision = if self.static_cache_has_data.swap(false, Ordering::Relaxed)
                 && let Ok(mut cache) = self.static_geometry.lock()
@@ -2704,22 +2736,40 @@ impl BlockEntityRenderer {
                         .is_far(pos, distance_sq, scene.simple_from);
                 // A far banner is all in its section's buffer, pole, flag and patterns.
                 let still = far && matches!(kind, Kind::Banner { .. });
-                if distance_sq > distance * distance || (far && !still) {
-                    // A sign's kept text and a still banner's flag are part of their
-                    // section's buffer: take them out.
-                    if decoration
+                let out_of_range = distance_sq > distance * distance || (far && !still);
+                let submission = scene.submission_for(state);
+                if out_of_range || submission.is_some() {
+                    // A watched cell must leave its section buffer even on a warmup
+                    // or past the draw distance. For ordinary distant decorations,
+                    // only sign text and a still banner's flag need removing.
+                    if (submission.is_some() || decoration)
                         && let Some(cache) = cache.as_deref_mut()
                         && let Ok(index) = active_entries.binary_search_by_key(
                             &static_local_index(pos, section_min_y),
                             |(index, _)| *index,
                         )
-                        && (matches!(kind, Kind::Sign { .. })
+                        && (submission.is_some()
+                            || matches!(kind, Kind::Sign { .. })
                             || active_entries[index].1.key.pose[1] != 0)
                     {
                         active_entries.remove(index);
                         cache.len -= 1;
                         cache.mark_section_dirty(section);
                         active_section_has_geometry = true;
+                    }
+                    if !cache_only
+                        && !out_of_range
+                        && let Some(submission) = submission
+                        && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
+                    {
+                        submission.submit(pos, state, out, &|out| {
+                            let base = Mat4::from_translation(camera_relative(pos, scene.camera));
+                            let packed = scene.world.light(pos[0], pos[1], pos[2]);
+                            self.render_one(
+                                shapes_ref, scene, pos, kind, base, packed, lights, false, true,
+                                out,
+                            );
+                        });
                     }
                     break 'draw;
                 }
@@ -3237,7 +3287,9 @@ impl BlockEntityRenderer {
             }
             // The text's own inputs are in [`SignSource`]; here, only the outline's distance.
             Kind::Sign { .. } if options.signs => {
-                pose[0] = u32::from(sign_outline_near(scene, pos));
+                pose[0] = u32::from(
+                    (scene.sign)(pos).is_some_and(|data| sign_outline_near(scene, pos, data)),
+                );
             }
             _ => return None,
         }
@@ -3273,7 +3325,7 @@ impl BlockEntityRenderer {
         let Some(data) = (scene.sign)(pos) else {
             return;
         };
-        let near = (data.front.glowing || data.back.glowing) && sign_text_near(scene, pos);
+        let near = sign_outline_near(scene, pos, data);
         let now = scene.game_time;
         let glyphs = scene.glyphs;
         let atlas_revision = scene.atlas_revision;
@@ -3412,6 +3464,12 @@ impl BlockEntityRenderer {
         stage: crate::breaking::CrackSprite,
         out: &mut Vec<Vertex>,
     ) {
+        if scene
+            .submission_for(state)
+            .is_some_and(|draw| !draw.draws_crack(pos))
+        {
+            return;
+        }
         if !matches!(
             self.kind(state),
             Kind::Banner { .. }
@@ -4679,6 +4737,7 @@ impl SceneDefaults {
             glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
+            submission: None,
             simple_from: 0,
         }
     }

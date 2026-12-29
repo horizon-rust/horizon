@@ -18,7 +18,7 @@ use crate::{
 use horizon_core::biome::BiomeZoom;
 use horizon_core::chunk_alias::LevelAlias;
 use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source};
-use horizon_world::worldgen::decoration_order::DecorationOrder;
+use horizon_world::worldgen::decoration_order::{DecorationOrder, PlayerChunks};
 use smallvec::SmallVec;
 use std::{
     collections::{BinaryHeap, HashSet, VecDeque},
@@ -350,6 +350,7 @@ struct MeshSettings {
     separate_ao: bool,
     shader_pack: bool,
     looks: bool,
+    ray_looks: bool,
     zoom: BiomeZoom,
     blend_radius: i32,
     smooth_lighting: bool,
@@ -1379,9 +1380,13 @@ pub struct Streaming {
     /// radius it was last ranked for.
     decoration_order: DecorationOrder,
     order_area: Option<((i32, i32), i32)>,
+    /// The chunk a thread waits for ([`Self::pump_generation`]).
+    pumping: Option<(i32, i32)>,
     /// What the queued jobs' priorities were computed from (`requeue`): the
     /// centre, the band, the extra areas, and the forced chunks.
     queue_basis: forced_ring::Basis,
+    /// Re-rank any extra mesh jobs still waiting on the next update.
+    restore_mesh_priority: bool,
     finishing: FxHashSet<(i32, i32)>,
     decorates: bool,
     /// `ChunkGenerator::decorates_beside_final`.
@@ -2317,7 +2322,9 @@ impl Streaming {
             viewing: Default::default(),
             decoration_order: DecorationOrder::default(),
             order_area: None,
+            pumping: None,
             queue_basis: Default::default(),
+            restore_mesh_priority: false,
             finishing: Default::default(),
             decorates: generator.decorates(),
             saves_beside_final: generator.decorates_beside_final(),
@@ -2464,6 +2471,7 @@ impl Streaming {
         // A region's streamer keeps its columns by the level's alias, as this one does.
         s.alias = self.alias.clone();
         s.lod_alias = self.lod_alias.clone();
+        s.decoration_order = self.decoration_order.fork();
         s
     }
     /// A lightweight paused placeholder streamer with no generator worker state, proto chunks, or light views:
@@ -2726,7 +2734,8 @@ impl Streaming {
     /// render distance 32 nothing was decorated until every proto chunk had
     /// been generated.
     fn requeue(&mut self) {
-        if !forced_ring::basis_changed(self) {
+        let restore = std::mem::take(&mut self.restore_mesh_priority);
+        if !forced_ring::basis_changed(self) && !restore {
             return;
         }
         // Take the heap under the lock, but do the O(n) distance pass without it. Workers can
@@ -2968,10 +2977,12 @@ impl Streaming {
             .block_names
             .extend(std::mem::take(&mut chunk.block_names));
         let entities = std::mem::take(&mut chunk.entities);
+        let data = chunk.take_entity_data();
         world.entities_pending.insert((chunk.x, chunk.z));
         if !entities.is_empty() {
             // Structure placements precede the trees read from storage, even
             // when both arrive together in a newly generated column.
+            let mut cursor = 0;
             let pending = entities
                 .into_iter()
                 .enumerate()
@@ -2979,7 +2990,8 @@ impl Streaming {
                     if i < chunk.generated_entities {
                         crate::world::PendingEntity::generated(tag)
                     } else {
-                        tag.into()
+                        let payloads = data.for_pending(&tag, &mut cursor);
+                        crate::world::PendingEntity::with_data(tag, payloads)
                     }
                 })
                 .collect();
@@ -3746,14 +3758,19 @@ impl Streaming {
         // vanilla's order: decoration is order dependent where write regions
         // overlap (see `DecorationOrder`).
         let workers = self.workers;
-        if self.decorates && self.order_area != Some((self.center, self.radius)) {
+        let area = Some((self.center, self.radius));
+        if self.decorates
+            && (self.order_area != area || self.decoration_order.outgrown(&self.alias))
+        {
             let (decorated, chunks) = (&self.decorated, &world.chunks);
             // The render distance is the server view distance in singleplayer.
             self.decoration_order
-                .reassign(self.center, self.radius, |x, z| {
+                .reassign(self.center, self.radius, &self.alias, |x, z| {
                     decorated.contains(&(x, z)) || chunks.contains_key(&(x, z))
                 });
-            self.order_area = Some((self.center, self.radius));
+            self.order_area = area;
+            // A chunk that was held back may be free to go now.
+            self.ready.reset();
             let ranges = Ranges {
                 center: self.center,
                 radius: self.radius,
@@ -3766,7 +3783,22 @@ impl Streaming {
             };
             retain_decoration_order(&mut self.decoration_order, &ranges, &self.protos);
         }
-        if self.decorates && self.decorating < workers * 2 * scale && !self.protos.is_empty() {
+        // Its features cannot be taken back, so nothing is decorated until the ranks are final:
+        // in a region, until the server has counted the move that led to them. A thread that waits
+        // for a chunk now cannot wait for the server's tick too: what that chunk and its light
+        // need, those within two of it, is decorated, and nothing else.
+        let unsettled = |_: &(i32, i32)| !self.decoration_order.settled(&self.alias);
+        let needed: Option<FxHashSet<(i32, i32)>> = self.pumping.filter(unsettled).map(|(x, z)| {
+            (-2..=2)
+                .flat_map(|dz| (-2..=2).map(move |dx| (x + dx, z + dz)))
+                .map(|(x, z)| self.stored(x, z))
+                .collect()
+        });
+        if self.decorates
+            && self.decorating < workers * 2 * scale
+            && !self.protos.is_empty()
+            && (needed.is_some() || self.decoration_order.settled(&self.alias))
+        {
             // A wanted chunk holds back higher-ranked ones only if it can be
             // decorated: its 3x3 neighbourhood is (or will be) generated as
             // protos, none of them already final. A failed neighbour is none
@@ -3790,6 +3822,7 @@ impl Streaming {
                 }
                 .waits_for(x, z)
             };
+            let columns = needed.as_ref().or(self.ready.columns());
             // Out for the call: ranking reads the streamer's ranges.
             let mut order = std::mem::take(&mut self.decoration_order);
             let mut wanted = {
@@ -3805,7 +3838,7 @@ impl Streaming {
                 };
                 decoration_queue(
                     &mut order,
-                    present_protos(&self.protos, self.ready.columns()).filter(|&(x, z)| {
+                    present_protos(&self.protos, columns).filter(|&(x, z)| {
                         !self.decorated.contains(&(x, z))
                             && !world.chunks.contains_key(&(x, z))
                             && (ranges.in_range(x, z, 2) || ranges.near_finished(x, z, 1))
@@ -3814,7 +3847,9 @@ impl Streaming {
                 )
             };
             self.decoration_order = order;
-            self.ready.looked_at();
+            if needed.is_none() {
+                self.ready.looked_at();
+            }
             if !wanted.is_empty() {
                 // Most wanted chunks are blocked, and the same neighbours are
                 // asked about for each of them: what `waits_for` says is kept for
@@ -3838,7 +3873,8 @@ impl Streaming {
                             if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
                                 return known;
                             }
-                            let known = waits_for(self, nx, nz);
+                            let known = needed.as_ref().is_none_or(|n| n.contains(&(nx, nz)))
+                                && waits_for(self, nx, nz);
                             waiting.borrow_mut().insert((nx, nz), known);
                             known
                         })
@@ -4018,7 +4054,27 @@ impl Streaming {
         // Meshes waiting for upload count too: when uploads fall behind (a
         // low frame rate at a wide distance), meshing on held gigabytes of
         // them until the system swapped.
-        let room = (self.workers * 32).saturating_sub(self.meshing.len() + self.upload_backlog);
+        const MESHES_PER_WORKER: usize = 32;
+        const REFILL_LIMIT: usize = 4 * MESHES_PER_WORKER;
+        let usual = workers * MESHES_PER_WORKER;
+        let held = self.meshing.len() + self.upload_backlog;
+        let mut room = usual.saturating_sub(held);
+        // A single worker can finish 32 cheap meshes long before the next
+        // frame (#25102). When the last batch drained, allow up to a normal
+        // four-worker batch. Budget half a frame per worker, at most 8 ms.
+        // Check the queue too, since a replaced job can still be waiting.
+        if self.remote
+            && usual < REFILL_LIMIT
+            && held == 0
+            && !world.dirty_sections.is_empty()
+            && let Some(gap) = gap
+            && let Some(cost) = job_stats::ewma_nanos(5).filter(|&n| n > 0)
+            && self.shared.queue.try_lock().is_ok_and(|q| q.is_empty())
+        {
+            let budget = (gap.as_nanos() / 2).min(8_000_000) as u64;
+            let fit = budget * workers as u64 / cost;
+            room = room.max(fit.min(REFILL_LIMIT as u64) as usize);
+        }
         // Column by column: skip scanning dirty columns entirely when no mesh
         // room is available or nothing is dirty.
         if room > 0 && !world.dirty_sections.is_empty() {
@@ -4145,6 +4201,7 @@ impl Streaming {
                             .assign(self.center, &self.alias, (*x, *z));
                 }
             }
+            self.restore_mesh_priority = lower_extra_mesh_priority(&mut batch, usual);
             if !batch.is_empty() {
                 self.shared.queue.lock().unwrap().extend(batch.drain(..));
             }
@@ -4606,6 +4663,25 @@ impl Streaming {
     fn in_range(&self, x: i32, z: i32, margin: i32) -> bool {
         self.ranges().in_range(x, z, margin)
     }
+    /// See [`DecorationOrder::move_players`].
+    pub fn move_players(
+        &mut self,
+        here: impl Iterator<Item = (u32, Option<impl Into<PlayerChunks>>)>,
+    ) {
+        self.decoration_order.move_players(here);
+    }
+    /// See [`DecorationOrder::count_moves`].
+    pub fn count_moves(
+        &mut self,
+        here: impl Iterator<Item = (u32, Option<impl Into<PlayerChunks>>)>,
+        gone: impl Fn(u32) -> bool,
+    ) {
+        self.decoration_order.count_moves(here, gone);
+    }
+    /// See [`DecorationOrder::ticket_slots`].
+    pub fn ticket_slots(&self) -> u64 {
+        self.decoration_order.ticket_slots()
+    }
     /// Rank the 3x3 a chunk loaded to FULL decorates, in one generation
     /// task's order (`ChunkGenerationTask`: x-outer, z-inner), after every
     /// chunk ranked before.
@@ -4711,11 +4787,13 @@ impl Streaming {
     }
     // Pump the existing generation queue. Keep unloads for the
     // normal owner update, which saves entities and notifies mods.
-    fn pump_generation(&mut self, world: &mut World) {
+    fn pump_generation(&mut self, world: &mut World, key: (i32, i32)) {
         let mut plan = self.plan_update(world);
         plan.sweep = false;
         plan.far.clear();
+        self.pumping = Some(key);
         let (meshes, unloaded) = self.finish_update(world, plan);
+        self.pumping = None;
         debug_assert!(unloaded.is_empty());
         self.free(meshes);
     }
@@ -4728,7 +4806,7 @@ impl Streaming {
         if self.paused || self.aborted_or_emergency() {
             return PumpColumn::Failed;
         }
-        self.pump_generation(world);
+        self.pump_generation(world, key);
         if self.full_column_ready(world, key) {
             return PumpColumn::Ready;
         }
@@ -4825,7 +4903,7 @@ impl Streaming {
             if self.aborted_or_emergency() {
                 break;
             }
-            self.pump_generation(world);
+            self.pump_generation(world, key);
             if world.chunks.contains_key(&key) {
                 return true;
             }
@@ -5728,6 +5806,19 @@ impl Drop for ReleaseLightScratch {
         crate::light::release_scratch();
     }
 }
+/// Let the integrated server generate and light the view's edge before the
+/// extra meshes on the shared workers. Keep each job's original bias and ask
+/// for a re-rank next update so the extra work cannot starve while stationary.
+fn lower_extra_mesh_priority(batch: &mut [Queued], usual: usize) -> bool {
+    if batch.len() <= usual {
+        return false;
+    }
+    for job in &mut batch[usual..] {
+        job.priority = job.priority.saturating_add(AFTER_PLAYERS);
+    }
+    true
+}
+
 /// The queued jobs' priorities computed again from each one's column
 /// `distance` (`Streaming::submit`).
 fn rank_again(queue: &mut BinaryHeap<Queued>, distance: impl Fn(i32, i32) -> i64) {
@@ -6378,11 +6469,11 @@ mod tests {
         let empty_protos: FxHashMap<(i32, i32), Option<Proto>> = Default::default();
         let mut order = DecorationOrder::default();
         // Speculative or pre-teleport ranks around (0, 0).
-        order.reassign((0, 0), 4, |_, _| false);
+        order.reassign((0, 0), 4, &LevelAlias::NONE, |_, _| false);
 
         // Centre moves far away to (-33, 4); (0, 0) jobs still in flight are
         // dropped on arrival, so retain must not preserve their stale ranks.
-        order.reassign((-33, 4), 4, |_, _| false);
+        order.reassign((-33, 4), 4, &LevelAlias::NONE, |_, _| false);
         let spawn_ranges = Ranges {
             center: (-33, 4),
             radius: 4,
@@ -6544,7 +6635,9 @@ mod tests {
             w.into_iter().map(|w| (w.2, w.3)).collect::<Vec<_>>()
         };
         let ranked = |order: &mut DecorationOrder| {
-            order.reassign((0, 0), 6, |x, z| (x + z).rem_euclid(5) == 0);
+            order.reassign((0, 0), 6, &LevelAlias::NONE, |x, z| {
+                (x + z).rem_euclid(5) == 0
+            });
         };
         let (mut fast, mut full) = (DecorationOrder::default(), DecorationOrder::default());
         ranked(&mut fast);
@@ -8045,6 +8138,7 @@ mod tests {
             separate_ao: false,
             shader_pack: false,
             looks: false,
+            ray_looks: false,
             zoom: BiomeZoom::new(0),
             blend_radius: 0,
             smooth_lighting: true,
@@ -8392,6 +8486,35 @@ mod tests {
         assert_eq!(gated_first_start, 0);
         assert_eq!(ungated_first_start, 0);
         assert!(gated_first_start <= ungated_first_start);
+    }
+
+    #[test]
+    fn extra_meshes_yield_to_generation_for_one_update() {
+        let mut world = air_mesh_world();
+        world
+            .dirty_sections
+            .insert_column_mask((0, 0), SectionMask::below(2));
+        let mut pass = MeshPass::default();
+        pass.submit(&mut world, 2, false);
+        // One ordinary mesh, one extra, and generation at the edge of the view.
+        let restore = lower_extra_mesh_priority(&mut pass.jobs, 1);
+        let mut queue = BinaryHeap::from(pass.jobs);
+        let edge = Job::Generate(24, 0, None);
+        queue.push(Queued {
+            priority: queued_priority(24 * 24, 0, &edge),
+            at: Some((24, 0)),
+            bias: 0,
+            order: 3,
+            job: edge,
+        });
+        assert_eq!(queue.pop().and_then(|job| job.at), Some((0, 0)));
+        assert_eq!(queue.peek().and_then(|job| job.at), Some((24, 0)));
+
+        // On the next update the camera has not moved and the edge is still busy.
+        if restore {
+            rank_again(&mut queue, |x, z| i64::from(x * x + z * z));
+        }
+        assert_eq!(queue.pop().and_then(|job| job.at), Some((0, 0)));
     }
 
     #[test]
@@ -10758,7 +10881,7 @@ mod reload_tests {
         streaming.failed.clear();
         streaming
             .decoration_order
-            .reassign((0, 0), 16, |_, _| false);
+            .reassign((0, 0), 16, &LevelAlias::NONE, |_, _| false);
         streaming.decoration_order.retain(|_, _| false);
 
         let plan_cap = streaming.generation_scan.plan.capacity();

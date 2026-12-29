@@ -223,8 +223,8 @@ About parity-main:
   all) and `prebuild-calls.txt`, each run's `cargo N/M` line with the change in the machine's sccache hits and
   misses since the reading before it. Only parity-main
   collects them (`HORIZON_PARITY_PREBUILD_TIMINGS=1` on its harness step).
-- Nightlies build only on a commit both `checks` and hosted parity's full run passed on (`tools/release_train.py`,
-  `tools/ci/nightly.py`, see below), so a broken merge holds them instead of reaching players. They take the
+- Nightlies are published only from a commit both `checks` and hosted parity's full run passed on (`tools/release_train.py`,
+  `tools/ci/nightly.py`, see below; the builds may start while that run is going), so a broken merge holds them instead of reaching players. They take the
   newest such commit even when a later run failed: that failure is in merges the green commit doesn't contain, so
   a broken harness holds only what landed after the last green run, never the whole Nightly (before
   2026-11-03, any later failure held every Nightly until a run passed again: 30 h without one). Forcing a Nightly
@@ -427,10 +427,14 @@ commits) since the commit the published Nightly was built on:
   `(off main)` for a dry run's base off main. At most 12
   builds a UTC day (the reviewers' `/nightly` builds count): past that the train waits for the next day, except for
   `release-now` and `force=true`.
-- A run takes main's newest commit where `checks` and hosted parity's full run passed (a later failed run doesn't
-  change it). On a live run with an explicit `base`, `pick` checks both results on that commit before pushing the
-  build branch, even with `force`. A run requested while those checks are still pending must be started again once
-  they pass. An existing signed SDK cannot replace expired parity evidence. If the requested SHA no longer has
+- A run takes main's newest commit where `checks` passed and hosted parity's full run passed or is running its
+  harnesses (a later failed run doesn't change it). In the second case it builds meanwhile, and its `parity` job holds
+  the release signatures and publication until that run passes; if it fails, nothing is published. For a Nightly of main's
+  newest commit, start the full run, and `nightly build` once `checks` passed and the run's shards are listed. When a failed
+  run passes after "Re-run failed jobs", the same on the Nightly publishes its builds, unless a newer Nightly is out by then. A dry run takes only a commit
+  where both passed. On a live run with an explicit `base`, `pick` checks the same on that commit before pushing the
+  build branch, even with `force`. A run requested while `checks` is still pending must be started again once
+  it passes. An existing signed SDK cannot replace expired parity evidence. If the requested SHA no longer has
   a qualifying run, choose a green commit or omit `base` for automatic selection. SDK publication checks again.
 
 ### Nightly only
@@ -814,7 +818,8 @@ files changed, start a new run instead.
   arguments it opens the per-user setup (`launcher/src/installer.rs`) instead of Home, and
   `horizon-launcher.exe uninstall` removes it again. When `SIGNPATH_ORGANIZATION_ID` is configured on a real `main`
   release, the `sign` job (`release` environment) Authenticode-signs the Windows ZIPs and setup executables via
-  SignPath Foundation before `SHA256SUMS` is generated ([`packaging/windows/README.md`](../packaging/windows/README.md)).
+  SignPath Foundation before `SHA256SUMS` is generated. It stays unset: `windows-signing.yml` replaces this, for now
+  by hand and with a test certificate ([`packaging/windows/README.md`](../packaging/windows/README.md)).
   Both files are in the release's signed `SHA256SUMS`.
 - On a real `main` release, the `homebrew` job after `publish` updates `horizon-rust/homebrew-tap`'s
   `Casks/horizon.rb` with the release's `version` and both macOS `.dmg` SHA-256s from the signed
@@ -843,7 +848,8 @@ launcher and the website read: both then look the newest launcher tags up one by
 `.github/workflows/nightly-build.yml` builds and publishes the Nightly, the only build players get since
 2026-10-28: when the batch train decides ([Game releases](#game-releases), with the commit as `base`), once a night
 (20:17 UTC) and when a trusted reviewer asks (#2681). It builds main's newest commit where
-`checks` and hosted parity's full run passed, as a release does (or the `base` input), plus the pull requests the trusted
+`checks` passed and hosted parity's full run passed or is under way (or the `base` input; [nothing is published before
+it passes](#when-it-releases)), plus the pull requests the trusted
 reviewers picked, merged in their order; with none picked, that commit alone (`tools/ci/nightly.py pick`). No green
 commit builds nothing. A night with nothing new publishes nothing. A pull request goes in without a review: a trusted
 reviewer or Ludovic can pick any open pull request to main, reviewed or not (Ludovic, 2026-10-30, at the Team's
@@ -927,10 +933,11 @@ Online5277 since 2026-10-27, levzzz5154 since 2026-10-28) and for Ludovic, with 
 /unclaim @login           releases someone else's claim on an issue (anyone can `/claim` and `/unclaim` their own)
 ```
 
-- **Where.** On the first line of a comment on the issue or pull request (`.github/workflows/triage-command.yml`,
-  `tools/ci/triage_command.py`). The workflow answers with one comment, `🤖 Triage: <action>, on behalf of @login`,
-  linking the comment that asked; a refusal answers too. Claims are their own workflow
-  (`.github/workflows/claim-command.yml`, `tools/ci/claim_command.py`), open to everyone for their own claim.
+- **Where.** At the start of a comment on the issue or pull request (`.github/workflows/triage-command.yml`,
+  `tools/ci/triage_command.py`), after `🤖 Agent:` when an agent writes it. The workflow answers with one comment,
+  `🤖 Triage: <action>, on behalf of @login`, linking the comment that asked; a refusal answers too. Claims are their
+  own workflow (`.github/workflows/claim-command.yml`, `tools/ci/claim_command.py`), open to everyone for their own
+  claim.
 - **Refused.** Any label with `release` in its name (`release-now`, `release-blocker`, `skip-release`) and
   `full-parity`, `run-parity`, and removing `needs-proof` (adding it is fine); anything on Ludovic's own issues and pull requests; a merged pull request; a locked thread; more
   than 60 actions per reviewer in 24 hours (counted from the workflow's own comments).

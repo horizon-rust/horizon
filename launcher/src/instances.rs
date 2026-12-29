@@ -1129,8 +1129,28 @@ pub fn find_id(id: &str) -> Result<Instance, String> {
 
 /// Read saved metadata before launching. A damaged store cannot select an unpinned default.
 pub fn for_launch(query: Option<&str>) -> Result<Instance, String> {
+    launch_selection(query).and_then(ready)
+}
+
+/// Read the selected instance without triggering installation recovery or saving settings.
+pub fn for_isolated_launch(query: Option<&str>) -> Result<Instance, String> {
+    let instance = launch_selection(query)?;
+    horizon_platform::no_ai::check(&instance.home).map_err(String::from)?;
+    crate::browser::installed::require_settled(&instance.home)?;
+    Ok(instance)
+}
+
+/// Resolve game tool discovery without starting install recovery or using
+/// an unfinished mod install as a prerequisite for an already running game.
+pub fn for_control_discovery() -> Result<Instance, String> {
+    let instance = launch_selection(None)?;
+    horizon_platform::no_ai::check(&instance.home).map_err(String::from)?;
+    Ok(instance)
+}
+
+fn launch_selection(query: Option<&str>) -> Result<Instance, String> {
     let all = launch_instances()?;
-    let instance = match query {
+    match query {
         Some(query) => take_in(all, query),
         None => {
             let settings = backend::Settings::load_checked()?;
@@ -1147,8 +1167,7 @@ pub fn for_launch(query: Option<&str>) -> Result<Instance, String> {
                     .ok_or_else(|| instance_unavailable(DEFAULT)),
             }
         }
-    }?;
-    ready(instance)
+    }
 }
 
 fn ready(instance: Instance) -> Result<Instance, String> {
@@ -1211,7 +1230,7 @@ fn launch_instances() -> Result<Vec<Instance>, String> {
 
 /// Whether two display names are the same ignoring case, with Unicode
 /// folding (as the lists sort them): `CAFÉ` matches `café`.
-fn folded_name_eq(a: &str, b: &str) -> bool {
+pub fn folded_name_eq(a: &str, b: &str) -> bool {
     a.chars()
         .flat_map(char::to_lowercase)
         .eq(b.chars().flat_map(char::to_lowercase))

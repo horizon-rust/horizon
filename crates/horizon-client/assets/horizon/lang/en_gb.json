@@ -20,6 +20,8 @@
   "horizon.pvp.hit_colour.tooltip": "The colour hurt mobs and players flash.",
   "horizon.pvp.hit_opacity.tooltip": "How much of the colour covers them.",
   "horizon.pvp.header.hit": "Hit colour",
+  "horizon.pvp.hitbox_colour": "Hitbox colour",
+  "horizon.pvp.hitbox_colour.tooltip": "The box's colour. White is vanilla's. The other lines keep theirs.",
   "horizon.pvp.hud_armour": "Armour",
   "horizon.pvp.hud_armour.tooltip": "The armour you wear, head first, with how many uses each piece has left.",
   "horizon.pvp.hud_armour_corner": "Armour corner",

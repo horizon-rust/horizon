@@ -13,6 +13,7 @@ use horizon_anticheat::{
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     io::Write,
     path::Path,
@@ -1741,6 +1742,9 @@ impl Hub {
             return None;
         }
         let binding = ctx.collision?;
+        if self.mod_box_supports(g, to) {
+            return Some(true);
+        }
         let half = f64::from(g.dimensions().width) / 2.0;
         let lo =
             [to[0] - half - 0.0625, to[1] - 0.6, to[2] - half - 0.0625].map(|v| v.floor() as i32);
@@ -2011,8 +2015,9 @@ impl Hub {
             let breaker = ac.breaker.lock().unwrap_or_else(PoisonError::into_inner);
             breaker.effective_mode(check, configured_mode, &ac.config.circuit_breaker, now_ms)
         };
-        let mut eff_cfg = ac.config.clone();
+        let mut eff_cfg = Cow::Borrowed(&ac.config);
         if effective_mode != configured_mode {
+            let eff_cfg = eff_cfg.to_mut();
             match check {
                 Check::Timer => eff_cfg.timer.mode = effective_mode,
                 Check::Ground => eff_cfg.ground.mode = effective_mode,

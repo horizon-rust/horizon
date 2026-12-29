@@ -989,12 +989,47 @@ impl Game<'_> {
         // visibility (set by player_model_visibility) hides body parts, and
         // translucent_body marks the body OIT for the ghostly look. Only first
         // person without opt-in and dead players skip the world draw.
-        let dynamic_skin = m
+        let dynamic = m
             .skin
             .as_deref()
-            .and_then(|s| self.dynamic_textures.lookup(s).map(|(h, _)| h));
+            .and_then(|s| self.dynamic_textures.player_skin(s));
+        let dynamic_skin = dynamic.map(|(handle, _)| handle);
         if body || self.spectator() {
             horizon_client::mobs::render::with_dynamic_skin(dynamic_skin, || {
+                // A normal world draw only. The pack's shadow-only pass,
+                // first-person body and armour draws read the CPU vertices.
+                if matches!(dynamic, Some((_, true)))
+                    && first_person.is_none()
+                    && self.own_body_in_view()
+                    && !self.own_invisible()
+                    && !self.own_glowing()
+                    && !self.spectator()
+                    && armor.is_empty()
+                    && !want_parts
+                    && !hooks.any_pre()
+                    && self.pack_ids.is_none()
+                    && !mod_api::__private::listened(mod_api::HookId::EntityOutline)
+                    && self.native_shaders.picked.is_empty()
+                    && self.renderer.as_ref().is_some_and(|r| r.skins_cutouts())
+                {
+                    let mut store = self.skin_models.borrow_mut();
+                    let mut frame = self.skin_frame.borrow_mut();
+                    let mut skin = horizon_client::mobs::skin::Skin::new(&mut store, &mut frame);
+                    horizon_client::mobs::render::render_skinned(
+                        m,
+                        alpha as f32,
+                        camera,
+                        &lookup,
+                        packed,
+                        self.res.mob_data(),
+                        &Default::default(),
+                        hidden,
+                        want_parts.then_some(&mut parts),
+                        out,
+                        &mut skin,
+                    );
+                    return;
+                }
                 horizon_client::mobs::render::render_with_hidden(
                     m,
                     alpha as f32,
@@ -1332,22 +1367,7 @@ struct Wearer<'a> {
 /// `ZombieVillagerRenderer`, `PiglinRenderer` and `ZombifiedPiglinRenderer`.
 /// The illagers, villagers and other humanoid shapes draw no wings.
 fn has_wings_layer(species: horizon_client::mobs::Species) -> bool {
-    use horizon_client::mobs::Species;
-    matches!(
-        species,
-        Species::Zombie
-            | Species::Husk
-            | Species::Drowned
-            | Species::ZombieVillager
-            | Species::Skeleton
-            | Species::Stray
-            | Species::WitherSkeleton
-            | Species::Bogged
-            | Species::Parched
-            | Species::Piglin
-            | Species::PiglinBrute
-            | Species::ZombifiedPiglin
-    )
+    horizon_client::mobs::renderer_facts::has_wings_layer(species)
 }
 
 impl Game<'_> {
@@ -1383,7 +1403,7 @@ impl Game<'_> {
         };
         self.worn_wings_geometry(m, partial, chest, stack, wearer, base, light, out);
     }
-    /// `HumanoidMobRenderer` adds a `WingsLayer`: a zombie, husk, drowned,
+    /// `HumanoidMobRenderer` adds a `WingsLayer`: a zombie, husk, drowned, frostbite,
     /// zombie villager, skeleton, stray, wither skeleton, bogged, parched,
     /// piglin, piglin brute or zombified piglin draws the elytra its chest slot
     /// holds, on the baby elytra model while it is a baby. A mob never glides or

@@ -77,6 +77,11 @@ impl Launcher {
         }
     }
 
+    /// Whether a game keeps the instance's question from showing.
+    pub(super) fn held_waits_for_game(&self, id: &str) -> bool {
+        self.game_state_of(Some(id)) != SelectedGameState::Idle || self.starting_client.is_some()
+    }
+
     /// Opens the question of the instance `id` again, on its mods as they are now.
     pub(crate) fn ask_held(&mut self, id: String) {
         self.held.open = Some(id);
@@ -217,8 +222,7 @@ impl Launcher {
         let failed = again.as_ref().and_then(|again| again.failed.clone());
         let asks = (matches!(w.state, State::Ask(_)) || again.is_some()) && self.page == Page::Play;
         let busy = self.held.busy.is_some();
-        let elsewhere = self.client.is_some()
-            || self.starting_client.is_some()
+        let elsewhere = self.held_waits_for_game(&w.id)
             || self.pending_consent.is_some()
             || self.pending_build_import.is_some()
             || self.welcoming()
@@ -312,15 +316,8 @@ impl Launcher {
                 t.muted,
             ));
         }
-        if !worlds.is_empty() {
-            notes = notes.child(note(
-                if check.is_some_and(|c| !c.mods.trials.is_empty()) {
-                    native_mods::fit::trial_worlds(&held_update::world_names(worlds))
-                } else {
-                    native_mods::fit::update_worlds(&held_update::world_names(worlds))
-                },
-                t.warn,
-            ));
+        if let Some(check) = check.filter(|c| !c.worlds.is_empty()) {
+            notes = notes.child(note(held_update::worlds_text(check), t.warn));
         }
         notes = notes.child(note(
             tr("If you stay, you can update later from Home.").into(),
@@ -463,13 +460,16 @@ impl Launcher {
         };
         let line = format!("{} {why}", trf("Staying on {build}.", &[("build", &on)]));
         let action = (w.is_some() && self.held.busy.is_none()).then(|| {
-            button(
+            let update = button(
                 "held-update-open",
                 trf("Update to {build}…", &[("build", &to)]),
                 Kind::Secondary,
                 &t,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            );
+            if self.held_waits_for_game(&id) {
+                return disabled(update);
+            }
+            update.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.ask_held(id.clone());
                 cx.notify();
             }))
@@ -619,7 +619,7 @@ fn hollow_hills() -> horizon_launcher::worlds::World {
         version: None,
         size: 0,
         icon: None,
-        mods: Vec::new(),
+        mods: vec!["deep-caves".into(), "lanterns".into()],
     }
 }
 
