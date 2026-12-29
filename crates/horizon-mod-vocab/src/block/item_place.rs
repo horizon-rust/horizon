@@ -931,7 +931,12 @@ impl ItemPlace {
                         (player.capability(host, &ENTITY_ITEMS, ()), index)
                     }
                     MenuSlotBacking::BlockEntity { level, pos, slot } => {
-                        (level.capability(host, &ITEMS, pos, None), slot)
+                        let handler = level.capability(host, &ITEMS, pos, None);
+                        let backing = crate::StorageSlot::new(level, pos, slot);
+                        let index = handler
+                            .as_ref()
+                            .map_or(slot, |handler| backed_index(handler, host, backing));
+                        (handler, index)
                     }
                     MenuSlotBacking::Entity { entity, slot } => {
                         (entity.capability(host, &ENTITY_ITEMS, ()), slot)
@@ -989,6 +994,23 @@ impl ItemPlace {
         });
         moved.unwrap_or(0)
     }
+}
+
+/// The index of `handler` that writes `backing`: a double chest's handler covers both halves,
+/// so there a slot of the second half sits past the first half's. A handler that names no such
+/// index (one without [`ResourceHandler::backing`]) is indexed by the slot itself.
+fn backed_index(
+    handler: &Capability<dyn ResourceHandler<ItemResource>>,
+    host: &mut dyn ServerHost,
+    backing: crate::StorageSlot,
+) -> usize {
+    let wanted = Some(backing);
+    if handler.backing(host, backing.slot) == wanted {
+        return backing.slot;
+    }
+    (0..handler.size(host))
+        .find(|&index| handler.backing(host, index) == wanted)
+        .unwrap_or(backing.slot)
 }
 
 /// `forInfiniteMaterials` while `player` has infinite materials, reaching `inner`: an extract
