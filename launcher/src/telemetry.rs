@@ -293,7 +293,7 @@ pub fn answer(choices: Choices) -> Result<Consent, String> {
 fn answer_in(main: &Path, choices: Choices) -> Result<Consent, String> {
     // Read the ID only after excluding deletion and the uploader's secret upgrade.
     let _held = upload::hold_now(main)?.ok_or_else(|| tr("Try again").to_string())?;
-    let mut consent = Consent::load(main);
+    let mut consent = Consent::load_for_update(main).map_err(|e| e.to_string())?;
     consent.answer(choices);
     consent.save(main).map_err(|e| e.to_string())?;
     outbox::retain_allowed(main);
@@ -424,7 +424,7 @@ fn delete_my_data_in(
                 ))
             }
         };
-    let mut consent = Consent::load(home);
+    let mut consent = Consent::load_for_update(home).map_err(|e| e.to_string())?;
     // An install saved before delete secrets existed gains and keeps one now, so the deletion
     // below presents the same secret its next upload would register. One that cannot be saved
     // here is dropped again rather than presented — this machine may not retain it, so no

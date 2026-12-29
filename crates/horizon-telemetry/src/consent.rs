@@ -91,10 +91,16 @@ impl Consent {
 
     /// The saved answer; a missing or unreadable file is "never asked", which allows nothing.
     pub fn load(home: &Path) -> Self {
-        std::fs::read(Self::path(home))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        Self::load_for_update(home).unwrap_or_default()
+    }
+
+    /// Writers must not replace an unreadable answer and lose the proof for deletion.
+    pub fn load_for_update(home: &Path) -> std::io::Result<Self> {
+        match std::fs::read(Self::path(home)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn save(&self, home: &Path) -> std::io::Result<()> {
