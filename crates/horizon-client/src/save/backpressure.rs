@@ -2,9 +2,9 @@
 use super::*;
 
 const MAX_ASYNC_CHUNK_WRITES: usize = 512;
-/// Hard cap on total queued chunk submissions (including coalesced overwrites of
-/// already-pending keys) so hot chunks never stall the tick thread on autosave
-/// bursts while slow disks still apply bounded memory backpressure.
+/// Soft ceiling on total queued chunk submissions (checked before admitting the
+/// next batch, matching `MAX_ASYNC_CHUNK_WRITES`) so hot chunks never stall the
+/// tick thread on autosave bursts while slow disks still apply backpressure.
 const MAX_QUEUED_CHUNK_WRITES: usize = MAX_ASYNC_CHUNK_WRITES * 4;
 
 impl SaveDir {
