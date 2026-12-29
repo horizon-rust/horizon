@@ -10,6 +10,9 @@ name: published-mods
 on:
   pull_request:
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'tools/layering/mod_vocab_state.json'
       - 'crates/**'
       - 'tools/ci/patch_impact.py'
       - 'tools/ci/mod_impact.py'
@@ -19,13 +22,17 @@ on:
   push:
     branches: [main]
     paths:
+      - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'tools/layering/mod_vocab_state.json'
       - 'tools/ci/patch_impact.py'
       - 'crates/horizon-platform/examples/patch_impact.rs'
       - 'crates/horizon-core/**'
       - 'crates/horizon-mod-api/**'
       - 'crates/horizon-mod-api-gen/**'
       - 'crates/horizon-mod-source/**'
+      - 'crates/horizon-mod-surface/**'
+      - 'crates/horizon-simd/**'
       - 'crates/horizon-game-discovery/**'
       - 'crates/horizon-mod-api-macros/**'
       - 'crates/horizon-mod-runtime/**'
@@ -55,8 +62,8 @@ jobs:
         run: |
           # A multi-commit push can put BASE outside this shallow checkout.
           # A missing base runs the compile, just like a matching change.
-          if ! git diff --quiet "$BASE" HEAD -- Cargo.lock \
-            crates/horizon-{core,mod-api,mod-api-gen,mod-api-macros,mod-runtime,mod-vocab} \
+          if ! git diff --quiet "$BASE" HEAD -- Cargo.toml Cargo.lock tools/layering/mod_vocab_state.json \
+            crates/horizon-{core,game-discovery,mod-api,mod-api-gen,mod-api-macros,mod-runtime,mod-source,mod-surface,mod-vocab,simd} \
             'tools/ci/published*mods.*' .github/workflows/published-mods.yml; then
             echo "compile=true" >> "$GITHUB_OUTPUT"
           fi
@@ -109,7 +116,7 @@ jobs:
       - id: snapshot
         if: github.event_name == 'push' || steps.scope.outputs.compare
         env:
-          INDEXER: ${{ hashFiles('Cargo.lock', 'crates/horizon-core/src/version.rs', 'crates/horizon-mod-api-gen/**', 'crates/horizon-mod-source/**', 'crates/horizon-game-discovery/**', 'crates/horizon-platform/examples/patch_impact.rs', 'tools/ci/patch_impact.py') }}
+          INDEXER: ${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/horizon-mod-surface/**', 'crates/horizon-core/src/version.rs', 'crates/horizon-mod-api-gen/**', 'crates/horizon-mod-source/**', 'crates/horizon-game-discovery/**', 'crates/horizon-platform/examples/patch_impact.rs', 'tools/ci/patch_impact.py') }}
         run: |
           echo "prefix=patch-impact-$INDEXER-" >> "$GITHUB_OUTPUT"
           echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
