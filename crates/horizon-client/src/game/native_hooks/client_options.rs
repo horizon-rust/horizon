@@ -56,7 +56,7 @@ impl Game<'_> {
     }
     /// `Options.cloudStatus`: 0 off, 1 fast, 2 fancy.
     pub(in crate::game) fn cloud_status(&self) -> i32 {
-        self.settings.file.int("renderClouds")
+        cloud_status_of(&self.settings)
     }
     /// Sets `Options.cloudStatus`; `false`, changing nothing, for no such choice.
     pub(in crate::game) fn set_cloud_status(&mut self, status: i32) -> bool {
@@ -143,7 +143,17 @@ impl Game<'_> {
     }
 }
 
-/// The settings with just the Clouds option changed, none for no such choice.
+/// The live Clouds choice: the Options screen changes `clouds`, not the parsed file.
+fn cloud_status_of(settings: &horizon_client::settings::Settings) -> i32 {
+    match settings.clouds.as_str() {
+        "false" => 0,
+        "fast" => 1,
+        _ => 2,
+    }
+}
+
+/// The settings with just the Clouds option changed (and the preset, as the Options screen
+/// marks it custom), none for no such choice.
 fn cloud_status_update(
     settings: &horizon_client::settings::Settings,
     status: i32,
@@ -155,16 +165,24 @@ fn cloud_status_update(
         2 => "true",
         _ => return None,
     };
-    settings.with_option("renderClouds", name).ok()
+    let mut next = settings.with_option("renderClouds", name).ok()?;
+    if cloud_status_of(&next) != cloud_status_of(settings) {
+        next.graphics_preset = "custom".into();
+    }
+    Some(next)
 }
 
-/// The settings with just the Texture Filtering option changed, none for no such choice.
+/// As [`cloud_status_update`], for the Texture Filtering option.
 fn texture_filtering_update(
     settings: &horizon_client::settings::Settings,
     filtering: i32,
 ) -> Option<horizon_client::settings::Settings> {
     let text = (0..3).contains(&filtering).then(|| filtering.to_string())?;
-    settings.with_option("textureFiltering", &text).ok()
+    let mut next = settings.with_option("textureFiltering", &text).ok()?;
+    if next.file.int("textureFiltering") != settings.file.int("textureFiltering") {
+        next.graphics_preset = "custom".into();
+    }
+    Some(next)
 }
 
 /// The value shape a client option accepts.
@@ -418,7 +436,7 @@ mod tests {
         let settings = horizon_client::settings::Settings::default();
         for choice in 0..3 {
             let next = cloud_status_update(&settings, choice).unwrap();
-            assert_eq!(next.file.int("renderClouds"), choice);
+            assert_eq!(cloud_status_of(&next), choice);
             let next = texture_filtering_update(&settings, choice).unwrap();
             assert_eq!(next.file.int("textureFiltering"), choice);
         }
@@ -426,6 +444,25 @@ mod tests {
             assert!(cloud_status_update(&settings, choice).is_none());
             assert!(texture_filtering_update(&settings, choice).is_none());
         }
+    }
+
+    #[test]
+    fn a_changed_choice_reads_back_and_makes_the_preset_custom() {
+        let mut settings = horizon_client::settings::Settings::default();
+        settings.graphics_preset = "fancy".into();
+        // As the Options screen leaves it: the live field changed, the parsed file not.
+        settings.clouds = "false".into();
+        assert_eq!(cloud_status_of(&settings), 0);
+        let same = cloud_status_update(&settings, 0).unwrap();
+        assert_eq!(same.graphics_preset, "fancy");
+        let next = cloud_status_update(&settings, 2).unwrap();
+        assert_eq!(cloud_status_of(&next), 2);
+        assert_eq!(next.graphics_preset, "custom");
+        let filtering = settings.file.int("textureFiltering");
+        let same = texture_filtering_update(&settings, filtering).unwrap();
+        assert_eq!(same.graphics_preset, "fancy");
+        let next = texture_filtering_update(&settings, (filtering + 1) % 3).unwrap();
+        assert_eq!(next.graphics_preset, "custom");
     }
 
     fn every_option() -> Vec<(ClientOption, ClientOptionValue)> {
