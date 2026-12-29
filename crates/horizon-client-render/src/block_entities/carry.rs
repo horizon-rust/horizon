@@ -64,7 +64,6 @@ impl BlockEntities {
         if let Some(attachments) = payload.attachments {
             self.restore_attachments_stored(at, attachments);
         }
-        }
     }
     /// The block entity carried to `at`, for its moving piston's save.
     pub fn carried(&self, at: &Pos) -> Option<&Carried> {
