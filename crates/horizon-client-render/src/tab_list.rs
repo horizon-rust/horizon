@@ -8,7 +8,7 @@
 use crate::{
     font::Font,
     hud_layout::{Blend, GuiDraw, WHITE},
-    scoreboard::{Comp, NumberFormat, Objective, RenderType, Scoreboard, Team, comp_text},
+    scoreboard::{Comp, NumberFormat, Objective, RenderType, Scoreboard, comp_text},
     text::Text,
 };
 use horizon_core::java_number::float_to_string;
@@ -439,56 +439,87 @@ impl OrderKey {
             && self.team.as_deref() == board.players_team(&p.name).map(|t| t.name.as_str())
     }
 }
-/// What the list draws of the scoreboard for one player. A server's teams can
-/// name far more members than the list shows, so a frame compares these and
+/// What the list draws of the scoreboard for its players. A server's teams can
+/// name far more members than the list shows, so a frame compares this and
 /// never the whole [`Scoreboard`] (#29354).
 #[derive(Clone)]
+struct BoardView {
+    /// One for each player.
+    rows: Vec<BoardRow>,
+    /// The players' teams, each once however many of them share it.
+    teams: Vec<TeamStyle>,
+}
+#[derive(Clone)]
 struct BoardRow {
-    /// The team's name, prefix, suffix and colour.
-    team: Option<(String, Comp, Comp, Option<String>)>,
+    /// The team's name, its style is in [`BoardView::teams`].
+    team: Option<String>,
     /// The score in the `list` objective and its number format.
     score: Option<(i32, Option<NumberFormat>)>,
 }
-impl BoardRow {
-    fn new(p: &TabPlayer, board: &Scoreboard, objective: Option<&Objective>) -> Self {
-        Self {
-            team: board.players_team(&p.name).map(|t| {
-                (
-                    t.name.clone(),
-                    t.prefix.clone(),
-                    t.suffix.clone(),
-                    t.color.clone(),
-                )
-            }),
-            score: objective
-                .and_then(|o| board.score(&p.name, &o.name))
-                .map(|s| (s.value, s.number_format.clone())),
-        }
+#[derive(Clone)]
+struct TeamStyle {
+    name: String,
+    prefix: Comp,
+    suffix: Comp,
+    color: Option<String>,
+}
+impl BoardView {
+    fn new(players: &[TabPlayer], board: &Scoreboard, objective: Option<&Objective>) -> Self {
+        let mut seen = HashSet::new();
+        let mut teams = Vec::new();
+        let rows = players
+            .iter()
+            .map(|p| {
+                let team = board.players_team(&p.name);
+                if let Some(t) = team.filter(|t| seen.insert(t.name.as_str())) {
+                    teams.push(TeamStyle {
+                        name: t.name.clone(),
+                        prefix: t.prefix.clone(),
+                        suffix: t.suffix.clone(),
+                        color: t.color.clone(),
+                    });
+                }
+                BoardRow {
+                    team: team.map(|t| t.name.clone()),
+                    score: objective
+                        .and_then(|o| board.score(&p.name, &o.name))
+                        .map(|s| (s.value, s.number_format.clone())),
+                }
+            })
+            .collect();
+        Self { rows, teams }
     }
+    /// `players` are the ones this was made for.
+    fn matches(
+        &self,
+        players: &[TabPlayer],
+        board: &Scoreboard,
+        objective: Option<&Objective>,
+    ) -> bool {
+        self.teams.iter().all(|kept| {
+            board.team(&kept.name).is_some_and(|t| {
+                kept.prefix == t.prefix && kept.suffix == t.suffix && kept.color == t.color
+            })
+        }) && (self.rows.iter().zip(players)).all(|(row, p)| row.matches(p, board, objective))
+    }
+}
+impl BoardRow {
     fn matches(&self, p: &TabPlayer, board: &Scoreboard, objective: Option<&Objective>) -> bool {
-        let same_team = |(name, prefix, suffix, color): &(String, Comp, Comp, Option<String>),
-                         t: &Team| {
-            *name == t.name && *prefix == t.prefix && *suffix == t.suffix && *color == t.color
-        };
-        (match (&self.team, board.players_team(&p.name)) {
-            (Some(kept), Some(team)) => same_team(kept, team),
-            (None, None) => true,
-            _ => false,
-        }) && match (
-            &self.score,
-            objective.and_then(|o| board.score(&p.name, &o.name)),
-        ) {
-            (Some((value, format)), Some(s)) => *value == s.value && *format == s.number_format,
-            (None, None) => true,
-            _ => false,
-        }
+        self.team.as_deref() == board.players_team(&p.name).map(|t| t.name.as_str())
+            && match (
+                &self.score,
+                objective.and_then(|o| board.score(&p.name, &o.name)),
+            ) {
+                (Some((value, format)), Some(s)) => *value == s.value && *format == s.number_format,
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 #[derive(Clone)]
 struct LayoutCache {
     players: Vec<TabPlayer>,
-    /// One for each of `players`.
-    board: Vec<BoardRow>,
+    board: BoardView,
     objective: Option<Objective>,
     header: Option<Text>,
     footer: Option<Text>,
@@ -568,8 +599,7 @@ impl TabList {
         let valid = self.cache.as_ref().is_some_and(|c| {
             c.players == i.players
                 && c.objective.as_ref() == i.objective
-                && (c.board.iter().zip(i.players))
-                    .all(|(row, p)| row.matches(p, i.board, i.objective))
+                && c.board.matches(i.players, i.board, i.objective)
                 && c.header == self.header
                 && c.footer == self.footer
                 && c.dimensions == dimensions
@@ -591,9 +621,7 @@ impl TabList {
             };
             self.cache = Some(LayoutCache {
                 players: i.players.to_vec(),
-                board: (i.players.iter())
-                    .map(|p| BoardRow::new(p, i.board, i.objective))
-                    .collect(),
+                board: BoardView::new(i.players, i.board, i.objective),
                 objective: i.objective.cloned(),
                 header: self.header.clone(),
                 footer: self.footer.clone(),
@@ -1193,7 +1221,7 @@ mod tests {
             );
         }
 
-        let listed: [fn(&mut Scoreboard); 8] = [
+        let listed: [fn(&mut Scoreboard); 10] = [
             |b| b.team_mut("a").unwrap().prefix = serde_json::json!("[A] "),
             |b| b.team_mut("a").unwrap().suffix = serde_json::json!(" *"),
             |b| b.team_mut("a").unwrap().color = Some("red".into()),
@@ -1206,6 +1234,12 @@ mod tests {
                 b.add_to_team("Alice", "z");
             },
             |b| b.remove_team("z"),
+            // Alice joins Bob's team, then the team they share changes.
+            |b| {
+                b.team_mut("b").unwrap().color = Some("blue".into());
+                b.add_to_team("Alice", "b");
+            },
+            |b| b.team_mut("b").unwrap().prefix = serde_json::json!("[B] "),
         ];
         for (n, change) in listed.into_iter().enumerate() {
             change(&mut board);
