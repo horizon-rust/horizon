@@ -429,7 +429,7 @@ fn team_sidebar_scores_reach_native_and_compiled_guests() {
     ) {
         return;
     }
-    horizon_guest_stack::run_on_guest_stack(|| {
+    horizon_guest_stack::run_on_guest_stack(move || {
         use horizon_mod_package::manifest::Package;
         use mod_api::{PackageInfo, PackageKind, Side};
         let path = std::path::PathBuf::from(std::env::var_os("HORIZON_WASM_FIXTURE").unwrap());
