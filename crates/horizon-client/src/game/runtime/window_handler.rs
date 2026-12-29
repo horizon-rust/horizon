@@ -316,6 +316,23 @@ impl Game<'_> {
                 Unclaimed::Passes => {}
             }
         }
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } = &event
+            && let PhysicalKey::Code(key) = event.physical_key
+            && self.trackpad_shortcut(
+                key,
+                self.focused
+                    && !locked
+                    && !*is_synthetic
+                    && !event.repeat
+                    && event.state == ElementState::Pressed,
+            )
+        {
+            return;
+        }
         follow_keymap(&mut event);
         // The button as reported, before Ctrl-click emulation swaps it: the
         // physical-input queries read this, and it is kept current even for

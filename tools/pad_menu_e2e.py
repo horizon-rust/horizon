@@ -90,6 +90,7 @@ Cases:
 - keyboard_closes_with_screen: dying with chat's keyboard up closes it: nothing is left over the death screen.
 - pointer_event_same_place: a pointer event at the place the mouse was already at keeps the pad's focus and pointer;
   the mouse moving still takes them, and a click lands where the mouse is.
+- trackpad_shortcuts: hotbar wrap, recipe navigation and pointer ownership with trackpad keys.
 - mouse_slot_shortcuts: use the mouse to aim and controller shoulders to move and split stacks.
 - stick_trigger_click: a click on RT picks up the stack under the inventory crosshair.
 - recipe_mouse_trigger: RT combined with a mouse click or drag leaves the recipe category alone.
@@ -4991,6 +4992,60 @@ def mouse_moves(game, x, y):
     time.sleep(SETTLE)
 
 
+def trackpad_shortcuts(args, name):
+    """Replay the five key bindings without using the system mouse or keyboard."""
+    def seed(home):
+        (home / 'horizon-controller.txt').write_text('mixedInput:true\ntrackpadShortcuts:true\n')
+
+    game = Game(args, name, world=True, seed=seed)
+    check = Check()
+
+    def key(code, action='tap'):
+        game.ctl('key', code, action)
+        game.ctl('wait', 3)
+
+    def book():
+        return game.ctl('screen')['recipe_book']
+
+    def arrows():
+        return [t for t in book()['targets'] if t[2:] == [12, 17]]
+
+    try:
+        game.ctl('command', 'gamemode survival')
+        game.ctl('command', 'recipe give @s *')
+        game.ctl('hotbar', 9)
+        game.ctl('wait', 6)
+        key('end')
+        check(game.ctl('inventory')['selected'] == 1, 'swipe did not wrap to slot one')
+        key('home')
+        key('end', 'repeat')
+        check(game.ctl('inventory')['selected'] == 9, 'repeat changed the slot')
+        key('e')
+        game.wait_targets()
+        if not book()['open']:
+            key('insert')
+        check(book()['open'], 'the book did not open')
+        first, count = selected_tab(game)
+        check(count > 1 and len(arrows()) == 1, 'need multiple categories and pages')
+        mouse_moves(game, 206, 125)
+        key('pagedown')
+        check(len(arrows()) == 2, 'did not leave the first page')
+        key('pageup')
+        check(len(arrows()) == 1, 'did not return to the first page')
+        key('end')
+        check(selected_tab(game)[0] != first and game.menu()['pointer'] is None, 'mouse lost the pointer')
+        game.pad('down')
+        at = game.menu()['pointer']
+        key('home')
+        check(selected_tab(game)[0] == first and at and game.menu()['pointer'] == at, 'crosshair moved')
+        key('insert')
+        key('end')
+        check(not book()['open'] and game.ctl('inventory')['selected'] == 9, 'closed book leaked to play')
+    finally:
+        game.quit()
+    return check.failures
+
+
 def mixed_case(run):
     def seed(home):
         (home / 'horizon-controller.txt').write_text('mixedInput:true\n')
@@ -5468,6 +5523,7 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
          'inventory_mouse_to_stick': inventory_mouse_to_stick,
          'first_press_lands': first_press_lands, 'keyboard_leaves_with_pad': keyboard_leaves_with_pad,
          'keyboard_closes_with_screen': keyboard_closes_with_screen,
+         'trackpad_shortcuts': trackpad_shortcuts,
          'mouse_slot_shortcuts': mouse_slot_shortcuts,
          'recipe_mouse_trigger': recipe_mouse_trigger, 'stick_trigger_click': stick_trigger_click,
          'pointer_event_same_place': pointer_event_same_place, 'trigger_lost_pad': trigger_lost_pad,

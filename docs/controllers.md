@@ -10,6 +10,23 @@ turn on **Mixed Input** under **Controller → General**. You can then hold a
 stick or button while using the mouse or keyboard in play. This is off by
 default. Menus still have one pointer. In inventories the mouse and pad can take turns pointing at slots.
 
+### Optional trackpad shortcuts
+
+For a second trackpad, turn on **Controller → General → Trackpad Shortcuts**.
+In Steam Input, choose Directional Swipe on that pad and assign these keys.
+The other pad can still act as a mouse.
+
+| Gesture | Key | In play | In the recipe book |
+| --- | --- | --- | --- |
+| Swipe left or right | Home or End | Previous or next hotbar slot | Previous or next category |
+| Swipe up or down | Page Up or Page Down | — | Previous or next page |
+| Click | Insert | — | Open or close the book |
+
+This setting starts off. It reserves those keys, including presses on a real
+keyboard, during play and on screens with a recipe book. It leaves the recipe
+search field its editing keys. Disable it if those keys have other bindings.
+The game does not read or change your Steam Input layout.
+
 ## What vanilla has
 
 Nothing. Minecraft Java 26.3 never calls GLFW's gamepad or joystick API, has
