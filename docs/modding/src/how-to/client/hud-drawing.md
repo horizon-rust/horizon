@@ -53,10 +53,12 @@ the screen. The player's own inventory has no menu id. Server menus report
 `event.rect` is the toggle's `[x, y, width, height]` in GUI pixels. Draw a replacement there
 with `event.draw` and return `Flow::Cancel` to skip both the normal and highlighted sprites.
 
-The button still toggles the book. To consume a mouse press, check `event.screen.mouse`
-against the latest bounds for this screen in `screen_mouse_button_pressed_pre` and return
-`Flow::Cancel` there too. Refresh the bounds on every draw as opening the book can move
-the menu. Discard them when the screen changes.
+The button still toggles the book. To consume a physical mouse press, check
+`event.screen.mouse` against the latest bounds for this screen in
+`screen_mouse_button_pressed_pre` and return `Flow::Cancel` there too. On the stock
+inventory screen, controller presses bypass this hook and still toggle the book.
+Refresh the bounds on every draw as opening the book can move the menu. Discard
+them when the screen changes.
 
 `recipe_book_render` draws on the same batch after the **open stock** recipe book's panel,
 current page and alternatives, before Foreground and deferred tooltips. `event.rect` is
