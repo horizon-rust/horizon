@@ -24,6 +24,9 @@ mod client_living_hurt_tests {
     include!("client_living_hurt_tests.rs");
 }
 
+#[path = "client_tick_profiler_tests.rs"]
+mod client_tick_profiler_tests;
+
 #[test]
 #[ignore = "daily"]
 fn vehicle_tick_groups_boat_pushes_and_preserves_the_drivers_codec() {
