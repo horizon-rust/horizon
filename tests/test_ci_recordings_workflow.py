@@ -1,9 +1,11 @@
 """recordings.yml: the vanilla data's secrets meet no code of the tested commit, and nothing of the data leaves in the clear."""
 import re
+import sys
 import unittest
 from pathlib import Path
 
-import yaml
+sys.path.insert(0, str(Path(__file__).parents[1] / "tools/ci/vendor/pyyaml-6.0.3.zip"))
+import yaml  # noqa: E402
 
 WORKFLOWS = Path(__file__).parents[1] / ".github/workflows"
 SECRET = re.compile(r"secrets\.\w+")
