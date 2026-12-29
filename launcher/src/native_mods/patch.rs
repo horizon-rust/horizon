@@ -251,34 +251,68 @@ pub(super) fn build(
 }
 
 /// The crates a Rust source can refer to: its identifiers, and its literals' text, which a macro
-/// could read as code. `None` when it doesn't tokenize: it may name any crate.
+/// could read as code. `None` when it may name any crate: it doesn't tokenize, or it takes code
+/// from a file that isn't a `.rs` one, which isn't read here.
 struct Names(Option<(HashSet<String>, Vec<String>)>);
 
 impl Names {
     fn read(source: &str) -> Self {
-        use proc_macro2::{TokenStream, TokenTree};
-        fn read(tokens: TokenStream, idents: &mut HashSet<String>, literals: &mut Vec<String>) {
-            for token in tokens {
-                match token {
-                    TokenTree::Group(group) => read(group.stream(), idents, literals),
-                    TokenTree::Ident(ident) => {
-                        idents.insert(ident.to_string().trim_start_matches("r#").to_owned());
+        let (mut idents, mut literals) = Default::default();
+        let read = source
+            .parse()
+            .is_ok_and(|tokens| Self::collect(tokens, &mut idents, &mut literals));
+        Self(read.then_some((idents, literals)))
+    }
+
+    /// Whether all the code `tokens` stand for is in them or in `.rs` files.
+    fn collect(
+        tokens: proc_macro2::TokenStream,
+        idents: &mut HashSet<String>,
+        literals: &mut Vec<String>,
+    ) -> bool {
+        use proc_macro2::TokenTree;
+        // The Kelvin sign is the one character rustc's normalization (NFC) turns into an ASCII
+        // letter, and crate names are ASCII.
+        let normal = |text: String| text.replace('\u{212a}', "K");
+        // Whether the tokens before this one are `path =`, as in `#[path = "file"]`.
+        let (mut path, mut path_is) = (false, false);
+        for token in tokens {
+            let (after_path, after_path_is) = (path, path_is);
+            (path, path_is) = (false, false);
+            match token {
+                TokenTree::Group(group) => {
+                    if !Self::collect(group.stream(), idents, literals) {
+                        return false;
                     }
-                    TokenTree::Literal(literal) => {
-                        let text = literal.to_string();
-                        let value = syn::parse_str::<syn::LitStr>(&text);
-                        literals.extend(value.map(|literal| literal.value()));
-                        literals.push(text);
+                }
+                TokenTree::Ident(ident) => {
+                    let ident = normal(ident.to_string());
+                    let ident = ident.trim_start_matches("r#");
+                    if ident == "include" {
+                        return false;
                     }
-                    TokenTree::Punct(_) => {}
+                    path = ident == "path";
+                    idents.insert(ident.to_owned());
+                }
+                TokenTree::Literal(literal) => {
+                    let text = literal.to_string();
+                    let value = syn::parse_str::<syn::LitStr>(&text).map(|literal| literal.value());
+                    if after_path_is && !value.as_ref().is_ok_and(|file| file.ends_with(".rs")) {
+                        return false;
+                    }
+                    literals.extend(value.map(normal));
+                    literals.push(normal(text));
+                }
+                TokenTree::Punct(punct) => {
+                    // `#[path = $file]`, in a macro.
+                    if after_path_is && punct.as_char() == '$' {
+                        return false;
+                    }
+                    path_is = after_path && punct.as_char() == '=';
                 }
             }
         }
-        let (mut idents, mut literals) = Default::default();
-        Self(source.parse().ok().map(|tokens| {
-            read(tokens, &mut idents, &mut literals);
-            (idents, literals)
-        }))
+        true
     }
 
     fn has(&self, krate: &str) -> bool {
@@ -1012,10 +1046,15 @@ mod reuse_tests {
             r#"fn f() { g!("fnr_alpha::X") }"#,
             r#"fn f() { g!("\x66nr_alpha::X") }"#,
             "fn f( {",
+            "mod kept; include!(\"glue.toml\");",
+            "#[path = \"glue.toml\"] mod glue;",
+            "macro_rules! m { ($f:literal) => { #[path = $f] mod glue; } }",
         ] {
             assert!(super::Names::read(source).has("fnr_alpha"), "{source}");
         }
-        let other = "fn f() { fnr_alpha_two::x() } // fnr_alpha";
+        // Rust reads the Kelvin sign as `K`.
+        assert!(super::Names::read("use fnr_\u{212a}::X;").has("fnr_K"));
+        let other = "#[path = \"b.rs\"] mod b; fn f() { fnr_alpha_two::x() } // fnr_alpha";
         assert!(!super::Names::read(other).has("fnr_alpha"));
     }
 }
