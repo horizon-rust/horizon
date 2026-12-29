@@ -63,6 +63,12 @@ pub struct VanillaTerrain {
     tick_states: Vec<u32>,
     /// Block state id -> the block entity type of its block, if it has one.
     block_entity_types: Vec<Option<&'static str>>,
+    /// Block state id -> `BlockFacts::random_ticks`, when `gameplay-facts.json`
+    /// or its snapshot matches `registry`.
+    random_ticks: Option<Vec<bool>>,
+    /// Block state ids for `minecraft:nether_portal` and `minecraft:end_portal`,
+    /// matching `Game::is_portal_state`.
+    portal_states: Vec<u32>,
     seed: i64,
     /// The start chunks an exploration map pointed at, by structure name: a
     /// skip check reads the set by name, without a String per candidate.
@@ -541,6 +547,7 @@ impl VanillaTerrain {
         let mut tick_blocks = Vec::with_capacity(registry.len());
         let mut tick_states = Vec::new();
         let mut block_entity_types = Vec::with_capacity(registry.len());
+        let mut portal_states = Vec::new();
         let mut last: Option<&str> = None;
         let mut index = 0u32;
         for id in 0..registry.len() {
@@ -556,7 +563,43 @@ impl VanillaTerrain {
             last = Some(name);
             tick_blocks.push(index);
             block_entity_types.push(crate::lan::chunks::block_entity_type(name));
+            if matches!(name, "minecraft:nether_portal" | "minecraft:end_portal") {
+                portal_states.push(id as u32);
+            }
         }
+        let random_ticks = dir.parent().and_then(|root| {
+            if let Some(facts) = crate::blocks::BlockFacts::load_snapshot(root, registry) {
+                return Some(
+                    (0..registry.len())
+                        .map(|id| {
+                            facts
+                                .get(horizon_world::registry::BlockStateId(id as u32))
+                                .random_ticks
+                        })
+                        .collect(),
+                );
+            }
+            horizon_world::gameplay_facts::with_states(root, false, |entries| {
+                if entries.len() != registry.len() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "gameplay facts length does not match registry",
+                    ));
+                }
+                let mut out = vec![false; registry.len()];
+                for (index, entry) in entries.iter().enumerate() {
+                    if entry.id != Some(index as u64) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "gameplay facts are not in registry order",
+                        ));
+                    }
+                    out[index] = entry.random_ticks;
+                }
+                Ok(out)
+            })
+            .ok()
+        });
         Ok(Self {
             generator,
             biome_map,
@@ -569,6 +612,8 @@ impl VanillaTerrain {
             tick_blocks,
             tick_states,
             block_entity_types,
+            random_ticks,
+            portal_states,
             seed,
             referenced: Default::default(),
             saved_checked: Default::default(),
@@ -1321,6 +1366,14 @@ impl ChunkGenerator for VanillaTerrain {
     /// spawning or a mob asks which structures hold a position (a village
     /// start took 70 to 110 ms there, one tick each, after a world loaded).
     fn prepare_loaded(&self, worker: &mut GeneratorWorker, chunk: &Chunk) {
+        let states = self.generator.data().block_states();
+        chunk.prebake_heightmaps(
+            |id| states.get(horizon_world::registry::BlockStateId(id)).air,
+            |id| {
+                let s = states.get(horizon_world::registry::BlockStateId(id));
+                s.motion || s.fluid
+            },
+        );
         let mut starts: Vec<(i32, i32)> = chunk.structure_refs.iter().map(|(_, at)| *at).collect();
         starts.sort_unstable();
         starts.dedup();
@@ -1856,6 +1909,31 @@ impl ChunkGenerator for VanillaTerrain {
             .collect();
         for s in &mut out.sections {
             Arc::make_mut(s).compact();
+        }
+        let states = self.generator.data().block_states();
+        out.prebake_heightmaps(
+            |id| states.get(horizon_world::registry::BlockStateId(id)).air,
+            |id| {
+                let s = states.get(horizon_world::registry::BlockStateId(id));
+                s.motion || s.fluid
+            },
+        );
+        if let Some(random_ticks) = &self.random_ticks {
+            out.prebake_section_masks(
+                |id| random_ticks.get(id as usize).copied().unwrap_or(false),
+                |id| self.portal_states.contains(&id),
+            );
+        } else {
+            let mut portal_mask = crate::section_mask::SectionMask::EMPTY;
+            for (i, section) in out.sections.iter().enumerate() {
+                if section
+                    .blocks
+                    .maybe_has(|id| self.portal_states.contains(&id))
+                {
+                    portal_mask.insert(i);
+                }
+            }
+            out.prebaked_portals = Some(portal_mask);
         }
         out.fresh = true;
         out

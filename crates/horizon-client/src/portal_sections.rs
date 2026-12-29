@@ -156,6 +156,47 @@ impl PortalSections {
         }
         cached.sections
     }
+    /// Like [`Self::get`], but specifically for the nether/end-portal cache
+    /// (`minecraft:nether_portal` | `minecraft:end_portal`): adopts
+    /// [`Chunk::prebaked_portals`] when present instead of scanning palettes.
+    /// Do not call this for unrelated predicates (sculk, dripleaf, end gateways).
+    pub fn get_nether_portal(
+        &mut self,
+        key: (i32, i32),
+        chunk: &Arc<Chunk>,
+        mut portal: impl FnMut(u32) -> bool,
+    ) -> SectionMask {
+        let cached = self.chunks.entry(key).or_insert_with(|| Cached {
+            chunk: Weak::new(),
+            sections: SectionMask::EMPTY,
+        });
+        if cached.chunk.as_ptr() != Arc::as_ptr(chunk) {
+            cached.sections = match chunk.prebaked_portals {
+                Some(mask) => mask,
+                None => chunk
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, section)| section.blocks.maybe_has(&mut portal))
+                    .map(|(i, _)| i)
+                    .collect(),
+            };
+            cached.chunk = Arc::downgrade(chunk);
+        }
+        cached.sections
+    }
+    /// Install a pre-baked section mask directly for `chunk`, replacing any
+    /// cached entry at `key` and invalidating `any`'s sync cursor.
+    pub fn seed_prebaked(&mut self, key: (i32, i32), chunk: &Arc<Chunk>, mask: SectionMask) {
+        self.chunks.insert(
+            key,
+            Cached {
+                chunk: Arc::downgrade(chunk),
+                sections: mask,
+            },
+        );
+        self.synced = None;
+    }
 }
 
 #[cfg(test)]

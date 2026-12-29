@@ -656,6 +656,58 @@ impl ChunkFormat {
         p: &play::LevelChunkWithLight,
         scratch: &mut DecodeScratch,
     ) -> Result<Chunk, String> {
+        if let Some(seq) = horizon_client::lan::handoff::decode_direct_stub(&p.chunk.buffer)
+            && let Some(server_chunk) = horizon_client::lan::handoff::take_direct(seq, p.x, p.z)
+        {
+            let mut chunk = Chunk::with_layout(p.x, p.z, self.column);
+            let server_min_y = server_chunk.min_y();
+            let server_len = server_chunk.sections.len();
+            let col_min_y = self.column.min_y();
+            let col_len = self.column.sections();
+            if server_min_y == col_min_y && server_len == col_len {
+                chunk.sections = server_chunk.sections.clone();
+            } else {
+                let offset = (server_min_y - col_min_y).div_euclid(16);
+                let col_i32 = col_len as i32;
+                let ours = block_strategy();
+                let default_light = Light::Uniform(if self.has_skylight { 0xF0 } else { 0 });
+                let mut sections = Vec::with_capacity(col_len);
+                let below_biomes = server_chunk
+                    .sections
+                    .first()
+                    .map(|s| repeat_biome_layer(&s.biomes, false));
+                let above_biomes = server_chunk
+                    .sections
+                    .last()
+                    .map(|s| repeat_biome_layer(&s.biomes, true));
+                for target in 0..col_i32 {
+                    let src_idx = target - offset;
+                    if let Ok(i) = usize::try_from(src_idx)
+                        && let Some(sec) = server_chunk.sections.get(i)
+                    {
+                        sections.push(Arc::clone(sec));
+                    } else {
+                        let edge = if src_idx < 0 {
+                            below_biomes.as_ref()
+                        } else {
+                            above_biomes.as_ref()
+                        };
+                        let biomes = edge
+                            .cloned()
+                            .unwrap_or_else(|| PalettedContainer::new(BIOME_STRATEGY, 0));
+                        sections.push(Arc::new(Section {
+                            blocks: PalettedContainer::new(ours, 0),
+                            biomes,
+                            light: default_light.clone(),
+                        }));
+                    }
+                }
+                chunk.sections = sections;
+            }
+            chunk.lit = true;
+            chunk.light_loaded = true;
+            return Ok(chunk);
+        }
         let generation = shared_generation();
         let ours = block_strategy();
         let offset = (self.min_y - self.column.min_y()).div_euclid(16);

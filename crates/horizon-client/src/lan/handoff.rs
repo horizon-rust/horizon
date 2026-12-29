@@ -21,7 +21,79 @@ use crate::chunk::{Chunk, Section};
 use crate::fast_hash::FxHashMap;
 use crate::terrain_tiers::Swaps;
 use horizon_core::LevelName;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, LazyLock, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// Magic prefix identifying a zero-copy local chunk stub packet payload.
+pub const DIRECT_MAGIC: [u8; 4] = *b"HZDC";
+
+/// Maximum live direct-handoff chunks retained before oldest eviction.
+const DIRECT_CAP: usize = 8192;
+
+static DIRECT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+struct DirectRegistry {
+    map: FxHashMap<u64, Arc<Chunk>>,
+    order: VecDeque<u64>,
+}
+
+static DIRECT: Mutex<Option<DirectRegistry>> = Mutex::new(None);
+
+/// Encode a 12-byte direct-handoff stub payload carrying `seq`.
+pub fn encode_direct_stub(seq: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12);
+    out.extend_from_slice(&DIRECT_MAGIC);
+    out.extend_from_slice(&seq.to_le_bytes());
+    out
+}
+
+/// Decode a direct-handoff stub payload, returning its sequence id if valid.
+pub fn decode_direct_stub(buf: &[u8]) -> Option<u64> {
+    if buf.len() != 12 || buf[..4] != DIRECT_MAGIC {
+        return None;
+    }
+    Some(u64::from_le_bytes(buf[4..12].try_into().ok()?))
+}
+
+/// Store `chunk` for direct zero-copy uptake by the local client and return its sequence id.
+pub fn offer_direct(chunk: Arc<Chunk>) -> u64 {
+    let seq = DIRECT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let Ok(mut guard) = DIRECT.lock() else {
+        return seq;
+    };
+    let reg = guard.get_or_insert_with(DirectRegistry::default);
+    if reg.order.len() >= DIRECT_CAP * 2 {
+        reg.order.retain(|k| reg.map.contains_key(k));
+    }
+    while reg.map.len() >= DIRECT_CAP {
+        let Some(old) = reg.order.pop_front() else {
+            reg.map.clear();
+            break;
+        };
+        reg.map.remove(&old);
+    }
+    reg.map.insert(seq, chunk);
+    reg.order.push_back(seq);
+    seq
+}
+
+/// Take a previously offered direct-handoff chunk if `seq` matches `(x, z)`.
+pub fn take_direct(seq: u64, x: i32, z: i32) -> Option<Arc<Chunk>> {
+    let mut guard = DIRECT.lock().ok()?;
+    let reg = guard.as_mut()?;
+    let chunk = reg.map.remove(&seq)?;
+    if (chunk.x, chunk.z) == (x, z) {
+        Some(chunk)
+    } else {
+        None
+    }
+}
 
 /// The server's sweep publishes here; the window swaps each frame.
 pub static SWAPS: LazyLock<Mutex<Swaps>> = LazyLock::new(Mutex::default);

@@ -17,11 +17,13 @@ use crate::{
 };
 use horizon_core::biome::BiomeZoom;
 use horizon_core::chunk_alias::LevelAlias;
-use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source};
-use horizon_world::worldgen::decoration_order::{DecorationOrder, PlayerChunks};
+use horizon_threads::jobs::{PerWorker, Rank, Registration, Source};
+use horizon_world::worldgen::decoration_order::{
+    DECORATION_WAVE_COUNT, DecorationOrder, PlayerChunks, decoration_wave,
+};
 use smallvec::SmallVec;
 use std::{
-    collections::{BinaryHeap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError},
     time::Instant,
 };
@@ -455,7 +457,7 @@ impl Ord for Queued {
     }
 }
 struct Shared {
-    queue: Mutex<BinaryHeap<Queued>>,
+    queue: JobQueue,
     /// What meshing reads (block models and sprites), swapped when resource
     /// packs reload; each mesh job takes the current one.
     context: RwLock<Arc<WorkerContext>>,
@@ -528,7 +530,7 @@ fn section_distance_sq(origin: ((i32, i32), i32), key: (i32, i32, i32)) -> u32 {
     // their squares and sum fit a u64 with room to spare and only the final
     // narrowing can saturate. The unchecked path stays exact; offsets past
     // it (only extreme coordinates reach it) take the saturating one.
-    if dx < 65536 && dy < 65536 && dz < 65536 {
+    if (dx | dy | dz) < 65536 {
         return ((dx * dx + dy * dy + dz * dz).min(u64::from(u32::MAX))) as u32;
     }
     let dist_sq = dx
@@ -661,19 +663,195 @@ impl MeshSlab {
     }
 }
 
-type UploadPriority = std::cmp::Reverse<(u32, (i32, i32, i32))>;
+type UploadPriority = (u32, (i32, i32, i32));
+
+/// Partial-selection nearest-first queue for [`PendingUploads`].
+///
+/// Only the nearest `TOP_CAP` entries are kept sorted (descending, so the
+/// nearest entry sits at `top.last()` for `O(1)` peek and pop). All farther
+/// entries live in an unsorted `backlog` appended in `O(1)` and partitioned
+/// with `select_nth_unstable` only when `top` runs empty or rebuilds after a
+/// camera origin change.
+///
+/// Invariant: when `backlog` is non-empty, `bound` is `Some(b)` and every live
+/// entry in `backlog` satisfies `entry >= b`, while every live entry with
+/// `entry < b` is in `top`.
+#[derive(Default)]
+struct UploadHeap {
+    /// Nearest candidates, sorted descending so `.last()` is the minimum.
+    top: Vec<UploadPriority>,
+    /// Unsorted entries with priority `>= bound`.
+    backlog: Vec<UploadPriority>,
+    /// Partition bound between `top` and `backlog`. When `top` is empty and
+    /// `backlog` is non-empty (fresh lazy rebuild), set to `Some(LAZY_BOUND)`
+    /// so every push appends straight to `backlog` until the next refill.
+    bound: Option<UploadPriority>,
+    /// True if `backlog` may contain keys removed from `PendingUploads::index`.
+    backlog_dirty: bool,
+}
+
+impl UploadHeap {
+    const TOP_CAP: usize = 64;
+    const TOP_TRIM: usize = 128;
+    const LAZY_BOUND: UploadPriority = (0, (i32::MIN, i32::MIN, i32::MIN));
+
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.top.len() + self.backlog.len()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.top.is_empty() && self.backlog.is_empty()
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.top.clear();
+        self.backlog.clear();
+        self.bound = None;
+        self.backlog_dirty = false;
+    }
+
+    #[inline]
+    fn shrink_to_fit(&mut self) {
+        self.top.shrink_to_fit();
+        self.backlog.shrink_to_fit();
+    }
+
+    #[inline]
+    fn mark_dirty(&mut self) {
+        self.backlog_dirty = true;
+    }
+
+    #[inline]
+    fn take_backlog(&mut self, needed: usize) -> Vec<UploadPriority> {
+        let mut entries = std::mem::take(&mut self.backlog);
+        entries.clear();
+        if entries.capacity() > 4096 && entries.capacity() > needed.saturating_mul(4) {
+            entries.shrink_to(needed.max(256));
+        }
+        entries.reserve(needed);
+        entries
+    }
+
+    /// Install a freshly rebuilt unsorted backlog; the nearest window is
+    /// selected lazily on the next peek or pop.
+    #[inline]
+    fn replace_unsorted(&mut self, entries: Vec<UploadPriority>) {
+        self.top.clear();
+        self.backlog = entries;
+        self.backlog_dirty = false;
+        self.bound = if self.backlog.is_empty() {
+            None
+        } else {
+            Some(Self::LAZY_BOUND)
+        };
+    }
+
+    #[inline]
+    fn push(&mut self, item: UploadPriority) {
+        if let Some(bound) = self.bound
+            && item >= bound
+        {
+            self.backlog.push(item);
+            return;
+        }
+        let pos = self.top.partition_point(|&e| e > item);
+        self.top.insert(pos, item);
+        if self.top.len() >= Self::TOP_TRIM {
+            // `top` is sorted descending, so `0..TOP_CAP` are the farthest entries.
+            let split = self.top[Self::TOP_CAP - 1];
+            self.backlog.extend(self.top.drain(..Self::TOP_CAP));
+            self.bound = Some(match self.bound {
+                Some(prev) => prev.min(split),
+                None => split,
+            });
+        }
+    }
+
+    #[inline]
+    fn pop_raw(&mut self, index: &FxHashMap<(i32, i32, i32), u32>) -> Option<UploadPriority> {
+        loop {
+            if let Some(item) = self.top.pop() {
+                return Some(item);
+            }
+            if self.backlog.is_empty() {
+                self.bound = None;
+                return None;
+            }
+            self.refill(index);
+        }
+    }
+
+    #[inline]
+    fn peek_live(
+        &mut self,
+        index: &FxHashMap<(i32, i32, i32), u32>,
+    ) -> Option<(UploadPriority, u32)> {
+        loop {
+            while let Some(&item) = self.top.last() {
+                if let Some(&slot) = index.get(&item.1) {
+                    return Some((item, slot));
+                }
+                self.top.pop();
+            }
+            if self.backlog.is_empty() {
+                self.bound = None;
+                return None;
+            }
+            self.refill(index);
+        }
+    }
+
+    #[cold]
+    fn refill(&mut self, index: &FxHashMap<(i32, i32, i32), u32>) {
+        // Filter out tombstones only when a removal may have left some in `backlog`.
+        if self.backlog_dirty {
+            self.backlog.retain(|item| index.contains_key(&item.1));
+            self.backlog_dirty = false;
+        }
+        let len = self.backlog.len();
+        if len == 0 {
+            self.bound = None;
+            return;
+        }
+        if len > Self::TOP_CAP {
+            let (low, mid, _) = self.backlog.select_nth_unstable(Self::TOP_CAP);
+            let split = *mid;
+            self.top.clear();
+            self.top.extend_from_slice(low);
+            self.top.sort_unstable_by(|a, b| b.cmp(a));
+            // Overwrite `0..TOP_CAP` from the tail instead of shifting the whole backlog.
+            let keep = len - Self::TOP_CAP;
+            let copy_len = Self::TOP_CAP.min(keep);
+            let src = len - copy_len;
+            for i in 0..copy_len {
+                self.backlog[i] = self.backlog[src + i];
+            }
+            self.backlog.truncate(keep);
+            self.bound = Some(split);
+        } else {
+            std::mem::swap(&mut self.top, &mut self.backlog);
+            self.backlog.clear();
+            self.top.sort_unstable_by(|a, b| b.cmp(a));
+            self.bound = None;
+        }
+    }
+}
 
 /// Section meshes queued for budgeted or frame-paced GPU upload, indexed by a
 /// compact 16-byte `(key, slot)` hash map backed by a swap-free chunked slab
 /// (`O(1)` dedup/membership without copying large `SectionMesh` values during
 /// table scans or rehashes) and prioritized nearest first via a 16-byte
-/// min-heap rebuilt only when `(centre, cam_y)` changes or tombstones exceed a
-/// bounded threshold.
+/// 4-ary min-heap rebuilt only when `(centre, cam_y)` changes or tombstones
+/// exceed a bounded threshold.
 #[derive(Default)]
 pub struct PendingUploads {
     index: FxHashMap<(i32, i32, i32), u32>,
     slots: MeshSlab,
-    heap: BinaryHeap<UploadPriority>,
+    heap: UploadHeap,
     origin: Option<((i32, i32), i32)>,
     chunks_revision: u64,
 }
@@ -764,6 +942,7 @@ impl PendingUploads {
                 spent.push((key, mesh));
             }
         }
+        self.heap.mark_dirty();
         self.maybe_compact_heap();
     }
 
@@ -778,16 +957,21 @@ impl PendingUploads {
             return;
         }
         let slots = &mut self.slots;
+        let mut removed = false;
         self.index.retain(|&k, &mut slot| {
             if unloaded.contains(&(k.0, k.2)) {
                 if let Some(mesh) = slots.take(slot) {
                     spent.push((k, mesh));
                 }
+                removed = true;
                 false
             } else {
                 true
             }
         });
+        if removed {
+            self.heap.mark_dirty();
+        }
         self.maybe_compact_heap();
     }
 
@@ -837,23 +1021,30 @@ impl PendingUploads {
     ) {
         // When the origin moves, build the new heap during the prune and
         // insert passes so we never have to scan the surviving keys again.
-        let mut rebuild = (self.origin != Some(origin))
-            .then(|| self.take_heap_storage(self.index.len().saturating_add(uploads.len())));
+        let mut rebuild = (self.origin != Some(origin)).then(|| {
+            self.heap
+                .take_backlog(self.index.len().saturating_add(uploads.len()))
+        });
         if (rebuild.is_some() || prune_existing) && !self.index.is_empty() {
             let slots = &mut self.slots;
+            let mut pruned = false;
             self.index.retain(|&k, &mut slot| {
                 if loaded(&k) {
                     if let Some(entries) = &mut rebuild {
-                        entries.push(std::cmp::Reverse((section_distance_sq(origin, k), k)));
+                        entries.push((section_distance_sq(origin, k), k));
                     }
                     true
                 } else {
                     if let Some(mesh) = slots.take(slot) {
                         spent.push((k, mesh));
                     }
+                    pruned = true;
                     false
                 }
             });
+            if pruned && rebuild.is_none() {
+                self.heap.mark_dirty();
+            }
         }
         for (key, mesh) in uploads {
             if !loaded(&key) {
@@ -869,7 +1060,7 @@ impl PendingUploads {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     let slot = self.slots.insert(mesh);
                     entry.insert(slot);
-                    let priority = std::cmp::Reverse((section_distance_sq(origin, key), key));
+                    let priority = (section_distance_sq(origin, key), key);
                     if let Some(entries) = &mut rebuild {
                         entries.push(priority);
                     } else {
@@ -880,7 +1071,7 @@ impl PendingUploads {
         }
         if let Some(entries) = rebuild {
             self.origin = Some(origin);
-            self.heap = BinaryHeap::from(entries);
+            self.heap.replace_unsorted(entries);
         } else {
             self.maybe_compact_heap();
         }
@@ -889,19 +1080,14 @@ impl PendingUploads {
     /// Return the nearest live queued section and its mesh without removing it,
     /// discarding any stale tombstones at the top of the heap.
     pub fn peek_nearest(&mut self) -> Option<((i32, i32, i32), &SectionMesh)> {
-        while let Some(&std::cmp::Reverse((_, key))) = self.heap.peek() {
-            if let Some(&slot) = self.index.get(&key) {
-                return self.slots.get(slot).map(|mesh| (key, mesh));
-            }
-            self.heap.pop();
-        }
-        None
+        let ((_, key), slot) = self.heap.peek_live(&self.index)?;
+        self.slots.get(slot).map(|mesh| (key, mesh))
     }
 
     /// Remove and return the nearest live queued section and its mesh,
     /// discarding any stale tombstones encountered along the way.
     pub fn pop_nearest(&mut self) -> Option<((i32, i32, i32), SectionMesh)> {
-        while let Some(std::cmp::Reverse((_, key))) = self.heap.pop() {
+        while let Some((_, key)) = self.heap.pop_raw(&self.index) {
             if let Some(slot) = self.index.remove(&key) {
                 let mesh = self.slots.take(slot);
                 if self.index.is_empty() {
@@ -915,25 +1101,15 @@ impl PendingUploads {
         None
     }
 
-    fn take_heap_storage(&mut self, needed: usize) -> Vec<UploadPriority> {
-        let mut entries = std::mem::take(&mut self.heap).into_vec();
-        entries.clear();
-        if entries.capacity() > 4096 && entries.capacity() > needed.saturating_mul(4) {
-            entries.shrink_to(needed.max(256));
-        }
-        entries.reserve(needed);
-        entries
-    }
-
     fn rebuild_heap(&mut self, origin: ((i32, i32), i32)) {
         self.origin = Some(origin);
-        let mut entries = self.take_heap_storage(self.index.len());
+        let mut entries = self.heap.take_backlog(self.index.len());
         entries.extend(
             self.index
                 .keys()
-                .map(|&key| std::cmp::Reverse((section_distance_sq(origin, key), key))),
+                .map(|&key| (section_distance_sq(origin, key), key)),
         );
-        self.heap = BinaryHeap::from(entries);
+        self.heap.replace_unsorted(entries);
     }
 
     fn maybe_compact_heap(&mut self) {
@@ -1039,10 +1215,15 @@ impl DecorationWait<'_> {
 struct Mailbox {
     done: Mutex<VecDeque<Done>>,
     arrived: Condvar,
+    has_items: std::sync::atomic::AtomicBool,
 }
 impl Mailbox {
     fn send(&self, done: Done) {
-        self.done.lock().unwrap().push_back(done);
+        let mut guard = self.done.lock().unwrap();
+        guard.push_back(done);
+        self.has_items
+            .store(true, std::sync::atomic::Ordering::Release);
+        drop(guard);
         self.arrived.notify_one();
     }
     fn try_lock(&self) -> Option<MutexGuard<'_, VecDeque<Done>>> {
@@ -1055,17 +1236,31 @@ impl Mailbox {
     /// Swap every finished job into `dst`, reusing both queues' heap buffers across frames.
     fn take_into(&self, dst: &mut VecDeque<Done>) {
         dst.clear();
+        if !self.has_items.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         if let Some(mut done) = self.try_lock()
             && !done.is_empty()
         {
             std::mem::swap(&mut *done, dst);
+            self.has_items
+                .store(false, std::sync::atomic::Ordering::Release);
         }
     }
     fn try_recv(&self) -> Option<Done> {
-        self.try_lock()?.pop_front()
+        if !self.has_items.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let mut done = self.try_lock()?;
+        let item = done.pop_front();
+        if done.is_empty() {
+            self.has_items
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+        item
     }
     fn has_pending(&self) -> bool {
-        !self.done.lock().unwrap().is_empty()
+        self.has_items.load(std::sync::atomic::Ordering::Acquire)
     }
     fn recv_timeout(&self, timeout: std::time::Duration) -> Option<Done> {
         let done = self.done.lock().unwrap();
@@ -1073,7 +1268,12 @@ impl Mailbox {
             .arrived
             .wait_timeout_while(done, timeout, |done| done.is_empty())
             .unwrap();
-        done.pop_front()
+        let item = done.pop_front();
+        if done.is_empty() {
+            self.has_items
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+        item
     }
 }
 /// [`Streaming::proto_census`].
@@ -1886,52 +2086,29 @@ struct Jobs<G: ChunkGenerator> {
 }
 impl<G: ChunkGenerator> Source for Jobs<G> {
     fn next(&self) -> Option<Rank> {
-        let queue = self.shared.queue.lock().unwrap();
-        if self
+        let aborted = self
             .shared
             .aborted
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            for q in queue.iter() {
-                if matches!(q.job, Job::Save(..)) {
-                    return Some(Rank::new(Class::Urgent, q.priority));
-                }
-            }
-            return None;
-        }
-        queue.peek().map(|q| {
-            // Jobs without a column (saves, meshes to free) go first.
-            let class = if q.at.is_none() {
-                Class::Urgent
-            } else {
-                Class::Near
-            };
-            Rank::new(class, q.priority)
-        })
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.shared.queue.peek_rank(aborted)
     }
     fn queued(&self) -> usize {
-        if self
+        let aborted = self
             .shared
             .aborted
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            // Only saves run while aborted, one worker per save: reporting
-            // two when two are pending lets the first save's worker wake a
-            // peer instead of running both saves in series.
-            return self
-                .shared
-                .queue
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|q| matches!(q.job, Job::Save(..)))
-                .take(2)
-                .count();
-        }
-        self.shared.queue.lock().unwrap().len()
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.shared.queue.queued(aborted)
     }
     fn run(&self, worker: usize) -> bool {
-        let Some(job) = self.shared.queue.lock().unwrap().pop() else {
+        let aborted = self
+            .shared
+            .aborted
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let Some(job) = (if aborted {
+            self.shared.queue.pop_save()
+        } else {
+            self.shared.queue.pop()
+        }) else {
             return false;
         };
         if self
@@ -2169,6 +2346,7 @@ mod forced_ring;
 pub mod immediate_mesh;
 pub use deferred::NEAR_CHUNKS;
 mod job_order;
+mod job_queue;
 mod light_backlog;
 mod light_four;
 mod mesh_job;
@@ -2182,6 +2360,7 @@ use dynamic_emission::light_region_ready;
 use forced_cover::ForcedCover;
 pub use immediate_mesh::IMMEDIATE_MESH_LIMIT;
 use job_order::{AFTER_PLAYERS, queued_priority};
+use job_queue::JobQueue;
 use mesh_job::{Faces, mesh_section};
 use ready_columns::{ReadyColumns, present_protos};
 pub use viewed_meshing::{
@@ -2225,7 +2404,7 @@ impl Streaming {
         generator_workers: Arc<GeneratorWorkers<G::Worker>>,
     ) -> Self {
         let shared = Arc::new(Shared {
-            queue: Mutex::new(BinaryHeap::new()),
+            queue: JobQueue::new(),
             context: RwLock::new(context.clone()),
             done: Mailbox::default(),
             meshes: Mutex::new(MeshPool::default()),
@@ -2565,8 +2744,6 @@ impl Streaming {
     pub fn reload_sections(&mut self, world: &mut World) {
         self.shared
             .queue
-            .lock()
-            .unwrap()
             .retain(|job| !matches!(job.job, Job::Mesh(..)));
         self.meshing.clear();
         self.compile_started.clear();
@@ -2693,10 +2870,8 @@ impl Streaming {
         // `ChunkTaskPriorityQueue.release` for each of them (`ChunkTaskDispatcher`'s
         // `release(col, true)` from the chunk's unload): the jobs still queued for a
         // column go with it instead of running for a level they no longer belong to.
-        if !gone.is_empty()
-            && let Ok(mut queue) = self.shared.queue.lock()
-        {
-            release_columns(&mut queue, gone);
+        if !gone.is_empty() {
+            self.shared.queue.release_columns(gone);
         }
         for &(x, z) in gone {
             self.lit.remove(&(x, z));
@@ -2715,7 +2890,7 @@ impl Streaming {
         let priority = at.map_or(i64::MIN, |(x, z)| {
             queued_priority(self.distance(x, z), bias, &job)
         });
-        self.shared.queue.lock().unwrap().push(Queued {
+        self.shared.queue.push(Queued {
             priority,
             at,
             bias,
@@ -2742,16 +2917,13 @@ impl Streaming {
         // keep choosing other sources while a large teleport's queue is being ranked. Jobs
         // submitted during the pass already compute their priority from the new basis in
         // `submit`; merge them into the rebuilt heap before waking the workers again.
-        let mut queue = {
-            let mut guard = self.shared.queue.lock().unwrap();
-            std::mem::take(&mut *guard)
-        };
-        rank_again(&mut queue, |x, z| self.distance(x, z));
-        let mut guard = self.shared.queue.lock().unwrap();
-        queue.append(&mut *guard);
-        *guard = queue;
-        let wake_workers = !guard.is_empty();
-        drop(guard);
+        let mut queue = self.shared.queue.take_column_jobs();
+        for job in &mut queue {
+            if let Some(nearest) = job.columns().map(|(x, z)| self.distance(x, z)).min() {
+                job.priority = queued_priority(nearest, job.bias, &job.job);
+            }
+        }
+        let wake_workers = self.shared.queue.extend(queue);
         if wake_workers {
             self.jobs.notify_all();
         }
@@ -3183,7 +3355,7 @@ impl Streaming {
         self.meshing.keys().map(|&(x, _, z)| (x, z))
     }
     pub fn pending(&self) -> usize {
-        self.shared.queue.lock().unwrap().len()
+        self.shared.queue.len()
     }
     /// Whether any section is being meshed.
     pub fn is_meshing_any(&self) -> bool {
@@ -3854,19 +4026,24 @@ impl Streaming {
                 // updates the entry). Without it, scheduling at render distance 32
                 // took most of the thread that runs it while the world loaded.
                 let waiting: std::cell::RefCell<FxHashMap<(i32, i32), bool>> = Default::default();
+                let limit = workers * 2 * scale;
+                let room = limit.saturating_sub(self.decorating);
+                let mut waves: [Vec<(i32, i32)>; DECORATION_WAVE_COUNT] =
+                    std::array::from_fn(|_| Vec::new());
+                let mut buffered = 0usize;
+                let alias = self.alias.clone();
+                let stored = move |x: i32, z: i32| alias.chunk(x, z);
                 while let Some(std::cmp::Reverse((_, x, z))) = wanted.pop() {
-                    if self.decorating >= workers * 2 * scale {
+                    if buffered >= room {
                         self.ready.keep((x, z));
                         for std::cmp::Reverse((_, x, z)) in wanted.drain() {
                             self.ready.keep((x, z));
                         }
                         break;
                     }
-                    let alias = self.alias.clone();
-                    let stored = move |x: i32, z: i32| alias.chunk(x, z);
                     if self
                         .decoration_order
-                        .blocked_stored(x, z, stored, |nx, nz| {
+                        .blocked_stored(x, z, &stored, |nx, nz| {
                             if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
                                 return known;
                             }
@@ -3905,26 +4082,76 @@ impl Streaming {
                     }) {
                         continue;
                     }
-                    let finals: Vec<(usize, Chunk)> = keys
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, k)| Some((i, (**world.chunks.get(k)?).clone())))
-                        .collect();
-                    let region: Box<[Proto; 9]> = Box::new(std::array::from_fn(|i| {
-                        let k = &keys[i];
-                        if finals.iter().any(|(f, _)| *f == i) {
-                            return Box::new(()) as Proto;
+                    // Group mutually unblocked chunks into non-overlapping 3x3 waves
+                    // (Chebyshev distance >= 3) so workers execute each wave in parallel.
+                    waves[decoration_wave(x, z)].push((x, z));
+                    buffered += 1;
+                }
+                if buffered > 0 {
+                    let mut wave_order: [usize; DECORATION_WAVE_COUNT] = std::array::from_fn(|i| i);
+                    wave_order
+                        .sort_by(|&a, &b| waves[b].len().cmp(&waves[a].len()).then(a.cmp(&b)));
+                    let mut batch = Vec::new();
+                    for w in wave_order {
+                        if waves[w].is_empty() {
+                            break;
                         }
-                        self.light_views.remove(k);
-                        self.protos
-                            .insert(*k, None)
-                            .flatten()
-                            .expect("present proto")
-                    }));
-                    self.decorating += 1;
-                    self.decorating_finals
-                        .extend(finals.iter().map(|(i, _)| keys[*i]));
-                    self.submit(Some((x, z)), 1, Job::Decorate(x, z, region, finals));
+                        batch.clear();
+                        for (x, z) in waves[w].drain(..) {
+                            let keys: [(i32, i32); 9] = std::array::from_fn(|i| {
+                                world
+                                    .chunks
+                                    .canonical((x + (i as i32 % 3) - 1, z + (i as i32 / 3) - 1))
+                            });
+                            if keys.iter().any(|k| self.decorating_finals.contains(k)) {
+                                continue;
+                            }
+                            if !keys.iter().all(|k| {
+                                world.chunks.contains_key(k)
+                                    || matches!(self.protos.get(k), Some(Some(_)))
+                            }) {
+                                continue;
+                            }
+                            let finals: Vec<(usize, Chunk)> = keys
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, k)| Some((i, (**world.chunks.get(k)?).clone())))
+                                .collect();
+                            let region: Box<[Proto; 9]> = Box::new(std::array::from_fn(|i| {
+                                let k = &keys[i];
+                                if finals.iter().any(|(f, _)| *f == i) {
+                                    return Box::new(()) as Proto;
+                                }
+                                self.light_views.remove(k);
+                                self.protos
+                                    .insert(*k, None)
+                                    .flatten()
+                                    .expect("present proto")
+                            }));
+                            self.decorating += 1;
+                            self.decorating_finals
+                                .extend(finals.iter().map(|(i, _)| keys[*i]));
+                            self.order += 1;
+                            let job = Job::Decorate(x, z, region, finals);
+                            let priority = queued_priority(self.distance(x, z), 1, &job);
+                            batch.push(Queued {
+                                priority,
+                                at: Some((x, z)),
+                                bias: 1,
+                                order: self.order,
+                                job,
+                            });
+                        }
+                        let submitted = batch.len();
+                        if submitted > 0 {
+                            self.shared.queue.extend(batch.drain(..));
+                            if submitted > 1 {
+                                self.jobs.notify_all();
+                            } else {
+                                self.jobs.notify();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -4066,7 +4293,7 @@ impl Streaming {
             && !world.dirty_sections.is_empty()
             && let Some(gap) = gap
             && let Some(cost) = job_stats::ewma_nanos(5).filter(|&n| n > 0)
-            && self.shared.queue.try_lock().is_ok_and(|q| q.is_empty())
+            && self.shared.queue.is_empty()
         {
             let budget = (gap.as_nanos() / 2).min(8_000_000) as u64;
             let fit = budget * workers as u64 / cost;
@@ -4200,7 +4427,7 @@ impl Streaming {
             }
             self.restore_mesh_priority = lower_extra_mesh_priority(&mut batch, usual);
             if !batch.is_empty() {
-                self.shared.queue.lock().unwrap().extend(batch.drain(..));
+                self.shared.queue.extend(batch.drain(..));
             }
             self.mesh_jobs_scratch = batch;
             candidates.clear();
@@ -4381,15 +4608,7 @@ impl Streaming {
         self.shared
             .aborted
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(mut queue) = self.shared.queue.lock() {
-            let mut saves = Vec::new();
-            for item in std::mem::take(&mut *queue).into_vec() {
-                if matches!(item.job, Job::Save(..)) {
-                    saves.push(item);
-                }
-            }
-            *queue = std::collections::BinaryHeap::from(saves);
-        }
+        self.shared.queue.retain_saves();
         self.generating.clear();
         self.failed.clear();
         self.generation_scan.invalidate();
@@ -5816,8 +6035,12 @@ fn lower_extra_mesh_priority(batch: &mut [Queued], usual: usize) -> bool {
     true
 }
 
+#[cfg(test)]
+use std::collections::BinaryHeap;
+
 /// The queued jobs' priorities computed again from each one's column
 /// `distance` (`Streaming::submit`).
+#[cfg(test)]
 fn rank_again(queue: &mut BinaryHeap<Queued>, distance: impl Fn(i32, i32) -> i64) {
     if queue.is_empty() {
         return;
@@ -5835,6 +6058,7 @@ fn rank_again(queue: &mut BinaryHeap<Queued>, distance: impl Fn(i32, i32) -> i64
 /// generation of the chunks it left. A job without a column (a save, meshes to free)
 /// stays, as vanilla keeps the tasks of a chunk that is still loaded. Returns how many
 /// jobs went.
+#[cfg(test)]
 fn release_columns(queue: &mut BinaryHeap<Queued>, gone: &FxHashSet<(i32, i32)>) -> usize {
     if queue.is_empty() || gone.is_empty() {
         return 0;
@@ -10613,8 +10837,7 @@ mod reload_tests {
         // running on other workers, so `(1, 0)` is the sole in-flight job when released.
         streaming.extra.clear();
         {
-            let mut queue = streaming.shared.queue.lock().unwrap();
-            for queued in queue.drain() {
+            for queued in streaming.shared.queue.drain_all() {
                 if let Job::Generate(x, z, _) = queued.job {
                     streaming.generating.remove(&(x, z));
                 }

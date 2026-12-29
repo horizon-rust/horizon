@@ -1206,6 +1206,15 @@ pub struct Chunk {
     /// The chunk came in holding a `dynamic_light` state and its cells are not asked yet: no light
     /// job reads it until they are (`streaming::light_region_ready`).
     pub dynamic_pending: bool,
+    /// Pre-baked mask of sections holding a randomly ticking block or fluid
+    /// (`LevelChunkSection.isRandomlyTicking`), populated on background workers
+    /// and cleared on any block mutation through [`Self::set`] or [`Self::replace_blocks`].
+    pub prebaked_random_ticks: Option<crate::section_mask::SectionMask>,
+    /// Pre-baked mask of sections whose palette may hold a nether or end portal
+    /// state (`minecraft:nether_portal` or `minecraft:end_portal`), matching
+    /// `Game::is_portal_state`; populated on background workers and cleared on
+    /// any block mutation through [`Self::set`] or [`Self::replace_blocks`].
+    pub prebaked_portals: Option<crate::section_mask::SectionMask>,
 }
 impl Chunk {
     /// Sets the block entities of a save snapshot with the store revision of
@@ -1332,6 +1341,8 @@ impl Chunk {
             entities: Vec::new(),
             dynamic_emission: Default::default(),
             dynamic_pending: false,
+            prebaked_random_ticks: None,
+            prebaked_portals: None,
         }
     }
     /// The [`Self::dynamic_emission`] key of the cell at `y` (chunk-local `x`, `z`):
@@ -1505,6 +1516,8 @@ impl Chunk {
             let col = column(x, z);
             self.surface.write(col, y, v);
             self.motion_blocking.write(col, y, v);
+            self.prebaked_random_ticks = None;
+            self.prebaked_portals = None;
         }
         previous
     }
@@ -1522,6 +1535,8 @@ impl Chunk {
         section.compact();
         self.surface = Heights::default();
         self.motion_blocking = Heights::default();
+        self.prebaked_random_ticks = None;
+        self.prebaked_portals = None;
     }
     /// `LevelChunk.replaceWithPacketData`'s heightmaps (`ChunkAccess.setHeightmap`): the
     /// packet's `WORLD_SURFACE` and `MOTION_BLOCKING` heights (absolute Ys, `z << 4 | x`)
@@ -1541,6 +1556,46 @@ impl Chunk {
         if let Some(heights) = motion_blocking {
             self.motion_blocking.install(heights, dimension_min_y);
         }
+    }
+    /// Eagerly initialize `WORLD_SURFACE` and `MOTION_BLOCKING` heightmaps
+    /// (e.g. on a background worker before handing the chunk to the tick thread).
+    /// Matches [`Self::world_surface`] and [`Self::motion_blocking`] semantics.
+    pub fn prebake_heightmaps(
+        &self,
+        air: impl Fn(u32) -> bool,
+        motion_blocking: impl Fn(u32) -> bool,
+    ) {
+        self.prebake_heightmap(&self.surface, |v| !air(v));
+        self.prebake_heightmap(&self.motion_blocking, motion_blocking);
+    }
+    fn prebake_heightmap(&self, map: &Heights, counts: impl Fn(u32) -> bool) {
+        map.heights.get_or_init(|| {
+            let heights = self.prime(&counts);
+            let uniform = uniform_height(heights.iter().map(|h| h.load(Ordering::Relaxed)));
+            map.uniform.store(uniform, Ordering::Relaxed);
+            heights
+        });
+    }
+    /// Pre-compute [`Self::prebaked_random_ticks`] (using exact `has` semantics
+    /// matching `RandomTickSections::refresh`) and [`Self::prebaked_portals`]
+    /// (using `maybe_has` semantics matching `PortalSections::get`).
+    pub fn prebake_section_masks(
+        &mut self,
+        mut random_tick: impl Fn(u32) -> bool,
+        mut portal: impl Fn(u32) -> bool,
+    ) {
+        let mut random_mask = crate::section_mask::SectionMask::EMPTY;
+        let mut portal_mask = crate::section_mask::SectionMask::EMPTY;
+        for (i, section) in self.sections.iter().enumerate() {
+            if section.blocks.has(&mut random_tick) {
+                random_mask.insert(i);
+            }
+            if section.blocks.maybe_has(&mut portal) {
+                portal_mask.insert(i);
+            }
+        }
+        self.prebaked_random_ticks = Some(random_mask);
+        self.prebaked_portals = Some(portal_mask);
     }
     /// `getHeight(Heightmap.Types.WORLD_SURFACE, x, z)` (`x`, `z` within the
     /// chunk): one above the highest block that isn't `air`, or the column's

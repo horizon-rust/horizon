@@ -76,6 +76,18 @@ impl Cached {
     /// changed since they were last read; drop those sections' masks.
     fn refresh(&mut self, chunk: &Arc<Chunk>, random: &mut impl FnMut(u32) -> bool) {
         if self.chunk.as_ptr() != Arc::as_ptr(chunk) {
+            if self.read.is_empty()
+                && let Some(mask) = chunk.prebaked_random_ticks
+            {
+                self.sections = Sections {
+                    mask,
+                    base: chunk.min_y(),
+                };
+                self.read = chunk.sections.iter().map(Arc::downgrade).collect();
+                self.masks.clear();
+                self.chunk = Arc::downgrade(chunk);
+                return;
+            }
             if self.read.len() != chunk.sections.len() || self.sections.base != chunk.min_y() {
                 self.read = chunk.sections.iter().map(|_| Weak::new()).collect();
                 self.masks = Vec::new();

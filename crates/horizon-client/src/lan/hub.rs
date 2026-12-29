@@ -1003,10 +1003,11 @@ enum Column<'w> {
     Saved(Arc<[u8]>),
 }
 
-/// A body in a batch: a column of `Columns`, a reference to one the client holds, by its hash, or
-/// one read from the save.
+/// A body in a batch: a column of `Columns`, a zero-copy direct handoff stub for the local client,
+/// a reference to one the client holds, by its hash, or one read from the save.
 enum Body {
     Level(usize),
+    Direct((i32, i32), Vec<u8>),
     Reference((i32, i32), u64, Vec<u8>),
     Saved(Arc<[u8]>),
 }
@@ -4392,6 +4393,75 @@ impl Hub {
         self.replay.extend(mine);
     }
 
+    fn direct_chunk_stub(&self, chunk: &Chunk, world: &World, seq: u64) -> Vec<u8> {
+        let shape = self.config.levels.get(&self.config.dimension);
+        let column = shape.column();
+        let lo = usize::try_from((shape.min_y - column.min_y()) >> 4).unwrap_or(0);
+        let n = usize::try_from(shape.height >> 4).unwrap_or(0);
+        let start = lo.min(chunk.sections.len());
+        let len = (lo + n).min(chunk.sections.len()).saturating_sub(start);
+        let mut block_entities = Vec::new();
+        let mut row = [0u32; 256];
+        for (i, s) in chunk.sections.iter().enumerate().skip(start).take(len) {
+            if s.blocks.bits() == 0 {
+                let state = s.blocks.get(0);
+                if self.encoder.entity_type(state).is_some() {
+                    for index in 0u16..4096 {
+                        if let Some(info) = self.encoder.chunk_entity_info(
+                            chunk,
+                            &world.block_entities,
+                            i,
+                            index,
+                            state,
+                        ) {
+                            block_entities.push(info);
+                        }
+                    }
+                }
+            } else if s
+                .blocks
+                .palette()
+                .is_none_or(|p| p.iter().any(|&st| self.encoder.entity_type(st).is_some()))
+            {
+                for base in (0usize..4096).step_by(256) {
+                    s.blocks.get_run(base, &mut row);
+                    for (off, &state) in row.iter().enumerate() {
+                        if self.encoder.entity_type(state).is_some()
+                            && let Some(info) = self.encoder.chunk_entity_info(
+                                chunk,
+                                &world.block_entities,
+                                i,
+                                (base + off) as u16,
+                                state,
+                            )
+                        {
+                            block_entities.push(info);
+                        }
+                    }
+                }
+            }
+        }
+        ChunkEncoder::order_chunk_entities(chunk, &mut block_entities);
+        C::LevelChunkWithLight(play::LevelChunkWithLight {
+            x: chunk.x,
+            z: chunk.z,
+            chunk: horizon_protocol::chunk::ChunkData {
+                heightmaps: Vec::new(),
+                buffer: super::handoff::encode_direct_stub(seq),
+                block_entities,
+            },
+            light: horizon_protocol::chunk::LightData {
+                sky_mask: Vec::new(),
+                block_mask: Vec::new(),
+                empty_sky_mask: Vec::new(),
+                empty_block_mask: Vec::new(),
+                sky: Vec::new(),
+                block: Vec::new(),
+            },
+        })
+        .encode()
+    }
+
     fn update_chunks_in(&mut self, world: &World, streaming: Option<&crate::streaming::Streaming>) {
         self.prepare_terrain_pass();
         if let Some(far) = self.far.as_mut() {
@@ -4431,17 +4501,35 @@ impl Hub {
         let mut hashed = crate::fast_hash::FxHashSet::default();
         // Of those, the ones a returning client is sent, which it may turn out to hold.
         let mut returning = crate::fast_hash::FxHashSet::default();
+        let direct_hooks = mod_api::__private::listened(mod_api::HookId::ClientPacketBody)
+            || (super::outgoing_watch::any()
+                && super::outgoing_watch::watched_body(&[ids::LEVEL_CHUNK_WITH_LIGHT as u8]));
         let batches: Vec<_> = batches
             .into_iter()
             .map(|(i, batch)| {
                 let rules = self.terrain_rules(self.guests[i].conn);
-                let holds = self.chunk_holds(i);
+                let direct_ok = self.guests[i].address == super::conn::MEMORY_ADDRESS
+                    && rules.is_none()
+                    && !direct_hooks;
+                let holds = (!direct_ok).then(|| self.chunk_holds(i)).flatten();
                 let (taken, mut bodies): (Vec<_>, Vec<_>) = batch
                     .near
                     .into_iter()
                     .filter_map(|(idx, chunk)| {
                         let at = (chunk.x, chunk.z);
                         match rules.as_ref() {
+                            None if direct_ok => Some((
+                                idx,
+                                match world.chunks.get(&at) {
+                                    Some(arc_chunk) => {
+                                        let seq =
+                                            super::handoff::offer_direct(Arc::clone(arc_chunk));
+                                        let stub = self.direct_chunk_stub(arc_chunk, world, seq);
+                                        Body::Direct(at, stub)
+                                    }
+                                    None => Body::Level(columns.add(chunk)),
+                                },
+                            )),
                             None => Some((
                                 idx,
                                 match holds.as_deref().and_then(|holds| {
@@ -4566,6 +4654,9 @@ impl Hub {
                         Body::Level(j) => {
                             g.referenced.remove(&(chunks[*j].x, chunks[*j].z));
                         }
+                        Body::Direct(at, _) => {
+                            g.referenced.remove(at);
+                        }
                         Body::Saved(_) => {}
                     }
                 }
@@ -4595,6 +4686,7 @@ impl Hub {
                                         super::Body::Run(run) => super::Body::Run(run.clone()),
                                     }
                                 }
+                                Body::Direct(_, stub) => super::Body::Owned(stub),
                                 Body::Reference(_, _, body) => super::Body::Owned(body),
                                 Body::Saved(body) => super::Body::Shared(body),
                             }])
