@@ -182,3 +182,22 @@ fn a_freezing_splash_thaws_while_spectating() {
         assert_eq!(frost_after(game, 165), (None, 0));
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn freeze_damage_precedes_a_due_food_heal() {
+    with_freezing_guest(|game| {
+        game.world.health_rules.difficulty = horizon_world::food::Difficulty::Normal;
+        game.world.health_rules.natural_regeneration = true;
+        // The first damage pulse after reaching full frost is tick 160.
+        assert_eq!(frost_after(game, 159), (Some(21), 140));
+        game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+            g.health = 1.0;
+            g.food = 20;
+            g.saturation = 6.0;
+            g.motion.as_mut().unwrap().health.food.timer = 9;
+        });
+        game.guest_server_tick(1);
+        assert_eq!(game.lan.as_ref().unwrap().hub.guests[0].health, 0.0);
+    });
+}

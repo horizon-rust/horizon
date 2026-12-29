@@ -579,6 +579,17 @@ impl Game<'_> {
                 return (Vec::new(), None);
             };
             let _ = player.peaceful_regeneration(&game.loop_context, rules);
+            // The movement was the server copy's before this tick (`handleMovePlayer`): what a
+            // damage hook has written since comes after it.
+            if !player.health.velocity_written {
+                player.carry_client_movement(tick_movement);
+            }
+            game.guest_travel_and_freezing();
+            // ServerPlayer.doTick runs FoodData.tick after LivingEntity.aiStep.
+            // A due food heal cannot rescue a guest killed by freezing this tick.
+            let Some(player) = game.player.as_mut() else {
+                return (events, None);
+            };
             let _ = player.food_tick(
                 &game.loop_context,
                 crate::game::entity::damage_level_of!(game),
@@ -586,12 +597,6 @@ impl Game<'_> {
                 rules,
             );
             events.append(&mut player.events);
-            // The movement was the server copy's before this tick (`handleMovePlayer`): what a
-            // damage hook has written since comes after it.
-            if !player.health.velocity_written {
-                player.carry_client_movement(tick_movement);
-            }
-            game.guest_travel_and_freezing();
             // The food tick and the travel above run after this tick's
             // shoulder poll: a starvation or wall hurt recorded the removal
             // on the body for this drain, the same tick it landed in.
