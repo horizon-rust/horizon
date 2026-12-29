@@ -392,7 +392,7 @@ fn delete_my_data_in(
     delete: impl FnOnce(&str, &str, &str) -> Result<(), String>,
 ) -> Result<String, String> {
     // No batch leaves under the old ID once the server has deleted it.
-    let _held = upload::hold(home).map_err(|e| {
+    let _held = upload::hold_now(home).map_err(|e| {
         format!("Nothing was deleted: {e}. This install keeps its ID, so it can be asked again.")
     })?;
     let mut consent = Consent::load(home);

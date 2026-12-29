@@ -62,8 +62,26 @@ fn agent() -> ureq::Agent {
 /// Keeps batches and "Delete my data" apart, in this process and others, until the file it gives
 /// is dropped. Each batch is sent under it, and a deletion holds it from asking the server until
 /// the install has its new ID: otherwise a batch could register the deleted install again.
-/// Neither goes on without it.
+/// Neither goes on without it. A batch waits for a deletion to end; the deletion, which the window
+/// asks for, takes [`hold_now`].
 pub fn hold(home: &Path) -> Result<std::fs::File, String> {
+    held(home, std::fs::File::lock)
+}
+
+/// [`hold`] without waiting: an error while a batch is out.
+pub fn hold_now(home: &Path) -> Result<std::fs::File, String> {
+    held(home, |file| {
+        file.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => std::io::Error::other("a batch is being sent"),
+            std::fs::TryLockError::Error(e) => e,
+        })
+    })
+}
+
+fn held(
+    home: &Path,
+    lock: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Result<std::fs::File, String> {
     let dir = crate::dir(home);
     let path = dir.join("upload.lock");
     std::fs::create_dir_all(&dir)
@@ -74,7 +92,7 @@ pub fn hold(home: &Path) -> Result<std::fs::File, String> {
                 .write(true)
                 .open(&path)
         })
-        .and_then(|file| file.lock().map(|()| file))
+        .and_then(|file| lock(&file).map(|()| file))
         .map_err(|e| format!("could not lock {}: {e}", path.display()))
 }
 

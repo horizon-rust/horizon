@@ -261,9 +261,8 @@ fn a_change_of_consent_stops_the_batches_after_it() {
         let home = noisy_outbox(name);
         let at_home = home.clone();
         let (url, seen) = mock_server_with(204, move || {
-            // A deletion waits for the batch that is out.
-            let lock = std::fs::File::open(horizon_telemetry::dir(&at_home).join("upload.lock"));
-            assert!(lock.unwrap().try_lock().is_err());
+            // No deletion starts while the batch is out.
+            assert!(upload::hold_now(&at_home).is_err());
             let mut consent = Consent::load(&at_home);
             change(&mut consent);
             consent.save(&at_home).unwrap();

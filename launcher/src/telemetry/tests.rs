@@ -347,15 +347,25 @@ fn a_deletion_that_cannot_be_locked_does_not_ask_the_server() {
     consent.save(&home).unwrap();
     let item = Item::new(Source::Launcher, "0.1.5", Payload::Crash(Crash::default()));
     assert!(outbox::push(&home, &item).unwrap());
+    let refused = |why: &str| {
+        let error = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
+            panic!("the server isn't asked")
+        })
+        .unwrap_err();
+        assert!(error.contains("Nothing was deleted"), "{error}");
+        assert!(error.contains(why), "{error}");
+        assert_eq!(Consent::load(&home), consent);
+        assert_eq!(outbox::pending(&home).len(), 1);
+    };
+    // While a batch is out it doesn't wait: the window would stand still.
+    let batch = upload::hold(&home).unwrap();
+    refused("a batch is being sent");
+    drop(batch);
     // A folder in the lock file's place can't be locked.
-    std::fs::create_dir(horizon_telemetry::dir(&home).join("upload.lock")).unwrap();
-    let refused = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
-        panic!("the server isn't asked")
-    })
-    .unwrap_err();
-    assert!(refused.contains("Nothing was deleted"), "{refused}");
-    assert_eq!(Consent::load(&home), consent);
-    assert_eq!(outbox::pending(&home).len(), 1);
+    let lock = horizon_telemetry::dir(&home).join("upload.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    refused("could not lock");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
@@ -447,6 +457,8 @@ fn deleting_a_legacy_install_with_an_unsavable_secret_asks_nothing() {
     let item = Item::new(Source::Launcher, "0.1.5", Payload::Crash(Crash::default()));
     assert!(outbox::push(&home, &item).unwrap());
     let dir = horizon_telemetry::dir(&home);
+    // The lock can still be taken: the secret alone can't be saved.
+    drop(upload::hold(&home).unwrap());
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let asked = std::cell::Cell::new(false);
     let refused = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
