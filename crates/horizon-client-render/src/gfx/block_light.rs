@@ -463,6 +463,7 @@ mod tests {
     /// holds until the next ones are uploaded; a new world drops the old one's rebuild.
     #[test]
     fn the_shown_corner_moves_only_with_the_worker_s_cells() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
@@ -498,6 +499,7 @@ mod tests {
     /// A worker gone with a rebuild under way: a new one is started and given the latest request.
     #[test]
     fn a_lost_worker_s_rebuild_is_built_on_a_new_one() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
