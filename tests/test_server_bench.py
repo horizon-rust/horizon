@@ -267,12 +267,10 @@ class ServerStopTests(unittest.TestCase):
             server = Server([sys.executable, "-c", code], tmp, Path(tmp) / "server.log")
             try:
                 server.wait_for("ready", timeout=30)
-                self.assertTrue(server.stop())
-                self.assertIsNotNone(server.process.poll())
             finally:
-                if server.process.poll() is None:
-                    server.process.kill()
-                    server.process.wait()
+                killed = server.stop()
+            self.assertTrue(killed)
+            self.assertIsNotNone(server.process.poll())
 
 
 class ServerBenchProfileTests(unittest.TestCase):
