@@ -4,9 +4,9 @@
     python3 tools/ci/recording.py fetch linux FILE            # game-build.yml: FILE, when a usable one is stored
     python3 tools/ci/recording.py pack linux play.profdata    # after tools/tuned_build.py: the file to upload
 
-The recordings are assets of the release `recordings` of horizon-rust/horizon-recordings, made by recordings.yml. recordings.json names one for each system, with its
-SHA-256, so a new one reaches players only through a reviewed pull request. Taking a system out of it makes its builds
-normal ones again.
+The recordings are assets of the release `recordings` of horizon-rust/horizon-recordings, made by recordings.yml.
+recordings.json names one for each system, with its SHA-256, so a new one reaches players only through a reviewed pull
+request. Taking a system out of it makes its builds normal ones again.
 """
 import argparse
 import datetime

@@ -18,8 +18,8 @@ folder, and not beside `tools/server_bench.py`: they share folders. It needs the
 1. It builds the programs with counters in them.
 2. It plays them: 10 bots explore, build and walk among mobs on a server, then the game flies over three landscapes and
    looks at mobs, frames, chests, signs and particles. After this main part come
-   [shorter flights](#graphics-apis-and-settings) with the other graphics APIs and settings. It stops when a part of this is missing. The recording holds Horizon's function names and counts,
-   nothing of Minecraft's.
+   [shorter flights](#graphics-apis-and-settings) with the other graphics APIs and settings. It stops when a part of this
+   is missing. The recording holds Horizon's function names and counts, nothing of Minecraft's.
 3. It builds the programs again with the recording. Only this step counts for players, and it is shorter than a normal
    release build, since code that never ran gets less work.
 
@@ -95,8 +95,8 @@ them as a hint. All of 5,929 chunks from one seed had the same blocks and biomes
 ### In the Nightlies
 
 `game-build.yml` builds Linux x64 and Windows x64 with the recordings that `tools/ci/recordings.json` names. They are files
-of the release `recordings` of [horizon-recordings](https://github.com/horizon-rust/horizon-recordings), and the build only uses one with the right SHA-256. It makes a normal build, and
-says why in a warning, when none is stored, when it is from another version of Rust, when it doesn't download or can't be
+of the release `recordings` of [horizon-recordings](https://github.com/horizon-rust/horizon-recordings), and the build only
+uses one with the right SHA-256. It makes a normal build, and says why in a warning, when none is stored, when it is from another version of Rust, when it doesn't download or can't be
 read, or when the tuned build fails or takes too long. So a recording can never stop a Nightly. To go back to normal builds,
 take the entry out.
 
