@@ -134,6 +134,7 @@ impl Game<'_> {
             && !listened(HookId::ComponentHover)
             && !listened(HookId::RenderTooltipPre)
             && !listened(HookId::RenderTooltipTransform)
+            && !listened(HookId::RenderTooltipTexture)
     }
 
     /// Whether the HUD may be held over: playing in a world with nothing but the chat in front of
@@ -179,6 +180,8 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::native_entity_refs::tests::with_client_game;
+    use winit::keyboard::KeyCode;
 
     const HELD: BatchKey = BatchKey {
         size: [4, 4],
@@ -318,5 +321,33 @@ mod tests {
         throttle.may_reuse(requested, HELD);
         throttle.record(Some(HELD));
         assert!(!throttle.may_reuse(finished + Duration::from_micros(944), HELD));
+    }
+
+    /// The control socket, an input method and the pad's keyboard type without a window event.
+    #[test]
+    #[ignore = "daily"]
+    fn text_typed_without_a_window_event_rebuilds_the_open_chat() {
+        with_client_game(|game| {
+            game.screen = Screen::Chat;
+            type Edit = fn(&mut Game<'_>);
+            let edits: [(&str, Edit); 3] = [
+                ("text", |game| game.chat_type("a")),
+                ("key", |game| game.chat_key_code(KeyCode::ArrowLeft, None)),
+                ("shortcut", |game| {
+                    game.chat_shortcut(horizon_client::clipboard::EditShortcut::SelectAll);
+                }),
+            ];
+            for (name, edit) in edits {
+                let (throttle, next) = just_built();
+                game.hud_throttle = throttle;
+                assert!(
+                    game.hud_throttle.may_reuse(next, HELD),
+                    "{name}: held before"
+                );
+                edit(game);
+                let after = next + Duration::from_micros(500);
+                assert!(!game.hud_throttle.may_reuse(after, HELD), "{name}");
+            }
+        });
     }
 }
