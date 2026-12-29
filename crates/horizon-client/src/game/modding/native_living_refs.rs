@@ -805,6 +805,59 @@ impl Game<'_> {
             _ => None,
         }
     }
+    /// `EnchantmentHelper.doPostAttackEffects` for a hit the mod dealt itself: the victim's own
+    /// effects, then those of `weapon`, or of what `causing` holds.
+    pub(super) fn living_post_attack_effects(
+        &mut self,
+        victim: LivingRef,
+        damage_type: &str,
+        direct: Option<EntityRef>,
+        causing: Option<EntityRef>,
+        weapon: Option<ItemStack>,
+    ) -> bool {
+        let Some(Target::Mob(id)) = self.native_living_target(victim) else {
+            return false;
+        };
+        if self.health_resources.damage.id(damage_type).is_none() {
+            return false;
+        }
+        let causing = causing.and_then(|e| self.native_entity_target(e));
+        let direct = direct
+            .and_then(|e| self.native_entity_target(e))
+            .or(causing)
+            .and_then(|t| self.native_entity_kind_key(t))
+            .and_then(mod_api::__private::entity_type_key_id);
+        let run = |game: &mut Self, attacker: Option<Who>, weapon: Option<ItemStack>| {
+            game.mob_post_attack(id, attacker, direct.as_deref(), Some(damage_type));
+            if let (Some(_), Some(weapon), Some(direct)) = (attacker, weapon, &direct) {
+                let player = attacker == Some(Who::Player);
+                game.item_post_attack(&weapon, Who::Mob(id), attacker, direct, damage_type, player);
+            }
+        };
+        match causing {
+            Some(player @ (Target::Player | Target::Guest(_))) => self
+                .for_player(player, |game| {
+                    let weapon = weapon.or_else(|| game.held().cloned());
+                    run(game, Some(Who::Player), weapon);
+                })
+                .is_some(),
+            Some(Target::Mob(attacker) | Target::Dragon(attacker)) => {
+                let weapon = weapon.or_else(|| {
+                    let mob = self.mobs.iter().find(|m| m.id == attacker)?;
+                    horizon_client::mobs::finalize::item_stack(
+                        mob,
+                        horizon_items::equipment::MAINHAND,
+                    )
+                });
+                run(self, Some(Who::Mob(attacker)), weapon);
+                true
+            }
+            _ => {
+                run(self, None, None);
+                true
+            }
+        }
+    }
     /// Damage an equipped stack without an equip/unequip notification.
     pub(super) fn living_hurt_and_break(
         &mut self,
@@ -2350,6 +2403,54 @@ mod tests {
             let count = |name: &str| events.iter().filter(|e| e.ends_with(name)).count();
             assert_eq!(count("minecraft:equip"), 3);
             assert_eq!(count("minecraft:unequip"), 2);
+        });
+    }
+
+    /// The effects alone: Fire Aspect from the stack the mod names, else from the attacker's own
+    /// hand, and nothing without an attacker. No health is lost to the call itself.
+    #[test]
+    #[ignore = "daily"]
+    fn post_attack_effects_come_from_the_named_weapon_or_the_attackers_hand() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let [zombie, skeleton] = ["minecraft:zombie", "minecraft:skeleton"]
+                .map(|kind| super::spawn_test_mob(game, kind, [2.5, 64.0, 2.5]));
+            let burning = || {
+                let mut sword = ItemStack::new("minecraft:iron_sword", 1);
+                sword.data_mut().enchantments = vec![("minecraft:fire_aspect".into(), 2)];
+                Some(sword)
+            };
+            let hit = |game: &mut super::Game<'_>, causing: Option<u32>, weapon, held| {
+                let attacker = game.living(game.entity(skeleton).unwrap()).unwrap();
+                assert!(game.living_set_equipment(attacker, EquipmentSlot::MainHand, held));
+                let victim = game.living(game.entity(zombie).unwrap()).unwrap();
+                let causing = causing.map(|id| game.entity(id).unwrap());
+                let mob = |game: &super::Game<'_>| {
+                    let mob = game.mobs.iter().find(|m| m.id == zombie).unwrap();
+                    (mob.fire_ticks, mob.health)
+                };
+                game.mobs
+                    .iter_mut()
+                    .find(|m| m.id == zombie)
+                    .unwrap()
+                    .fire_ticks = 0;
+                let health = mob(game).1;
+                assert!(game.living_post_attack_effects(
+                    victim,
+                    "minecraft:mob_attack",
+                    causing,
+                    causing,
+                    weapon
+                ));
+                assert_eq!(mob(game).1, health);
+                mob(game).0
+            };
+            // fire_aspect.json: 4 seconds a level.
+            assert_eq!(hit(game, Some(skeleton), burning(), None), 160);
+            assert_eq!(hit(game, Some(skeleton), None, burning()), 160);
+            assert_eq!(hit(game, Some(skeleton), None, None), 0);
+            assert_eq!(hit(game, None, burning(), None), 0);
+            let victim = game.living(game.entity(zombie).unwrap()).unwrap();
+            assert!(!game.living_post_attack_effects(victim, "demo:unknown", None, None, None));
         });
     }
 

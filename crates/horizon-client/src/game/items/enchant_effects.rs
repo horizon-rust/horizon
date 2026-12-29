@@ -812,7 +812,7 @@ impl Game<'_> {
     /// own kind answers only through the `enchant_effect` /
     /// `enchant_effect_v2` hooks, whose acting player is the weapon's owner:
     /// a mob-owned or ownerless hit queues none here.
-    pub(super) fn item_post_attack(
+    pub(in crate::game) fn item_post_attack(
         &mut self,
         stack: &ItemStack,
         victim: Who,
@@ -1876,7 +1876,7 @@ impl Game<'_> {
     }
     /// `EnchantmentHelper.doPostAttackEffectsWithItemSource`'s victim loop:
     /// each equipment slot's chance, damage from the attacker's random, then wear.
-    pub(super) fn mob_post_attack(
+    pub(in crate::game) fn mob_post_attack(
         &mut self,
         target: u32,
         attacker: Option<Who>,
