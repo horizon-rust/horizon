@@ -306,6 +306,19 @@ impl Replacements {
     }
 }
 
+/// The block entity type of the block `id` when the one read in its place, `to`, has not that
+/// one, so it cannot use what `id` saved. A mod block has its template's.
+pub fn unreadable_block_entity(id: &str, to: &str) -> Option<String> {
+    let kind = |block: &str| {
+        let declared = crate::block_entity_types::type_for(block).map(str::to_owned);
+        declared.or_else(|| {
+            let held = crate::containers::BlockEntity::for_block(block)?;
+            Some(super::block_entity_id(&held, block).to_owned())
+        })
+    };
+    kind(id).filter(|held| kind(to).as_ref() != Some(held))
+}
+
 /// What the loaded mods' `without_mod` fields name, once startup said it.
 static REPLACEMENTS: RwLock<Option<Replacements>> = RwLock::new(None);
 

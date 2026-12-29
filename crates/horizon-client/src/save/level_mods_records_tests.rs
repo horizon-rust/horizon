@@ -662,3 +662,19 @@ fn a_removed_mods_blocks_and_items_read_as_the_vanilla_ones_it_named() {
     assert_eq!(replacements_in(&saved), Replacements::default());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A replacement without the block's own block entity type is what the load warns about.
+#[test]
+fn a_replacement_with_another_block_entity_cannot_use_what_the_block_holds() {
+    let lost = |id, to| unreadable_block_entity(id, to);
+    assert_eq!(
+        lost("minecraft:chest", "minecraft:barrel").as_deref(),
+        Some("minecraft:chest")
+    );
+    assert_eq!(
+        lost("minecraft:chest", "minecraft:stone").as_deref(),
+        Some("minecraft:chest")
+    );
+    assert_eq!(lost("minecraft:barrel", "minecraft:barrel"), None);
+    assert_eq!(lost("minecraft:stone", "minecraft:barrel"), None);
+}

@@ -971,11 +971,8 @@ pub(super) fn load_resources_with_source(
             let resolved =
                 replacements.resolve(blocks, items, others.iter().map(String::as_str));
             // The block entity data stays, but another type of block cannot use it.
-            let types = horizon_client::block_entity_types::type_for;
             for (id, to) in &resolved.blocks {
-                if let Some(kind) = types(id)
-                    && types(to) != Some(kind)
-                {
+                if let Some(kind) = level_mods::unreadable_block_entity(id, to) {
                     log::warn!(
                         "Horizon: {id}: without_mod: {to} has no {kind} block entity, so it cannot use what {id} holds"
                     );
