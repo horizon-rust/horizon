@@ -790,6 +790,8 @@ pub(super) fn preload_launch_world(
     let resources = resources.to_owned();
     let data_source = data_source.clone();
     let additional = additional.to_vec();
+    // Before the server's start goes on, which takes its setup.
+    let level_type = crate::game::dedicated::setup_level_type();
     let spawned = horizon_guest_stack::builder()
         .name("World data preload".into())
         .spawn(move || {
@@ -840,13 +842,19 @@ pub(super) fn preload_launch_world(
                     // `level-type`.
                     let preset = horizon_client::save::world_gen_settings(&world_root)
                         .is_none()
-                        .then(crate::game::dedicated::setup_level_type)
+                        .then_some(level_type)
                         .flatten()
                         .unwrap_or_else(|| {
                             horizon_client::save::WorldGen::preset(&world_root).to_owned()
                         });
                     let _step = startup::step("worldgen.decoration");
-                    let _ = data.prepare_decoration(&preset, "minecraft:overworld");
+                    // As the opening does with a preset no pack has.
+                    if data
+                        .prepare_decoration(&preset, "minecraft:overworld")
+                        .is_err()
+                    {
+                        let _ = data.prepare_decoration("minecraft:normal", "minecraft:overworld");
+                    }
                 });
             }
             // As in `preload_world_data`: the loot data and the server's
