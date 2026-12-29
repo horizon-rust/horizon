@@ -34,6 +34,41 @@ pub(super) struct VehicleRestore<'a> {
 }
 
 impl Game<'_> {
+    /// The compound retained by Entity.load or the last command edit.
+    /// Falling blocks and ominous spawners keep it on the object itself.
+    pub(in crate::game) fn custom_data_source(&self, id: u32) -> Option<&Tag> {
+        self.persist
+            .raw
+            .get(&id)
+            .or_else(|| {
+                self.falling
+                    .iter()
+                    .find(|f| f.id == id)?
+                    .saved
+                    .as_deref()
+                    .map(|(_, raw)| raw)
+            })
+            .or_else(|| {
+                self.ominous_spawners
+                    .iter()
+                    .find(|s| s.id == id)?
+                    .raw
+                    .as_deref()
+            })
+    }
+
+    pub(super) fn attach_anonymous_data(
+        &mut self,
+        id: u32,
+        payload: Option<horizon_core::nbt::SavedTag>,
+    ) {
+        if let Some(payload) = payload
+            && self.custom_data_source(id).and_then(|tag| tag.get("data")) == Some(payload.value())
+        {
+            self.persist.custom.insert(id, Arc::new(payload));
+        }
+    }
+
     /// Spawn the entities of chunks that finished loading.
     pub(in crate::game) fn spawn_loaded_entities(&mut self) {
         self.spawn_loaded_entities_with_restore(None);
@@ -66,7 +101,14 @@ impl Game<'_> {
                 if !fresh && reason == horizon_client::world::EntityLoadReason::Ordinary {
                     repair_legacy_villager_pickup(&mut tag);
                 }
-                self.spawn_loaded_entity_inner(key, tag, None, reason, provenance);
+                // Anonymous source owners have to follow the recursive loader.
+                // UUID-bearing owners can still be matched after admission.
+                let anonymous = if data.has_anonymous() {
+                    data.clone()
+                } else {
+                    Default::default()
+                };
+                self.spawn_loaded_entity_inner(key, tag, None, reason, provenance, anonymous);
                 if let Some(prior) = prior {
                     // A record retained verbatim bypasses Entity.load. Keep
                     // its original payload without applying the codec copies.
@@ -82,15 +124,14 @@ impl Game<'_> {
                                 .extend(&kept);
                         }
                     }
-                    // The recursive loader allocates in tree order. Never
-                    // attach an incoming payload to a resident whose duplicate
-                    // was refused, or to a differently decoded value.
+                    // Never attach incoming data to a resident whose duplicate
+                    // was refused or to a differently decoded value.
                     for id in (before + 1)..=self.next_entity {
-                        let Some(value) = self.persist.raw.get(&id).and_then(|tag| tag.get("data"))
-                        else {
-                            continue;
-                        };
-                        if let Some(data) = data.take_loaded(self.persist.uuid_of(id), value) {
+                        if let Some(uuid) = self.persist.uuid_of(id)
+                            && let Some(value) =
+                                self.custom_data_source(id).and_then(|tag| tag.get("data"))
+                            && let Some(data) = data.take_loaded(Some(uuid), value)
+                        {
                             self.persist.custom.insert(id, std::sync::Arc::new(data));
                         }
                     }
@@ -153,7 +194,7 @@ impl Game<'_> {
         transferred: Option<crate::game::entity_initialization::TransferredEntityState>,
         reason: horizon_client::world::EntityLoadReason,
     ) {
-        self.spawn_loaded_entity_inner(key, tag, transferred, reason, false);
+        self.spawn_loaded_entity_inner(key, tag, transferred, reason, false, Default::default());
     }
 
     fn spawn_loaded_entity_inner(
@@ -163,6 +204,7 @@ impl Game<'_> {
         transferred: Option<crate::game::entity_initialization::TransferredEntityState>,
         reason: horizon_client::world::EntityLoadReason,
         disk_provenance: bool,
+        mut data: entity_nbt::EntityData,
     ) {
         let player_uuid = self.level.player_uuid;
         // A world older builds named by the offline profile names the player that
@@ -239,8 +281,17 @@ impl Game<'_> {
         {
             log::warn!("ignoring a repeated saved {kind} in chunk {key:?} with a live UUID");
             if let Some(Tag::List(riders)) = self.take_unmodeled_passengers(&mut tag, false) {
+                let mut cursor = 0;
                 for rider in riders {
-                    self.spawn_loaded_entity_inner(key, rider, None, reason, disk_provenance);
+                    let child = data.for_pending(&rider, &mut cursor);
+                    self.spawn_loaded_entity_inner(
+                        key,
+                        rider,
+                        None,
+                        reason,
+                        disk_provenance,
+                        child,
+                    );
                 }
             }
             return;
@@ -253,8 +304,10 @@ impl Game<'_> {
             log::warn!(
                 "loading the saved {kind} in chunk {key:?} without those of it that are live"
             );
+            let mut cursor = 0;
             for tree in rest {
-                self.spawn_loaded_entity_inner(key, tree, None, reason, disk_provenance);
+                let child = data.for_pending(&tree, &mut cursor);
+                self.spawn_loaded_entity_inner(key, tree, None, reason, disk_provenance, child);
             }
             return;
         }
@@ -294,15 +347,16 @@ impl Game<'_> {
             let was = self.persist.anon.insert(key.clone(), (at, kept));
             self.journal_anon((key, was));
         }
-        // Each tree has one loader: object-backed vehicles retain every rider for
-        // their recursive loader; other kinds load the same ordered slots below.
+        let payload = data.take_anonymous(&tag);
+        // Keep anonymous riders paired with their source slots, even for
+        // vehicles which normally run the passenger loader themselves.
         let passengers = (transferred.is_none() && !super::super::general::quarantined_kind(&kind))
             .then(|| {
                 let own_loader = is_mob
                     || super::super::boats::any_boat_wood(&kind).is_some()
                     || super::super::minecarts::CartKind::from_id(&kind).is_some()
                     || kind == "minecraft:tnt";
-                self.take_unmodeled_passengers(&mut tag, own_loader)
+                self.take_unmodeled_passengers(&mut tag, own_loader && !data.has_anonymous())
             })
             .flatten();
         let before = self.next_entity;
@@ -339,12 +393,16 @@ impl Game<'_> {
                 self.persist.unknown.entry(key).or_default().push(tag);
             }
         }
-        if let Some(id) =
-            ((before + 1)..=self.next_entity).find(|id| self.level_entity(*id as i32).is_some())
-            && let Some(passengers) = passengers
+        if self.next_entity > before {
+            self.attach_anonymous_data(before + 1, payload);
+        }
+        if let Some(passengers) = passengers
+            && let Some(id) = ((before + 1)..=self.next_entity).find(|id| {
+                self.level_entity(*id as i32).is_some() || self.persist.off_level.contains_key(id)
+            })
         {
             restore_disk_entities(disk_provenance && from_disk, || {
-                self.load_passengers(id, passengers)
+                self.load_ordered_passengers(id, passengers, data)
             });
         }
         // PersistentEntitySectionManager.addEntity: every kind that

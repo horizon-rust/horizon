@@ -121,7 +121,16 @@ pub(in crate::game) fn place_summoned(tag: &mut Tag, pos: [f64; 3]) {
 impl Game<'_> {
     // ---- entity data ---------------------------------------------------
 
-    /// `NbtPredicate.getEntityTagToCompare`: the entity as saved. An entity
+    /// `NbtPredicate.getEntityTagToCompare` uses `Entity.saveWithoutId`.
+    /// Omit the entity's type id but keep the ids in its passenger tree.
+    pub(in crate::game) fn entity_tag_to_compare(&mut self, t: Target) -> Option<Tag> {
+        let mut tag = self.command_target_nbt(t)?;
+        if let Tag::Compound(c) = &mut tag {
+            c.remove(&"id".into());
+        }
+        Some(tag)
+    }
+    /// The entity as saved, including its type id. An entity
     /// in another level is read in the level that holds it.
     pub(in crate::game) fn command_target_nbt(&mut self, t: Target) -> Option<Tag> {
         self.in_read_target_level(t, |g| {
@@ -205,11 +214,14 @@ impl Game<'_> {
             _ => None,
         };
         let mob_owner = self.projectile_owner_uuid_of(p.owner_uuid, p.owner);
-        let owner = if p.owner == Some(horizon_client::mobs::Who::Player) {
-            player_uuid
-        } else {
-            mob_owner
-        };
+        // The kept reference first: the player bound to it may be a guest, not `player_uuid`.
+        let owner = p
+            .owner_uuid
+            .or(if p.owner == Some(horizon_client::mobs::Who::Player) {
+                player_uuid
+            } else {
+                mob_owner
+            });
         let in_block = p
             .arrow
             .as_ref()
@@ -218,7 +230,7 @@ impl Game<'_> {
         let raw = self.persist.raw.get(&p.id);
         // Projectile.addAdditionalSaveData stores the retained EntityReference,
         // including an owner that is not currently resolved to a live entity.
-        let mut tag = entity_nbt::arrow_to_nbt(p, uuid, p.owner_uuid.or(owner), in_block, raw)
+        let mut tag = entity_nbt::arrow_to_nbt(p, uuid, owner, in_block, raw)
             .or_else(|| entity_nbt::fireball_to_nbt(p, uuid, owner, raw))
             .or_else(|| entity_nbt::throwable_to_nbt(p, uuid, owner, raw))
             .or_else(|| entity_nbt::spit_or_bullet_to_nbt(p, uuid, owner, target, raw))?;
@@ -1641,7 +1653,7 @@ impl Game<'_> {
             self.persist.custom.remove(&id);
             if let Some(data) = data
                 && matches!(data.value(),Tag::Compound(fields) if !fields.is_empty())
-                && self.persist.raw.get(&id).and_then(|tag| tag.get("data")) == Some(data.value())
+                && self.custom_data_source(id).and_then(|tag| tag.get("data")) == Some(data.value())
             {
                 self.persist
                     .custom
@@ -1654,15 +1666,9 @@ impl Game<'_> {
     pub(in crate::game) fn data_of(&mut self, r: &DataRef) -> R<Tag> {
         match r {
             // EntityDataAccessor.getData: Entity.saveWithoutId.
-            DataRef::Entity(t) => {
-                let mut tag = self
-                    .command_target_nbt(*t)
-                    .ok_or_else(|| err("argument.entity.notfound.entity", &[]))?;
-                if let Tag::Compound(c) = &mut tag {
-                    c.remove(&"id".into());
-                }
-                Ok(tag)
-            }
+            DataRef::Entity(t) => self
+                .entity_tag_to_compare(*t)
+                .ok_or_else(|| err("argument.entity.notfound.entity", &[])),
             DataRef::Block(p) => self
                 .block_entity_nbt(*p)
                 .ok_or_else(|| err("commands.data.block.invalid", &[])),
@@ -1912,13 +1918,11 @@ impl Game<'_> {
         } else if let DataRef::Entity(t) = r
             && let Some(id) = super::targets::non_player_entity_id(*t)
             && let Some(custom) = self.persist.custom.get(&(id as u32))
-            && let Some(raw) = self.persist.raw.get(&(id as u32))
+            && let Some(raw) = self.custom_data_source(id as u32)
             && raw.get("data") == Some(custom.value())
         {
             if root {
-                let mut tag = SavedTag::from_value(horizon_core::nbt::clone_tag(data));
-                tag.inherit(&[SavedStep::Field("data".into())], custom);
-                snbt::pretty_saved(data, tag.order())
+                snbt::pretty_entity(data, custom.order())
             } else if let Some(path) = path
                 && let [selected] = path.saved_paths(raw).as_slice()
                 && let [SavedStep::Field(key), tail @ ..] = selected.as_slice()
@@ -2123,7 +2127,7 @@ impl Game<'_> {
             .map_err(|e| err("argument.nbt.invalid", &[&e.to_string()]))?;
         // SummonCommand.createEntity copies the supplied tag before Entity.load.
         let mut data = entity_nbt::EntityData::default();
-        data.capture_tree(source.value(), source.order());
+        let order = source.order().clone();
         let mut tag = source.into_value();
         if !matches!(tag, Tag::Compound(_)) {
             return Err(err("argument.nbt.expected.compound", &[]));
@@ -2143,7 +2147,9 @@ impl Game<'_> {
         }
         place_summoned(&mut tag, pos);
         if self.ui.difficulty == 0 {
-            self.prune_peaceful_passengers(&mut tag);
+            self.prune_peaceful_passengers(&mut tag, &order, &mut data);
+        } else {
+            data.capture_tree(&tag, &order);
         }
         // ServerLevel.tryAddFreshEntityWithPassengers: UUIDs already in the level refuse the tree.
         if self.summon_tree_uuids(&tag).into_iter().any(|u| {

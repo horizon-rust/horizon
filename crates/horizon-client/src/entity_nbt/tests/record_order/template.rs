@@ -148,9 +148,7 @@ fn template_entity_copies_match_vanilla_through_two_reopens() {
                 actor.get("Pos"),
                 Some(&crate::save::doubles(&[9.5, 64.0, 2.5]))
             );
-            let loaded = data
-                .take_loaded(Some([5; 4]), actor.get("data").unwrap())
-                .unwrap();
+            let loaded = data.take_anonymous(&actor).unwrap();
             let mut payload = Vec::new();
             loaded.write(Limits::default(), &mut payload).unwrap();
             let mut reference = b"\x0a\0\0".to_vec();

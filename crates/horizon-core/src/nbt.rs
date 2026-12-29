@@ -2,7 +2,9 @@
 use std::collections::BTreeMap;
 mod saved;
 use saved::ReadOrder;
-pub use saved::{SavedOrder, SavedStep, SavedTag, read_named_with_field_order, read_saved_tag};
+pub use saved::{
+    SavedOrder, SavedOrderChange, SavedStep, SavedTag, read_named_with_field_order, read_saved_tag,
+};
 
 /// Java strings can contain unpaired surrogates, which Rust UTF-8 strings cannot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1546,8 +1548,8 @@ pub use diag::{largest_parts, path_at};
 #[path = "nbt_snbt.rs"]
 mod snbt;
 pub use snbt::{
-    SnbtError, parse_saved_snbt, parse_snbt, parse_snbt_argument, parse_snbt_utf16,
-    snbt_suggestions, snbt_whitespace,
+    SnbtError, parse_saved_snbt, parse_snbt, parse_snbt_argument, parse_snbt_fully,
+    parse_snbt_utf16, snbt_suggestions, snbt_whitespace,
 };
 
 /// A tag as its network NBT bytes (`write_network`), the form it crosses to a wasm mod in; a

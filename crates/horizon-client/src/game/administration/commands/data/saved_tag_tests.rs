@@ -543,3 +543,66 @@ fn copied_entity_data_survives_storage_reopen_and_a_second_entity_save() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn skipped_and_pruned_riders_keep_their_own_custom_history() {
+    with_command_game("rider-data", |game| {
+        let (source, _) = horizon_core::nbt::parse_saved_snbt(
+            "{id:'minecraft:armor_stand',Pos:[4.5d,200d,4.5d],Passengers:[{id:'minecraft:player',data:{q:1,a:2}},{id:'minecraft:pig',data:{a:2,q:1}}]}",
+        ).unwrap();
+        let mut data = entity_nbt::EntityData::default();
+        data.capture_tree(source.value(), source.order());
+        game.world.loaded_entities.push((
+            (0, 0),
+            vec![horizon_client::world::PendingEntity::with_data(
+                source.into_value(),
+                data,
+            )],
+        ));
+        game.spawn_loaded_entities();
+        assert_eq!(game.mobs.len(), 1);
+        let pig = game.mobs[0].id;
+        let check = |game: &Game<'_>, id| {
+            let custom = &game.persist.custom[&id];
+            assert_eq!(
+                snbt::pretty_saved(custom.value(), custom.order()).plain(),
+                "{a: 2, q: 1}"
+            );
+        };
+        check(game, pig);
+
+        game.ui.difficulty = 0;
+        assert!(game.run_command(
+            "summon pig 8.5 200 4.5 {Passengers:[{id:'minecraft:zombie',data:{q:1,a:2}},{id:'minecraft:armor_stand',data:{a:2,q:1}}]}"
+        ));
+        assert_eq!(game.mobs.len(), 2);
+        assert_eq!(game.armor_stands.len(), 2);
+        check(game, game.armor_stands[1].id);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn entity_owned_sources_keep_custom_history_on_load_and_edit() {
+    with_command_game("owned-data", |game| {
+        assert!(game.run_command(
+            "summon falling_block 4.5 200 4.5 {UUID:[I;352,0,0,1],NoGravity:1b,BlockState:'minecraft:gravel',data:{q:3,a:4}}"
+        ));
+        assert!(game.run_command(
+            "summon ominous_item_spawner 6.5 200 4.5 {UUID:[I;352,0,0,2],spawn_item_after_ticks:200L,data:{q:3,a:4}}"
+        ));
+        let falling = "00000160-0000-0000-0000-000000000001";
+        let spawner = "00000160-0000-0000-0000-000000000002";
+        let read = |game: &mut Game<'_>, id: &str| {
+            say(game, &format!("data get entity {id} data"))[0].plain()
+        };
+        for id in [falling, spawner] {
+            assert!(read(game, id).ends_with("{q: 3, a: 4}"));
+        }
+        assert!(game.run_command(&format!(
+            "data modify entity {falling} data set value {{q:1,a:2}}"
+        )));
+        assert!(read(game, falling).ends_with("{q: 1, a: 2}"));
+    });
+}

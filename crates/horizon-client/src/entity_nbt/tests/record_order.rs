@@ -318,9 +318,14 @@ fn anonymous_custom_entity_data_keeps_separate_equal_owners() {
         expected.extend(payload);
         expected.push(0);
         let mut pending = data.for_pending(tree, &mut cursor);
-        let loaded = pending
-            .take_loaded(Some([1; 4]), tree.get("data").unwrap())
-            .unwrap();
+        // A different resident's generated UUID cannot consume a rider's
+        // anonymous payload, even when the values happen to match.
+        assert!(
+            pending
+                .take_loaded(Some([1; 4]), tree.get("data").unwrap())
+                .is_none()
+        );
+        let loaded = pending.take_anonymous(tree).unwrap();
         let mut raw = Vec::new();
         loaded.write(Limits::default(), &mut raw).unwrap();
         assert_eq!(raw, [b"\x0a\0\0".as_slice(), payload].concat());

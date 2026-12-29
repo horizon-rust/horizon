@@ -50,7 +50,7 @@ impl Launcher {
     }
 
     pub(crate) fn drain(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut changed = self.disk.observe_writes(backend::version_writes());
         // A game said which shader API it serves: the packs judged by the launcher's own line
         // while it was asked are judged again.
         let answers = horizon_launcher::game_shader_api::answers();
@@ -123,7 +123,10 @@ impl Launcher {
                     self.follow_min_launcher(cx);
                 }
                 // The page reads is_prepared when drawn; `changed` redraws it.
-                Msg::Reused(_) => self.refresh_installed(),
+                Msg::Reused(_) => {
+                    self.disk.invalidate();
+                    self.refresh_installed();
+                }
                 Msg::Keychain(said) => self.keychain = said,
                 Msg::Owner(owns) => self.owner = Some(owns),
                 Msg::AccountHead(uuid, url, face, failed) => {
@@ -204,6 +207,8 @@ impl Launcher {
                             self.client_error = account::with_unsaved(self.client_error.take());
                         }
                     }
+                    // No game started: the registry update it stopped runs now.
+                    self.update_registry_after_exit();
                 }
                 Msg::PlayStep(step) => {
                     if let Some(line) = self.play_step.said(self.starting_client.is_some(), step) {
@@ -265,14 +270,12 @@ impl Launcher {
                         // A start that does not happen leaves no session file behind.
                         Err(e) => {
                             self.client_error = Some(e);
-                            account::discard_unread_sessions();
+                            self.discard_unread_sessions();
                         }
                     }
                     self.client_error = account::with_unsaved(self.client_error.take());
                     // No game started: the registry update it stopped runs now.
-                    if self.client.is_none() && std::mem::take(&mut self.registry_after_exit) {
-                        self.mods_auto_update();
-                    }
+                    self.update_registry_after_exit();
                     // The account that played on its saved ownership answer is asked again now,
                     // the game running: a no blocks the next Play, never this one. No game
                     // started, nothing to ask yet (the next Play still has the saved answer).
@@ -303,6 +306,8 @@ impl Launcher {
                     }
                     match result {
                         Ok(()) => {
+                            // A different architecture can replace the same installed tag.
+                            self.disk.invalidate();
                             if as_update.is_some()
                                 && horizon_launcher::nightly::date_of(&tag).is_some()
                             {
@@ -403,11 +408,7 @@ impl Launcher {
                     }
                     self.start_next_install();
                 }
-                // A measurement of an earlier installed list can arrive after the newer one.
-                Msg::DiskUse(disk, total) if measures(&disk, &self.disk_for) => {
-                    (self.disk, self.disk_total) = (disk, total);
-                }
-                Msg::DiskUse(..) => {}
+                Msg::DiskUse(request, rows, total) => self.disk.finish(&request, rows, total),
                 Msg::Storage(result) => self.storage_arrived(result),
                 Msg::Imported(result) => {
                     let dropped_route = self.active_build_import_route.take();
@@ -660,6 +661,8 @@ impl Launcher {
                 }
                 // Old versions log their session; it never reaches the window.
                 Msg::Line(_, line) if line.contains("Session ID is") => {}
+                // Of a game now behind: the log is already the next one's.
+                Msg::Line(Job::Client, _) if self.behind_lines > 0 => {}
                 Msg::Line(job, line) => {
                     if job == Job::Client && line.starts_with(perf::GAME_FIRST_FRAME) {
                         if let Some(pressed) = self.play_pressed.take() {
@@ -681,12 +684,15 @@ impl Launcher {
                         );
                     }
                 }
+                Msg::BehindLinesEnd => self.behind_lines = self.behind_lines.saturating_sub(1),
+                Msg::BehindExit(game, result) => self.game_behind_ended(game, result.err(), cx),
                 Msg::Exit(job, result) => {
                     // A preparation (or a build) ended: the disk may have changed under the pages.
                     backend::forget_prepared();
                     let error = result.err();
                     match job {
                         Job::Prepare => {
+                            self.disk.invalidate();
                             self.preparing = false;
                             let job = self.prepare_job.take();
                             let cancelled = job.as_ref().is_some_and(|job| job.cancelled());
@@ -771,33 +777,16 @@ impl Launcher {
                             });
                             let native_crash = status.is_some_and(backend::native_crash_exit);
                             // Any session file the game didn't read (it crashed first).
-                            account::discard_unread_sessions();
+                            self.discard_unread_sessions();
                             let before_frame = self.play_spawned.take().is_some();
                             // The registry update this start stopped, now that no game reads
                             // the mods folders.
-                            if std::mem::take(&mut self.registry_after_exit) {
-                                self.mods_auto_update();
-                            }
+                            self.update_registry_after_exit();
                             self.come_back(cx);
-                            // The game saved: last played, sizes and pictures changed.
-                            self.worlds.stale();
-                            self.multiplayer.stale();
-                            self.screenshots.stale();
-                            self.game_packs.stale();
                             let vars = std::mem::take(&mut self.client_vars);
                             let run_instance = self.client_run.as_ref().map(|(id, _)| id.clone());
-                            if let Some((id, started)) = self.client_run.take() {
-                                if let Err(e) = instances::record_play(&id, started.elapsed()) {
-                                    eprintln!("Play time not saved: {e}");
-                                }
-                                if let Some(i) = instances::list().into_iter().find(|i| i.id == id)
-                                {
-                                    horizon_launcher::launch::run_after_exit(
-                                        &i.launch, &i.home, &vars,
-                                    );
-                                }
-                                self.reload_instances();
-                            }
+                            let run = self.client_run.take();
+                            self.run_ended(run, &vars);
                             // The run's own game folder: an instance's or a pack's keeps its reports.
                             let home = self.client_home.clone().unwrap_or_else(backend::game_home);
                             let since = self.client_started.take();
@@ -1168,23 +1157,8 @@ fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path
     }
 }
 
-/// Whether `disk` measured exactly the versions `installed`.
-fn measures(disk: &[(String, u64)], installed: &[String]) -> bool {
-    disk.iter().map(|(tag, _)| tag).eq(installed)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    #[test]
-    fn a_disk_measurement_of_an_earlier_installed_list_is_dropped() {
-        let of = |tags: &[&str]| tags.iter().map(|t| (t.to_string(), 7)).collect::<Vec<_>>();
-        let installed = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        assert!(super::measures(&of(&["a", "b"]), &installed(&["a", "b"])));
-        assert!(!super::measures(&of(&["a", "b"]), &installed(&["a"])));
-        assert!(!super::measures(&of(&["a"]), &installed(&[])));
-        assert!(super::measures(&of(&[]), &installed(&[])));
-    }
-
     use super::*;
     use gpui::VisualContext as _;
     use std::path::Path;
@@ -1257,6 +1231,46 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[gpui::test]
+    fn reinstalling_the_same_version_retires_its_disk_measurement(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_VERSION_SIZE_REINSTALL";
+        if std::env::var_os(CHILD).is_none() {
+            run_status_test(
+                "launcher_messages::tests::reinstalling_the_same_version_retires_its_disk_measurement",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let tag = "v2026.12.10".to_owned();
+        let dir = backend::version_dir(&tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".installed"), "").unwrap();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            assert_eq!(this.installed, [tag.as_str()]);
+            let old = this.disk.request(&this.installed).unwrap();
+            this.tx
+                .send(Msg::Installed(tag.clone(), Err("download failed".into())))
+                .unwrap();
+            this.drain(window, cx);
+            assert!(this.disk.request(&this.installed).is_none());
+            this.tx.send(Msg::Installed(tag.clone(), Ok(()))).unwrap();
+            this.drain(window, cx);
+            assert_eq!(this.installed, [tag.as_str()]);
+            let new = this.disk.request(&this.installed).unwrap();
+            for (request, size) in [(new, 37), (old, 6)] {
+                this.tx
+                    .send(Msg::DiskUse(request, vec![(tag.clone(), size)], size))
+                    .unwrap();
+            }
+            this.drain(window, cx);
+            assert_eq!(this.disk.size(&tag), Some(37));
+            assert_eq!(this.disk.total, 37);
+        });
     }
 
     #[cfg(target_os = "linux")]

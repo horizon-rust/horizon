@@ -128,3 +128,40 @@ fn selective_order_follows_mixed_wrappers_and_drops_replaced_subtrees() {
     };
     assert!(read_named_with_field_order(bytes, limits, &key.0).is_err());
 }
+
+#[test]
+fn list_order_edits_follow_survivors_and_ignore_removed_elements() {
+    let saved = |text| parse_saved_snbt(text).unwrap().0;
+    let original = saved("{n:[{q:1,a:2},{q:3,a:4}]}");
+    let shifted = saved("{n:[{q:3,a:4}]}");
+    for (incoming, expected) in [
+        ("{n:[{a:2,q:1},{q:3,a:4}]}", "{n:[{q:3,a:4}]}"),
+        ("{n:[{q:1,a:2},{a:4,q:3}]}", "{n:[{a:4,q:3}]}"),
+    ] {
+        let patch = saved(incoming).order_change(original.order()).unwrap();
+        let mut current = shifted.clone();
+        current.apply_order_change(&patch);
+        assert_eq!(encoded(&current), encoded(&saved(expected)));
+    }
+    let twins = saved("{n:[{q:3,a:4},{q:3,a:4}]}");
+    let patch = saved("{n:[{a:4,q:3},{q:3,a:4}]}")
+        .order_change(twins.order())
+        .unwrap();
+    let mut current = shifted.clone();
+    current.apply_order_change(&patch);
+    assert_eq!(encoded(&current), encoded(&shifted));
+}
+
+#[test]
+fn explicit_empty_compound_replacement_restarts_the_table() {
+    let saved = |text| parse_saved_snbt(text).unwrap().0;
+    let base = saved("{n:{q:1,a:2,z:3,aa:4,x:5,p:6,v:7,m:8,n:9,c:10,e:11,f:12,j:13}}");
+    let empty = saved("{n:{}}");
+    let patch = empty.order_change(base.order()).unwrap();
+    let mut global = base.edited(empty.into_value());
+    global.apply_order_change(&patch);
+    let mut n = global.get(&"n".into()).unwrap();
+    n.put("q".into(), SavedTag::from_value(Tag::Int(1)));
+    n.put("a".into(), SavedTag::from_value(Tag::Int(2)));
+    assert_eq!(encoded(&n), encoded(&saved("{q:1,a:2}")));
+}

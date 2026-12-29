@@ -481,13 +481,32 @@ impl Game<'_> {
                 });
             }
             let admission = self.resident_entities.table.get_mut().admission_order();
-            actors.sort_by_cached_key(|&(id, at, _)| {
+            // Sort the slots to locate the riders. Fill the root slots in
+            // chunk-writer order: items and orbs can enter a section in a
+            // different order from their original admission to the level.
+            let mut slots: Vec<_> = (0..actors.len()).collect();
+            slots.sort_by_cached_key(|&i| {
+                let (id, at, _) = actors[i];
                 (
                     super::entity_sections::section_order(point(at)),
                     id.and_then(&admission),
                     id,
                 )
             });
+            let mut next_root = 0;
+            actors = slots
+                .into_iter()
+                .map(|slot| {
+                    let index = if slot < roots {
+                        let i = next_root;
+                        next_root += 1;
+                        i
+                    } else {
+                        slot
+                    };
+                    std::mem::replace(&mut actors[index], (None, [0.; 3], Tag::End))
+                })
+                .collect();
         }
         let data = self.persist.custom_snapshot();
         actors
@@ -1105,6 +1124,32 @@ mod tests {
                     .map(|entry| uuid(entry.get("nbt").unwrap()).unwrap())
                     .collect();
                 assert_eq!(ids, placed);
+
+                // The stone joined the level first, but entered the dirt's
+                // section last. Capturing the riders must not reorder them.
+                game.summon_with_nbt(
+                    "minecraft:item",
+                    [2.5, 63.75, 2.5],
+                    "{UUID:[I;5,5,5,5],Item:{id:'minecraft:stone',count:1}}",
+                )
+                .unwrap();
+                game.summon_with_nbt(
+                    "minecraft:item",
+                    [2.5, 64.5, 2.5],
+                    "{UUID:[I;6,6,6,6],Item:{id:'minecraft:dirt',count:1}}",
+                )
+                .unwrap();
+                game.dropped[0].set_position(horizon_core::geometry::Vec3::new(2.5, 64.25, 2.5));
+                let (tag, _) = game.template_from_world([0, 64, 0], [8; 3], true, true);
+                let Some(Tag::List(entries)) = tag.get("entities") else {
+                    panic!()
+                };
+                let items: Vec<_> = entries
+                    .iter()
+                    .filter_map(|entry| uuid(entry.get("nbt")?))
+                    .filter(|id| matches!(id[0], 5 | 6))
+                    .collect();
+                assert_eq!(items, [[6; 4], [5; 4]]);
             });
         });
     }

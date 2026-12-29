@@ -61,28 +61,43 @@ impl EntityData {
         match id {
             Some(id) => payloads.by_id.get(&id).filter(|tag| tag.value() == data),
             None => {
-                let rest = payloads.unnamed.get(*cursor..)?;
-                let position = rest.iter().position(|tag| tag.value() == data)?;
-                *cursor += position + 1;
-                rest.get(position)
+                if !matches!(data, Tag::Compound(fields) if !fields.is_empty()) {
+                    return None;
+                }
+                // The slot belongs to this source even if its value changed.
+                // Looking ahead could consume a later passenger's history.
+                let value = payloads.unnamed.get(*cursor)?;
+                *cursor += 1;
+                (value.value() == data).then_some(value)
             }
         }
     }
-    /// The UUIDs of newly created entities need not exist in the source.
-    /// Consume equal anonymous payloads in the loader's depth-first order.
+    pub fn has_anonymous(&self) -> bool {
+        self.0.as_ref().is_some_and(|p| !p.unnamed.is_empty())
+    }
+
+    /// Split the root from its descendants before any loader can skip a
+    /// passenger or replace the root's missing UUID with a generated one.
+    pub fn take_anonymous(&mut self, tree: &Tag) -> Option<SavedTag> {
+        if !self.has_anonymous() || Self::id(tree).is_some() {
+            return None;
+        }
+        self.take_loaded(None, tree.get("data")?)
+    }
+
+    /// The caller supplies the source UUID, before the loader generates one.
+    /// For an anonymous owner, only the first entry of its own subtree can
+    /// be its payload. Never search ahead for a value-equal passenger.
     pub fn take_loaded(&mut self, id: Option<Uuid>, data: &Tag) -> Option<SavedTag> {
-        if id.is_some()
-            && let Some(value) = self.matching(id, Some(data), &mut 0)
-        {
+        if let Some(id) = id {
+            let value = self.matching(Some(id), Some(data), &mut 0)?;
             return Some((**value).clone().through_codec());
         }
-        let position = self
-            .0
-            .as_ref()?
-            .unnamed
-            .iter()
-            .position(|v| v.value() == data)?;
-        let value = Arc::make_mut(self.0.as_mut()?).unnamed.remove(position);
+        let payloads = self.0.as_mut()?;
+        if payloads.unnamed.first()?.value() != data {
+            return None;
+        }
+        let value = Arc::make_mut(payloads).unnamed.remove(0);
         Some(Arc::unwrap_or_clone(value).through_codec())
     }
 
@@ -115,6 +130,20 @@ impl EntityData {
         if order.is_empty() {
             return;
         }
+        self.capture_owner(tree, order);
+        if let Some(Tag::List(riders)) = tree.get("Passengers") {
+            let list = order.child(&"Passengers".into());
+            for (i, rider) in riders.iter().enumerate() {
+                self.capture_tree(rider, list.item(i));
+            }
+        }
+    }
+
+    /// Capture one owner when the caller filters its passenger list.
+    pub fn capture_owner(&mut self, tree: &Tag, order: &SavedOrder) {
+        if order.is_empty() {
+            return;
+        }
         if let Some(value @ Tag::Compound(fields)) = tree.get("data")
             && !fields.is_empty()
         {
@@ -132,12 +161,6 @@ impl EntityData {
                 self.insert(id, Arc::new(child.capture(value)));
             }
         }
-        if let Some(Tag::List(riders)) = tree.get("Passengers") {
-            let list = order.child(&"Passengers".into());
-            for (i, rider) in riders.iter().enumerate() {
-                self.capture_tree(rider, list.item(i));
-            }
-        }
     }
 
     fn id(tree: &Tag) -> Option<Uuid> {
@@ -151,7 +174,7 @@ impl EntityData {
     /// The common UUID-only case can share the chunk's immutable snapshot.
     /// Split anonymous inputs before loaders allocate new UUIDs for them.
     pub fn for_pending(&self, tree: &Tag, cursor: &mut usize) -> Self {
-        if self.0.as_ref().is_none_or(|d| d.unnamed.is_empty()) {
+        if !self.has_anonymous() {
             return self.clone();
         }
         let mut data = Self::default();
