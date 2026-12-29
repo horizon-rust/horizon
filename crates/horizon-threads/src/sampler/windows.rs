@@ -78,11 +78,11 @@ impl Target {
     }
 
     fn cpu_ns(&self) -> u64 {
-        thread_cpu_ns(self.0)
+        thread_cpu_ns_for(self.0)
     }
 }
 
-fn thread_cpu_ns(handle: HANDLE) -> u64 {
+fn thread_cpu_ns_for(handle: HANDLE) -> u64 {
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
@@ -91,9 +91,8 @@ fn thread_cpu_ns(handle: HANDLE) -> u64 {
     if unsafe { GetThreadTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
         return 0;
     }
-    let filetime = |time: FILETIME| {
-        u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
-    };
+    let filetime =
+        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
     (filetime(kernel) + filetime(user)) * 100
 }
 
@@ -195,7 +194,7 @@ pub fn disarm(timer: Timer) {
 
 /// The calling thread's CPU time, from GetThreadTimes.
 pub fn thread_cpu_ns() -> u64 {
-    thread_cpu_ns(GetCurrentThread())
+    thread_cpu_ns_for(unsafe { GetCurrentThread() })
 }
 
 /// Starts the sampler thread once and leaves it waiting (idle when nothing is armed).

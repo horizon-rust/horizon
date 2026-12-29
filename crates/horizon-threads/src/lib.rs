@@ -390,15 +390,23 @@ pub fn thread_cpu() -> Option<std::time::Duration> {
         FILETIME::default(),
     );
     // SAFETY: the pseudo handle is valid for the calling thread and all output pointers are live.
-    if unsafe { GetThreadTimes(GetCurrentThread(), &mut creation, &mut exit, &mut kernel, &mut user) }
-        == 0
+    if unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
     {
         return None;
     }
-    let filetime = |time: FILETIME| {
-        u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
-    };
-    Some(std::time::Duration::from_nanos((filetime(kernel) + filetime(user)) * 100))
+    let filetime =
+        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    Some(std::time::Duration::from_nanos(
+        (filetime(kernel) + filetime(user)) * 100,
+    ))
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
