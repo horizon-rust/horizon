@@ -630,6 +630,18 @@ def check_debug_spawn(world):
         raise ValueError(f'{world}: missing {len(missing)} full debug spawn chunks, including {min(missing)}')
 
 
+def check_dimension_visit(world):
+    """Logout saves the player again after save-all. Check the actual input to the upgrade."""
+    import anvil_dump
+
+    path = world / 'playerdata' / f'{lab.offline_uuid(BOT)}.dat'
+    player = anvil_dump.plain(anvil_dump.read_dat(str(path)), full=True)
+    if player['Dimension'] not in (-1, 'minecraft:the_nether'):
+        raise ValueError(f'{path}: {BOT} did not reach the Nether')
+    if player['Health'] <= 0 or not player['Inventory']:
+        raise ValueError(f'{path}: {BOT} did not survive the dimension visits with its inventory')
+
+
 def build(name):
     # Older protocols probe the spawn and the available items into module
     # globals. 1.12.2 relies on the defaults; build_flat sets its own origin.
@@ -675,6 +687,8 @@ def build(name):
         server.stop()
     if data_version < 1631 and not props:
         scene12.fixtures(work / 'world')   # the few statistics a passive bot cannot cause, written by hand
+    elif not props and not problems and scene.world_commands(data_version):
+        check_dimension_visit(work / 'world')
     # Copy aside, then rename: an interrupted copy must not look like a finished world.
     partial = target.with_name(target.name + '.partial')
     shutil.rmtree(partial, ignore_errors=True)

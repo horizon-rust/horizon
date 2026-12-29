@@ -254,6 +254,19 @@ class LegacyScenes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'missing 1 full debug spawn chunk'):
                 datafix_worlds.check_debug_spawn(world)
 
+    def test_final_player_save_must_have_a_living_bot_with_inventory_in_the_nether(self):
+        import anvil_dump
+
+        world = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        player = {'Dimension': -1, 'Health': ('f', 0.75), 'Inventory': [{'id': 'minecraft:diamond_sword'}]}
+        with mock.patch.object(anvil_dump, 'read_dat', return_value=player):
+            datafix_worlds.check_dimension_visit(world)
+            player['Dimension'] = 'minecraft:the_nether'
+            datafix_worlds.check_dimension_visit(world)
+            for change in ({'Dimension': 1}, {'Health': ('f', 0.0)}, {'Inventory': []}):
+                with self.subTest(change=change), mock.patch.dict(player, change), self.assertRaises(ValueError):
+                    datafix_worlds.check_dimension_visit(world)
+
     def test_missing_teleport_target_is_a_failed_command(self):
         self.assertEqual(datafix_worlds.failed(['No entity was found']), ['No entity was found'])
 

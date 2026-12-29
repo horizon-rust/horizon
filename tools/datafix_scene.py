@@ -422,6 +422,8 @@ def world_commands(version):
         ('team modify red prefix {"text":"[R]"}', 0),
         ('team join red Upgrader', 0),
         ('advancement grant @a only minecraft:story/root', 0),
+        # A ghast can kill the idle bot even between save-all and logout.
+        ('gamemode creative Upgrader', 0),
         ('execute in minecraft:the_end run tp Upgrader 100 60 0', 20),
         ('execute in minecraft:the_nether run tp Upgrader 0 80 0', 15),
     ]
