@@ -2972,6 +2972,23 @@ mod tests {
     }
 
     #[test]
+    fn a_falling_block_sends_gravity_restored_between_position_updates() {
+        let mut sand = state(0.0);
+        sand.kind = "minecraft:falling_block".into();
+        sand.on_ground = false;
+        sand.meta.push((5, serializer::BOOLEAN, Value::Bool(true)));
+        let mut tracker = added(&sand);
+        // Tick zero is a position update. The flag changes on the next tick.
+        changes(&mut tracker, &sand);
+        sand.meta.clear();
+        let packets = changes(&mut tracker, &sand);
+        assert!(packets.iter().any(|packet| matches!(packet,
+            play::Clientbound::SetEntityData(data)
+                if data.values == [(5, serializer::BOOLEAN, Value::Bool(false))]
+        )));
+    }
+
+    #[test]
     fn furnace_cart_sends_unpowered_metadata_when_fuel_runs_out() {
         let mut cart = state(0.0);
         cart.kind = "minecraft:furnace_minecart".into();
