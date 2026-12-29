@@ -5,7 +5,7 @@
 //! `set_offline_player_data` rewrites the file in the current format.
 use super::Game;
 use horizon_client::{
-    lan::playerdata,
+    lan::{Shared, playerdata},
     save::{read_player_dat, write_dat, write_dat_fenced},
 };
 use horizon_core::nbt::{Compound, Tag};
@@ -91,33 +91,47 @@ impl Game<'_> {
         uuid: u128,
         name: &str,
     ) -> Result<(), OfflinePlayerDataRefusal> {
-        if self.remote.is_some() || self.lan.is_none() {
+        let Some(host) = self.lan.as_ref().filter(|_| self.remote.is_none()) else {
             return Err(OfflinePlayerDataRefusal::NoServer);
-        }
+        };
         if self.offline_player_online(uuid) {
             return Err(OfflinePlayerDataRefusal::Online);
         }
-        let path = playerdata::path(&self.world_root, uuid);
-        create_player_file(&path, self.fresh_player_tag(uuid, name))
+        create_player_file(
+            &self.world_root,
+            uuid,
+            self.fresh_player_tag(uuid, name),
+            &host.hub.lan.shared,
+            || self.offline_player_online(uuid),
+        )
     }
 }
 
-fn create_player_file(path: &std::path::Path, tag: Tag) -> Result<(), OfflinePlayerDataRefusal> {
+fn create_player_file(
+    world: &std::path::Path,
+    uuid: u128,
+    tag: Tag,
+    shared: &Shared,
+    online: impl Fn() -> bool,
+) -> Result<(), OfflinePlayerDataRefusal> {
+    let path = playerdata::path(world, uuid);
     let backup = path.with_extension("dat_old");
-    let exists = std::cell::Cell::new(false);
-    // The fence checks both names again while holding the file's rename lock.
-    let absent = || match (path.try_exists(), backup.try_exists()) {
-        (Ok(false), Ok(false)) => true,
-        (Ok(true), _) | (_, Ok(true)) => {
-            exists.set(true);
-            false
-        }
-        _ => false,
+    let refusal = std::cell::Cell::new(OfflinePlayerDataRefusal::Write);
+    // Check again under the rename lock. A login holds a place before its guest is visible.
+    let allow = || {
+        let reason = match (path.try_exists(), backup.try_exists()) {
+            _ if online() || shared.has_login(uuid) => OfflinePlayerDataRefusal::Online,
+            (Ok(false), Ok(false)) => return true,
+            (Ok(true), _) | (_, Ok(true)) => OfflinePlayerDataRefusal::Exists,
+            _ => OfflinePlayerDataRefusal::Write,
+        };
+        refusal.set(reason);
+        false
     };
-    match write_dat_fenced(path, tag, false, absent) {
+    match write_dat_fenced(&path, tag, false, allow) {
         Ok(true) => Ok(()),
-        Ok(false) if exists.get() => Err(OfflinePlayerDataRefusal::Exists),
-        _ => Err(OfflinePlayerDataRefusal::Write),
+        Ok(false) => Err(refusal.into_inner()),
+        Err(_) => Err(OfflinePlayerDataRefusal::Write),
     }
 }
 
@@ -125,17 +139,44 @@ fn create_player_file(path: &std::path::Path, tag: Tag) -> Result<(), OfflinePla
 mod tests {
     use super::super::native_entity_refs::tests::with_game;
     use super::*;
+    use horizon_client::lan::{Lan, NetConfig, conn::MEMORY_ADDRESS, data::SyncData};
+    use std::sync::Arc;
+
+    fn server() -> Lan {
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Test".into(), 4)
+        };
+        Lan::start_with(Arc::new(SyncData::empty()), config).unwrap()
+    }
+
+    #[test]
+    fn a_login_holding_a_place_before_joining_refuses_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let lan = server();
+        let region = lan.detached();
+        assert!(lan.shared.try_admit(MEMORY_ADDRESS, 42, "Guest").is_none());
+        let tag = Tag::Compound(Compound::new());
+        assert_eq!(
+            create_player_file(dir.path(), 42, tag, &region.shared, || false),
+            Err(OfflinePlayerDataRefusal::Online)
+        );
+        assert!(!playerdata::path(dir.path(), 42).exists());
+    }
 
     #[test]
     fn concurrent_creators_of_one_player_file_have_one_winner() {
         let dir = tempfile::tempdir().unwrap();
         let path = playerdata::path(dir.path(), 42);
+        let lan = server();
+        let shared = &lan.shared;
         let start = std::sync::Barrier::new(2);
         let create = |score| {
             let mut data = Compound::new();
             data.insert("Score".into(), Tag::Int(score));
             start.wait();
-            create_player_file(&path, Tag::Compound(data))
+            create_player_file(dir.path(), 42, Tag::Compound(data), shared, || false)
         };
         let winner = std::thread::scope(|scope| {
             let other = scope.spawn(|| create(1));
@@ -157,8 +198,9 @@ mod tests {
         let path = playerdata::path(dir.path(), 42);
         let backup = path.with_extension("dat_old");
         write_dat(&backup, Tag::Compound(Compound::new())).unwrap();
+        let tag = Tag::Compound(Compound::new());
         assert_eq!(
-            create_player_file(&path, Tag::Compound(Compound::new())),
+            create_player_file(dir.path(), 42, tag, &server().shared, || false),
             Err(OfflinePlayerDataRefusal::Exists)
         );
         assert!(!path.exists());
