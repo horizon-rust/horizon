@@ -136,8 +136,10 @@ impl Game<'_> {
     ) -> Result<()> {
         let saves = std::env::current_dir()?.join("saves");
         if refuses_missing_save(&saves, folder, existing_only) {
-            if let Some(title) = self.title.as_mut() {
-                title.take_safe_mode(folder);
+            if let Some(title) = self.title.as_mut()
+                && title.take_safe_mode(folder)
+            {
+                title.show_datapack_failure(folder, true);
             }
             log::warn!("Horizon: \"{folder}\" is no longer a save; nothing opened");
             return Ok(());
@@ -300,6 +302,8 @@ impl Game<'_> {
             return Ok(());
         }
         self.close_container();
+        // The inventory's 2x2 that waited behind a crafting table.
+        self.return_menu_items();
         if self.remote.is_none() {
             self.award_custom_stat("leave_game", 1);
         }

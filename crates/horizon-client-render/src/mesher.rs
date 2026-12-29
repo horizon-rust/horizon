@@ -645,12 +645,13 @@ pub struct SectionMesh {
     /// The narrow records carry each quad's source (`narrow::source_quads`).
     pub narrow_sourced: bool,
     /// The translucent quads as records (`fluid_records`), where they are smaller.
+    /// These carry their sources whenever `translucent_sources` is nonempty.
     pub translucent_packed: Vec<[u32; 6]>,
     /// Pre-built sub-section meshlets (`meshlet`) when hardware mesh shaders are enabled
     /// (`meshlet::packing_meshlets()`), built on the meshing worker thread in `sort_solid`.
     pub meshlets: Vec<meshlet::MeshletDesc>,
-    /// The tint of each solid quad as the mesher multiplied it (`packed::UNKNOWN_TINT` where
-    /// it does not say), for `packed`; dropped once that is made.
+    /// Each solid quad's RGB tint and, in the high byte, its baked corner order
+    /// (`packed::CubeHint`), or `packed::UNKNOWN_TINT` where unknown. Dropped after packing.
     pub(crate) solid_tints: Vec<u32>,
     /// Per-quad `[size_u, size_w]` dimensions for greedy-merged solid quads; empty when no
     /// quads were merged.
@@ -851,6 +852,11 @@ impl SectionMesh {
     pub fn sort_solid(&mut self) {
         self.solid_greedy.clear();
         if (self.merge || greedy_meshing()) && packed::packing() && packed::greedy_decodable() {
+            // A pack here leaves all terrain to Horizon. Block layer routing has
+            // already used the sources, and merged faces have no single owner.
+            if narrow::sourcing() {
+                self.solid_sources.clear();
+            }
             self.greedy_merge_solid_inner(narrow::narrowing());
         }
         let quads = self.solid.len() / 4;
@@ -908,9 +914,12 @@ impl SectionMesh {
             self.narrow_sourced = self.narrow && !sources.is_empty();
         }
         self.translucent_packed.clear();
-        // A shader pack draws translucent vertices.
-        if narrow::narrowing() && !narrow::sourcing() {
-            fluid_records::pack(&self.translucent, &mut self.translucent_packed);
+        if narrow::narrowing() {
+            fluid_records::pack_sourced(
+                &self.translucent,
+                &self.translucent_sources,
+                &mut self.translucent_packed,
+            );
         }
     }
 
@@ -1917,6 +1926,9 @@ pub struct MeshTables {
     lava_flow: u16,
     /// Each mod fluid's sprites, in registration order; none draws it as water.
     mod_fluids: Vec<Option<ModFluidLayers>>,
+    /// Vanilla's water and lava, where a mod restyles them.
+    vanilla_water: Option<ModFluidLayers>,
+    vanilla_lava: Option<ModFluidLayers>,
     animated_layers: Vec<bool>,
     /// The layers of the states mods colour (`register_block_tint_sources`).
     mod_tints: mod_tint::ModTints,
@@ -1928,7 +1940,7 @@ pub struct MeshTables {
     colormaps: Vec<Arc<crate::environment::Colormap>>,
     water_colormap: Option<u16>,
 }
-/// What a mod's fluid draws with ([`crate::fluid_models`]).
+/// What a mod's fluid, or a vanilla fluid a mod restyles, draws with ([`crate::fluid_models`]).
 #[derive(Clone, Copy)]
 struct ModFluidLayers {
     still: u16,
@@ -1936,6 +1948,8 @@ struct ModFluidLayers {
     overlay: Option<u16>,
     /// `0xRRGGBB`, or none for the biome's water colour.
     tint: Option<u32>,
+    /// Whether its quads go with the translucent ones, as water's always do.
+    translucent: bool,
 }
 /// Vanilla's four biome colour functions (`BiomeColors`) with what the packs replace them by:
 /// `biome_colors` (a colormap or a flat colour), else the colormap a block modifier gives
@@ -2095,9 +2109,46 @@ impl MeshTables {
                         crate::fluid_models::FluidTint::Biome => None,
                         crate::fluid_models::FluidTint::Fixed(tint) => Some(tint),
                     },
+                    translucent: true,
                 })
             })
             .collect();
+        // Vanilla's fluid with a mod's changes: each sprite the mod leaves out, or no pack has,
+        // stays vanilla's.
+        let restyled = |ids, still: u16, flow: u16, overlay: Option<u16>| {
+            let over = crate::fluid_models::vanilla_override(ids)?;
+            // (a name can hold a layer that is only the missing texture's)
+            let sprite = |name: Option<String>| {
+                name.filter(|name| !render.missing_sprites.contains(name))
+                    .and_then(|name| layer(&name).ok())
+            };
+            let still = sprite(over.still).unwrap_or(still);
+            let flow = sprite(over.flowing).unwrap_or(flow);
+            let overlay = sprite(over.overlay).or(overlay);
+            let translucent = [Some(still), Some(flow), overlay]
+                .into_iter()
+                .flatten()
+                .any(|layer| render.translucent_layers.get(usize::from(layer)) == Some(&true));
+            Some(ModFluidLayers {
+                still,
+                flow,
+                overlay,
+                tint: over.tint,
+                translucent,
+            })
+        };
+        let vanilla_water = restyled(
+            crate::fluid_models::VANILLA_WATER,
+            layer("minecraft:block/water_still")?,
+            layer("minecraft:block/water_flow")?,
+            Some(layer("minecraft:block/water_overlay")?),
+        );
+        let vanilla_lava = restyled(
+            crate::fluid_models::VANILLA_LAVA,
+            layer("minecraft:block/lava_still")?,
+            layer("minecraft:block/lava_flow")?,
+            None,
+        );
         let max_animated = render.animations.iter().map(|a| a.layer).max().unwrap_or(0);
         let mut animated_layers = vec![false; max_animated as usize + 1];
         for animation in &render.animations {
@@ -2234,6 +2285,8 @@ impl MeshTables {
             lava_still: layer("minecraft:block/lava_still")?,
             lava_flow: layer("minecraft:block/lava_flow")?,
             mod_fluids,
+            vanilla_water,
+            vanilla_lava,
             animated_layers,
             colormaps: Vec::new(),
             water_colormap: None,
@@ -3919,13 +3972,14 @@ impl Mesher<'_> {
                             && blocks[cell + 1] == id;
                         if !submerged_same {
                             let start = [out.solid.len(), out.translucent.len()];
-                            let shade = (
-                                self.nether_shading,
-                                self.shader_pack_lighting,
-                                self.separate_ao,
-                                self.shader_pack,
-                                self.looks,
-                            );
+                            let shade = fluid::Shading {
+                                nether: self.nether_shading,
+                                shader_pack_lighting: self.shader_pack_lighting,
+                                separate_ao: self.separate_ao,
+                                shader_pack: self.shader_pack,
+                                looks: self.looks,
+                                smooth_lighting: self.smooth_lighting,
+                            };
                             fluid::tesselate(
                                 self.tables,
                                 self.part_tables,
@@ -4464,7 +4518,8 @@ impl Mesher<'_> {
         match pick {
             Pick::Keep => {
                 let v = vertices(face_colors, uv_fixed);
-                self.quad(out, force_solid, own, v, tint, look)
+                let tagged = shape.cube.with_tint(tint.unwrap_or(packed::WHITE));
+                self.quad(out, force_solid, own, v, Some(tagged), look)
             }
             Pick::Tile(t) => {
                 let v = vertices(face_colors, uv_fixed);

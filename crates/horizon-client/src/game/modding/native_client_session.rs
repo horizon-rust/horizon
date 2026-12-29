@@ -1173,7 +1173,7 @@ pub(super) mod tests {
         team.suffix = serde_json::json!(" *");
         board.add_to_team("Alex", "red");
         let mut named = TabPlayer::new(1, "Steve");
-        named.display_name = Some(serde_json::json!({"text": "Captain"}));
+        named.display_name = Some(serde_json::json!({"text": "Captain"}).into());
         named.latency = 42;
         let teamed = TabPlayer::new(2, "Alex");
         let mut watcher = TabPlayer::new(3, "Bob");
@@ -2086,7 +2086,8 @@ pub(super) mod tests {
     #[test]
     fn send_use_item_on_refuses_face_above_5() {
         with_client_game(|game| {
-            let _server = logged_client(game);
+            let _server = crate::game::remote::tests::connect_menu_test(game);
+            crate::game::remote::tests::spawn_menu_test(game);
             assert!(
                 !game.send_use_item_on([0, 0, 0], 6, false),
                 "face 6 refused"

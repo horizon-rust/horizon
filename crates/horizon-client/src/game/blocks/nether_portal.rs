@@ -515,6 +515,12 @@ fn portal_rect_fits_i32(pos: BlockPos) -> bool {
         && pos.z.checked_sub(21).is_some()
 }
 
+impl Portals {
+    pub(super) fn exchange_pending(&self) -> bool {
+        !self.arrivals.is_empty() || !self.carrying.is_empty() || !self.boat_end_contacts.is_empty()
+    }
+}
+
 impl Game<'_> {
     /// Open level `dim` (in place or parked), without opening or reading from save.
     pub(super) fn portal_side(&self, dim: Dim) -> Option<PortalSide<'_>> {
@@ -2554,14 +2560,7 @@ impl Game<'_> {
                 .collect();
             if let Some(item) = arrival {
                 let mut cells = horizon_client::entities::ItemCells::new(&items);
-                horizon_client::entities::merge_with_neighbours(
-                    &mut items,
-                    &mut removed,
-                    &mut cells,
-                    item,
-                    false,
-                    &|stack| self.item_merge_limit(stack),
-                );
+                self.merge_dropped(&mut items, &mut removed, &mut cells, item, false);
             }
             let mut removed = removed.into_iter();
             // A logically removed row belongs to the native removal sweep, not
@@ -3953,6 +3952,7 @@ mod tests {
             game.falling.clear();
             let at = Vec3::new(0.5, y, 0.5);
             game.falling.push(Box::new(crate::game::FallingBlock {
+                random: crate::game::FallingBlock::initial_random().0,
                 on_ground: false,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
