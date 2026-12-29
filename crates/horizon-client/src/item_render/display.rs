@@ -11,7 +11,17 @@ use std::sync::Arc;
 pub struct ItemDisplayFrame<'a> {
     renderer: &'a ItemRenderer,
     sprites: &'a HashMap<String, Rect>,
-    copies: FxHashMap<*const CachedStaticItem, CopySource>,
+    copies: FxHashMap<CopyKey, CopySource>,
+}
+
+// Group by the final orientation, scale and light as well as the model.
+// A moving billboard or a bright shop sign can otherwise take the only
+// slot for every copy of the same item, even a whole row of fixed ones.
+#[derive(PartialEq, Eq, Hash)]
+struct CopyKey {
+    model: *const CachedStaticItem,
+    basis: [u32; 9],
+    light: u32,
 }
 
 struct CopySource {
@@ -23,8 +33,6 @@ struct CopySource {
 
 #[derive(PartialEq)]
 struct Inputs {
-    basis: Mat3,
-    light: u32,
     lights: Option<(Vec3, Vec3)>,
     tier: u8,
     core: crate::hud::CoreModels,
@@ -72,15 +80,18 @@ impl<'a> ItemDisplayFrame<'a> {
             );
         };
         let matrix = pose * layer.matrix;
-        let inputs = Inputs {
-            basis: Mat3::from_mat4(matrix),
+        let key = CopyKey {
+            model: Arc::as_ptr(&model),
+            basis: Mat3::from_mat4(matrix).to_cols_array().map(f32::to_bits),
             light: sink.light,
+        };
+        let inputs = Inputs {
             lights: sink.lights,
             tier: sink.tier,
             core: sink.core,
             glint: sink.glint,
         };
-        let source = match self.copies.entry(Arc::as_ptr(&model)) {
+        let source = match self.copies.entry(key) {
             Entry::Vacant(slot) => {
                 // Don't allocate a vertex buffer for one-off displays.
                 draw(matrix, sink);
@@ -144,9 +155,11 @@ mod tests {
         let mut frame = ItemDisplayFrame::new(&renderer, &sprites);
         let mut actual = Vec::new();
         let mut expected = Vec::new();
-        for (i, dx) in [30.5, 0.13, -4.25, 0.0, 3.2, 0.8, 1.0, 1.45]
-            .into_iter()
-            .enumerate()
+        for (i, dx) in [
+            30.5, 0.13, -4.25, 0.0, 3.2, 0.8, 1.0, 1.45, 2.4, -0.75, 4.5, 0.9,
+        ]
+        .into_iter()
+        .enumerate()
         {
             for item in ["test:widget", "test:foil_apple", "test:composite"] {
                 let context = if i == 6 {
@@ -158,11 +171,15 @@ mod tests {
                     .resolve_static_stack(&ItemStack::new(item, 1), context)
                     .unwrap();
                 let pose = Mat4::from_translation(Vec3::new(dx, -dx, dx * 0.1))
-                    * Mat4::from_rotation_y(if i == 4 { 0.25 } else { 1.75 })
+                    * Mat4::from_rotation_y(if matches!(i, 4 | 8 | 10) { 0.25 } else { 1.75 })
                     * Mat4::from_scale(Vec3::new(0.7, 1.0, 0.2));
                 let mut sink = WorldSink {
                     out: &mut expected,
-                    light: if i == 3 { 0x00F0 } else { 0xF0F0 },
+                    light: if matches!(i, 3 | 9 | 11) {
+                        0x00F0
+                    } else {
+                        0xF0F0
+                    },
                     lights: Some(crate::block_entity_render::diffuse_lights(false)),
                     glint: Some(Glint {
                         speed: 0.5,
