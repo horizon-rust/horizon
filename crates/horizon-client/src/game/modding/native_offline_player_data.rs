@@ -6,7 +6,7 @@
 use super::Game;
 use horizon_client::{
     lan::playerdata,
-    save::{read_player_dat, write_dat},
+    save::{read_player_dat, write_dat, write_dat_fenced},
 };
 use horizon_core::nbt::{Compound, Tag};
 use mod_api::OfflinePlayerDataRefusal;
@@ -98,14 +98,26 @@ impl Game<'_> {
             return Err(OfflinePlayerDataRefusal::Online);
         }
         let path = playerdata::path(&self.world_root, uuid);
-        if path.exists() || path.with_extension("dat_old").exists() {
-            return Err(OfflinePlayerDataRefusal::Exists);
+        create_player_file(&path, self.fresh_player_tag(uuid, name))
+    }
+}
+
+fn create_player_file(path: &std::path::Path, tag: Tag) -> Result<(), OfflinePlayerDataRefusal> {
+    let backup = path.with_extension("dat_old");
+    let exists = std::cell::Cell::new(false);
+    // The fence checks both names again while holding the file's rename lock.
+    let absent = || match (path.try_exists(), backup.try_exists()) {
+        (Ok(false), Ok(false)) => true,
+        (Ok(true), _) | (_, Ok(true)) => {
+            exists.set(true);
+            false
         }
-        let tag = self.fresh_player_tag(uuid, name);
-        match tag {
-            Tag::Compound(data) => self.set_offline_player_data(uuid, data),
-            _ => Err(OfflinePlayerDataRefusal::Write),
-        }
+        _ => false,
+    };
+    match write_dat_fenced(path, tag, false, absent) {
+        Ok(true) => Ok(()),
+        Ok(false) if exists.get() => Err(OfflinePlayerDataRefusal::Exists),
+        _ => Err(OfflinePlayerDataRefusal::Write),
     }
 }
 
@@ -113,6 +125,44 @@ impl Game<'_> {
 mod tests {
     use super::super::native_entity_refs::tests::with_game;
     use super::*;
+
+    #[test]
+    fn concurrent_creators_of_one_player_file_have_one_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = playerdata::path(dir.path(), 42);
+        let start = std::sync::Barrier::new(2);
+        let create = |score| {
+            let mut data = Compound::new();
+            data.insert("Score".into(), Tag::Int(score));
+            start.wait();
+            create_player_file(&path, Tag::Compound(data))
+        };
+        let winner = std::thread::scope(|scope| {
+            let other = scope.spawn(|| create(1));
+            match (create(2), other.join().unwrap()) {
+                (Ok(()), Err(OfflinePlayerDataRefusal::Exists)) => 2,
+                (Err(OfflinePlayerDataRefusal::Exists), Ok(())) => 1,
+                results => panic!("expected one creator and one Exists: {results:?}"),
+            }
+        });
+        let Some(Tag::Compound(data)) = read_player_dat(&path) else {
+            panic!("missing player data");
+        };
+        assert_eq!(data.get(&"Score".into()), Some(&Tag::Int(winner)));
+    }
+
+    #[test]
+    fn a_backup_alone_counts_as_an_existing_player_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = playerdata::path(dir.path(), 42);
+        let backup = path.with_extension("dat_old");
+        write_dat(&backup, Tag::Compound(Compound::new())).unwrap();
+        assert_eq!(
+            create_player_file(&path, Tag::Compound(Compound::new())),
+            Err(OfflinePlayerDataRefusal::Exists)
+        );
+        assert!(!path.exists());
+    }
 
     /// A file that is not there reads None; a refused write leaves no file behind, and a file
     /// written as the save does reads back whole, with its values as they were.
