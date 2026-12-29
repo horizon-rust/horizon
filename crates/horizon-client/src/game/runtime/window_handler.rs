@@ -290,9 +290,11 @@ impl Game<'_> {
         // carry `WindowId::dummy()`.
         let ours = match &self.window {
             Some(w) => w.id() == id,
-            None => self.options.headless,
+            None => self.options.windowless(),
         };
-        if !ours {
+        if !ours
+            || (self.options.agent_session.is_some() && origin == input_trace::InputOrigin::User)
+        {
             return;
         }
         if let Some(modifiers) = held_modifiers(origin, self.unclaimed_window, &event) {
@@ -468,6 +470,7 @@ impl Game<'_> {
             let mut canceled = false;
             self.native_mouse_button_pre(button, pressed, modifiers, &mut canceled);
             if canceled {
+                self.note_button_cancel(origin, "mouse_button_pre", button, pressed);
                 return;
             }
         }
@@ -477,7 +480,11 @@ impl Game<'_> {
             self.mod_mappings_button(*button, *state == ElementState::Pressed);
         }
         let resized = matches!(event, WindowEvent::Resized(_));
-        self.handle_window_event_inner(event_loop, event);
+        if origin == input_trace::InputOrigin::User {
+            self.handle_window_event_inner(event_loop, event);
+        } else {
+            self.dispatch_window_event(event_loop, event, origin);
+        }
         if resized {
             self.notify_window_resize();
         }
@@ -627,7 +634,7 @@ impl Game<'_> {
             return;
         }
         #[cfg(target_os = "android")]
-        if self.window.is_none() && !self.options.headless {
+        if self.window.is_none() && !self.options.windowless() {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
@@ -711,7 +718,7 @@ impl Game<'_> {
             } else {
                 w.request_redraw();
             }
-        } else if self.options.headless {
+        } else if self.options.windowless() {
             // The headless loop paces the frames itself (`run_headless`).
             self.handle_window_event(
                 event_loop,
@@ -734,6 +741,19 @@ impl Game<'_> {
             self.options.offscreen,
             Instant::now(),
         ));
+    }
+
+    /// MouseHandler.onMove with the pointer grabbed, applied once per frame.
+    pub(super) fn play_mouse_motion(&mut self, event_loop: &dyn EventLoopCtl, x: f64, y: f64) {
+        if x != 0.0 || y != 0.0 {
+            self.pad_yield_to_desktop(event_loop);
+        }
+        self.note_input(
+            input_trace::InputOrigin::User,
+            input_trace::TraceKind::Motion { x, y },
+        );
+        self.mouse.on_move(0.0, 0.0, x, y, true, true);
+        self.last_input = Instant::now();
     }
 
     #[cfg(target_os = "android")]
@@ -767,10 +787,12 @@ impl ApplicationHandler for Game<'_> {
             return;
         }
         debug_keys::warm_debug_cpu();
-        self.hidden_cursor = Some(event_loop.create_custom_cursor(
-            winit::window::CustomCursor::from_rgba(vec![0, 0, 0, 0], 1, 1, 0, 0)
-                .expect("the transparent cursor is a valid one-pixel image"),
-        ));
+        self.hidden_cursor = Some(
+            event_loop.create_custom_cursor(
+                winit::window::CustomCursor::from_rgba(vec![0, 0, 0, 0], 1, 1, 0, 0)
+                    .expect("the transparent cursor is a valid one-pixel image"),
+            ),
+        );
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
         let fullscreen = self.settings.fullscreen || self.options.fullscreen;
         let size = self.options.window_size.map(f64::from);
@@ -957,16 +979,7 @@ impl ApplicationHandler for Game<'_> {
             if self.replay.playing() {
                 return;
             }
-            if x != 0.0 || y != 0.0 {
-                self.pad_yield_input(event_loop);
-            }
-            // MouseHandler.onMove with the pointer grabbed; applied once per frame.
-            self.note_input(
-                input_trace::InputOrigin::User,
-                input_trace::TraceKind::Motion { x, y },
-            );
-            self.mouse.on_move(0.0, 0.0, x, y, true, true);
-            self.last_input = Instant::now();
+            self.play_mouse_motion(event_loop, x, y);
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
