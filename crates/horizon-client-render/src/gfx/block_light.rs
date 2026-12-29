@@ -516,49 +516,6 @@ mod tests {
         assert_eq!(light.shown, Some(grid_origin(camera)));
     }
 
-    /// A bench, not a check: one rebuild's cost on the worker and the render thread's cost a
-    /// frame with a rebuild asked whenever the worker is free, for 2048 sources of level 15 (in
-    /// release: `--profile fast -- --ignored --nocapture`).
-    #[test]
-    #[ignore = "timing"]
-    fn rebuild_timings() {
-        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
-            return;
-        };
-        let mut table = LightTable::default();
-        table.insert(1, ([1.0; 3], 15));
-        let sections = lit_sections(
-            &(0..2048)
-                .map(|i| ([i % 16 * 8 - 64, i / 256 * 16 + 2, i / 16 % 16 * 8 - 64], 1))
-                .collect::<Vec<_>>(),
-        );
-        let camera = DVec3::new(0.5, 64.5, 0.5);
-        let start = Instant::now();
-        for _ in 0..20 {
-            std::hint::black_box(build(&table, grid_origin(camera), camera, &sections));
-        }
-        let built = start.elapsed().as_secs_f64() * 1e3 / 20.0;
-        eprintln!("worker build: mean {built:.1} ms");
-        let mut light = BlockLight::new(&device, table);
-        let (mut took, mut uploads) = (Vec::new(), 0);
-        // A step to and fro every frame: a rebuild asked each time the worker is free.
-        for frame in 0..200 {
-            let camera = camera + DVec3::X * f64::from(16 * (frame % 2));
-            let shown = light.shown;
-            let start = Instant::now();
-            light.update(&queue, camera, &sections, 0);
-            took.push(start.elapsed().as_secs_f64() * 1e3);
-            uploads += usize::from(light.shown != shown);
-            queue.submit([]);
-            std::thread::sleep(Duration::from_millis(7));
-        }
-        took.sort_by(f64::total_cmp);
-        eprintln!(
-            "render thread per frame: median {:.3} ms, p99 {:.3}, max {:.3}, {uploads} uploads",
-            took[100], took[198], took[199]
-        );
-    }
-
     #[test]
     fn a_source_tints_the_cells_it_reaches_with_its_colour() {
         let mut table = LightTable::default();
