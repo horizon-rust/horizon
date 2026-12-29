@@ -149,6 +149,137 @@ fn loaded_entities_use_exactly_one_constructor_uuid() {
     });
 }
 
+/// The constructor consumes its two UUID longs even when Entity.load replaces
+/// the result. Check the next draw from the live object and the following seed.
+#[test]
+#[ignore = "daily"]
+fn boats_tridents_and_rockets_load_the_constructor_stream() {
+    use horizon_client::{lan::playerdata::uuid_ints, random_source::repeat_seeds};
+    use horizon_core::random::RandomSource;
+
+    // Independent Java LegacyRandomSource with the unclocked initial uniquifier.
+    let generated = uuid_ints(0xe96869c4_48d34f4e_9f51a938_3a58c3da);
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        for kind in [
+            "minecraft:oak_boat",
+            "minecraft:trident",
+            "minecraft:firework_rocket",
+        ] {
+            for saved in [None, Some([160, 0, 0, 987])] {
+                let tag = positioned(kind, saved);
+                repeat_seeds(0, || {
+                    let (id, mut random) = match kind {
+                        "minecraft:oak_boat" => {
+                            game.load_boat(tag, saved, kind);
+                            let b = game.boats.remove(0);
+                            (b.id, b.random)
+                        }
+                        "minecraft:trident" => {
+                            game.load_trident(tag, saved);
+                            let t = game.tridents.remove(0);
+                            (t.id, t.random)
+                        }
+                        _ => {
+                            game.load_rocket(tag, saved, None);
+                            let r = game.rockets.remove(0);
+                            (r.id, r.random)
+                        }
+                    };
+                    assert_eq!(
+                        game.persist.uuid_of(id),
+                        Some(saved.unwrap_or(generated)),
+                        "{kind}"
+                    );
+                    assert_eq!(
+                        random.next_int(),
+                        1_087_463_972,
+                        "{kind} after construction"
+                    );
+                    assert_eq!(
+                        random_source::entity().next_int(),
+                        24_450_717,
+                        "{kind} next seed"
+                    );
+                    game.forget_entity(id);
+                });
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn placing_a_boat_registers_its_uuid_before_saving() {
+    use horizon_client::{
+        items::ItemStack, lan::playerdata::uuid_ints, random_source::repeat_seeds,
+    };
+    use horizon_core::random::RandomSource;
+
+    with_game(|game, _| {
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        for x in 6..=11 {
+            for z in 6..=14 {
+                game.world.set(x, 63, z, stone).unwrap();
+            }
+        }
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap());
+        game.yaw = 0.0;
+        game.pitch = 30.0;
+        let stack = ItemStack::new("minecraft:oak_boat", 1);
+        assert!(repeat_seeds(0, || game.place_boat(&stack)));
+        let boat = game.boats.last().unwrap();
+        assert_eq!(
+            game.persist.uuid_of(boat.id),
+            Some(uuid_ints(0xe96869c4_48d34f4e_9f51a938_3a58c3da))
+        );
+        assert_eq!(boat.random.clone().next_int(), 1_087_463_972);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn thrown_and_dispensed_tridents_keep_the_shot_random() {
+    use horizon_client::{
+        items::ItemStack, lan::playerdata::uuid_ints, random_source::repeat_seeds,
+    };
+    use horizon_core::random::RandomSource;
+
+    with_game(|game, _| {
+        let stack = ItemStack::new("minecraft:trident", 1);
+        for player in [true, false] {
+            game.inventory[game.selected] = Some(stack.clone());
+            repeat_seeds(0, || {
+                if player {
+                    game.release_trident(10);
+                } else {
+                    game.shoot_trident_item(
+                        Vec3::new(4.5, 80.0, 4.5),
+                        [1.0, 0.0, 0.0],
+                        &stack,
+                        1.0,
+                        1.0,
+                        None,
+                    );
+                }
+                let mut shot = game.tridents.remove(0);
+                assert_eq!(
+                    game.persist.uuid_of(shot.id),
+                    Some(uuid_ints(0xe96869c4_48d34f4e_9f51a938_3a58c3da))
+                );
+                // Two UUID longs, then three triangle spreads (six doubles).
+                assert_eq!(shot.random.next_int(), -1_273_721_625);
+                game.forget_entity(shot.id);
+                assert_eq!(random_source::entity().next_int(), 24_450_717);
+            });
+        }
+    });
+}
+
 const PIG: &str = "NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Silent:1b";
 
 fn pig(tag: &str, n: i32, riders: &str) -> String {

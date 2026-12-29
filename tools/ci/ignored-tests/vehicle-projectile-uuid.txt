@@ -1,0 +1,3 @@
+horizon-client game::persist::summon_uuid_conflict_tests::boats_tridents_and_rockets_load_the_constructor_stream lib daily resources
+horizon-client game::persist::summon_uuid_conflict_tests::placing_a_boat_registers_its_uuid_before_saving lib daily resources
+horizon-client game::persist::summon_uuid_conflict_tests::thrown_and_dispensed_tridents_keep_the_shot_random lib daily resources
