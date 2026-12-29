@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use horizon_telemetry::payload::{Bug, Crash, Perf, System, Timings};
 use horizon_telemetry::scrub::Scrubber;
 use horizon_telemetry::upload::{self, Flush};
-use horizon_telemetry::{Choices, Consent, Item, Kind, Payload, Source, outbox};
+use horizon_telemetry::{outbox, Choices, Consent, Item, Kind, Payload, Source};
 
 use crate::{account::Accounts, backend};
 

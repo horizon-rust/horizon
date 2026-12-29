@@ -262,17 +262,13 @@ fn a_benchmark_report_is_scrubbed_in_its_strings() {
         })
     );
     std::fs::write(&path, "[1, 2]").unwrap();
-    assert!(
-        benchmark_report_with(&path, &Scrubber::bare())
-            .unwrap_err()
-            .contains("a benchmark report is a JSON object")
-    );
+    assert!(benchmark_report_with(&path, &Scrubber::bare())
+        .unwrap_err()
+        .contains("a benchmark report is a JSON object"));
     std::fs::write(&path, "not json").unwrap();
-    assert!(
-        benchmark_report_with(&path, &Scrubber::bare())
-            .unwrap_err()
-            .contains("not a JSON report")
-    );
+    assert!(benchmark_report_with(&path, &Scrubber::bare())
+        .unwrap_err()
+        .contains("not a JSON report"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
