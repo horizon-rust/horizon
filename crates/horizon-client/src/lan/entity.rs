@@ -1069,6 +1069,8 @@ impl ServerEntity {
             for (index, kind, _) in &self.meta {
                 let default = match (*index, *kind) {
                     (0, serializer::BYTE) => Value::Byte(0),
+                    // Entity.DATA_NO_GRAVITY, shared with falling blocks.
+                    (5, serializer::BOOLEAN) => Value::Bool(false),
                     (6, serializer::POSE) => Value::Id(0),
                     (14, serializer::OPTIONAL_BLOCK_POS) => Value::OptPos(None),
                     (9, serializer::ITEM_STACK) if frame => Value::Item(None),
