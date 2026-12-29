@@ -30,16 +30,27 @@ class TunedBuildTests(unittest.TestCase):
                 programs.mkdir(parents=True, exist_ok=True)
                 for name in ("horizon-official", "horizon-ctl", "horizon-server"):
                     tuned_build.lab.binary(programs, name).write_text(name)
+            elif command[0] == "cargo":
+                bots = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / "fixture-host/fast"
+                bots.mkdir(parents=True, exist_ok=True)
+                tuned_build.lab.binary(bots, "horizon-bots").touch()
             elif command[1:2] == ["merge"]:
                 Path(command[3]).write_bytes(recordings.pop(0))
             return subprocess.CompletedProcess(command, 0, "", "")
+
+        def play_server(programs, bots, out, raw):
+            (raw / "server-1_0-1.profraw").touch()
+
+        def play_game(programs, raw, session, main=False):
+            (raw / f"{'main' if main else f'extra-{session.api}-{session.name}'}-1_0.profraw").touch()
 
         with patch.object(tuned_build.subprocess, "run", side_effect=run), \
              patch.object(tuned_build, "host", return_value="fixture-host"), \
              patch.object(tuned_build, "profdata", return_value=Path("llvm-profdata")), \
              patch.object(tuned_build.lab, "ROOT", self.folder), patch.object(tuned_build.lab, "RESOURCES", self.folder), \
              patch.object(tuned_build.lab, "cargo_target", return_value=self.folder), \
-             patch.object(tuned_build, "play_server"), patch.object(tuned_build, "play_game"), \
+             patch.object(tuned_build, "play_server", play_server), \
+             patch.object(tuned_build, "play_game", play_game), \
              patch.object(tuned_build.sys, "argv", ["tuned_build.py"]), \
              patched_environment(RUSTFLAGS="-Ctarget-feature=+crt-static"):
             tuned_build.os.environ.pop("CARGO_ENCODED_RUSTFLAGS", None)
@@ -98,6 +109,38 @@ class TunedBuildTests(unittest.TestCase):
         for some in (counts, counts[4:], counts[3:-1]):
             with self.subTest(windows=len(some)), self.assertRaises(SystemExit):
                 play(runs, some, "win32")
+
+    def test_a_recording_without_one_of_its_parts_stops(self):
+        counts = self.folder / "counts"
+        counts.mkdir()
+        names = ["server", "main", *(f"extra-{session.api}-{session.name}" for session in tuned_build.sessions())]
+        for name in names:
+            (counts / f"{name}-1_0.profraw").touch()
+        with patch.object(tuned_build.subprocess, "run") as run:
+            tuned_build.merged(self.folder, Path("llvm-profdata"))
+            self.assertEqual(sum(word.startswith("--weighted-input=") for word in map(str, run.call_args.args[0])), len(names))
+            for name in ("server", "main", "extra-opengl-flat"):
+                with self.subTest(name), self.assertRaisesRegex(SystemExit, name):
+                    file = counts / f"{name}-1_0.profraw"
+                    file.unlink()
+                    try:
+                        tuned_build.merged(self.folder, Path("llvm-profdata"))
+                    finally:
+                        file.touch()
+
+    def test_a_game_that_draws_with_another_graphics_api_stops(self):
+        vulkan = tuned_build.Session("main", "vulkan")
+        tuned_build.check_renderer("", vulkan, {"renderer": {"gpu": "llvmpipe", "backend": "Vulkan"}})
+        # What the Windows recording of #30786 did: no Vulkan driver, so DirectX 12.
+        for renderer in ({"backend": "Dx12"}, {"backend": "Gl"}, None):
+            with self.subTest(renderer), self.assertRaisesRegex(SystemExit, "vulkan"):
+                tuned_build.check_renderer("", vulkan, {"renderer": renderer})
+
+    def test_a_refused_shader_pack_stops(self):
+        tuned_build.check_pack("", "clear_view", "shader pack clear_view 1.0.0: Grade in 12 ms")
+        for log in ("", "shader pack clear_view 1.0.0: Grade\nshader pack clear_view refused: grade.wgsl: Validation Error"):
+            with self.subTest(log), self.assertRaisesRegex(SystemExit, "clear_view"):
+                tuned_build.check_pack("", "clear_view", log)
 
 
 if __name__ == "__main__":
