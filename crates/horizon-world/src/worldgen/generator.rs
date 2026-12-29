@@ -334,22 +334,26 @@ impl ProtoChunk {
         state_map: &dyn Fn(BlockStateId) -> BlockStateId,
     ) -> Result<(), GeneratorError> {
         let source_position = self.terrain.position();
-        let source_blocks = self.generation_blocks.clone().unwrap_or_else(|| {
-            let min_y = self.terrain.min_y();
-            (0..self.terrain.height())
-                .flat_map(|dy| {
-                    (0..16).flat_map(move |z| {
-                        (0..16).map(move |x| {
-                            self.terrain.block(
-                                source_position.x * 16 + x,
-                                min_y + dy,
-                                source_position.z * 16 + z,
-                            )
+        let source_blocks = match self.generation_blocks.clone() {
+            Some(blocks) => blocks,
+            None => {
+                let terrain = &self.terrain;
+                let min_y = terrain.min_y();
+                (0..terrain.height())
+                    .flat_map(|dy| {
+                        (0..16).flat_map(move |z| {
+                            (0..16).map(move |x| {
+                                terrain.block(
+                                    source_position.x * 16 + x,
+                                    min_y + dy,
+                                    source_position.z * 16 + z,
+                                )
+                            })
                         })
                     })
-                })
-                .collect()
-        });
+                    .collect()
+            }
+        };
         self.terrain = self
             .terrain
             .remap(position, map, state_map)
@@ -4470,9 +4474,9 @@ impl GeneratorWorker {
                     let (x, y, z) = topology.block(block.x, block.y, block.z);
                     BlockPos::new(x, y, z)
                 };
-                let entity_map = |entity| topology.entity(entity);
-                let rotation_map = |rotation| topology.stored_rotation(rotation);
-                let state_map = |state| BlockStateId(topology.stored_state(state.0));
+                let entity_map = |entity: [f64; 3]| topology.entity(entity);
+                let rotation_map = |rotation: [f32; 2]| topology.stored_rotation(rotation);
+                let state_map = |state: BlockStateId| BlockStateId(topology.stored_state(state.0));
                 chunk.remap(pos, &map, &entity_map, &rotation_map, &state_map)?;
             }
             Ok(chunk)
@@ -4642,7 +4646,7 @@ impl GeneratorWorker {
                 let image = (logical_positions[i].x, logical_positions[i].z);
                 let topology = topology.clone();
                 (
-                    Box::new(move |block| {
+                    Box::new(move |block: BlockPos| {
                         let (x, y, z) = topology.logical_block_for(
                             block.x,
                             block.y,
@@ -4675,7 +4679,7 @@ impl GeneratorWorker {
                 let image = (logical_positions[i].x, logical_positions[i].z);
                 let topology = topology.clone();
                 (
-                    Box::new(move |block| {
+                    Box::new(move |block: BlockPos| {
                         let (x, y, z) = topology.block_for(block.x, block.y, block.z, image);
                         BlockPos::new(x, y, z)
                     }),
