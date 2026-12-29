@@ -17,6 +17,7 @@ use crate::{
 };
 use horizon_core::position::ChunkPos;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -47,6 +48,10 @@ const SAMPLED_COLUMNS: usize = 64;
 const MAX_MISMATCHING_COLUMNS: usize = 8;
 
 type Columns = Arc<[Column; 256]>;
+
+fn chunk_limit() -> usize {
+    horizon_threads::memory_budget::scaled(MAX_CHUNKS, VALIDATION_CHUNKS)
+}
 
 /// The folder of a server's terrain: its address as typed, lowercased, with
 /// the default port left out, and every character a file name can't hold
@@ -181,7 +186,48 @@ struct State {
     /// `None`: the chunk isn't stored.
     chunks: FxHashMap<(i32, i32), Option<Columns>>,
     evidence: FxHashMap<(i32, i32), bool>,
-    pending: FxHashMap<(i32, i32), Columns>,
+    pending: Pending,
+}
+
+/// Observations awaiting validation. A player may never revisit enough of the
+/// old world to decide. Keep the most recent observations within the space of
+/// a decoded cache of ordinary chunks, counting extra span storage too.
+/// The few comparisons that decide validation live separately in `evidence`.
+#[derive(Default)]
+struct Pending {
+    chunks: FxHashMap<(i32, i32), (Columns, usize)>,
+    order: VecDeque<(i32, i32)>,
+    bytes: usize,
+}
+
+impl Pending {
+    fn insert(&mut self, key: (i32, i32), columns: &Columns, limit: usize) {
+        let bytes = size_of::<[Column; 256]>()
+            + columns
+                .iter()
+                .map(|column| column.spans.spill_bytes())
+                .sum::<usize>();
+        if let Some((_, old)) = self.chunks.insert(key, (columns.clone(), bytes)) {
+            self.bytes -= old;
+            self.order.retain(|&at| at != key);
+        }
+        self.bytes += bytes;
+        self.order.push_back(key);
+        self.trim(limit);
+    }
+
+    fn trim(&mut self, limit: usize) {
+        while self.bytes > limit * size_of::<[Column; 256]>() {
+            self.pop_front().expect("pending chunk");
+        }
+    }
+
+    fn pop_front(&mut self) -> Option<((i32, i32), Columns)> {
+        let key = self.order.pop_front()?;
+        let (columns, bytes) = self.chunks.remove(&key).expect("pending chunk");
+        self.bytes -= bytes;
+        Some((key, columns))
+    }
 }
 
 /// A saved full chunk with its stored light, or `None` (`save::decode_lit`
@@ -456,20 +502,32 @@ impl ServerTerrain {
     fn buffer(&self, key: (i32, i32), columns: &Columns) -> std::io::Result<()> {
         let mut state = self.state.lock().unwrap();
         if !self.invalidated() && self.validation_pending.load(Ordering::Acquire) {
-            state.pending.insert(key, columns.clone());
+            state.pending.insert(key, columns, chunk_limit());
         }
         Ok(())
     }
 
+    /// The coordinator drains details even when no new chunks arrive.
+    fn trim_caches(&self) {
+        let limit = chunk_limit();
+        if limit < MAX_CHUNKS {
+            let mut state = self.state.lock().unwrap();
+            if state.chunks.len() > limit {
+                state.chunks.clear();
+            }
+            state.pending.trim(limit);
+        }
+    }
+
     fn flush_pending(&self) -> std::io::Result<()> {
-        let pending = {
+        let mut pending = {
             let mut state = self.state.lock().unwrap();
             if self.invalidated() || self.validation_pending.load(Ordering::Acquire) {
                 return Ok(());
             }
             std::mem::take(&mut state.pending)
         };
-        for (key, columns) in pending {
+        while let Some((key, columns)) = pending.pop_front() {
             self.write(key, &columns, None)?;
         }
         Ok(())
@@ -484,7 +542,7 @@ impl ServerTerrain {
         state.bobby.clear();
         state.chunks.clear();
         state.evidence.clear();
-        state.pending.clear();
+        state.pending = Pending::default();
         self.invalidated.store(true, Ordering::Release);
         drop(state);
         if let Err(error) = std::fs::remove_dir_all(&self.dir)
@@ -512,7 +570,7 @@ impl ServerTerrain {
             return Ok(());
         }
         if self.validation_pending.load(Ordering::Acquire) {
-            state.pending.insert((x, z), columns.clone());
+            state.pending.insert((x, z), columns, chunk_limit());
             return Ok(());
         }
         let key = (x >> 5, z >> 5);
@@ -617,7 +675,7 @@ fn slot(x: i32, z: i32) -> usize {
 }
 
 fn remember(state: &mut State, key: (i32, i32), columns: Option<Columns>) {
-    if state.chunks.len() >= MAX_CHUNKS {
+    if state.chunks.len() >= chunk_limit() {
         state.chunks.clear();
     }
     state.chunks.insert(key, columns);
@@ -762,6 +820,7 @@ impl LodSampler for Sampler {
         }
     }
     fn drain_details(&mut self) -> Vec<LodDetail> {
+        self.terrain.trim_caches();
         std::mem::take(&mut self.details)
     }
     fn observed(&mut self, key: (i32, i32), columns: &Columns) {
@@ -973,6 +1032,7 @@ impl LodSampler for OverlaySampler {
         }
     }
     fn drain_details(&mut self) -> Vec<LodDetail> {
+        self.local.trim_caches();
         let mut details = std::mem::take(&mut self.details);
         details.extend(self.fallback.drain_details());
         details
@@ -1239,6 +1299,50 @@ mod tests {
         assert!(terrain.chunk(20, 0).is_none());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_smaller_budget_keeps_recent_observations_and_the_validation_evidence() {
+        let dir = scratch("server-terrain-validation-budget");
+        let original = columns();
+        let edited = different_columns();
+        store_four(&ServerTerrain::new(dir.clone()), &original);
+        let terrain = ServerTerrain::with_bobby_and_validation(dir.clone(), None, true);
+        terrain.store((0, 0), &original).unwrap();
+        for x in 10..=12 {
+            terrain.store((x, 0), &original).unwrap();
+        }
+        terrain.store((10, 0), &edited).unwrap();
+        // Only two summaries fit now. The edit is newer than 11 and 12.
+        terrain.state.lock().unwrap().pending.trim(2);
+        assert!(!terrain.validation_accepted());
+        assert!(ServerTerrain::new(dir.clone()).chunk(10, 0).is_none());
+        // The match at 0 still counts even though its summary is gone.
+        for x in 1..4 {
+            terrain.store((x, 0), &original).unwrap();
+        }
+        assert!(terrain.validation_accepted());
+        drop(terrain);
+        let reopened = ServerTerrain::new(dir.clone());
+        assert_eq!(reopened.chunk(10, 0), Some(edited));
+        assert_eq!(reopened.chunk(11, 0), None);
+        assert_eq!(reopened.chunk(12, 0), Some(original));
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pending_budget_counts_heap_storage_even_when_spans_have_spare_capacity() {
+        let mut pending = Pending::default();
+        let first = columns();
+        let weak = Arc::downgrade(&first);
+        pending.insert((0, 0), &first, 2);
+        drop(first);
+        let mut second = columns();
+        Arc::make_mut(&mut second)[0].spans.reserve(32);
+        pending.insert((1, 0), &second, 2);
+        assert!(weak.upgrade().is_none(), "the oldest summary was released");
+        assert_eq!(pending.pop_front(), Some(((1, 0), second)));
     }
 
     #[test]
