@@ -62,7 +62,7 @@ const ALLOWED_ANGLES: [i32; 4] = [65, 70, 75, 80];
 const FIND_JUMP_TRIES: i32 = 20;
 const PREPARE_JUMP_DURATION: i32 = 40;
 /// `LongJumpMidJump`'s duration (`TIME_OUT_DURATION`).
-const MID_JUMP_DURATION: i32 = 100;
+pub(super) const MID_JUMP_DURATION: i32 = 100;
 
 /// `ShootTongue.State`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

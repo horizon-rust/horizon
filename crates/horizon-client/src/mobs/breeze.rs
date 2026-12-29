@@ -138,7 +138,7 @@ pub(super) fn jump_vector(
     let cos_sq = jmath::pow(jmath::cos(f64::from(angrad)), 2.0);
     let (sin, cos) = (jmath::sin(f64::from(angrad)), jmath::cos(f64::from(angrad)));
     let v0sq = r2 * g / (r * sin2 - 2.0 * y * cos_sq);
-    if v0sq < 0.0 {
+    if v0sq <= 0.0 || !v0sq.is_finite() {
         return None;
     }
     let v0 = v0sq.sqrt();
@@ -146,25 +146,33 @@ pub(super) fn jump_vector(
         return None;
     }
     let (v0r, v0y) = (v0 * cos, v0 * sin);
+    let (sin_xz, cos_xz) = (jmath::sin(xz), jmath::cos(xz));
+    let launch = Vec3::new(v0r * cos_xz, v0y, v0r * sin_xz).scale(f64::from(0.95_f32));
+    // LongJumpToRandomPos divides by this length when applying jump boost.
+    // Even a positive subnormal speed squared can round to zero after scaling.
+    if !launch.is_finite() || launch.length_squared() == 0.0 {
+        return None;
+    }
     if let Some(w) = collide {
-        // `ceil(r / v0r) * 2` points along the arc, each step clear of blocks.
-        // An attribute base of zero makes the horizontal speed zero.
-        // Match Java int arithmetic even when the division saturates.
-        let samples = jmath::ceil_i32(r / v0r).wrapping_mul(2);
-        let (sin_xz, cos_xz) = (jmath::sin(xz), jmath::cos(xz));
+        // Vanilla samples twice per predicted flight tick. Near zero gravity
+        // the same arc can take millions of ticks. Limit the sample count to
+        // the long jump's lifetime, still checking the entire arc and each
+        // transition at the mob's own size.
+        let ticks = jmath::ceil_i32(r / v0r).min(super::frog::MID_JUMP_DURATION);
+        let samples = ticks * 2;
         let mut ri = 0.0;
         let mut previous: Option<Vec3> = None;
-        for _ in 0..samples.wrapping_sub(1) {
+        for _ in 0..samples - 1 {
             ri += r / f64::from(samples);
             let yi = sin / cos * ri - jmath::pow(ri, 2.0) * g / (2.0 * v0sq * jmath::pow(cos, 2.0));
             let p = Vec3::new(pos.x + ri * cos_xz, pos.y + yi, pos.z + ri * sin_xz);
-            if previous.is_some_and(|q| !clear_transition(m, w, q, p)) {
+            if !p.is_finite() || previous.is_some_and(|q| !clear_transition(m, w, q, p)) {
                 return None;
             }
             previous = Some(p);
         }
     }
-    Some(Vec3::new(v0r * jmath::cos(xz), v0y, v0r * jmath::sin(xz)).scale(f64::from(0.95_f32)))
+    Some(launch)
 }
 /// `LongJumpUtil.isClearTransition`: the box of `Pose.LONG_JUMPING` fits at
 /// points no further apart than nine tenths of its smaller side.
