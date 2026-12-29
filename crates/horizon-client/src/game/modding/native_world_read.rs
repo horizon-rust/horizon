@@ -168,9 +168,9 @@ impl Game<'_> {
         mod_api::__private::unresolved_fluid_name(fluid)
     }
 
-    /// The tag tables mods read: on a client the tags its server sent, once they are installed
-    /// (`install_remote_tags`), elsewhere the merged tables, once the world has built them (the
-    /// world lock is installed after they are built). None before that.
+    /// The tag tables mods read after publication. Clients install the server's tags
+    /// and generated class tags together. The main server holds the world lock and
+    /// region workers inherit its merged tables without taking the lock.
     pub(super) fn native_tag_items(&self) -> Option<&Items> {
         world_tag_items!(self)
     }

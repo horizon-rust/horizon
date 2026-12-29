@@ -33,7 +33,9 @@ macro_rules! world_tag_items {
     ($s:ident) => {
         if $s.options.execution_role.is_client() {
             $s.remote.as_ref().and_then(|remote| remote.tags.as_ref())
-        } else if $s.session_lock.is_some() {
+        } else if $s.session_lock.is_some() || $s.regions.worker {
+            // collect_region_games copies the server's published tables before
+            // marking a worker. Only the server's main game holds the lock.
             Some(world_items!($s))
         } else {
             None

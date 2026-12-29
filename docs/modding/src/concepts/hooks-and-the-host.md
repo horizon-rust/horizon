@@ -218,7 +218,9 @@ For [tag reads](registry-keys.md#item-values-and-tag-names), resolve a `TagKey` 
 Use `lookup_items`, `lookup_blocks` or `lookup_fluids` to distinguish an unavailable snapshot,
 a missing tag and a bound list (possibly empty). `items`, `blocks` and `fluids` still give an
 empty list for a missing tag. Before the first tag update, list and membership reads return
-`None`. Typed lookups return `Unavailable` until the server supplies the requested registry.
+`None`. On a client, typed lookups for data pack tags return `Unavailable` until the server
+supplies that registry. The first applied tag update also makes locally generated
+`horizon:class/*` block tags readable, even if the server has yet to send block tags.
 The `tags_updated` notice announces each applied update.
 `default_components_bound` precedes `tags_updated` after item defaults are published and readable.
 Both notices carry `TagsUpdateCause`: `ServerDataLoad { reload }` for the server's initial data

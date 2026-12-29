@@ -54,9 +54,10 @@ pub enum FluidTagLookup {
 }
 
 /// Read merged block, item, fluid, entity type, block entity type and damage type tags without
-/// borrowing the game's registry structs. A client reads only the tags its server sent.
-/// Lookups answer `Unavailable` until the requested registry is published. A client
-/// can receive the item, block and fluid registries in separate updates.
+/// borrowing the game's registry structs. Clients read data pack tags from the server.
+/// Typed lookups for those tags answer `Unavailable` until the server supplies the
+/// requested registry. Clients also generate `horizon:class/*` block tags from block
+/// definitions when they apply their first tag update, even if it omits block tags.
 /// The list reads treat missing tags as empty. The `lookup_*` methods distinguish them.
 pub trait Tags {
     /// Resolve a validated name once. The name need not currently have members;
