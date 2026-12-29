@@ -1036,6 +1036,10 @@ impl Game<'_> {
                 let cells = self.craft_size * self.craft_size;
                 let ingredients = self.craft_grid[..cells].to_vec();
                 if shift {
+                    // A partial add would keep the inserted part without spending ingredients.
+                    if !self.inventory_fits_stack(&result) {
+                        break;
+                    }
                     if self.add_stack_to_inventory(result).is_some() {
                         break;
                     }
