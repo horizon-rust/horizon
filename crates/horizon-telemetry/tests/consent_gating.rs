@@ -15,6 +15,11 @@ type Seen = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// An HTTP server on a free local port answering every request with `status`.
 fn mock_server(status: u16) -> (String, Seen) {
+    mock_server_with(status, || {})
+}
+
+/// [`mock_server`], running `before` ahead of each answer.
+fn mock_server_with(status: u16, before: impl Fn() + Send + 'static) -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Seen = Arc::default();
@@ -46,6 +51,7 @@ fn mock_server(status: u16) -> (String, Seen) {
                 .collect::<Vec<_>>()
                 .join(" ");
             log.lock().unwrap().push((line, body));
+            before();
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -243,6 +249,33 @@ fn a_batch_too_large_once_compressed_is_sent_in_halves() {
         assert_eq!(batch::decode(body).unwrap().items.len(), 3);
     }
     assert!(outbox::pending(&home).is_empty());
+}
+
+/// Deleting the data or turning it off between two batches keeps the second from leaving.
+#[test]
+#[ignore = "daily"]
+fn a_change_of_consent_stops_the_batches_after_it() {
+    let deleted: fn(&mut Consent) = |consent| assert!(consent.reset_install_id());
+    let turned_off: fn(&mut Consent) = |consent| consent.answer(Choices::default());
+    for (name, change) in [("deleted", deleted), ("turned-off", turned_off)] {
+        let home = noisy_outbox(name);
+        let at_home = home.clone();
+        let (url, seen) = mock_server_with(204, move || {
+            // A deletion waits for the batch that is out.
+            let lock = std::fs::File::open(horizon_telemetry::dir(&at_home).join("upload.lock"));
+            assert!(lock.unwrap().try_lock().is_err());
+            let mut consent = Consent::load(&at_home);
+            change(&mut consent);
+            consent.save(&at_home).unwrap();
+        });
+        let (items, batches) = (3, 1);
+        assert_eq!(
+            upload::flush(&home, &url),
+            Flush::Sent { items, batches },
+            "{name}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1, "{name}");
+    }
 }
 
 #[test]

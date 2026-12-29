@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use horizon_telemetry::payload::{Bug, Crash, Perf, System, Timings};
 use horizon_telemetry::scrub::Scrubber;
 use horizon_telemetry::upload::{self, Flush};
-use horizon_telemetry::{outbox, Choices, Consent, Item, Kind, Payload, Source};
+use horizon_telemetry::{Choices, Consent, Item, Kind, Payload, Source, outbox};
 
 use crate::{account::Accounts, backend};
 
@@ -391,6 +391,8 @@ fn delete_my_data_in(
     endpoint: Option<String>,
     delete: impl FnOnce(&str, &str, &str) -> Result<(), String>,
 ) -> Result<String, String> {
+    // No batch leaves under the old ID once the server has deleted it.
+    let _held = upload::hold(home);
     let mut consent = Consent::load(home);
     // An install saved before delete secrets existed gains and keeps one now, so the deletion
     // below presents the same secret its next upload would register. One that cannot be saved

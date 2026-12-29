@@ -59,8 +59,28 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(TIMEOUT).build()
 }
 
+/// Keeps batches and "Delete my data" apart, in this process and others, until the file it gives
+/// is dropped. Each batch is sent under it, and a deletion holds it from asking the server until
+/// the install has its new ID: otherwise a batch could register the deleted install again. None
+/// where the file can't be locked.
+pub fn hold(home: &Path) -> Option<std::fs::File> {
+    let dir = crate::dir(home);
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("upload.lock"))
+        .ok()?;
+    file.lock().ok().map(|()| file)
+}
+
 /// Sends what the player allows to `endpoint` (`https://host`, without a trailing slash).
 pub fn flush(home: &Path, endpoint: &str) -> Flush {
+    if outbox::pending(home).is_empty() {
+        return Flush::Nothing;
+    }
+    let held = hold(home);
     let mut consent = Consent::load(home);
     // What was turned off since it was kept never leaves.
     let allowed = outbox::retain_allowed(home);
@@ -89,12 +109,21 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
     if crate::now_secs() < state.retry_at || state.batches >= MAX_BATCHES_A_DAY {
         return Flush::Later;
     }
+    drop(held);
     let agent = agent();
     let url = format!("{endpoint}/v1/batch");
     let (mut items, mut batches) = (0, 0);
     let mut groups = VecDeque::from(batch::split(allowed));
     while let Some(mut group) = groups.pop_front() {
         if state.batches >= MAX_BATCHES_A_DAY {
+            break;
+        }
+        let _held = hold(home);
+        // Since the last batch the player may have deleted their data or turned a switch off.
+        let now = Consent::load(home);
+        if now.install_id != consent.install_id
+            || !group.iter().all(|(_, item)| now.allows(item.kind()))
+        {
             break;
         }
         let list = group.iter().map(|(_, item)| item.clone()).collect();
