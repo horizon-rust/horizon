@@ -422,7 +422,11 @@ fn an_engine_panic_is_not_a_callback_fault() {
     struct BrokenRandom;
     impl ModFeatureRandom for BrokenRandom {
         fn next_int_bound(&mut self, _: i32) -> i32 {
-            panic!("engine random")
+            // The crash hook decides whether to write the report here, before unwinding.
+            std::panic::panic_any((
+                "engine random",
+                mod_api::content::crash::in_recovery_scope(),
+            ))
         }
         fn next_int(&mut self) -> i32 {
             unreachable!()
@@ -460,10 +464,104 @@ fn an_engine_panic_is_not_a_callback_fault() {
         feature.place(&mut world, &mut BrokenRandom, [0; 3])
     }));
     assert_eq!(
-        panic.unwrap_err().downcast_ref::<&str>(),
-        Some(&"engine random")
+        panic.unwrap_err().downcast_ref::<(&str, bool)>(),
+        Some(&("engine random", false))
     );
     assert_eq!(feature.place(&mut world, &mut Fixed(1), [0; 3]), Ok(true));
+}
+
+fn faulty_feature(callback: impl FeatureType, disabled: Arc<AtomicBool>) -> Arc<dyn ModFeature> {
+    TypeAdapter {
+        owner: Owner {
+            mod_id: "test",
+            id: "test:faulty",
+        },
+        disabled,
+        config: Arc::from([]),
+        feature_type: Arc::new(callback),
+    }
+    .decode(r#"{"type":"test:faulty"}"#)
+    .unwrap()
+}
+
+#[test]
+fn a_successful_context_read_during_unwind_keeps_the_mod_panic_contained() {
+    struct ReadOnDrop<'a>(&'a mut dyn FeatureContext, &'a AtomicBool);
+    impl Drop for ReadOnDrop<'_> {
+        fn drop(&mut self) {
+            self.1.store(
+                self.0.seed() == Some(0) && mod_api::content::crash::in_recovery_scope(),
+                Ordering::Relaxed,
+            );
+        }
+    }
+    struct Broken(Arc<AtomicBool>);
+    impl FeatureType for Broken {
+        fn place(
+            &self,
+            context: &mut dyn FeatureContext,
+            _: [i32; 3],
+        ) -> Result<bool, FeatureError> {
+            let _cleanup = ReadOnDrop(context, &self.0);
+            panic!("broken placement")
+        }
+    }
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    let mut world = World::new(registry());
+    let read = Arc::<AtomicBool>::default();
+    let feature = faulty_feature(Broken(read.clone()), Arc::default());
+    let mut place = || {
+        feature
+            .place(&mut world, &mut Fixed(0), [0; 3])
+            .unwrap_err()
+    };
+    assert!(place().contains("broken placement"));
+    assert!(read.load(Ordering::Relaxed));
+    assert!(place().ends_with("disabled for this session"));
+}
+
+#[test]
+fn a_panicking_payload_is_dropped_under_recovery_after_disabling_its_feature() {
+    #[derive(Clone)]
+    struct Broken {
+        disabled: Arc<AtomicBool>,
+        recovered: Arc<AtomicBool>,
+    }
+    struct Payload(Broken);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.recovered.store(
+                self.0.disabled.load(Ordering::Acquire)
+                    && mod_api::content::crash::in_recovery_scope(),
+                Ordering::Relaxed,
+            );
+            panic!("payload cleanup")
+        }
+    }
+    impl FeatureType for Broken {
+        fn place(&self, _: &mut dyn FeatureContext, _: [i32; 3]) -> Result<bool, FeatureError> {
+            std::panic::panic_any(Payload(self.clone()))
+        }
+    }
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    let mut world = World::new(registry());
+    let recovered = Arc::<AtomicBool>::default();
+    let disabled = Arc::<AtomicBool>::default();
+    let feature = faulty_feature(
+        Broken {
+            disabled: disabled.clone(),
+            recovered: recovered.clone(),
+        },
+        disabled,
+    );
+    let mut place = || {
+        feature
+            .place(&mut world, &mut Fixed(0), [0; 3])
+            .unwrap_err()
+    };
+    assert!(place().contains("non-string payload"));
+    assert!(recovered.load(Ordering::Relaxed));
+    assert!(place().ends_with("disabled for this session"));
 }
 
 /// A caught panic disables every configuration of the broken type, including those decoded
