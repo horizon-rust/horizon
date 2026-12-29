@@ -5,8 +5,8 @@ use crate::game::native_entity_refs::tests::{with_client_game, with_game};
 use horizon_core::nbt::Tag;
 use horizon_mod_runtime::attachments::AttachmentSync;
 use mod_api::{
-    AttachmentChangedEvent, AttachmentError, AttachmentQueries, AttachmentType, Hooks, Host,
-    HostSide, ModEntry,
+    AttachmentChangedEvent, AttachmentError, AttachmentQueries, AttachmentType,
+    EntityJoinLevelEvent, Flow, Hooks, Host, HostSide, ModEntry, ServerHost,
 };
 use std::sync::{Arc, Mutex};
 
@@ -103,6 +103,83 @@ fn server_reports_committed_values_without_feedback() {
                 *seen.lock().unwrap(),
                 [("server", Some(0)), ("server", Some(41)), ("server", None)]
             );
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn nested_join_writes_sync_without_feeding_back() {
+    fn summon_marker(host: &mut dyn ServerHost) {
+        host.summon(
+            "minecraft:overworld",
+            "minecraft:marker",
+            [1.5, 65.0, 1.5],
+            Default::default(),
+        )
+        .unwrap();
+    }
+
+    struct React(Arc<Mutex<Vec<i32>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for React {
+        fn attachment_changed(&self, host: HostSide<'_>, event: &mut AttachmentChangedEvent<'_>) {
+            let HostSide::Server(host) = host else {
+                unreachable!()
+            };
+            let n = VALUE.get_existing(host, event.holder).unwrap().unwrap();
+            self.0.lock().unwrap().push(n);
+            match n {
+                10 => summon_marker(host),
+                12 => panic!("listener failed"),
+                _ => {}
+            }
+        }
+
+        fn entity_join_level(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut EntityJoinLevelEvent<'_>,
+        ) -> Flow {
+            if event.kind == "minecraft:marker" {
+                let n = VALUE.get_existing(host, Holder::Level).unwrap().unwrap();
+                VALUE.set(host, Holder::Level, n + 1).unwrap();
+            }
+            Flow::Continue
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![ModEntry::new("sync_route", Box::new(React(seen.clone())))];
+    mod_platform::testing::with_mods(mods.into(), || {
+        with_game(|game| {
+            game.native_level_opened(game.dim);
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            VALUE.set(game, Holder::Level, 10).unwrap();
+            game.flush_attachment_sync();
+            assert_eq!(VALUE.get_existing(game, Holder::Level), Ok(Some(11)));
+            assert_eq!(
+                game.world.attachments.take_sync_changes(),
+                [AttachmentSync {
+                    namespace: "sync_route".into(),
+                    name: "value".into(),
+                    value: Some([("n".into(), Tag::Int(11))].into()),
+                }]
+            );
+            game.flush_attachment_sync();
+            assert_eq!(*seen.lock().unwrap(), [10]);
+
+            // The very same join outside a reaction notifies, even after a listener unwinds.
+            summon_marker(game);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                game.flush_attachment_sync();
+            }));
+            assert!(result.is_err());
+            summon_marker(game);
+            game.flush_attachment_sync();
+            assert_eq!(*seen.lock().unwrap(), [10, 12, 13]);
         });
     });
 }
