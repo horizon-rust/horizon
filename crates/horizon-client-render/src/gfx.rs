@@ -7464,7 +7464,11 @@ impl Renderer {
                     .as_ref()
                     .and_then(|(_, post)| post.as_ref())
                     .is_some_and(pack_post::PackPost::can_cache_shadows),
-            pack_upscales: self.executor.is_some_and(|c| c.engine_upscale),
+            // A chain resolve copies TAA history without the sharpening pass.
+            pack_sharpens: self
+                .executor
+                .is_some_and(|c| c.engine_resolve && c.engine_upscale),
+            no_gpu_timer: self.gpu_timer.is_none(),
             msaa: self.msaa_offered(),
             api: self.active_backend(),
             ..self.output_with_rays()

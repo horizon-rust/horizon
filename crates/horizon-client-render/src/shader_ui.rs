@@ -466,9 +466,7 @@ fn pack_sheet(
         Group {
             name: BUILT_IN,
             rows: vec![
-                row(Item::ShadowCache, s, &[])
-                    .blocked(shadow_cache_reason(cacheable).map(lang::get))
-                    .mark_inactive(),
+                row(Item::ShadowCache, s, &[]).inactive(shadow_cache_reason(cacheable)),
                 row(Item::RayTracing, s, &[]),
             ],
         },

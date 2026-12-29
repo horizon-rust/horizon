@@ -356,7 +356,6 @@ fn the_search_finds_an_option_on_a_screen_inside_another() {
 fn tab_reaches_every_pack_the_folder_and_the_built_in_setting() {
     let mut s = settings();
     let mut shell = shell_at(Tab::Packs);
-    shell.screen.cacheable_shadows = true;
     let mut seen = Vec::new();
     for _ in 0..16 {
         shell.key(&mut s, K::Tab, None, false, SIZE);
