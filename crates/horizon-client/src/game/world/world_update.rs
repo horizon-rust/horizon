@@ -584,7 +584,21 @@ impl Game<'_> {
         self.native_proto_snapshots(&protos);
         self.streaming.submit_protos(protos);
         let (uploads, unloaded) = horizon_client::spans::time("streaming", || {
-            self.streaming.complete_commit(&mut self.world, commit)
+            if self.settings.prioritize_chunk_updates >= 2
+                && self.streaming.mesh
+                && self.streaming.remote
+                && self.title.is_none()
+                && self.export.is_none()
+                && let Some((camera, ..)) = self.locator_camera
+            {
+                self.streaming.complete_nearby_commit(
+                    &mut self.world,
+                    commit,
+                    camera.map(|v| v.floor() as i32),
+                )
+            } else {
+                self.streaming.complete_commit(&mut self.world, commit)
+            }
         });
         self.regions
             .prof

@@ -5,8 +5,9 @@
 //! or broken block appears on the same frame as its selection outline instead of lagging one
 //! or more frames behind on worker threads. With `prioritizeChunkUpdates == 2` nearby dirty
 //! sections are rebuilt there too, within `NEARBY_MESH_BUDGET`.
-use super::{INLINE_RELIGHT_MAX, Streaming, mesh_section, model_data_snapshot};
+use super::{INLINE_RELIGHT_MAX, Streaming, StreamingCommit, mesh_section, model_data_snapshot};
 use crate::{
+    chunk::Chunk,
     fast_hash::{FxHashMap, FxHashSet},
     ghost_blocks::DrawnRegion,
     mesher::SectionMesh,
@@ -49,6 +50,8 @@ pub const NEARBY_COOLDOWN_FRAMES: u8 = 8;
 #[derive(Default)]
 pub(super) struct NearbyCooldown {
     frames_left: u8,
+    /// Edits offered to the last frame that it has not meshed yet.
+    offered: Vec<(i32, i32, i32)>,
 }
 
 impl NearbyCooldown {
@@ -63,6 +66,29 @@ impl NearbyCooldown {
     }
     fn arm(&mut self) {
         self.frames_left = NEARBY_COOLDOWN_FRAMES;
+    }
+
+    /// Keep a small set of edits for the render pass. A section it missed
+    /// last frame goes to the workers this time, even if rendering is paused.
+    fn reserve(&mut self, world: &mut World, meshed: &FxHashSet<(i32, i32)>, camera: [i32; 3]) {
+        if self.frames_left != 0 || world.dirty_sections.is_empty() {
+            self.offered.clear();
+            return;
+        }
+        let mut edits =
+            world.nearby_dirty_sections(camera, NEARBY_IMMEDIATE_DIST_SQ, IMMEDIATE_MESH_LIMIT);
+        edits.retain(|&(x, y, z)| {
+            meshed.contains(&(x, z))
+                && !self.offered.contains(&(x, y, z))
+                && world.dirty_sections.remove((x, y, z))
+        });
+        self.offered = edits;
+    }
+
+    fn restore(&self, dirty: &mut DirtySections) {
+        for &key in &self.offered {
+            dirty.insert(key);
+        }
     }
 }
 
@@ -168,12 +194,29 @@ fn mesh_within_budget(
             meshed_nearby = true;
         }
     }
+    cooldown.offered.retain(|key| dirty.contains(key));
     if meshed_nearby && elapsed() > budget {
         cooldown.arm();
     }
 }
 
 impl Streaming {
+    /// Server changes arrive before worker dispatch. Give Fully Blocking a
+    /// chance to take nearby edits before that dispatch consumes them. Use
+    /// the previous frame's camera only to reserve work: the new camera
+    /// decides what to rebuild. Initial column meshes stay with the workers.
+    pub fn complete_nearby_commit(
+        &mut self,
+        world: &mut World,
+        commit: StreamingCommit,
+        camera: [i32; 3],
+    ) -> (Vec<((i32, i32, i32), SectionMesh)>, Vec<Arc<Chunk>>) {
+        self.nearby_cooldown.reserve(world, &self.meshed, camera);
+        let result = self.complete_commit(world, commit);
+        self.nearby_cooldown.restore(&mut world.dirty_sections);
+        result
+    }
+
     /// Called once per `prioritizeChunkUpdates == 2` frame before collecting nearby sections:
     /// false while `NEARBY_COOLDOWN_FRAMES` is counting down, when the caller passes none.
     pub fn nearby_meshing_due(&mut self) -> bool {
@@ -331,7 +374,6 @@ impl Streaming {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::Chunk;
     use horizon_world::registry::BlockStateId;
     use std::sync::Arc;
 
@@ -427,6 +469,27 @@ mod tests {
             world.nearby_dirty_sections([8, 72, 8], NEARBY_IMMEDIATE_DIST_SQ, 1),
             vec![(0, sy, 0)]
         );
+    }
+
+    #[test]
+    fn a_skipped_nearby_edit_returns_to_workers_on_the_next_update() {
+        let mut world = World::new(BlockStateId(0), 0);
+        let sy = (72 - world.bottom_y()) >> 4;
+        let edit = (0, sy, 0);
+        let arrival = (1, sy, 0);
+        let loaded = FxHashSet::from_iter([(0, 0)]);
+        let mut frame = NearbyCooldown::default();
+        world.dirty_sections.insert(edit);
+        world.dirty_sections.insert(arrival);
+
+        frame.reserve(&mut world, &loaded, [8, 72, 8]);
+        assert!(!world.dirty_sections.contains(&edit));
+        assert!(world.dirty_sections.contains(&arrival));
+        frame.restore(&mut world.dirty_sections);
+
+        // No world was drawn between these updates.
+        frame.reserve(&mut world, &loaded, [8, 72, 8]);
+        assert!(world.dirty_sections.contains(&edit));
     }
 
     #[test]
