@@ -985,11 +985,15 @@ fn min_launcher_in(value: Option<&serde_json::Value>) -> Option<String> {
 
 /// The links the releases list carries, or the built-in ones without a list.
 pub fn links() -> Links {
-    release_list()
-        .ok()
-        .and_then(|snapshot| snapshot.releases().ok().map(|r| r.links.clone()))
-        .filter(serde_json::Value::is_object)
-        .map_or_else(Links::default, |links| Links::parse(&links.to_string()))
+    links_in(release_list().as_ref().ok())
+}
+
+fn links_in(snapshot: Option<&crate::dist::Snapshot>) -> Links {
+    snapshot
+        .and_then(|s| s.releases().ok())
+        .filter(|r| r.links.is_object())
+        .map(|r| Links::parse(&r.links.to_string()))
+        .unwrap_or_default()
 }
 
 /// The launcher's data folder; `HORIZON_LAUNCHER_HOME` overrides it (for tests and scripts).
@@ -4538,13 +4542,20 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 /// Load the game's release list and both update kinds from the same snapshot. A list error
 /// reaches both.
 /// `fresh`: the bases are asked now, never the list read in the last [`FRESH`] (the Versions
-/// page's Refresh).
+/// page's Refresh). At startup, deliver links from this same snapshot before scanning installs.
 pub fn releases_and_updates(
     fresh: bool,
+    on_links: Option<&dyn Fn(Links)>,
     on_releases: impl FnOnce(Result<Vec<Release>, String>),
 ) -> Result<Updates, String> {
     releases_and_updates_with(
-        || release_list_with(fresh),
+        || {
+            let snapshot = release_list_with(fresh);
+            if let Some(send) = on_links {
+                send(links_in(snapshot.as_ref().ok()));
+            }
+            snapshot
+        },
         installed,
         launcher_releases_in,
         on_releases,
@@ -4598,7 +4609,7 @@ fn architecture_update(releases: &[Release], installed: &[String]) -> Option<Rel
 
 /// A release-list check for both kinds of update.
 pub fn check_updates() -> Result<Updates, String> {
-    releases_and_updates(false, |_| {})
+    releases_and_updates(false, None, |_| {})
 }
 
 mod update_selection;

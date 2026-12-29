@@ -107,7 +107,6 @@ impl Launcher {
                 Msg::Links(links) => {
                     // The official server may have moved: its list entry and its count follow.
                     self.multiplayer.stale();
-                    telemetry::set_official_server(&links.official_server);
                     self.links = links;
                     self.follow_min_launcher(cx);
                 }

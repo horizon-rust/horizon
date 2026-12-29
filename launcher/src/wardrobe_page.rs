@@ -559,7 +559,10 @@ impl Launcher {
         let own = (self.wardrobe.as_ref())
             .and_then(|w| w.saved.me.as_ref())
             .map(|m| &m.claim)
-            .or(self.shop_kept.as_ref());
+            .or_else(|| {
+                let (owner, claim) = self.shop_kept.as_ref()?;
+                (self.accounts.selected()?.uuid == *owner).then_some(claim)
+            });
         horizon_launcher::shop::in_top_bar(
             horizon_cosmetics::forced(),
             self.shop_status.as_ref(),
@@ -570,7 +573,11 @@ impl Launcher {
     /// Ask the cosmetics service whether there is something to show, at start and every half hour
     /// (`GET /v1/shop`, no session, nothing about the player), and read the selected account's
     /// own last answer from disk. Offline, the last answer stands.
-    pub(super) fn watch_shop(&self, cx: &mut Context<Self>) {
+    pub(super) fn watch_shop(
+        &self,
+        mut visible: tokio::sync::watch::Receiver<bool>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| loop {
             let Ok(uuid) = this.update(cx, |this, _| this.wardrobe_account().map(|a| a.uuid))
             else {
@@ -579,9 +586,7 @@ impl Launcher {
             let (public, kept) = cx
                 .background_executor()
                 .spawn(async move {
-                    let kept = uuid
-                        .and_then(|u| Saved::load(&dir(), &u).me)
-                        .map(|m| m.claim);
+                    let kept = uuid.and_then(|u| Saved::load(&dir(), &u).me.map(|m| (u, m.claim)));
                     (Service::live().shop().ok(), kept)
                 })
                 .await;
@@ -602,6 +607,9 @@ impl Launcher {
             cx.background_executor()
                 .timer(Duration::from_secs(30 * 60))
                 .await;
+            if visible.wait_for(|v| *v).await.is_err() {
+                return;
+            }
         })
         .detach();
     }

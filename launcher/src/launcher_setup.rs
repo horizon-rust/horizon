@@ -114,13 +114,7 @@ impl Launcher {
             });
         }
         let installed = backend::installed();
-        let installed_minecraft = installed
-            .iter()
-            .filter_map(|tag| {
-                horizon_launcher::version_groups::installed_minecraft(&backend::version_dir(tag))
-                    .map(|mc| (tag.clone(), mc))
-            })
-            .collect();
+        let installed_minecraft = Self::installed_minecraft(&installed);
         settings.keep_installed_selection(&installed);
         // Pin the window's chrome (macOS title bar) to the choice before the theme reads
         // `window.appearance()`, so both draw the same look.
@@ -422,10 +416,14 @@ impl Launcher {
             this.load_auth_statuses(true);
             this.held_preview_from_env();
             this.check_held();
-            this.fetch_startup_releases();
+            this.check_updates(false);
             this.mods_auto_update();
-            this.fetch_links();
-            this.watch_shop(cx);
+            let (visibility, visible) = tokio::sync::watch::channel(window.is_visible());
+            cx.observe_window_visibility(window, move |_, state, _, _| {
+                visibility.send_replace(state.is_visible());
+            })
+            .detach();
+            this.watch_shop(visible.clone(), cx);
             if home::getting_ready_preview() {
                 this.preparing = true;
                 this.play_when_prepared = this
@@ -460,11 +458,52 @@ impl Launcher {
             // What the game and the launcher kept, if the player allows it and there is a server.
             this.mod_preview_from_env();
             telemetry::send_in_background();
-            telemetry::watch_playing(this.tx.clone());
-            telemetry::watch_official(this.tx.clone());
+            if horizon_telemetry::endpoint().is_some() {
+                cx.on_next_frame(window, move |this, _, cx| {
+                    this.watch_count(
+                        visible.clone(),
+                        |_| Msg::Playing(telemetry::playing_now()),
+                        cx,
+                    );
+                    this.watch_count(
+                        visible,
+                        |address| Msg::OfficialPlayers(telemetry::official_players(&address)),
+                        cx,
+                    );
+                });
+            }
         }
         Self::read_controllers(window, cx);
         this
+    }
+
+    /// Wait after each answer, then for visibility. Missed intervals never queue up.
+    fn watch_count(
+        &self,
+        mut visible: tokio::sync::watch::Receiver<bool>,
+        read: fn(String) -> Msg,
+        cx: &mut Context<Self>,
+    ) {
+        let tx = self.tx.clone();
+        cx.spawn(async move |this, cx| {
+            while visible.wait_for(|v| *v).await.is_ok() {
+                let Ok(address) = this.read_with(cx, |this, _| this.links.official_server.clone())
+                else {
+                    break;
+                };
+                let answer = cx
+                    .background_executor()
+                    .spawn(async move { read(address) })
+                    .await;
+                if tx.send(answer).is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(horizon_telemetry::live::INTERVAL)
+                    .await;
+            }
+        })
+        .detach();
     }
 
     /// Keeps the current choices in memory if writing fails; every page offers the same retry.
@@ -647,15 +686,22 @@ impl Launcher {
         if self.checking_updates {
             return;
         }
+        let startup = self.checked.is_none();
+        // Startup and architecture changes have no usable list to keep on failure.
+        let loading = matches!(self.releases, Load::Loading);
         self.checked = Some(Instant::now());
         self.checking_updates = true;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let updates = backend::releases_and_updates(fresh, |releases| {
-                if releases.is_ok() {
-                    let _ = tx.send(Msg::Releases(releases));
-                }
-            });
+            let send_links = |links| {
+                let _ = tx.send(Msg::Links(links));
+            };
+            let updates =
+                backend::releases_and_updates(fresh, startup.then_some(&send_links), |releases| {
+                    if loading || releases.is_ok() {
+                        let _ = tx.send(Msg::Releases(releases));
+                    }
+                });
             let _ = tx.send(Msg::Updates(updates.map(Box::new)));
         });
     }
@@ -812,28 +858,6 @@ impl Launcher {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Releases(backend::releases()));
-        });
-    }
-
-    pub(crate) fn fetch_startup_releases(&mut self) {
-        if self.checking_updates {
-            return;
-        }
-        self.checked = Some(Instant::now());
-        self.checking_updates = true;
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let updates = backend::releases_and_updates(false, |releases| {
-                let _ = tx.send(Msg::Releases(releases));
-            });
-            let _ = tx.send(Msg::Updates(updates.map(Box::new)));
-        });
-    }
-
-    pub(crate) fn fetch_links(&self) {
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(Msg::Links(backend::links()));
         });
     }
 }
