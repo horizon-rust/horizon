@@ -381,8 +381,8 @@ impl Game<'_> {
         let mut tag = tag;
         let riders = passenger_graph::take_passengers(&mut tag);
         if let Some(position) = entity_nbt::position(&tag) {
-            self.next_entity += 1;
-            let id = self.next_entity;
+            let id = self.take_entity_id();
+            let (tnt, fresh) = crate::game::tnt::PrimedTnt::new_with_uuid(id, position);
             // getShortOr uses NumericTag.shortValue: floor floating values
             // to int before short narrowing; integer tags narrow directly.
             let fuse = tnt_fuse(&tag);
@@ -403,32 +403,20 @@ impl Game<'_> {
                 entity_nbt::loaded_rotation(&tag)
             };
             self.tnts.push(crate::game::tnt::PrimedTnt {
-                ticks: 0,
                 used_portal,
-                attachment_lifetime: Default::default(),
                 rotation,
-                join: Default::default(),
                 no_gravity: entity_nbt::flag(&tag, "NoGravity"),
-                id,
-                position,
-                previous: position,
                 velocity: entity_nbt::loaded_motion(&tag),
                 fuse,
                 on_ground: entity_nbt::flag(&tag, "OnGround"),
-                support: Default::default(),
                 fall_distance: horizon_client::save::float(tag.get("fall_distance")).unwrap_or(0.0),
-                stuck: Vec3::ZERO,
-                in_water: false,
-                owner: None,
-                guest: None,
-                primer: None,
                 // PrimedTnt.readAdditionalSaveData: 4 by default,
                 // kept to 0..128.
                 power: entity_nbt::tnt_power(&tag),
                 block_state: tag
                     .get("block_state")
                     .and_then(|v| entity_nbt::state_from_nbt(self.pack.assets.registry, v)),
-                size_answer: None,
+                ..tnt
             });
             // `Entity.load`: the `PortalCooldown` of one that just came through,
             // which `handlePortal` counts down every tick.
@@ -436,7 +424,7 @@ impl Game<'_> {
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(id, state);
             }
-            self.remember(id, uuid, tag);
+            self.remember(id, Some(uuid.unwrap_or(fresh)), tag);
             if let Some(riders) = riders {
                 self.load_passengers(id, riders);
             }

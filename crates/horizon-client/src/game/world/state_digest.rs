@@ -165,6 +165,12 @@ impl DigestParts for horizon_client::entities::ArmorStand {
     }
 }
 impl DigestParts for tnt::PrimedTnt {
+    fn own_random(&self) -> Option<&LegacyRandom> {
+        Some(&self.random)
+    }
+    fn own_random_mut(&mut self) -> Option<&mut LegacyRandom> {
+        Some(&mut self.random)
+    }
     fn extra(&self) -> i64 {
         i64::from(self.fuse)
     }

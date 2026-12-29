@@ -2471,30 +2471,8 @@ mod detonate_tests {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             let id = game.take_entity_id();
-            game.tnts.push(super::super::tnt::PrimedTnt {
-                ticks: 0,
-                attachment_lifetime: Default::default(),
-                rotation: [0.0, 0.0],
-                join: Default::default(),
-                id,
-                position: Vec3::ZERO,
-                previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
-                fuse: 80,
-                on_ground: false,
-                support: Default::default(),
-                in_water: false,
-                stuck: Vec3::ZERO,
-                fall_distance: 0.0,
-                owner: None,
-                guest: None,
-                primer: None,
-                no_gravity: false,
-                power: 4.0,
-                used_portal: false,
-                block_state: None,
-                size_answer: None,
-            });
+            let (tnt, _) = super::super::tnt::PrimedTnt::new_with_uuid(id, Vec3::ZERO);
+            game.tnts.push(tnt);
             game.native_joins_flush(false, 0);
             game.native_joins_flush(false, 0);
             let id = game.tnts.last().unwrap().id;
@@ -2526,30 +2504,8 @@ mod fuse_tests {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             let id = game.take_entity_id();
-            game.tnts.push(super::super::tnt::PrimedTnt {
-                ticks: 0,
-                attachment_lifetime: Default::default(),
-                rotation: [0.0, 0.0],
-                join: Default::default(),
-                id,
-                position: Vec3::ZERO,
-                previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
-                fuse: 80,
-                on_ground: false,
-                support: Default::default(),
-                in_water: false,
-                stuck: Vec3::ZERO,
-                fall_distance: 0.0,
-                owner: None,
-                guest: None,
-                primer: None,
-                no_gravity: false,
-                power: 4.0,
-                used_portal: false,
-                block_state: None,
-                size_answer: None,
-            });
+            let (tnt, _) = super::super::tnt::PrimedTnt::new_with_uuid(id, Vec3::ZERO);
+            game.tnts.push(tnt);
             game.native_joins_flush(false, 0);
             game.native_joins_flush(false, 0);
             let id = game.tnts.last().unwrap().id;

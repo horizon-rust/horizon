@@ -135,41 +135,20 @@ impl Game<'_> {
             f64::from(pos.y),
             f64::from(pos.z) + 0.5,
         );
-        // An id from the entity counter at once, so a command can name it.
-        self.next_entity += 1;
-        // Entity: the UUID is the first two draws of the TNT's own random.
-        let uuid =
-            horizon_client::save::insecure_uuid(&mut horizon_client::random_source::entity());
-        self.persist.uuids.insert(self.next_entity, uuid);
+        let (tnt, uuid) = PrimedTnt::new_with_uuid(self.take_entity_id(), position);
+        self.persist.uuids.insert(tnt.id, uuid);
         let primer = self.tnt_player_uuid(owner, guest);
         self.tnts.push(PrimedTnt {
-            ticks: 0,
-            attachment_lifetime: Default::default(),
-            rotation: [0.0, 0.0],
-            join: Default::default(),
-            no_gravity: false,
-            id: self.next_entity,
-            position,
-            previous: position,
             velocity: Vec3::new(
                 -jmath::sin(rot) * 0.02,
                 f64::from(0.2f32),
                 -jmath::cos(rot) * 0.02,
             ),
             fuse,
-            on_ground: false,
-            support: Default::default(),
-            fall_distance: 0.0,
-            stuck: Vec3::ZERO,
-            in_water: false,
             owner,
             guest,
             primer,
-            // PrimedTnt's constructor: 4 when nothing sets it.
-            power: 4.0,
-            used_portal: false,
-            block_state: None,
-            size_answer: None,
+            ..tnt
         });
     }
     /// The end of a piston's `Entity.move(MoverType.PISTON, …)` for primed TNT
@@ -579,30 +558,7 @@ mod tests {
     use horizon_core::nbt::Tag;
 
     fn primed_tnt(at: Vec3) -> PrimedTnt {
-        PrimedTnt {
-            ticks: 0,
-            attachment_lifetime: Default::default(),
-            rotation: [0.0, 0.0],
-            join: Default::default(),
-            no_gravity: false,
-            id: 0,
-            position: at,
-            previous: at,
-            velocity: Vec3::ZERO,
-            fuse: 80,
-            on_ground: false,
-            support: Default::default(),
-            fall_distance: 0.0,
-            stuck: Vec3::ZERO,
-            in_water: false,
-            owner: None,
-            guest: None,
-            primer: None,
-            power: 4.0,
-            used_portal: false,
-            block_state: None,
-            size_answer: None,
-        }
+        PrimedTnt::new_with_uuid(0, at).0
     }
 
     #[test]
