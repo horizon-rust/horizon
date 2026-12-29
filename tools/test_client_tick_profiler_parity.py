@@ -21,7 +21,7 @@ except ImportError:
 
 
 PARITY_TIER = "deep"
-TEST = ("game::network::remote::tests::client_tick_profiler_tests::"
+TEST = ("game::remote::tests::client_tick_profiler_tests::"
         "client_tick_profiler_paths_match_recorded_vanilla_fixture")
 ORACLE = "VanillaClientTickProfilerOracle"
 EVIDENCE = lab.LOCAL / "tick-oracle/evidence/singleplayer.jsonl"
