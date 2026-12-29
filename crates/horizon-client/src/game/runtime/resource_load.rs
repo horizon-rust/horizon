@@ -968,8 +968,7 @@ pub(super) fn load_resources_with_source(
                 .chain(declared.iter().copied());
             let mut others = level_mods::mod_namespaces(other_names);
             others.extend(data_namespaces.iter().cloned());
-            let resolved =
-                replacements.resolve(blocks, items, others.iter().map(String::as_str));
+            let resolved = replacements.resolve(blocks, items, others.iter().map(String::as_str));
             // The block entity data stays, but another type of block cannot use it.
             for (id, to) in &resolved.blocks {
                 if let Some(kind) = level_mods::unreadable_block_entity(id, to) {
