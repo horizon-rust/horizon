@@ -407,27 +407,32 @@ impl Game<'_> {
         if self.remote.is_none() {
             self.tick_block_entity_servers();
         }
-        let Some(r) = &self.renderer else {
-            return;
-        };
-        // Sorted by position: the order they tick in, and a quick lookup.
-        // Read again only when the drawn block entities changed.
-        let revision = r.block_entity_revision();
-        if self.be_anims.present_revision != Some(revision) {
-            let mut present: Vec<([i32; 3], Ticker)> = r
-                .block_entities()
-                .filter_map(|(p, s)| Some((*p, self.be_anims.ticker(*s)?)))
-                .collect();
-            present.sort_unstable_by_key(|(p, _)| *p);
-            if self.remote.is_none() {
-                self.be_anims.retain_present_preserving_bells(&present);
-            } else {
-                self.be_anims.retain_present(&present);
-            }
-            self.be_anims.present = present;
-            self.be_anims.present_revision = Some(revision);
+        // The client's loaded block entity store, not the renderer's compiled
+        // mesh list: chunk receipt and block updates change this source, and
+        // chunk unload removes its entries. Reuse the position buffer so this
+        // sparse block entity walk does not allocate on steady ticks.
+        let mut positions = std::mem::take(&mut self.be_anims.present);
+        positions.clear();
+        positions.extend(self.world.block_entities.entries().filter_map(|(p, _)| {
+            let state = self.world.block(p.0, p.1, p.2);
+            Some(([p.0, p.1, p.2], self.be_anims.ticker(state.0)?))
+        }));
+        positions.sort_unstable_by_key(|(p, _)| *p);
+        if self.remote.is_none() {
+            self.be_anims.retain_present_preserving_bells(&positions);
+        } else {
+            self.be_anims.retain_present(&positions);
         }
-        let positions = std::mem::take(&mut self.be_anims.present);
+        // Decorated pots carry their wobble data in the chunk, not the block
+        // entity store. They have no client ticker, but their event-driven
+        // animation state remains live while the loaded block is still a pot.
+        let world = &self.world;
+        let facts = self.res.facts();
+        self.be_anims.pots.retain(|p, _| {
+            world.is_loaded_at(p[0], p[1], p[2])
+                && facts.get(world.block(p[0], p[1], p[2])).name.as_ref()
+                    == "minecraft:decorated_pot"
+        });
         let players: Vec<[f64; 3]> = match &self.player {
             Some(p) if !self.spectator() => vec![[p.position.x, p.position.y, p.position.z]],
             _ => Vec::new(),
