@@ -2273,6 +2273,8 @@ pub struct Renderer {
     gpu_culling: Option<gpu_culling::GpuCulling>,
     gpu_culling_offer: crate::graphics::GpuCullingOffer,
     gpu_frame: bool,
+    /// Whether the last frame drew its terrain flat (`flat_frame`).
+    drew_flat: bool,
     /// GPU frames since GPU culling was switched on: the first and every 64th after it
     /// check its records (`check_gpu_records`).
     #[cfg(debug_assertions)]
@@ -6050,6 +6052,7 @@ impl Renderer {
             quad_cull,
             gpu_culling_offer,
             gpu_frame: false,
+            drew_flat: false,
             #[cfg(debug_assertions)]
             gpu_checks: 0,
             cull,
@@ -9744,7 +9747,10 @@ impl Renderer {
                     && visible.len() >= c.min_sections
             })
             .and_then(|cull| {
+                // The tuner uses the last frame's render size. Skip the sample when
+                // switching between per-section draws and the flat layout.
                 let always = quads_able
+                    && self.drew_flat == want_flat
                     && cull.hiz_read_layout().is_some()
                     && (self.quad_cull.as_mut())
                         .is_some_and(|q| q.wants(quads_key, Instant::now()));
@@ -11463,6 +11469,7 @@ impl Renderer {
             });
             flat.bind_looks(self.look_groups.as_ref());
         }
+        self.drew_flat = flat_frame;
         if flat_frame {
             section_draw_calls = self.flat.as_ref().map_or(0, |f| f.shadow_calls[0]);
             if quads_planned && let Some(quads) = &self.quad_cull {
