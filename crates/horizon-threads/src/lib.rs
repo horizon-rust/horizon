@@ -375,36 +375,29 @@ pub fn chunk_decoder_current() -> bool {
     asked && favour_current()
 }
 
-/// The CPU time the calling thread has used, where only an OS call gives it
-/// precisely. Windows counts it exactly only in cycles of the time-stamp
-/// counter (`QueryThreadCycleTime`; `GetThreadTimes` moves in scheduler ticks
-/// of ~15.6 ms), so the counter's rate is measured once against the wall
-/// clock and cycles convert to time. `None` elsewhere: unix callers read
-/// `CLOCK_THREAD_CPUTIME_ID` themselves.
+/// The CPU time the calling thread has used, from Windows' `GetThreadTimes` (100 ns units). `None` elsewhere:
+/// unix callers read `CLOCK_THREAD_CPUTIME_ID` themselves.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn thread_cpu() -> Option<std::time::Duration> {
-    use std::{
-        sync::OnceLock,
-        time::{Duration, Instant},
-    };
-    use windows_sys::Win32::System::{
-        Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime,
-    };
-    // Time-stamp counter cycles per nanosecond.
-    static RATE: OnceLock<f64> = OnceLock::new();
-    let rate = *RATE.get_or_init(|| {
-        // SAFETY: RDTSC has no preconditions on x86_64.
-        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
-        let (wall, start) = (Instant::now(), tsc());
-        std::thread::sleep(Duration::from_millis(20));
-        (tsc() - start) as f64 / wall.elapsed().as_nanos() as f64
-    });
-    let mut cycles = 0;
-    // SAFETY: GetCurrentThread's pseudo handle needs no closing; a valid out pointer.
-    if unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) } == 0 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+
+    let (mut creation, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: the pseudo handle is valid for the calling thread and all output pointers are live.
+    if unsafe { GetThreadTimes(GetCurrentThread(), &mut creation, &mut exit, &mut kernel, &mut user) }
+        == 0
+    {
         return None;
     }
-    Some(Duration::from_nanos((cycles as f64 / rate) as u64))
+    let filetime = |time: FILETIME| {
+        u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
+    };
+    Some(std::time::Duration::from_nanos((filetime(kernel) + filetime(user)) * 100))
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]

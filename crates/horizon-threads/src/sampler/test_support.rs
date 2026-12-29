@@ -16,8 +16,8 @@ fn cpu_hz() -> f64 {
         .min(1000.0)
 }
 
-/// Effective CPU sampling deliveries per second when requesting 1 kHz on Windows. The cycle-based
-/// sampler schedules visits directly, so no kernel delivery calibration is needed.
+/// Effective CPU sampling deliveries per second when requesting 1 kHz on Windows. The sampler visits on a wall clock
+/// and admits a CPU sample when the target's cycle count advanced, so no cycle-to-time calibration is needed.
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn cpu_hz() -> f64 {
     static HZ: OnceLock<f64> = OnceLock::new();

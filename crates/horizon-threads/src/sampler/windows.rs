@@ -1,6 +1,6 @@
 //! Windows: one sampler thread suspends each sampled thread in turn, reads its registers, copies the top of its
-//! stack into its ring and resumes it. A thread's CPU samples follow its cycle count, so they weigh CPU time as the
-//! Linux CPU-time timers do; nothing allocates or locks while a thread is suspended, since it may hold the heap lock.
+//! stack into its ring and resumes it. QueryThreadCycleTime is used only to tell whether a thread ran during a wall
+//! period; its cycle count is never converted to elapsed time. Thread CPU time comes from GetThreadTimes.
 
 use std::io;
 use std::mem::size_of;
@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HMODULE,
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, FILETIME, HANDLE, HMODULE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64, GetThreadContext,
@@ -20,15 +20,15 @@ use windows_sys::Win32::System::ProcessStatus::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentProcess,
-    GetCurrentThread, INFINITE, ResumeThread, SetThreadPriority, SetWaitableTimer, SuspendThread,
-    THREAD_PRIORITY_TIME_CRITICAL, TIMER_ALL_ACCESS, WaitForSingleObject,
+    GetCurrentThread, GetThreadTimes, INFINITE, ResumeThread, SetThreadPriority, SetWaitableTimer,
+    SuspendThread, THREAD_PRIORITY_TIME_CRITICAL, TIMER_ALL_ACCESS, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
 use super::{Regs, ThreadState};
 use crate::eh::Loaded;
 
-/// A duplicated handle to a sampled thread, with the rights to suspend it and read its context and cycle count.
+/// A duplicated handle to a sampled thread, with the rights to suspend it and read its context and CPU time.
 pub struct Target(HANDLE);
 
 // SAFETY: a thread handle is a kernel handle, usable and closable from any thread.
@@ -76,6 +76,25 @@ impl Target {
         unsafe { QueryThreadCycleTime(self.0, &mut cycles) };
         cycles
     }
+
+    fn cpu_ns(&self) -> u64 {
+        thread_cpu_ns(self.0)
+    }
+}
+
+fn thread_cpu_ns(handle: HANDLE) -> u64 {
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: the handle is live and all four output pointers are valid.
+    if unsafe { GetThreadTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return 0;
+    }
+    let filetime = |time: FILETIME| {
+        u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
+    };
+    (filetime(kernel) + filetime(user)) * 100
 }
 
 /// One armed timer: the sampler thread's entry for a thread and kind of sample.
@@ -89,10 +108,8 @@ struct Armed {
     wall: bool,
     period: Duration,
     due: Instant,
-    /// The thread's cycle count at the last visit.
+    /// The thread's cycle count at the last visit, used only to detect whether it ran.
     cycles: u64,
-    /// CPU cycles run and not yet sampled (CPU timers only).
-    owed: u64,
 }
 
 /// One due sample, taken out of the sampler's list so that suspending, reading and resuming a thread does not hold
@@ -102,7 +119,7 @@ struct Visit {
     live: Arc<AtomicBool>,
     wall: bool,
     count: u64,
-    cycles: u64,
+    cpu_ns: u64,
 }
 
 struct Sampler {
@@ -118,32 +135,12 @@ static SAMPLER: Mutex<Sampler> = Mutex::new(Sampler {
 static ARMED: Condvar = Condvar::new();
 /// The timer the sampler waits on, made before its thread starts so `wake_sampler` can reach a wait in progress.
 static WAITER: OnceLock<Waiter> = OnceLock::new();
-/// Cycle counter ticks per second, measured once against the monotonic clock.
-static CYCLES_PER_SEC: OnceLock<f64> = OnceLock::new();
-/// CPU samples one visit may write for a thread the sampler reached late.
+
+/// The maximum number of CPU samples one late visit may catch up.
 const MAX_CATCH_UP: u64 = 4;
 
-/// QueryThreadCycleTime counts time-stamp counter ticks while the thread runs, so the TSC's rate converts it. Both
-/// ends of this measurement are wall clocks: a preemption during it costs no accuracy. Spins 2 ms, once.
-fn cycles_per_sec() -> f64 {
-    // SAFETY: RDTSC reads a counter every x86-64 processor has; it touches no memory.
-    let tsc = || unsafe { std::arch::x86_64::_rdtsc() };
-    *CYCLES_PER_SEC.get_or_init(|| {
-        let (started, from) = (Instant::now(), tsc());
-        while started.elapsed() < Duration::from_millis(2) {
-            std::hint::spin_loop();
-        }
-        let ticks = tsc().saturating_sub(from) as f64;
-        (ticks / started.elapsed().as_secs_f64()).max(1.0)
-    })
-}
-
-fn cycles_to_ns(cycles: u64) -> u64 {
-    (cycles as f64 * 1e9 / cycles_per_sec()) as u64
-}
-
-/// The cycle-based sampler schedules one delivery per requested CPU millisecond, so no kernel delivery calibration is
-/// needed on Windows. The test support API uses this to scale workloads to the requested 1 kHz rate.
+/// The sampler schedules wall visits at the requested rate. CPU samples are admitted only when the target's cycle
+/// counter advanced since the preceding visit, so the cycle counter is never converted to elapsed time.
 #[cfg(any(test, feature = "sampling-test-support"))]
 pub(super) fn measure_cpu_hz() -> io::Result<f64> {
     Ok(1000.0)
@@ -154,9 +151,8 @@ fn arm_timer(state: &Arc<ThreadState>, hz: u32, wall: bool) -> io::Result<Timer>
     let id = sampler.next_id;
     sampler.next_id += 1;
     let period = Duration::from_nanos(1_000_000_000 / u64::from(hz.max(1)));
-    let cycles = state.target.cycles();
     if wall {
-        state.wall_cpu_ns.store(cycles_to_ns(cycles), Relaxed);
+        state.wall_cpu_ns.store(state.target.cpu_ns(), Relaxed);
     }
     sampler.armed.push(Armed {
         id,
@@ -165,8 +161,7 @@ fn arm_timer(state: &Arc<ThreadState>, hz: u32, wall: bool) -> io::Result<Timer>
         wall,
         period,
         due: Instant::now() + period,
-        cycles,
-        owed: 0,
+        cycles: state.target.cycles(),
     });
     // Under the lock: the sampler arms the same timer under it, so neither write can undo the other's deadline.
     wake_sampler();
@@ -198,19 +193,15 @@ pub fn disarm(timer: Timer) {
     ARMED.notify_all();
 }
 
-/// The calling thread's CPU time, from its cycle count.
+/// The calling thread's CPU time, from GetThreadTimes.
 pub fn thread_cpu_ns() -> u64 {
-    // SAFETY: the pseudo-handle is valid for the calling thread; cycles is a live out-pointer.
-    let mut cycles = 0;
-    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
-    cycles_to_ns(cycles)
+    thread_cpu_ns(GetCurrentThread())
 }
 
 /// Starts the sampler thread once and leaves it waiting (idle when nothing is armed).
 pub fn install_handler() -> io::Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     let result = STARTED.get_or_init(|| {
-        cycles_per_sec();
         // Made here, before the thread starts, so `arm` and `disarm` can wake a wait that is already in progress.
         let _ = WAITER.set(Waiter::new());
         std::thread::Builder::new()
@@ -327,15 +318,11 @@ fn run() {
                 (armed.due + armed.period).max(now)
             };
             let cycles = armed.state.target.cycles();
-            let ran = cycles.saturating_sub(std::mem::replace(&mut armed.cycles, cycles));
+            let ran = cycles != std::mem::replace(&mut armed.cycles, cycles);
             let count = if armed.wall {
                 1
             } else {
-                let period = (armed.period.as_secs_f64() * cycles_per_sec()) as u64;
-                armed.owed = armed.owed.saturating_add(ran);
-                let count = (armed.owed / period.max(1)).min(MAX_CATCH_UP);
-                armed.owed = (armed.owed - count * period).min(period);
-                count
+                u64::from(ran).min(MAX_CATCH_UP)
             };
             if count > 0 && armed.live.load(Acquire) {
                 visits.push(Visit {
@@ -343,7 +330,7 @@ fn run() {
                     live: armed.live.clone(),
                     wall: armed.wall,
                     count,
-                    cycles,
+                    cpu_ns: armed.state.target.cpu_ns(),
                 });
             }
         }
@@ -359,7 +346,7 @@ fn run() {
                     &visit.live,
                     visit.wall,
                     visit.count,
-                    visit.cycles,
+                    visit.cpu_ns,
                 );
             }
         }
@@ -385,7 +372,7 @@ fn run() {
 struct Aligned(CONTEXT);
 
 /// Samples one due thread: suspend, read the registers, record the samples, resume.
-fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles: u64) {
+fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cpu_ns: u64) {
     if !live.load(Acquire) {
         return;
     }
@@ -398,7 +385,6 @@ fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cycles
         ContextFlags: CONTEXT_CONTROL_AMD64 | CONTEXT_INTEGER_AMD64,
         ..CONTEXT::default()
     });
-    let cpu_ns = cycles_to_ns(cycles);
     // GetThreadContext also waits until the suspension has taken effect. A stop may also have run while this thread
     // was suspended; its flag then keeps this sample out of the next capture.
     // SAFETY: the handle has get-context rights and the CONTEXT is 16-byte aligned.
@@ -483,7 +469,6 @@ mod tests {
             period: Duration::from_secs(1),
             due: Instant::now() + Duration::from_millis(1),
             cycles: 0,
-            owed: 0,
         });
         let after_reacquiring_the_lock = next_deadline(&sampler, old);
         assert!(after_reacquiring_the_lock < before);
