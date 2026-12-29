@@ -1010,8 +1010,11 @@ impl Pvp {
     /// has it off, what was set under it did nothing, so it stays vanilla's.
     pub fn switched_off(&mut self, text: &str) {
         let off = |key: &str| {
-            let mut lines = text.lines().filter_map(|l| l.split_once(':'));
-            lines.any(|(k, v)| k == key && v.trim() == "false")
+            let lines = text.lines().filter_map(|l| l.split_once(':'));
+            // The last value counts, as for every other line.
+            !lines
+                .filter(|(k, _)| k.trim() == key)
+                .fold(true, |on, (_, v)| flag(v.trim(), on))
         };
         if off("crosshair") {
             self.crosshair = Crosshair::default();

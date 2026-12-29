@@ -435,4 +435,17 @@ fn a_switch_an_older_file_has_off_leaves_vanillas_look() {
     assert_eq!(on.crosshair.shape, Shape::X);
     assert_eq!(on.outline.fill, Some(Colour::Red));
     assert_eq!(on.hit.colour, Colour::Blue);
+    // The last of a repeated switch counts.
+    let repeated = |first: bool| {
+        let last = !first;
+        crate::extras::Extras::parse(&format!(
+            "crosshair:{first}\ncrosshair:{last}\ncrosshairShape:x\n"
+        ))
+        .pvp
+    };
+    assert_eq!(repeated(false).crosshair.shape, Shape::X);
+    assert_eq!(repeated(true), Pvp::default());
+    // Spaces round a key don't matter, as for every other line.
+    let spaced = crate::extras::Extras::parse(" crosshair : false\n crosshairShape : x\n");
+    assert_eq!(spaced.pvp, Pvp::default());
 }
