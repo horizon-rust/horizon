@@ -67,13 +67,19 @@ fn stop_for_error(event_loop: &ActiveEventLoop) {
     ));
 }
 
+/// Active handoff work, excluding any wait for world tables after the build.
+pub(super) struct WorldRendererTime {
+    total: Duration,
+    renderer: Duration,
+}
+
 /// The loading screen's state while the worker loads the resources.
 pub(super) struct Loading {
     pub(super) window: Option<Arc<Window>>,
     pub(super) renderer: Option<Renderer>,
     /// Set when the world renderer has replaced the title renderer while the last
     /// world tables are still loading. Its build time goes in the handoff log.
-    pub(super) world_renderer_time: Option<Duration>,
+    pub(super) world_renderer_time: Option<WorldRendererTime>,
     /// The boot screen's atlas, until the pack's GUI atlas replaces it.
     pub(super) boot: horizon_client::hud::HudAtlas,
     pub(super) gui: Option<UiResources>,
@@ -624,7 +630,8 @@ impl Loading {
             );
         }
     }
-    fn build_world_renderer(&mut self, loaded: &mut Loaded) -> Result<Duration> {
+    fn build_world_renderer(&mut self, loaded: &mut Loaded) -> Result<WorldRendererTime> {
+        let setup_at = Instant::now();
         let options = self.options.as_ref().ok_or("loading already finished")?;
         let gui = self.gui.as_ref().ok_or("missing menu bundle")?;
         let window = self.window.clone().ok_or("window closed")?;
@@ -696,14 +703,19 @@ impl Loading {
             self.started.elapsed().as_millis()
         );
         self.renderer = Some(renderer);
-        Ok(renderer_at.elapsed())
+        let build_time = renderer_at.elapsed();
+        drop(previous);
+        Ok(WorldRendererTime {
+            total: setup_at.elapsed(),
+            renderer: build_time,
+        })
     }
 
     pub(super) fn finish(
         &mut self,
         mut loaded: Loaded,
     ) -> Result<Option<Box<dyn GameApp<'static>>>> {
-        let renderer_time = if let Some(time) = self.world_renderer_time.take() {
+        let timing = if let Some(time) = self.world_renderer_time.take() {
             time
         } else {
             self.build_world_renderer(&mut loaded)?
@@ -788,8 +800,8 @@ impl Loading {
         game.settings.save(&Game::options_path());
         log::info!(
             "Horizon: startup handoff {} ms (renderer {} ms, start_game {} ms)",
-            (handoff_at.elapsed() + renderer_time).as_millis(),
-            renderer_time.as_millis(),
+            (handoff_at.elapsed() + timing.total).as_millis(),
+            timing.renderer.as_millis(),
             game_ms
         );
         Ok(Some(app_hook::app_for(game)))
