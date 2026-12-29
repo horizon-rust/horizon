@@ -458,7 +458,8 @@ impl Game<'_> {
     /// (`canCollideWith`, which for every mover but a vehicle is
     /// `canBeCollidedWith`): a boat, a living shulker, a happy ghast held
     /// still. A pushed boat or minecart collides by `canVehicleCollide`
-    /// instead, which this doesn't cover, and the player moves itself.
+    /// instead, which this doesn't cover. Players take only the mod solids
+    /// here; the ordinary player tick handles vanilla entity collisions.
     fn pushed_entity_colliders(&self, target: MoveWho) -> Vec<Aabb> {
         match target {
             MoveWho::Entity(EntityHandle::Boat(_) | EntityHandle::Cart(_)) => Vec::new(),
@@ -468,7 +469,18 @@ impl Game<'_> {
                 boxes.retain(|b| *b != own);
                 boxes
             }
-            _ => Vec::new(),
+            MoveWho::Player => {
+                let mut boxes = Vec::new();
+                self.add_player_mod_boxes(&mut boxes, self.own_entity_id() as u32, self.riding);
+                boxes
+            }
+            MoveWho::Guest(conn) => {
+                let mut boxes = Vec::new();
+                if let Some(g) = self.command_guest(conn) {
+                    self.add_player_mod_boxes(&mut boxes, g.entity_id as u32, g.vehicle);
+                }
+                boxes
+            }
         }
     }
 
@@ -678,6 +690,7 @@ impl Game<'_> {
                 | EntityHandle::Projectile(_)
                 | EntityHandle::Rocket(_)
                 | EntityHandle::Trident(_)
+                | EntityHandle::General(_)
         ) {
             return false;
         }
@@ -690,7 +703,10 @@ impl Game<'_> {
             entity.no_physics(self.persist.no_physics.get(&entity.id()).copied()),
             entity.is_alive(),
         ));
-        if !alive || !self.ordered_live_passengers(id).is_empty() {
+        if !alive
+            || !self.ordered_live_passengers(id).is_empty()
+            || matches!(handle, EntityHandle::General(_)) && self.seat_counts(id).1 != 0
+        {
             return false;
         }
         let target = MoveWho::Entity(handle);
@@ -3481,6 +3497,7 @@ mod lid_push_tests {
                     position: [10.5, 200.0, 10.5],
                     velocity: [0.0; 3],
                     rotation: [0.0, 0.0],
+                    on_ground: false,
                     uuid: [9, 8, 7, 6],
                     base: Default::default(),
                     custom_name: None,
