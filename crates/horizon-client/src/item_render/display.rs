@@ -14,14 +14,13 @@ pub struct ItemDisplayFrame<'a> {
     copies: FxHashMap<CopyKey, CopySource>,
 }
 
-// Group by the final orientation, scale and light as well as the model.
-// A moving billboard or a bright shop sign can otherwise take the only
+// Group by the final orientation and scale as well as the model.
+// A moving billboard can otherwise take the only
 // slot for every copy of the same item, even a whole row of fixed ones.
 #[derive(PartialEq, Eq, Hash)]
 struct CopyKey {
     model: *const CachedStaticItem,
     basis: [u32; 9],
-    light: u32,
 }
 
 struct CopySource {
@@ -49,7 +48,7 @@ impl<'a> ItemDisplayFrame<'a> {
     }
 
     /// The resolved model includes the stack's tints, foil and display context.
-    /// Position is the only input that can differ between two copies.
+    /// Each copy supplies its own position and light.
     pub fn submit(
         &mut self,
         model: Arc<CachedStaticItem>,
@@ -83,7 +82,6 @@ impl<'a> ItemDisplayFrame<'a> {
         let key = CopyKey {
             model: Arc::as_ptr(&model),
             basis: Mat3::from_mat4(matrix).to_cols_array().map(f32::to_bits),
-            light: sink.light,
         };
         let inputs = Inputs {
             lights: sink.lights,
@@ -115,6 +113,9 @@ impl<'a> ItemDisplayFrame<'a> {
                 local,
                 &mut WorldSink {
                     out: &mut vertices,
+                    // With no ambient light, WorldSink leaves just the quad's
+                    // emission in the block-light byte.
+                    light: 0,
                     ..*sink
                 },
             );
@@ -123,8 +124,10 @@ impl<'a> ItemDisplayFrame<'a> {
         // transform_point3 adds the translation last. Adding it to the
         // untranslated points avoids rounding a previous world position.
         let translation = matrix.w_axis.truncate();
+        let light = sink.light;
         sink.out.extend(vertices.iter().map(|&v| Vertex {
             pos: (translation + Vec3::from(v.pos)).to_array(),
+            light: super::with_emission(light, v.light),
             ..v
         }));
     }
@@ -153,6 +156,21 @@ mod tests {
         };
         let sprites = HashMap::from([("test:item/a".into(), rect), ("test:item/b".into(), rect)]);
         let mut frame = ItemDisplayFrame::new(&renderer, &sprites);
+        // One luminous face, so lowering the light must keep its emission
+        // without lighting the rest of the model.
+        let mut widget = renderer
+            .resolve_static_stack(&ItemStack::new("test:widget", 1), DisplayContext::Fixed)
+            .unwrap()
+            .state
+            .clone();
+        let LayerGeometry::Quads(baked) = &mut widget.layers[0].geometry else {
+            unreachable!()
+        };
+        Arc::make_mut(baked).quads[0].light_emission = 7;
+        let emitting = Arc::new(CachedStaticItem {
+            state: widget,
+            bounding_box: Default::default(),
+        });
         let mut actual = Vec::new();
         let mut expected = Vec::new();
         for (i, dx) in [
@@ -170,13 +188,18 @@ mod tests {
                 let model = renderer
                     .resolve_static_stack(&ItemStack::new(item, 1), context)
                     .unwrap();
+                let model = if item == "test:widget" && context == DisplayContext::Fixed {
+                    emitting.clone()
+                } else {
+                    model
+                };
                 let pose = Mat4::from_translation(Vec3::new(dx, -dx, dx * 0.1))
                     * Mat4::from_rotation_y(if matches!(i, 4 | 8 | 10) { 0.25 } else { 1.75 })
                     * Mat4::from_scale(Vec3::new(0.7, 1.0, 0.2));
                 let mut sink = WorldSink {
                     out: &mut expected,
                     light: if matches!(i, 3 | 9 | 11) {
-                        0x00F0
+                        0x0030
                     } else {
                         0xF0F0
                     },
@@ -204,7 +227,8 @@ mod tests {
                 );
             }
         }
-        assert!(!actual.is_empty());
+        assert!(actual.iter().any(|v| v.light == 0x7030));
+        assert!(actual.iter().any(|v| v.light == 0x0030));
         assert_eq!(
             bytemuck::cast_slice::<Vertex, u8>(&actual),
             bytemuck::cast_slice::<Vertex, u8>(&expected)
