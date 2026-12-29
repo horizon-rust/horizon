@@ -22,6 +22,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 ## Client, graphics and features
 
 - [Native client](native-client.md): options, controls, musl Linux installation, the dedicated server, `horizon-ctl` scripting, packaging, architecture.
+- [Android](android.md): the Android app: building it, how it prepares the game on the phone, and its limits.
 - [Graphics](graphics.md): the graphics settings screen (pages, search, descriptions), the graphics benchmark and what it measured.
 - [HDR and render passes](hdr-passes.md): what a pass on the world's picture (upscaling, anti-aliasing, frame generation, post effects, captures) keeps so HDR works, and how to check it.
 - [Controllers](controllers.md): playing with PlayStation, Xbox and Nintendo Switch Pro controllers, Steam Deck built-in controls, analog movement, and the input layer.
@@ -50,7 +51,6 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Parallel mob tick](mob-islands.md): reach and acceptance requirements for the opt-in `upstream-parallel-mobs` mob-island loop.
 - [Survival multiplayer](smp.md): the official server's `smp` native mod (economy, market, auction house, trades, games of chance, spawn, homes, warps, claims): what it is, how it's built, its permission nodes and data; commands are in its README in horizon-mods.
 - [Hosting a server: design](server.md): `horizon-server`, the design and the plan: install, `server.toml`, the CLI, the web panel, backups, services, Docker, and the bot benchmark against vanilla.
-- [Browser status experiment](browser-status.md) lets a browser choose a local server and read its player count over WSS.
 
 ## Mods, shaders and APIs
 

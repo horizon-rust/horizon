@@ -69,6 +69,15 @@ ORIGINAL_JDK_TOOLS = {
     "android/app/java/dev/horizon/android/Touch.java",
     "android/app/java/dev/horizon/android/Typing.java",
     "android/app/java/dev/horizon/android/Ui.java",
+    "android/app/java/dev/horizon/android/Build.java",
+    "android/app/java/dev/horizon/android/CrashRecord.java",
+    "android/app/java/dev/horizon/android/GameActivity.java",
+    "android/app/java/dev/horizon/android/HomePage.java",
+    "android/app/java/dev/horizon/android/MainActivity.java",
+    "android/app/java/dev/horizon/android/ModsPage.java",
+    "android/app/java/dev/horizon/android/Page.java",
+    "android/app/java/dev/horizon/android/Setup.java",
+    "android/app/java/dev/horizon/android/Working.java",
     # HISTORY-ONLY: this original comparison driver is no longer in the current tree.
     # Keep its old path allowed so --history/--pre-push accept its legitimate historical addition.
     "tools/refactors/api-pr3/JsonNbtOracle.java",
