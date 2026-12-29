@@ -1993,6 +1993,7 @@ impl Hub {
                 .count()
     }
     /// Whether every player on the server still waits for its first view, as when there is none.
+    /// One a region holds counts as playing: its region ticks on the workers.
     pub fn only_first_views(&self) -> bool {
         let waiting = self
             .guests
@@ -4732,6 +4733,8 @@ impl Hub {
             g.far_retry = None;
             g.far_retry_deferred = false;
             requeue(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), r);
+            // A smaller view may leave nothing to send.
+            g.view_sent |= g.chunk_queue.is_empty();
             if reach > r {
                 requeue_ring(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach);
             } else {

@@ -4599,6 +4599,20 @@ fn only_first_views_until_a_view_is_sent() {
     assert!(!hub.only_first_views());
     hub.guests.update(0, |g| g.chunk_queue.push((40, 0)));
     assert!(!hub.only_first_views(), "a player who plays loads more");
+
+    // A view made smaller than what was sent has nothing left to send.
+    let (mut hub, _rx) = hub_with_a_guest();
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    hub.guests.update(0, |g| {
+        let sent: Vec<_> = (-5..=5)
+            .flat_map(|x| (-5..=5).map(move |z| (x, z)))
+            .collect();
+        g.sent_chunks.extend(sent);
+        g.view_distance = 2;
+        g.center = None;
+    });
+    send_chunks(&mut hub, &mut world);
+    assert!(!hub.only_first_views(), "the smaller view was sent");
 }
 
 /// A single-player memory connection sends every ready view column before
