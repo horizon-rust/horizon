@@ -24,9 +24,6 @@ const MAX_NAMES: usize = FluidKind::ALL.len() + 2 * (1 << 16);
 const MAX_BLOCK_STRINGS: usize = 1 << 20;
 const MAX_BLOCK_STATES: usize = 1 << 22;
 const MAX_BLOCK_PROPERTIES: usize = 1 << 24;
-/// Most properties one state may declare. A mod's block may declare properties of a single value,
-/// which add no states, so this is far above what any block has.
-const MAX_STATE_PROPERTIES: usize = 4096;
 
 type CountedHash = (usize, u64);
 
@@ -129,11 +126,7 @@ impl BlockMap {
                     .map_err(|_| invalid("block registry map property table overflow"))?,
             );
             let prop_count = reader.varint()? as usize;
-            if prop_count
-                > (reader.0.len() / 2)
-                    .min(MAX_BLOCK_PROPERTIES - properties.len())
-                    .min(MAX_STATE_PROPERTIES)
-            {
+            if prop_count > (reader.0.len() / 2).min(MAX_BLOCK_PROPERTIES - properties.len()) {
                 return Err(invalid("block registry map property count out of bounds"));
             }
             let mut last_key: Option<&str> = None;
@@ -774,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_with_too_many_or_repeated_properties_is_refused() {
+    fn a_state_with_repeated_or_unsorted_properties_is_refused() {
         // Two strings, "a" and "b", and one state named "a" with these (key, value) pairs.
         let map = |pairs: &[(u32, u32)]| {
             let mut body = Vec::new();
@@ -797,10 +790,6 @@ mod tests {
             let error = map(pairs).unwrap_err().to_string();
             assert!(error.contains("out of order"), "{error}");
         }
-        let error = map(&vec![(0, 0); MAX_STATE_PROPERTIES + 1])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("property count"), "{error}");
     }
 
     #[test]
