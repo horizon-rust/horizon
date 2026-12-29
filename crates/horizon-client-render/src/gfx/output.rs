@@ -230,6 +230,9 @@ pub struct EffectiveOutput {
     /// The running shader pack lights the world itself: Horizon lifts none of it, so Look has
     /// nothing to pick (`with_pack`).
     pub(crate) pack_lights: bool,
+    /// The running pack permits shadow reuse and/or Horizon's upscaling pass.
+    pub(crate) cacheable_shadows: bool,
+    pub(crate) pack_upscales: bool,
     /// The renderer can draw 4x terrain MSAA (`Renderer::output`).
     pub(crate) msaa: bool,
     /// Active graphics API, including when Auto switched after a crash.
@@ -285,6 +288,8 @@ impl EffectiveOutput {
         gamut: None,
         compositor: false,
         pack_lights: false,
+        cacheable_shadows: false,
+        pack_upscales: false,
         msaa: false,
         api: None,
         rays: None,
@@ -294,6 +299,8 @@ impl EffectiveOutput {
     pub(crate) fn with_pack(self, pack: bool) -> Self {
         Self {
             pack_lights: pack,
+            cacheable_shadows: pack && self.cacheable_shadows,
+            pack_upscales: pack && self.pack_upscales,
             ..self
         }
     }
@@ -425,6 +432,8 @@ pub(crate) fn resolve_output(
         ),
         compositor: reading.compositor,
         pack_lights: false,
+        cacheable_shadows: false,
+        pack_upscales: false,
         msaa: false,
         api: None,
         rays: None,

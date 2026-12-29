@@ -612,7 +612,6 @@ pub(crate) fn row(batch: &mut HudBatch, atlas: &HudAtlas, cols: &Columns, y: f32
     } else {
         let value = value.unwrap_or_default();
         // A warning tag takes its room from the name, before the control.
-        let tag = tag.filter(|_| live);
         let tag_w = tag.map_or(0.0, |tag| atlas.font.width(tag) + 6.0);
         // Where the control starts, and the value's text for a slider at rest.
         let start = match (switch, slider) {
@@ -1499,6 +1498,13 @@ impl<R> Row<R> {
     pub(crate) fn blocked(mut self, why: Option<String>) -> Self {
         self.live = why.is_none();
         self.why = why;
+        self
+    }
+    /// Keep a saved tick visible without suggesting the option is taking effect.
+    pub(crate) fn mark_inactive(mut self) -> Self {
+        if !self.live && self.value == Value::Switch(true) {
+            self.tag = Some(lang::get("Inactive"));
+        }
         self
     }
     pub(crate) fn cost(mut self, cost: style::Cost) -> Self {

@@ -1611,6 +1611,32 @@ impl Item {
             return Some("This feature is not yet available in Horizon.");
         }
         match self {
+            Item::Horizon(H::DynamicResolution | H::TargetFps)
+                if s.horizon.resolution_scale >= 100 =>
+            {
+                Some("Set Resolution Scale below 100%.")
+            }
+            Item::Horizon(H::TargetFps) if !s.horizon.dynamic_resolution => {
+                Some("Turn on Dynamic Resolution.")
+            }
+            Item::Horizon(H::UpscalingSharpness) if out.pack_lights && !out.pack_upscales => {
+                Some("Turn off shaders or use a pack that allows upscaling.")
+            }
+            Item::Horizon(H::UpscalingSharpness) if !s.horizon.taa => {
+                Some("Set Anti-aliasing to TAA, then choose an Upscaling mode.")
+            }
+            Item::Horizon(H::UpscalingSharpness) if s.horizon.upscaling == Upscaling::Native => {
+                Some("Choose an Upscaling mode other than Native.")
+            }
+            Item::Horizon(H::FarDetail | H::LodDiskCache)
+            | Item::Extra(crate::extras::Item::LodZoomDetail)
+                if s.horizon.lod_distance == 0 =>
+            {
+                Some("Turn up LOD Distance.")
+            }
+            Item::Horizon(H::ShadowCache) => {
+                crate::shader_ui::shadow_cache_reason(out.cacheable_shadows)
+            }
             Item::Horizon(H::GreedyMeshing) if s.smooth_lighting || s.biome_blend != 0 => {
                 Some("Requires Smooth Lighting: Off and Biome Blend: 0.")
             }
@@ -1904,6 +1930,13 @@ fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
             .cost(setting.cost)
             .blocked(blocked.map(lang::get))
     };
+    if matches!(
+        item,
+        Item::Horizon(H::DynamicResolution | H::ShadowCache)
+            | Item::Extra(crate::extras::Item::LodZoomDetail)
+    ) {
+        row = row.mark_inactive();
+    }
     if let Some(value) = default {
         row.default = Row {
             value,
@@ -2705,6 +2738,77 @@ mod tests {
         });
     }
 
+    #[test]
+    fn inactive_video_rows_keep_their_choices_until_unlocked() {
+        let mut s = Settings::default();
+        s.horizon.dynamic_resolution = true;
+        s.horizon.shadow_cache = true;
+        let screen = GraphicsScreen::default();
+        let find = |s: &Settings, item| {
+            screen
+                .sheets(s)
+                .into_iter()
+                .flat_map(|sheet| sheet.groups)
+                .flat_map(|group| group.rows)
+                .find(|row| row.id == item)
+                .unwrap()
+        };
+        let dynamic = Item::Horizon(H::DynamicResolution);
+        let target = Item::Horizon(H::TargetFps);
+        let sharp = Item::Horizon(H::UpscalingSharpness);
+        let zoom = Item::Extra(crate::extras::Item::LodZoomDetail);
+        let shadow = Item::Horizon(H::ShadowCache);
+        for item in [
+            dynamic,
+            target,
+            sharp,
+            zoom,
+            shadow,
+            Item::Horizon(H::FarDetail),
+            Item::Horizon(H::LodDiskCache),
+        ] {
+            let row = find(&s, item);
+            assert!(!row.live && row.why.is_some(), "{item:?}");
+            if matches!(
+                item,
+                Item::Horizon(H::DynamicResolution | H::ShadowCache) | Item::Extra(_)
+            ) {
+                assert_eq!(row.value, Value::Switch(true));
+                assert!(row.tag.is_some());
+            }
+        }
+        dynamic.cycle(&mut s, false, FB, &NONE);
+        target.set_slider(&mut s, 1.0, &NONE);
+        assert!(s.horizon.dynamic_resolution);
+        assert_eq!(s.horizon.target_fps, 60);
+        s.horizon.resolution_scale = 125;
+        assert!(!find(&s, dynamic).live);
+        Item::Horizon(H::ResolutionScale).set_slider(&mut s, 0.0, &NONE);
+        assert!(find(&s, dynamic).live && find(&s, target).live);
+        dynamic.cycle(&mut s, false, FB, &NONE);
+        assert!(!find(&s, target).live);
+        s.horizon.taa = true;
+        assert!(!find(&s, sharp).live);
+        Item::Horizon(H::Upscaling).cycle(&mut s, false, FB, &NONE);
+        assert!(find(&s, sharp).live);
+        let mut pack = NONE.with_pack(true);
+        assert!(sharp.blocked(&s, &pack).is_some());
+        assert!(shadow.blocked(&s, &pack).is_some());
+        pack.pack_upscales = true;
+        pack.cacheable_shadows = true;
+        assert!(sharp.blocked(&s, &pack).is_none());
+        assert!(shadow.blocked(&s, &pack).is_none());
+        assert!(shadow.blocked(&s, &pack.shown(false)).is_some());
+        Item::Horizon(H::LodDistance).set_slider(&mut s, 1.0, &NONE);
+        for item in [
+            zoom,
+            Item::Horizon(H::FarDetail),
+            Item::Horizon(H::LodDiskCache),
+        ] {
+            assert!(find(&s, item).live);
+        }
+    }
+
     /// The strip says what a row does, what its chosen value does where that differs, and why a
     /// greyed row can't be used; the search finds a row by what it does.
     #[test]
@@ -3399,8 +3503,12 @@ mod tests {
                 let pos = i as f32 / steps as f32;
                 let mut s1 = Settings::default();
                 let mut s2 = Settings::default();
-                s1.horizon.hdr = HdrMode::On;
-                s2.horizon.hdr = HdrMode::On;
+                for s in [&mut s1, &mut s2] {
+                    s.horizon.hdr = HdrMode::On;
+                    s.horizon.resolution_scale = 75;
+                    s.horizon.dynamic_resolution = true;
+                    set_upscaling(&mut s.horizon, Upscaling::Quality);
+                }
                 h.set_slider(&mut s1, pos);
 
                 item.step_slider(&mut s1, true, 200.0, &out);
@@ -3416,8 +3524,12 @@ mod tests {
                 let pos = i as f32 / steps as f32;
                 let mut s1 = Settings::default();
                 let mut s2 = Settings::default();
-                s1.horizon.hdr = HdrMode::On;
-                s2.horizon.hdr = HdrMode::On;
+                for s in [&mut s1, &mut s2] {
+                    s.horizon.hdr = HdrMode::On;
+                    s.horizon.resolution_scale = 75;
+                    s.horizon.dynamic_resolution = true;
+                    set_upscaling(&mut s.horizon, Upscaling::Quality);
+                }
                 h.set_slider(&mut s1, pos);
 
                 item.step_slider(&mut s1, false, 200.0, &out);
