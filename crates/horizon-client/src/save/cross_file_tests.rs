@@ -797,6 +797,74 @@ fn a_refused_transfer_survives_a_save_of_the_source_alone() {
 }
 
 #[test]
+fn pending_entity_data_is_copied_on_each_read_while_the_writer_is_held() {
+    // Equal String hashes. IOWorker.PendingStore.copyData and NbtIo.read
+    // each rebuild the map once before Entity.load and saveAsPassenger.
+    let bytes = |order: [i32; 16]| {
+        let mut bytes = b"\x0a\0\0".to_vec();
+        for i in order {
+            bytes.extend(b"\x03\0\x08");
+            for bit in 0..4 {
+                bytes.extend(if i & (1 << bit) == 0 { b"Aa" } else { b"BB" });
+            }
+            bytes.extend(i.to_be_bytes());
+        }
+        bytes.push(0);
+        bytes
+    };
+    let input = bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    let (payload, _) = nbt::read_saved_tag(&input, Limits::saved()).unwrap();
+    let owner = [1; 4];
+    let actor = Tag::compound([
+        ("id", string("minecraft:armor_stand")),
+        ("UUID", uuid_tag(owner)),
+        ("data", payload.value().clone()),
+    ]);
+    let mut orders = EntityData::default();
+    orders.insert(Some(owner), Arc::new(payload));
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    let save = open();
+    let resume = hold_after_terrain(&save, Chunk::empty(0, 0), vec![]);
+    save.save_entity_snapshot(
+        vec![((0, 0), vec![actor])],
+        HashMap::new(),
+        false,
+        None,
+        None,
+        &EntitySnapshot::new(orders),
+    )
+    .unwrap();
+    let read = |save: &SaveDir| {
+        let mut chunk = Chunk::empty(0, 0);
+        save.read_chunk_entities(&mut chunk);
+        chunk
+    };
+    let first = read(&save);
+    let second = read(&save);
+    drop(resume);
+    save.flush().unwrap();
+    for mut chunk in [first, second, read(&open())] {
+        let mut orders = chunk.take_entity_data();
+        let value = chunk.entities[0].get("data").unwrap();
+        let raw = orders.matching(Some(owner), Some(value), &mut 0).unwrap();
+        let mut out = Vec::new();
+        raw.write(Limits::saved(), &mut out).unwrap();
+        assert_eq!(
+            out,
+            bytes([1, 0, 8, 2, 3, 11, 13, 4, 12, 5, 9, 6, 10, 14, 7, 15])
+        );
+        let loaded = orders.take_loaded(Some(owner), value).unwrap();
+        out.clear();
+        loaded.write(Limits::saved(), &mut out).unwrap();
+        assert_eq!(
+            out,
+            bytes([12, 6, 1, 0, 8, 2, 4, 14, 10, 3, 11, 7, 15, 13, 5, 9])
+        );
+    }
+}
+
+#[test]
 fn redirected_failure_restores_old_payload_order_and_retries_the_new_order() {
     // All four values compare equal. Their maps have different collision
     // chains. The uncommitted move must keep the original and the incoming

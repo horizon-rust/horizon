@@ -5368,7 +5368,9 @@ impl SaveDir {
             .get(&(Folder::Entities, x, z))
             .map(|(_, record)| record.clone());
         let mut root = if let Some(record) = pending {
-            *data = record.entity_data();
+            // IOWorker.loadAsync reads PendingStore.copyData. The copy
+            // reinserts the keys once, as reading the file would.
+            *data = record.entity_data().copy_payloads();
             record.tag().map(|tag| (*tag).clone())
         } else {
             read_entity_record(

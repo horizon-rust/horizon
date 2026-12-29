@@ -63,7 +63,7 @@ impl TemplateOrder {
             if let Some(order) = order {
                 data.capture_tree(&tag, order);
             }
-            Some((tag, data.summoned()))
+            Some((tag, data.copy_payloads()))
         })
     }
 }

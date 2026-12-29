@@ -2156,7 +2156,7 @@ impl Game<'_> {
         }
         let from = self.mobs.len();
         let canceled = self.persist.joins_canceled;
-        let target = self.spawn_ordered_entity(tag, data.summoned());
+        let target = self.spawn_ordered_entity(tag, data.copy_payloads());
         self.native_mobs_joined(from, false);
         // A mod kept the entity out: tryAddFreshEntityWithPassengers is false.
         if self.persist.joins_canceled != canceled

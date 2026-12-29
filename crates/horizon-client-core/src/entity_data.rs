@@ -86,7 +86,9 @@ impl EntityData {
         Some(Arc::unwrap_or_clone(value).through_codec())
     }
 
-    pub fn summoned(mut self) -> Self {
+    /// CompoundTag.copy rebuilds the nested maps, including those of riders.
+    /// Keep a queued record or template unchanged when copying its payloads.
+    pub fn copy_payloads(mut self) -> Self {
         if let Some(payloads) = &mut self.0 {
             let payloads = Arc::make_mut(payloads);
             for value in payloads.by_id.values_mut().chain(&mut payloads.unnamed) {
