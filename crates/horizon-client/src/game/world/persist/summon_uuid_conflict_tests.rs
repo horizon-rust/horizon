@@ -290,6 +290,30 @@ fn crossbow_and_dispenser_rockets_draw_only_from_their_own_stream() {
 
 #[test]
 #[ignore = "daily"]
+fn editing_a_live_rocket_keeps_the_next_entity_seed() {
+    use horizon_client::{lan::playerdata::uuid_ints, random_source::repeat_seeds};
+    use horizon_core::random::RandomSource;
+
+    with_game(|game, _| {
+        repeat_seeds(0, || {
+            game.load_rocket(positioned("minecraft:firework_rocket", None), None, None);
+            assert!(game.run_command(
+                "data merge entity @e[type=minecraft:firework_rocket,limit=1] {Life:17}"
+            ));
+            let rocket = &game.rockets[0];
+            assert_eq!(rocket.life, 17);
+            assert_eq!(
+                game.persist.uuid_of(rocket.id),
+                Some(uuid_ints(0xe96869c4_48d34f4e_9f51a938_3a58c3da))
+            );
+            assert_eq!(rocket.random.clone().next_int(), 1_087_463_972);
+            assert_eq!(random_source::entity().next_int(), 24_450_717);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn thrown_and_dispensed_tridents_keep_the_shot_random() {
     use horizon_client::{
         items::ItemStack, lan::playerdata::uuid_ints, random_source::repeat_seeds,
