@@ -119,28 +119,39 @@ impl Streaming {
 }
 
 /// Where the slice starting at `done` ends in `positions`, which are sorted by
-/// ring and then column: a slice holds at least [`SLICE`] changes (unless fewer
-/// are left) and at most [`SLICE_MAX`]. It ends at a column boundary when one
-/// falls in that range, so a column's changes are lit in one call and the next
-/// slice does not load and store its sections again; only a column whose run is
-/// longer than [`SLICE_MAX`] is split.
+/// ring and then column. A slice holds up to [`SLICE_MAX`] changes and stops at
+/// a column boundary once it holds [`SLICE`] (or before a whole column that no
+/// longer fits), so a column's changes are lit in one call and the next slice
+/// does not load and store its sections again. Only a column whose own run is
+/// longer than [`SLICE_MAX`] is split, into chunks of [`SLICE_MAX`]. A column
+/// that does not fit after a short one ends the slice before it, even under
+/// [`SLICE`].
 fn slice_end(positions: &[(i32, i32, i32)], done: usize) -> usize {
     let column = |p: &(i32, i32, i32)| (p.0 >> 4, p.2 >> 4);
+    // No run past the slice's capacity can change where this slice ends.
+    let limit = positions.len().min(done + SLICE_MAX);
     let mut end = done;
-    while end < positions.len() {
+    while end < limit {
         let at = column(&positions[end]);
         let mut run_end = end + 1;
-        while run_end < positions.len() && column(&positions[run_end]) == at {
+        while run_end < limit && column(&positions[run_end]) == at {
             run_end += 1;
         }
-        if run_end - done <= SLICE_MAX {
-            end = run_end;
-            if end - done >= SLICE {
-                break;
+        // The run goes on past `limit`, so either this column alone fills the
+        // slice or it does not fit whole in what is left of it.
+        let continues =
+            run_end == limit && limit < positions.len() && column(&positions[limit]) == at;
+        if end == done {
+            if continues {
+                return limit;
             }
-        } else if end - done < SLICE {
-            return done + SLICE_MAX;
+            end = run_end;
+        } else if continues {
+            break;
         } else {
+            end = run_end;
+        }
+        if end - done >= SLICE {
             break;
         }
     }
@@ -263,38 +274,47 @@ mod tests {
         level.assert_light_follows_blocks();
     }
 
-    /// One column's changes stay in one slice when they fit in `SLICE_MAX`;
-    /// slices stay within the cap and start on column boundaries where they can.
+    /// A column's changes stay in one slice when they fit in `SLICE_MAX`; a
+    /// slice stays within the cap and ends on a column boundary, even under
+    /// `SLICE` when the next column would not fit whole.
     #[test]
     fn slices_end_at_column_boundaries_within_the_cap() {
-        // Sorted by ring and column, as `relight_within` leaves the positions:
-        // runs of 40, 5, 20, SLICE_MAX + 8 and 3 changes in columns 0..4.
-        let runs = [40usize, 5, 20, SLICE_MAX + 8, 3];
-        let positions: Vec<_> = runs
-            .iter()
-            .enumerate()
-            .flat_map(|(i, &len)| (0..len).map(move |y| (i as i32 * 16 + 3, y as i32, 5)))
-            .collect();
-        let mut bounds = Vec::new();
-        let mut start = 0;
-        while start < positions.len() {
-            let end = slice_end(&positions, start);
-            assert!(end > start && end <= positions.len());
-            bounds.push((start, end));
-            start = end;
-        }
-        assert_eq!(bounds, vec![(0, 40), (40, 104), (104, 137), (137, 140)]);
-        for (i, &(start, end)) in bounds.iter().enumerate() {
-            assert!(end - start <= SLICE_MAX);
-            if i + 1 < bounds.len() {
-                assert!(end - start >= SLICE, "slice {start}..{end} is under SLICE");
+        let bounds_for = |runs: &[usize]| {
+            // Sorted by ring and column, as `relight_within` leaves the positions.
+            let positions: Vec<_> = runs
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &len)| (0..len).map(move |y| (i as i32 * 16 + 3, y as i32, 5)))
+                .collect();
+            let mut bounds = Vec::new();
+            let mut start = 0;
+            while start < positions.len() {
+                let end = slice_end(&positions, start);
+                assert!(end > start && end <= positions.len());
+                bounds.push((start, end));
+                start = end;
             }
-            if end < positions.len() && positions[end].0 >> 4 == positions[end - 1].0 >> 4 {
-                let column = positions[end].0 >> 4;
-                let run = positions.iter().filter(|p| p.0 >> 4 == column).count();
-                assert!(run > SLICE_MAX, "split a column of {run} changes at {end}");
+            for &(start, end) in &bounds {
+                assert!(end - start <= SLICE_MAX);
+                if end < positions.len() && positions[end].0 >> 4 == positions[end - 1].0 >> 4 {
+                    let column = positions[end].0 >> 4;
+                    let run = positions.iter().filter(|p| p.0 >> 4 == column).count();
+                    assert!(run > SLICE_MAX, "split a column of {run} changes at {end}");
+                }
             }
-        }
+            bounds
+        };
+        // Runs of 40, 5, 20, SLICE_MAX + 8 and 3: the 5 and 20 ride with the
+        // 40; the 72-change column is the only one split, at the cap.
+        assert_eq!(
+            bounds_for(&[40, 5, 20, SLICE_MAX + 8, 3]),
+            vec![(0, 40), (40, 65), (65, 129), (129, 140)]
+        );
+        // A 20-change column and a 50-change one: the second does not fit
+        // after the first within the cap, so the first slice stays at the
+        // boundary at 20 (under SLICE) instead of splitting the 50.
+        assert_eq!(bounds_for(&[20, 50]), vec![(0, 20), (20, 70)]);
+        assert_eq!(bounds_for(&[5, 5, 5, 5, 5, 5, 5]), vec![(0, 35)]);
     }
 
     #[test]
