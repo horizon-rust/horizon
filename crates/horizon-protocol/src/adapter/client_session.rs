@@ -4691,6 +4691,21 @@ mod tests {
         assert_eq!(action(8), 9); // stab: 8 in 26.3, 9 in 26.4
     }
 
+    #[test]
+    fn a_26_3_clients_teleport_acceptance_keeps_its_position_and_rotation() {
+        let s = ClientSession::in_play(ServerVersion::V26_3);
+        let mut w = Writer::new();
+        w.varint(1);
+        for v in [100.5, 46.0, 100.5] {
+            w.f64(v);
+        }
+        w.f32(180.0);
+        w.f32(5.0);
+        let (id, payload) = s.serverbound(0, w.data.clone()).unwrap().unwrap();
+        assert_eq!(id, packet_ids::play::serverbound::ACCEPT_TELEPORTATION);
+        assert_eq!(payload, w.data);
+    }
+
     /// An older client follows each accepted teleport with a move to the same place; 26.3 doesn't (its
     /// accept carries the place), and two moves in one client tick are kicked as invalid movement.
     #[test]
@@ -6237,11 +6252,10 @@ mod tests {
         }
     }
 
-    /// A cushion (new in 26.3) is not spawned for an older client, but its entity data still arrives: its colour
-    /// uses serializer 43 (`DYE_COLOR`, added in 26.3), which no older client can read ("Unknown serializer type
-    /// 43" drops the connection). The value is left out; the rest of the packet goes through.
+    /// Before 26.3, even a cushion that was never spawned can receive metadata. Those clients
+    /// disconnect on serializer 43, while newer clients need it to show the cushion's colour.
     #[test]
-    fn a_dye_colour_value_never_reaches_an_older_client() {
+    fn dye_colour_reaches_clients_from_26_3_onward() {
         let data = play::Clientbound::SetEntityData(play::SetEntityData {
             id: 5,
             values: vec![
@@ -6250,16 +6264,24 @@ mod tests {
             ],
         })
         .encode();
-        for version in [
-            ServerVersion::V26_2,
-            ServerVersion::V1_21_11,
-            ServerVersion::V1_21_5,
-            ServerVersion::V1_20_6,
+        let red = &[5, 8, 43, 14, 0, 0, 0, 0xff][..];
+        let flags_only = &[5, 0, 0, 0, 0xff][..];
+        for (version, expected) in [
+            (ServerVersion::Current, red),
+            (ServerVersion::V26_4, red),
+            (ServerVersion::V26_3, red),
+            (ServerVersion::V26_2, flags_only),
+            (ServerVersion::V1_21_11, flags_only),
+            (ServerVersion::V1_21_5, flags_only),
+            (ServerVersion::V1_20_6, flags_only),
         ] {
-            let s = ClientSession::in_play(version);
-            let sent = s.clientbound(&data).unwrap().unwrap();
-            // Entity id 5, index 0 as a byte (serializer 0) set to 0, the end marker: no index 8.
-            assert!(sent.ends_with(&[5, 0, 0, 0, 0xff]), "{version:?}: {sent:?}");
+            let sent = ClientSession::in_play(version)
+                .clientbound(&data)
+                .unwrap()
+                .unwrap();
+            let mut r = Reader::new(&sent);
+            r.varint().unwrap(); // packet id
+            assert_eq!(r.rest(), expected, "{version:?}");
         }
     }
 
