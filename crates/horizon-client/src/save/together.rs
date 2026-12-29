@@ -113,11 +113,19 @@ impl Edits {
             return;
         };
         for (_, failed) in edits.range_mut(..sequence) {
-            let (mut freed, mut out) = (Vec::new(), Vec::new());
-            let mut add: Vec<_> = (failed.edit.add.iter().cloned())
-                .filter_map(|tree| without(tree, entities, &mut freed, &mut out))
-                .collect();
-            add.append(&mut freed);
+            let survivors = |trees: Vec<Tag>| {
+                let (mut freed, mut out) = (Vec::new(), Vec::new());
+                let mut add: Vec<_> = trees
+                    .into_iter()
+                    .filter_map(|tree| without(tree, entities, &mut freed, &mut out))
+                    .collect();
+                add.append(&mut freed);
+                add
+            };
+            failed
+                .data
+                .reorder_anonymous([&failed.edit.add], |[trees]| survivors(trees));
+            let add = survivors(failed.edit.add.clone());
             let remove = (failed.edit.remove.difference(entities)).copied().collect();
             failed.data = failed.data.subset(&add);
             failed.edit = Arc::new(EntityEdit { remove, add });
@@ -189,7 +197,10 @@ pub(super) fn with_edits(
         // As with a whole pending record, the reader gets one copy of
         // each queued addition. Stored entities were copied on read.
         data.extend(&added.copy_payloads());
-        edited(&[StoredEdit { stored, edit }]).remove(0).1
+        let chunk = StoredEdit { stored, edit };
+        let added = chunk.edit.added();
+        chunk.order_payloads(&mut data, &added);
+        edited_with(&[chunk], &added).remove(0).1
     });
     let payloads = data.subset(&result);
     (result, payloads)
@@ -420,8 +431,14 @@ impl Running {
                 .filter_map(|key| self.registered.chunks.get(key))
                 .flat_map(|(_, got)| got.iter().copied())
                 .collect();
-            let changes = edited(&chunks);
+            let added = added_uuids(&chunks);
+            let changes = edited_with(&chunks, &added);
             for ((key, chunk), (less, full)) in keys.into_iter().zip(chunks).zip(changes) {
+                if let Some(data) = self.snapshot.stored.get_mut(&key) {
+                    // New live objects have UUIDs. The same stored riders are
+                    // released in the loss and gain records, and on pending reads.
+                    chunk.order_payloads(data, &added);
+                }
                 // One that loses something, or whose last edit failed, is written although it reads as before: the
                 // header in memory can be ahead of the file, after a write of it failed.
                 // A supplied map can have a new traversal with equal fields.
@@ -770,11 +787,29 @@ struct StoredEdit {
     edit: EntityEdit,
 }
 
-/// The records of chunks in one file once their edits are made: each first with only the entities that are in the file
-/// already, then in full.
-fn edited(chunks: &[StoredEdit]) -> Vec<(Vec<Tag>, Vec<Tag>)> {
+impl StoredEdit {
+    fn order_payloads(&self, data: &mut EntityData, added: &HashSet<Uuid>) {
+        data.reorder_anonymous([&self.stored, &self.edit.add], |[stored, add]| {
+            let edit = EntityEdit {
+                remove: self.edit.remove.clone(),
+                add,
+            };
+            edited_with(&[StoredEdit { stored, edit }], added)
+                .remove(0)
+                .1
+        });
+    }
+}
+
+fn added_uuids(chunks: &[StoredEdit]) -> HashSet<Uuid> {
     let mut added = HashSet::new();
     (chunks.iter().flat_map(|chunk| &chunk.edit.add)).for_each(|tag| tree_uuids(tag, &mut added));
+    added
+}
+
+/// The records of chunks in one file once their edits are made: each first with only the entities that are in the file
+/// already, then in full.
+fn edited_with(chunks: &[StoredEdit], added: &HashSet<Uuid>) -> Vec<(Vec<Tag>, Vec<Tag>)> {
     let mut had = Vec::new();
     // What stays in each record, with a gap for every tree that is written again, and where that one goes.
     let kept: Vec<_> = (chunks.iter())
@@ -783,7 +818,7 @@ fn edited(chunks: &[StoredEdit]) -> Vec<(Vec<Tag>, Vec<Tag>)> {
             for tag in chunk.stored.iter().cloned() {
                 let uuid = crate::entity_nbt::uuid(&tag);
                 let tag = without(tag, &chunk.edit.remove, &mut freed, &mut had)
-                    .and_then(|tag| without(tag, &added, &mut freed, &mut had));
+                    .and_then(|tag| without(tag, added, &mut freed, &mut had));
                 if let (None, Some(uuid)) = (&tag, uuid) {
                     places.insert(uuid, kept.len());
                 }
@@ -792,7 +827,7 @@ fn edited(chunks: &[StoredEdit]) -> Vec<(Vec<Tag>, Vec<Tag>)> {
             // What rode one that is gone can be written again as well.
             let mut loose = Vec::new();
             for tag in freed {
-                let tag = without(tag, &added, &mut loose, &mut had);
+                let tag = without(tag, added, &mut loose, &mut had);
                 loose.extend(tag);
             }
             (kept, loose, places)

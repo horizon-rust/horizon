@@ -171,6 +171,54 @@ impl EntityData {
         }
     }
 
+    /// Removing a vehicle can move its anonymous riders past other trees.
+    /// Run the same UUID filter on a parallel tree of source indices. Only
+    /// that tree contains indices, never the entities admitted or written.
+    pub fn reorder_anonymous<const N: usize>(
+        &mut self,
+        sources: [&[Tag]; N],
+        filter: impl FnOnce([Vec<Tag>; N]) -> Vec<Tag>,
+    ) {
+        if !self.has_anonymous() {
+            return;
+        }
+        fn index(tree: &Tag, next: &mut i64) -> Tag {
+            let mut fields = horizon_core::nbt::Compound::new();
+            if let Some(uuid) = EntityData::id(tree) {
+                fields.insert("UUID".into(), Tag::IntArray(uuid.to_vec()));
+            } else if matches!(tree.get("data"), Some(Tag::Compound(values)) if !values.is_empty())
+            {
+                fields.insert("data".into(), Tag::Long(*next));
+                *next += 1;
+            }
+            if let Some(Tag::List(riders)) = tree.get("Passengers") {
+                fields.insert(
+                    "Passengers".into(),
+                    Tag::List(riders.iter().map(|r| index(r, next)).collect()),
+                );
+            }
+            Tag::Compound(fields)
+        }
+        fn collect(trees: &[Tag], old: &[Arc<SavedTag>], result: &mut Vec<Arc<SavedTag>>) {
+            for tree in trees {
+                if let Some(Tag::Long(slot)) = tree.get("data")
+                    && let Some(data) = old.get(*slot as usize)
+                {
+                    result.push(data.clone());
+                }
+                if let Some(Tag::List(riders)) = tree.get("Passengers") {
+                    collect(riders, old, result);
+                }
+            }
+        }
+        let mut next = 0;
+        let result =
+            filter(sources.map(|trees| trees.iter().map(|t| index(t, &mut next)).collect()));
+        let payloads = Arc::make_mut(self.0.as_mut().unwrap());
+        let old = std::mem::take(&mut payloads.unnamed);
+        collect(&result, &old, &mut payloads.unnamed);
+    }
+
     /// The common UUID-only case can share the chunk's immutable snapshot.
     /// Split anonymous inputs before loaders allocate new UUIDs for them.
     pub fn for_pending(&self, tree: &Tag, cursor: &mut usize) -> Self {

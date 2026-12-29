@@ -318,7 +318,7 @@ impl Game<'_> {
                 continue;
             }
             // Whoever rode one that is in the level already rides `vehicle` itself.
-            if let Some(rest) = self.rest_of_general_tree(&tag) {
+            if let Some(rest) = self.rest_of_general_tree(&tag, &mut child_data) {
                 log::warn!(
                     "loading the saved {kind} on a vehicle without those of it that are live"
                 );

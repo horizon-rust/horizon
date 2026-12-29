@@ -299,7 +299,7 @@ impl Game<'_> {
         if from_disk
             && !moved
             && transferred.is_none()
-            && let Some(rest) = self.rest_of_general_tree(&tag)
+            && let Some(rest) = self.rest_of_general_tree(&tag, &mut data)
         {
             log::warn!(
                 "loading the saved {kind} in chunk {key:?} without those of it that are live"
