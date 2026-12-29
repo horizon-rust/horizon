@@ -15,7 +15,7 @@ Agents say what they are. An agent's issues, comments and reviews start with "ðŸ
 Checks depend on which files a change touches.
 
 - **Harnesses.** A harness gives Horizon and Minecraft 26.4.1 the same inputs and compares the results. The [status table](https://playhorizon.dev/#parity) records the project's first audit. Passing the comparisons does not rule out other differences.
-- **Pull requests and main.** The [checks workflow](https://github.com/horizon-rust/horizon/actions/workflows/ci.yml) selects formatting, lint, test and public-tree checks. The [parity workflow](parity-workflow.md) explains when comparisons run and how the project handles changes from forks.
+- **Pull requests and main.** The [checks workflow](https://github.com/horizon-rust/horizon/actions/workflows/ci.yml) selects formatting, lint, test and public-tree checks. The [parity workflow](parity-workflow.md) explains when comparisons run. For pull requests from forks, see [how maintainers run parity checks](release-flow.md#the-parity-job).
 - **Outside contributions are checked again.** Before a contributor's pull request merges, maintainers and their agents compare what it claims with vanilla's own code, review it line by line, rewrite the weak parts, and test it in single player, on a LAN and on a dedicated server where those apply.
 - **Releases are tested first.** A release is published only after its smoke test passes (the game starts and draws a world) and while no issue is labelled `release-blocker`.
 

@@ -7,7 +7,7 @@ Two separate features are on by default in the official game.
 - The anonymous ["I'm playing" ping](#the-im-playing-ping) behind the launcher's "N playing now": it holds nothing about the player. It is on until the player turns it off, with its own switch next to the four.
 - The cosmetics service's *Show me as Horizon* (Extras › Cosmetics, on by default): a signed-in account tells the cosmetics service, at start and then every hour, that it plays Horizon, so other Horizon players see the Horizon mark beside its name. The service reports it for 3 hours, and anyone can ask it whether an account played Horizon in that window. Turning the setting off makes the service forget the account at once. It is not part of telemetry and the switches above don't cover it: see [cosmetics.md](cosmetics.md).
 
-Turning off *Show me as Horizon* stops publishing your presence. To stop the separate lookups of other players’ UUIDs, switch off *Horizon logos* (on by default) and set *Other players’ cosmetics* to *Hidden*. If it already shows *Hidden*, cycle back to it to save that choice. Without an explicit choice, owning a cosmetic changes the default to *Shown*.
+Turning off *Show me as Horizon* stops publishing your presence. To stop new lookups of other players’ UUIDs, switch off *Horizon logos* (on by default) and set *Other players’ cosmetics* to *Hidden*. If it already shows *Hidden*, cycle back to it to save that choice. Without an explicit choice, owning a cosmetic changes the default to *Shown*. Requests already in the queue can still finish or retry.
 
 ## Consent
 
