@@ -142,7 +142,9 @@ impl Game<'_> {
             self.client_level_players()
         };
         for &key in keys {
-            self.client_tick_spawner(key, &players);
+            horizon_client::spans::time("minecraft:mob_spawner", || {
+                self.client_tick_spawner(key, &players);
+            });
         }
         let entities = &self.world.block_entities;
         self.spawners.displays.retain(|k, _| {

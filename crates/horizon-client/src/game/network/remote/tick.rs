@@ -161,20 +161,23 @@ impl Game<'_> {
         // Level.tickBlockEntities: a frozen level ticks no block entities.
         // A step advances the moving pistons created by the block event once,
         // rather than finishing them during the frozen ticks between steps.
-        if running {
-            self.tick_block_entity_anims();
-            self.tick_remote_spawners();
-            self.tick_remote_songs();
-            self.client_tick_beacons();
-            self.tick_remote_potent_sulfur();
-            self.with_level(|b, level, ticks| {
-                b.client_tick_block_entities(level, ticks);
-            });
-            // Defer piston entity sweeps (player and other bodies together in
-            // ticker order) until after local travel, keeping pre-tick piston
-            // collision shapes visible during travel.
-            if self.block_ticks.piston_pushes.is_empty() {
-                self.sync_moving_pistons();
+        {
+            let _span = horizon_client::spans::guard("blockEntities");
+            if running {
+                self.tick_block_entity_anims();
+                self.tick_remote_spawners();
+                self.tick_remote_songs();
+                self.client_tick_beacons();
+                self.tick_remote_potent_sulfur();
+                self.with_level(|b, level, ticks| {
+                    b.client_tick_block_entities(level, ticks);
+                });
+                // Defer piston entity sweeps (player and other bodies together in
+                // ticker order) until after local travel, keeping pre-tick piston
+                // collision shapes visible during travel.
+                if self.block_ticks.piston_pushes.is_empty() {
+                    self.sync_moving_pistons();
+                }
             }
         }
         self.tick_hand();
