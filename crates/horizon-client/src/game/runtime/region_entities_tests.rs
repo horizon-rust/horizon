@@ -624,6 +624,38 @@ fn a_pearl_that_lands_in_another_region_takes_its_thrower_there() {
     });
 }
 
+/// A pearl linked to a connection its thrower has left since (they logged in again, in another region) takes them
+/// by their UUID.
+#[test]
+#[ignore = "daily"]
+fn a_pearl_takes_a_thrower_who_reconnected_in_another_region() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            a.lan.as_ref().unwrap().hub.publish_roster();
+            let stone = b.pack.assets.registry.default_state("minecraft:stone");
+            b.world.set(4803, 63, 4, stone.unwrap()).unwrap();
+            // Player 12, in A, threw it on connection 99.
+            hanging_pearl(&mut b, FAR + 3.5);
+            b.creatures.projectiles.update(0, |p| {
+                p.position = Vec3::new(FAR + 3.5, 64.2, 4.5);
+                p.velocity = Vec3::new(0.0, -0.5, 0.0);
+                (p.owner, p.guest) = (Some(Who::Player), Some(99));
+            });
+
+            b.tick_projectiles_now().unwrap();
+            a.run_region_tasks();
+            b.run_region_tasks();
+
+            assert!(b.creatures.projectiles.is_empty(), "the pearl is spent");
+            assert_eq!(guest_conns(&b), [12, 13]);
+            let at = b.lan.as_ref().unwrap().hub.guest(12).unwrap().position;
+            assert!((at[0] - FAR - 3.5).abs() < 1.0, "taken to {at:?}");
+        });
+    });
+}
+
 /// The saved copies of the entity with `uuid` in `chunks`, read by a save handle opened afresh
 /// on the level's folder: what a reopened world finds.
 fn saved_copies_in(game: &Game<'_>, uuid: [i32; 4], chunks: &[(i32, i32)]) -> usize {
@@ -838,6 +870,8 @@ fn held_parcel_survives_stop_region_landing_and_spent_reuse() {
             let round = a.ask_regions_to_save(true);
             assert!(round >= 1);
             b.regions.saves.saved = 0;
+            // B's stop above left round 1 asked for, and a landing writes what is asked for first.
+            b.regions.saves.due = None;
             a.mobs
                 .push(Mob::new(902, cow, Vec3::new(4.5, 64.0, 4.5), 0.0));
             a.persist.uuids.insert(902, uuid_land);
@@ -2718,4 +2752,131 @@ fn terminal_handoff_matches_a_repaired_record_with_its_own_column() {
             "cow {n}"
         );
     }
+}
+
+#[test]
+#[ignore = "daily"]
+fn failed_destination_keeps_the_moved_entity_in_the_unloaded_source() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        let source = (0, 0);
+        let destination = (32, 0);
+        let moved = [9, 7, 0, 1];
+        let other = [9, 7, 0, 2];
+        game.world.chunks.remove(&source);
+        game.world.chunks.insert(
+            destination,
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(32, 0)),
+        );
+        let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+        for (id, uuid, x) in [(998, moved, 512.5), (999, other, 0.5)] {
+            let at = Vec3::new(x, 64.0, 4.5);
+            game.mobs.push(Mob::new(id, cow.clone(), at, 0.0));
+            game.persist.uuids.insert(id, uuid);
+        }
+        let old = horizon_core::nbt::Tag::compound([
+            ("id", horizon_core::nbt::Tag::String("minecraft:cow".into())),
+            ("UUID", horizon_core::nbt::Tag::IntArray(moved.to_vec())),
+        ]);
+        game.save.save_entities(vec![(source, vec![old])]).unwrap();
+        let blocked = game.save.root.join("entities/r.1.0.mca");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(game.save_entities_with(true, true).is_err());
+        assert_eq!(saved_copies_in(game, other, &[source]), 1);
+        assert_eq!(saved_copies_in(game, moved, &[source]), 1);
+        assert!(game.save_entities_with(true, true).is_err());
+        assert_eq!(saved_copies_in(game, moved, &[source]), 1);
+        game.save.write_refused(true).unwrap();
+        assert!(game.save.flush().is_err());
+        assert_eq!(saved_copies_in(game, moved, &[source]), 1);
+        std::fs::remove_dir(blocked).unwrap();
+        game.save.write_refused(true).unwrap();
+        // The writer remembers the original I/O error even after a successful retry.
+        assert!(game.save.flush().is_err());
+        assert_eq!(saved_copies_in(game, moved, &[source]), 0);
+        assert_eq!(saved_copies_in(game, moved, &[destination]), 1);
+        assert_eq!(saved_copies_in(game, other, &[source]), 1);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_fallback_item_counts_once_when_a_terminal_save_succeeds_after_reopening() {
+    use horizon_client::{chunk::LevelShape, items::ItemStack, save::SaveDir};
+    use horizon_core::provenance::{
+        Alert, Census, Flush, Pass, Place, Policy, Sink, StackId, Transaction, Verdict,
+    };
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Saved(Mutex<Vec<(i32, i32)>>);
+
+    impl Sink for Saved {
+        fn policy(&self) -> Policy {
+            Policy::default()
+        }
+        fn reserve(&self, count: u32) -> std::ops::Range<u64> {
+            100..100 + u64::from(count)
+        }
+        fn transaction(&self, _: &Transaction<'_>) -> Verdict {
+            Verdict::Allow
+        }
+        fn census(&self, census: &Census<'_>) {
+            if let (Pass::Save, Place::EntityChunk { cx, cz, .. }) = (census.pass, census.place) {
+                for stack in census.held {
+                    if stack.id.same_id(StackId::from_raw(77)) {
+                        self.0.lock().unwrap().push((cx, cz));
+                    }
+                }
+            }
+        }
+        fn alerts(&self, _: &mut Vec<Alert>) {}
+        fn flush(&self, _: Flush) {}
+    }
+
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        let saved = Arc::new(Saved::default());
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .set_provenance(Some(saved.clone()));
+        game.save.set_provenance(true);
+        let source = (0, 0);
+        let destination = (32, 0);
+        game.world.chunks.remove(&source);
+        game.world.chunks.insert(
+            destination,
+            Arc::new(horizon_client::chunk::Chunk::empty(32, 0)),
+        );
+        let uuid = [9, 7, 0, 3];
+        let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
+        sword.stack_id = StackId::from_raw(77);
+        let at = Vec3::new(0.5, 64.0, 4.5);
+        game.dropped.push(crate::game::ItemEntity::new(
+            998,
+            sword,
+            at,
+            Vec3::ZERO,
+            0.0,
+        ));
+        game.persist.uuids.insert(998, uuid);
+        let initial = game.entity_chunks(&std::collections::HashSet::from([source]), false);
+        game.save.save_entities(initial).unwrap();
+        assert_eq!(saved_copies_in(game, uuid, &[source]), 1);
+        game.dropped.last_mut().unwrap().position.x = 512.5;
+        let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+        game.mobs.push(Mob::new(999, cow, at, 0.0));
+        let blocked = game.save.root.join("entities/r.1.0.mca");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(game.save_entities_with(false, true).is_err());
+        assert_eq!(saved_copies_in(game, uuid, &[source]), 1);
+        assert!(saved.0.lock().unwrap().is_empty());
+
+        std::fs::remove_dir(blocked).unwrap();
+        game.save = Arc::new(SaveDir::new(game.save.root.clone(), LevelShape::OVERWORLD));
+        game.save.set_provenance(true);
+        game.save_entities_with(false, true).unwrap();
+        assert_eq!(*saved.0.lock().unwrap(), [destination]);
+        assert_eq!(saved_copies_in(game, uuid, &[source, destination]), 1);
+    });
 }

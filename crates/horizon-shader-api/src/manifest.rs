@@ -226,8 +226,9 @@ pub const MAX_POST_PASSES: usize = 40;
 /// Options a pack may declare: a port of a full Iris ray-traced pack (camera and lens presets,
 /// colour grading, cloud styles) offers about 810; the pages still bound what one screen lists.
 pub const MAX_OPTIONS: usize = 1024;
-/// Settings pages a pack may declare, and the items one page may hold.
-pub const MAX_PAGES: usize = 32;
+/// Large packs group their options into over 160 small settings pages.
+pub const MAX_PAGES: usize = 256;
+/// Items one settings page may hold, including links and empty slots.
 pub const MAX_PAGE_ITEMS: usize = 64;
 /// The most GPU time a pack may declare for itself, in milliseconds.
 pub const MAX_GPU_MS: f32 = 16.0;
@@ -320,6 +321,9 @@ pub struct Manifest {
     /// `[frame] antialiasing = "engine"`: the player's TAA resolves (and upscales) the picture the last
     /// `[[post]]` pass draws, at the world's size, before the pack's tonemap (#16126 steps 6-7).
     pub engine_antialiasing: bool,
+    /// `[frame] option`: the option at whose 0 (a bool off) the pack doesn't run, by its place in
+    /// `options`. The frame is then the game's own, as with no pack picked.
+    pub runs_while: Option<usize>,
     pub options: Vec<PackOption>,
     /// How the settings page lays the options out; the first page is the one it opens on.
     /// Empty: one page with every option.
@@ -446,6 +450,9 @@ pub struct Shadow {
     /// the terrain is drawn, and entities keep vanilla's round shadows as without a map.
     #[serde(default)]
     pub entities_option: Option<String>,
+    /// Also retain the untinted translucent terrain sample for post passes.
+    #[serde(default)]
+    pub sprite: bool,
 }
 
 impl Default for Shadow {
@@ -459,6 +466,7 @@ impl Default for Shadow {
             resolution_option: None,
             distance_option: None,
             entities_option: None,
+            sprite: false,
         }
     }
 }
@@ -820,7 +828,7 @@ pub struct Stage {
     #[serde(default)]
     pub dispatch: Option<crate::kept::Dispatch>,
     /// 0.2, a compute pass only: its workgroup's size.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::kept::dimensions")]
     pub workgroup: Option<[u32; 3]>,
     /// 0.2: the `[[resource]]` names the pass reads, `x` this frame's, `x_previous` last frame's.
     #[serde(default)]
@@ -996,6 +1004,7 @@ struct RawFrame {
     fog: Option<String>,
     jitter: Option<RawJitter>,
     antialiasing: Option<String>,
+    option: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1320,77 +1329,47 @@ impl Manifest {
                 "`coverage` is a key of [material] and [entity] only".into()
             ));
         }
-        if raw
-            .sky
-            .iter()
-            .chain(&raw.material)
-            .chain(&raw.vertex)
-            .chain(&raw.weather)
-            .chain(&raw.post)
-            .chain(&raw.tonemap)
-            .chain(&raw.before_world)
-            .any(|s| s.hand.is_some())
-        {
+        let non_entity = || {
+            raw.sky
+                .iter()
+                .chain(&raw.material)
+                .chain(&raw.vertex)
+                .chain(&raw.weather)
+                .chain(&raw.post)
+                .chain(&raw.tonemap)
+                .chain(&raw.before_world)
+        };
+        if non_entity().any(|s| s.hand.is_some()) {
             return Err(err("`hand` is a key of [entity] only".into()));
         }
-        if raw
-            .sky
-            .iter()
-            .chain(&raw.material)
-            .chain(&raw.vertex)
-            .chain(&raw.weather)
-            .chain(&raw.post)
-            .chain(&raw.tonemap)
-            .chain(&raw.before_world)
-            .any(|s| s.surface.is_some())
-        {
+        if non_entity().any(|s| s.surface.is_some()) {
             return Err(err("`surface` is a key of [entity] only".into()));
         }
         let entity_surface = raw.entity.as_ref().and_then(|s| s.surface) == Some(true);
-        if raw
-            .sky
-            .iter()
-            .chain(&raw.material)
-            .chain(&raw.vertex)
-            .chain(&raw.weather)
-            .chain(&raw.post)
-            .chain(&raw.tonemap)
-            .chain(&raw.before_world)
-            .any(|s| s.entity_maps.is_some())
-        {
+        if non_entity().any(|s| s.entity_maps.is_some()) {
             return Err(err("`entity_maps` is a key of [entity] only".into()));
         }
         let entity_maps = raw.entity.as_ref().and_then(|s| s.entity_maps) == Some(true);
-        if raw
-            .sky
-            .iter()
-            .chain(&raw.vertex)
-            .chain(&raw.weather)
-            .chain(&raw.post)
-            .chain(&raw.tonemap)
-            .chain(&raw.entity)
-            .chain(&raw.before_world)
-            .any(|s| s.translucent_coverage.is_some())
-        {
+        let non_material = || {
+            raw.sky
+                .iter()
+                .chain(&raw.vertex)
+                .chain(&raw.weather)
+                .chain(&raw.post)
+                .chain(&raw.tonemap)
+                .chain(&raw.entity)
+                .chain(&raw.before_world)
+        };
+        if non_material().any(|s| s.translucent_coverage.is_some()) {
             return Err(err(
                 "`translucent_coverage` is a key of [material] only".into()
             ));
         }
-        if raw
-            .sky
-            .iter()
-            .chain(&raw.vertex)
-            .chain(&raw.weather)
-            .chain(&raw.post)
-            .chain(&raw.tonemap)
-            .chain(&raw.entity)
-            .chain(&raw.before_world)
-            .any(|s| {
-                s.surface_material.is_some()
-                    || s.surface_albedo.is_some()
-                    || s.translucent_surface.is_some()
-            })
-        {
+        if non_material().any(|s| {
+            s.surface_material.is_some()
+                || s.surface_albedo.is_some()
+                || s.translucent_surface.is_some()
+        }) {
             return Err(err(
                 "`surface_material`, `surface_albedo` and `translucent_surface` are keys of \
                  [material] only"
@@ -1596,6 +1575,13 @@ impl Manifest {
             }
             options.push(option);
         }
+        let runs_while = match raw.frame.as_ref().and_then(|f| f.option.as_ref()) {
+            None => None,
+            Some(id) => Some(
+                (options.iter().position(|o| o.id == *id))
+                    .ok_or_else(|| err(format!("frame.option: `{id}` is no option")))?,
+            ),
+        };
         // `option` names a declared option; the last `[[post]]` entry always draws the picture.
         let declared = |id: &str| options.iter().any(|o| o.id == id);
         for (i, p) in raw.post.iter().enumerate() {
@@ -2176,6 +2162,7 @@ impl Manifest {
             fog,
             jitter,
             engine_antialiasing,
+            runs_while,
             options,
             pages,
             tags: raw.tags,

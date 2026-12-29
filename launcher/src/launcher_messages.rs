@@ -50,7 +50,7 @@ impl Launcher {
     }
 
     pub(crate) fn drain(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut changed = self.disk.observe_writes(backend::version_writes());
         // A game said which shader API it serves: the packs judged by the launcher's own line
         // while it was asked are judged again.
         let answers = horizon_launcher::game_shader_api::answers();
@@ -123,7 +123,10 @@ impl Launcher {
                     self.follow_min_launcher(cx);
                 }
                 // The page reads is_prepared when drawn; `changed` redraws it.
-                Msg::Reused(_) => self.refresh_installed(),
+                Msg::Reused(_) => {
+                    self.disk.invalidate();
+                    self.refresh_installed();
+                }
                 Msg::Keychain(said) => self.keychain = said,
                 Msg::Owner(owns) => self.owner = Some(owns),
                 Msg::AccountHead(uuid, url, face, failed) => {
@@ -303,6 +306,8 @@ impl Launcher {
                     }
                     match result {
                         Ok(()) => {
+                            // A different architecture can replace the same installed tag.
+                            self.disk.invalidate();
                             if as_update.is_some()
                                 && horizon_launcher::nightly::date_of(&tag).is_some()
                             {
@@ -403,11 +408,7 @@ impl Launcher {
                     }
                     self.start_next_install();
                 }
-                // A measurement of an earlier installed list can arrive after the newer one.
-                Msg::DiskUse(disk, total) if measures(&disk, &self.disk_for) => {
-                    (self.disk, self.disk_total) = (disk, total);
-                }
-                Msg::DiskUse(..) => {}
+                Msg::DiskUse(request, rows, total) => self.disk.finish(&request, rows, total),
                 Msg::Storage(result) => self.storage_arrived(result),
                 Msg::Imported(result) => {
                     let dropped_route = self.active_build_import_route.take();
@@ -461,7 +462,7 @@ impl Launcher {
                 }
                 Msg::Held(waiting) => self.held_checked(waiting),
                 Msg::HeldStep(step) => self.held_step(step),
-                Msg::HeldUpdated(result) => self.held_updated(result),
+                Msg::HeldUpdated(result) => self.held_updated(*result),
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }
@@ -550,12 +551,22 @@ impl Launcher {
                                         self.native_mod_named(id, manifest_name)
                                     })
                                     .collect();
-                                if !named.is_empty() {
-                                    self.native_consent_build = (self.native_along.is_some())
-                                        .then(|| request.map(|(_, base, back_up)| (base, back_up)))
-                                        .flatten();
-                                    self.pending_consent =
-                                        Some(PendingConsent::build(named, home.clone()));
+                                if let Some((instance, request)) = self
+                                    .selected_instance()
+                                    .zip(request)
+                                    .filter(|(instance, request)| {
+                                        !named.is_empty() && instance.id == request.0
+                                    })
+                                {
+                                    self.pending_consent = Some(PendingConsent::build_for(
+                                        named,
+                                        home.clone(),
+                                        instance.home.clone(),
+                                        request,
+                                    ));
+                                    // The consent dialog resumes this build. Cancel and
+                                    // Escape clear its pending Play request.
+                                    self.play_after_build = wanted.clone();
                                     no_consent = true;
                                 } else if let Some(id) = self.native_for.clone() {
                                     no_consent = self.refuse_unreadable(&id, home);
@@ -587,6 +598,20 @@ impl Launcher {
                             .selected_instance()
                             .is_some_and(|i| Some(&i.id) == wanted.as_ref() && i.version == built);
                     if play_now {
+                        if self
+                            .selected_instance()
+                            .zip(built.as_deref())
+                            .is_some_and(|(i, tag)| {
+                                !native_status::trial_current(&i.home, tag)
+                                    || self.native_failed_request.as_ref().is_some_and(
+                                        |(_, _, agreed)| !agreed.current_for_retry(&i.home),
+                                    )
+                            })
+                        {
+                            self.native_error =
+                                Some(horizon_launcher::held_update::changed().into());
+                            continue;
+                        }
                         if self.pending_build_import.is_some() {
                             self.deferred_play_after_build = wanted.zip(built);
                         } else {
@@ -663,6 +688,7 @@ impl Launcher {
                     let error = result.err();
                     match job {
                         Job::Prepare => {
+                            self.disk.invalidate();
                             self.preparing = false;
                             let job = self.prepare_job.take();
                             let cancelled = job.as_ref().is_some_and(|job| job.cancelled());
@@ -748,7 +774,7 @@ impl Launcher {
                             let native_crash = status.is_some_and(backend::native_crash_exit);
                             // Any session file the game didn't read (it crashed first).
                             account::discard_unread_sessions();
-                            self.play_spawned = None;
+                            let before_frame = self.play_spawned.take().is_some();
                             // The registry update this start stopped, now that no game reads
                             // the mods folders.
                             if std::mem::take(&mut self.registry_after_exit) {
@@ -831,7 +857,7 @@ impl Launcher {
                                     .client_build
                                     .clone()
                                     .filter(|_| backend::crash_needs_prepare(&summary))
-                                    .map(|tag| (tag, run_instance));
+                                    .map(|tag| (tag, run_instance.clone()));
                                 if let Some((tag, instance)) = prepare
                                     .clone()
                                     .filter(|(tag, _)| self.auto_prepared.as_ref() != Some(tag))
@@ -841,7 +867,36 @@ impl Launcher {
                                         continue;
                                     }
                                 }
+                                // Explicit stops, renderer failures, leases and missing resources
+                                // already have their own handling. Only a failed start can be retried.
+                                let recovery = self
+                                    .instances
+                                    .list
+                                    .iter()
+                                    .find(|i| {
+                                        before_frame
+                                            && !stop_pressed
+                                            && !leases_refused
+                                            && prepare.is_none()
+                                            && error.is_some()
+                                            && Some(&i.id) == run_instance.as_ref()
+                                            && i.home == home
+                                    })
+                                    .and_then(|i| {
+                                        native_mods::Recovery::after_exit(
+                                            i,
+                                            self.client_build.as_deref()?,
+                                            status.and_then(|s| s.code()),
+                                            &self.prepare_log,
+                                        )
+                                    });
+                                if let Some(retry) = recovery.as_ref().filter(|r| r.automatic()) {
+                                    if self.retry_start(retry.clone(), false) {
+                                        continue;
+                                    }
+                                }
                                 self.crash = Some(Crash {
+                                    recovery,
                                     home,
                                     report,
                                     summary,
@@ -1115,23 +1170,8 @@ fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path
     }
 }
 
-/// Whether `disk` measured exactly the versions `installed`.
-fn measures(disk: &[(String, u64)], installed: &[String]) -> bool {
-    disk.iter().map(|(tag, _)| tag).eq(installed)
-}
-
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn a_disk_measurement_of_an_earlier_installed_list_is_dropped() {
-        let of = |tags: &[&str]| tags.iter().map(|t| (t.to_string(), 7)).collect::<Vec<_>>();
-        let installed = |tags: &[&str]| tags.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        assert!(super::measures(&of(&["a", "b"]), &installed(&["a", "b"])));
-        assert!(!super::measures(&of(&["a", "b"]), &installed(&["a"])));
-        assert!(!super::measures(&of(&["a"]), &installed(&[])));
-        assert!(super::measures(&of(&[]), &installed(&[])));
-    }
-
+pub(crate) mod tests {
     use super::*;
     use gpui::VisualContext as _;
     use std::path::Path;
@@ -1166,7 +1206,7 @@ mod tests {
 
     /// Runs one window-level status test in a child process: the launcher's homes and page
     /// environment are process-global, and the specimen page skips startup threads.
-    fn run_status_test(test: &str, marker: &str, initial_name: &str) {
+    pub(crate) fn run_status_test(test: &str, marker: &str, initial_name: &str) {
         let root = tempfile::tempdir().unwrap();
         let launcher_home = root.path().join("launcher");
         write_accounts(&launcher_home, initial_name);
@@ -1204,6 +1244,46 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[gpui::test]
+    fn reinstalling_the_same_version_retires_its_disk_measurement(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_VERSION_SIZE_REINSTALL";
+        if std::env::var_os(CHILD).is_none() {
+            run_status_test(
+                "launcher_messages::tests::reinstalling_the_same_version_retires_its_disk_measurement",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let tag = "v2026.12.10".to_owned();
+        let dir = backend::version_dir(&tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".installed"), "").unwrap();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            assert_eq!(this.installed, [tag.as_str()]);
+            let old = this.disk.request(&this.installed).unwrap();
+            this.tx
+                .send(Msg::Installed(tag.clone(), Err("download failed".into())))
+                .unwrap();
+            this.drain(window, cx);
+            assert!(this.disk.request(&this.installed).is_none());
+            this.tx.send(Msg::Installed(tag.clone(), Ok(()))).unwrap();
+            this.drain(window, cx);
+            assert_eq!(this.installed, [tag.as_str()]);
+            let new = this.disk.request(&this.installed).unwrap();
+            for (request, size) in [(new, 37), (old, 6)] {
+                this.tx
+                    .send(Msg::DiskUse(request, vec![(tag.clone(), size)], size))
+                    .unwrap();
+            }
+            this.drain(window, cx);
+            assert_eq!(this.disk.size(&tag), Some(37));
+            assert_eq!(this.disk.total, 37);
+        });
     }
 
     #[cfg(target_os = "linux")]
