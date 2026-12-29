@@ -8201,6 +8201,7 @@ fn old_chunk_search_reads_only_requested_starts_and_honours_references() {
             name: "".into(),
             tag: Tag::compound([
                 ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
+                ("status", string("minecraft:full")),
                 ("xPos", Tag::Int(at.0)),
                 ("zPos", Tag::Int(at.1)),
                 ("blending_data", Tag::Compound(Default::default())),
