@@ -778,3 +778,20 @@ fn an_interrupted_deletion_can_be_retried_after_changing_choices() {
     assert_ne!(fresh.delete_secret, old.delete_secret);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn refused_pending_deletion_does_not_suggest_reactivating_the_install() {
+    let home = temp_home("pending-refused");
+    answer_all(&home);
+    let mut pending = Consent::load(&home);
+    pending.pending_delete = std::mem::take(&mut pending.install_id);
+    pending.save(&home).unwrap();
+    let error = delete_my_data_in(&home, Some("mock".into()), |_, _, _| {
+        Err("the server refused this deletion (403): no valid delete secret is registered".into())
+    })
+    .unwrap_err();
+    assert!(error.contains("403"));
+    assert!(!error.contains("once an upload"), "{error}");
+    assert_eq!(Consent::load(&home), pending);
+    std::fs::remove_dir_all(home).unwrap();
+}
