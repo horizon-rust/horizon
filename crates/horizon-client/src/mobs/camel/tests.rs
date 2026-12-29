@@ -881,3 +881,35 @@ fn a_camel_changes_pose_only_when_the_other_pose_fits() {
     );
     assert!(ran, "vanilla data is missing");
 }
+
+/// A mod's `ridden_travel` changes what a ridden mount travels on and the way it faces.
+#[test]
+fn a_ridden_mount_travels_on_what_a_mod_answers() {
+    crate::native_client_hooks::test_hooks::install();
+    let settings = std::env::temp_dir().join(format!("horizon-ridden-{}", std::process::id()));
+    std::fs::create_dir_all(settings.join("rules_mod")).unwrap();
+    std::fs::write(settings.join("rules_mod").join("ridden"), "on").unwrap();
+    let inputs = std::sync::Arc::new(horizon_world::native_load_context::LoadInputs::new(
+        Default::default(),
+        settings,
+    ));
+    let context = horizon_world::native_load_context::LoadContext::new(
+        horizon_world::native_load_context::DataLoadOrigin::ServerDataLoad,
+        inputs,
+        [],
+    )
+    .loop_context(
+        horizon_world::native_load_context::LoopSide::Server,
+        ["rules_mod"],
+    );
+    let mut m = camel();
+    m.age = 100;
+    m.rider = Some(crate::mobs::equine::Rider {
+        forward: 1.0,
+        entity: 7,
+        ..Default::default()
+    });
+    crate::mobs::equine::ridden_step(&mut m, &context, None);
+    assert_eq!((m.ai.xxa, m.ai.zza), (7.0, -1.0));
+    assert_eq!((m.yaw, m.body_yaw, m.head_yaw), (90.0, 90.0, 90.0));
+}

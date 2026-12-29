@@ -68,6 +68,8 @@ pub struct Rider {
     /// A server's player whose own client moves the mount
     /// (`Entity.isClientAuthoritative`): here it only turns (`tickRidden`).
     pub client: bool,
+    /// The riding player's entity id, for `ridden_travel`.
+    pub entity: u32,
 }
 
 /// The coat and markings a horse's `Variant` int shows: `Horse.getVariant`
@@ -880,21 +882,51 @@ pub fn set_jump_strength(m: &mut Mob, value: f64) {
     m.extra.vector[0] = value;
     set_base(m, Attr::JumpStrength, value);
 }
+/// `ridden_travel`: a mod may change the input the mount is about to travel on and the way it
+/// faces. `before` is its yaw and pitch from before this step.
+fn ask_mods(m: &mut Mob, context: &LoopContext, before: [f32; 2]) {
+    let Some(r) = m.rider else {
+        return;
+    };
+    let mut input = [m.ai.xxa, m.ai.yya, m.ai.zza];
+    let turned = [m.yaw, m.head_pitch];
+    let mut rotation = turned;
+    crate::motion::native_ridden_travel(
+        context,
+        m.id,
+        &m.kind.id,
+        r.entity,
+        before,
+        &mut input,
+        &mut rotation,
+    );
+    if input.iter().all(|v| v.is_finite()) {
+        [m.ai.xxa, m.ai.yya, m.ai.zza] = input;
+    }
+    if rotation != turned && rotation.iter().all(|v| v.is_finite()) {
+        [m.yaw, m.head_pitch] = rotation;
+        m.body_yaw = m.yaw;
+        m.head_yaw = m.yaw;
+    }
+}
 /// The mount takes its rider's input (`getRiddenInput`, `tickRidden`).
 pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
     let Some(r) = m.rider else {
         return;
     };
+    let before = [m.yaw, m.head_pitch];
     // AbstractHorse.tickRidden: not pressing forward ends the gallop.
     if hoof_steps(m.species()) && r.forward <= 0.0 {
         m.ai.steps.gallop = 0;
     }
     // AbstractNautilus.tickRidden turns half way toward the rider.
     if super::nautilus::is_nautilus(m.species()) {
-        return super::nautilus::ridden(m, w);
+        super::nautilus::ridden(m, w);
+        return ask_mods(m, context, before);
     }
     if m.species() == Species::HappyGhast {
-        return super::happy_ghast::ridden(m);
+        super::happy_ghast::ridden(m);
+        return ask_mods(m, context, before);
     }
     // AbstractHorse.tickRidden: setRot(getRiddenRotation), then the body and
     // head turn with it. A camel that refuses to move keeps its rotation
@@ -926,6 +958,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
         m.set_speed((m.movement_speed() * factor) as f32 * boost);
         m.ai.xxa = 0.0;
         m.ai.zza = 1.0;
+        ask_mods(m, context, before);
         return;
     }
     if super::camel::is_camel(m.species()) {
@@ -945,6 +978,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
         if super::camel::refuse_to_move(m) {
             m.ai.xxa = 0.0;
             m.ai.zza = 0.0;
+            ask_mods(m, context, before);
             return;
         }
         let forward = if r.forward <= 0.0 {
@@ -960,6 +994,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
         m.set_speed(m.movement_speed() as f32 + bonus);
         m.ai.xxa = r.strafe * 0.5;
         m.ai.zza = forward;
+        ask_mods(m, context, before);
         if r.jump > 0.0 {
             let mut ev = Vec::new();
             if super::camel::dash(m, context, r.jump, &mut ev, w)
@@ -976,6 +1011,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
     if m.on_ground && r.jump == 0.0 && standing && !m.extra.stand_sliding {
         m.ai.xxa = 0.0;
         m.ai.zza = 0.0;
+        ask_mods(m, context, before);
         return;
     }
     let forward = if r.forward <= 0.0 {
@@ -987,13 +1023,14 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
     m.set_speed(speed);
     m.ai.xxa = r.strafe * 0.5;
     m.ai.zza = forward;
+    ask_mods(m, context, before);
     if m.on_ground && r.jump > 0.0 {
         // executeRidersJump: getJumpPower(amount) up, a fifth of the input
         // forward along the yaw. The jump strength, the block's jump factor
         // and Jump Boost all go into the impulse.
         let impulse = m.jump_power_with_factor(r.jump, block_jump_factor(m, w));
         m.velocity.y = f64::from(impulse);
-        if forward > 0.0 {
+        if m.ai.zza > 0.0 {
             let (s, c) = (m.yaw.to_radians().msin(), m.yaw.to_radians().mcos());
             m.velocity.x += f64::from(-0.4 * s * r.jump);
             m.velocity.z += f64::from(0.4 * c * r.jump);
