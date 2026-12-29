@@ -154,7 +154,11 @@ fn shared() -> &'static Shared {
                 state_facts("minecraft:air", false, &[]),
                 state_facts("minecraft:stone", true, &[]),
                 state_facts("minecraft:lectern", true, &[]),
-                state_facts("minecraft:red_bed", false, &[]),
+                state_facts(
+                    "minecraft:red_bed",
+                    false,
+                    &["BedBlock", "AbstractBedBlock"],
+                ),
                 state_facts("minecraft:composter", true, &[]),
                 state_facts("minecraft:farmland", true, &["FarmlandBlock"]),
                 state_facts("minecraft:wheat", false, &["CropBlock"]),
@@ -315,7 +319,17 @@ fn shared() -> &'static Shared {
             landing,
             data,
             biomes,
-            block_tags: HashMap::new(),
+            block_tags: [
+                "minecraft:villagers_can_sleep_on_bed",
+                "minecraft:villager_babies_can_jump_on_bed",
+            ]
+            .map(|tag| {
+                (
+                    tag.to_owned(),
+                    HashSet::from(["minecraft:red_bed".to_owned()]),
+                )
+            })
+            .into(),
             climbing,
             lid_openers: HashMap::new(),
             items,
@@ -355,6 +369,22 @@ impl Fixture {
     pub fn set(&mut self, x: i32, y: i32, z: i32, block: &str) {
         let state = self.shared.registry.default_state(block).unwrap();
         self.world.set(x, y, z, state).unwrap();
+    }
+
+    /// The fixture's block facts with `block` as a mod's: its id `name` and its block classes.
+    pub fn facts_as(&self, block: &str, name: &str, classes: &[&str]) -> crate::blocks::BlockFacts {
+        let state = self.shared.registry.default_state(block).unwrap();
+        let mut states = self.shared.facts.states.iter().cloned().collect::<Vec<_>>();
+        states[state.0 as usize].name = name.into();
+        states[state.0 as usize].classes = classes.iter().map(|c| Arc::from(*c)).collect();
+        crate::blocks::BlockFacts {
+            states: states.into(),
+            air: self.shared.facts.air,
+            woods: Default::default(),
+            sign_texts: Default::default(),
+            experience: Default::default(),
+            contacts: Default::default(),
+        }
     }
 
     pub fn build_cell(&mut self, cx: i32, cz: i32) {
