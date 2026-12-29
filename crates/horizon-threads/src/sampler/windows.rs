@@ -400,7 +400,14 @@ fn sample(
         };
         for _ in 0..count {
             // SAFETY: the thread is suspended and these are its registers, so its stack above sp stays put.
-            super::record_sample(state, Some(live), regs, wall, Some(wall_ran), || cpu_ns);
+            super::record_sample(
+                state,
+                Some(live),
+                regs,
+                wall,
+                Some(wall_ran),
+                || cpu_ns(),
+            );
         }
     }
     // SAFETY: suspended above.
