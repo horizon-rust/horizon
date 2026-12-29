@@ -276,6 +276,7 @@ impl Launcher {
             self.installing.as_ref().map(|(tag, _)| tag.as_str()),
             self.update_install.as_deref(),
             self.instance_install.as_deref(),
+            self.selected().map(String::as_str),
         );
         let busy_native = self.native_step.is_some()
             && self
@@ -643,7 +644,13 @@ mod tests {
             None,
             Some("nightly-2026-12-14"),
         ));
-        // Unrelated manual install of a different tag does not block the selected build.
+        // A manual install blocks Join only while it replaces the selected build.
+        assert!(install_blocks_smp(
+            Some("26.3-rc1"),
+            None,
+            None,
+            Some("26.3-rc1"),
+        ));
         assert!(!install_blocks_smp(
             Some("26.3-other"),
             None,
