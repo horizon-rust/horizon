@@ -806,7 +806,7 @@ fn unreadable_consent_preserves_an_interrupted_deletion() {
     pending.pending_delete = std::mem::take(&mut pending.install_id);
     pending.save(&home).unwrap();
     let path = Consent::path(&home);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     let retry = delete_my_data_in(&home, Some("mock".into()), |_, _, _| {
         panic!("unreadable proof")
     });
