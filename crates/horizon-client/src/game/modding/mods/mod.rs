@@ -1825,6 +1825,25 @@ fn live_switch_of(
     }
 }
 
+/// The built-in version of a mod replaces its package row. Keep warnings for
+/// that id, including dependency notices already added before a page refresh.
+pub(super) fn list_package_info(
+    info: &mut BTreeMap<String, mod_list::ModInfo>,
+    manifest: &horizon_mod_package::Manifest,
+    icon: Option<&horizon_mod_package::icon::Icon>,
+) {
+    let id = &manifest.id;
+    let mut row = mod_list::ModInfo::of(manifest, icon);
+    row.warnings = match info.get_mut(id) {
+        Some(previous) => std::mem::take(&mut previous.warnings),
+        None => mod_api::__private::registration_warnings(id)
+            .into_iter()
+            .map(|w| (w.key().to_owned(), w.args().to_vec()))
+            .collect(),
+    };
+    info.insert(id.clone(), row);
+}
+
 /// Lists the native mods installed in `dir` but not compiled into this executable, each with a
 /// row saying so.
 pub(super) fn not_built(
@@ -2001,10 +2020,7 @@ impl Game<'_> {
                     &mut content_ids,
                     &mut live_ids,
                 );
-                info.insert(
-                    m.id.clone(),
-                    mod_list::ModInfo::of(m, package.icon.as_ref()),
-                );
+                list_package_info(&mut info, m, package.icon.as_ref());
                 Installed {
                     id: m.id.clone(),
                     title: format!("{} {}", m.name, m.version),
@@ -2016,12 +2032,6 @@ impl Game<'_> {
                 }
             })
             .collect();
-        for (id, info) in &mut info {
-            info.warnings = mod_api::__private::registration_warnings(id)
-                .into_iter()
-                .map(|w| (w.key().to_owned(), w.args().to_vec()))
-                .collect();
-        }
         self.settings.mods.info = info;
         (self.mods.content_ids, self.mods.live_ids) = (content_ids, live_ids);
         if self.mods.applied.is_none() {

@@ -1675,7 +1675,7 @@ pub(super) fn list_menu_mods(
     dir: &std::path::Path,
     native: &horizon_mod_package::runtime::Runtime,
 ) {
-    use horizon_client::mod_list::{DIR, Installed, ModInfo, NATIVE_DIR, NativePage};
+    use horizon_client::mod_list::{DIR, Installed, NATIVE_DIR, NativePage};
     mods.installed.clear();
     mods.info.clear();
     for path in horizon_mod_package::find(&dir.join(DIR)) {
@@ -1683,8 +1683,7 @@ pub(super) fn list_menu_mods(
             continue;
         };
         let m = &package.manifest;
-        mods.info
-            .insert(m.id.clone(), ModInfo::of(m, package.icon.as_ref()));
+        super::mods::list_package_info(&mut mods.info, m, package.icon.as_ref());
         mods.installed.push(Installed {
             id: m.id.clone(),
             title: format!("{} {}", m.name, m.version),
@@ -1699,8 +1698,7 @@ pub(super) fn list_menu_mods(
         if !m.default_enabled {
             mods.default_off.insert(m.id.clone());
         }
-        mods.info
-            .insert(m.id.clone(), ModInfo::of(m, package.icon.as_ref()));
+        super::mods::list_package_info(&mut mods.info, m, package.icon.as_ref());
         // A mod with a native version built in is that one.
         mods.installed.retain(|row| row.id != m.id);
         mods.installed.push(Installed {
