@@ -139,7 +139,7 @@ The opening, then Play ([clip](docs/opening.webm)):
   Open folder. The Instance row shows its play time and when it was last played: every run started
   from the window or `horizon-launcher play` adds to it (`instance list` shows it too). Once
   others were played too, Home and `instance list` add the time across all instances, which keeps
-  that of deleted ones. In the version picker, choose **Latest** to follow Nightlies or pin
+  that of deleted ones. In the version picker, choose **Latest** to follow updates or pin
   an instance to a specific build to keep a world on the version it was made with.
 - **Export**: Home's Instance row has **Export…**: the selected instance (or a port) as a `.mrpack`
   (Modrinth's modpack format: resource packs the browser installed from Modrinth are listed by
