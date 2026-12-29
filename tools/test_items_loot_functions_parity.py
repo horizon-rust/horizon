@@ -250,6 +250,14 @@ def loot_tables():
               for i, (_, name, functions) in enumerate(CASES)}
     for color, name, functions in BLOCKS:
         tables[f'minecraft:blocks/{color}_wool'] = table('block', name, functions, f'parity:{color}')
+    # APPEND's [] creates one child in an empty list. An index at the end
+    # never grows a list, even when getOrCreate just created its parent.
+    tables['minecraft:blocks/dropper'] = table('block', 'stick', [
+        data('{empty:[],full:[[7]],each:[{},{}],last:[{},{}]}'),
+        fn('copy_custom_data', source={'type': 'minecraft:context', 'target': 'block_entity'},
+           ops=[{'source': 'x', 'target': path, 'op': 'append'} for path in (
+               'empty[].tail[0]', 'fresh[][0]', 'missing[0]', 'full[1]', 'each[].b[0]', 'last[-1].b[0]')]),
+    ], 'parity:append_targets')
     for mob, (name, listed) in MOB_DROPS.items():
         tables[f'minecraft:entities/{mob}'] = table(
             'entity', name, fn('copy_components', source='this', **listed), f'parity:{mob}')
@@ -263,14 +271,6 @@ def loot_tables():
             (key if i % 2 else f'minecraft:{key}'): value for key, value in predicates.items()}}},
          'entries': [{'type': 'minecraft:item', 'name': f'minecraft:{drop}'}]}
         for i, (drop, predicates) in enumerate(COMPONENT_PREDICATES.items())]}
-    # APPEND's [] creates one child in an empty list. An index at the end
-    # never grows a list, even when getOrCreate just created its parent.
-    tables['minecraft:blocks/dropper'] = table('block', 'stick', [
-        data('{empty:[],full:[[7]],each:[{},{}],last:[{},{}]}'),
-        fn('copy_custom_data', source={'type': 'minecraft:context', 'target': 'block_entity'},
-           ops=[{'source': 'x', 'target': path, 'op': 'append'} for path in (
-               'empty[].tail[0]', 'fresh[][0]', 'missing[0]', 'full[1]', 'each[].b[0]', 'last[-1].b[0]')]),
-    ], 'parity:append_targets')
     return tables
 
 
