@@ -188,9 +188,8 @@ public final class MainActivity extends Activity {
     /** Draws the bar and puts the open page in its place. */
     void show() {
         nav.removeAllViews();
-        int[] icons = {R.drawable.glass_dashboard_square_01, R.drawable.glass_puzzle,
-            R.drawable.glass_sliders_horizontal};
-        int[] names = {R.string.home, R.string.mods, R.string.settings};
+        int[] icons = {R.drawable.glass_dashboard_square_01, R.drawable.glass_puzzle};
+        int[] names = {R.string.home, R.string.mods};
         for (int i = 0; i < icons.length; i++) {
             int target = i;
             boolean on = i == page;
