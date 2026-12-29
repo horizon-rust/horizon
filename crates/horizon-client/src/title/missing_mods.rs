@@ -5,7 +5,7 @@
 //! (`Game::open_world`), since a `mod_mismatch` listener may resolve a mod first; this screen only
 //! shows what is left and records the choice.
 use super::*;
-use crate::save::level_mods::{self, MissingMod};
+use crate::save::level_mods::{self, MissingMod, Plain};
 
 #[cfg(test)]
 #[path = "missing_mods_tests.rs"]
@@ -69,6 +69,15 @@ fn has_changed(mods: &[MissingMod]) -> bool {
 fn description(mods: &[MissingMod]) -> String {
     if mods.iter().all(MissingMod::unknown) {
         return lang::get("horizon.missing_mods.unknown_description");
+    }
+    // Every mod that would lose content has a vanilla stand-in for all of it.
+    if loses_content(mods)
+        && mods
+            .iter()
+            .filter(|m| m.loses_content())
+            .all(|m| m.plain == Plain::All)
+    {
+        return lang::get("horizon.missing_mods.plain_description");
     }
     lang::get(match (loses_content(mods), has_changed(mods)) {
         (true, true) => "horizon.missing_mods.mixed_description",

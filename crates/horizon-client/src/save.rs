@@ -9365,7 +9365,12 @@ fn decode_lod_surfaces_with(
             let palette: Vec<_> = palette
                 .iter()
                 .map(|entry| {
-                    let descriptor = BlockState::from_nbt(entry).ok()?;
+                    let mut descriptor = BlockState::from_nbt(entry).ok()?;
+                    if registry.default_state(&descriptor.name).is_none()
+                        && let Some(name) = horizon_world::replaced_ids::block(&descriptor.name)
+                    {
+                        descriptor.name = name;
+                    }
                     layers.push(descriptor.name == "minecraft:snow");
                     let state = *states.entry(descriptor.clone()).or_insert_with(|| {
                         registry
