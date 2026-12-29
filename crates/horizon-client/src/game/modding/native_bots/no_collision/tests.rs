@@ -15,7 +15,7 @@ use horizon_protocol::{
 use mod_api::{EntityRef, LevelRef, WorldEpoch};
 use std::sync::Arc;
 
-fn empty_column(game: &mut Game<'_>) -> LevelRef {
+pub(super) fn empty_column(game: &mut Game<'_>) -> LevelRef {
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -195,6 +195,20 @@ fn an_invalid_box_or_unavailable_handle_never_reports_free_space() {
     });
 }
 
+pub(super) fn add_entity(id: i32, kind: i32, position: [f64; 3]) -> C {
+    C::AddEntity(play::AddEntity {
+        id,
+        uuid: id as u128,
+        kind,
+        position,
+        velocity: [0.0; 3],
+        pitch: 0,
+        yaw: 0,
+        head_yaw: 0,
+        data: 0,
+    })
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_client_checks_its_own_and_viewed_entities_in_separate_worlds() {
@@ -204,19 +218,7 @@ fn a_client_checks_its_own_and_viewed_entities_in_separate_worlds() {
     game.handle_packet(open(1, "minecraft:the_nether")).unwrap();
     let builtin = game.remote.as_ref().unwrap().builtin.clone();
     let types = builtin.get("minecraft:entity_type").unwrap();
-    let add = |name, x| {
-        C::AddEntity(play::AddEntity {
-            id: 21,
-            uuid: 21,
-            kind: types.id(name).unwrap(),
-            position: [x, 64.0, 5.5],
-            velocity: [0.0; 3],
-            pitch: 0,
-            yaw: 0,
-            head_yaw: 0,
-            data: 0,
-        })
-    };
+    let add = |name, x| add_entity(21, types.id(name).unwrap(), [x, 64.0, 5.5]);
     game.handle_packet(add("minecraft:oak_boat", 4.5)).unwrap();
     game.handle_packet(run(1, &[layered(0, 0, 0), add("minecraft:shulker", 9.5)]))
         .unwrap();

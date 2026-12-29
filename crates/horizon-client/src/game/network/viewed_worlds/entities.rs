@@ -55,7 +55,8 @@ impl ViewedEntity {
     }
 
     /// Viewed levels have no mob tick. Ease a shulker's lid lazily from the
-    /// last change. Even the full signed byte range takes fewer than 64 steps.
+    /// last change. Mth.approach moves by 0.05 until it holds the target.
+    /// Even the full -1.28 to 1.27 span settles within 64 steps.
     fn peek(&self, now: u64) -> f32 {
         let Some(Value::Byte(target)) = self.value(17) else {
             return 0.0;

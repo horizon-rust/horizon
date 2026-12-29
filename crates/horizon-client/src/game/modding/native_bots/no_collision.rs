@@ -224,5 +224,9 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
+#[path = "no_collision/parity.rs"]
+mod parity;
+
+#[cfg(test)]
 #[path = "no_collision/tests.rs"]
 mod tests;

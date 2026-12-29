@@ -556,13 +556,14 @@ fn ease_peek(m: &mut Mob) -> (f32, f32) {
 /// One client tick of the shell moving towards its synced peek byte.
 pub fn next_peek(old: f32, raw: i32) -> f32 {
     let target = raw as f32 * 0.01;
-    // `Mth.clamp(float, float, float)` tolerates `max < min` (a negative or
-    // oversized raw `Peek`), where `f32::clamp` would panic.
-    let mth_clamp = |v: f32, lo: f32, hi: f32| if v < lo { lo } else { v.min(hi) };
-    if old > target {
-        mth_clamp(old - 0.05, target, 1.0)
+    // Shulker.updatePeekAmount uses Mth.approach, which clamps the
+    // step between the current value and the target, even for signed bytes.
+    if old < target {
+        (old + 0.05).min(target)
+    } else if old > target {
+        (old - 0.05).max(target)
     } else {
-        mth_clamp(old + 0.05, 0.0, target)
+        old
     }
 }
 /// `Entity.load` on a live shell (`/data merge`): `readAdditionalSaveData`
