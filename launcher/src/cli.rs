@@ -1,5 +1,7 @@
 //! `horizon-launcher <subcommand>`: the same steps as the window, from a terminal. Every
 //! command goes through `backend`; this file only parses arguments and prints.
+// The paths are for horizon-android-launcher, which takes this file by its own path.
+#[path = "cli/progress.rs"]
 mod progress;
 use progress::{native_progress, progress};
 
@@ -575,9 +577,30 @@ enum ModsCmd {
         everything: bool,
         #[arg(long, value_enum, default_value_t = SourceArg::Modrinth)]
         source: SourceArg,
+        /// Leave out this many results: the next page starts where the last one ended
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Keep asking for the source's next page until there are this many results
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+        #[command(flatten)]
+        filters: mod_page::FilterArgs,
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
+    },
+    /// What a search can be narrowed to: categories, tags and Minecraft versions
+    Filters {
+        #[arg(long, value_enum, default_value_t = KindArg::Resource)]
+        kind: KindArg,
+        #[arg(long, value_enum, default_value_t = SourceArg::Modrinth)]
+        source: SourceArg,
+    },
+    /// One project's page: its description, pictures, links and dependencies
+    Project {
+        project: String,
+        #[arg(long, value_enum, default_value_t = SourceArg::Modrinth)]
+        source: SourceArg,
     },
     /// Say how well a Java mod runs in Horizon: its jar is downloaded (checksum checked),
     /// carried over and read; the answer is kept
@@ -691,6 +714,19 @@ enum KindArg {
     Datapack,
 }
 
+impl KindArg {
+    fn kind(self) -> horizon_launcher::browser::Kind {
+        use horizon_launcher::browser::Kind;
+        match self {
+            KindArg::Resource => Kind::ResourcePack,
+            KindArg::Modpack => Kind::Modpack,
+            KindArg::Mod => Kind::Mod,
+            KindArg::Shader => Kind::Shader,
+            KindArg::Datapack => Kind::DataPack,
+        }
+    }
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum SourceArg {
     Modrinth,
@@ -698,6 +734,23 @@ enum SourceArg {
     Curseforge,
     /// Horizon's own registry: mods, modpacks and resource packs made for Horizon, reviewed
     Horizon,
+}
+
+/// A source's results from the query's offset on: one page, or as many as `limit` takes.
+fn search_pages(
+    source: &dyn horizon_launcher::browser::Source,
+    mut query: horizon_launcher::browser::Query,
+    limit: usize,
+) -> Result<Vec<horizon_launcher::browser::Project>, String> {
+    let mut found = source.search(&query)?;
+    let mut last = found.len();
+    while last > 0 && found.len() < limit {
+        query.offset += last;
+        let page = source.search(&query)?;
+        last = page.len();
+        found.extend(page);
+    }
+    Ok(found)
 }
 
 impl SourceArg {
@@ -2641,6 +2694,13 @@ fn servers(action: ServersCmd, as_json: bool) -> Result<(), String> {
 fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
     use horizon_launcher::browser::{horizon, installed, java_instance, Kind, Query, SourceId};
     use horizon_launcher::modpacks;
+    match action {
+        ModsCmd::Filters { kind, source } => return mod_page::filters(kind, source, as_json),
+        ModsCmd::Project { project, source } => {
+            return mod_page::project(&project, source, as_json)
+        }
+        _ => {}
+    }
     // What the browser installs goes into an instance's game folder; Java mods' checks are kept
     // in the default one, shared by all.
     let instance = match &action {
@@ -2656,7 +2716,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             Some(name) => Some(instances::find(name)?),
             None => Some(instances::selected()),
         },
-        ModsCmd::Check { .. } => None,
+        ModsCmd::Check { .. } | ModsCmd::Filters { .. } | ModsCmd::Project { .. } => None,
     };
     // A Java instance gets the source's own files, for its version and loader.
     let java = instance
@@ -2730,18 +2790,20 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             kind,
             everything,
             source,
+            offset,
+            limit,
+            filters,
             ..
         } => {
-            let kind = match kind {
-                KindArg::Resource => Kind::ResourcePack,
-                KindArg::Modpack => Kind::Modpack,
-                KindArg::Mod => Kind::Mod,
-                KindArg::Shader => Kind::Shader,
-                KindArg::Datapack => Kind::DataPack,
-            };
+            let kind = kind.kind();
             if let Some(target) = &java {
                 let (source, text) = (source.get()?, text.join(" "));
-                let mut found = source.search(&target.query(&text, kind))?;
+                let mut query = Query {
+                    offset,
+                    ..target.query(&text, kind)
+                };
+                filters.apply(&mut query);
+                let mut found = search_pages(&*source, query, limit)?;
                 if source.id().named(&text).is_some() {
                     target.mark(&mut found, |p| source.versions(p));
                 }
@@ -2749,6 +2811,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     json(found.iter().map(|p| serde_json::json!({
                         "id": p.id, "slug": p.slug, "title": p.title, "summary": p.summary,
                         "author": p.author, "downloads": p.downloads, "page": p.page,
+                        "icon": p.icon, "code": (p.source == SourceId::Horizon).then(|| horizon::code(&p.id)).flatten(),
                         "license": p.license, "blocked": p.blocked,
                     })).collect());
                 }
@@ -2765,13 +2828,15 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
             let mut query = Query {
                 everything,
+                offset,
                 ..Query::new(&text.join(" "), kind)
             };
+            filters.apply(&mut query);
             let source = source.get()?;
             if let Some(i) = &instance {
                 query.for_instance(source.id(), i);
             }
-            let found = source.search(&query)?;
+            let found = search_pages(&*source, query, limit)?;
             let datapack = kind == Kind::DataPack;
             if as_json {
                 json(found.iter().map(|p| {
@@ -2779,6 +2844,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     serde_json::json!({
                         "id": p.id, "slug": p.slug, "title": p.title, "summary": p.summary,
                         "author": p.author, "downloads": p.downloads, "page": p.page,
+                        "icon": p.icon, "code": (p.source == SourceId::Horizon).then(|| horizon::code(&p.id)).flatten(),
                         "license": p.license, "support": support.label(), "reason": support.reason(),
                         "built_for": p.built_for,
                         "about": if p.source == SourceId::Horizon { horizon::trust_and_capabilities(&p.id, instance.as_ref()) } else { Vec::new() },
@@ -2826,6 +2892,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 }
             }
         }
+        ModsCmd::Filters { .. } | ModsCmd::Project { .. } => {}
         ModsCmd::Check {
             project,
             everything,
@@ -5033,10 +5100,15 @@ mod catalog_tests;
 mod native_permission_impl;
 use native_permission_impl::{github_native, native_permission, registry_consent};
 
+#[path = "cli/developer_builds.rs"]
 mod developer_builds;
 
+#[path = "cli/instance_output.rs"]
 mod instance_output;
+#[path = "cli/mod_page.rs"]
+mod mod_page;
 use instance_output::{instance_json, instance_line, total_line};
 
+#[path = "cli/settings_output.rs"]
 mod settings_output;
 use settings_output::settings_json;

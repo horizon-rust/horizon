@@ -459,7 +459,7 @@ impl Metadata {
                         "Native library {library}: mod package {} {} would compile a second provider of SDK package {} {}; the prebuilt game cannot be relinked with a different provider",
                         package.name, package.version, existing.name, existing.version
                     );
-                    if !cfg!(target_os = "linux")
+                    if !cfg!(any(target_os = "linux", target_os = "android"))
                         || existing.name != package.name
                         || existing.version != package.version
                         || package.source.as_deref() != Some(crates_io)
