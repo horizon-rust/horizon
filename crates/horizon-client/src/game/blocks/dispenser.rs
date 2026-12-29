@@ -1392,9 +1392,7 @@ impl Game<'_> {
         // and then the shot's spread come from that one.
         if item == "minecraft:firework_rocket" {
             self.launch_angled_rocket(at, &one, None, |own| {
-                let mut shot = Projectile::new(ProjectileKind::Snowball, at, None);
-                shot.shoot(own, dir, power, uncertainty);
-                shot.velocity
+                Projectile::movement_to_shoot(own, dir, power, uncertainty)
             });
             return;
         }
