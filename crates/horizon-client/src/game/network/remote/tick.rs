@@ -749,6 +749,16 @@ mod tests {
                 let types = r.builtin.registries.get("minecraft:entity_type").unwrap();
                 ["minecraft:pig", "minecraft:player"].map(|name| types.id(name).unwrap())
             };
+            // A player spawns only once the player list holds it.
+            game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                actions: 1,
+                entries: vec![play::PlayerInfo {
+                    uuid: 102,
+                    name: Some("Alex".into()),
+                    ..Default::default()
+                }],
+            }))
+            .unwrap();
             for (i, kind) in types.into_iter().enumerate() {
                 game.handle_packet(C::AddEntity(play::AddEntity {
                     id: 101 + i as i32,
