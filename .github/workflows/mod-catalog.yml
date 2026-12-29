@@ -62,8 +62,8 @@ jobs:
         id: tables
         with:
           path: ${{ env.ROOT }}/cache
-          key: mod-catalog-v2-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: mod-catalog-v2-
+          key: mod-catalog-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mod-catalog-v3-
       - name: Compare all current files
         run: bash tools/ci/nightly-mod-worker/catalog.sh "$ROOT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

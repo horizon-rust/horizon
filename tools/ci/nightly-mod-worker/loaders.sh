@@ -21,6 +21,10 @@ base=$(cat "$root/baseline")
 prepare_source candidate
 build_loader "$root/src-candidate" "$root/mirror/$head"
 cp "$root/horizon-wasm-std.wasm" "$root/mirror/$head/"
+if [[ $(cat "$root/baseline.sha") == "$(cat "$root/candidate.sha")" ]]; then
+    # The same SDK cannot introduce a regression against itself.
+    exit 0
+fi
 prepare_source baseline
 if build_loader "$root/src-baseline" "$root/mirror/$base"; then
     (cd "$root/src-baseline" && cargo run --locked -p cargo-horizon-mod -- wasm-std "$root/mirror/$base/horizon-wasm-std.wasm") ||

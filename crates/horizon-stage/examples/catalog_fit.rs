@@ -1,6 +1,12 @@
 //! Batch front end for tools/ci/mod_catalog.py. No package code executes here.
 //! Read the candidate once and each distinct guest SDK at most once.
 use horizon_mod_package::manifest::{WASM_DENIED_CALLS, WasmImports, inspect_wasm_imports};
+use horizon_mod_package::{
+    Manifest,
+    dependencies::{Overrides, resolve_manifests},
+    index::native::changes_game,
+    manifest::Side,
+};
 use mod_surface::Surface;
 use mod_surface::boundary::{Boundary, COMPATIBLE_CORES};
 use mod_surface::uses::{Fit, UsesTable, fits_batch};
@@ -60,8 +66,69 @@ fn wasm(
     Err(format!("no calls.json for {}", &sdk[..7]))
 }
 
+fn diagnosis(fit: Fit) -> Value {
+    let changes = match fit {
+        Fit::Fits => vec![],
+        Fit::DoesNotFit(changes) => changes,
+    };
+    let reasons: Vec<_> = changes
+        .iter()
+        .take(4)
+        .map(|m| {
+            format!("{m} [{}]", m.id)
+                .chars()
+                .take(256)
+                .collect::<String>()
+        })
+        .collect();
+    json!({"reason":reasons.first(),"changes":reasons,"change_count":changes.len()})
+}
+
+// Evaluate each installed set independently. A parse error in one declaration
+// cannot invalidate unrelated mods in the same batch.
+fn dependencies(rows: BTreeMap<String, Value>) -> Value {
+    let mut errors = BTreeMap::new();
+    let mut manifests = BTreeMap::new();
+    for (id, value) in &rows {
+        match serde_json::from_value::<Manifest>(value["manifest"].clone()) {
+            Ok(manifest) => {
+                manifests.insert(id.as_str(), manifest);
+            }
+            Err(_) => {
+                errors.insert(id, "invalid manifest for dependency resolution".to_string());
+            }
+        }
+    }
+    for (id, row) in &rows {
+        let Some(ids) = row["closure"].as_array() else {
+            continue;
+        };
+        let Some(installed) = ids
+            .iter()
+            .map(|name| manifests.get(name.as_str()?))
+            .collect::<Option<Vec<_>>>()
+        else {
+            errors.insert(id, "required manifest unavailable".into());
+            continue;
+        };
+        if let Err(error) = resolve_manifests(&installed, Side::Client, &Overrides::default()) {
+            errors.insert(id, error.to_string().chars().take(256).collect());
+        }
+    }
+    json!(errors)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["native"] {
+        let (manifest, cargo) = serde_json::from_reader(io::stdin())?;
+        println!("{}", json!(changes_game(&manifest, Some(&cargo)).is_some()));
+        return Ok(());
+    }
+    if args == ["dependencies"] {
+        println!("{}", dependencies(serde_json::from_reader(io::stdin())?));
+        return Ok(());
+    }
     if args == ["imports"] {
         let mut bytes = Vec::new();
         io::stdin().take(64 << 20).read_to_end(&mut bytes)?;
@@ -80,8 +147,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut boundaries = BTreeMap::new();
     for (id, row) in rows {
         let table = if let Some(path) = row["table"].as_str() {
-            match UsesTable::read(&std::fs::read(path)?) {
-                Ok(table) if !table.entries.is_empty() => Some(table),
+            match std::fs::read(path)
+                .ok()
+                .and_then(|bytes| UsesTable::read(&bytes).ok())
+            {
+                Some(table) if !table.entries.is_empty() => Some(table),
                 _ => {
                     answers.insert(id, json!({"unknown":"empty or unreadable uses.json"}));
                     continue;
@@ -116,15 +186,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &BTreeMap::new(),
     );
     for (id, fit) in native.keys().zip(fits) {
-        let reasons: Vec<_> = match fit {
-            Fit::Fits => vec![],
-            Fit::DoesNotFit(changes) => changes.iter().map(|m| format!("{m} [{}]", m.id)).collect(),
-        };
-        answers.insert(
-            id.clone(),
-            json!({"reason":reasons.first(),"changes":reasons}),
-        );
+        answers.insert(id.clone(), diagnosis(fit));
     }
     println!("{}", serde_json::to_string(&answers)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_surface::uses::{Change, Misfit};
+
+    #[test]
+    fn large_diagnoses_preserve_counts_and_bound_each_message() {
+        let changes = (0..1000)
+            .map(|i| Misfit {
+                id: format!("hook:{i}{}", "é".repeat(4096)),
+                change: Change::Removed,
+            })
+            .collect();
+        let result = diagnosis(Fit::DoesNotFit(changes));
+        assert_eq!(result["change_count"], 1000);
+        assert!(result["reason"].as_str().unwrap().contains("hook"));
+        assert_eq!(result["changes"].as_array().unwrap().len(), 4);
+        assert!(result.to_string().len() < 4096);
+    }
 }

@@ -1,7 +1,10 @@
+import argparse
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from tools.ci import confirm_catalog, mod_catalog as catalog, nightly_mod_compat as compat
@@ -34,13 +37,53 @@ class CatalogTests(unittest.TestCase):
                        url=catalog.mod_impact.REGISTRY + "/releases/download/tag/file")
             pinned = root / f"{digest}.hmod"
             package.rename(pinned)
-            catalog.metadata(row, root, root, None)
+            with patch.object(catalog, "helper", return_value=False):
+                catalog.metadata(row, root, root, None)
             pinned.unlink()
             words = catalog.metadata(row, root, root, None)["names"]
             self.assertIn("changed", words)
             self.assertNotIn("Private", words)
             self.assertNotIn("Secret", words)
             self.assertEqual(list(root.rglob("*.rs")), [])
+
+    def test_stale_and_unreadable_tables_flag_only_the_affected_mods(self):
+        projects = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, table in [("stale", json.dumps(dict(made_for="b" * 40, entries=[]))),
+                                ("damaged", "{"), ("clean", None)]:
+                with zipfile.ZipFile(root / name, "w") as archive:
+                    manifest = f'id="{name}"\nversion="1"\napi="0.2"\n'
+                    if table is not None:
+                        manifest += f'[native]\nhorizon="{"a" * 40}"'
+                        archive.writestr("Cargo.toml", "[package]")
+                        archive.writestr("uses.json", table)
+                    archive.writestr("horizon-mod.toml", manifest)
+                digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+                file = dict(sha256=digest, size=(root / name).stat().st_size,
+                            url=catalog.mod_impact.REGISTRY + "/releases/download/tag/file")
+                (root / name).rename(root / f"{digest}.hmod")
+                projects.append(dict(id=name, kind="native-mod" if table else "mod",
+                                     versions=[dict(version="1", file=file)]))
+            args = argparse.Namespace(cache=root, packages=root, tool="example", commit="a" * 40,
+                                      base=None, surface=None, calls=None, offline=True, content_api="0.2")
+            with (patch.object(catalog.mod_impact, "compare", return_value={}),
+                  patch.object(catalog, "helper", return_value={}),
+                  patch.object(catalog.subprocess, "run") as batch):
+                batch.return_value.stdout = b"{}"
+                rows = {r["id"]: r for r in catalog.scan(dict(projects=projects), args)}
+            self.assertEqual({name for name, row in rows.items() if row["flag"]}, {"stale", "damaged"})
+            self.assertIn("different native SDK", rows["stale"]["reason"])
+            self.assertIn("unreadable", rows["damaged"]["reason"])
+            self.assertEqual(rows["clean"]["status"], "fits")
+
+    def test_forced_rebuild_cannot_regress_against_itself(self):
+        same = compat.Nightly("same", "a" * 40, "26.4.1")
+        row = dict(kind="native")
+        answers = iter(["failed", "failed", "built"])
+        result, _ = confirm_catalog.confirm(row, lambda _: compat.Result("example", next(answers)), same, same)
+        self.assertEqual(result, "breaks")
+        self.assertFalse(row.get("regression"))
 
     def test_required_dependency_can_break_a_clean_table_but_a_patch_is_out_of_scope(self):
         rows = [dict(id="user", requires=["covers"], status="fits", flag=False),

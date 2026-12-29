@@ -52,12 +52,16 @@ def confirm(row, probe, baseline, candidate):
 
     first = attempt(candidate)
     if first.status == "built":
+        if row.get("dependency_error") and row["kind"] == "native":
+            return "uncertain", row["dependency_error"]
         return "works", "Wasm loaded" if row["kind"] == "wasm" else "native build includes requested id"
     if first.status != "failed":
         return "uncertain", first.diagnostic or first.status
     second = attempt(candidate)
     if second.status != "failed":
         return "uncertain", "candidate failure did not repeat"
+    if candidate.commit == baseline.commit:
+        return "breaks", f"same commit as baseline — {first.diagnostic}"
     try:
         previous = attempt(baseline)
     except compat.PROJECT_ERRORS as error:
@@ -109,7 +113,8 @@ def main():
     mirror = root / "mirror"
     baseline, candidate = [compat.Nightly.read(mirror, (root / side).read_text().strip())
                            for side in ("baseline", "candidate")]
-    report = compat.read_json(root / "scan.json")
+    # This local output has one bounded diagnosis per package, not the registry's size limit.
+    report = json.loads((root / "scan.json").read_bytes())
     data = (root / "index.json").read_bytes()
     if report["commit"] != candidate.commit or report["registry_sha256"] != hashlib.sha256(data).hexdigest():
         raise compat.AuditError("scan does not describe the staged inputs")

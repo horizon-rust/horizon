@@ -15,7 +15,7 @@ the Nightly release. Waiting for the new public releases list here would deadloc
     if: >-
       !cancelled() && needs.pick.result == 'success' && needs.build.result == 'success' &&
       needs.sdk-index.result == 'success' && needs.sign.result == 'success' &&
-      needs.pick.outputs.dry_run != 'true' && needs.mod-baseline.outputs.artifact != ''
+      needs.pick.outputs.dry_run != 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/mod-catalog.yml
@@ -24,15 +24,22 @@ the Nightly release. Waiting for the new public releases list here would deadloc
       commit: ${{ needs.pick.outputs.sha }}
 ```
 
-Add `mod-catalog` to `publish.needs` and explicitly require
+**Report only until a signed pair has completed successfully.** Initially leave `publish`
+unchanged. Check that the job staged the expected SDKs and confirmed the flagged packages.
+On a full rerun the snapshot job is skipped. Download the original `mod-baseline-index`
+artifact by name from the same run, independent of the skipped job's outputs. Never take
+a new snapshot after the public pointer might have moved. A forced rebuild of the same
+commit still gets a report and cannot introduce a regression against itself.
+
+**After that first run**, add `mod-catalog` to `publish.needs` and explicitly require
 `(needs.pick.outputs.dry_run == 'true' || needs.mod-catalog.result == 'success')` in its existing
-`if`. Retain the original baseline artifact on retries. Use the existing advisory job for dry runs.
-Once the signed pair has run end to end, retire the duplicate post-publication builds on live runs.
+`if`. Keep dry runs advisory.
+Retire the duplicate post-publication builds on live runs.
 
 * Hold a real promotion for a regression. The same package and required dependencies must build or
   load on the baseline and fail twice on the candidate. A single intervening squash PR is named when
   the history establishes one. The job reports an older failure separately.
-* Hold for an absent baseline, missing inputs or a failed check that produced no assessment.
+* Hold when there is no overall result, including a missing or expired baseline artifact.
   Inspect the failed step and retry with the same baseline. An infrastructure failure says nothing
   about a particular mod.
 * Report only static mismatches, unresolved or unavailable packages, timeouts, failures that do not
@@ -50,7 +57,8 @@ files the launcher might select can differ. The report retains the index digest 
 On a cache miss the registry offers a whole archive. Check its size and SHA-256, read members in
 place, and cache only the table, names, imports and relevant metadata by package digest. Newly
 published versions pay the download cost once. The cache also holds public SDK call descriptions.
-Only the workflow revision reads and updates this cache. Build the two Nightly loaders afterwards. The comparison timer includes reading the snapshot,
+Only the workflow revision reads and updates this cache. Build the two Nightly loaders afterwards.
+The comparison timer includes reading the snapshot,
 cache misses, the surface diff, the batch checks and dependency propagation. It excludes building
 the tools, staging SDKs and real compilation and loading.
 
@@ -59,13 +67,16 @@ the tools, staging SDKs and real compilation and loading.
   This cannot prove initialization, valid data, runtime behavior or that a world opens.
 * **Uncertain** includes Rust name scans, which can miss aliases or match unrelated names.
   Search identifiers outside comments and strings for losses since the baseline. A hit,
-  unreadable table, Wasm uncertainty or mismatch flags the package for a real check. Required
+  unreadable table, stale native SDK pin, Wasm uncertainty or mismatch flags the package for a real check.
+  Each table or name scan reports the full mismatch count and up to four examples. Required
   dependents inherit warnings. Old Wasm packages lacking tables use their actual imports.
 * **Works** means the isolated launcher selected the requested native ID on the exact candidate
   SDK, or the candidate Wasm loader included that ID in its loaded manifests. Each attempt gets
-  a fresh filesystem. Wasm runs without networking and with a 120-second compile budget because
+  a fresh filesystem. Compile published mods without network and with limits.
+  Wasm uses a 120-second compile budget because
   the containers share CPU time. Required packages are staged at their
-  current hashes. A missing dependency or ambiguous diagnostic stays uncertain.
+  current hashes. Check version ranges with the game resolver before reporting a Wasm load.
+  A missing dependency or ambiguous diagnostic stays uncertain.
 * **Breaks** gives the repeated candidate failure and the baseline outcome. The loader distinguishes
   a refused call or wire layout from missing worker inputs. The launcher's build record catches mods
   omitted even on a successful exit.

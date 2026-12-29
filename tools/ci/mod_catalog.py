@@ -16,7 +16,7 @@ import zipfile
 from tools.check_health import mask_rust
 from tools.ci import mod_impact, nightly_mod_compat as compat, published_mods
 
-CACHE_VERSION = "catalog-v2"
+CACHE_VERSION = "catalog-v3"
 
 
 def current(index):
@@ -66,6 +66,30 @@ def read_member(archive, name, limit):
     return archive.read(name)
 
 
+def table_info(archive, folder, result, native):
+    try:
+        table = read_member(archive, "uses.json", 4 << 20)
+        data = json.loads(table)
+        pin = data["made_for"]
+        if not isinstance(pin, str) or not compat.SHA.fullmatch(pin):
+            raise ValueError("invalid SDK pin")
+        if native and native["horizon"] != pin:
+            result["table_error"] = "uses.json made for a different native SDK"
+            return
+        if native and any(item["id"].startswith("game:") for item in data["entries"]):
+            result["patch"] = True
+        (folder / "uses.json").write_bytes(table)
+        result["pin"] = pin
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            RecursionError, zipfile.BadZipFile):
+        result["table_error"] = "unreadable uses.json"
+
+
+def helper(tool, mode, value):
+    return json.loads(subprocess.run([tool, mode], input=json.dumps(value).encode(), capture_output=True,
+                                     timeout=30, check=True).stdout)
+
+
 def extract(path, tool, folder):
     """Only keep comparison data. Never unpack the source tree or run a mod."""
     with zipfile.ZipFile(path) as archive:
@@ -77,21 +101,18 @@ def extract(path, tool, folder):
         wasm = "mod.wasm" in names
         kind = "native" if native else "wasm" if wasm else "content"
         result = dict(kind=kind, api=manifest["api"], id=manifest["id"], version=manifest["version"])
+        result["manifest"] = {key: manifest[key] for key in (
+            "id", "name", "version", "api", "capabilities", "native", "wasm", "dependencies",
+            "incompatible", "discouraged", "load_before") if key in manifest}
         result["requires"] = [
             name for name, spec in manifest.get("dependencies", {}).items()
             if isinstance(spec, str) or not spec.get("optional") and spec.get("side") != "server"
         ]
         if native:
-            patch = any(native.get(key) for key in ("mixin", "module", "bridge", "loop", "state"))
             cargo = tomllib.loads(read_member(archive, "Cargo.toml", 1 << 20).decode("utf-8-sig"))
-            result["patch"] = bool(patch or manifest.get("internals") or "horizon-internals" in json.dumps(cargo))
+            result["patch"] = helper(tool, "native", [manifest, cargo])
         if "uses.json" in names:
-            table = read_member(archive, "uses.json", 4 << 20)
-            data = json.loads(table)
-            result["pin"] = data["made_for"]
-            if native and any(item["id"].startswith("game:") for item in data["entries"]):
-                result["patch"] = True
-            (folder / "uses.json").write_bytes(table)
+            table_info(archive, folder, result, native)
         elif native and not result["patch"]:
             sources = [entry for entry in archive.infolist() if entry.filename.endswith(".rs")]
             if not sources or sum(entry.file_size for entry in sources) > published_mods.MAX_BYTES:
@@ -124,7 +145,7 @@ def metadata(row, cache, packages, tool):
         raise ValueError("manifest disagrees with registry")
     if "pin" in data:
         if not (dest / "uses.json").is_file():
-            raise ValueError("incomplete table cache")
+            data["table_error"] = "incomplete table cache"
         data["table"] = str(dest / "uses.json")
     return data
 
@@ -152,7 +173,7 @@ def fetch_calls(cache, sdk):
 
 
 def assess(row, status, reason, flag=False):
-    row.update(status=status, reason=reason, flag=flag)
+    row.update(status=status, reason=reason[:512], flag=flag)
 
 
 def scan(index, args):
@@ -160,6 +181,7 @@ def scan(index, args):
     changes = mod_impact.compare(args.base, args.surface)
     pending = {}
     sdks = set()
+    declarations = {}
     for row in rows:
         try:
             data = metadata(row, args.cache, args.packages, args.tool)
@@ -168,6 +190,11 @@ def scan(index, args):
             row["method"] = "table" if "table" in data else "names" if "names" in data else "manifest"
             if data.get("patch"):
                 assess(row, "patch", "changes game internals")
+                continue
+            declarations[row["id"]] = dict(manifest=data["manifest"])
+            if data.get("table_error"):
+                row["method"] = "table"
+                assess(row, "uncertain", data["table_error"], True)
             elif data["kind"] == "content":
                 if data["api"] == args.content_api:
                     assess(row, "fits", "content API matches")
@@ -176,7 +203,8 @@ def scan(index, args):
             elif "names" in data:
                 names = set(data["names"])
                 hits = [key for key in changes if re.split(r"[:.]", key)[-1] in names]
-                row["changes"] = hits
+                row["changes"] = [hit[:256] for hit in hits[:4]]
+                row["change_count"] = len(hits)
                 assess(row, "uncertain", "name scan only" + (f", possible use of {hits[0]}" if hits else ""), bool(hits))
             else:
                 if "imports" in data:
@@ -198,14 +226,39 @@ def scan(index, args):
             continue
         answer = answers[row["id"]]
         row["changes"] = answer.get("changes", [])
+        row["change_count"] = answer.get("change_count", 0)
         if reason := answer.get("unknown") or answer.get("reason"):
             assess(row, "uncertain", reason, True)
         elif row["method"] == "imports":
             assess(row, "uncertain", "Wasm imports only, no uses table", True)
         else:
             assess(row, "fits", "Wasm calls match" if row["kind"] == "wasm" else "API records match")
+    check_dependencies(rows, declarations, args.tool)
     propagate(rows)
     return rows
+
+
+def check_dependencies(rows, declarations, tool):
+    by_id = {row["id"]: row for row in rows}
+    for name, declaration in declarations.items():
+        if not by_id[name]["requires"]:
+            continue
+        closure = set()
+        todo = [name]
+        while todo:
+            dep = todo.pop()
+            if dep not in declarations:
+                break  # propagate() handles packages we cannot stage
+            if dep not in closure:
+                closure.add(dep)
+                todo.extend(by_id[dep]["requires"])
+        else:
+            declaration["closure"] = sorted(closure)
+    for name, reason in helper(tool, "dependencies", declarations).items():
+        row = by_id[name]
+        row["dependency_error"] = reason
+        if not row["flag"]:
+            assess(row, "uncertain", reason, True)
 
 
 def propagate(rows):
