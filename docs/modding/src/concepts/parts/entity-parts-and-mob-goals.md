@@ -46,8 +46,9 @@ size. Submission, classification and trimming take linear work and allocate per-
 Optional per-node type overrides are not supported: the engine supplies every classification.
 
 To choose a destination in a goal, call `cx.random_pos(RandomPos::Land, 10, 7)`.
-The mob tries positions within the horizontal and vertical search radii using its own random
-stream, home restriction and path costs. Pass a returned position to `cx.move_to(pos, speed)`
+The two radii apply to the initial horizontal and vertical samples, in blocks. A shift toward
+home or a climb out of solid blocks can put the destination beyond those radii. The mob uses its
+own random stream, home restriction and path costs. Pass the result to `cx.move_to(pos, speed)`
 to try a path. A search can return `None` and leaves any current path alone.
 `RandomPos::Default` uses the mob's navigation rules. Both `Default` and `Land` have
 `Towards` and `Away` variants. For flight, `AirTowards` takes a target, a vertical offset

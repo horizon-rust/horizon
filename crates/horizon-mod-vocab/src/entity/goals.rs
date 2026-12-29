@@ -94,6 +94,7 @@ impl GoalFlags {
     }
 }
 
+// no wire: the native goal passes this request directly to its borrowed GoalContext backend.
 /// How [`GoalContext::random_pos`] chooses a destination. Directions use
 /// the horizontal bearing from the mob to the supplied point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -269,12 +270,14 @@ impl<'a> GoalContext<'a> {
         self.inner.random()
     }
     /// Pick a position as the mob's own goals do, using its random stream,
-    /// home restriction, path costs and preferences. The two distances are
-    /// search radii in blocks. This neither starts a path nor guarantees one.
+    /// home restriction, path costs and preferences. The two radii in blocks
+    /// apply to initial samples. A shift toward home or a climb out of solid
+    /// blocks can take the result farther. This does not start a path.
     ///
     /// Returns `None` if no candidate qualifies. Negative radii, integer
-    /// overflow in the sampling range, non-finite points or angles outside
-    /// 0..=π are refused before drawing from the mob's random stream.
+    /// overflow in the sampling range, points outside the navigation coordinate
+    /// limits or angles outside 0..=π are refused before drawing from the mob's
+    /// random stream.
     pub fn random_pos(
         &mut self,
         kind: RandomPos,

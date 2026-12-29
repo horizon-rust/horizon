@@ -874,6 +874,24 @@ fn a_goal_picks_spots_with_the_mobs_random_and_navigation() {
             max_radians: f64::INFINITY,
         };
         assert_eq!(cx.random_pos(invalid_cone, 3, 0), None);
+        // Squaring either horizontal component would overflow the bearing.
+        let far = [1e200, 65.0, 1e200];
+        for kind in [
+            RandomPos::DefaultTowards {
+                target: far,
+                max_radians: 0.0,
+            },
+            RandomPos::DefaultAway(far),
+            RandomPos::LandTowards(far),
+            RandomPos::LandAway(far),
+            RandomPos::AirTowards {
+                target: far,
+                fly_height: 2,
+                max_radians: 0.0,
+            },
+        ] {
+            assert_eq!(cx.random_pos(kind, 3, 0), None);
+        }
         assert_eq!(
             cx.random_pos(RandomPos::LandAway([f64::NAN; 3]), 3, 0),
             None

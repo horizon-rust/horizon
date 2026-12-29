@@ -493,7 +493,7 @@ impl GoalCxBackend for GoalCx<'_, '_> {
     }
 
     fn random_pos(&mut self, kind: mod_api::RandomPos, h: i32, v: i32) -> Option<[f64; 3]> {
-        use super::native_mob_navigation::navigation_look_accepts as point;
+        use super::native_mob_navigation::navigation_point_accepts as point;
         use mod_api::RandomPos;
 
         // RandomPos samples nextInt(2 * radius + 1). Reject invalid requests
