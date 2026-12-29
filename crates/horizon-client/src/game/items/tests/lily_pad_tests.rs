@@ -1,4 +1,4 @@
-//! `PlaceOnWaterBlockItem.use`: the lily pad aims at the block above the block
+//! `PlaceOnFluidBlockItem.use`: the lily pad aims at the block above the block
 //! `BlockGetter.clip` meets with `ClipContext.Block.OUTLINE` and
 //! `ClipContext.Fluid.SOURCE_ONLY`, whichever shape is nearer. In a kelp cell
 //! that is the plant's outline (`GrowingPlantBlock.getShape`, a 9/16-high

@@ -231,6 +231,23 @@ impl Game<'_> {
         })
     }
 
+    /// Apply a successful `BlockItem.place` under the packet that placed it.
+    pub(super) fn predict_held_block(
+        &mut self,
+        hand: Hand,
+        stack: &ItemStack,
+        placed: &DryPlace,
+        seq: i32,
+    ) {
+        self.predict_place(placed, seq);
+        let pos = placed.0;
+        self.apply_predicted_item([pos.x, pos.y, pos.z], stack);
+        self.with_hand(hand, |g| {
+            g.consume_placed_item(&*stack.item == "minecraft:powder_snow_bucket");
+            g.swing_arm();
+        });
+    }
+
     /// MultiPlayerGameMode.useItemOn inside startPrediction, for a block item:
     /// the blocks `BlockItem.place` set at `pos` are placed on this client's
     /// level at once, so the next click of a fast bridge aims at them rather
@@ -291,6 +308,15 @@ impl Game<'_> {
         if !self.may_build() && !self.stack_can_place_on_in_adventure(stack, hit.pos) {
             return None;
         }
+        self.preview_block_placement(hit, stack)
+    }
+
+    /// `BlockItem.place` after the caller has chosen the placement target.
+    pub(super) fn preview_block_placement(
+        &mut self,
+        hit: &super::super::Hit,
+        stack: &ItemStack,
+    ) -> Option<DryPlace> {
         let ctx = horizon_world::level::PlaceContext {
             clicked_pos: horizon_core::position::BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]),
             face: horizon_core::geometry::Direction::ALL[face_direction(hit.face) as usize],
