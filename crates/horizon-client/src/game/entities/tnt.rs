@@ -1562,6 +1562,50 @@ mod tests {
         }
     }
 
+    /// `Entity.load` applies a supplied UUID after construction. The item,
+    /// another TNT, the reloaded copy and a primed block each get one stream.
+    #[test]
+    #[ignore = "daily"]
+    fn a_summoned_tnt_takes_one_entity_stream_even_with_a_saved_uuid() {
+        use horizon_client::{entity_nbt::uuid, random_source::repeat_seeds};
+
+        let mut resources = None;
+        let mut game = server_game(&mut resources).expect("set HORIZON_TEST_RESOURCES");
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.world.random.set_seed(0);
+        // 26.4.1 LegacyRandomSource and Mth.createInsecureUUID, clock omitted.
+        repeat_seeds(0, || {
+            assert!(game.run_command("summon tnt 2.5 80 7.5 {UUID:[I;0,0,0,5],fuse:400s}"));
+            assert_eq!(uuid(&game.tnt_nbt(0)), Some([0, 0, 0, 5]));
+            let command = r#"summon item 4.5 80 7.5 {Item:{id:"minecraft:diamond",count:1}}"#;
+            assert!(game.run_command(command));
+            let item = game.dropped[0].id;
+            assert_eq!(
+                game.uuid_for(item),
+                uuid_ints(0x0175169d_25cf4da4_95cb11b7_26584600)
+            );
+
+            assert!(game.run_command("summon tnt 6.5 80 7.5"));
+            let saved = game.tnt_nbt(1);
+            let generated = uuid_ints(0xd52ca999_6b4f441f_bbeae9d1_28e4f407);
+            assert_eq!(uuid(&saved), Some(generated));
+            let id = game.tnts.remove(1).id;
+            game.forget_entity(id);
+            game.load_tnt(saved, Some(generated));
+            assert_eq!(uuid(&game.tnt_nbt(1)), Some(generated));
+
+            // TntBlock.wasExploded uses the level for the launch angle
+            // and then nextInt(20) + 10, and stream five for the UUID.
+            game.spawn_primed_tnt(BlockPos::new(8, 80, 7), true, None, None);
+            assert_eq!(game.tnts[2].fuse, 19);
+            assert_eq!(
+                uuid(&game.tnt_nbt(2)),
+                Some(uuid_ints(0x8d8d7283_1ae042e6_b097bbb7_fe4607a0))
+            );
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn live_data_commands_adopt_into_the_existing_tnt() {
