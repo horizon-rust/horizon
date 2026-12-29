@@ -2148,7 +2148,10 @@ impl Game<'_> {
     }
 
     pub(super) fn os_pointer_visible(&self) -> bool {
-        self.window.is_some() && !self.captured && !self.pad.menu.os_hidden
+        self.window.is_some()
+            && (!self.options.offscreen || self.split_window)
+            && !self.captured
+            && !self.pad.menu.os_hidden
     }
 
     fn pad_show_os_pointer(&mut self, show: bool) {
