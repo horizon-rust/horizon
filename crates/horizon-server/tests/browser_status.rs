@@ -6,7 +6,7 @@ mod gateway;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gateway::Gateway;
 use horizon_platform::protocol::{
@@ -67,7 +67,10 @@ impl Browser {
         })
     }
 
-    fn query(&self, command: &str) -> Value {
+    fn with_socket<T>(
+        &self,
+        check: impl FnOnce(&mut tungstenite::WebSocket<StreamOwned<ClientConnection, TcpStream>>) -> T,
+    ) -> T {
         self.exchange(|addr, stream| {
             let mut request = format!("wss://{addr}/status")
                 .into_client_request()
@@ -76,6 +79,12 @@ impl Browser {
                 .headers_mut()
                 .insert("origin", format!("https://{addr}").parse().unwrap());
             let (mut socket, _) = tungstenite::client(request, stream).unwrap();
+            check(&mut socket)
+        })
+    }
+
+    fn query(&self, command: &str) -> Value {
+        self.with_socket(|socket| {
             socket.send(Message::text(command.to_owned())).unwrap();
             serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap()
         })
@@ -160,5 +169,55 @@ fn only_the_local_page_can_upgrade_to_websocket() {
             }
             _ => panic!("expected the gateway to refuse this origin"),
         }
+    });
+}
+
+#[test]
+fn an_expired_command_never_opens_the_status_connection() {
+    let target = listen();
+    let browser = Browser::new(&[format!("local={}", target.local_addr().unwrap().port())]);
+    let reply = browser.gateway.reply("status local", Instant::now());
+    assert!(reply.get("error").is_some());
+    target.set_nonblocking(true).unwrap();
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn a_late_command_cannot_start_a_fresh_two_second_wait() {
+    // The local TCP connection succeeds, but nobody sends a status packet.
+    let target = listen();
+    let browser = Browser::new(&[format!("quiet={}", target.local_addr().unwrap().port())]);
+    let start = Instant::now();
+    let reply = browser
+        .gateway
+        .reply("status quiet", start + Duration::from_millis(50));
+    assert!(reply.get("error").is_some());
+    // Leave ample room for the test runner and kernel timeout granularity.
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn control_frames_leave_the_command_slot_open() {
+    let browser = Browser::new(&["local=25565".into()]);
+    browser.with_socket(|socket| {
+        socket.send(Message::Ping(vec![7].into())).unwrap();
+        assert_eq!(socket.read().unwrap(), Message::Pong(vec![7].into()));
+        socket.send(Message::Pong(vec![8].into())).unwrap();
+        socket.send(Message::text("list")).unwrap();
+        let reply: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(reply, json!({"servers":["local"]}));
+        assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+    });
+}
+
+#[test]
+fn binary_data_is_never_a_command() {
+    let browser = Browser::new(&["local=25565".into()]);
+    browser.with_socket(|socket| {
+        socket.send(Message::binary(b"list".to_vec())).unwrap();
+        assert!(matches!(socket.read().unwrap(), Message::Close(_)));
     });
 }

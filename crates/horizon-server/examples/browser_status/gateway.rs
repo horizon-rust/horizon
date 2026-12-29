@@ -64,7 +64,7 @@ impl Gateway {
         })
     }
 
-    fn reply(&self, command: &str) -> Value {
+    pub(super) fn reply(&self, command: &str, _deadline: Instant) -> Value {
         if command == "list" {
             return json!({"servers": self.ports.keys().collect::<Vec<_>>()});
         }
@@ -82,10 +82,8 @@ impl Gateway {
 
     pub fn serve(&self, tcp: TcpStream) -> Result<()> {
         let host = tcp.local_addr()?.to_string();
-        let peer = Peer {
-            tcp,
-            deadline: Instant::now() + Duration::from_secs(6),
-        };
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let peer = Peer { tcp, deadline };
         let mut tls = StreamOwned::new(ServerConnection::new(self.tls.clone())?, peer);
         let request = read_request(&mut tls)?;
         let exact = |name: &str, value: &str| {
@@ -106,7 +104,7 @@ impl Gateway {
                     .max_message_size(Some(128));
                 let mut ws = WebSocket::from_raw_socket(&mut tls, Role::Server, Some(config));
                 if let Message::Text(command) = ws.read()? {
-                    ws.send(Message::text(self.reply(&command).to_string()))?;
+                    ws.send(Message::text(self.reply(&command, deadline).to_string()))?;
                 }
                 ws.close(None)?;
                 tls.conn.send_close_notify();
