@@ -92,6 +92,8 @@ members = [
     "crates/horizon-port-pack-cli",
     "crates/horizon-shaders",
     "ios/rust/horizon-ios",
+    "android/rust/horizon-android",
+    "android/rust/horizon-android-setup",
     "crates/horizon-optifine",
     "crates/horizon-polytone",
     "crates/horizon-shader-api",
