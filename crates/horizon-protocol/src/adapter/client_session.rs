@@ -516,7 +516,10 @@ impl ClientSession {
             {
                 synced::core_pack_up(self.version, &payload)?
             }
-            (State::Play, sb::ACCEPT_TELEPORTATION) => {
+            // From 26.3 the accept already includes the position and rotation, with no move echo.
+            (State::Play, sb::ACCEPT_TELEPORTATION)
+                if self.version.at_most(ServerVersion::V26_2) =>
+            {
                 let accept = self.accept_teleport(&payload)?;
                 // 1.21.2/1.21.3 sent the echo before the accept (echo_before_accept).
                 if self.version != ServerVersion::V1_21_3 {
@@ -990,7 +993,9 @@ impl ClientSession {
             w.bytes(&world::swing(payload)?);
             return Ok(Some(w.data));
         }
-        if (state, id) == (State::Play, packet_ids::play::clientbound::PLAYER_POSITION) {
+        if (state, id) == (State::Play, packet_ids::play::clientbound::PLAYER_POSITION)
+            && self.version.at_most(ServerVersion::V26_2)
+        {
             self.teleporting(payload)?;
         }
         if (state, id) == (State::Play, packet_ids::play::clientbound::SET_HELD_SLOT) {
@@ -1945,7 +1950,7 @@ fn down(
     if let play::Clientbound::UpdateTags(t) = &mut p {
         tags(&mut t.registries);
     }
-    Ok(match renumber(ids, &mut p) {
+    Ok(match renumber(version, ids, &mut p) {
         Some(()) => Sent::Rewritten(encode_down(ids, &p)),
         None => Sent::Dropped,
     })
@@ -1953,7 +1958,7 @@ fn down(
 
 /// The plain registry ids in a decoded play packet, renumbered for the older client: `None` when it names
 /// something the client has nothing to show for.
-fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
+fn renumber(version: ServerVersion, ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
     let sound = |sound: &mut (i32, Option<(String, Option<f32>)>)| match sound.1 {
         // An inline sound is named, not numbered.
         Some(_) => Some(()),
@@ -2046,8 +2051,12 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             Some(())
         }
         play::Clientbound::SetEntityData(d) => {
-            d.values
-                .retain_mut(|(_, kind, value)| entity_value(ids, *kind, value));
+            // Even when the cushion was never spawned, its metadata can still arrive.
+            // Clients before 26.3 disconnect on the unknown DYE_COLOR serializer (43).
+            let dye_colour = !version.at_most(ServerVersion::V26_2);
+            d.values.retain_mut(|(_, kind, value)| {
+                (*kind != serializer::DYE_COLOR || dye_colour) && entity_value(ids, *kind, value)
+            });
             Some(())
         }
         // A recipe showing an item the client lacks (and has no stand-in for) is left out: written, it would
@@ -2130,9 +2139,6 @@ fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
         None => false,
     };
     match value {
-        // DYE_COLOR (43) came with 26.3 and only the cushion (also new in 26.3, never spawned for an older
-        // client) uses it: no older client can read it ("Unknown serializer type 43" drops the connection).
-        _ if kind == serializer::DYE_COLOR => false,
         Value::Id(id)
             if matches!(
                 kind,
