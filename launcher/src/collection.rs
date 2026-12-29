@@ -25,8 +25,12 @@ pub(crate) struct Collection {
 
 impl Collection {
     pub fn load() -> Self {
+        Self::with_consent(telemetry::consent())
+    }
+
+    fn with_consent(consent: Consent) -> Self {
         Self {
-            consent: telemetry::consent(),
+            consent,
             body_scroll: Scrollbar::default(),
             json_scroll: Scrollbar::default(),
             welcome_scroll: Scrollbar::default(),
@@ -36,6 +40,18 @@ impl Collection {
             note: None,
             confirm_delete: false,
             sent_open: Vec::new(),
+        }
+    }
+    fn asking(&self) -> bool {
+        self.consent.needs_asking()
+    }
+
+    fn record_answer(&mut self, result: Result<Consent, String>) {
+        match result {
+            Ok(consent) => self.consent = consent,
+            Err(e) => {
+                self.note = Some(trf("Could not save your choice: {error}", &[("error", &e)]))
+            }
         }
     }
 }
@@ -135,17 +151,11 @@ impl Launcher {
 
     /// Whether the question covers the window: not answered for this consent version.
     pub(crate) fn asking_consent(&self) -> bool {
-        self.collection.consent.needs_asking()
+        self.collection.asking()
     }
 
     fn answer_consent(&mut self, choices: Choices) {
-        match telemetry::answer(choices) {
-            Ok(consent) => self.collection.consent = consent,
-            Err(e) => {
-                self.collection.note =
-                    Some(trf("Could not save your choice: {error}", &[("error", &e)]))
-            }
-        }
+        self.collection.record_answer(telemetry::answer(choices));
         // The question and Settings say what the "I'm playing" ping holds, beside the switches.
         if !self.settings.ping_notice_seen {
             self.settings.ping_notice_seen = true;
@@ -479,5 +489,20 @@ impl Launcher {
                     .as_ref()
                     .map(|v| json_view(v, &t, &self.collection.json_scroll)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_first_answer_dismisses_the_prompt_without_enabling_reports() {
+        let mut collection = Collection::with_consent(Consent::default());
+        assert!(collection.asking());
+        collection.record_answer(Err("unreadable consent".into()));
+        assert!(!collection.asking());
+        assert!(!collection.consent.allows(DataKind::Crash));
+        assert!(collection.note.is_some());
     }
 }
