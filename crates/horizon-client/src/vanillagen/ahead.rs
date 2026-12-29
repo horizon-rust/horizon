@@ -13,7 +13,7 @@ use horizon_world::worldgen::generator::{
     GeneratorData, GeneratorError, GeneratorWorker, OverworldGenerator, ProtoChunk,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
@@ -169,6 +169,8 @@ struct State {
     /// The chunks still to make, nearest to the origin first.
     queue: VecDeque<(i32, i32)>,
     slots: HashMap<(i32, i32), Slot>,
+    /// The chunks asked for before the queue was there: their callers make them.
+    asked: HashSet<(i32, i32)>,
     /// A chunk was handed out: a player is there.
     taken: bool,
     /// Nobody needs them any more.
@@ -205,6 +207,7 @@ impl Ahead {
                 search: Search::Waiting,
                 queue: VecDeque::new(),
                 slots: HashMap::new(),
+                asked: HashSet::new(),
                 taken: false,
                 ended: false,
             }),
@@ -240,7 +243,11 @@ impl Ahead {
             return Some(chunk);
         }
         // The caller makes it.
-        state.queue.retain(|&at| at != key);
+        if state.search == Search::Done {
+            state.queue.retain(|&at| at != key);
+        } else {
+            state.asked.insert(key);
+        }
         None
     }
     /// The workers have nothing to do: if a player's view is loaded, nobody needs the rest.
@@ -286,6 +293,7 @@ impl Ahead {
             state.search = Search::Done;
         }
         state.queue = VecDeque::new();
+        state.asked = HashSet::new();
         state.slots.retain(|_, slot| matches!(slot, Slot::Making));
     }
 }
@@ -331,10 +339,12 @@ impl Source for Jobs {
         if search {
             let origin = self.origin();
             let mut state = lock(&self.state);
+            let asked = std::mem::take(&mut state.asked);
             if let Ok(origin) = origin
                 && !state.ended
             {
                 state.queue = around(*origin, self.radius);
+                state.queue.retain(|at| !asked.contains(at));
             }
             state.search = Search::Done;
             drop(state);
