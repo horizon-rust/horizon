@@ -512,6 +512,46 @@ pub(super) fn streaming(save: Arc<SaveDir>) -> crate::streaming::Streaming {
     streaming
 }
 
+#[test]
+fn loaded_columns_share_uniform_sections_without_relighting() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = Arc::new(SaveDir::new(
+        dir.path().to_path_buf(),
+        LevelShape::OVERWORLD,
+    ));
+    assert!(save.tables.set(Arc::new(tables())).is_ok());
+    let chunks = [0, 1].map(|x| {
+        let mut chunk = Chunk::empty(x, 0);
+        chunk.lit = true;
+        Arc::make_mut(&mut chunk.sections[0]).light = Light::Uniform(0x20);
+        Arc::new(chunk)
+    });
+    save.save(&chunks, registry(), biomes()).unwrap();
+
+    let mut world = crate::world::World::new(BlockStateId(0), 0);
+    let mut streaming = streaming(save);
+    for x in [0, 1] {
+        assert!(streaming.set_forced_loaded(&mut world, x, 0, true));
+        let chunk = &world.chunks[&(x, 0)];
+        assert!(chunk.light_loaded);
+        assert_eq!(chunk.sections[0].light(0), 0x20);
+        assert_eq!(chunk.sections[1].light(0), 0xF0);
+        let mut census = crate::chunk::ColumnCensus::default();
+        chunk.census(&mut census, &mut Default::default());
+        assert_eq!(census.unique_sections, 2);
+    }
+
+    // A tentative write and its rollback must leave the other air sections
+    // and a snapshot taken between the two writes alone.
+    assert!(world.set_stored(0, 64, 0, BlockStateId(1)));
+    assert_eq!(world.block(0, 80, 0), BlockStateId(0));
+    assert_eq!(world.block(16, 64, 0), BlockStateId(0));
+    let snapshot = Arc::clone(&world.chunks[&(0, 0)]);
+    assert!(world.set_stored(0, 64, 0, BlockStateId(0)));
+    assert_eq!(world.block(0, 64, 0), BlockStateId(0));
+    assert_eq!(snapshot.get(0, 64, 0), 1);
+}
+
 /// The chunks a pregeneration is past reach the generator of a saved world.
 #[test]
 fn a_saved_world_forgets_what_its_generator_keeps() {
@@ -648,6 +688,7 @@ fn a_generated_chunk_takes_the_entities_saved_in_it_once() {
             entities: Vec::new(),
             noise_biomes: None,
             retrogen: None,
+            terrain_pending: false,
         }],
         registry(),
         biomes(),
@@ -1682,7 +1723,11 @@ fn a_records_bytes_are_its_tag() {
         let record = Record::Chunk(Arc::new(chunk), Arc::new(encoding), None);
         let tag = record.tag().unwrap();
         let limits = Limits::saved();
-        let bytes = |limits| record.with_bytes(limits, |bytes| Ok(bytes.to_vec()));
+        let bytes = |limits| {
+            record.with_bytes(limits, crate::save::Folder::Region, |bytes| {
+                Ok(bytes.to_vec())
+            })
+        };
         let written = bytes(limits).unwrap().unwrap();
         assert_eq!(nbt::read_named(&written, limits).unwrap().0, *tag);
         let whole = nbt::write_named(&tag, limits).unwrap();
