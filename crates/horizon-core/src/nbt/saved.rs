@@ -224,6 +224,31 @@ impl SavedOrder {
         order
     }
 
+    /// CompoundTag.copy on a freshly constructed record. Reinsert fields in
+    /// the order the source would write them, including inside list elements.
+    /// Only the history changes, so the caller can keep the original values.
+    pub fn copied_from(value: &Tag, source: &dyn WriteOrder) -> Self {
+        let child = |value: &Tag, order: Option<&dyn WriteOrder>| match order {
+            Some(order) => Self::copied_from(value, order),
+            None => Self::from_value(value),
+        };
+        let mut copy = Self::default();
+        match value {
+            Tag::Compound(fields) => {
+                for (key, value) in source.entries(fields) {
+                    copy.field_read(key, child(value, source.field(key)));
+                }
+            }
+            Tag::List(items) => {
+                for (i, value) in items.iter().enumerate() {
+                    copy.element_read(i, child(value, source.element(i)));
+                }
+            }
+            _ => {}
+        }
+        copy
+    }
+
     /// CompoundTag.copy and ListTag.copy. The values themselves do not change.
     fn copied(&self) -> Self {
         let mut copy = Self::default();

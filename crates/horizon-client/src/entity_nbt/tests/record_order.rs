@@ -8,6 +8,8 @@ use horizon_core::{
 };
 use horizon_world::region::RegionFile;
 
+mod template;
+
 // Key streams from 26.4.1 CompoundTag.write, with fields put by Entity,
 // LivingEntity and each subclass. Inspect the decompressed bytes in the file before
 // reading into a map, which would itself reorder the fields.

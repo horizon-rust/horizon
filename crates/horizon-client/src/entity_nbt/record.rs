@@ -9,6 +9,9 @@ use horizon_core::{
 };
 use std::cmp::Ordering;
 
+mod template;
+pub use template::TemplateOrder;
+
 /// Java String compares the original UTF-16 units, including unpaired surrogates.
 #[derive(PartialEq, Eq)]
 struct Key<'a>(&'a JavaString);

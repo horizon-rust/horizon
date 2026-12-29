@@ -5,6 +5,7 @@
 use super::Game;
 use horizon_client::{
     containers::BlockEntity,
+    entity_nbt::TemplateOrder,
     gizmos::{Gizmos, InvisibleBlock},
     save,
     structure_block::{
@@ -33,6 +34,7 @@ type Pos = (i32, i32, i32);
 pub(super) struct TemplateEntry {
     pub(super) tag: Tag,
     pub(super) author: String,
+    order: TemplateOrder,
 }
 
 /// `StructureTemplate.size` of a template's tree.
@@ -302,10 +304,13 @@ impl Game<'_> {
             self.structure_templates.clear();
         }
         if !self.structure_templates.contains_key(name) {
-            let loaded = self.read_template_tag(name).map(|tag| TemplateEntry {
-                tag,
-                author: "?".to_owned(),
-            });
+            let loaded = self
+                .read_template_tag(name)
+                .map(|(tag, entities)| TemplateEntry {
+                    order: TemplateOrder::loaded(&tag, &entities),
+                    tag,
+                    author: "?".to_owned(),
+                });
             self.structure_templates.insert(name.to_owned(), loaded);
         }
         self.structure_templates.get(name)?.as_ref()
@@ -331,7 +336,7 @@ impl Game<'_> {
         size: [i32; 3],
         include_entities: bool,
         ignore_air: bool,
-    ) -> Tag {
+    ) -> (Tag, TemplateOrder) {
         let registry = self.pack.assets.registry;
         let void = registry.default_state("minecraft:structure_void");
         let air = ignore_air
@@ -367,25 +372,32 @@ impl Game<'_> {
                 }
             }
         }
+        let mut order = TemplateOrder::default();
         let entities = if include_entities {
-            self.template_entities(origin, size)
+            self.template_entities(origin, size, &mut order)
         } else {
             Vec::new()
         };
         let transforms = self.state_transforms().expect("structure block table");
-        save_nbt(
+        let tag = save_nbt(
             registry,
             transforms,
             size,
             blocks,
             &entities,
             horizon_world::WORLD_DATA_VERSION,
-        )
+        );
+        (tag, order)
     }
 
     /// `StructureTemplate.fillEntityList`: the entities inside the box, at
     /// positions relative to its minimum corner.
-    fn template_entities(&mut self, origin: [i32; 3], size: [i32; 3]) -> Vec<EntityInfo> {
+    fn template_entities(
+        &mut self,
+        origin: [i32; 3],
+        size: [i32; 3],
+        order: &mut TemplateOrder,
+    ) -> Vec<EntityInfo> {
         let min = origin.map(f64::from);
         let max = [0, 1, 2].map(|i| min[i] + f64::from(size[i]));
         // Entities are kept by stored chunk; the box's position filter below stays as it was.
@@ -396,8 +408,22 @@ impl Game<'_> {
             })
             .map(|(cx, cz)| alias.chunk(cx, cz))
             .collect();
+        let trees = self.entity_chunks(&chunks, false);
+        let data = self.persist.custom_snapshot();
         let mut out = Vec::new();
-        for (_, tags) in self.entity_chunks(&chunks, false) {
+        let mut add = |at: [f64; 3], tag: Tag| {
+            order.capture(&tag, &data);
+            let Tag::Compound(nbt) = tag else {
+                unreachable!()
+            };
+            let pos = [0, 1, 2].map(|i| at[i] - min[i]);
+            out.push(EntityInfo {
+                pos,
+                block_pos: pos.map(|v| v.floor() as i32),
+                nbt,
+            });
+        };
+        for (_, tags) in trees {
             for tag in tags {
                 let Some(Tag::List(pos)) = tag.get("Pos") else {
                     continue;
@@ -412,17 +438,28 @@ impl Game<'_> {
                 if coords.len() != 3 || (0..3).any(|i| coords[i] < min[i] || coords[i] >= max[i]) {
                     continue;
                 }
-                let Tag::Compound(mut nbt) = tag else {
-                    continue;
-                };
-                let relative = [0, 1, 2].map(|i| coords[i] - min[i]);
-                let block_pos = relative.map(|v| v.floor() as i32);
-                nbt.remove(&"UUID".into());
-                out.push(EntityInfo {
-                    pos: relative,
-                    block_pos,
-                    nbt,
-                });
+                // The UUID is part of the template. placed_entity removes
+                // it from the placement copy so each spawn gets a new one.
+                add([coords[0], coords[1], coords[2]], tag);
+            }
+        }
+        // Entity.save returns false for a rider. fillEntityList still adds
+        // its empty output, independently of the vehicle's nested record.
+        if let Some(entities) = self
+            .level(self.dim.id())
+            .and_then(|level| self.level_entities_in(level, min, max))
+        {
+            for entity in entities {
+                if self.save_vehicle_of(entity.id()).is_some()
+                    && let Some(target) = self.level_entity(entity.id() as i32)
+                    && !matches!(
+                        target,
+                        super::commands::Target::Player | super::commands::Target::Guest(_)
+                    )
+                    && let Some(at) = self.target_position(target)
+                {
+                    add(at, Tag::Compound(Compound::new()));
+                }
             }
         }
         out
@@ -463,22 +500,25 @@ impl Game<'_> {
         ignore_air: bool,
     ) -> bool {
         let existing = self.template_entry(name);
-        let tag = if size.iter().all(|s| *s >= 1) {
+        let (tag, order) = if size.iter().all(|s| *s >= 1) {
             self.template_from_world(origin, size, !ignore_entities, ignore_air)
         } else {
             existing.map_or_else(
                 || {
                     let transforms = self.state_transforms().expect("structure block table");
-                    save_nbt(
-                        self.pack.assets.registry,
-                        transforms,
-                        [0; 3],
-                        Vec::new(),
-                        &[],
-                        horizon_world::WORLD_DATA_VERSION,
+                    (
+                        save_nbt(
+                            self.pack.assets.registry,
+                            transforms,
+                            [0; 3],
+                            Vec::new(),
+                            &[],
+                            horizon_world::WORLD_DATA_VERSION,
+                        ),
+                        TemplateOrder::default(),
                     )
                 },
-                |e| e.tag,
+                |e| (e.tag, e.order),
             )
         };
         // One too large to be read again is not saved, nor kept.
@@ -486,7 +526,7 @@ impl Game<'_> {
             name: "".into(),
             tag,
         };
-        let template = match TemplateFile::save(&named) {
+        let template = match TemplateFile::save_ordered(&named, &order) {
             Ok(template) => template,
             Err(e) => {
                 log::warn!("Horizon: structure template {name} was not saved: {e}");
@@ -499,6 +539,7 @@ impl Game<'_> {
             Some(TemplateEntry {
                 tag: named.tag,
                 author: author.to_owned(),
+                order,
             }),
         );
         saved
@@ -601,8 +642,8 @@ impl Game<'_> {
         let Some((placed, entities)) = placed else {
             return false;
         };
-        for entity in entities {
-            self.spawn_entity_from_nbt(Tag::Compound(entity));
+        for (entity, data) in entry.order.placed(entities) {
+            self.spawn_ordered_entity(entity, data);
         }
         // The block entities the template loaded reach the clients.
         let area = template.bounding_box([at.x, at.y, at.z], rotation, [0; 3], mirror);
@@ -898,6 +939,106 @@ pub(super) fn create_seed(seed: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "daily"]
+    fn template_entity_capture_keeps_uuids_and_places_only_the_root() {
+        use horizon_client::{chunk::Chunk, entity_nbt::uuid};
+        use horizon_world::worldgen::structure::{Mirror, Rotation};
+        use std::sync::Arc;
+
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                crate::game::growth::install_live_features(
+                    &game.res,
+                    &game.pack,
+                    &game.options,
+                    &Default::default(),
+                );
+                game.world_root = game.save.root.clone();
+                game.world.chunks.clear();
+                for x in 0..3 {
+                    game.world
+                        .chunks
+                        .insert((x, 0), Arc::new(Chunk::empty(x, 0)));
+                }
+                game.summon_with_nbt(
+                    "minecraft:armor_stand",
+                    [1.5, 64.0, 2.5],
+                    "{UUID:[I;1,1,1,1],data:{q:3,a:4,q:5},Passengers:[\
+                        {id:'minecraft:armor_stand',UUID:[I;2,2,2,2],Passengers:[\
+                            {id:'minecraft:armor_stand',UUID:[I;3,3,3,3]}]}]}",
+                )
+                .unwrap();
+                assert_eq!(game.armor_stands.len(), 3);
+                let name = "test:mounted_stands";
+                assert!(game.save_structure_area(
+                    name,
+                    [0, 64, 0],
+                    [8; 3],
+                    false,
+                    "test",
+                    true,
+                    true
+                ));
+
+                let mut seen = HashSet::from([[1; 4], [2; 4], [3; 4]]);
+                for x in 1..=2 {
+                    if x == 2 {
+                        game.structure_templates.clear();
+                    }
+                    let entry = game.template_entry(name).unwrap();
+                    let Some(Tag::List(entries)) = entry.tag.get("entities") else {
+                        panic!()
+                    };
+                    assert_eq!(entries.len(), 3);
+                    let mut tag = entries[0].get("nbt").unwrap();
+                    assert_eq!(uuid(tag), Some([1; 4]));
+                    for id in 2..=3 {
+                        let Some(Tag::List(riders)) = tag.get("Passengers") else {
+                            panic!()
+                        };
+                        assert_eq!(riders.len(), 1);
+                        tag = &riders[0];
+                        assert_eq!(uuid(tag), Some([id; 4]));
+                    }
+                    for rider in &entries[1..] {
+                        assert_eq!(rider.get("nbt"), Some(&Tag::Compound(Compound::new())));
+                    }
+
+                    assert!(game.place_template_entry(
+                        &entry,
+                        BlockPos::new(16 * x, 64, 0),
+                        load_settings(Mirror::None, Rotation::None, 1.0, 37, false),
+                        Mirror::None,
+                        Rotation::None,
+                    ));
+                    assert_eq!(game.armor_stands.len(), 3 + x as usize);
+                    let chunks = game.entity_chunks(&HashSet::from([(x, 0)]), false);
+                    let [(_, roots)] = chunks.as_slice() else {
+                        panic!()
+                    };
+                    let [root] = roots.as_slice() else { panic!() };
+                    assert!(seen.insert(uuid(root).unwrap()));
+                    assert!(root.get("Passengers").is_none());
+                    let record = NamedTag {
+                        name: "".into(),
+                        tag: Tag::compound([("Entities", Tag::List(roots.clone()))]),
+                    };
+                    let mut raw = Vec::new();
+                    horizon_client::entity_nbt::write_entity_chunk_with_data(
+                        &record,
+                        &game.persist.custom_snapshot(),
+                        horizon_core::nbt::Limits::default(),
+                        &mut raw,
+                    )
+                    .unwrap();
+                    let expected = b"\x0a\0\x04data\x03\0\x01q\0\0\0\x05\x03\0\x01a\0\0\0\x04\0";
+                    assert!(raw.windows(expected.len()).any(|bytes| bytes == expected));
+                }
+            });
+        });
+    }
 
     #[test]
     fn paths_must_stay_under_structures() {

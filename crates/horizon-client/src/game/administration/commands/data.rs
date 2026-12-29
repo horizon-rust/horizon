@@ -2039,7 +2039,11 @@ impl Game<'_> {
     pub(in crate::game) fn spawn_entity_from_nbt(&mut self, tag: Tag) -> Option<Target> {
         self.spawn_ordered_entity(tag, entity_nbt::EntityData::default())
     }
-    fn spawn_ordered_entity(&mut self, tag: Tag, data: entity_nbt::EntityData) -> Option<Target> {
+    pub(in crate::game) fn spawn_ordered_entity(
+        &mut self,
+        tag: Tag,
+        data: entity_nbt::EntityData,
+    ) -> Option<Target> {
         let key = {
             let p = entity_nbt::position(&tag)?;
             ((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4)
