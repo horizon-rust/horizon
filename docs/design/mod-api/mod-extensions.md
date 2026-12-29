@@ -4,7 +4,7 @@ This design for [arismoko/horizon#2339](https://github.com/arismoko/horizon/issu
 covers how a library mod exposes behavior and data to other mods. The explicit `Wire`
 derive, recursive layout identity and [extension capabilities](#mixed-native-and-wasm-mods)
 support [mod hooks](#1-mod-hooks), [Part kinds](#2-mod-part-kinds),
-[server services](#3-mod-services) and [code registries](#4-mod-registries).
+[server services](#3-mod-services) and [code registries](#4-mod-registries-code-defined).
 The book explains [how mods use them across targets](../../modding/src/concepts/dependencies.md#native-and-wasm-mods-depending-on-each-other).
 The original proposals also cover additional scopes, client sync and saved data.
 
