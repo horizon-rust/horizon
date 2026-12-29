@@ -47,7 +47,9 @@ impl Game<'_> {
         }
     }
 
-    pub(super) fn finish_player_autosaves(&mut self, wait: bool) -> Result<bool> {
+    /// Offline inventory access needs the player files, independently of
+    /// level.dat and arrivals. Leave world completion to the save coordinator.
+    pub(super) fn drain_player_writes(&mut self, wait: bool) -> Result<bool> {
         let saved = self.player_autosaves.completed(wait);
         if !saved.is_empty() {
             let directory = horizon_client::lan::playerdata::directory(&self.world_root);
@@ -56,10 +58,25 @@ impl Game<'_> {
             }
         }
         let result = self.player_autosaves.writes_finished();
-        if std::mem::take(&mut self.pending_autosave_notification) {
-            return self.complete_autosave(result?, wait);
+        if result.is_err() && std::mem::take(&mut self.pending_autosave_notification) {
+            self.retry_deferred_save();
         }
         result
+    }
+
+    fn retry_deferred_save(&mut self) {
+        let retry = i64::from(super::levels::AUTOSAVE_RETRY_TICKS);
+        self.ticks_until_autosave = self.ticks_until_autosave.min(retry);
+    }
+
+    pub(super) fn finish_player_autosaves(&mut self, wait: bool) -> Result<bool> {
+        let finished = self.drain_player_writes(wait)?;
+        if std::mem::take(&mut self.pending_autosave_notification) {
+            return self
+                .complete_autosave(finished, wait)
+                .inspect_err(|_| self.retry_deferred_save());
+        }
+        Ok(finished)
     }
 
     /// The initial poll and later ticks judge the same batch. Only unfinished work arms
@@ -616,7 +633,14 @@ mod tests {
                 game.regions.tasks.arrivals.clear();
                 game.save_portal_arrivals(false);
                 game.world_writes.flush().unwrap_err();
+                game.ticks_until_autosave = 6000;
+                assert!(game.drain_player_writes(true).unwrap());
+                assert!(game.pending_autosave_notification);
                 game.finish_player_autosaves(false).unwrap_err();
+                assert_eq!(
+                    game.ticks_until_autosave,
+                    i64::from(super::super::levels::AUTOSAVE_RETRY_TICKS)
+                );
                 assert!(!game.pending_autosave_notification);
                 // The same failure with players already finished must not announce either.
                 game.complete_autosave(true, false).unwrap_err();

@@ -6620,7 +6620,12 @@ struct DatWriter {
     done: mpsc::Receiver<DatWriteResult>,
     thread: std::thread::JoinHandle<()>,
 }
-type DatWriteResult = (PathBuf, std::result::Result<(), String>);
+type DatWriteResult = std::result::Result<(), String>;
+
+struct PendingDat {
+    path: PathBuf,
+    set_on_failure: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
 
 /// One FIFO writer for the world's metadata files, so the autosave does not compress and
 /// write `level.dat` on the tick thread. Each tag is built on the caller's thread from the
@@ -6629,9 +6634,10 @@ type DatWriteResult = (PathBuf, std::result::Result<(), String>);
 #[derive(Default)]
 pub struct DatWrites {
     writer: Option<DatWriter>,
-    pending: usize,
-    /// None means the writer stopped without reporting which queued files landed.
-    errors: BTreeMap<Option<PathBuf>, String>,
+    // One result per queued file, in submission order. A disconnect loses
+    // only the unreported suffix. Every path in it needs its own replacement.
+    pending: std::collections::VecDeque<PendingDat>,
+    errors: BTreeMap<PathBuf, String>,
 }
 
 impl DatWrites {
@@ -6645,8 +6651,7 @@ impl DatWrites {
                 .name("horizon-world-writer".into())
                 .spawn(move || {
                     for dat in receive {
-                        let (path, result) = dat.write_with_path();
-                        let _ = results.send((path, result.map_err(|e| e.to_string())));
+                        let _ = results.send(dat.write().map_err(|e| e.to_string()));
                     }
                 }) {
                 Ok(thread) => {
@@ -6664,9 +6669,13 @@ impl DatWrites {
             }
         }
         let dat = if let Some(writer) = &self.writer {
+            let pending = PendingDat {
+                path: dat.path.clone(),
+                set_on_failure: dat.set_on_failure.clone(),
+            };
             match writer.send.send(dat) {
                 Ok(()) => {
-                    self.pending += 1;
+                    self.pending.push_back(pending);
                     return Ok(());
                 }
                 Err(mpsc::SendError(dat)) => {
@@ -6691,7 +6700,7 @@ impl DatWrites {
     /// failure; once drained, only a successful replacement of the same file clears it.
     pub fn writes_finished(&mut self) -> Result<bool> {
         self.collect(false);
-        if self.pending != 0 {
+        if !self.pending.is_empty() {
             return Ok(false);
         }
         self.check_errors()?;
@@ -6720,14 +6729,14 @@ impl DatWrites {
         if let Some(error) = error {
             let error = format!("{}: {error}", path.display());
             log::warn!("Horizon: {error}");
-            self.errors.insert(Some(path), error);
+            self.errors.insert(path, error);
         } else {
-            self.errors.remove(&Some(path));
+            self.errors.remove(&path);
         }
     }
 
     fn collect(&mut self, wait: bool) {
-        while self.pending > 0 {
+        while !self.pending.is_empty() {
             let done = &self.writer.as_ref().unwrap().done;
             let result = if wait {
                 done.recv().map_err(|_| mpsc::TryRecvError::Disconnected)
@@ -6735,15 +6744,18 @@ impl DatWrites {
                 done.try_recv()
             };
             match result {
-                Ok((path, result)) => {
-                    self.record(path, result.err());
-                    self.pending -= 1;
+                Ok(result) => {
+                    let dat = self.pending.pop_front().unwrap();
+                    self.record(dat.path, result.err());
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.errors
-                        .insert(None, "the world metadata writer stopped".into());
-                    self.pending = 0;
+                    while let Some(dat) = self.pending.pop_front() {
+                        if let Some(flag) = dat.set_on_failure {
+                            flag.store(true, Ordering::Release);
+                        }
+                        self.record(dat.path, Some("the world metadata writer stopped".into()));
+                    }
                 }
             }
         }

@@ -7290,6 +7290,46 @@ fn a_durable_metadata_file_replaces_the_old_one_and_tells_when_it_could_not() {
 }
 
 #[test]
+fn interrupted_metadata_requires_replacement_of_each_unreported_path() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level.dat");
+    let arrivals = dir.path().join("arrivals.dat");
+    let failed = Arc::new(AtomicBool::new(false));
+    let dat = |path: &Path| LevelDat::durable(path.to_owned(), Tag::compound([("n", Tag::Int(1))]));
+    let (send, receive) = mpsc::channel::<LevelDat>();
+    let (results, done) = mpsc::channel();
+    // Exit without returning the queued results, like a stopped worker.
+    let thread = std::thread::spawn(move || {
+        let _level = receive.recv().unwrap();
+        let _arrivals = receive.recv().unwrap();
+        drop(results);
+    });
+    let mut writes = DatWrites {
+        writer: Some(DatWriter { send, done, thread }),
+        pending: Default::default(),
+        errors: Default::default(),
+    };
+    writes.write(dat(&level)).unwrap();
+    writes
+        .write(dat(&arrivals).set_on_failure(failed.clone()))
+        .unwrap();
+    assert!(writes.flush().is_err());
+    assert!(failed.load(Ordering::Acquire));
+    writes.write(dat(&level)).unwrap();
+    assert!(
+        writes
+            .flush()
+            .unwrap_err()
+            .to_string()
+            .contains("arrivals.dat")
+    );
+    writes.write(dat(&arrivals)).unwrap();
+    writes.flush().unwrap();
+    assert!(read_dat(&level).is_some() && read_dat(&arrivals).is_some());
+}
+
+#[test]
 fn failed_world_metadata_write_stays_failed_until_a_later_write_succeeds() {
     use super::*;
     let dir = tempfile::tempdir().unwrap();
