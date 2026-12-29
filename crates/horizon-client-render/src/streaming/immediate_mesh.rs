@@ -430,6 +430,18 @@ mod tests {
     }
 
     #[test]
+    fn nearby_excludes_a_section_at_exactly_the_distance_limit() {
+        let mut world = World::new(BlockStateId(0), 0);
+        let section = (1, (72 - world.bottom_y()) >> 4, 1);
+        world.dirty_sections.insert(section);
+        // From [8, 56, 8] the centre [24, 72, 24] is 16 blocks away on
+        // each axis. LevelRenderer.compileSections tests 16² * 3 < 768.
+        let nearby = |y| world.nearby_dirty_sections([8, y, 8], NEARBY_IMMEDIATE_DIST_SQ, 1);
+        assert!(nearby(56).is_empty());
+        assert_eq!(nearby(57), vec![section]);
+    }
+
+    #[test]
     fn nearby_lookup_skips_far_columns_and_keeps_the_in_range_set() {
         let mut world = World::new(BlockStateId(0), 0);
         let sy = (64 - world.bottom_y()) >> 4;
