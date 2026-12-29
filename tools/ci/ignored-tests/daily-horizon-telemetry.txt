@@ -12,3 +12,4 @@ horizon-telemetry a_batch_too_large_once_compressed_is_sent_in_halves test:conse
 horizon-telemetry a_batch_refused_as_too_large_is_tried_smaller test:consent_gating daily network
 horizon-telemetry a_refusal_that_is_not_about_the_items_keeps_them test:consent_gating daily network
 horizon-telemetry a_change_of_consent_stops_the_batches_after_it test:consent_gating daily network
+horizon-telemetry nothing_is_sent_without_the_lock test:consent_gating daily network

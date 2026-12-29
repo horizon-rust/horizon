@@ -336,6 +336,30 @@ fn deleting_with_sending_off_keeps_the_id_to_ask_again() {
 }
 
 #[test]
+fn a_deletion_that_cannot_be_locked_does_not_ask_the_server() {
+    let home = std::env::temp_dir().join(format!(
+        "horizon-launcher-delete-unlocked-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    let mut consent = Consent::load(&home);
+    consent.answer(Choices::ALL);
+    consent.save(&home).unwrap();
+    let item = Item::new(Source::Launcher, "0.1.5", Payload::Crash(Crash::default()));
+    assert!(outbox::push(&home, &item).unwrap());
+    // A folder in the lock file's place can't be locked.
+    std::fs::create_dir(horizon_telemetry::dir(&home).join("upload.lock")).unwrap();
+    let refused = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
+        panic!("the server isn't asked")
+    })
+    .unwrap_err();
+    assert!(refused.contains("Nothing was deleted"), "{refused}");
+    assert_eq!(Consent::load(&home), consent);
+    assert_eq!(outbox::pending(&home).len(), 1);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
 fn a_refused_deletion_keeps_the_id_and_the_waiting_items() {
     let home = std::env::temp_dir().join(format!(
         "horizon-launcher-delete-refused-{}",

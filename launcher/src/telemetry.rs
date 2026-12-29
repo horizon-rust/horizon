@@ -392,7 +392,9 @@ fn delete_my_data_in(
     delete: impl FnOnce(&str, &str, &str) -> Result<(), String>,
 ) -> Result<String, String> {
     // No batch leaves under the old ID once the server has deleted it.
-    let _held = upload::hold(home);
+    let _held = upload::hold(home).map_err(|e| {
+        format!("Nothing was deleted: {e}. This install keeps its ID, so it can be asked again.")
+    })?;
     let mut consent = Consent::load(home);
     // An install saved before delete secrets existed gains and keeps one now, so the deletion
     // below presents the same secret its next upload would register. One that cannot be saved

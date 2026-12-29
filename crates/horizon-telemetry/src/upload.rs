@@ -24,7 +24,7 @@ pub enum Flush {
         items: usize,
         batches: usize,
     },
-    /// The server could not be reached or failed; tried again later.
+    /// The server could not be reached or failed, or [`hold`] did; tried again later.
     Failed(String),
 }
 
@@ -61,18 +61,21 @@ fn agent() -> ureq::Agent {
 
 /// Keeps batches and "Delete my data" apart, in this process and others, until the file it gives
 /// is dropped. Each batch is sent under it, and a deletion holds it from asking the server until
-/// the install has its new ID: otherwise a batch could register the deleted install again. None
-/// where the file can't be locked.
-pub fn hold(home: &Path) -> Option<std::fs::File> {
+/// the install has its new ID: otherwise a batch could register the deleted install again.
+/// Neither goes on without it.
+pub fn hold(home: &Path) -> Result<std::fs::File, String> {
     let dir = crate::dir(home);
-    std::fs::create_dir_all(&dir).ok()?;
-    let file = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("upload.lock"))
-        .ok()?;
-    file.lock().ok().map(|()| file)
+    let path = dir.join("upload.lock");
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| {
+            std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)
+        })
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(|e| format!("could not lock {}: {e}", path.display()))
 }
 
 /// Sends what the player allows to `endpoint` (`https://host`, without a trailing slash).
@@ -80,7 +83,10 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
     if outbox::pending(home).is_empty() {
         return Flush::Nothing;
     }
-    let held = hold(home);
+    let held = match hold(home) {
+        Ok(held) => held,
+        Err(e) => return Flush::Failed(e),
+    };
     let mut consent = Consent::load(home);
     // What was turned off since it was kept never leaves.
     let allowed = outbox::retain_allowed(home);
@@ -118,7 +124,13 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
         if state.batches >= MAX_BATCHES_A_DAY {
             break;
         }
-        let _held = hold(home);
+        let _held = match hold(home) {
+            Ok(held) => held,
+            Err(e) => {
+                save(home, &state);
+                return Flush::Failed(e);
+            }
+        };
         // Since the last batch the player may have deleted their data or turned a switch off.
         let now = Consent::load(home);
         if now.install_id != consent.install_id

@@ -278,6 +278,33 @@ fn a_change_of_consent_stops_the_batches_after_it() {
     }
 }
 
+/// A folder in the lock file's place can't be locked: from the start, or after the first batch.
+#[test]
+#[ignore = "daily"]
+fn nothing_is_sent_without_the_lock() {
+    let block = |home: &Path| {
+        let lock = horizon_telemetry::dir(home).join("upload.lock");
+        let _ = std::fs::rename(&lock, lock.with_extension("moved"));
+        std::fs::create_dir(&lock).unwrap();
+    };
+    for sent in [0, 1] {
+        let home = noisy_outbox("unlocked");
+        let at_home = home.clone();
+        let (url, seen) = mock_server_with(204, move || block(&at_home));
+        if sent == 0 {
+            block(&home);
+        }
+        assert!(matches!(upload::flush(&home, &url), Flush::Failed(_)));
+        assert_eq!(seen.lock().unwrap().len(), sent);
+        assert_eq!(outbox::pending(&home).len(), 6 - 3 * sent);
+        // It goes on once the file can be locked again.
+        std::fs::remove_dir(horizon_telemetry::dir(&home).join("upload.lock")).unwrap();
+        let (url, _) = mock_server(204);
+        assert!(matches!(upload::flush(&home, &url), Flush::Sent { .. }));
+        assert!(outbox::pending(&home).is_empty());
+    }
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_batch_refused_as_too_large_is_tried_smaller() {
