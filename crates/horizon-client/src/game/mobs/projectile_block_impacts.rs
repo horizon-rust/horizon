@@ -116,21 +116,19 @@ mod candle_tests {
     };
 
     /// `onProjectileHit` lights an `AbstractCandleBlock`, whatever its id says. The lamp stands
-    /// in for a mod's block that has a `lit` property.
+    /// in for a mod's candle, and the candle for a mod's block that only has such a name.
     #[test]
     #[ignore = "daily"]
     fn a_burning_projectile_knows_a_candle_by_its_class_not_its_id() {
         crate::game::native_entity_refs::tests::with_game(|game| {
             let registry = game.pack.assets.registry;
-            let lamp = registry.default_state("minecraft:redstone_lamp").unwrap();
-            for (name, class, lights) in [
-                ("demo:taper", "AbstractCandleBlock", true),
-                ("demo:wax_candle", "RedstoneLampBlock", false),
+            for (block, class, lights) in [
+                ("minecraft:redstone_lamp", "AbstractCandleBlock", true),
+                ("minecraft:candle", "RedstoneLampBlock", false),
             ] {
+                let block_state = registry.default_state(block).unwrap();
                 let mut states = game.res.facts().states.iter().cloned().collect::<Vec<_>>();
-                let state = &mut states[lamp.0 as usize];
-                state.name = name.into();
-                state.classes = [class.into()].into();
+                states[block_state.0 as usize].classes = [class.into()].into();
                 let facts = BlockFacts {
                     states: states.into(),
                     air: game.res.facts().air,
@@ -140,10 +138,10 @@ mod candle_tests {
                     contacts: Default::default(),
                 };
                 let lit = matches!(
-                    burning_reaction(registry, &facts, lamp),
+                    burning_reaction(registry, &facts, block_state),
                     Some(BlockReaction::LightCandle(_))
                 );
-                assert_eq!(lit, lights, "{name}");
+                assert_eq!(lit, lights, "{block}");
             }
         });
     }
