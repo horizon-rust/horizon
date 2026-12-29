@@ -343,21 +343,25 @@ fn a_wall_session_also_records_cpu_samples_without_mixing_them() {
     });
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn caller_a() {
     black_box(11u64);
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn caller_b() {
     black_box(22u64);
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn spin_fast_unit() {
     spin_fast(0);
 }
 
+#[cfg_attr(windows, unsafe(no_mangle))]
 #[inline(never)]
 fn spin_slow_unit() {
     spin_slow(0);

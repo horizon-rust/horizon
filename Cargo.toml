@@ -161,11 +161,6 @@ debug = 0
 [profile.test.package.horizon-client-render]
 debug = "line-tables-only"
 
-# Windows' PDB symbolizer test needs line records to name private functions. Keep the override narrow so the
-# workspace's other test binaries remain debuginfo-free.
-[profile.test.package.horizon-threads]
-debug = "line-tables-only"
-
 # The 512 MiB jar-boundary test still hashes every byte; run the hash kernel optimized.
 # Likewise, the API generator repeatedly parses the game's sources with syn.
 # These dependencies stay cached in CI, unlike workspace test binaries.
