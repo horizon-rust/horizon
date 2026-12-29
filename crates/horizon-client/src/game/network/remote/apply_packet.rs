@@ -688,7 +688,6 @@ impl Game<'_> {
                         r.level_player_names.remove(&id);
                         r.level_player_textures.remove(&id);
                         r.attachments.remove(&Holder::Entity(id as u32));
-                        r.general_entities.remove(id);
                     }
                 }
                 self.remove_entities(&p.ids);
@@ -1717,6 +1716,8 @@ impl Game<'_> {
                     if revived {
                         r.death_message = None;
                     }
+                    // A later block acknowledgement must never undo SetHealth.
+                    r.cake_prediction = None;
                     r.health = (p.health, p.food, p.saturation);
                     r.own_synced.health = true;
                     std::mem::replace(&mut r.flash_on_set_health, true)
@@ -2338,8 +2339,10 @@ impl Game<'_> {
                                 t.latency = latency;
                             }
                             if let Some(name) = &e.display_name {
-                                t.display_name =
-                                    name.as_ref().map(horizon_client::scoreboard::tag_to_json);
+                                t.display_name = name
+                                    .as_ref()
+                                    .map(horizon_client::scoreboard::tag_to_json)
+                                    .map(Arc::new);
                             }
                             if let Some(order) = e.list_order {
                                 t.list_order = order;
