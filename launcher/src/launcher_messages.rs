@@ -794,6 +794,10 @@ impl Launcher {
                             // exit (even code 1 from an older holder) must not switch APIs.
                             #[cfg(unix)]
                             if stop_pressed {
+                                // A run that ended well before Stop: as below.
+                                if error.is_none() {
+                                    self.auto_prepared = None;
+                                }
                                 continue;
                             }
                             let report =
