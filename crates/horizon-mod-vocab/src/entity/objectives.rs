@@ -53,6 +53,7 @@ impl From<crate::TextFormError> for ScoreboardError {
 
 /// One score's address on the server. Constructing it never creates a score.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
+#[wire(internal_field_layouts)]
 #[non_exhaustive]
 pub struct ScoreEntry {
     /// The exact objective, not another that reuses its name.
