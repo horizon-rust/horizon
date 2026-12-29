@@ -118,7 +118,8 @@ fn an_entitys_blended_layers_take_the_translucent_entity_program() {
 fn one_entity_can_mix_hurt_glint_and_plain_draws_even_without_a_translucent_program() {
     let glint = crate::overlay::HURT_ARMOR_GLINT;
     assert_eq!(entity_color(glint), entity_color(1));
-    let vertices: Vec<_> = [0, 1, glint | (3 << 16), 8, 0, glint]
+    let blend = super::super::OIT_ENTITY;
+    let vertices: Vec<_> = [0, 1, glint | (3 << 16), 8, glint | blend, blend, glint]
         .into_iter()
         .flat_map(|layer| {
             [Vertex {
@@ -131,12 +132,31 @@ fn one_entity_can_mix_hurt_glint_and_plain_draws_even_without_a_translucent_prog
         stage: render_stage("ENTITIES"),
         ..Default::default()
     }];
-    for translucent in [false, true] {
+    let runs = |translucent| {
         let mut drawn = [true; PROGRAMS];
         drawn[TRANSLUCENT] = translucent;
-        let runs = material_runs(&vertices, &spans, drawn)
-            .map(|(_, range, _)| range)
-            .collect::<Vec<_>>();
-        assert_eq!(runs, [0..4, 4..16, 16..20, 20..24]);
-    }
+        material_runs(&vertices, &spans, drawn)
+            .map(|(_, range, program)| (range, program))
+            .collect::<Vec<_>>()
+    };
+    // Both blended quads use the same program, but only the first is hurt.
+    assert_eq!(
+        runs(true),
+        [
+            (0..4, Some(ENTITY)),
+            (4..16, Some(ENTITY)),
+            (16..20, Some(TRANSLUCENT)),
+            (20..24, Some(TRANSLUCENT)),
+            (24..28, Some(ENTITY)),
+        ]
+    );
+    assert_eq!(
+        runs(false),
+        [
+            (0..4, Some(ENTITY)),
+            (4..20, Some(ENTITY)),
+            (20..24, Some(ENTITY)),
+            (24..28, Some(ENTITY)),
+        ]
+    );
 }
