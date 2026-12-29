@@ -2545,6 +2545,13 @@ pub trait LevelsBackendMut {
     #[access(WorldOnly)]
     fn level_bone_meal(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: both.
+    /// Whether bone meal would work on the block at `pos` now
+    /// (`BonemealableBlock.isValidBonemealTarget`): young wheat yes, ripe wheat and stone no.
+    /// Asks the mods' `is_valid_bonemeal_target` hook too, and changes nothing. None for a
+    /// position that isn't loaded, a stale or parked handle.
+    #[access(WorldOnly)]
+    fn level_is_valid_bonemeal_target(&mut self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
+    /// Side: both.
     /// Set the biome of the 4x4x4 cell holding `pos` to `biome` (`minecraft:plains`), as
     /// `/fillbiome` does for one cell. False for a refused write, a stale or parked handle, a
     /// client, an unknown biome and an unchanged cell.
