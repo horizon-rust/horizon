@@ -46,11 +46,12 @@ fn entry(m: &MissingMod) -> String {
         lang::tr("horizon.missing_mods.entry", &[&m.id, &m.saved_version])
     };
     let kinds = level_mods::affected_kinds(m);
-    if kinds.is_empty() {
+    let line = if kinds.is_empty() {
         label
     } else {
         lang::tr("horizon.missing_mods.entry_kinds", &[&label, &kinds])
-    }
+    };
+    level_mods::with_plain(line, m.plain)
 }
 
 /// Whether the list has a mod whose content opening loses: no longer loaded, or loaded at another

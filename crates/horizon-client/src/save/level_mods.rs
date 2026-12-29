@@ -1155,7 +1155,12 @@ pub fn describe(m: &MissingMod) -> String {
     }
     let kinds = affected_kinds(m);
     let line = crate::lang::tr("horizon.missing_mods.mod", &[&m.id, &version, &kinds]);
-    match m.plain {
+    with_plain(line, m.plain)
+}
+
+/// `line` with what a missing mod's vanilla stand-ins keep of it.
+pub fn with_plain(line: String, plain: Plain) -> String {
+    match plain {
         Plain::None => line,
         Plain::Some => crate::lang::tr("horizon.missing_mods.plain_some", &[&line]),
         Plain::All => crate::lang::tr("horizon.missing_mods.plain_all", &[&line]),
