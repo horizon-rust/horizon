@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 const BUDGET: Duration = Duration::from_micros(500);
 /// Changes left over this long (one tick) are all lit, however many there are.
 const MAX_WAIT: Duration = Duration::from_millis(50);
-/// Changes relit between two looks at the clock.
+/// Changes a slice takes before it may stop at the end of a column.
 const SLICE: usize = 32;
+/// The most changes one slice holds: a column with a longer run is split.
+const SLICE_MAX: usize = 64;
 
 /// The changes left over, nearest first.
 #[derive(Default)]
@@ -94,7 +96,7 @@ impl Streaming {
             let end = if done < near {
                 near
             } else {
-                positions.len().min(done + SLICE)
+                slice_end(&positions, done)
             };
             self.relight_positions(world, &positions[done..end]);
             done = end;
@@ -114,6 +116,35 @@ impl Streaming {
         self.light_backlog.positions = positions;
         self.light_backlog.since = since.or(Some(start));
     }
+}
+
+/// Where the slice starting at `done` ends in `positions`, which are sorted by
+/// ring and then column: a slice holds at least [`SLICE`] changes (unless fewer
+/// are left) and at most [`SLICE_MAX`]. It ends at a column boundary when one
+/// falls in that range, so a column's changes are lit in one call and the next
+/// slice does not load and store its sections again; only a column whose run is
+/// longer than [`SLICE_MAX`] is split.
+fn slice_end(positions: &[(i32, i32, i32)], done: usize) -> usize {
+    let column = |p: &(i32, i32, i32)| (p.0 >> 4, p.2 >> 4);
+    let mut end = done;
+    while end < positions.len() {
+        let at = column(&positions[end]);
+        let mut run_end = end + 1;
+        while run_end < positions.len() && column(&positions[run_end]) == at {
+            run_end += 1;
+        }
+        if run_end - done <= SLICE_MAX {
+            end = run_end;
+            if end - done >= SLICE {
+                break;
+            }
+        } else if end - done < SLICE {
+            return done + SLICE_MAX;
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 #[cfg(test)]
@@ -228,6 +259,79 @@ mod tests {
             .streaming
             .relight_within(&mut level.world, Duration::ZERO);
         assert!(level.streaming.light_backlog.positions.is_empty());
+        level.settle();
+        level.assert_light_follows_blocks();
+    }
+
+    /// One column's changes stay in one slice when they fit in `SLICE_MAX`;
+    /// slices stay within the cap and start on column boundaries where they can.
+    #[test]
+    fn slices_end_at_column_boundaries_within_the_cap() {
+        // Sorted by ring and column, as `relight_within` leaves the positions:
+        // runs of 40, 5, 20, SLICE_MAX + 8 and 3 changes in columns 0..4.
+        let runs = [40usize, 5, 20, SLICE_MAX + 8, 3];
+        let positions: Vec<_> = runs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &len)| (0..len).map(move |y| (i as i32 * 16 + 3, y as i32, 5)))
+            .collect();
+        let mut bounds = Vec::new();
+        let mut start = 0;
+        while start < positions.len() {
+            let end = slice_end(&positions, start);
+            assert!(end > start && end <= positions.len());
+            bounds.push((start, end));
+            start = end;
+        }
+        assert_eq!(bounds, vec![(0, 40), (40, 104), (104, 137), (137, 140)]);
+        for (i, &(start, end)) in bounds.iter().enumerate() {
+            assert!(end - start <= SLICE_MAX);
+            if i + 1 < bounds.len() {
+                assert!(end - start >= SLICE, "slice {start}..{end} is under SLICE");
+            }
+            if end < positions.len() && positions[end].0 >> 4 == positions[end - 1].0 >> 4 {
+                let column = positions[end].0 >> 4;
+                let run = positions.iter().filter(|p| p.0 >> 4 == column).count();
+                assert!(run > SLICE_MAX, "split a column of {run} changes at {end}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_lights_all_the_changes_of_one_column_together() {
+        // Column (0, 0) is two columns from the player: 40 changes fit in one
+        // slice, so a frame with no time left lights all of them and leaves
+        // the single change in (1, 0) for the next frame. A fixed slice of 32
+        // would have split the column and left eight of its changes waiting.
+        let mut level = Level::new(&[], None);
+        level.streaming.center = (-2, 0);
+        let mut column = Vec::new();
+        for z in 0..8 {
+            for x in 0..5 {
+                let p = (x, 0, z);
+                set(&mut level, p, TORCH);
+                column.push(p);
+            }
+        }
+        let next = (16, 0, 8);
+        set(&mut level, next, TORCH);
+        level
+            .streaming
+            .relight_within(&mut level.world, Duration::ZERO);
+        let left = &level.streaming.light_backlog.positions;
+        assert!(
+            left.contains(&next),
+            "the next column waits for the next frame"
+        );
+        assert!(
+            column.iter().all(|p| !left.contains(p)),
+            "the whole column was lit in one slice"
+        );
+        while !level.streaming.light_backlog.positions.is_empty() {
+            level
+                .streaming
+                .relight_within(&mut level.world, Duration::ZERO);
+        }
         level.settle();
         level.assert_light_follows_blocks();
     }
