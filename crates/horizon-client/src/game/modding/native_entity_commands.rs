@@ -120,6 +120,11 @@ impl Game<'_> {
 
     fn resolved_for(&mut self, entity: mod_api::EntityRef, text: &Text) -> Option<Text> {
         let target = self.native_entity_target(entity)?;
+        // As `entity_run_command`: a player in another level is not read from this one.
+        if let super::commands::Target::Guest(conn) = target {
+            let host = self.lan.as_ref()?;
+            host.hub.guest(conn).filter(|g| host.hub.here(g))?;
+        }
         let source = execute::Source {
             entity: Some(target),
             pos: self.target_position(target)?,
@@ -259,6 +264,27 @@ mod tests {
             assert!(game.resolve_text(zombie, &refused).0.unwrap().is_none());
             game.mobs.clear();
             assert!(game.resolve_text(zombie, &text).0.unwrap().is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn resolve_text_refuses_a_player_in_another_level() {
+        with_guests(|game| {
+            game.build_registries();
+            game.options.dedicated = Some(Vec::new());
+            let guest = game.entity(12).unwrap();
+            let text = Text::from(serde_json::json!({"text": "hi"}));
+            let place = |game: &mut super::Game<'_>, dimension: &str| {
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.update_guest(12, |g| g.dimension = dimension.into())
+                    .unwrap();
+            };
+            place(game, "minecraft:overworld");
+            let resolved = game.resolve_text(guest, &text).0.unwrap().unwrap();
+            assert_eq!(resolved.plain(), "hi");
+            place(game, "minecraft:the_nether");
+            assert!(game.resolve_text(guest, &text).0.unwrap().is_none());
         });
     }
 
