@@ -1,4 +1,4 @@
-#[allow(dead_code)]
+#[expect(dead_code, reason = "tests skip the example CLI")]
 #[path = "../examples/catalog_load.rs"]
 mod worker;
 
