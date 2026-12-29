@@ -64,7 +64,7 @@ impl Gateway {
         })
     }
 
-    pub(super) fn reply(&self, command: &str, _deadline: Instant) -> Value {
+    pub(super) fn reply(&self, command: &str, deadline: Instant) -> Value {
         if command == "list" {
             return json!({"servers": self.ports.keys().collect::<Vec<_>>()});
         }
@@ -74,9 +74,18 @@ impl Gateway {
         else {
             return json!({"error": "Unknown server"});
         };
-        match server_status::players(&format!("127.0.0.1:{port}"), Duration::from_secs(2)) {
-            Ok(players) => json!({"online": players.online, "max": players.max}),
-            Err(_) => json!({"error": "No player counts available"}),
+        // The listener handles one browser at a time. A late command cannot
+        // start a new two-second wait after spending its budget on the handshake.
+        let address = format!("127.0.0.1:{port}");
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(2));
+        if !timeout.is_zero()
+            && let Ok(players) = server_status::players(&address, timeout)
+        {
+            json!({"online": players.online, "max": players.max})
+        } else {
+            json!({"error": "No player counts available"})
         }
     }
 
@@ -103,10 +112,22 @@ impl Gateway {
                     .max_frame_size(Some(128))
                     .max_message_size(Some(128));
                 let mut ws = WebSocket::from_raw_socket(&mut tls, Role::Server, Some(config));
-                if let Message::Text(command) = ws.read()? {
-                    ws.send(Message::text(self.reply(&command, deadline).to_string()))?;
+                loop {
+                    match ws.read()? {
+                        // Tungstenite sends its queued Pong on the next read.
+                        Message::Ping(_) | Message::Pong(_) => {}
+                        Message::Text(command) => {
+                            let reply = self.reply(&command, deadline);
+                            ws.send(Message::text(reply.to_string()))?;
+                            break;
+                        }
+                        Message::Close(_) | Message::Binary(_) | Message::Frame(_) => break,
+                    }
                 }
-                ws.close(None)?;
+                match ws.close(None) {
+                    Ok(()) | Err(tungstenite::Error::ConnectionClosed) => {}
+                    Err(error) => return Err(error.into()),
+                }
                 tls.conn.send_close_notify();
                 tls.flush()?;
                 return Ok(());
