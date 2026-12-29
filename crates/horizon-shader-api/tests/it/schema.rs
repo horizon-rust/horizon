@@ -771,6 +771,97 @@ fn settings_page_and_item_limits_are_independent() {
 }
 
 #[test]
+fn reads_profiles_and_refuses_invalid_definitions() {
+    let base = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+                [[post]]\nfile = \"p.wgsl\"\n\
+                [[options]]\nid = \"bloom\"\nname = \"Bloom\"\ntype = \"bool\"\ndefault = true\n\
+                [[options]]\nid = \"samples\"\nname = \"Samples\"\ntype = \"int\"\ndefault = 8\nmin = 2\nmax = 16\n\
+                [[options]]\nid = \"gain\"\nname = \"Gain\"\ntype = \"float\"\ndefault = 0.0\nmin = 0.0\nmax = 1.0\nstep = 0.3\n\
+                [[options]]\nid = \"mode\"\nname = \"Mode\"\ntype = \"choice\"\nvalues = [\"low\", \"high\"]\ndefault = \"high\"\n";
+    let valid = format!(
+        "{base}\
+         [[profiles]]\nid = \"balanced\"\nname = \"Balanced\"\nvalues = {{ bloom = true, samples = 8, gain = 0.3, mode = \"high\" }}\n\
+         [[profiles]]\nid = \"fast\"\nname = \"Fast\"\nvalues = {{ bloom = false, samples = 4, gain = 1.0, mode = \"low\" }}\n\
+         [[profiles]]\nid = \"zero\"\nname = \"Zero\"\nvalues = {{ bloom = false, samples = 2, gain = 0, mode = \"low\" }}\n"
+    );
+    let m = Manifest::parse(&valid).unwrap();
+    assert_eq!(m.profiles.len(), 3);
+    assert_eq!(
+        m.profiles[0].values,
+        [(0, 1.0), (1, 8.0), (2, f64::from(0.3_f32)), (3, 1.0),]
+    );
+    assert_eq!(m.profiles[1].values[2], (2, 1.0));
+    assert_eq!(m.profiles[2].values[2], (2, 0.0));
+    assert!(Manifest::parse(base).unwrap().profiles.is_empty());
+
+    let cases = [
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = true }\n\
+             [[profiles]]\nid = \"a\"\nname = \"B\"\nvalues = { bloom = false }\n",
+            "declared twice",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"   \"\nvalues = { bloom = true }\n",
+            "needs a name",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {}\n",
+            "can't be empty",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = true }\n\
+             [[profiles]]\nid = \"b\"\nname = \"B\"\nvalues = { samples = 4 }\n",
+            "same set of option ids",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = true, bloom = false }\n",
+            "duplicate key",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { missing = true }\n",
+            "no option \"missing\"",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { bloom = 1 }\n",
+            "expected true or false",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { samples = 4.0 }\n",
+            "expected a 32-bit integer",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { samples = 32 }\n",
+            "not in [2, 16]",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { gain = 0.45 }\n",
+            "not a step of",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { gain = 1.5 }\n",
+            "not in [0, 1]",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { mode = 0 }\n",
+            "expected one of the choice strings",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { mode = \"ultra\" }\n",
+            "not one of the declared choices",
+        ),
+        (
+            "[[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = { gain = -0.0 }\n\
+             [[profiles]]\nid = \"b\"\nname = \"B\"\nvalues = { gain = 0 }\n",
+            "duplicates another profile's values",
+        ),
+    ];
+    for (extra, needle) in cases {
+        let e = refused(&format!("{base}{extra}"));
+        assert!(e.contains(needle), "{needle:?} not in {e:?}");
+    }
+}
+
+#[test]
 fn a_weather_stage_is_a_stage_of_its_own() {
     let m = Manifest::parse(
         "schema = 1\nid = \"a\"\nname = \"A\"\nversion = \"1\"\napi = \"0.2\"\n\

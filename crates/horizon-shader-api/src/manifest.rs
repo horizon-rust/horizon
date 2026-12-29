@@ -230,6 +230,8 @@ pub const MAX_OPTIONS: usize = 1024;
 pub const MAX_PAGES: usize = 256;
 /// Items one settings page may hold, including links and empty slots.
 pub const MAX_PAGE_ITEMS: usize = 64;
+/// Named option presets (`[[profiles]]`) a manifest may declare.
+pub const MAX_PROFILES: usize = 64;
 /// The most GPU time a pack may declare for itself, in milliseconds.
 pub const MAX_GPU_MS: f32 = 16.0;
 /// `[[materials]]` entries a manifest may declare.
@@ -328,6 +330,8 @@ pub struct Manifest {
     /// How the settings page lays the options out; the first page is the one it opens on.
     /// Empty: one page with every option.
     pub pages: Vec<OptionPage>,
+    /// Named presets (`[[profiles]]`) setting a shared subset of `options` together.
+    pub profiles: Vec<OptionProfile>,
     /// Sprite tags the material stage reads, in bit order.
     pub tags: Vec<SpriteTag>,
     /// Material ids by sprite: the first entry with a matching pattern wins.
@@ -906,6 +910,17 @@ pub struct OptionPage {
     pub items: Vec<PageItem>,
 }
 
+/// `[[profiles]]`: a named preset setting a shared subset of the pack's `[[options]]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionProfile {
+    pub id: String,
+    pub name: String,
+    /// `(option_index, canonical_constant)` sorted by `option_index`, matching `OptionKind`'s
+    /// pipeline constant representation (`0.0`/`1.0` for bool, `f32 as f64` for float, exact
+    /// integer for int, choice index for choice).
+    pub values: Vec<(usize, f64)>,
+}
+
 /// What a page shows in one slot, in order: left to right, then down.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageItem {
@@ -954,6 +969,8 @@ struct Raw {
     options: Vec<RawOption>,
     #[serde(default)]
     pages: Vec<RawPage>,
+    #[serde(default)]
+    profiles: Vec<RawProfile>,
     #[serde(default)]
     tags: Vec<SpriteTag>,
     #[serde(default)]
@@ -1720,6 +1737,7 @@ impl Manifest {
             }
         }
         let pages = check_pages(raw.pages, &options).map_err(err)?;
+        let profiles = check_profiles(raw.profiles, &options).map_err(err)?;
         if raw.textures.len() > MAX_TEXTURES {
             return Err(err(format!(
                 "{} [[textures]]; a pack may declare {MAX_TEXTURES}",
@@ -2194,6 +2212,7 @@ impl Manifest {
             runs_while,
             options,
             pages,
+            profiles,
             tags: raw.tags,
             materials: raw.materials,
             textures,
@@ -2415,6 +2434,134 @@ pub fn pack_identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && name.len() <= 64
         && !name.starts_with("horizon_")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProfile {
+    id: String,
+    name: String,
+    values: toml::map::Map<String, toml::Value>,
+}
+
+/// Checks `[[profiles]]` against `options`: unique ids, nonempty names, identical nonempty key
+/// sets across profiles, strict typed values within range/step/choice, and distinct value sets.
+fn check_profiles(
+    raw: Vec<RawProfile>,
+    options: &[PackOption],
+) -> Result<Vec<OptionProfile>, String> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    if raw.len() > MAX_PROFILES {
+        return Err(format!(
+            "{} profiles; a pack may declare {MAX_PROFILES}",
+            raw.len()
+        ));
+    }
+    let mut profiles: Vec<OptionProfile> = Vec::with_capacity(raw.len());
+    let mut expected_keys: Option<Vec<usize>> = None;
+    for (at, profile) in raw.into_iter().enumerate() {
+        let fail = |e: String| format!("profile {:?}: {e}", profile.id);
+        if !pack_identifier(&profile.id) {
+            return Err(fail(
+                "the id must be a letter, then letters, digits or _, up to 64, not starting with horizon_".into(),
+            ));
+        }
+        if profiles[..at].iter().any(|p| p.id == profile.id) {
+            return Err(fail("is declared twice".into()));
+        }
+        if profile.name.trim().is_empty() {
+            return Err(fail("needs a name".into()));
+        }
+        if profile.values.is_empty() {
+            return Err(fail("values can't be empty".into()));
+        }
+        let mut entries = Vec::with_capacity(profile.values.len());
+        for (key, value) in profile.values {
+            let Some(index) = options.iter().position(|o| o.id == key) else {
+                return Err(fail(format!("values.{key}: no option {key:?}")));
+            };
+            let canonical = check_profile_value(&options[index].kind, &value)
+                .map_err(|e| fail(format!("values.{key}: {e}")))?;
+            entries.push((index, canonical));
+        }
+        entries.sort_by_key(|&(index, _)| index);
+        let keys: Vec<usize> = entries.iter().map(|&(index, _)| index).collect();
+        match &expected_keys {
+            None => expected_keys = Some(keys),
+            Some(first) if *first != keys => {
+                return Err(fail(
+                    "every profile must set the same set of option ids".into(),
+                ));
+            }
+            Some(_) => {}
+        }
+        if profiles[..at].iter().any(|p| p.values == entries) {
+            return Err(fail("duplicates another profile's values".into()));
+        }
+        profiles.push(OptionProfile {
+            id: profile.id,
+            name: profile.name,
+            values: entries,
+        });
+    }
+    Ok(profiles)
+}
+
+/// Validates a profile's TOML value against `kind` without coercing across types and returns its
+/// canonical pipeline constant representation (`-0.0` normalized to `0.0`).
+fn check_profile_value(kind: &OptionKind, value: &toml::Value) -> Result<f64, String> {
+    let raw = match *kind {
+        OptionKind::Bool { .. } => {
+            let b = value.as_bool().ok_or("expected true or false")?;
+            f64::from(u8::from(b))
+        }
+        OptionKind::Int { min, max, .. } => {
+            let i = value
+                .as_integer()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or("expected a 32-bit integer")?;
+            if !(min..=max).contains(&i) {
+                return Err(format!("{i} is not in [{min}, {max}]"));
+            }
+            f64::from(i)
+        }
+        OptionKind::Float { min, max, step, .. } => {
+            let f = value
+                .as_float()
+                .or_else(|| value.as_integer().map(|i| i as f64))
+                .ok_or("expected a finite number")?;
+            if !f.is_finite() {
+                return Err("expected a finite number".into());
+            }
+            let v = f as f32;
+            if !v.is_finite() || !(min..=max).contains(&v) {
+                return Err(format!("{f} is not in [{min}, {max}]"));
+            }
+            let (min_d, max_d, step_d) = (f64::from(min), f64::from(max), f64::from(step));
+            let snapped = if v == max {
+                max
+            } else {
+                let steps = (f64::from(v) - min_d) / step_d;
+                let n = steps.round();
+                if n < 0.0 || (steps - n).abs() > 1e-4 {
+                    return Err(format!("{f} is not a step of {step} from {min}"));
+                }
+                (min_d + n * step_d).min(max_d) as f32
+            };
+            f64::from(snapped)
+        }
+        OptionKind::Choice { ref values, .. } => {
+            let s = value.as_str().ok_or("expected one of the choice strings")?;
+            let index = values
+                .iter()
+                .position(|choice| choice == s)
+                .ok_or_else(|| format!("{s:?} is not one of the declared choices"))?;
+            index as f64
+        }
+    };
+    Ok(if raw == 0.0 { 0.0 } else { raw })
 }
 
 #[derive(Deserialize)]

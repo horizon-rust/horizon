@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use horizon_shader_api::bundled::{BUNDLED, Bundled};
-use horizon_shader_api::{OptionKind, OptionPage, PackOption};
+use horizon_shader_api::{OptionKind, OptionPage, OptionProfile, PackOption};
 
 pub const DIR: &str = "shaderpacks";
 /// Where the built-in packs are written, under `shaderpacks`: a hidden folder, so not listed
@@ -34,6 +34,8 @@ pub struct Entry {
     pub values: Vec<f64>,
     /// Its options page's `[[pages]]`; empty for one page of every option.
     pub pages: Vec<OptionPage>,
+    /// Named presets (`[[profiles]]`) setting a shared subset of `options` together.
+    pub profiles: Vec<OptionProfile>,
     /// A Horizon pack that declares `[ray_tracing]`.
     pub traces: bool,
 }
@@ -83,6 +85,44 @@ impl Entry {
     pub fn reset_options(&mut self) {
         let defaults = self.options.iter().map(|o| o.kind.default_constant());
         self.values = defaults.collect();
+    }
+
+    /// Index of the declared `[[profiles]]` entry matching the current `values`, if any.
+    pub fn active_profile(&self) -> Option<usize> {
+        self.profiles.iter().position(|profile| {
+            profile.values.iter().all(|&(i, want)| {
+                self.options
+                    .get(i)
+                    .zip(self.values.get(i))
+                    .is_some_and(|(option, &got)| profile_value_matches(&option.kind, got, want))
+            })
+        })
+    }
+
+    /// Applies declared profile `index`, updating only the keys that profile manages.
+    /// Returns whether any value changed.
+    pub fn apply_profile(&mut self, index: usize) -> bool {
+        let Some(profile) = self.profiles.get(index) else {
+            return false;
+        };
+        let mut changed = false;
+        for &(i, want) in &profile.values {
+            if let (Some(option), Some(slot)) = (self.options.get(i), self.values.get_mut(i))
+                && !profile_value_matches(&option.kind, *slot, want)
+            {
+                *slot = want;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn profile_value_matches(kind: &OptionKind, got: f64, want: f64) -> bool {
+    match kind {
+        OptionKind::Bool { .. } => (got != 0.0) == (want != 0.0),
+        OptionKind::Float { .. } => got as f32 == want as f32,
+        OptionKind::Int { .. } | OptionKind::Choice { .. } => got.round() == want.round(),
     }
 }
 
@@ -195,8 +235,17 @@ fn entry(path: &Path) -> Option<Entry> {
         // Its manifest's name; a pack that can't be read is still listed, under its file
         // name: picking it says why in the chat.
         let manifest = horizon_shader_api::Pack::read_manifest(path).ok();
-        let (key, title, options, pages, traces) = manifest.map_or_else(
-            || (file.clone(), file.clone(), Vec::new(), Vec::new(), false),
+        let (key, title, options, pages, profiles, traces) = manifest.map_or_else(
+            || {
+                (
+                    file.clone(),
+                    file.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    false,
+                )
+            },
             |m| {
                 let traces = m.ray_tracing.is_some();
                 (
@@ -204,6 +253,7 @@ fn entry(path: &Path) -> Option<Entry> {
                     m.name,
                     m.options,
                     m.pages,
+                    m.profiles,
                     traces,
                 )
             },
@@ -216,6 +266,7 @@ fn entry(path: &Path) -> Option<Entry> {
             options,
             values: Vec::new(),
             pages,
+            profiles,
             traces,
         });
     }
@@ -231,6 +282,7 @@ fn entry(path: &Path) -> Option<Entry> {
         options: Vec::new(),
         values: Vec::new(),
         pages: Vec::new(),
+        profiles: Vec::new(),
         traces: false,
     })
 }
@@ -893,6 +945,7 @@ mod tests {
             ],
             values: vec![1.0, 2.0, 1.0, 0.0],
             pages: Vec::new(),
+            profiles: Vec::new(),
             traces: false,
         };
         assert_eq!(entry.slider_position(0), Some(0.5));
@@ -942,6 +995,7 @@ mod tests {
             }],
             values: vec![0.0],
             pages: Vec::new(),
+            profiles: Vec::new(),
             traces: false,
         };
         let steps = float_steps(0.0, 1.0, 0.3) as u32;

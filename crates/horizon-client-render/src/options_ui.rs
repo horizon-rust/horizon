@@ -5636,6 +5636,7 @@ mod tests {
             options: Vec::new(),
             values: Vec::new(),
             pages: Vec::new(),
+            profiles: Vec::new(),
             traces: false,
         };
         let mut s = Settings {
