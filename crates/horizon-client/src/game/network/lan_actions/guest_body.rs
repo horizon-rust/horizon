@@ -124,12 +124,12 @@ impl Game<'_> {
     /// `LivingEntity.aiStep` checks freezing after travel, when `tickEffects`
     /// has already removed an expiring effect. Spectators skip travel here,
     /// but `LivingEntity.canFreeze` makes them thaw even with the effect.
-    fn guest_travel_and_freezing(&mut self) {
+    fn guest_travel_and_freezing(&mut self, mod_boxes: &[horizon_core::geometry::Aabb]) {
         let Some(player) = self.player.as_mut() else {
             return;
         };
         let mut w = MotionWorld {
-            entities: &[],
+            entities: mod_boxes,
             player,
             scene: &mut self.world,
             assets: &self.pack.assets,
@@ -219,7 +219,7 @@ impl Game<'_> {
                 if !loaded {
                     return;
                 }
-                game.guest_travel_and_freezing();
+                game.guest_travel_and_freezing(&[]);
                 let rules = game.world.health_rules;
                 let Some(player) = game.player.as_mut() else {
                     return;
@@ -289,6 +289,10 @@ impl Game<'_> {
             let burn_immune = game.wears_burn_from_stepping_immunity();
             let breathes_under_water = game.player_breathes_under_water();
             let boat = game.riding_boat_fluid_box();
+            // The server copy recomputes pose and travel after accepting the guest's
+            // packets. Use the same solids as the client prediction for both.
+            let mut mod_boxes = Vec::new();
+            game.add_player_mod_boxes(&mut mod_boxes, id, game.riding);
             let portal_is_instant = (game.ui.rules)
                 .int_at(horizon_client::gamerules::vanilla::PLAYERS_NETHER_PORTAL_DEFAULT_DELAY)
                 == 0;
@@ -313,7 +317,7 @@ impl Game<'_> {
             player.fluids.boat = boat;
             player.respiration = respiration;
             let mut w = MotionWorld {
-                entities: &[],
+                entities: &mod_boxes,
                 player,
                 scene: &mut game.world,
                 assets: &game.pack.assets,
@@ -479,7 +483,7 @@ impl Game<'_> {
                     return (early_events, None);
                 };
                 let mut w = MotionWorld {
-                    entities: &[],
+                    entities: &mod_boxes,
                     player,
                     scene: &mut game.world,
                     assets: &game.pack.assets,
@@ -584,7 +588,7 @@ impl Game<'_> {
             if !player.health.velocity_written {
                 player.carry_client_movement(tick_movement);
             }
-            game.guest_travel_and_freezing();
+            game.guest_travel_and_freezing(&mod_boxes);
             // ServerPlayer.doTick runs FoodData.tick after LivingEntity.aiStep.
             // A due food heal cannot rescue a guest killed by freezing this tick.
             let Some(player) = game.player.as_mut() else {

@@ -33,6 +33,26 @@ use {
     },
 };
 
+/// Check the final target box against the current section palettes. A stale
+/// palette entry or an oversized box just sends the blast through the full pass.
+fn targets_are_air(
+    world: &World,
+    targets: &[[i32; 3]],
+    is_air: impl Fn(BlockStateId) -> bool,
+) -> bool {
+    let Some((&first, rest)) = targets.split_first() else {
+        return true;
+    };
+    let (mut lo, mut hi) = (first, first);
+    for p in rest {
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(p[axis]);
+            hi[axis] = hi[axis].max(p[axis]);
+        }
+    }
+    !horizon_client::block_contact::may_hold_near(world, lo, hi, |state| !is_air(state))
+}
+
 /// Keep each block's contribution while vanilla merges stacks across blocks.
 #[derive(Default)]
 struct ExplosionDrops {
@@ -204,6 +224,9 @@ static RAY_STEPS: LazyLock<Vec<[f64; 3]>> = LazyLock::new(|| {
     }
     steps
 });
+
+#[path = "explosion/power_four.rs"]
+mod power_four;
 
 /// What a blast's rays learnt of the cells around its centre, which thousands of their steps
 /// share. A cell outside the grid (a blast far larger than TNT's) is asked and put each time.
@@ -1155,6 +1178,59 @@ impl Game<'_> {
             && settings.calculator.is_none()
             && matches!(settings.source_calculator, SourceCalculator::Default);
         let hooked = mod_api::__private::has_scoped_hook(mod_api::HookId::ExplosionResistance);
+        // With no calculator or resistance overrides every cost is
+        // nonnegative, so a power-four walk has a strict spatial bound.
+        if radius == 4.0
+            && repeats
+            && !hooked
+            && rules.cap.is_none()
+            && resists.is_none()
+            && !portal_proof
+            && center.iter().all(|c| c.abs() < 1.0e9)
+        {
+            let base = center.map(floor_i32_in_range);
+            let lo = base.map(|v| v - 7);
+            let hi = base.map(|v| v + 7);
+            let facts = self.res.facts();
+            if lo[1] >= min_y
+                && hi[1] < max_y
+                && lo[0] >= -30_000_000
+                && hi[0] < 30_000_000
+                && lo[2] >= -30_000_000
+                && hi[2] < 30_000_000
+            {
+                // Each blast consults the current palettes. In mixed sections
+                // ask the original calculator once per cell, as RayGrid does.
+                let air = facts.get(facts.air).fluid == Fluid::None
+                    && !self.world.may_hold(lo, hi, |s| s != facts.air);
+                let added = if air {
+                    power_four::walk::<true, _>(
+                        &mut self.world.random,
+                        center,
+                        lo,
+                        |r| r.next_float(),
+                        |_, _| 0.0,
+                    )
+                } else {
+                    power_four::walk::<false, _>(
+                        self,
+                        center,
+                        lo,
+                        |g| g.world.random.next_float(),
+                        |g, pos| {
+                            let (resistance, spared) =
+                                g.cell_explosion_resistance(pos, &rules, explosion, None);
+                            debug_assert!(!spared);
+                            resistance.map_or(0.0, |r| (r + 0.3) * 0.3)
+                        },
+                    )
+                };
+                return java_hash_map::put_order(added)
+                    .into_iter()
+                    .map(|k| k.0)
+                    .collect();
+            }
+        }
         let mut grid = RayGrid::new(center, radius);
         // A ray stops at its first position outside the level, so each one it floors is the
         // centre or a step from inside the level: in `floor_i32_in_range`'s range if the
@@ -1399,9 +1475,10 @@ impl Game<'_> {
                 }
             }
         }
-        let recorded = self.player.as_ref().is_some_and(|p| {
-            super::combat::hit_recorded(p.events.get(events_before..), source_id)
-        });
+        let recorded = self
+            .player
+            .as_ref()
+            .is_some_and(|p| super::combat::hit_recorded(p.events.get(events_before..), source_id));
         self.combat.finish_hit(damage_type, recorded);
         // The blast's `hurtServer` attempt reached `removeEntitiesOnShoulder`
         // (offset 48) before any refusal, peaceful scaling included.
@@ -2376,7 +2453,21 @@ impl Game<'_> {
         );
         self.combat.blast_hit_list = outer;
         self.combat.blast_hit_ids = outer_ids;
-        self.explosion_block_step(&mut targets, radius, interaction, fire, &start)?;
+        // Damage or a nested blast may have changed the world since the
+        // rays ran. Only the target count escapes this call. With no fire
+        // and nothing to hit, consume the shuffle without moving the cells.
+        let facts = self.res.facts();
+        if !fire
+            && interaction.affects_blocklike()
+            && targets.len() >= 64
+            && let Ok(len) = i32::try_from(targets.len())
+            && !mod_api::__private::listened(mod_api::HookId::BlockDrops)
+            && targets_are_air(&self.world, &targets, |state| facts.is_air(state))
+        {
+            self.world.random.skip_shuffle(len);
+        } else {
+            self.explosion_block_step(&mut targets, radius, interaction, fire, &start)?;
+        }
         let effects = self.blast_effects();
         if !source.silent {
             let pitch = (1.0 + (client_float() - client_float()) * 0.2) * 0.7;
@@ -2926,6 +3017,21 @@ mod tests {
     use super::*;
     use horizon_core::java_hash_map::JavaHashMap;
 
+    #[test]
+    fn air_targets_are_rechecked_after_a_block_appears_in_another_section() {
+        use horizon_client::chunk::Chunk;
+        use std::sync::Arc;
+
+        let air = BlockStateId(0);
+        let mut world = World::new(air, 0);
+        world.chunks.insert((-1, 0), Arc::new(Chunk::empty(-1, 0)));
+        let targets = [[1, 63, 1], [-1, 64, 0], [0, 63, 0]];
+        let clear = |world: &World| targets_are_air(world, &targets, |state| state == air);
+        assert!(clear(&world));
+        world.set(-1, 64, 0, BlockStateId(1)).unwrap();
+        assert!(!clear(&world));
+    }
+
     struct DropProbe {
         edit: bool,
         seen: std::sync::Arc<std::sync::Mutex<Vec<[i32; 3]>>>,
@@ -3256,6 +3362,15 @@ mod tests {
             ([0.5, 64.0, 0.2], 4.0, None, false),
             (middle, 40.0, None, false),
             ([-3.0, 64.0, -2.0], 4.0, None, false),
+            // In air, with a ray exactly on a face or one ulp away.
+            ([0.0, 192.0, -0.5], 4.0, None, false),
+            ([0.0_f64.next_down(), 192.0, -0.5], 4.0, None, false),
+            (
+                [29_999_992.999_999_99, 197.5, -29_999_993.0],
+                4.0,
+                None,
+                false,
+            ),
             ([8.3, -63.0, 7.9], 4.0, None, false),
             ([8.0, 319.5, 8.0], 4.0, None, false),
             ([29_999_999.0, 64.0, -30_000_000.0], 4.0, None, false),
@@ -3266,6 +3381,7 @@ mod tests {
             game.world.random.set_seed(7);
             let expected =
                 exploded_positions_stepwise(&mut game, center, radius, resists, portal_proof);
+            let expected_state = game.world.random.state();
             game.world.random.set_seed(7);
             let start = ExplosionStart::from(mod_api::__private::built::ExplosionStart {
                 dimension: "minecraft:overworld",
@@ -3283,6 +3399,7 @@ mod tests {
                 assert!(expected.len() > 20, "{center:?}: {}", expected.len());
             }
             assert_eq!(got, expected, "radius {radius}, {resists:?}");
+            assert_eq!(game.world.random.state(), expected_state, "{center:?}");
         }
     }
 
