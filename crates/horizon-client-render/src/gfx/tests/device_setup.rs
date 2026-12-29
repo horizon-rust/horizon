@@ -988,9 +988,16 @@ fn exclusive_recovery_never_reopens_a_failed_backend_inside_another_search() {
 #[test]
 fn the_second_try_at_a_backend_shows_nonconformant_adapters() {
     let shown = |allow| {
-        super::instance_descriptor(wgpu::Backends::VULKAN, None, allow, wgpu::Dx12Compiler::Fxc)
-            .flags
-            .contains(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER)
+        super::instance_descriptor(
+            wgpu::Backends::VULKAN,
+            None,
+            allow,
+            wgpu::Dx12Compiler::Fxc,
+            false,
+            true,
+        )
+        .flags
+        .contains(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER)
     };
     assert!(shown(true));
     // The first try keeps wgpu's own filtering, unless `with_env` turns the

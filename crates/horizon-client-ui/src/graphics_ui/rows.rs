@@ -422,7 +422,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::GraphicsApi,
                             None,
-                            "Vulkan, then DirectX 12 (Windows) or OpenGL (Linux) where it fails. Next start.",
+                            "horizon.graphics.api.vulkan_dxgi_about",
                         ),
                         h(
                             H::TerrainPipeline,

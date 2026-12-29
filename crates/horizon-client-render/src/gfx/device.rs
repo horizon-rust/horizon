@@ -26,6 +26,8 @@ pub(crate) fn instance_descriptor(
     window: Option<&Arc<Window>>,
     allow_nonconformant: bool,
     dx12_compiler: wgpu::Dx12Compiler,
+    prefer_dxgi_present: bool,
+    presentation_allowed: bool,
 ) -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     // A Windows display has no borrowed data. Keeping the window in the
@@ -52,7 +54,13 @@ pub(crate) fn instance_descriptor(
     descriptor.backend_options.dx12.shader_compiler = dx12_compiler;
     descriptor.backend_options.vulkan.swapchain_kind = vulkan_swapchain_kind(
         descriptor.backends,
-        std::env::var("HORIZON_VULKAN_DXGI_SWAPCHAIN").as_deref() == Ok("1"),
+        dxgi_swapchain_opt_in(
+            prefer_dxgi_present,
+            std::env::var("HORIZON_VULKAN_DXGI_SWAPCHAIN")
+                .ok()
+                .as_deref(),
+            presentation_allowed,
+        ),
     );
     let mut descriptor = descriptor.with_env();
     if allow_nonconformant {
@@ -63,9 +71,20 @@ pub(crate) fn instance_descriptor(
     descriptor
 }
 
-/// Selects the Windows Vulkan DXGI swapchain mode when explicitly opted in via
-/// `HORIZON_VULKAN_DXGI_SWAPCHAIN=1`, keeping `Native` as the default (and letting
-/// `WGPU_VULKAN_SWAPCHAIN_KIND` override via `InstanceDescriptor::with_env`).
+/// An explicit Horizon environment value overrides the saved preference. wgpu's environment
+/// override is applied afterward by `InstanceDescriptor::with_env`.
+fn dxgi_swapchain_opt_in(
+    preference: bool,
+    environment: Option<&str>,
+    presentation_allowed: bool,
+) -> bool {
+    if !presentation_allowed {
+        return false;
+    }
+    environment.map_or(preference, |value| value == "1")
+}
+
+/// Selects the Windows Vulkan DXGI swapchain mode, keeping `Native` as the default.
 fn vulkan_swapchain_kind(backends: wgpu::Backends, dxgi_opt_in: bool) -> wgpu::VulkanSwapchainKind {
     if cfg!(windows) && backends.contains(wgpu::Backends::VULKAN) && dxgi_opt_in {
         wgpu::VulkanSwapchainKind::DxgiFromHwnd
@@ -456,6 +475,7 @@ pub(super) async fn open_device(
     window: &mut RendererWindow<'_>,
     offscreen: bool,
     api: GraphicsApi,
+    prefer_dxgi_present: bool,
     needs: surface_setup::DeviceNeeds,
 ) -> Result<Opened> {
     let wgpu_backend = std::env::var_os("WGPU_BACKEND").is_some();
@@ -492,7 +512,16 @@ pub(super) async fn open_device(
             panic!("{message}");
         },
     );
-    let opened = open_device_search(window, offscreen, wgpu_backend, api, needs, &active_api).await;
+    let opened = open_device_search(
+        window,
+        offscreen,
+        wgpu_backend,
+        api,
+        prefer_dxgi_present,
+        needs,
+        &active_api,
+    )
+    .await;
     searched.store(true, std::sync::atomic::Ordering::Release);
     if opened.is_ok() {
         super::safe_start::clear_watchdog_hang();
@@ -507,6 +536,7 @@ async fn open_device_search(
     offscreen: bool,
     wgpu_backend: bool,
     effective_api: GraphicsApi,
+    prefer_dxgi_present: bool,
     needs: surface_setup::DeviceNeeds,
     active_api: &std::sync::Mutex<GraphicsApi>,
 ) -> Result<Opened> {
@@ -529,7 +559,14 @@ async fn open_device_search(
     let mut first = None;
     for (order, allow_cpu) in tries {
         match open_device_with(
-            window, offscreen, &order, needs, allow_cpu, active_api, policy_api,
+            window,
+            offscreen,
+            &order,
+            prefer_dxgi_present,
+            needs,
+            allow_cpu,
+            active_api,
+            policy_api,
         )
         .await
         {
@@ -646,6 +683,7 @@ async fn open_device_with(
     window: &mut RendererWindow<'_>,
     offscreen: bool,
     order: &[wgpu::Backends],
+    prefer_dxgi_present: bool,
     needs: surface_setup::DeviceNeeds,
     allow_cpu: bool,
     active_api: &std::sync::Mutex<GraphicsApi>,
@@ -665,7 +703,17 @@ async fn open_device_with(
             // whose driver hung (#16769).
             startup_step(format_args!("asking {name} for a graphics device"));
         }
-        match open_with_retry(backends, window, offscreen, needs, allow_cpu, policy_api).await {
+        match open_with_retry(
+            backends,
+            window,
+            offscreen,
+            prefer_dxgi_present,
+            needs,
+            allow_cpu,
+            policy_api,
+        )
+        .await
+        {
             Ok(opened) => return Ok(opened),
             Err(e) => failures.push(e),
         }
@@ -689,12 +737,20 @@ async fn open_with_retry(
     backends: wgpu::Backends,
     window: &mut RendererWindow<'_>,
     offscreen: bool,
+    prefer_dxgi_present: bool,
     needs: surface_setup::DeviceNeeds,
     allow_cpu: bool,
     policy_api: GraphicsApi,
 ) -> std::result::Result<Opened, String> {
     match open_backend(
-        backends, window, offscreen, false, needs, allow_cpu, policy_api,
+        backends,
+        window,
+        offscreen,
+        false,
+        prefer_dxgi_present,
+        needs,
+        allow_cpu,
+        policy_api,
     )
     .await
     {
@@ -705,7 +761,14 @@ async fn open_with_retry(
                 backends_name(backends)
             );
             match open_backend(
-                backends, window, offscreen, true, needs, allow_cpu, policy_api,
+                backends,
+                window,
+                offscreen,
+                true,
+                prefer_dxgi_present,
+                needs,
+                allow_cpu,
+                policy_api,
             )
             .await
             {
@@ -789,6 +852,7 @@ async fn open_backend(
     target: &mut RendererWindow<'_>,
     offscreen: bool,
     allow_nonconformant: bool,
+    prefer_dxgi_present: bool,
     needs: surface_setup::DeviceNeeds,
     allow_cpu: bool,
     policy_api: GraphicsApi,
@@ -799,7 +863,14 @@ async fn open_backend(
         && backends.with_env().contains(wgpu::Backends::VULKAN))
     .then(crate::render_slots::vulkan_device::collect_once);
     let open = |dx12_compiler| {
-        let desc = instance_descriptor(backends, window, allow_nonconformant, dx12_compiler);
+        let desc = instance_descriptor(
+            backends,
+            window,
+            allow_nonconformant,
+            dx12_compiler,
+            prefer_dxgi_present && !offscreen && window.is_some(),
+            !offscreen && window.is_some(),
+        );
         if let Some(req) = vulkan_req
             && !req.instance_extensions().is_empty()
             && let Some(instance) = horizon_hdr::vulkan_interop::create_vulkan_instance(
@@ -1104,6 +1175,8 @@ pub fn gpu_diag_json() -> String {
         None,
         true,
         wgpu::Dx12Compiler::Fxc,
+        false,
+        false,
     ));
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
     let adapter_entries: Vec<serde_json::Value> = adapters
@@ -1219,6 +1292,8 @@ mod tests {
             window,
             false,
             wgpu::Dx12Compiler::Fxc,
+            false,
+            true,
         );
         assert!(descriptor.display.is_none());
         let (window, size) = target.into_parts();
@@ -1257,6 +1332,8 @@ mod tests {
                     Some(&first),
                     false,
                     wgpu::Dx12Compiler::Fxc,
+                    false,
+                    true,
                 );
                 let mut target = super::RendererWindow::startup(first, &mut create);
                 for failure in [
@@ -1401,6 +1478,11 @@ mod tests {
 
     #[test]
     fn vulkan_dxgi_swapchain_opt_in_is_windows_only_and_default_native() {
+        assert!(!super::dxgi_swapchain_opt_in(false, None, true));
+        assert!(super::dxgi_swapchain_opt_in(true, None, true));
+        assert!(super::dxgi_swapchain_opt_in(false, Some("1"), true));
+        assert!(!super::dxgi_swapchain_opt_in(true, Some("0"), true));
+        assert!(!super::dxgi_swapchain_opt_in(true, Some("1"), false));
         assert_eq!(
             super::vulkan_swapchain_kind(wgpu::Backends::VULKAN, false),
             wgpu::VulkanSwapchainKind::Native

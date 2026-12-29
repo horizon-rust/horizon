@@ -512,6 +512,7 @@ impl Settings {
                 if horizon.api == crate::graphics::GraphicsApi::Auto {
                     horizon.api = parsed.horizon.api;
                 }
+                horizon.prefer_dxgi_present = parsed.horizon.prefer_dxgi_present;
                 Self {
                     horizon,
                     controller,
@@ -650,6 +651,7 @@ impl Settings {
                     "vulkan" => crate::graphics::GraphicsApi::Vulkan,
                     _ => crate::graphics::GraphicsApi::Auto,
                 },
+                prefer_dxgi_present: f.bool("preferDXGIPresent"),
                 ..Default::default()
             },
             device_loss_proof: Default::default(),
@@ -747,6 +749,11 @@ impl Settings {
                 _ => "default",
             },
         );
+        put_b(
+            &mut f,
+            "preferDXGIPresent",
+            self.horizon.prefer_dxgi_present,
+        );
         put_i(&mut f, "mipmapLevels", self.mipmap_levels);
         put_i(&mut f, "weatherRadius", self.weather_radius);
         put_scaled(&mut f, "chunkSectionFadeInTime", self.chunk_fade, 20.0);
@@ -831,11 +838,17 @@ impl Settings {
     pub fn with_option(&self, key: &str, value: &str) -> Result<Self, String> {
         let mut file = self.to_file();
         file.set_text(key, value)?;
+        if key == "preferredGraphicsBackend" {
+            file.set("preferDXGIPresent", crate::options_file::V::Bool(false));
+        }
         let parsed = Self::from_file(file);
         let mut horizon = self.horizon.clone();
         if key == "preferredGraphicsBackend" {
             horizon.api = parsed.horizon.api;
+            horizon.prefer_dxgi_present = false;
             horizon.clear_api_holds();
+        } else if key == "preferDXGIPresent" {
+            horizon.prefer_dxgi_present = parsed.horizon.prefer_dxgi_present;
         }
         let mut next = Self {
             horizon,

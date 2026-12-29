@@ -1113,6 +1113,8 @@ pub struct Graphics {
     pub ray_tracing: RayTracingMode,
     /// The graphics API (Windows only; see `GraphicsApi`).
     pub api: GraphicsApi,
+    /// Prefer Vulkan's DXGI presentation path (`preferDXGIPresent` in `options.txt`).
+    pub prefer_dxgi_present: bool,
     /// Preferred solid-terrain rendering pipeline (`TerrainPipelineMode`, next start).
     pub terrain_pipeline: TerrainPipelineMode,
     /// Backend hold after a GPU search watchdog timeout (`gfx::safe_start`): applied in memory
@@ -1184,6 +1186,7 @@ impl Default for Graphics {
             shadow_cache: false,
             ray_tracing: RayTracingMode::Auto,
             api: GraphicsApi::Auto,
+            prefer_dxgi_present: false,
             terrain_pipeline: TerrainPipelineMode::Auto,
             watchdog_api: None,
             watchdog_driver: None,
@@ -1878,6 +1881,7 @@ mod tests {
             shadow_cache: true,
             ray_tracing: RayTracingMode::On,
             api: GraphicsApi::Dx12,
+            prefer_dxgi_present: false,
             terrain_pipeline: TerrainPipelineMode::Flat,
             watchdog_api: Some(GraphicsApi::OpenGl),
             lost_drivers: vec!["Vulkan 10de:25a9 NVIDIA GPU".into(), "Gl gpu".into()],
