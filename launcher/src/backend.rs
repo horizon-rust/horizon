@@ -987,9 +987,19 @@ fn min_launcher_in(value: Option<&serde_json::Value>) -> Option<String> {
 pub fn links() -> Links {
     release_list()
         .ok()
-        .and_then(|snapshot| snapshot.releases().ok().map(|r| r.links.clone()))
-        .filter(serde_json::Value::is_object)
-        .map_or_else(Links::default, |links| Links::parse(&links.to_string()))
+        .and_then(|s| s.releases().ok().map(list_links))
+        .unwrap_or_default()
+}
+
+fn list_links(list: &horizon_release_sign::dist::Releases) -> Links {
+    Links::parse(&list.links.to_string())
+}
+
+/// A retry on the Versions page also updates the links and minimum launcher version.
+pub fn releases_with_links() -> Result<(Vec<Release>, Links), String> {
+    let snapshot = release_list()?;
+    let list = snapshot.releases()?;
+    Ok((game_releases(list), list_links(list)))
 }
 
 /// The launcher's data folder; `HORIZON_LAUNCHER_HOME` overrides it (for tests and scripts).
@@ -4538,10 +4548,10 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 /// Load the game's release list and both update kinds from the same snapshot. A list error
 /// reaches both.
 /// `fresh`: the bases are asked now, never the list read in the last [`FRESH`] (the Versions
-/// page's Refresh).
+/// page's Refresh). Links and the minimum version follow every verified list.
 pub fn releases_and_updates(
     fresh: bool,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<(Vec<Release>, Links), String>),
 ) -> Result<Updates, String> {
     releases_and_updates_with(
         || release_list_with(fresh),
@@ -4555,7 +4565,7 @@ fn releases_and_updates_with(
     load: impl FnOnce() -> Result<crate::dist::Snapshot, String>,
     installed: impl FnOnce() -> Vec<String>,
     launchers: impl FnOnce(&horizon_release_sign::dist::Releases) -> Vec<Release>,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<(Vec<Release>, Links), String>),
 ) -> Result<Updates, String> {
     let snapshot = load();
     let list = match snapshot
@@ -4573,7 +4583,7 @@ fn releases_and_updates_with(
     let installed_versions = installed();
     let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
-    on_releases(Ok(releases));
+    on_releases(Ok((releases, list_links(list))));
     Ok(Updates {
         horizon,
         launcher: launcher_update(&launchers(list)),
@@ -4604,12 +4614,18 @@ pub fn check_updates() -> Result<Updates, String> {
 mod update_selection;
 pub use update_selection::{select_after_update, selection_after_install, InstallCause};
 
-/// Installs `tag` (or with "latest" the newest release, pre-releases left out). A manual install
-/// uses it for the instance Play starts. Updates maintain the old launcher's compatibility fields.
-pub fn install_tag(tag: &str, as_update: bool, progress: impl Fn(f32)) -> Result<String, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InstallMode {
+    Select,
+    Update,
+    DownloadOnly,
+}
+
+/// Installs `tag` (or with "latest" the newest release, pre-releases left out).
+pub fn install_tag(tag: &str, mode: InstallMode, progress: impl Fn(f32)) -> Result<String, String> {
     install_tag_with(
         tag,
-        as_update,
+        mode,
         || Ok([releases()?, release_selection::snapshot(tag)?].concat()),
         |release| install(release, progress),
     )
@@ -4617,11 +4633,12 @@ pub fn install_tag(tag: &str, as_update: bool, progress: impl Fn(f32)) -> Result
 
 fn install_tag_with(
     tag: &str,
-    as_update: bool,
+    mode: InstallMode,
     releases: impl FnOnce() -> Result<Vec<Release>, String>,
     download: impl FnOnce(&Release) -> Result<(), String>,
 ) -> Result<String, String> {
-    let target = if as_update {
+    let as_update = mode == InstallMode::Update;
+    let target = if mode != InstallMode::Select {
         None
     } else {
         let settings = Settings::load_checked()?;
@@ -4650,6 +4667,9 @@ fn install_tag_with(
         eprintln!("{warning}");
     }
     download(release)?;
+    if mode == InstallMode::DownloadOnly {
+        return Ok(release.tag.clone());
+    }
     if as_update && release.nightly.is_some() {
         if let Err(e) = mark_auto_installed(&release.tag) {
             eprintln!("Could not mark updated Nightly {}: {e}", release.tag);
@@ -5857,6 +5877,26 @@ mod tests {
     }
 
     #[test]
+    fn refresh_returns_the_minimum_and_links_from_the_verified_list() {
+        let keys = crate::dist::tests::Keys::new();
+        let snapshot = keys.snapshot_of(serde_json::json!({
+            "tags": [], "bases": ["https://dl.example/{tag}/{file}"],
+            "links": {"website": "https://example.org", "min_launcher": "0.3.0"}
+        }));
+        let mut shown = None;
+        releases_and_updates_with(
+            || Ok(snapshot),
+            Vec::new,
+            launcher_releases_in,
+            |catalog| shown = Some(catalog.unwrap().1),
+        )
+        .unwrap();
+        let links = shown.unwrap();
+        assert_eq!(links.website, "https://example.org");
+        assert_eq!(links.min_launcher.as_deref(), Some("0.3.0"));
+    }
+
+    #[test]
     fn offline_releases_stay_visible_after_an_online_refresh() {
         use horizon_release_sign::dist_store::{refresh, Anchor};
         let keys = crate::dist::tests::Keys::new();
@@ -5891,7 +5931,9 @@ mod tests {
                 |catalog| shown = Some(catalog.unwrap()),
             )
             .unwrap();
-            assert_eq!(shown.unwrap()[0].tag, "v0.3.0");
+            let (rows, links) = shown.unwrap();
+            assert_eq!(rows[0].tag, "v0.3.0");
+            assert_eq!(links, Links::default());
         };
         check(true);
         check(false);
@@ -10478,9 +10520,8 @@ pub fn {f}("
         false
     }
 
-    fn update_with_settings(tag: &str, during: &[u8]) -> Result<String, String> {
-        let path = data_dir().join("settings.json");
-        let release = Release {
+    fn cli_release(tag: &str) -> Release {
+        Release {
             tag: tag.into(),
             name: tag.into(),
             body: String::new(),
@@ -10491,10 +10532,62 @@ pub fn {f}("
             prerelease: false,
             nightly: crate::nightly::date_of(tag).map(|_| "nightly".into()),
             minecraft: None,
+        }
+    }
+
+    #[test]
+    fn reinstalling_a_held_build_leaves_the_selected_instance_alone() {
+        use crate::instances;
+        if !in_cli_settings_home(
+            "backend::tests::reinstalling_a_held_build_leaves_the_selected_instance_alone",
+        ) {
+            return;
+        }
+        let old = "nightly-2026-11-21-aaaaaaa";
+        let latest = "nightly-2026-11-22-bbbbbbb";
+        let publish = |tag: &str| {
+            fs::create_dir_all(version_dir(tag)).unwrap();
+            fs::write(version_dir(tag).join(COMPLETE), "").unwrap();
         };
+        publish(latest);
+        let held = instances::create("Modded", None).unwrap();
+        instances::edit_id(&held.id, |m| m.held.on = Some(old.into())).unwrap();
+        let other = instances::create("Other", None).unwrap();
+        instances::pin_installed_version(&other.id, Some(latest)).unwrap();
+        instances::select(&other.id).unwrap();
+        let install = |release: Release, fetch: fn(&Release) -> Result<(), String>| {
+            install_tag_with(old, InstallMode::DownloadOnly, || Ok(vec![release]), fetch)
+        };
+        let mut withdrawn = cli_release(old);
+        withdrawn.withdrawn = true;
+        withdrawn.asset = None;
+        assert!(install(withdrawn, |_| panic!("withdrawn")).is_err());
+        assert!(install(cli_release(old), |_| Err("offline".into())).is_err());
+        let target = || instances::find_id(&held.id).unwrap();
+        assert_eq!(target().missing_pin(&installed()), Some(old));
+        assert_eq!(instances::selected().version.as_deref(), Some(latest));
+        install_tag_with(
+            old,
+            InstallMode::DownloadOnly,
+            || Ok(vec![cli_release(old)]),
+            |_| {
+                publish(old);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(target().resolve_version(None).unwrap(), old);
+        assert!(target().follows_horizon());
+        assert_eq!(instances::selected().id, other.id);
+        assert_eq!(instances::selected().version.as_deref(), Some(latest));
+    }
+
+    fn update_with_settings(tag: &str, during: &[u8]) -> Result<String, String> {
+        let path = data_dir().join("settings.json");
+        let release = cli_release(tag);
         install_tag_with(
             tag,
-            true,
+            InstallMode::Update,
             || Ok(vec![release]),
             |_| {
                 let dir = version_dir(tag);
@@ -10639,7 +10732,7 @@ pub fn {f}("
             };
             install_tag_with(
                 tag,
-                false,
+                InstallMode::Select,
                 || Ok(vec![release]),
                 |release| {
                     instances::select(&second.id)?;

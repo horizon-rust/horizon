@@ -198,7 +198,7 @@ pub struct Held {
     /// This instance's native build and the preceding update to rebuild on if startup fails.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_native: Option<(String, String)>,
-    /// The build it plays meanwhile, while that is installed.
+    /// The build it plays meanwhile, even if it needs to be downloaded again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
     /// The build the player chose not to move to: not asked about again.
@@ -215,7 +215,13 @@ fn holds_nothing(held: &Held) -> bool {
 
 // A malformed hold must not invalidate unrelated instance metadata.
 fn saved_held<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Held, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Held {
+        previous_native: serde_json::from_value(value["previous_native"].clone()).ok(),
+        on: value["on"].as_str().map(str::to_owned),
+        stayed: value["stayed"].as_str().map(str::to_owned),
+        without: serde_json::from_value(value["without"].clone()).unwrap_or_default(),
+    })
 }
 
 /// The player's choices about one instance.
@@ -284,6 +290,15 @@ pub struct JavaGame {
     /// The game window's size, width then height; none: the game's own 854×480.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<(u32, u32)>,
+}
+
+/// Equal includes same-day Nightlies whose publication times are unavailable.
+pub(crate) fn held_order(on: &str, to: &str) -> std::cmp::Ordering {
+    backend::compare_versions(to, on).then_with(|| {
+        nightly::same_day_time(to)
+            .zip(nightly::same_day_time(on))
+            .map_or(std::cmp::Ordering::Equal, |(to, on)| to.cmp(&on))
+    })
 }
 
 impl Instance {
@@ -470,11 +485,17 @@ impl Instance {
         }
     }
 
+    /// Both a deliberate pin and an automatic hold require this exact build.
+    pub fn required_version(&self) -> Option<&str> {
+        self.java.is_none().then_some(())?;
+        self.version.as_deref().or(self.held.on.as_deref())
+    }
+
     /// The Horizon version it pins when that version isn't in `installed` (deleted while the
     /// window was open, or not installed yet). Such an instance never falls back to another
     /// version: opening its worlds in one could upgrade them.
     pub fn missing_pin(&self, installed: &[String]) -> Option<&str> {
-        let pin = self.version.as_deref().filter(|_| self.java.is_none())?;
+        let pin = self.required_version()?;
         (!installed.iter().any(|t| t == pin)).then_some(pin)
     }
 
@@ -492,19 +513,10 @@ impl Instance {
         if self.java.is_some() {
             return None;
         }
-        match &self.version {
+        match self.required_version() {
             Some(pin) => installed.iter().find(|tag| *tag == pin).cloned(),
-            None => self
-                .held_on(installed)
-                .map(str::to_owned)
-                .or_else(|| nightly::latest_for(installed, selected)),
+            None => nightly::latest_for(installed, selected),
         }
-    }
-
-    /// The installed build it stays on instead of Latest ([`Held::on`]).
-    fn held_on(&self, installed: &[String]) -> Option<&str> {
-        let on = self.held.on.as_deref().filter(|_| self.follows_horizon())?;
-        installed.iter().any(|tag| tag == on).then_some(on)
     }
 
     /// The build it stays on and the one it would move to, while it is held back from that one.
@@ -513,8 +525,16 @@ impl Instance {
         installed: &[String],
         selected: Option<&str>,
     ) -> Option<(String, String)> {
-        let on = self.held_on(installed)?;
+        let on = self.held.on.as_deref().filter(|_| self.follows_horizon())?;
         let to = nightly::latest_for(installed, selected)?;
+        // A tie between distinct Nightlies can be offered for explicit recovery
+        // only. Never use the alphabetical order of their commits as evidence.
+        if !installed.iter().any(|tag| tag == on) {
+            let order = held_order(on, &to);
+            if order.is_lt() || (order.is_eq() && nightly::date_of(on).is_none()) {
+                return None;
+            }
+        }
         (to != on).then(|| (on.to_owned(), to))
     }
 
@@ -535,6 +555,22 @@ impl Instance {
         }
         let installed = backend::installed();
         if let Some(pinned) = self.missing_pin(&installed) {
+            if self.follows_horizon() {
+                let missing =
+                    crate::i18n::trf("{version} is not installed", &[("version", pinned)]);
+                let mut hint = format!(
+                    "{}: {missing}. horizon-launcher install {pinned} --download-only",
+                    self.name
+                );
+                if let Some((_, to)) = crate::held_update::held_back(self) {
+                    hint.push_str(&format!(
+                        "\n{}\n{}",
+                        crate::held_update::recovery_cli(&self.home, pinned, &to),
+                        crate::held_update::recovery_hint(&self.id)
+                    ));
+                }
+                return Err(hint);
+            }
             return Err(crate::i18n::trf(
                 "{instance} plays {version}, which is not installed: install it, or horizon-launcher instance version \"{instance}\" latest",
                 &[("instance", &self.name), ("version", pinned)],
@@ -569,26 +605,46 @@ pub fn list() -> Vec<Instance> {
 }
 
 fn list_in(game_home: &Path, data: &Path) -> Vec<Instance> {
+    listing_in(game_home, data, |_| ()).0
+}
+
+/// Read the totals before the rows take their metadata out of the store.
+pub fn listing() -> (Vec<Instance>, Duration, Option<String>) {
+    let (rows, (played, removed)) =
+        listing_in(&backend::game_home(), &backend::data_dir(), |store| {
+            (played_in(store), removed_name(store).map(String::from))
+        });
+    (rows, played, removed)
+}
+
+fn listing_in<T>(
+    game_home: &Path,
+    data: &Path,
+    summary: impl Fn(&Store) -> T,
+) -> (Vec<Instance>, T) {
     // The store loads before the folder names are read, so the names are not
     // retained across the parse.
     let mut store = Store::load(data).unwrap_or_default();
-    let own = own_folders(game_home).ok().flatten();
+    let mut own = own_folders(game_home).ok().flatten();
     if own.as_ref().is_some_and(|own| store.forget_missing(own)) {
         let forget_missing = || {
             let _lock = lock_store(data)?;
             let mut saved = Store::load(data)?;
-            if let Some(own) = own_folders(game_home)? {
-                if saved.forget_missing(&own) {
-                    saved.save(data)?;
-                }
+            let folders = own_folders(game_home)?;
+            if folders
+                .as_ref()
+                .is_some_and(|names| saved.forget_missing(names))
+            {
+                saved.save(data)?;
             }
-            Ok::<_, String>(saved)
+            Ok::<_, String>((saved, folders))
         };
         match forget_missing() {
-            Ok(saved) => store = saved,
+            Ok(current) => (store, own) = current,
             Err(e) => eprintln!("Horizon: instances.json is not saved: {e}"),
         }
     }
+    let details = summary(&store);
     let was_hidden = store.default_hidden;
     let list = list_with_store(game_home, own.unwrap_or_default(), &mut store, true);
     if was_hidden && !store.default_hidden {
@@ -596,17 +652,24 @@ fn list_in(game_home: &Path, data: &Path) -> Vec<Instance> {
             let _lock = lock_store(data)?;
             let mut saved = Store::load(data)?;
             // The checked listing fails on an unreadable folder instead of reading it as empty.
-            list_checked_with_store(game_home, &mut saved)?;
-            if saved.default_hidden {
-                return Ok(());
+            let rows = list_checked_with_store(game_home, &mut saved)?;
+            if !saved.default_hidden {
+                saved.save(data)?;
             }
-            saved.save(data)
+            Ok::<_, String>((rows, summary(&saved)))
         };
-        if let Err(e) = restore() {
-            eprintln!("Horizon: instances.json is not saved: {e}");
+        match restore() {
+            Ok(restored) => return restored,
+            Err(e) => {
+                eprintln!("Horizon: instances.json is not saved: {e}");
+                // A failed save can still have replaced the file.
+                if let Ok(saved) = Store::load(data) {
+                    return (list, summary(&saved));
+                }
+            }
         }
     }
-    list
+    (list, details)
 }
 
 /// [`list`] with the default instance even while it is removed: its folder, worlds and mods are
@@ -1507,7 +1570,8 @@ pub(crate) fn selected_with(settings: &backend::Settings) -> Instance {
     selected_in(&list(), settings).clone()
 }
 
-fn selected_in<'a>(all: &'a [Instance], settings: &backend::Settings) -> &'a Instance {
+/// Resolve the selection against the nonempty rows returned by [`listing`].
+pub fn selected_in<'a>(all: &'a [Instance], settings: &backend::Settings) -> &'a Instance {
     let id = settings.instance.as_deref().unwrap_or(DEFAULT);
     all.iter()
         .find(|i| i.matches_home_id(id))
@@ -1624,6 +1688,10 @@ fn use_version_in(
     if !installed.iter().any(|installed| installed == tag) {
         return Err(backend::version_gone(tag));
     }
+    // Reinstalling a held build restores it without turning the hold into a permanent pin.
+    if target.is_some() && instance.follows_horizon() && instance.held.on.as_deref() == Some(tag) {
+        return Ok(true);
+    }
     let latest = nightly::latest_for(&installed, settings.selected.as_deref());
     let pin = (latest.as_deref() != Some(tag)).then(|| tag.to_owned());
     // A finished download leaves the question of the mods open; picking the build answers it.
@@ -1739,12 +1807,7 @@ fn migrate_legacy_channels(
             continue;
         }
         // An active mod hold already keeps this instance on the build it plays.
-        if meta
-            .held
-            .on
-            .as_ref()
-            .is_some_and(|tag| installed.contains(tag))
-        {
+        if meta.held.on.is_some() {
             continue;
         }
         if old != latest {
@@ -1775,6 +1838,9 @@ fn absorb_held_selection_in(
     store.default_hidden = hidden;
     let mut changed = false;
     for instance in instances.into_iter().filter(Instance::follows_horizon) {
+        if instance.held.on.is_some() {
+            continue;
+        }
         let old = if store
             .instances
             .get(&instance.id)
@@ -2060,7 +2126,10 @@ fn create_checked_in(
 }
 
 fn copy_home(from: &Path, to: &Path) -> std::io::Result<()> {
-    let _lock = crate::browser::lock_home(from)?;
+    // The store is locked. Mod updates can hold the folder while saving to the store.
+    let _lock = crate::browser::try_lock_home(from).ok_or_else(|| {
+        std::io::Error::other(crate::i18n::tr("Wait for the current operation to finish."))
+    })?;
     crate::browser::installed::recover_pending(from).map_err(std::io::Error::other)?;
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -2195,7 +2264,7 @@ pub(crate) fn hold_followers(tag: &str, keep: impl Fn(&Instance) -> bool) -> Res
     let selected = settings.selected.as_deref();
     let held: Vec<(String, String)> = all
         .iter()
-        .filter(|i| i.follows_horizon() && i.held_on(&installed).is_none())
+        .filter(|i| i.follows_horizon() && i.held.on.is_none())
         .filter_map(|i| Some((i, i.installed_version(&installed, selected)?)))
         .filter(|(_, on)| on != tag)
         .filter(|(i, _)| keep(i))
@@ -2333,7 +2402,10 @@ pub fn total_played() -> Duration {
 }
 
 fn total_played_in(data: &Path) -> Duration {
-    let store = Store::load(data).unwrap_or_default();
+    played_in(&Store::load(data).unwrap_or_default())
+}
+
+fn played_in(store: &Store) -> Duration {
     let played = store.instances.values().map(|meta| meta.played_secs);
     Duration::from_secs(played.fold(store.gone_secs, u64::saturating_add))
 }

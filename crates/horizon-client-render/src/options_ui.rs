@@ -4537,7 +4537,8 @@ impl OptionsUi {
         key: winit::keyboard::KeyCode,
         text: Option<&str>,
     ) -> Vec<Event> {
-        self.key_modifiers(s, atlas, key, text, false)
+        let shift = self.modifiers & crate::mod_list::SHIFT != 0;
+        self.key_modifiers(s, atlas, key, text, shift)
     }
 
     /// Keys while the options are open, including Shift modifier state.
@@ -5159,6 +5160,11 @@ mod tests {
             ui.modifiers = 0;
             ui.key(&mut s, &atlas, K::KeyB, Some("b"));
             assert_eq!(searched(&ui), "air ąb", "AltGr+A types and selects nothing");
+            ui.modifiers = crate::mod_list::SHIFT;
+            ui.key(&mut s, &atlas, K::ArrowLeft, None);
+            ui.modifiers = 0;
+            ui.key(&mut s, &atlas, K::KeyX, Some("x"));
+            assert_eq!(searched(&ui), "air ąx", "Shift+Left selects one letter");
         }
     }
 
@@ -9650,7 +9656,7 @@ mod tests {
         // 2. Horizon Graphics page through OptionsUi:
         // Tab onto ChunkUpdates slider, ArrowRight adjusts value, Space toggles can_change_value
         ui.show(Page::Graphics);
-        ui.graphics.show(crate::graphics_ui::Page::Performance);
+        ui.graphics.show(crate::graphics_ui::Page::Advanced);
         s.horizon.chunk_updates = 10;
         let chunk_updates = crate::graphics_ui::Item::Horizon(crate::graphics_ui::H::ChunkUpdates);
         ui.size = size;
