@@ -1327,6 +1327,7 @@ fn out_of_scan_projections_keep_their_fields_both_ways() {
         (&[(resource, 5u64)][..], 3)
     );
 
+    use crate::wire::published;
     use crate::world::ticket_controller::{ControllerInfo, TEST_CONTROLLERS};
     let table: &'static [ControllerInfo] = Box::leak(Box::new([
         ControllerInfo {

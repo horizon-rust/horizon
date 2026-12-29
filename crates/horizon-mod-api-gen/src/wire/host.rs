@@ -723,7 +723,7 @@ impl Cx {
             if matches!(ty, Ty::Named(d) if types.defs[*d].rust == "mod_api::TicketController") {
                 write!(
                     body,
-                    "let p{i} = mod_api::wire::published::take_ticket_controller(&mut input)?;"
+                    "let p{i} = mod_api::wire::published::take_ticket_controller(input)?;"
                 )
                 .unwrap();
                 args.push(format!("p{i}"));
