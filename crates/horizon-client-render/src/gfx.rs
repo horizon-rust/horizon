@@ -9252,10 +9252,10 @@ impl Renderer {
         visible.clear();
         self.section_view = (!frame.title).then_some((camera, radius, view));
         crate::spans::time("visibility", || {
-            // The ordinary CPU walk can carry its candidates between frames. A mirror,
-            // world warp, far terrain or a marked-only GPU walk needs its own tests.
-            if !gpu_frame
-                && !frame.title
+            // The CPU walk can carry its candidates between frames, both the ordinary
+            // one and the marked-only one GPU culling frames take. A mirror, world warp
+            // or far terrain needs its own tests.
+            if !frame.title
                 && mirror.is_none()
                 && view.warp.is_none()
                 && cutout.is_empty()
@@ -9268,6 +9268,7 @@ impl Renderer {
                     &view,
                     generation,
                     |k| !culling || reachable.contains(k),
+                    gpu_frame,
                     &mut visible,
                 );
                 return;
