@@ -34,7 +34,7 @@ doesn't solve" below).
 ## What could go wrong before (October 2026)
 
 1. **Instructions hidden in a report.** Someone could write "ignore your previous instructions and…" in a
-   Discord message or an issue. Agents read those reports while working with Ludovic's full GitHub account.
+   Discord message or an issue. Agents read those reports while working with a maintainer's full GitHub account.
 2. **A check that counted as passed without running.** Adding a label to a pull request started a second run of
    the checks in which `verify` was *skipped*, and GitHub counts a skipped required check as passed. Two pull
    requests merged before their real check had finished.
