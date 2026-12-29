@@ -163,8 +163,19 @@ impl Game<'_> {
     /// again, a game with no mod listening to either, and a server's or a guest's `Game`
     /// are a plain assignment.
     pub(super) fn set_screen(&mut self, screen: Screen) {
+        self.set_screen_with_menu(screen, |_| true);
+    }
+
+    /// Prepare a menu only after Opening admits its screen, before building
+    /// the widgets. A mod replacing this screen still uses the menu. A veto or
+    /// a redirect to a different vanilla screen leaves it unopened.
+    pub(super) fn set_screen_with_menu(
+        &mut self,
+        screen: Screen,
+        prepare: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
         if self.screen == screen {
-            return;
+            return prepare(self);
         }
         let requested = screen;
         let mut screen = screen;
@@ -183,7 +194,7 @@ impl Game<'_> {
             let closing_title_replacement =
                 screen == Screen::Playing && self.title_replacement_up();
             match decision {
-                ScreenDecision::Keep => return,
+                ScreenDecision::Keep => return false,
                 ScreenDecision::ModScreen(mod_id) if !closing_title_replacement => {
                     replaced = if screen != Screen::Playing && screen != Screen::Mod {
                         Some(ReplacedScreen::Stock(screen))
@@ -201,7 +212,7 @@ impl Game<'_> {
                 }
                 ScreenDecision::Vanilla(target, mod_id) => {
                     if self.apply_vanilla_target(target, mod_id) {
-                        return;
+                        return false;
                     }
                 }
                 // Closing a title replacement: fall through to the stock mode.
@@ -221,8 +232,11 @@ impl Game<'_> {
                 self.screen_state.observed = None;
             }
         }
+        if !prepare(self) {
+            return false;
+        }
         if self.screen == screen && owner.is_none() {
-            return;
+            return true;
         }
         if self.screen == Screen::Options {
             self.ui.options.discard_draw();
@@ -247,7 +261,9 @@ impl Game<'_> {
                 self.run_screen_init_post(&title.view());
             }
         }
+        true
     }
+
     /// Whether a change of screen asks the screen hooks: a mod listens to
     /// `screen_opening` or `screen_closing`, on a client's own `Game` (not a
     /// server's, not on a guest's behalf). Otherwise it is a plain assignment.
@@ -422,6 +438,10 @@ impl Game<'_> {
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
         let abandoning_menu =
             leaving_mod_screen && screen != Screen::Inventory && self.mod_screen_menu().is_some();
+        // An overlay can close from its own opened hook, before the next touch poll.
+        if self.screen == Screen::Playing && screen != Screen::Playing {
+            self.touch_cancel_jump();
+        }
         self.screen = screen;
         if leaving_mod_screen {
             self.native_mod_screen = None;
@@ -2245,6 +2265,32 @@ pub(super) const BLOCK_CONTACT_HOOKS: horizon_client::block_contact::Hooks =
                 c.state,
                 [c.position.x, c.position.y, c.position.z],
             );
+        },
+        step_listens: |state| {
+            crate::game::api_values::block_state::block_listens(mod_api::HookId::StepOn, state)
+        },
+        step_parts: |dimension, client_side, contact, epoch, body, stuck| {
+            use horizon_core::geometry::Vec3;
+            let mut velocity = body.velocity;
+            let mut stuck = [stuck.x, stuck.y, stuck.z];
+            let mut damage = 0.0;
+            Game::native_step_on(fire::StepOnCall {
+                dimension,
+                client_side,
+                entity: EntityRef::new(epoch, contact.entity as u32),
+                kind: contact.kind,
+                state: contact.state,
+                pos: contact.position,
+                body,
+                velocity: &mut velocity,
+                stuck: &mut stuck,
+                damage: &mut damage,
+            });
+            horizon_client::block_contact::StepEffects {
+                velocity: Vec3::new(velocity[0], velocity[1], velocity[2]),
+                stuck: Vec3::new(stuck[0], stuck[1], stuck[2]),
+                damage,
+            }
         },
         any_inside: || mod_api::__private::has_scoped_hook(mod_api::HookId::EntityInside),
         inside_listens: |state| {
@@ -4416,10 +4462,7 @@ impl Game<'_> {
             if !m.default_enabled {
                 self.settings.mods.default_off.insert(m.id.clone());
             }
-            self.settings.mods.info.insert(
-                m.id.clone(),
-                horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()),
-            );
+            super::mods::list_package_info(&mut self.settings.mods.info, m, package.icon.as_ref());
             Installed {
                 id: m.id.clone(),
                 title: [m.name.as_str(), " ", m.version.as_str()].concat(),
@@ -4432,9 +4475,10 @@ impl Game<'_> {
         let refused: Vec<_> = (native.refused().iter())
             .map(|package| {
                 let m = &package.manifest;
-                self.settings.mods.info.insert(
-                    m.id.clone(),
-                    horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()),
+                super::mods::list_package_info(
+                    &mut self.settings.mods.info,
+                    m,
+                    package.icon.as_ref(),
                 );
                 Installed {
                     id: m.id.clone(),
