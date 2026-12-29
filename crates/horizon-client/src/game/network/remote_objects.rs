@@ -535,6 +535,8 @@ impl Game<'_> {
         }
         let mut stand = 0;
         while stand < self.armor_stands.len() {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:armor_stand"));
             let (id, from, to) = {
                 let a = &mut self.armor_stands[stand];
                 let from = a.position;

@@ -151,7 +151,13 @@ impl Game<'_> {
         // (from where they ended last tick, onto where the player ended)
         // reach its next move, this one.
         let pushed_after = self.remote_pushes(false);
-        self.tick_remote_entities(running);
+        {
+            // `ClientLevel.tickEntities` has this profiler parent even while
+            // the level is frozen; its per-entity scopes follow the existing
+            // frozen and passenger eligibility checks in the dispatch.
+            let _span = horizon_client::spans::guard("entities");
+            self.tick_remote_entities(running);
+        }
         self.tick_random_textures();
         // Breeze.tick's block dust: drawn by each client for the breezes it sees.
         if running {
@@ -214,8 +220,12 @@ impl Game<'_> {
         }
         // `ClientLevel.tickNonPassenger` counts the local player before LocalPlayer.tick's
         // loaded check, including while the level is frozen.
-        if let Some(r) = self.remote.as_mut() {
-            r.own_tick_count = r.own_tick_count.wrapping_add(1);
+        {
+            let _entities = horizon_client::spans::guard("entities");
+            let _player = horizon_client::spans::guard("minecraft:player");
+            if let Some(r) = self.remote.as_mut() {
+                r.own_tick_count = r.own_tick_count.wrapping_add(1);
+            }
         }
         if self.player.is_none() || !self.remote.as_ref().is_some_and(|r| r.loaded_sent) {
             // Block entities still tick while LocalPlayer.tick and sendChanges wait for loading.
@@ -245,9 +255,13 @@ impl Game<'_> {
         } else {
             self.player_entity_collisions()
         };
-        let result = horizon_client::block_contact::in_client_level(self.dim.id(), || {
-            self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
-        });
+        let result = {
+            let _entities = horizon_client::spans::guard("entities");
+            let _player = horizon_client::spans::guard("minecraft:player");
+            horizon_client::block_contact::in_client_level(self.dim.id(), || {
+                self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
+            })
+        };
         entity_section_steps::player_after(self, player_from);
         // `EntityEvent.Size` for the pose the tick set.
         self.native_local_player_size();

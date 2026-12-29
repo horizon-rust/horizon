@@ -834,11 +834,15 @@ impl Game<'_> {
             .trial_blocks
             .prepare(&self.world, &trial_keys, &vault_keys);
         for key in trial_keys {
-            self.client_tick_trial_spawner(key);
+            horizon_client::spans::time("minecraft:trial_spawner", || {
+                self.client_tick_trial_spawner(key);
+            });
         }
         // VaultBlock.getTicker on the client: VaultBlockEntity.Client.tick.
         for key in vault_keys {
-            self.client_tick_vault(key);
+            horizon_client::spans::time("minecraft:vault", || {
+                self.client_tick_vault(key);
+            });
         }
     }
     /// `SpawnerRenderer` and `TrialSpawnerRenderer`: the next mob of every

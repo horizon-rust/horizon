@@ -451,6 +451,29 @@ impl Game<'_> {
         // this client moves itself.
         let mut shulker_pushes = Vec::new();
         for &(pos, ticker) in &positions {
+            // `Level.tickBlockEntities` profiles each client ticker by its
+            // registered block entity type. Resolve the name only while a
+            // recording is active; `guard` then measures the real work below.
+            let client_ticker_runs = matches!(
+                ticker,
+                Ticker::Lid
+                    | Ticker::Book
+                    | Ticker::Skull { .. }
+                    | Ticker::Gateway
+                    | Ticker::Conduit
+            ) || (self.remote.is_some()
+                && matches!(ticker, Ticker::Shulker { .. } | Ticker::Bell));
+            let _span = if client_ticker_runs && horizon_client::spans::recording_here() {
+                let block = self.world.block(pos[0], pos[1], pos[2]);
+                self.pack
+                    .assets
+                    .registry
+                    .state(block)
+                    .and_then(|state| crate::lan::chunks::block_entity_type(&state.name))
+                    .map(horizon_client::spans::guard)
+            } else {
+                None
+            };
             match ticker {
                 Ticker::Lid => self.tick_chest_lid(pos),
                 Ticker::Book => {

@@ -3,6 +3,19 @@
 use super::*;
 use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 
+/// Static names for tracked entity types whose common client tick is stored
+/// separately from their typed simulation object.
+fn tracked_entity_span_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "minecraft:player" => "minecraft:player",
+        "minecraft:item_frame" => "minecraft:item_frame",
+        "minecraft:glow_item_frame" => "minecraft:glow_item_frame",
+        "minecraft:armor_stand" => "minecraft:armor_stand",
+        "minecraft:painting" => "minecraft:painting",
+        _ => return None,
+    })
+}
+
 impl Game<'_> {
     /// The last `ClientboundPlayerAbilities` the server sent, on a client.
     pub(super) fn remote_abilities_body(&self) -> Option<&play::PlayerAbilities> {
@@ -226,8 +239,13 @@ impl Game<'_> {
             unfrozen
         };
         if let Some(r) = self.remote.as_mut() {
+            let recording = horizon_client::spans::recording_here();
             for (&id, tracked) in r.entities.iter_mut() {
                 if running || frozen_unfrozen.contains(&id) {
+                    let _span = recording
+                        .then(|| tracked_entity_span_name(&tracked.kind))
+                        .flatten()
+                        .map(horizon_client::spans::guard);
                     tracked.tick_count = tracked.tick_count.wrapping_add(1);
                 }
             }
@@ -492,6 +510,18 @@ impl Game<'_> {
             if (!running && !player) || driven == Some(id) {
                 continue;
             }
+            let _span = if horizon_client::spans::recording_here() {
+                let type_id = if player {
+                    Some("minecraft:player")
+                } else {
+                    let vanilla_id =
+                        horizon_client::mobs::species::vanilla_id(self.mobs[i].kind.species);
+                    (self.mobs[i].kind.id == vanilla_id).then_some(vanilla_id)
+                };
+                type_id.map(horizon_client::spans::guard)
+            } else {
+                None
+            };
             let animation = if player && self.mobs[i].extra.using_item > 0 {
                 let extra = &self.mobs[i].extra;
                 let slot = if extra.using_off_hand {
@@ -797,6 +827,8 @@ impl Game<'_> {
         };
         if running {
             self.orbs.retain_mut(|o| {
+                let _span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("minecraft:experience_orb"));
                 let distance = |feet: &[f64; 3]| -> f64 {
                     (feet[0] - o.position.x).powi(2)
                         + (feet[1] - o.position.y).powi(2)
