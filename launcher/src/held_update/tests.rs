@@ -1542,3 +1542,33 @@ fn offline_recovery_of_a_missing_build_backs_up_before_moving() {
         b"ores"
     );
 }
+
+#[test]
+fn same_day_recovery_without_publication_times_needs_confirmation() {
+    let Some(root) = own_home("same_day_recovery_without_publication_times_needs_confirmation")
+    else {
+        return;
+    };
+    let home = two_instances(&root);
+    let other = "nightly-2026-11-21-2222222";
+    publish(other);
+    fs::remove_dir_all(backend::version_dir(NOV_21)).unwrap();
+    world(&home, "mine", "Mine");
+    let waiting = settle_with(|_, _| Ok(Mods::default()));
+    assert!(matches!(
+        waiting.as_slice(),
+        [Waiting {
+            state: State::Unknown(_),
+            ..
+        }]
+    ));
+    assert!(update_named_with("modded", false, |_, _| Ok(Mods::default()), &|_, _| {}).is_err());
+    assert_eq!(
+        instances::find("modded").unwrap().held.on.as_deref(),
+        Some(NOV_21)
+    );
+    assert!(!home.join("backups").exists());
+    recover_missing("modded", NOV_21, other).unwrap();
+    assert_eq!(plays("modded"), other);
+    assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
+}

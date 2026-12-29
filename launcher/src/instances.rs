@@ -292,6 +292,15 @@ pub struct JavaGame {
     pub window: Option<(u32, u32)>,
 }
 
+/// Equal includes same-day Nightlies whose publication times are unavailable.
+pub(crate) fn held_order(on: &str, to: &str) -> std::cmp::Ordering {
+    backend::compare_versions(to, on).then_with(|| {
+        nightly::same_day_time(to)
+            .zip(nightly::same_day_time(on))
+            .map_or(std::cmp::Ordering::Equal, |(to, on)| to.cmp(&on))
+    })
+}
+
 impl Instance {
     /// Its variables for the game started as `program` and the commands around it
     /// ([`crate::launch::instance_vars`]).
@@ -518,16 +527,11 @@ impl Instance {
     ) -> Option<(String, String)> {
         let on = self.held.on.as_deref().filter(|_| self.follows_horizon())?;
         let to = nightly::latest_for(installed, selected)?;
-        // Losing the folder must never turn a mod check into a downgrade.
+        // A tie between distinct Nightlies can be offered for explicit recovery
+        // only. Never use the alphabetical order of their commits as evidence.
         if !installed.iter().any(|tag| tag == on) {
-            let newer = match backend::compare_versions(&to, on) {
-                std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Less => false,
-                std::cmp::Ordering::Equal => nightly::same_day_time(&to)
-                    .zip(nightly::same_day_time(on))
-                    .is_some_and(|(to, on)| to > on),
-            };
-            if !newer {
+            let order = held_order(on, &to);
+            if order.is_lt() || (order.is_eq() && nightly::date_of(on).is_none()) {
                 return None;
             }
         }
@@ -561,7 +565,7 @@ impl Instance {
                 if let Some((_, to)) = crate::held_update::held_back(self) {
                     hint.push_str(&format!(
                         "\n{}\n{}",
-                        crate::held_update::recovery_warning(&self.home, &to),
+                        crate::held_update::recovery_cli(&self.home, pinned, &to),
                         crate::held_update::recovery_hint(&self.id)
                     ));
                 }
@@ -2094,7 +2098,10 @@ fn create_checked_in(
 }
 
 fn copy_home(from: &Path, to: &Path) -> std::io::Result<()> {
-    let _lock = crate::browser::lock_home(from)?;
+    // The store is locked. Mod updates can hold the folder while saving to the store.
+    let _lock = crate::browser::try_lock_home(from).ok_or_else(|| {
+        std::io::Error::other(crate::i18n::tr("Wait for the current operation to finish."))
+    })?;
     crate::browser::installed::recover_pending(from).map_err(std::io::Error::other)?;
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {

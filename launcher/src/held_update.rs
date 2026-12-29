@@ -148,12 +148,22 @@ fn settle_with(check: impl Fn(&Path, &str) -> Result<Mods, String>) -> Vec<Waiti
         .collect()
 }
 
+/// A missing build and an uncertain order need the player's backup-and-switch
+/// choice, even if all the mods would pass the normal check.
+fn check_order(on: &str, to: &str) -> Result<(), String> {
+    if !instances::held_order(on, to).is_gt() && !backend::is_installed(on) {
+        return Err(tr("This build may be older than the one you were playing.").into());
+    }
+    Ok(())
+}
+
 fn settle_one(
     i: &Instance,
     on: &str,
     to: &str,
     check: impl Fn(&Path, &str) -> Result<Mods, String>,
 ) -> Result<Option<State>, String> {
+    check_order(on, to)?;
     let lock = || crate::browser::lock_home(&i.home).map_err(|e| e.to_string());
     let before = {
         let _guard = lock()?;
@@ -364,6 +374,15 @@ pub fn recovery_warning(home: &Path, to: &str) -> String {
         &[("path", &home.join("backups").display().to_string())],
     );
     format!("{risk}\n{backups}")
+}
+
+/// A direct CLI recovery has no preceding dialog to explain the uncertain order.
+pub fn recovery_cli(home: &Path, on: &str, to: &str) -> String {
+    let warning = recovery_warning(home, to);
+    match check_order(on, to) {
+        Err(why) => format!("{why}\n{warning}"),
+        Ok(()) => warning,
+    }
 }
 
 /// Explicit recovery only. Never transfer consent to a different target or
@@ -1080,10 +1099,12 @@ fn update_named_with(
     let Some((on, to)) = held_back(&i) else {
         return Ok(None);
     };
-    let mut check = judge(&i, &on, &to, check).map_err(|why| {
-        let state = State::Unknown(why);
-        lines(&waiting(&i, on.clone(), to.clone(), state)).join("\n")
-    })?;
+    let mut check = check_order(&on, &to)
+        .and_then(|()| judge(&i, &on, &to, check))
+        .map_err(|why| {
+            let state = State::Unknown(why);
+            lines(&waiting(&i, on.clone(), to.clone(), state)).join("\n")
+        })?;
     let mut said = Vec::new();
     let mut tries = 0;
     loop {

@@ -3428,7 +3428,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                 }
                 let (on, to) = held_update::held_back(&i)
                     .ok_or_else(|| tr("Already up to date.").to_owned())?;
-                eprintln!("{}", held_update::recovery_warning(&i.home, &to));
+                eprintln!("{}", held_update::recovery_cli(&i.home, &on, &to));
                 held_update::recover_missing(&i.id, &on, &to)?;
                 changed(instances::find_id(&i.id)?);
                 return Ok(());
