@@ -273,18 +273,19 @@ impl Game<'_> {
         {
             let (no_gravity, drop_item) = entity_nbt::falling_block_flags(&tag);
             self.next_entity += 1;
-            // A summoned one has no UUID yet: `Entity` makes a random one.
+            let (random, fresh) = FallingBlock::initial_random();
+            let uuid = uuid.unwrap_or(fresh);
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(self.next_entity, state);
             }
-            self.remember_uuid(self.next_entity, uuid, &tag);
-            let uuid = self.uuid_for(self.next_entity);
+            self.remember_uuid(self.next_entity, Some(uuid), &tag);
             self.falling.push(Box::new(FallingBlock {
                 attachment_lifetime: Default::default(),
                 // Entity.load: the saved Rotation, as the save writes it back.
                 rotation: entity_nbt::loaded_rotation(&tag),
                 join: Default::default(),
                 id: self.next_entity,
+                random,
                 state,
                 // DATA_START_POS is not persisted by vanilla.
                 start_pos: horizon_core::position::BlockPos::default(),

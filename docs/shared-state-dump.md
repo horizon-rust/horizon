@@ -37,8 +37,9 @@ identity is `uuid` + `type` (a registry id); `id` is the numeric entity id;
 `pos`, `motion` and `rotation` `[yaw, pitch]` are as the engine holds them;
 `health` is a living entity's health, else `null`; `random` is the entity's
 own `RandomSource` state where the engine keeps one, else `null` (in Horizon,
-for example, an armor stand, a falling block and primed TNT keep no own
-random, while vanilla dumps their `Entity.random` object). These per-tick states are also what
+for example, armor stands and primed TNT keep no own random). Falling blocks
+report their own stream after the constructor draws the UUID, even when a
+saved UUID replaces it on load. These per-tick states are also what
 the [RNG tape](rng-tape.md) is derived from: consecutive states of one source give its primitive
 draw count for the tick.
 

@@ -1528,6 +1528,7 @@ mod tests {
             game.next_entity += 1;
             let falling = game.next_entity;
             game.falling.push(Box::new(FallingBlock {
+                random: FallingBlock::initial_random().0,
                 on_ground: false,
                 support: Default::default(),
                 attachment_lifetime: Default::default(),
@@ -1697,6 +1698,7 @@ mod tests {
             game.next_entity += 1;
             let id = game.next_entity;
             game.falling.push(Box::new(FallingBlock {
+                random: FallingBlock::initial_random().0,
                 on_ground: false,
                 support: Default::default(),
                 attachment_lifetime: Default::default(),

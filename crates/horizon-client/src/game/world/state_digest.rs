@@ -169,7 +169,14 @@ impl DigestParts for tnt::PrimedTnt {
         i64::from(self.fuse)
     }
 }
-impl DigestParts for FallingBlock {}
+impl DigestParts for FallingBlock {
+    fn own_random(&self) -> Option<&LegacyRandom> {
+        Some(&self.random)
+    }
+    fn own_random_mut(&mut self) -> Option<&mut LegacyRandom> {
+        Some(&mut self.random)
+    }
+}
 impl DigestParts for horizon_client::entities::ExperienceOrb {
     fn health_bits(&self) -> Option<u64> {
         Some(self.health as u64)

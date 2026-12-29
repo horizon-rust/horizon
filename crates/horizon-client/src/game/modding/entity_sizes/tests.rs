@@ -1116,6 +1116,7 @@ fn every_simulated_entity_family_takes_a_listeners_size() {
                 .default_state("minecraft:sand")
                 .unwrap();
             game.falling.push(Box::new(crate::game::FallingBlock {
+                random: crate::game::FallingBlock::initial_random().0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),

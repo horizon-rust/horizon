@@ -299,12 +299,11 @@ impl Game<'_> {
                     }
                 }
             }
-            // `this.random.nextFloat()`: the falling block's own (unseeded)
-            // random, not the level's. The wear asks `BlockTags.ANVIL`
-            // (`FallingBlockEntity.java:274`), the damage source the class.
+            // Wear asks `BlockTags.ANVIL`, the damage source the class.
+            // Only a damaging anvil advances the block's own stream.
             if self.res.behaviours().is_anvil_tag(block.state)
                 && impact.wear_chance > 0.0
-                && horizon_client::random_source::entity().next_float() < impact.wear_chance
+                && block.random.next_float() < impact.wear_chance
                 && let Some(mut state) = self.pack.assets.registry.state(block.state).cloned()
             {
                 if falling_block::wear_anvil(&mut state) {
@@ -606,6 +605,7 @@ mod tests {
                     ..Default::default()
                 };
                 FallingBlock {
+                    random: FallingBlock::initial_random().0,
                     on_ground: true,
                     support: Default::default(),
                     attachment_lifetime: Default::default(),
@@ -682,6 +682,7 @@ mod tests {
             game.world.set(0, 62, 0, water).unwrap();
             let at = Vec3::new(0.5, 70.0, 0.5);
             game.falling.push(Box::new(FallingBlock {
+                random: FallingBlock::initial_random().0,
                 on_ground: false,
                 support: Default::default(),
                 attachment_lifetime: Default::default(),
@@ -754,6 +755,7 @@ mod tests {
                 // 60.96, past the pool's top block.
                 let at = Vec3::new(0.5, 64.0, 0.5);
                 game.falling.push(Box::new(FallingBlock {
+                    random: FallingBlock::initial_random().0,
                     on_ground: false,
                     support: Default::default(),
                     attachment_lifetime: Default::default(),

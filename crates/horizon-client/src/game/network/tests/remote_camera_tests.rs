@@ -249,6 +249,7 @@ fn a_server_camera_takes_carts_falling_blocks_paintings_and_crystals() {
     cart.pitch = -10.0;
     cart.previous_pitch = -5.0;
     let falling = Box::new(crate::game::FallingBlock {
+        random: crate::game::FallingBlock::initial_random().0,
         size_answer: None,
         attachment_lifetime: Default::default(),
         rotation: [30.0, -20.0],
