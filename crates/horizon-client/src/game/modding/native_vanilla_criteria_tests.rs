@@ -1,6 +1,6 @@
 //! Typed PlayerRef triggers against a loaded advancement on a two-player server.
 use super::{Game, native_guest_turn_tests::with_guests};
-use horizon_client::{advancements::Tree, chunk::Chunk, mobs::Mob};
+use horizon_client::{advancements::Tree, chunk::Chunk, entities::ArmorStand, mobs::Mob};
 use horizon_core::geometry::Vec3;
 use mod_api::{
     EntityRef, ItemStack, PlayerRef, StackWriteError, TriggerCriterionError, WorldEpoch,
@@ -175,12 +175,37 @@ fn summon_tests_the_live_entity_from_the_chosen_player() {
 
 #[test]
 #[ignore = "daily"]
+fn summoned_entity_matches_the_armor_stands_live_nbt() {
+    let criteria = json!({
+        "small": {"trigger": "minecraft:summoned_entity", "conditions": {
+            "entity": {"type": "minecraft:entity_properties", "entity": "this",
+                "predicate": {"minecraft:nbt": "{Small:1b}"}}
+        }}
+    });
+    with_criteria(criteria, |g, p| {
+        g.armor_stands
+            .push(ArmorStand::new(42, Vec3::new(6.0, 64.0, 9.0), 0.0));
+        let stand = g.entity(42).unwrap();
+        assert_eq!(p.trigger_summoned_entity(g, stand), Ok(()));
+        assert!(!has(g, "small"));
+        g.armor_stands[0].small = true;
+        assert_eq!(p.trigger_summoned_entity(g, stand), Ok(()));
+        assert!(has(g, "small"));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn tame_requires_an_animal_even_without_an_entity_condition() {
     let criteria = json!({
         "any": {"trigger": "minecraft:tame_animal"},
         "wolf": {"trigger": "minecraft:tame_animal", "conditions": {
             "entity": {"type": "minecraft:entity_properties", "entity": "this",
                 "predicate": {"minecraft:entity_type": "minecraft:wolf"}}
+        }},
+        "silent": {"trigger": "minecraft:tame_animal", "conditions": {
+            "entity": {"type": "minecraft:entity_properties", "entity": "this",
+                "predicate": {"minecraft:nbt": "{Silent:1b}"}}
         }}
     });
     with_criteria(criteria, |g, p| {
@@ -202,5 +227,9 @@ fn tame_requires_an_animal_even_without_an_entity_condition() {
         );
         assert_eq!(p.trigger_tame_animal(g, wolf), Ok(()));
         assert!(has(g, "wolf"));
+        assert!(!has(g, "silent"));
+        g.mobs.iter_mut().find(|m| m.id == 44).unwrap().silent = true;
+        assert_eq!(p.trigger_tame_animal(g, wolf), Ok(()));
+        assert!(has(g, "silent"));
     });
 }
