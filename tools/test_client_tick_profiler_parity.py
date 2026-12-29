@@ -53,8 +53,8 @@ def oracle_inputs(lock, client_jar, asset_index, sources):
     }
 
 
-def ensure_oracle(lock, client_jar, asset_index, assets, fixture, sources):
-    expected = oracle_inputs(lock, client_jar, asset_index, sources)
+def ensure_oracle(lock, client_jar, asset_index, assets, fixture, oracle_sources):
+    expected = oracle_inputs(lock, client_jar, asset_index, oracle_sources)
     try:
         cached = json.loads(EVIDENCE_META.read_text(encoding="utf-8"))
         if cached == {**expected, "evidence_sha256": lab.digest(EVIDENCE, "sha256")}:
@@ -76,10 +76,9 @@ def ensure_oracle(lock, client_jar, asset_index, assets, fixture, sources):
 
 
 def main():
-    base.verify_artifacts()
-    lock, directory = lab.config()
+    lock, directory = base.verify_artifacts()
     manifest, client_jar = lab.import_client(lock, directory)
-    assets, asset_index = lab.launcher_assets(manifest)
+    assets, asset_index = lab.launcher_assets(manifest, directory)
     for artifact in lab.client_library_artifacts(manifest):
         lab.import_library(artifact, directory / "libraries/client")
 
@@ -97,8 +96,12 @@ def main():
                client / "game/network/remote/tick_entities.rs", client / "game/network/remote/mod.rs",
                client / "game/network/remote_objects.rs", client / "game/network/remote_vehicles.rs",
                client / "game/blocks/block_entity_anims.rs", client / "game/mobs/spawner.rs"]
+    oracle_sources = [Path(__file__).resolve(), fixture, oracle,
+                      root / "tools/lab.py", root / "tools/oracle_harness.py",
+                      root / "tools/test_rust_parity.py", root / "tools/vanilla_client.py",
+                      root / "tools/integration_env.py"]
     hashes = base.source_hashes(sources)
-    ensure_oracle(lock, client_jar, asset_index, assets, fixture, sources)
+    ensure_oracle(lock, client_jar, asset_index, assets, fixture, oracle_sources)
 
     build = lab.LOCAL / "client-tick-profiler-parity"
     build.mkdir(parents=True, exist_ok=True)
