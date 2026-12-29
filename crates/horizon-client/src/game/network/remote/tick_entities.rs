@@ -915,6 +915,8 @@ impl Game<'_> {
             self.guardian_bubbles();
             let dragon_ids: Vec<_> = self.dragon.iter().map(|dragon| dragon.id).collect();
             for id in dragon_ids {
+                let _span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("minecraft:ender_dragon"));
                 let dragon_lerp = lerps
                     .get_mut(&(id as i32))
                     .filter(|l| l.steps > 0)

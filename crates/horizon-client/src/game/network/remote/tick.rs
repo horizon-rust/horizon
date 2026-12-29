@@ -257,7 +257,6 @@ impl Game<'_> {
         };
         let result = {
             let _entities = horizon_client::spans::guard("entities");
-            let _player = horizon_client::spans::guard("minecraft:player");
             horizon_client::block_contact::in_client_level(self.dim.id(), || {
                 self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
             })
@@ -280,6 +279,8 @@ impl Game<'_> {
         sprint_window: i32,
         was_gliding_before_hook: Option<bool>,
     ) -> Result<()> {
+        let player_span = horizon_client::spans::recording_here()
+            .then(|| horizon_client::spans::guard("minecraft:player"));
         // Player.tick's ItemCooldowns.tick, after Pre and after
         // handleKeybinds: this path replaces `tick_world`'s for a server's
         // client (multiplayer and the default single player), so the entries
@@ -369,7 +370,10 @@ impl Game<'_> {
         // Entity.rideTick runs the player's travel before seating it.
         let had_vehicle = self.riding.is_some();
         // A passenger moves with its vehicle (Entity.rideTick), not by itself.
+        drop(player_span);
         let riding = !dead && self.remote_ride(keys, sprint_window)?;
+        let _player_span = horizon_client::spans::recording_here()
+            .then(|| horizon_client::spans::guard("minecraft:player"));
         // An unavailable seat makes remote_ride detach and walk this tick.
         // We skipped collecting walking obstacles while still mounted.
         let entity_collisions = if had_vehicle && self.riding.is_none() {

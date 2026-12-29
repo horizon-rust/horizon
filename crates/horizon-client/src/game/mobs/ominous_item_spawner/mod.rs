@@ -201,9 +201,15 @@ impl Game<'_> {
     /// the particles every 5 game ticks; only the server spawns the item.
     pub(super) fn tick_remote_ominous_item_spawners(&mut self) {
         let at: Vec<[f64; 3]> = self.ominous_spawners.iter().map(|s| s.position).collect();
-        self.ominous_spawners.for_each_mut(|s| s.tick_count += 1);
+        self.ominous_spawners.for_each_mut(|s| {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:ominous_item_spawner"));
+            s.tick_count += 1;
+        });
         if self.world.game_time % 5 == 0 {
             for position in at {
+                let _span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("minecraft:ominous_item_spawner"));
                 self.ominous_spawner_particles(position);
             }
         }

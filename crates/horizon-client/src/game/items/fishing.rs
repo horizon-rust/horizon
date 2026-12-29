@@ -2557,6 +2557,8 @@ impl Game<'_> {
             return;
         }
         if let Some(mut h) = self.hook.extract() {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:fishing_bobber"));
             h.previous = h.position;
             h.position = h.lerp.step(h.position);
             let before = h.position;
@@ -2572,6 +2574,8 @@ impl Game<'_> {
         }
         let mut hooks = std::mem::take(&mut self.remote_hooks);
         for h in &mut hooks {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:fishing_bobber"));
             h.previous = h.position;
             h.position = h.lerp.step(h.position);
             let before = h.position;

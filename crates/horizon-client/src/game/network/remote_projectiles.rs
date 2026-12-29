@@ -852,6 +852,8 @@ impl Game<'_> {
             Some(world_movement!(self)),
         );
         self.tnts.retain_mut(|t| {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:tnt"));
             // A fluid lookup that fails leaves it where its move put it.
             let _ = t.tick(
                 world,
@@ -893,6 +895,8 @@ impl Game<'_> {
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::Falling);
         let mut air = self.air_moves(&falling).into_iter();
         falling.for_each_mut(|f| {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:falling_block"));
             if let Some(moved) = air.next().flatten() {
                 moved.apply(f);
             } else if let Ok(FallStep::Landed(_)) = self.fall_step(f, false, &[]) {
@@ -929,22 +933,28 @@ impl Game<'_> {
                 targets: &[],
                 border: Some(self.border.bounds()),
             };
-            projectiles.for_each_mut(|p| match p.kind {
-                ProjectileKind::Arrow { .. } => {
-                    let _ = horizon_client::arrows::tick_client(p, &arrow_scene);
-                    if let Some(a) = p.arrow.as_mut() {
-                        arrow_events.extend(
-                            std::mem::take(&mut a.events)
-                                .into_iter()
-                                .map(|event| (p.position, event)),
-                        );
+            projectiles.for_each_mut(|p| {
+                let _span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard(p.entity_type()));
+                match p.kind {
+                    ProjectileKind::Arrow { .. } => {
+                        let _ = horizon_client::arrows::tick_client(p, &arrow_scene);
+                        if let Some(a) = p.arrow.as_mut() {
+                            arrow_events.extend(
+                                std::mem::take(&mut a.events)
+                                    .into_iter()
+                                    .map(|event| (p.position, event)),
+                            );
+                        }
                     }
+                    ProjectileKind::ShulkerBullet { .. } => remote_bullet_tick(p, &world),
+                    _ => pearl_sparks.extend(remote_projectile_tick(p, &world)),
                 }
-                ProjectileKind::ShulkerBullet { .. } => remote_bullet_tick(p, &world),
-                _ => pearl_sparks.extend(remote_projectile_tick(p, &world)),
             });
             let mut discarded = Vec::new();
             for t in &mut tridents {
+                let _span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("minecraft:trident"));
                 // `ThrownTrident.tick` on the client discards a returning
                 // trident at a mob owner's eye, as the server does.
                 if t.remote_tick(&world, self.remote_return_owner(t.owner)) {
@@ -991,6 +1001,8 @@ impl Game<'_> {
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::RemoteRocket);
         for r in &mut rockets {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:firework_rocket"));
             r.remote_step(
                 &mut SceneCollisions {
                     world: &self.world,
@@ -1014,6 +1026,8 @@ impl Game<'_> {
             horizon_client::join_seq::RestoreOrder::SurvivorsFirst,
         );
         for c in &mut self.crystals {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:end_crystal"));
             c.time += 1;
             c.position = step(c.id, c.position);
         }
@@ -1026,6 +1040,8 @@ impl Game<'_> {
     /// `AreaEffectCloud.clientTick` for each cloud a server tracks.
     fn tick_remote_clouds(&mut self) {
         for c in &self.potions.clouds {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:area_effect_cloud"));
             cloud_client_tick(&mut self.particles, c.at, c.radius, c.waiting, &c.particle);
         }
     }

@@ -425,6 +425,8 @@ impl EndState {
     /// motion; only the server steers it.
     pub(super) fn step_remote_eyes(&mut self) {
         for e in &mut self.eyes {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:eye_of_ender"));
             e.previous = e.position;
             e.life += 1;
             e.position += e.velocity;

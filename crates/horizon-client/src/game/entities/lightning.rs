@@ -471,6 +471,8 @@ impl Game<'_> {
     }
     /// One bolt's tick (`LightningBolt.tick`); false once it is done.
     fn tick_one_bolt(&mut self, b: &mut Bolt) -> bool {
+        let _span = (self.remote.is_some() && horizon_client::spans::recording_here())
+            .then(|| horizon_client::spans::guard("minecraft:lightning_bolt"));
         if b.life == 2 {
             // A client's bolt draws the pitches from its own random. Here one
             // bolt stands for both copies, and both randoms are unseeded.

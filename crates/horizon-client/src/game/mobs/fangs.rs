@@ -172,6 +172,8 @@ impl Game<'_> {
     pub(super) fn tick_remote_fangs(&mut self) {
         let mut bursts = Vec::new();
         self.fangs.list.for_each_mut(|f| {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:evoker_fangs"));
             if f.started {
                 f.life -= 1;
                 if f.life == 14 {

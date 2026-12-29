@@ -602,12 +602,26 @@ impl Game<'_> {
         self.position_riders();
         if let Some(i) = self.mobs.iter().position(|m| m.id == id) {
             // LocalPlayer.aiStep: the jump bar charges while jump is held.
-            let jump = self.charge_mount_jump(i, keys);
+            let jump = {
+                let _player_span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("minecraft:player"));
+                self.charge_mount_jump(i, keys)
+            };
             if self.drives(&self.mobs[i]) {
+                let _mount_span = if horizon_client::spans::recording_here() {
+                    let vanilla_id =
+                        horizon_client::mobs::species::vanilla_id(self.mobs[i].kind.species);
+                    (self.mobs[i].kind.id == vanilla_id)
+                        .then(|| horizon_client::spans::guard(vanilla_id))
+                } else {
+                    None
+                };
                 self.drive_mount(i, keys, jump);
             }
             // Another animal moves on the server with the rider's input
             // (PlayerInput); the rider sits where `positionRider` puts it.
+            let _player_span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:player"));
             self.travel_rider(keys)?;
             self.position_rider();
             return Ok(true);
@@ -620,6 +634,8 @@ impl Game<'_> {
         {
             let index = std::collections::HashMap::new();
             if let Some(at) = self.passenger_riding_position(id, None, None, &index) {
+                let _player_span = horizon_client::spans::recording_here()
+                    .then(|| horizon_client::spans::guard("minecraft:player"));
                 let before = self
                     .text_displays
                     .get(&(id as i32))
@@ -654,6 +670,8 @@ impl Game<'_> {
         }
         let seat = if let Some(c) = self.cushions.iter().find(|c| c.id == id) {
             // The seat does not move; the rider sits on the cushion.
+            let _player_span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:player"));
             Some(c.seat())
         } else if let Some(i) = self.boats.iter().position(|b| b.id == id) {
             // AbstractBoat.tick on the controlling client: steer and move.
@@ -663,11 +681,21 @@ impl Game<'_> {
             let mut b = self.boats[i].clone();
             if self.controls_boat(id) {
                 let before = (b.position, b.yaw);
-                self.step_driven_boat(&mut b);
-                b = self.tick_boat(b, true);
+                b = {
+                    let _boat_span = if horizon_client::spans::recording_here() {
+                        super::remote_objects::boat_tick_span_name(&b.wood, b.chest)
+                            .map(horizon_client::spans::guard)
+                    } else {
+                        None
+                    };
+                    self.step_driven_boat(&mut b);
+                    self.tick_boat(b, true)
+                };
                 (b.previous, b.previous_yaw) = before;
                 b.input = [keys.left, keys.right, keys.forward, keys.backward];
             }
+            let _player_span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:player"));
             // positionRider: the seat turns with the boat; clampRotation,
             // which moves `yRotO` (the held lead's old look) with the view.
             self.yaw += b.delta_rotation;
@@ -679,6 +707,8 @@ impl Game<'_> {
             // Minecart.positionRider runs on the client after the cart tick.
             // The offset belongs to the cart, so switching vehicles cannot
             // transfer the previous vehicle's pending turn.
+            let _player_span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:player"));
             let rotate =
                 self.minecart_improvements() && self.settings.file.bool("rotateWithMinecart");
             if let Some(i) = self.carts.iter().position(|c| c.id == id) {

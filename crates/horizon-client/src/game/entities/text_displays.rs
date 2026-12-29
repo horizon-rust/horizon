@@ -263,6 +263,13 @@ impl Game<'_> {
     }
     pub(super) fn tick_text_displays(&mut self) {
         for display in self.text_displays.values_mut() {
+            let _span = horizon_client::spans::recording_here().then(|| {
+                horizon_client::spans::guard(match display.shows {
+                    Shows::Text => "minecraft:text_display",
+                    Shows::Block => "minecraft:block_display",
+                    Shows::Item => "minecraft:item_display",
+                })
+            });
             display.tick();
         }
     }
