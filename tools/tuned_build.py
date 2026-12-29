@@ -58,6 +58,8 @@ APIS = ("vulkan", "dx12", "opengl") if sys.platform == "win32" else ("vulkan", "
 BACKENDS = {"vulkan": "vulkan", "dx12": "dx12", "opengl": "gl"}
 # What a graphics card runs by default stays off on a software adapter: mesh shaders, occlusion culling, GPU clouds.
 CARD = {"HORIZON_SOFTWARE_AS_CARD": "1"}
+# Without it the game compares mesh shaders with indirect draws at the start, and a software driver is faster with those.
+MESH = {**CARD, "HORIZON_MESH_SHADER": "1"}
 # As the settings screen applies them, one after the other in a running game. Each preset sets everything that the last
 # one did. Those after the presets are on top of `quality`, which draws far terrain.
 PRESETS = tuple({"preset": name} for name in ("full_performance", "performance", "balanced", "ultra", "quality"))
@@ -229,7 +231,7 @@ def sessions() -> list[Session]:
     found = []
     for api in APIS:
         found += [
-            Session("settings", api, CARD, changes=PRESETS + SETTINGS),
+            Session("settings", api, MESH, changes=PRESETS + SETTINGS),
             # Cards without mesh shaders, and what `software` adapters get.
             Session("indirect", api, {**CARD, "HORIZON_MESH_SHADER": "0"}),
             Session("plain", api),
@@ -240,6 +242,8 @@ def sessions() -> list[Session]:
             *(Session(pack, api, CARD, pack=pack, flights=FLIGHTS[:1], attempts=3) if pack.startswith("traced_")
               else Session(pack, api, CARD, pack=pack) for pack in (PACKS[:1] if api == "opengl" else PACKS)),
         ]
+        if api == "vulkan":  # the only software driver with mesh shaders is Mesa's for Vulkan
+            found.append(Session("mesh", api, MESH))
         if api != "opengl":
             found.append(Session("horizon_hdr", api, {**CARD, "HORIZON_HDR_OUTPUT": "pq"}, "hdr:true\n", "horizon_hdr"))
     return found
