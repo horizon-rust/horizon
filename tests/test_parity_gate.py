@@ -49,6 +49,7 @@ class World:
         self.main, self.published, self.started = [SHA], OTHER, []
         self.tree = {"food", "light", "sculk", "music", "lan_integration"}
         self.parity_main, self.checks, self.attempt = [], [], 1
+        self.newer_jobs = []  # of a run 71 a test adds
 
     def job(self, name):
         return next(job for job in self.jobs if job["name"] == name)
@@ -75,7 +76,7 @@ class World:
             return {"workflow_runs": [{"id": 500, "conclusion": ended, "run_attempt": self.attempt}
                                       for head, ended in self.checks if path.endswith(head)]}
         if path.startswith("actions/runs/71/jobs"):
-            return {"total_count": 0, "jobs": []}
+            return {"total_count": len(self.newer_jobs), "jobs": copy.deepcopy(self.newer_jobs)}
         if "/artifacts?" in path:
             return {"artifacts": copy.deepcopy(self.artifacts) if path.startswith("actions/runs/70/") else []}
         raise AssertionError(path)
@@ -324,6 +325,17 @@ class ParityGateTests(unittest.TestCase):
         self.assertFalse(waited(lambda world: world.run.update(conclusion="failure"))[0])
         self.assertFalse(waited(lambda world: world.record.update(selection="subset"))[0])
         self.assertFalse(waited(lambda world: None, checks=False)[0], "the checks ran again and failed")
+
+    def test_waiting_outlasts_a_runs_first_failed_shard(self):
+        world = World()
+        newer = {**world.run, "id": 71, "status": "in_progress", "conclusion": None}
+        world.runs.append(newer)
+        world.newer_jobs = [{"name": "hosted parity 1/2 (game)", "conclusion": "failure"},
+                            {"name": "hosted parity 2/2 (world)", "conclusion": None}]
+        with world.answers(), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(train, "passed_on", lambda workflow, sha: workflow == "checks"), \
+                mock.patch.object(gate.time, "sleep", lambda _: newer.update(status="completed", conclusion="failure")):
+            self.assertFalse(gate.wait(SHA), "the older green run must not answer for one still going on")
 
     def test_waiting_outlasts_a_call_that_fails(self):
         for name, answer in (("under_way", False), ("download", zipped(World().record))):

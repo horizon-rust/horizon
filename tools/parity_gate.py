@@ -245,20 +245,21 @@ def hosted_candidates():
             if ours(run, run["head_sha"], repository) and minutes(run) >= FULL_RUN_MINUTES}
 
 
-def going_on(run):
-    """Whether a run of ours is a full run whose harnesses have started, with no job failed so far. Only its verdict
-    says it was full, so this takes any run of several shards: what is built on it still waits for `passed`."""
+def going_on(run, failed_too=False):
+    """Whether a run of ours is a full run whose harnesses have started, with no job failed so far unless
+    `failed_too`. Only its verdict says it was full, so this takes any run of several shards: what is built on it still waits for `passed`."""
     if run["status"] == "completed":
         return False
     jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
     shards = [match for job in jobs if (match := SHARD.fullmatch(job["name"]))]
-    return any(int(match[2]) > 1 for match in shards) and all(job["conclusion"] in (None, "success") for job in jobs)
+    return any(int(match[2]) > 1 for match in shards) and (
+        failed_too or all(job["conclusion"] in (None, "success") for job in jobs))
 
 
-def under_way(sha):
+def under_way(sha, failed_too=False):
     """Whether hosted parity's full run at exactly this commit is going on."""
     repository = api("")["id"]
-    return any(ours(run, sha, repository) and going_on(run) for run in runs_of_main(f"head_sha={sha}"))
+    return any(ours(run, sha, repository) and going_on(run, failed_too) for run in runs_of_main(f"head_sha={sha}"))
 
 
 def wait(sha):
@@ -267,7 +268,7 @@ def wait(sha):
     refused = 0
     while True:
         try:
-            if under_way(sha):
+            if under_way(sha, failed_too=True):  # a failed shard is no verdict yet
                 refused = 0
             elif passed(sha, examined) and train.passed_on("checks", sha):
                 return True
