@@ -1,5 +1,5 @@
 //! `horizon-android-setup --files DIR --apk APK [--check]`: everything the game needs, made on the
-//! phone. The app (`Setup.java`) runs it as a child process and reads its standard output.
+//! phone. The app (`launcher/src/android.rs`) runs it as a child process and reads its standard output.
 //!
 //! 1. Minecraft's own files from Mojang: the version research-lock.json pins, each file checked
 //!    against its SHA-1. None of them is in the APK.

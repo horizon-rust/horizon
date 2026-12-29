@@ -31,7 +31,9 @@ fn android_main(app: AndroidApp) {
     let path = |name: &str| files.join(name).to_string_lossy().into_owned();
     // Without an account: a build that signs players in needs its own approved Microsoft client ID
     // (docs/forking.md), so this one plays single-player worlds only.
-    entry::set_args(vec![
+    // What the launcher adds, one to a line: a world to open, for example.
+    let more = std::fs::read_to_string(files.join("arguments")).unwrap_or_default();
+    let mut args = vec![
         "--resources".into(),
         path("resources"),
         "--game-dir".into(),
@@ -39,7 +41,11 @@ fn android_main(app: AndroidApp) {
         "--home".into(),
         path("home"),
         "--developer-single-player".into(),
-    ]);
+    ];
+    let single_player = args.last().cloned();
+    let more = more.lines().map(String::from);
+    args.extend(more.filter(|arg| Some(arg) != single_player.as_ref()));
+    entry::set_args(args);
     java::start(&app);
     controllers::start();
     keyboard::start();
