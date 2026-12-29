@@ -157,8 +157,46 @@ fn rename(source: &str, renames: &[Rename], file: &own_names::File) -> Option<St
 /// macro arguments, literals with an explicit base and incomplete literals alone.
 fn dimension_defaults(source: &str) -> Option<String> {
     use syn::visit::{self, Visit};
+    // Only a direct, unconditional SDK import establishes the name here. A glob,
+    // a macro-generated type or an import in a different module is not enough.
+    fn imports_settings(tree: &syn::UseTree) -> bool {
+        match tree {
+            syn::UseTree::Name(name) => name.ident == "DimensionSettings",
+            syn::UseTree::Group(group) => group.items.iter().any(imports_settings),
+            _ => false,
+        }
+    }
+    let file = syn::parse_file(source).ok()?;
+    let imported = file.items.iter().any(|item| {
+        let syn::Item::Use(item) = item else {
+            return false;
+        };
+        let syn::UseTree::Path(path) = &item.tree else {
+            return false;
+        };
+        item.attrs.is_empty()
+            && (path.ident == "mod_api" || path.ident == "horizon_mod_api")
+            && imports_settings(&path.tree)
+    });
+    if !imported {
+        return None;
+    }
+
     struct Literals(Vec<(usize, bool)>);
     impl<'ast> Visit<'ast> for Literals {
+        // A child module has a separate namespace. Local items (including imports)
+        // and statement macros can shadow the SDK name throughout a block.
+        fn visit_item_mod(&mut self, _: &'ast syn::ItemMod) {}
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            if !block
+                .stmts
+                .iter()
+                .any(|stmt| matches!(stmt, syn::Stmt::Item(_) | syn::Stmt::Macro(_)))
+            {
+                visit::visit_block(self, block);
+            }
+        }
+
         fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
             visit::visit_expr_struct(self, expr);
             const OLD: [&str; 44] = [
@@ -207,15 +245,21 @@ fn dimension_defaults(source: &str) -> Option<String> {
                 "cloud_height",
                 "day_cycle",
             ];
-            let old_field = |field: &syn::FieldValue| match &field.member {
-                syn::Member::Named(name) => OLD.contains(&name.to_string().as_str()),
-                _ => false,
-            };
-            if expr.path.is_ident("DimensionSettings")
-                && expr.rest.is_none()
-                && expr.fields.len() == OLD.len()
-                && expr.fields.iter().all(old_field)
+            if !expr.path.is_ident("DimensionSettings")
+                || expr.dot2_token.is_some()
+                || expr.fields.len() != OLD.len()
             {
+                return;
+            }
+            let names: HashSet<_> = expr
+                .fields
+                .iter()
+                .filter_map(|field| match &field.member {
+                    syn::Member::Named(name) => Some(name.to_string()),
+                    _ => None,
+                })
+                .collect();
+            if OLD.iter().all(|name| names.contains(*name)) {
                 self.0.push((
                     expr.brace_token.span.close().byte_range().start,
                     expr.fields.trailing_punct(),
@@ -224,14 +268,20 @@ fn dimension_defaults(source: &str) -> Option<String> {
         }
     }
     let mut edits = Literals(Vec::new());
-    edits.visit_file(&syn::parse_file(source).ok()?);
+    edits.visit_file(&file);
     if edits.0.is_empty() {
         return None;
     }
+    // parse_file strips the BOM and the shebang (but keeps its newline) before
+    // parsing tokens. Span byte offsets start after that prefix.
+    let prefix = source
+        .strip_prefix('\u{feff}')
+        .map_or(0, |_| '\u{feff}'.len_utf8())
+        + file.shebang.as_ref().map_or(0, String::len);
     let mut copy = source.to_owned();
     for (at, comma) in edits.0.into_iter().rev() {
         copy.insert_str(
-            at,
+            prefix + at,
             if comma {
                 "..::core::default::Default::default()"
             } else {
@@ -271,6 +321,7 @@ enum Adjusted {
 
 /// `bundle`'s files that need a new name in the SDK whose `api` slice is given, renamed.
 fn renamed(bundle: &Bundle, api: &Path) -> Result<Adjusted, String> {
+    const DIMENSION_NAMES: [&str; 3] = ["DimensionSettings", "mod_api", "horizon_mod_api"];
     let (renames, dimensions) = read(api, &bundle.native().horizon)?;
     if renames.is_empty() && !dimensions {
         return Ok(Adjusted::Files(Vec::new(), BTreeSet::new()));
@@ -298,7 +349,7 @@ fn renamed(bundle: &Bundle, api: &Path) -> Result<Adjusted, String> {
     }
     let mut old: HashSet<&str> = pairs().map(|(from, _)| from.as_str()).collect();
     if dimensions {
-        old.insert("DimensionSettings");
+        old.extend(DIMENSION_NAMES);
     }
     let found = match own_names::in_files(&files, &old) {
         Ok(found) => found,
@@ -313,7 +364,7 @@ fn renamed(bundle: &Bundle, api: &Path) -> Result<Adjusted, String> {
             held.extend(left);
             let renamed = if dimensions
                 && source.contains("DimensionSettings")
-                && !file.own.contains("DimensionSettings")
+                && !DIMENSION_NAMES.iter().any(|name| file.own.contains(*name))
             {
                 dimension_defaults(&source)
             } else {
