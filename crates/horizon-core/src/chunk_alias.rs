@@ -293,13 +293,7 @@ impl LevelAlias {
 
     /// The stored block for a logical block in a requested logical image.
     #[inline]
-    pub fn stored_block_for3(
-        &self,
-        x: i32,
-        y: i32,
-        z: i32,
-        image: (i32, i32),
-    ) -> (i32, i32, i32) {
+    pub fn stored_block_for3(&self, x: i32, y: i32, z: i32, image: (i32, i32)) -> (i32, i32, i32) {
         if self.topology.is_some() {
             return self.topology.block_for(x, y, z, image);
         }
@@ -308,13 +302,7 @@ impl LevelAlias {
 
     /// The logical block represented by a stored block in a requested logical image.
     #[inline]
-    pub fn logical_block_for3(
-        &self,
-        x: i32,
-        y: i32,
-        z: i32,
-        image: (i32, i32),
-    ) -> (i32, i32, i32) {
+    pub fn logical_block_for3(&self, x: i32, y: i32, z: i32, image: (i32, i32)) -> (i32, i32, i32) {
         if self.topology.is_some() {
             return self.topology.logical_block_for(x, y, z, image);
         }
@@ -324,8 +312,7 @@ impl LevelAlias {
     /// Map an absolute logical entity coordinate to a requested stored image.
     #[inline]
     pub fn stored_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
-        self.topology
-            .stored_entity_for(pos, image)
+        self.topology.stored_entity_for(pos, image)
     }
 
     /// The logical entity position represented by stored `pos` in an image.
