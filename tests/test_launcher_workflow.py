@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "tools/ci/vendor/pyyaml-6.0.3.zip"))
 import yaml  # noqa: E402
 
 WORKFLOW = ROOT / ".github/workflows/launcher.yml"
-HOSTED = re.compile(r"^(ubuntu-(latest|\d+\.\d+)|windows-(latest|\d+|11-vs\d+-arm)|macos-(latest|\d+(-intel)?)"
+HOSTED = re.compile(r"^(ubuntu-(latest|\d+\.\d+)(-arm)?|windows-(latest|\d+|11-vs\d+-arm)|macos-(latest|\d+(-intel)?)"
                     r"|blacksmith-\d+vcpu-(ubuntu|windows|macos)-\d+)$")
 # Repository variables as a configured repository has them: with them empty, signing would never be reached anyway.
 VARS = {"MAC_RUNNER": "own-mac-runner", "MACOS_SIGN_IDENTITY": "Developer ID Application: Test (TEAM)",
@@ -605,6 +605,18 @@ class BranchBuilds(unittest.TestCase):
         jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         self.assertIn("test", jobs["sign"]["needs"])
         self.assertEqual(jobs["test"]["continue-on-error"], "${{ matrix.name == 'windows-arm64' }}")
+
+    def test_every_linux_launcher_is_also_an_rpm_of_its_architecture(self):
+        entries = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build"]["strategy"]["matrix"]["include"]
+        _, jobs = run("push", "refs/heads/main")
+        build = next(job for job in jobs if job["job"] == "build linux")
+        package = next(s["run"] for s in build["steps"] if s["name"] == "Package")
+        self.assertIn('../packaging/linux/rpm.sh "$BIN/horizon-launcher" "$version" out "x86_64"', package)
+        build = next(job for job in jobs if job["job"] == "build linux-arm64")
+        package = next(s["run"] for s in build["steps"] if s["name"] == "Package")
+        self.assertIn('../packaging/linux/rpm.sh "$BIN/horizon-launcher" "$version" out "aarch64"', package)
+        for entry in (e for e in entries if "rpm_arch" in e):
+            self.assertEqual(entry["asset"], f"horizon-launcher-linux-{entry['rpm_arch']}.tar.gz")
 
     def test_a_windows_arm64_launcher_that_fails_its_tests_or_smoke_test_is_left_out(self):
         _, jobs = run("push", "refs/heads/main")

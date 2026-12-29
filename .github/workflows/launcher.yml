@@ -12,7 +12,9 @@ name: launcher
 # signing stays on main (tests/test_launcher_workflow.py).
 # Linux ships two archives of one binary: the .tar.gz the launcher updates itself from, and an
 # AppImage (packaging/linux/appimage.sh) for players without a distribution package, which replaces
-# itself instead (launcher/src/backend.rs).
+# itself instead (launcher/src/backend.rs). Both architectures also come as an RPM of the launcher
+# (packaging/linux/rpm.sh): x86_64 on ubuntu-22.04, ARM64 built natively on ubuntu-22.04-arm. The ARM64 leg
+# installs no game yet: Horizon ships none for Linux ARM64, so its smoke test only lists the versions.
 # macOS: Apple Silicon, and Intel cross-built for x86_64-apple-darwin on the same runner, its tests and smoke test
 # under Rosetta 2 (#1161). With the repository variable MACOS_SIGN_IDENTITY set, Horizon.app and the .dmg are signed with
 # Developer ID, notarized and stapled, from the runner's signing keychain (packaging/macos/README.md);
@@ -191,6 +193,12 @@ jobs:
             os: ubuntu-22.04
             asset: horizon-launcher-linux-x86_64.tar.gz
             binary: horizon-launcher
+            rpm_arch: x86_64
+          - name: linux-arm64
+            os: ubuntu-22.04-arm
+            asset: horizon-launcher-linux-aarch64.tar.gz
+            binary: horizon-launcher
+            rpm_arch: aarch64
           - name: macos
             mac: true
             asset: horizon-launcher-macos-arm64.zip
@@ -272,7 +280,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev patchelf
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev patchelf rpm
       - name: Metal shaders compiled now, or at run time without the Metal toolchain
         # GPUI compiles its Metal shaders when it builds; the Mac mini has Xcode without the Metal toolchain
         # (xcodebuild -downloadComponent MetalToolchain), so there they are compiled when the launcher starts.
@@ -350,7 +358,12 @@ jobs:
               # The .tar.gz below is what the launcher updates itself from; the AppImage is what a
               # player downloads and double-clicks, and it replaces itself instead
               # (packaging/linux/appimage.sh, launcher/src/backend.rs).
-              ../packaging/linux/appimage.sh "$BIN/${{ matrix.binary }}" "$version" out
+              if [[ "$RUNNER_ARCH" == "ARM64" ]]; then
+                ../packaging/linux/rpm.sh "$BIN/${{ matrix.binary }}" "$version" out "${{ matrix.rpm_arch }}"
+              else
+                ../packaging/linux/appimage.sh "$BIN/${{ matrix.binary }}" "$version" out
+                ../packaging/linux/rpm.sh "$BIN/${{ matrix.binary }}" "$version" out "${{ matrix.rpm_arch }}"
+              fi
             fi
             mkdir -p dist
             cp "$BIN/${{ matrix.binary }}" dist/
@@ -394,6 +407,8 @@ jobs:
         include:
           - name: linux
             os: blacksmith-16vcpu-ubuntu-2204
+          - name: linux-arm64
+            os: ubuntu-22.04-arm
           - name: macos
             mac: true
             os: blacksmith-12vcpu-macos-15
@@ -496,6 +511,9 @@ jobs:
           - name: linux
             os: ubuntu-22.04
             binary: horizon-launcher
+          - name: linux-arm64
+            os: ubuntu-22.04-arm
+            binary: horizon-launcher
           - name: macos
             os: macos-15
             binary: horizon-launcher
@@ -548,13 +566,13 @@ jobs:
           retry() { for i in 1 2 3 4; do "$@" && return 0; sleep $((i * 15)); done; return 1; }
           retry "$launcher" versions
           "$launcher" links --json
-          # The Intel Mac launcher can come out before any game build has its asset (#1161): then there is nothing
-          # to install yet. Only that entry skips, and only on a version list that parsed and had no build here
-          # (exit 3); a launcher or a script that fails still fails the step. "Here" is what `install latest` takes:
-          # a release that isn't a pre-release (backend.rs, install_tag), so an older pre-release with an Intel
-          # build doesn't count. The Windows ARM64 launcher always has
+          # The Intel Mac and Linux ARM64 launchers can come out before any game build has their asset (#1161): then
+          # there is nothing to install yet. Only those entries skip, and only on a version list that parsed and had
+          # no build here (exit 3); a launcher or a script that fails still fails the step. "Here" is what
+          # `install latest` takes: a release that isn't a pre-release (backend.rs, install_tag), so an older
+          # pre-release with an Intel build doesn't count. The Windows ARM64 launcher always has
           # one: it installs the x64 build where a release has no ARM64 one (backend.rs, GAME_FALLBACK).
-          if [[ "${{ matrix.name }}" == macos-x64 ]]; then
+          if [[ "${{ matrix.name }}" == macos-x64 || "${{ matrix.name }}" == linux-arm64 ]]; then
             versions=$(retry "$launcher" --json versions)
             no_build='import json, sys; sys.exit(3 if not any(r["available_here"] and not r["prerelease"] for r in json.load(sys.stdin)) else 0)'
             status=0
