@@ -985,15 +985,21 @@ fn min_launcher_in(value: Option<&serde_json::Value>) -> Option<String> {
 
 /// The links the releases list carries, or the built-in ones without a list.
 pub fn links() -> Links {
-    links_in(release_list().as_ref().ok())
+    release_list()
+        .ok()
+        .and_then(|s| s.releases().ok().map(list_links))
+        .unwrap_or_default()
 }
 
-fn links_in(snapshot: Option<&crate::dist::Snapshot>) -> Links {
-    snapshot
-        .and_then(|s| s.releases().ok())
-        .filter(|r| r.links.is_object())
-        .map(|r| Links::parse(&r.links.to_string()))
-        .unwrap_or_default()
+fn list_links(list: &horizon_release_sign::dist::Releases) -> Links {
+    Links::parse(&list.links.to_string())
+}
+
+/// A retry on the Versions page also updates the links and minimum launcher version.
+pub fn releases_with_links() -> Result<(Vec<Release>, Links), String> {
+    let snapshot = release_list()?;
+    let list = snapshot.releases()?;
+    Ok((game_releases(list), list_links(list)))
 }
 
 /// The launcher's data folder; `HORIZON_LAUNCHER_HOME` overrides it (for tests and scripts).
@@ -4542,20 +4548,13 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 /// Load the game's release list and both update kinds from the same snapshot. A list error
 /// reaches both.
 /// `fresh`: the bases are asked now, never the list read in the last [`FRESH`] (the Versions
-/// page's Refresh). At startup, deliver links from this same snapshot before scanning installs.
+/// page's Refresh). Links and the minimum version follow every verified list.
 pub fn releases_and_updates(
     fresh: bool,
-    on_links: Option<&dyn Fn(Links)>,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<(Vec<Release>, Links), String>),
 ) -> Result<Updates, String> {
     releases_and_updates_with(
-        || {
-            let snapshot = release_list_with(fresh);
-            if let Some(send) = on_links {
-                send(links_in(snapshot.as_ref().ok()));
-            }
-            snapshot
-        },
+        || release_list_with(fresh),
         installed,
         launcher_releases_in,
         on_releases,
@@ -4566,7 +4565,7 @@ fn releases_and_updates_with(
     load: impl FnOnce() -> Result<crate::dist::Snapshot, String>,
     installed: impl FnOnce() -> Vec<String>,
     launchers: impl FnOnce(&horizon_release_sign::dist::Releases) -> Vec<Release>,
-    on_releases: impl FnOnce(Result<Vec<Release>, String>),
+    on_releases: impl FnOnce(Result<(Vec<Release>, Links), String>),
 ) -> Result<Updates, String> {
     let snapshot = load();
     let list = match snapshot
@@ -4584,7 +4583,7 @@ fn releases_and_updates_with(
     let installed_versions = installed();
     let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
-    on_releases(Ok(releases));
+    on_releases(Ok((releases, list_links(list))));
     Ok(Updates {
         horizon,
         launcher: launcher_update(&launchers(list)),
@@ -4609,7 +4608,7 @@ fn architecture_update(releases: &[Release], installed: &[String]) -> Option<Rel
 
 /// A release-list check for both kinds of update.
 pub fn check_updates() -> Result<Updates, String> {
-    releases_and_updates(false, None, |_| {})
+    releases_and_updates(false, |_| {})
 }
 
 mod update_selection;
@@ -5878,6 +5877,26 @@ mod tests {
     }
 
     #[test]
+    fn refresh_returns_the_minimum_and_links_from_the_verified_list() {
+        let keys = crate::dist::tests::Keys::new();
+        let snapshot = keys.snapshot_of(serde_json::json!({
+            "tags": [], "bases": ["https://dl.example/{tag}/{file}"],
+            "links": {"website": "https://example.org", "min_launcher": "0.3.0"}
+        }));
+        let mut shown = None;
+        releases_and_updates_with(
+            || Ok(snapshot),
+            Vec::new,
+            launcher_releases_in,
+            |catalog| shown = Some(catalog.unwrap().1),
+        )
+        .unwrap();
+        let links = shown.unwrap();
+        assert_eq!(links.website, "https://example.org");
+        assert_eq!(links.min_launcher.as_deref(), Some("0.3.0"));
+    }
+
+    #[test]
     fn offline_releases_stay_visible_after_an_online_refresh() {
         use horizon_release_sign::dist_store::{refresh, Anchor};
         let keys = crate::dist::tests::Keys::new();
@@ -5912,7 +5931,9 @@ mod tests {
                 |catalog| shown = Some(catalog.unwrap()),
             )
             .unwrap();
-            assert_eq!(shown.unwrap()[0].tag, "v0.3.0");
+            let (rows, links) = shown.unwrap();
+            assert_eq!(rows[0].tag, "v0.3.0");
+            assert_eq!(links, Links::default());
         };
         check(true);
         check(false);

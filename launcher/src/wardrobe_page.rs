@@ -556,13 +556,18 @@ impl Launcher {
     /// answer, or the selected account's own (a preview for it, a claim), from this visit or kept
     /// on disk.
     pub(super) fn wardrobe_shown(&self) -> bool {
-        let own = (self.wardrobe.as_ref())
-            .and_then(|w| w.saved.me.as_ref())
-            .map(|m| &m.claim)
-            .or_else(|| {
-                let (owner, claim) = self.shop_kept.as_ref()?;
-                (self.accounts.selected()?.uuid == *owner).then_some(claim)
-            });
+        let own = self.accounts.selected().and_then(|account| {
+            self.wardrobe
+                .as_ref()
+                .filter(|w| w.uuid == account.uuid)
+                .and_then(|w| w.saved.me.as_ref())
+                .filter(|m| m.uuid == account.uuid)
+                .map(|m| &m.claim)
+                .or_else(|| {
+                    let (owner, claim) = self.shop_kept.as_ref()?;
+                    (*owner == account.uuid).then_some(claim)
+                })
+        });
         horizon_launcher::shop::in_top_bar(
             horizon_cosmetics::forced(),
             self.shop_status.as_ref(),
@@ -586,7 +591,12 @@ impl Launcher {
             let (public, kept) = cx
                 .background_executor()
                 .spawn(async move {
-                    let kept = uuid.and_then(|u| Saved::load(&dir(), &u).me.map(|m| (u, m.claim)));
+                    let kept = uuid.and_then(|u| {
+                        Saved::load(&dir(), &u)
+                            .me
+                            .filter(|m| m.uuid == u)
+                            .map(|m| (u, m.claim))
+                    });
                     (Service::live().shop().ok(), kept)
                 })
                 .await;

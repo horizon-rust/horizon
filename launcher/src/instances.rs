@@ -486,7 +486,7 @@ impl Instance {
     }
 
     /// Both a deliberate pin and an automatic hold require this exact build.
-    fn required_version(&self) -> Option<&str> {
+    pub fn required_version(&self) -> Option<&str> {
         self.java.is_none().then_some(())?;
         self.version.as_deref().or(self.held.on.as_deref())
     }
@@ -660,7 +660,13 @@ fn listing_in<T>(
         };
         match restore() {
             Ok(restored) => return restored,
-            Err(e) => eprintln!("Horizon: instances.json is not saved: {e}"),
+            Err(e) => {
+                eprintln!("Horizon: instances.json is not saved: {e}");
+                // A failed save can still have replaced the file.
+                if let Ok(saved) = Store::load(data) {
+                    return (list, summary(&saved));
+                }
+            }
         }
     }
     (list, details)

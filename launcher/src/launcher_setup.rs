@@ -8,6 +8,14 @@ fn download_page_offered(website: &str, package_managed: bool) -> bool {
     !package_managed && !website.trim().is_empty()
 }
 
+impl ReleaseCheck {
+    // A retry can have set Loading while a background check is in flight.
+    // Only the operation responsible for loading the page may replace it with an error.
+    fn message(&self, releases: Result<(Vec<Release>, backend::Links), String>) -> Option<Msg> {
+        (matches!(self, Self::Load) || releases.is_ok()).then_some(Msg::Releases(releases))
+    }
+}
+
 impl Launcher {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let migration_error = instances::absorb_held_selection().err();
@@ -416,7 +424,7 @@ impl Launcher {
             this.load_auth_statuses(true);
             this.held_preview_from_env();
             this.check_held();
-            this.check_updates(false);
+            this.check_updates(ReleaseCheck::Load);
             this.mods_auto_update();
             let (visibility, visible) = tokio::sync::watch::channel(window.is_visible());
             cx.observe_window_visibility(window, move |_, state, _, _| {
@@ -677,29 +685,20 @@ impl Launcher {
         }
     }
 
-    /// The periodic check: as at startup, the release list is refreshed with
-    /// the updates, but a failed read keeps the list shown. `fresh` (a button the player pressed):
-    /// the list is asked of the bases now, even if it was read minutes ago.
-    pub(crate) fn check_updates(&mut self, fresh: bool) {
+    pub(crate) fn check_updates(&mut self, check: ReleaseCheck) {
         // One check at a time: a second start would let the first answer
         // clear `checking_updates` while this one is still running.
         if self.checking_updates {
             return;
         }
-        let startup = self.checked.is_none();
-        // Startup and architecture changes have no usable list to keep on failure.
-        let loading = matches!(self.releases, Load::Loading);
         self.checked = Some(Instant::now());
         self.checking_updates = true;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let send_links = |links| {
-                let _ = tx.send(Msg::Links(links));
-            };
             let updates =
-                backend::releases_and_updates(fresh, startup.then_some(&send_links), |releases| {
-                    if loading || releases.is_ok() {
-                        let _ = tx.send(Msg::Releases(releases));
+                backend::releases_and_updates(matches!(check, ReleaseCheck::Refresh), |releases| {
+                    if let Some(message) = check.message(releases) {
+                        let _ = tx.send(message);
                     }
                 });
             let _ = tx.send(Msg::Updates(updates.map(Box::new)));
@@ -857,7 +856,7 @@ impl Launcher {
         self.notes.clear();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Releases(backend::releases()));
+            let _ = tx.send(Msg::Releases(backend::releases_with_links()));
         });
     }
 }
@@ -881,6 +880,53 @@ fn observe_window_focus<T: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn refresh_failure_never_replaces_a_retry(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_RETRY_RELEASES";
+        if std::env::var_os(CHILD).is_none() {
+            launcher_messages::tests::run_status_test(
+                "launcher_setup::tests::refresh_failure_never_replaces_a_retry",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            let links = backend::Links::parse(
+                r#"{"website":"https://example.org","min_launcher":"0.3.0"}"#,
+            );
+            for retry_first in [true, false] {
+                for success in [true, false] {
+                    this.releases = Load::Loading;
+                    let retry = Msg::Releases(if success {
+                        Ok((vec![], links.clone()))
+                    } else {
+                        Err("retry".into())
+                    });
+                    let refresh = ReleaseCheck::Refresh.message(Err("refresh".into()));
+                    let update = Msg::Updates(Err("refresh".into()));
+                    let mut answers = [Some(retry), refresh, Some(update)];
+                    if !retry_first {
+                        answers.reverse();
+                    }
+                    for answer in answers.into_iter().flatten() {
+                        this.tx.send(answer).unwrap();
+                        this.drain(window, cx);
+                    }
+                    if success {
+                        assert!(matches!(this.releases, Load::Ready(_)));
+                    } else {
+                        assert!(matches!(&this.releases, Load::Failed(e) if e == "retry"));
+                    }
+                    assert_eq!(this.update_error.as_deref(), Some("refresh"));
+                    assert_eq!(this.links, links);
+                }
+            }
+        });
+    }
 
     #[gpui::test]
     async fn window_regaining_focus_reloads_and_notifies(cx: &mut gpui::TestAppContext) {

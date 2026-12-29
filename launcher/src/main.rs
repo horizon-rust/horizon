@@ -243,6 +243,12 @@ enum PrepareFix {
     Mojang(String),
 }
 
+enum ReleaseCheck {
+    Load,
+    Refresh,
+    Periodic,
+}
+
 enum Load<T> {
     Loading,
     Ready(T),
@@ -833,7 +839,7 @@ impl Launcher {
                 .instances
                 .list
                 .iter()
-                .any(|i| i.java.is_none() && i.version.as_deref() == Some(tag))
+                .any(|i| i.required_version() == Some(tag))
     }
 
     /// Records an actionable version error and clears any explicit fold choice on that
