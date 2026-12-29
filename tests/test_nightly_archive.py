@@ -19,6 +19,7 @@ class ArchiveTests(unittest.TestCase):
         self.index = json.dumps({"build": {"commit": self.sha}}).encode()
         self.name = "horizon-windows-x64.zip"
         self.store = {"sdk.json": self.index, "SHA256SUMS": b"sdk checksums"}
+        self.starter = None
         self.write_build(b"first")
         fake = mock.patch.object(nightly, "gh", self.github)
         fake.start()
@@ -33,13 +34,19 @@ class ArchiveTests(unittest.TestCase):
 
     def github(self, *args):
         if args[0] == "api" and args[1].endswith("/releases/tags/" + self.tag):
-            return json.dumps({"tag_name": self.tag, "draft": False, "prerelease": True, "assets": [
+            pending = [self.starter] if self.starter else []
+            return json.dumps({"tag_name": self.tag, "draft": False, "prerelease": True, "assets": pending + [
                 {"name": name, "size": len(data), "state": "uploaded",
                  "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
                 for name, data in self.store.items()]})
+        if args[0] == "api" and args[1].endswith("/releases/assets/42") and args[2:] == ("-X", "DELETE"):
+            self.starter = None
+            return ""
         if args[:3] != ("release", "upload", self.tag):
             raise ValueError("Unknown release or operation")
         path = Path(args[3].split("#")[0])
+        if self.starter and self.starter["name"] == path.name:
+            raise FileExistsError(path.name)
         self.assertNotIn(path.name, self.store)
         self.store[path.name] = path.read_bytes()
 
@@ -50,6 +57,13 @@ class ArchiveTests(unittest.TestCase):
             nightly.archive_game(self.sha, self.dist)
             expected[f"game-{hashlib.sha256(data).hexdigest()}-{self.name}"] = data
             self.assertEqual(self.store, expected)
+
+    def test_retry_replaces_only_an_empty_failed_game_upload(self):
+        name = f"game-{hashlib.sha256(b'first').hexdigest()}-{self.name}"
+        self.starter = {"name": name, "id": 42, "size": 0, "state": "starter", "digest": None}
+        nightly.archive_game(self.sha, self.dist)
+        self.assertEqual(self.store[name], b"first")
+        self.assertIsNone(self.starter)
 
     def test_changed_local_bytes_do_not_reach_the_release(self):
         before = dict(self.store)

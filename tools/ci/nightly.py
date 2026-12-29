@@ -40,6 +40,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -562,7 +563,7 @@ def archive_game(sha: str, folder: Path) -> None:
     if json.loads((folder / SDK_INDEX).read_bytes())["build"]["commit"] != sha:
         raise SystemExit(f"Nightly does not match {tag}")
 
-    def missing() -> list[tuple[str, Path]]:
+    def missing() -> list[tuple[str, Path, int | None]]:
         release = json.loads(gh("api", f"repos/{train.REPO}/releases/tags/{tag}"))
         if release["draft"] or not release["prerelease"] or release["tag_name"] != tag:
             raise SystemExit(f"Expected published prerelease {tag}")
@@ -570,17 +571,24 @@ def archive_game(sha: str, folder: Path) -> None:
         todo = []
         for name, (path, size, digest) in expected.items():
             remote = assets.get(name)
+            # A failed GitHub upload can reserve the name with an empty starter. Never replace
+            # published bytes or touch SDK assets. Only a retry can clear this exact placeholder.
             if remote is None and name != SDK_INDEX:
-                todo.append((name, path))
+                todo.append((name, path, None))
+            elif (name != SDK_INDEX and remote and remote["state"] == "starter" and remote["size"] == 0
+                  and remote.get("digest") is None):
+                todo.append((name, path, int(remote["id"])))
             elif not remote or (remote["state"], remote["size"], remote.get("digest")) != ("uploaded", size, digest):
                 raise SystemExit(f"{tag}/{name} differs from the verified Nightly")
         return todo
 
-    with tempfile.TemporaryDirectory() as tmp:
-        for name, path in missing():
-            link = Path(tmp) / name
-            link.symlink_to(path.resolve())
-            gh("release", "upload", tag, f"{link}#Archived game {sha[:7]} · {path.name}", "--repo", train.REPO)
+    for name, path, starter in missing():
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / name
+            shutil.copyfile(path, staged)
+            if starter is not None:
+                gh("api", f"repos/{train.REPO}/releases/assets/{starter}", "-X", "DELETE")
+            gh("release", "upload", tag, f"{staged}#Archived game {sha[:7]} · {path.name}", "--repo", train.REPO)
     if missing():
         raise SystemExit(f"Incomplete game archive on {tag}")
 
