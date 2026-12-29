@@ -173,17 +173,22 @@ pub(super) fn build(
     let mut compiled = Vec::new();
     for name in &prepared.names {
         let rlib = out.join(format!("lib{name}.rlib"));
-        let mut hash = sha2::Sha256::new();
-        use sha2::Digest;
-        hash.update(sdk.commit());
-        for bundle in &prepared.bundles {
-            hash.update(
-                super::source_digest(bundle)
-                    .ok_or(crate::i18n::tr("Could not hash patch inputs"))?,
-            );
-            rlibs[bundle.manifest.id.as_str()].hash_link(&mut hash);
-        }
-        let fingerprint = format!("{:x}", hash.finalize());
+        let source = prepared.dir.join(name).join("src/lib.rs");
+        let text = fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        // Only the mods this crate names are its inputs, and only they are linked to it: a change
+        // in another mod leaves the compiled crate as it is.
+        let ids: Vec<&str> = prepared
+            .bundles
+            .iter()
+            .map(|bundle| bundle.manifest.id.as_str())
+            .filter(|id| names_crate(&text, &crates[id]))
+            .collect();
+        let fingerprint = fingerprint(
+            sdk.commit(),
+            sdk.game_features(),
+            &text,
+            ids.iter().map(|id| (crates[id].as_str(), &rlibs[id])),
+        );
         let saved = rlib.with_extension("fingerprint");
         if rlib.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint) {
             compiled.push((name.clone(), rlib));
@@ -200,7 +205,7 @@ pub(super) fn build(
         ])
         .arg("-o")
         .arg(&rlib)
-        .arg(prepared.dir.join(name).join("src/lib.rs"));
+        .arg(&source);
         for feature in sdk.game_features() {
             cmd.arg("--cfg").arg(format!("feature=\"{feature}\""));
         }
@@ -210,8 +215,7 @@ pub(super) fn build(
         for (krate, library) in sdk_externs(game, sdk)? {
             externs.push(format!("--extern\n{krate}={}", library.display()));
         }
-        for bundle in &prepared.bundles {
-            let id = bundle.manifest.id.as_str();
+        for id in ids {
             externs.push(format!(
                 "--extern\n{}={}",
                 crates[id],
@@ -233,6 +237,47 @@ pub(super) fn build(
         rlibs: compiled,
         installs: prepared.installs,
     }))
+}
+
+/// Whether a patch crate's source can refer to the crate `krate`: it holds the name as an
+/// identifier, or inside a literal, which a macro could read as code. Source that doesn't
+/// tokenize counts as naming it.
+fn names_crate(source: &str, krate: &str) -> bool {
+    use proc_macro2::{TokenStream, TokenTree};
+    fn named(tokens: TokenStream, krate: &str) -> bool {
+        tokens.into_iter().any(|token| match token {
+            TokenTree::Group(group) => named(group.stream(), krate),
+            TokenTree::Ident(ident) => ident.to_string().trim_start_matches("r#") == krate,
+            TokenTree::Literal(literal) => literal.to_string().contains(krate),
+            TokenTree::Punct(_) => false,
+        })
+    }
+    source
+        .parse::<TokenStream>()
+        .map_or(true, |tokens| named(tokens, krate))
+}
+
+/// What a compiled patch crate is made from: the game build and its features, the patched source
+/// (every mod's rows are applied in it), and the mod libraries linked to it. The toolchain and the
+/// compiler settings are in the output folder's own key (`prebuilt::kept_build`).
+fn fingerprint<'a>(
+    commit: &str,
+    features: &[String],
+    source: &str,
+    mods: impl Iterator<Item = (&'a str, &'a super::prebuilt::Compiled)>,
+) -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    for text in [commit, &features.join(","), source] {
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(text);
+    }
+    for (krate, library) in mods {
+        hash.update((krate.len() as u64).to_le_bytes());
+        hash.update(krate);
+        library.hash_link(&mut hash);
+    }
+    format!("{:x}", hash.finalize())
 }
 
 /// The SDK libraries a patch crate compiles against: the game crate and the facade crates.
@@ -859,5 +904,53 @@ mod refusal_tests {
                 && err.contains(&current),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod reuse_tests {
+    use super::super::prebuilt::Compiled;
+
+    /// The fingerprint of a patch crate with `source`, beside mods `alpha` and `beta` whose
+    /// libraries were built from the given inputs.
+    fn kept(source: &str, alpha: &str, beta: &str) -> String {
+        let mods = [
+            ("fnr_alpha", Compiled::built_from(alpha)),
+            ("fnr_beta", Compiled::built_from(beta)),
+        ];
+        super::fingerprint(
+            "commit",
+            &[],
+            source,
+            mods.iter()
+                .filter(|(krate, _)| super::names_crate(source, krate))
+                .map(|(krate, library)| (*krate, library)),
+        )
+    }
+
+    #[test]
+    fn a_patch_crate_is_kept_until_its_source_or_a_mod_it_names_changes() {
+        let source = "fn tick() { fnr_alpha::note(1); }";
+        let first = kept(source, "a1", "b1");
+        assert_eq!(first, kept(source, "a1", "b2"), "beta isn't named");
+        assert_ne!(first, kept(source, "a2", "b1"), "alpha is linked");
+        let edited = "fn tick() { fnr_alpha::note(2); }";
+        assert_ne!(first, kept(edited, "a1", "b1"));
+    }
+
+    #[test]
+    fn a_mod_named_in_any_form_is_linked() {
+        for source in [
+            "use fnr_alpha as a;",
+            "fn f() { g!({ [r#fnr_alpha::X] }) }",
+            r#"fn f() { g!("fnr_alpha::X") }"#,
+            "fn f( {",
+        ] {
+            assert!(super::names_crate(source, "fnr_alpha"), "{source}");
+        }
+        assert!(!super::names_crate(
+            "fn f() { fnr_alpha_two::x() } // fnr_alpha",
+            "fnr_alpha"
+        ));
     }
 }
