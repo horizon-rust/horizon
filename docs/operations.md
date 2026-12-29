@@ -9,7 +9,7 @@ How decisions are made is in [GOVERNANCE.md](../GOVERNANCE.md); how a change rea
 
 | Who | Can |
 | --- | --- |
-| **Horizon Team** (GitHub team `horizon-team`, write access) | Review, label and merge pull requests; approve a fork's workflow runs; re-run failed jobs; start workflows by hand (`gh workflow run`); add `release-blocker` to an issue; merge in horizon-mods (form pull requests too) and upload its `staging` files |
+| **Horizon Team** (GitHub team `horizon-team`, write access) | Review, label and merge pull requests; approve a fork's workflow runs; re-run failed jobs; start workflows by hand (`gh workflow run`); add `release-blocker` to an issue; review horizon-mods submissions and handle staging exceptions |
 | **Trusted reviewers** (`.github/trusted-reviewers.txt`) | `/nightly`, `/close`, `/reopen`, `/label`, `/unlabel`, `/unclaim` by comment ([release-flow.md](release-flow.md#trusted-reviewers)) |
 | **Merge reviewers** (`.github/merge-reviewers.txt`) | `/merge` by comment on someone else's pull request, inside the folders and until the day their line names ([release-flow.md](release-flow.md#merge-reviewers)) |
 | **Council** (🏛️ Council on Discord) | Decide by poll (`/vote`, `/poll start`); emergency actions (GOVERNANCE.md 4.6) |
@@ -105,12 +105,13 @@ is out, so label that pull request `release-now` (or ask the council to) once it
 
 ## The mods registry (horizon-rust/horizon-mods)
 
-- **Submissions from the website** arrive as pull requests authored by `ludovic111` (the registry's account). A
-  Team member reviews the mod (what it does, its licence, no sign-in or token handling, no Mojang files; see
-  `MOD-POLICY.md` there), approves, and squash-merges once `check` passed. Publishing to the registry is hourly
-  (`publish.yml`).
-- **Fork pull requests:** approve their workflow run, and upload the mod's file to the `staging` release as
-  `<sha256>.<extension>` after checking its hash.
+- **Submissions:** follow the registry's [Submit](https://github.com/horizon-rust/horizon-mods#submit) and
+  review guidance. The legacy website form cannot accept current SDK packages. For eligible files linked in a PR
+  description, `stage` checks and stages them automatically; approve fork workflow runs when needed. Review the
+  entry, source and checks, including security review for native mods. The registry README describes the limited
+  owner-update exception for packs and publication after merge.
+- **Staging exceptions:** use the registry's [manual staging procedure](https://github.com/horizon-rust/horizon-mods#staging-by-hand)
+  for files the workflow cannot take; check the reviewed head and re-run checks before merging.
 - **Taking a mod down:** a pull request adding it to `revoked.toml`. That file is a code-owner path, requiring
   approval from `@horizon-rust/council` (or an organisation owner). For malware, two council members act at once as an
   emergency (GOVERNANCE.md 4.6), post in #mod-log, and coordinate council/owner approval.
