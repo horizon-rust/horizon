@@ -228,7 +228,8 @@ both saw that content, at the older of their two dates. A build script that decl
 exact date and would rebuild, so give each one that line. Clippy also checks all workspace crates again when its arguments
 differ, so `verify-lint` and `pr_ready.py` run the same command.
 
-The wrapper turns on Cargo's workspace feature unification: without it a `-p` selection resolves other features for
+For `test`, `check`, `clippy` and `--example` builds without `--no-default-features`, the wrapper turns on Cargo's
+workspace feature unification: without it a `-p` selection resolves other features for
 shared dependencies and rebuilds those (`-p horizon-command --tests`: 63 crates, 49 s, against 5 and 10 s,
 2026-12-29). The launcher builds in a folder of its own, so `pr_ready.py` runs its checks beside the workspace's. After the checkout the job refreshes Git's index, because the CLI's sync (`git reset --hard`) would
 otherwise rewrite, and so date now, every file whose restored date the index did not know.

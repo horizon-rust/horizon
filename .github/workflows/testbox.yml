@@ -169,11 +169,17 @@ jobs:
               ) 9>"$HOME/.testbox-mtimes.lock" || true
               # A `-p` selection resolves other features for shared dependencies than the `--workspace` builds on
               # main's disks, so it would rebuild them (`-p horizon-command --tests`: 63 crates, 49 s, against 5 and
-              # 10 s with this, 2026-12-29). Unstable, so with the bootstrap switch.
-              export RUSTC_BOOTSTRAP=1 CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
-              # Clippy runs on verify-lint's disk, with what verify-lint built it with: incremental, and no mold.
+              # 10 s with this, 2026-12-29). Unstable, so with the bootstrap switch. Not with --no-default-features:
+              # another member's default features would come back and nothing would check the server build. Not for
+              # other builds either, whose features stay as release builds have them.
               subcommand=$1
               [[ "$subcommand" != +* ]] || subcommand=$2
+              if [[ " $* " != *" --no-default-features "* ]] \
+                && [[ "$subcommand" =~ ^(test|check|clippy)$ || " $* " == *" --example "* ]]; then
+                export RUSTC_BOOTSTRAP=1 CARGO_UNSTABLE_FEATURE_UNIFICATION=true \
+                  CARGO_RESOLVER_FEATURE_UNIFICATION=workspace
+              fi
+              # Clippy runs on verify-lint's disk, with what verify-lint built it with: incremental, and no mold.
               if [ "$PWD" = "$top/launcher" ]; then
                 # A folder of its own, so that pr_ready.py can build the launcher beside the workspace.
                 export CARGO_TARGET_DIR="$HOME/horizon-launcher-target"
