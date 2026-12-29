@@ -2,7 +2,7 @@
 //! `Feature.place`): reads and writes go through the behaviour library, so
 //! features placed by saplings, fungi and bone meal get vanilla's
 //! `Level.setBlock` update semantics for the flags they request.
-use super::{LevelAccess, Sim, data::state_flags, update::rel};
+use super::{LevelAccess, Sim, data::state_flags, flags, update::rel};
 use crate::{
     fluid::{FluidKind, FluidState},
     heightmap::HeightmapType,
@@ -66,14 +66,59 @@ impl<L: LevelAccess + ?Sized> journal::Sink for LevelFeatureWorld<'_, '_, L> {
     }
 
     fn commit(&mut self, edits: Vec<journal::Edit>) -> Result<(), Self::Error> {
-        for edit in edits {
+        // The journal preflighted every write under this level's exclusive borrow.
+        // Install all states before calling into any block. Remember the state at each
+        // edit, since a later write can replace the owner of an earlier entity payload.
+        let mut previous = Vec::with_capacity(edits.len());
+        for edit in &edits {
+            let old = match *edit {
+                journal::Edit::Block(at, state, _) => {
+                    let Some(old) = self.sim.level.set_raw(pos(at), state) else {
+                        // A level that refused a preflighted position still has no entities
+                        // or hooks to undo. Restore even repeated writes in reverse order.
+                        for (edit, old) in edits.iter().zip(previous).rev() {
+                            if let journal::Edit::Block(at, ..) = *edit {
+                                self.sim.level.set_raw(pos(at), old);
+                            }
+                        }
+                        return Err(PlacementQueryError::Failed(format!(
+                            "level refused feature write at {at:?}"
+                        )));
+                    };
+                    old
+                }
+                journal::Edit::BlockEntity(at, _) => self.sim.state(pos(at)),
+            };
+            previous.push(old);
+        }
+
+        // Preserve the lifetime of each entity, including contents removed by a later edit.
+        let mut effects = Vec::with_capacity(edits.len());
+        for (edit, old) in edits.into_iter().zip(previous) {
             match edit {
                 journal::Edit::Block(at, state, flags) => {
-                    self.set_block(at, state, flags)?;
+                    let p = pos(at);
+                    let updates = self.sim.remove_replaced_entity(p, old, state, flags);
+                    self.sim.ensure_placed_entity(p, state);
+                    self.placed.push(at);
+                    effects.push((p, old, state, flags, updates));
                 }
                 journal::Edit::BlockEntity(at, nbt) => {
-                    self.sim.level.load_feature_block_entity(pos(at), nbt);
+                    self.sim.level.load_feature_block_entity(pos(at), old, nbt);
                 }
+            }
+        }
+
+        // A hook can read (or change) any of the other blocks and their entities. Run it
+        // once, with the original flags, without replaying writes over those changes.
+        for (p, old, state, update_flags, updates) in effects {
+            self.sim.level.observe_block_changed(p, old, state);
+            if self
+                .sim
+                .run_placement_hooks(p, old, state, update_flags, updates)
+            {
+                self.sim
+                    .finish_block_change(p, old, state, update_flags, flags::UPDATE_LIMIT);
             }
         }
         Ok(())

@@ -1572,8 +1572,14 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn can_write_mod_feature(&self, pos: BlockPos) -> bool {
         self.is_loaded(pos)
     }
-    /// A validated feature payload. Notify viewers even for an entity-only update.
-    fn load_feature_block_entity(&mut self, pos: BlockPos, nbt: horizon_core::nbt::Compound) {
+    /// A validated feature payload for the state at this edit, even if a later edit
+    /// replaces it. Notify viewers even for an entity-only update.
+    fn load_feature_block_entity(
+        &mut self,
+        pos: BlockPos,
+        _state: BlockStateId,
+        nbt: horizon_core::nbt::Compound,
+    ) {
         self.load_block_entity(pos, nbt);
         self.send_block_updated(pos);
     }

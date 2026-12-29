@@ -13,6 +13,7 @@ use horizon_world::worldgen::mod_features::{
 use mod_api::{
     BiomeKey, BlockFace, BlockKey, BlockMetadata, BlockState, BlockUpdateFlags, Compound,
     DatapackEntry, DatapackField, FeatureContext, FeatureType, HeightmapType, SupportType, TagKey,
+    content::crash::{catch_in_recovery_scope, enter_engine_call},
     feature::RandomSource,
 };
 use std::cell::Cell;
@@ -93,16 +94,16 @@ impl ModFeature for FeatureAdapter {
         let _call = context.owner.enter("place");
         // Setup, the journal commit and the level's update effects are NOT mod calls. Even
         // inside place, an engine panic passing through a context import must keep unwinding.
-        let result = mod_api::content::crash::catch_in_recovery_scope(|| {
+        let result = catch_in_recovery_scope(|| {
             self.feature_type
                 .place(&mut context, origin)
                 .map_err(|error| error.to_string())
         });
-        let reason = match result {
+        let (reason, payload) = match result {
             Ok(Ok(placed)) => return Ok(placed && !self.disabled.load(Ordering::Acquire)),
             // A callback using `?` to surface a failed world query did not break its type.
             Ok(Err(reason)) if context.world.failed() => return Err(reason),
-            Ok(Err(reason)) => reason,
+            Ok(Err(reason)) => (reason, None),
             Err(payload) if context.random.engine_panicked() => std::panic::resume_unwind(payload),
             Err(payload) => {
                 let message = payload
@@ -110,27 +111,24 @@ impl ModFeature for FeatureAdapter {
                     .map(String::as_str)
                     .or_else(|| payload.downcast_ref::<&str>().copied())
                     .unwrap_or("non-string payload");
-                format!("panic: {message}")
+                (format!("panic: {message}"), Some(payload))
             }
         };
+        let first = !self.disabled.swap(true, Ordering::AcqRel);
+        // The panic payload is mod-owned. Its destructor may itself panic.
+        if let Some(payload) = payload
+            && let Err(second) = catch_in_recovery_scope(|| drop(payload))
+        {
+            std::mem::forget(second);
+        }
         let report = format!(
             "Mod {} feature type {} disabled for this session: {reason}",
             self.owner.mod_id, self.owner.id
         );
-        if !self.disabled.swap(true, Ordering::AcqRel) {
+        if first {
             log::error!("{report}");
         }
         Err(report)
-    }
-}
-
-/// Mark unwinds crossing back from the engine so the callback boundary can rethrow them.
-struct EngineCall<'a>(&'a Cell<bool>);
-impl Drop for EngineCall<'_> {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            self.0.set(true);
-        }
     }
 }
 
@@ -140,8 +138,8 @@ impl<'a> Draws<'a> {
     pub(super) fn new(source: &'a mut dyn ModFeatureRandom) -> Self {
         Self(source, Cell::new(false))
     }
-    fn engine_call(&self) -> EngineCall<'_> {
-        EngineCall(&self.1)
+    fn engine_call(&self) -> impl Drop + '_ {
+        enter_engine_call(&self.1)
     }
     fn engine_panicked(&self) -> bool {
         self.1.get()
@@ -149,31 +147,31 @@ impl<'a> Draws<'a> {
 }
 impl RandomSource for Draws<'_> {
     fn next_int(&mut self) -> i32 {
-        let _engine = EngineCall(&self.1);
+        let _engine = enter_engine_call(&self.1);
         self.0.next_int()
     }
     fn next_int_bound(&mut self, bound: i32) -> i32 {
-        let _engine = EngineCall(&self.1);
+        let _engine = enter_engine_call(&self.1);
         self.0.next_int_bound(bound)
     }
     fn next_long(&mut self) -> i64 {
-        let _engine = EngineCall(&self.1);
+        let _engine = enter_engine_call(&self.1);
         self.0.next_long()
     }
     fn next_boolean(&mut self) -> bool {
-        let _engine = EngineCall(&self.1);
+        let _engine = enter_engine_call(&self.1);
         self.0.next_boolean()
     }
     fn next_float(&mut self) -> f32 {
-        let _engine = EngineCall(&self.1);
+        let _engine = enter_engine_call(&self.1);
         self.0.next_float()
     }
     fn next_double(&mut self) -> f64 {
-        let _engine = EngineCall(&self.1);
+        let _engine = enter_engine_call(&self.1);
         self.0.next_double()
     }
     fn next_gaussian(&mut self) -> f64 {
-        let _engine = EngineCall(&self.1);
+        let _engine = enter_engine_call(&self.1);
         self.0.next_gaussian()
     }
 }

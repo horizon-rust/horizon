@@ -18,13 +18,13 @@ impl GameLevel<'_> {
         &mut self,
         pos: BlockPos,
         mut nbt: horizon_core::nbt::Compound,
-        feature: bool,
+        feature_state: Option<BlockStateId>,
     ) {
         use horizon_core::nbt::Tag;
         for (k, v) in [("x", pos.x), ("y", pos.y), ("z", pos.z)] {
             nbt.insert(k.into(), Tag::Int(v));
         }
-        let block = self.world.block(pos.x, pos.y, pos.z);
+        let block = feature_state.unwrap_or_else(|| self.world.block(pos.x, pos.y, pos.z));
         let Some(state) = self.registry.state(block) else {
             return;
         };
@@ -38,7 +38,7 @@ impl GameLevel<'_> {
             if resolves && !self.client_side {
                 self.emit(LevelEvent::OperatorSignText { pos });
             }
-            if feature {
+            if feature_state.is_some() {
                 // As when promoting a proto chunk, keep metadata beside the model. Install
                 // pending loot now: another write in this journal can replace the chest.
                 use horizon_client::{save, world::BlockEntityExtras};
@@ -1527,13 +1527,18 @@ impl LevelAccess for GameLevel<'_> {
         self.remove_entity(pos, old, side_effects)
     }
     fn load_block_entity(&mut self, pos: BlockPos, nbt: horizon_core::nbt::Compound) {
-        self.install_block_entity(pos, nbt, false);
+        self.install_block_entity(pos, nbt, None);
     }
     fn can_write_mod_feature(&self, pos: BlockPos) -> bool {
         !self.client_side && !self.debug && self.is_loaded(pos)
     }
-    fn load_feature_block_entity(&mut self, pos: BlockPos, nbt: horizon_core::nbt::Compound) {
-        self.install_block_entity(pos, nbt, true);
+    fn load_feature_block_entity(
+        &mut self,
+        pos: BlockPos,
+        state: BlockStateId,
+        nbt: horizon_core::nbt::Compound,
+    ) {
+        self.install_block_entity(pos, nbt, Some(state));
     }
     fn create_feature_spawner(&mut self, pos: BlockPos, nbt: horizon_core::nbt::Compound) {
         // Guard at the owner/insert boundary as well as the live feature sink.
