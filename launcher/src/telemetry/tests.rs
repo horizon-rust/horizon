@@ -795,3 +795,25 @@ fn refused_pending_deletion_does_not_suggest_reactivating_the_install() {
     assert_eq!(Consent::load(&home), pending);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_consent_preserves_an_interrupted_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home("unreadable-delete");
+    answer_all(&home);
+    let mut pending = Consent::load(&home);
+    pending.pending_delete = std::mem::take(&mut pending.install_id);
+    pending.save(&home).unwrap();
+    let path = Consent::path(&home);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    let retry = delete_my_data_in(&home, Some("mock".into()), |_, _, _| {
+        panic!("unreadable proof")
+    });
+    let answer = answer_in(&home, Choices::ALL);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(retry.is_err());
+    assert!(answer.is_err());
+    assert_eq!(Consent::load(&home), pending);
+    std::fs::remove_dir_all(home).unwrap();
+}
