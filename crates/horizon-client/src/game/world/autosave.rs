@@ -64,6 +64,15 @@ impl Game<'_> {
         result
     }
 
+    /// A pause save is an autosave. Do not turn a transient write error into a
+    /// server shutdown. The countdown resumes with the first unpaused tick.
+    pub(super) fn save_on_pause(&mut self) {
+        if let Err(error) = self.save_game_if_storage_healthy(false) {
+            log::error!("Pause save failed, retrying after resume: {error}");
+            self.retry_deferred_save();
+        }
+    }
+
     fn retry_deferred_save(&mut self) {
         let retry = i64::from(super::levels::AUTOSAVE_RETRY_TICKS);
         self.ticks_until_autosave = self.ticks_until_autosave.min(retry);

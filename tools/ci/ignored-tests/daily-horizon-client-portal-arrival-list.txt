@@ -18,3 +18,4 @@ horizon-client game::nether_portal::arrival_list_tests::arrivals_of_a_region_the
 horizon-client game::nether_portal::arrival_list_tests::the_arrivals_file_is_never_replaced_by_one_with_less lib daily resources
 horizon-client game::nether_portal::arrival_list_tests::a_failed_region_flush_keeps_arrivals_and_does_not_announce_success lib daily resources
 horizon-client game::nether_portal::arrival_list_tests::failed_arrivals_quarantine_prevents_autosave_success_until_retry lib daily resources
+horizon-client game::nether_portal::arrival_list_tests::failed_pause_save_retries_once_after_resume lib daily resources

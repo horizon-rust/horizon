@@ -301,6 +301,45 @@ fn failed_arrivals_quarantine_prevents_autosave_success_until_retry() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn failed_pause_save_retries_once_after_resume() {
+    use crate::game::levels::AUTOSAVE_RETRY_TICKS;
+
+    with_region(|server, _region, _| {
+        let path = file(server);
+        std::fs::create_dir_all(&path).unwrap();
+        server.portals.loaded = false;
+        server.load_portal_arrivals();
+        cow_leaves(server, 930, Dim::Nether);
+        server.message = None;
+        server.ticks_until_autosave = 6000;
+
+        server.save_on_pause();
+        server.tick_server(true).unwrap();
+        assert_eq!(server.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
+        assert!(server.check_portal_arrivals_saved().is_err());
+        assert!(server.message.is_none());
+
+        server.tick_server(false).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"damaged arrivals").unwrap();
+        for _ in 1..AUTOSAVE_RETRY_TICKS {
+            assert!(server.message.is_none());
+            server.tick_server(false).unwrap();
+        }
+        server.save.flush().unwrap();
+        if server.finish_arrivals_save() {
+            server.save_portal_arrivals(false);
+        }
+        server.finish_player_autosaves(true).unwrap();
+        assert_eq!(server.message.take().unwrap().0, "Saved the game");
+        assert!(path.is_file());
+        server.finish_player_autosaves(false).unwrap();
+        assert!(server.message.is_none());
+    });
+}
+
 /// What the last ticks before a stop sent to a region and to the server, which neither will take in a tick.
 #[test]
 #[ignore = "daily"]
