@@ -175,8 +175,7 @@ pub(super) fn build(
         let files = super::package::checked_files(bundle)?;
         let names: Vec<Names> = files
             .iter()
-            .filter(|(name, _)| name.ends_with(".rs"))
-            .map(|(_, bytes)| Names::read(&String::from_utf8_lossy(bytes)))
+            .map(|(name, bytes)| Names::read_file(name, bytes))
             .collect();
         sources.push((crates[bundle.manifest.id.as_str()].as_str(), names));
     }
@@ -251,11 +250,30 @@ pub(super) fn build(
 }
 
 /// The crates a Rust source can refer to: its identifiers, and its literals' text, which a macro
-/// could read as code. `None` when it may name any crate: it doesn't tokenize, or it takes code
-/// from a file that isn't a `.rs` one, which isn't read here.
+/// could read as code. `None` when it may name any crate: it doesn't tokenize, or it says that it
+/// takes code from a file that isn't a `.rs` one, which may be outside the package.
 struct Names(Option<(HashSet<String>, Vec<String>)>);
 
 impl Names {
+    /// The names in a packaged file. One that isn't a `.rs` file can be Rust too, and a macro can
+    /// hide the `path` attribute that says so. Most aren't (a readme, a texture), so what looks
+    /// like an `include` in one doesn't count.
+    fn read_file(name: &str, bytes: &[u8]) -> Self {
+        let names = Self::read(&String::from_utf8_lossy(bytes));
+        if name.ends_with(".rs") {
+            return names;
+        }
+        let (idents, mut literals) = names.0.unwrap_or_default();
+        literals.extend(std::str::from_utf8(bytes).map(Self::normal));
+        Self(Some((idents, literals)))
+    }
+
+    /// The Kelvin sign is the one character rustc's normalization (NFC) turns into an ASCII
+    /// letter, and crate names are ASCII.
+    fn normal(text: &str) -> String {
+        text.replace('\u{212a}', "K")
+    }
+
     fn read(source: &str) -> Self {
         let (mut idents, mut literals) = Default::default();
         let read = source
@@ -271,9 +289,6 @@ impl Names {
         literals: &mut Vec<String>,
     ) -> bool {
         use proc_macro2::TokenTree;
-        // The Kelvin sign is the one character rustc's normalization (NFC) turns into an ASCII
-        // letter, and crate names are ASCII.
-        let normal = |text: String| text.replace('\u{212a}', "K");
         // Whether the tokens before this one are `path =`, as in `#[path = "file"]`.
         let (mut path, mut path_is) = (false, false);
         for token in tokens {
@@ -286,7 +301,7 @@ impl Names {
                     }
                 }
                 TokenTree::Ident(ident) => {
-                    let ident = normal(ident.to_string());
+                    let ident = Self::normal(&ident.to_string());
                     let ident = ident.trim_start_matches("r#");
                     if ident == "include" {
                         return false;
@@ -300,8 +315,8 @@ impl Names {
                     if after_path_is && !value.as_ref().is_ok_and(|file| file.ends_with(".rs")) {
                         return false;
                     }
-                    literals.extend(value.map(normal));
-                    literals.push(normal(text));
+                    literals.extend(value.map(|value| Self::normal(&value)));
+                    literals.push(Self::normal(&text));
                 }
                 TokenTree::Punct(punct) => {
                     // `#[path = $file]`, in a macro.
@@ -1056,5 +1071,17 @@ mod reuse_tests {
         assert!(super::Names::read("use fnr_\u{212a}::X;").has("fnr_K"));
         let other = "#[path = \"b.rs\"] mod b; fn f() { fnr_alpha_two::x() } // fnr_alpha";
         assert!(!super::Names::read(other).has("fnr_alpha"));
+    }
+
+    #[test]
+    fn a_mod_named_in_a_packaged_file_of_any_kind_is_linked() {
+        // As `#[$name = "glue.toml"] mod glue;` in a macro reads it.
+        let glue = "macro_rules! invoke { () => { fnr_alpha::value() } }";
+        let has = |name: &str, bytes: &[u8]| super::Names::read_file(name, bytes).has("fnr_alpha");
+        assert!(has("src/glue.toml", glue.as_bytes()));
+        assert!(has("src/glue", format!("#!/it's\n{glue}").as_bytes()));
+        // Files that aren't Rust don't link every mod.
+        assert!(!has("README.md", b"It doesn't include any other mod."));
+        assert!(!has("assets/icon.png", b"\x89PNG\r\n\x1a\n\xff\""));
     }
 }
