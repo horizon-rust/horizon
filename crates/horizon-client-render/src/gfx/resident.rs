@@ -290,14 +290,18 @@ impl<T> Resident<T> {
                         .expect("marked section in its column's list");
                     col.marked_bounds[mat] = resolved;
                 }
-                // A section that was left out of the cached candidates may now
-                // qualify with its new bounds; one already listed stays listed
-                // (its fringe edge is retested with the current bounds).
-                if old_bounds != bounds {
-                    self.flight_note_slot(slot);
-                }
             } else {
                 self.mark_slot(slot, marked);
+            }
+            // A replaced section's different bounds can change its fringe edge
+            // and whether the cached walk lists it, whatever its mark became:
+            // drop the old candidate and let the next walk re-admit it with the
+            // new bounds.
+            if old_bounds != bounds {
+                if let Some(edge) = self.flight.edges.get_mut(slot as usize) {
+                    *edge = NONE;
+                }
+                self.flight_note_slot(slot);
             }
             return;
         }

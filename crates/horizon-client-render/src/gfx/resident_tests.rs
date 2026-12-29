@@ -551,6 +551,15 @@ fn marked_camera_walk_reuses_candidates_and_matches_the_uncached_walk() {
             }
             48 => yaw = 37.0,
             62 => marked = false,
+            // Ordinary cached walk: a replacement changes both bounds and mark.
+            66 => {
+                r.insert_marked(
+                    (1, 2, 0),
+                    (),
+                    Some([Vec3::splat(-1.0), Vec3::splat(17.0)]),
+                    false,
+                );
+            }
             72 => marked = true,
             80 => radius = 8,
             88 => graph_on = true,
@@ -598,40 +607,18 @@ fn marked_camera_walk_reuses_candidates_and_matches_the_uncached_walk() {
 }
 
 /// Random mark toggles, replacements and new sections each frame, with a
-/// removal now and then: the cached marked walk keeps matching the uncached
-/// walk in the same order as the candidates are updated in place.
+/// removal now and then, for the marked-only walk and the ordinary one: the
+/// cached walk keeps matching the uncached walk in the same order as the
+/// candidates are updated in place, including when a replacement changes both
+/// bounds and mark.
 #[test]
-fn marked_camera_walk_updates_candidates_through_random_changes() {
-    let mut r = Resident::default();
-    let mut seed = 0x51ed_270b_u32;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
-    };
+fn camera_walk_updates_candidates_through_random_changes() {
     let bounds = |bits: u32| match bits % 4 {
         0 => None,
         1 => Some([Vec3::splat(-1.0), Vec3::splat(17.0)]),
         2 => Some([Vec3::new(0.0, 10.0, 0.0), Vec3::new(16.0, 18.0, 16.0)]),
         _ => Some([Vec3::new(2.0, 0.0, 3.0), Vec3::new(14.0, 5.5, 16.0)]),
     };
-    for x in -6i32..=6 {
-        for z in -6i32..=6 {
-            for y in 0..8 {
-                let bits = next();
-                if bits.is_multiple_of(5) {
-                    continue;
-                }
-                r.insert_marked(
-                    (x, y, z),
-                    (),
-                    bounds(bits >> 4),
-                    (bits >> 8).is_multiple_of(3),
-                );
-            }
-        }
-    }
     let projection = super::super::world_projection(70.0, 16.0 / 9.0, 512.0);
     let view = Frustum::new(super::super::frustum(
         projection * crate::camera::view_matrix(10.0, 15.0),
@@ -639,47 +626,84 @@ fn marked_camera_walk_updates_candidates_through_random_changes() {
     let camera = DVec3::new(8.5, 64.0, 8.5);
     let radius = 8;
     let reach = |_: SectionKey| true;
-    let (mut got, mut expected) = (Vec::new(), Vec::new());
-    for frame in 0..240u32 {
-        // Leave a removal for every eighth frame; the rest are incremental.
-        let removal = frame % 8 == 7;
-        let ops = if removal { 1 } else { 1 + next() % 3 };
-        for _ in 0..ops {
-            let bits = next();
-            let key = (
-                (bits % 13) as i32 - 6,
-                ((bits >> 4) % 8) as i32,
-                ((bits >> 8) % 13) as i32 - 6,
-            );
-            match if removal { 3 } else { (bits >> 12) % 3 } {
-                0 => r.set_marked(key, (bits >> 14) & 1 == 0),
-                1 => r.insert_marked(key, (), bounds(bits >> 14), (bits >> 20) & 1 == 0),
-                2 => {
-                    let new = (
-                        ((bits >> 14) % 13) as i32 - 6,
-                        ((bits >> 18) % 10) as i32,
-                        ((bits >> 22) % 13) as i32 - 6,
+    for marked_only_near in [true, false] {
+        let mut r = Resident::default();
+        let mut seed = 0x51ed_270b_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for x in -6i32..=6 {
+            for z in -6i32..=6 {
+                for y in 0..8 {
+                    let bits = next();
+                    if bits.is_multiple_of(5) {
+                        continue;
+                    }
+                    r.insert_marked(
+                        (x, y, z),
+                        (),
+                        bounds(bits >> 4),
+                        (bits >> 8).is_multiple_of(3),
                     );
-                    r.insert_marked(new, (), bounds(bits >> 3), (bits >> 24) & 1 == 0);
-                }
-                _ => {
-                    r.remove(key);
                 }
             }
         }
-        got.clear();
-        expected.clear();
-        r.walk_camera(camera, radius, &view, None, reach, true, &mut got);
-        r.walk(
-            camera,
-            radius,
-            &view,
-            reach,
-            |_, _| false,
-            true,
-            &mut expected,
-        );
-        assert_eq!(got, expected, "frame {frame}");
+        let (mut got, mut expected) = (Vec::new(), Vec::new());
+        for frame in 0..240u32 {
+            // Leave a removal for every eighth frame; the rest are incremental.
+            let removal = frame % 8 == 7;
+            let ops = if removal { 1 } else { 1 + next() % 3 };
+            for _ in 0..ops {
+                let bits = next();
+                let key = (
+                    (bits % 13) as i32 - 6,
+                    ((bits >> 4) % 8) as i32,
+                    ((bits >> 8) % 13) as i32 - 6,
+                );
+                match if removal { 3 } else { (bits >> 12) % 3 } {
+                    0 => r.set_marked(key, (bits >> 14) & 1 == 0),
+                    1 => r.insert_marked(key, (), bounds(bits >> 14), (bits >> 20) & 1 == 0),
+                    2 => {
+                        let new = (
+                            ((bits >> 14) % 13) as i32 - 6,
+                            ((bits >> 18) % 10) as i32,
+                            ((bits >> 22) % 13) as i32 - 6,
+                        );
+                        r.insert_marked(new, (), bounds(bits >> 3), (bits >> 24) & 1 == 0);
+                    }
+                    _ => {
+                        r.remove(key);
+                    }
+                }
+            }
+            got.clear();
+            expected.clear();
+            r.walk_camera(
+                camera,
+                radius,
+                &view,
+                None,
+                reach,
+                marked_only_near,
+                &mut got,
+            );
+            r.walk(
+                camera,
+                radius,
+                &view,
+                reach,
+                |_, _| false,
+                marked_only_near,
+                &mut expected,
+            );
+            assert_eq!(
+                got, expected,
+                "frame {frame} marked_only_near={marked_only_near}"
+            );
+        }
     }
 }
 
