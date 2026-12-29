@@ -103,9 +103,7 @@ impl ModFeature for FeatureAdapter {
             // A callback using `?` to surface a failed world query did not break its type.
             Ok(Err(reason)) if context.world.failed() => return Err(reason),
             Ok(Err(reason)) => reason,
-            Err(payload) if context.random.engine_panicked.get() => {
-                std::panic::resume_unwind(payload)
-            }
+            Err(payload) if context.random.engine_panicked() => std::panic::resume_unwind(payload),
             Err(payload) => {
                 let message = payload
                     .downcast_ref::<String>()
@@ -137,46 +135,46 @@ impl Drop for EngineCall<'_> {
 }
 
 /// The engine's feature random, as a mod's [`RandomSource`].
-pub(super) struct Draws<'a> {
-    source: &'a mut dyn ModFeatureRandom,
-    engine_panicked: Cell<bool>,
-}
+pub(super) struct Draws<'a>(pub(super) &'a mut dyn ModFeatureRandom, Cell<bool>);
 impl<'a> Draws<'a> {
     pub(super) fn new(source: &'a mut dyn ModFeatureRandom) -> Self {
-        Self {
-            source,
-            engine_panicked: Cell::new(false),
-        }
+        Self(source, Cell::new(false))
+    }
+    fn engine_call(&self) -> EngineCall<'_> {
+        EngineCall(&self.1)
+    }
+    fn engine_panicked(&self) -> bool {
+        self.1.get()
     }
 }
 impl RandomSource for Draws<'_> {
     fn next_int(&mut self) -> i32 {
-        let _engine = EngineCall(&self.engine_panicked);
-        self.source.next_int()
+        let _engine = EngineCall(&self.1);
+        self.0.next_int()
     }
     fn next_int_bound(&mut self, bound: i32) -> i32 {
-        let _engine = EngineCall(&self.engine_panicked);
-        self.source.next_int_bound(bound)
+        let _engine = EngineCall(&self.1);
+        self.0.next_int_bound(bound)
     }
     fn next_long(&mut self) -> i64 {
-        let _engine = EngineCall(&self.engine_panicked);
-        self.source.next_long()
+        let _engine = EngineCall(&self.1);
+        self.0.next_long()
     }
     fn next_boolean(&mut self) -> bool {
-        let _engine = EngineCall(&self.engine_panicked);
-        self.source.next_boolean()
+        let _engine = EngineCall(&self.1);
+        self.0.next_boolean()
     }
     fn next_float(&mut self) -> f32 {
-        let _engine = EngineCall(&self.engine_panicked);
-        self.source.next_float()
+        let _engine = EngineCall(&self.1);
+        self.0.next_float()
     }
     fn next_double(&mut self) -> f64 {
-        let _engine = EngineCall(&self.engine_panicked);
-        self.source.next_double()
+        let _engine = EngineCall(&self.1);
+        self.0.next_double()
     }
     fn next_gaussian(&mut self) -> f64 {
-        let _engine = EngineCall(&self.engine_panicked);
-        self.source.next_gaussian()
+        let _engine = EngineCall(&self.1);
+        self.0.next_gaussian()
     }
 }
 
@@ -226,76 +224,76 @@ impl FeatureContext for Placing<'_> {
         &mut self.random
     }
     fn min_y(&mut self) -> Option<i32> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.min_y()
     }
     fn max_y(&mut self) -> Option<i32> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.max_y()
     }
     fn seed(&mut self) -> Option<i64> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.seed()
     }
     fn dimension(&mut self) -> Option<&str> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.dimension()
     }
     fn state(&self, block: BlockKey) -> BlockState {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.worker.state(block)
     }
     fn state_with(&self, block: BlockKey, properties: &[(&str, &str)]) -> BlockState {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         match self.world.registry() {
             Some(registry) => self.worker.state_with(registry, block, properties),
             None => self.worker.state(block),
         }
     }
     fn is_air(&self, state: BlockState) -> bool {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.worker.is_air(state)
     }
     fn block(&mut self, pos: [i32; 3]) -> Option<BlockState> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         let state = self.world.block(pos)?;
         self.worker.index.to_api(state).ok()
     }
     fn block_in_tag(&mut self, pos: [i32; 3], tag: TagKey) -> Option<bool> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         let name = mod_api::__private::with_tag_name(tag, |name| name.map(str::to_owned))?;
         self.world.block_in_tag(pos, &name)
     }
     fn biome(&mut self, pos: [i32; 3]) -> Option<BiomeKey> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         let name = self.world.biome(pos)?;
         self.biome_keys.as_deref()?.key(name)
     }
     fn noise_biome_is(&mut self, quart: [i32; 3], id: &str) -> Option<bool> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.noise_biome_is(quart, id)
     }
     fn sea_level(&mut self) -> Option<i32> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.sea_level()
     }
     fn ensure_can_write(&mut self, pos: [i32; 3]) -> bool {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.ensure_can_write(pos)
     }
     fn set_block(&mut self, pos: [i32; 3], state: BlockState, flags: BlockUpdateFlags) -> bool {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         let Ok(state) = self.worker.index.to_engine(state) else {
             return false;
         };
         self.world.set_block(pos, state, flags.bits())
     }
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Option<i32> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.height(engine_heightmap(kind), x, z)
     }
     fn block_entity(&mut self, pos: [i32; 3], nbt: Compound) -> bool {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         if !self.world.ensure_can_write(pos) {
             return false;
         }
@@ -316,7 +314,7 @@ impl FeatureContext for Placing<'_> {
         face: BlockFace,
         support: SupportType,
     ) -> Option<bool> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         let support = match support {
             SupportType::Full => FaceSupport::Full,
             SupportType::Center => FaceSupport::Center,
@@ -327,11 +325,11 @@ impl FeatureContext for Placing<'_> {
             .face_sturdy(pos, block_face_direction(face), support)
     }
     fn can_occlude(&mut self, pos: [i32; 3]) -> Option<bool> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.can_occlude(pos)
     }
     fn can_attach_to(&mut self, pos: [i32; 3], face: BlockFace) -> Option<bool> {
-        let _engine = EngineCall(&self.random.engine_panicked);
+        let _engine = self.random.engine_call();
         self.world.can_attach_to(pos, block_face_direction(face))
     }
 }
