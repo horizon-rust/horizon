@@ -536,6 +536,38 @@ mod tests {
     use horizon_client::chunk::Chunk;
     use horizon_core::position::BlockPos;
 
+    #[test]
+    #[ignore = "daily"]
+    fn only_damaging_hits_advance_the_anvils_wear_rolls() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let registry = game.pack.assets.registry;
+            let anvil = registry.default_state("minecraft:anvil").unwrap();
+            let chipped = registry.default_state("minecraft:chipped_anvil").unwrap();
+            horizon_client::random_source::repeat_seeds(1, || {
+                assert!(game.spawn_falling_block(
+                    game.dim.id(),
+                    anvil,
+                    [4.5, 80.0, 4.5],
+                    [0.0; 3],
+                    mod_api::Falling::default()
+                ));
+                let mut block = game.falling.remove(0);
+                // After Mth.createInsecureUUID the first two 26.4.1 nextFloat
+                // values are 0.1145344 and 0.0390506. A 2-block fall wears
+                // at 0.10, so the first damaging hit misses and the next hits.
+                game.falling_block_impact(&mut block, 1.0);
+                game.falling_block_impact(&mut block, 2.0);
+                assert_eq!(block.state, anvil);
+                game.falling_block_impact(&mut block, 2.0);
+                assert_eq!(block.state, chipped);
+            });
+        });
+    }
+
     /// `AnvilBlock.onLand` / `onBrokenAfterFall` and
     /// `SpeleothemBlock.onBrokenAfterFall`: a silent falling block sends no
     /// land (1031) or break (1029, 1045) level event; a loud one does.

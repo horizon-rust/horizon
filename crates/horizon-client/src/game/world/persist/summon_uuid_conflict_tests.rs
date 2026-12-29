@@ -101,8 +101,9 @@ fn loaded_entities_use_exactly_one_constructor_uuid() {
     const CONSTRUCTOR_UUID: [i32; 4] = [1462068314, 225001827, -1901508738, 42864579];
     const NEXT_ENTITY_FIRST_INT: i32 = -705649180;
     const SAVED: [i32; 4] = [160, 0, 0, 987];
-    const KINDS: [&str; 4] = [
+    const KINDS: [&str; 5] = [
         "minecraft:armor_stand",
+        "minecraft:falling_block",
         "minecraft:area_effect_cloud",
         "minecraft:evoker_fangs",
         "minecraft:marker",
@@ -116,6 +117,10 @@ fn loaded_entities_use_exactly_one_constructor_uuid() {
                     "minecraft:armor_stand" => {
                         game.load_armor_stand(tag, saved);
                         game.armor_stands.last().unwrap().id
+                    }
+                    "minecraft:falling_block" => {
+                        game.load_falling(tag, saved);
+                        game.falling.last().unwrap().id
                     }
                     "minecraft:marker" => game.load_other(tag, kind).unwrap(),
                     _ => {
