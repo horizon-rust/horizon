@@ -1283,7 +1283,8 @@ impl ChunkGenerator for VanillaTerrain {
     }
     fn forget_kept_starts(&self) {
         if let Some(ahead) = &self.ahead {
-            ahead.end_if_old();
+            // Nobody came for them.
+            ahead.end();
         }
         self.generator.forget_structure_starts();
     }

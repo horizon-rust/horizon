@@ -156,9 +156,16 @@ enum Slot {
     Ready(Box<ProtoChunk>),
 }
 
+/// The job that looks for the origin, which fills the queue.
+#[derive(PartialEq)]
+enum Search {
+    Waiting,
+    Running,
+    Done,
+}
+
 struct State {
-    /// No job has looked for the origin yet.
-    unstarted: bool,
+    search: Search,
     /// The chunks still to make, nearest to the origin first.
     queue: VecDeque<(i32, i32)>,
     slots: HashMap<(i32, i32), Slot>,
@@ -195,7 +202,7 @@ impl Ahead {
             radius,
             origin: OnceLock::new(),
             state: Mutex::new(State {
-                unstarted: true,
+                search: Search::Waiting,
                 queue: VecDeque::new(),
                 slots: HashMap::new(),
                 taken: false,
@@ -260,7 +267,8 @@ impl Ahead {
                 .values()
                 .filter(|slot| matches!(slot, Slot::Ready(_)))
                 .count();
-            if !state.unstarted && state.queue.is_empty() && ready == state.slots.len() {
+            if state.search == Search::Done && state.queue.is_empty() && ready == state.slots.len()
+            {
                 return ready;
             }
             state = self
@@ -274,7 +282,9 @@ impl Ahead {
     pub(super) fn end(&self) {
         let mut state = lock(&self.jobs.state);
         state.ended = true;
-        state.unstarted = false;
+        if state.search == Search::Waiting {
+            state.search = Search::Done;
+        }
         state.queue = VecDeque::new();
         state.slots.retain(|_, slot| matches!(slot, Slot::Making));
     }
@@ -302,21 +312,32 @@ impl Jobs {
 impl Source for Jobs {
     fn next(&self) -> Option<Rank> {
         let state = lock(&self.state);
-        (state.unstarted || !state.queue.is_empty()).then_some(RANK)
+        (state.search == Search::Waiting || !state.queue.is_empty()).then_some(RANK)
     }
     fn queued(&self) -> usize {
         let state = lock(&self.state);
         // One job looks for the origin.
-        state.queue.len() + usize::from(state.unstarted)
+        state.queue.len() + usize::from(state.search == Search::Waiting)
     }
     fn run(&self, worker: usize) -> bool {
-        if std::mem::take(&mut lock(&self.state).unstarted) {
-            if let Ok(origin) = self.origin() {
-                let mut state = lock(&self.state);
-                if !state.ended {
-                    state.queue = around(*origin, self.radius);
-                }
+        let search = {
+            let mut state = lock(&self.state);
+            let waiting = state.search == Search::Waiting;
+            if waiting {
+                state.search = Search::Running;
             }
+            waiting
+        };
+        if search {
+            let origin = self.origin();
+            let mut state = lock(&self.state);
+            if let Ok(origin) = origin
+                && !state.ended
+            {
+                state.queue = around(*origin, self.radius);
+            }
+            state.search = Search::Done;
+            drop(state);
             pool().notify_all();
             return true;
         }
