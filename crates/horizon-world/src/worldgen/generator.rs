@@ -4654,20 +4654,23 @@ impl GeneratorWorker {
                             image,
                         );
                         BlockPos::new(x, y, z)
-                    }),
+                    }) as Box<dyn Fn(BlockPos) -> BlockPos>,
                     {
                         let topology = topology.clone();
-                        Box::new(move |entity| topology.logical_entity_for(entity, image))
+                        Box::new(move |entity: [f64; 3]| topology.logical_entity_for(entity, image))
+                            as Box<dyn Fn([f64; 3]) -> [f64; 3]>
                     },
                     {
                         let topology = topology.clone();
-                        Box::new(move |rotation| topology.logical_rotation_for(rotation, image))
+                        Box::new(move |rotation: [f32; 2]| {
+                            topology.logical_rotation_for(rotation, image)
+                        }) as Box<dyn Fn([f32; 2]) -> [f32; 2]>
                     },
                     {
                         let topology = topology.clone();
                         Box::new(move |state: BlockStateId| {
                             BlockStateId(topology.logical_state_for(state.0, image))
-                        })
+                        }) as Box<dyn Fn(BlockStateId) -> BlockStateId>
                     },
                 )
             });
@@ -4684,18 +4687,23 @@ impl GeneratorWorker {
                     Box::new(move |block: BlockPos| {
                         let (x, y, z) = topology.block_for(block.x, block.y, block.z, image);
                         BlockPos::new(x, y, z)
-                    }),
+                    }) as Box<dyn Fn(BlockPos) -> BlockPos>,
                     {
                         let topology = topology.clone();
-                        Box::new(move |entity| topology.stored_entity_for(entity, image))
+                        Box::new(move |entity: [f64; 3]| topology.stored_entity_for(entity, image))
+                            as Box<dyn Fn([f64; 3]) -> [f64; 3]>
                     },
                     {
                         let topology = topology.clone();
-                        Box::new(move |rotation| topology.stored_rotation_for(rotation, image))
+                        Box::new(move |rotation: [f32; 2]| {
+                            topology.stored_rotation_for(rotation, image)
+                        }) as Box<dyn Fn([f32; 2]) -> [f32; 2]>
                     },
                     {
                         let topology = topology.clone();
-                        Box::new(move |state| BlockStateId(topology.stored_state_for(state.0, image)))
+                        Box::new(move |state: BlockStateId| {
+                            BlockStateId(topology.stored_state_for(state.0, image))
+                        }) as Box<dyn Fn(BlockStateId) -> BlockStateId>
                     },
                 )
             });
