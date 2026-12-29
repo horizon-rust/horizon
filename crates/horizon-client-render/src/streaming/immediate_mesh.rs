@@ -1,6 +1,6 @@
 //! Synchronous section meshing for individual block edits (`World::immediate_sections`).
 //!
-//! Vanilla's `LevelRenderer.compileSections` / `SectionRenderDispatcher.rebuildSectionSync`
+//! Vanilla's `LevelRenderer.compileSections` / `SectionRenderDispatcher.RenderSection.compileSync`
 //! rebuilds player-edited sections on the render thread before drawing the frame so a placed
 //! or broken block appears on the same frame as its selection outline instead of lagging one
 //! or more frames behind on worker threads. With `prioritizeChunkUpdates == 2` nearby dirty
@@ -23,7 +23,7 @@ use std::{sync::Arc, time::Duration};
 /// pool via `World::dirty_sections` so they never stall a frame.
 pub const IMMEDIATE_MESH_LIMIT: usize = 8;
 
-/// Vanilla `SectionRenderDispatcher` squared distance threshold for `PrioritizeChunkUpdates.NEARBY`.
+/// Vanilla `LevelRenderer.compileSections` squared distance threshold for `PrioritizeChunkUpdates.NEARBY`.
 pub const NEARBY_IMMEDIATE_DIST_SQ: f64 = 768.0;
 
 /// Render-thread time per frame after which nearby (`prioritizeChunkUpdates == 2`) sections

@@ -1166,11 +1166,11 @@ impl Game<'_> {
     }
 
     /// Rebuild sections dirtied by player block edits and upload them before the current frame
-    /// renders, matching vanilla's `SectionRenderDispatcher.rebuildSectionSync`. With
+    /// renders, matching vanilla's `LevelRenderer.compileSections`. With
     /// `prioritizeChunkUpdates == 2` nearby dirty sections follow, nearest first, within
     /// `NEARBY_MESH_BUDGET` (paused for `NEARBY_COOLDOWN_FRAMES` after an overrun); the rest
     /// stay with the workers. Under Threaded (`0`, default), no main-thread meshing occurs.
-    pub(in crate::game) fn flush_immediate_meshes(&mut self) {
+    pub(in crate::game) fn flush_immediate_meshes(&mut self, camera_block: Option<[i32; 3]>) {
         use horizon_client::streaming::immediate_mesh::{
             IMMEDIATE_MESH_LIMIT, NEARBY_IMMEDIATE_DIST_SQ,
         };
@@ -1179,19 +1179,15 @@ impl Game<'_> {
             self.world.immediate_sections.clear();
             return;
         }
-        let nearby = match self.player.as_ref() {
-            Some(p) if mode >= 2 && self.streaming.nearby_meshing_due() => {
-                self.world.nearby_dirty_sections(
-                    [
-                        p.position.x.floor() as i32,
-                        p.position.y.floor() as i32,
-                        p.position.z.floor() as i32,
-                    ],
-                    NEARBY_IMMEDIATE_DIST_SQ,
-                    IMMEDIATE_MESH_LIMIT,
-                )
-            }
-            _ => Vec::new(),
+        let nearby = if mode >= 2
+            && let Some(camera) = camera_block
+            && self.player.is_some()
+            && self.streaming.nearby_meshing_due()
+        {
+            self.world
+                .nearby_dirty_sections(camera, NEARBY_IMMEDIATE_DIST_SQ, IMMEDIATE_MESH_LIMIT)
+        } else {
+            Vec::new()
         };
         if self.world.immediate_sections.is_empty() && nearby.is_empty() {
             return;
