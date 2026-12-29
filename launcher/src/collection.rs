@@ -49,7 +49,7 @@ impl Collection {
         !self.defer_question && self.consent.needs_asking()
     }
 
-    fn record_answer(&mut self, result: Result<Consent, String>) {
+    fn record_answer(&mut self, _home: &std::path::Path, result: Result<Consent, String>) {
         match result {
             Ok(consent) => {
                 self.consent = consent;
@@ -165,7 +165,8 @@ impl Launcher {
     }
 
     fn answer_consent(&mut self, choices: Choices) {
-        self.collection.record_answer(telemetry::answer(choices));
+        self.collection
+            .record_answer(&telemetry::home(), telemetry::answer(choices));
         // The question and Settings say what the "I'm playing" ping holds, beside the switches.
         if !self.settings.ping_notice_seen {
             self.settings.ping_notice_seen = true;
@@ -510,9 +511,28 @@ mod tests {
     fn failed_first_answer_dismisses_the_prompt_without_enabling_reports() {
         let mut collection = Collection::with_consent(Consent::default());
         assert!(collection.asking());
-        collection.record_answer(Err("unreadable consent".into()));
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(Consent::path(home.path())).unwrap();
+        collection.record_answer(home.path(), Err("unreadable consent".into()));
         assert!(!collection.asking());
         assert!(!collection.consent.allows(DataKind::Crash));
         assert!(collection.note.is_some());
+    }
+
+    #[test]
+    fn failed_opt_out_stays_visible_when_another_launcher_enabled_reports() {
+        let home = tempfile::tempdir().unwrap();
+        let mut collection = Collection::with_consent(Consent::default());
+        let mut other = Consent::default();
+        other.answer(Choices::ALL);
+        other.save(home.path()).unwrap();
+        collection.record_answer(home.path(), Err("busy".into()));
+        assert!(collection.asking());
+        assert!(collection.note.is_some());
+        other.answer(Choices::NONE);
+        other.save(home.path()).unwrap();
+        collection.record_answer(home.path(), Ok(other));
+        assert!(!collection.asking());
+        assert!(collection.note.is_none());
     }
 }
