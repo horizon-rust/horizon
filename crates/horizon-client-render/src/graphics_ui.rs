@@ -104,7 +104,11 @@ impl Page {
             if changed > 0 {
                 return Text::option_name_value(
                     Text::literal(lang::get(self.name())),
-                    Text::literal(lang::tr("horizon.graphics.changed", &[&changed])),
+                    if changed == 1 {
+                        Text::literal(lang::get("1 edit"))
+                    } else {
+                        Text::tr("%s edits", &[&changed])
+                    },
                 )
                 .plain();
             }
@@ -2375,7 +2379,7 @@ mod tests {
             .iter()
             .find(|n| {
                 matches!(&n.what, widgets::What::Button { message, active: true }
-                if message == "Advanced: 2 changed")
+                if message == "Advanced: 2 edits")
             })
             .expect("narrated Advanced tab with saved changes");
         assert!(widgets::last_targets().iter().any(|t| t.rect == tab.rect));
@@ -3826,6 +3830,8 @@ mod tests {
                 "Done",
                 "Only with the default resource pack.",
                 MESH_MEMORY,
+                "1 edit",
+                "%s edits",
             ] {
                 lang::get(text);
             }
