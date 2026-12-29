@@ -40,23 +40,30 @@ impl Renderer {
         if !self.lod_retiring.is_empty() {
             self.lod_retiring.remove(&key);
         }
-        let was_resident = self.sections.contains(key);
-        self.shrink_gate.mesh_arrived(Instant::now(), was_resident);
-        let fading = match self.sections.find(key) {
-            Some(old) => old.fading,
+        // Most first-time uploads have no previous mesh. One removal tells
+        // us both whether it was resident and which fade to carry forward.
+        let old = self.sections.remove(key);
+        let now = Instant::now();
+        self.shrink_gate.mesh_arrived(now, old.is_some());
+        let fading = match old {
+            Some(old) => {
+                let fading = old.fading;
+                self.release_mesh(old);
+                fading
+            }
             None if !self.lods.is_empty() => {
-                let now = std::time::Instant::now();
                 self.newest_lod_fade = Some(now);
                 Some(now)
             }
             None => None,
         };
-        if fading.is_none() && !self.section_uploaded.contains_key(&key) {
-            let now = std::time::Instant::now();
-            self.section_uploaded.insert(key, now);
+        if fading.is_none()
+            && let std::collections::hash_map::Entry::Vacant(entry) =
+                self.section_uploaded.entry(key)
+        {
+            entry.insert(now);
             self.newest_upload = Some(now);
         }
-        self.release_section(key);
         fading
     }
 

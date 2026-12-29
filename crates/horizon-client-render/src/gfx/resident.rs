@@ -347,6 +347,9 @@ impl<T> Resident<T> {
         if was == marked {
             return;
         }
+        if self.flight.key.as_ref().is_some_and(|k| k.marked_only) {
+            self.flight.key = None;
+        }
         let (x, y, z) = self.items[slot as usize].0;
         let c = self.column_index[&(x, z)] as usize;
         let resolved = resolve_bounds(self.bounds[slot as usize]);
@@ -531,10 +534,20 @@ impl<T> Resident<T> {
 #[derive(Default)]
 struct Flight {
     key: Option<FlightKey>,
-    region: Option<[DVec3; 2]>,
+    region: FlightRegion,
     candidates: Vec<Visible>,
     /// For each candidate slot: the column to retest, or ALWAYS for the interior.
     edges: Vec<u32>,
+}
+
+#[derive(Default)]
+enum FlightRegion {
+    #[default]
+    Empty,
+    /// Wider candidates, last ordered at `camera`.
+    Moving { lo: DVec3, hi: DVec3, camera: DVec3 },
+    /// Exact list after the fringe tests. Moving again rebuilds the wider set.
+    Still(DVec3),
 }
 
 const ALWAYS: u32 = u32::MAX;
@@ -545,18 +558,20 @@ struct FlightKey {
     from: (i32, i32),
     radius: i32,
     graph: Option<u64>,
+    marked_only: bool,
 }
 
 impl<T> Resident<T> {
     /// Ordinary, unwarped camera only. The key tracks the graph whose `contains`
     /// is `reachable`; changes to slots, columns, bounds and min_y forget the key.
-    /// Marks need no invalidation: this walk is never the marked-only one.
+    /// A mark change also invalidates a marked-only walk.
     pub(super) fn walk_camera(
         &mut self,
         camera: DVec3,
         radius: i32,
         view: &Frustum,
         graph: Option<u64>,
+        marked_only: bool,
         reachable: impl Fn(SectionKey) -> bool,
         out: &mut Vec<Visible>,
     ) {
@@ -566,25 +581,49 @@ impl<T> Resident<T> {
             from: camera_column(camera),
             radius,
             graph,
+            marked_only,
         };
         // With the camera turning or the world changing every frame, use the ordinary
         // walk. Only build candidates once two consecutive frames share the same key.
         if self.flight.key.as_ref() != Some(&key) || !camera.is_finite() {
             self.flight.key = Some(key);
-            self.flight.region = None;
-            return self.visible(camera, radius, view, reachable, |_, _| false, out);
+            self.flight.region = FlightRegion::Empty;
+            self.walk_unsorted(
+                camera,
+                radius,
+                view,
+                reachable,
+                |_, _| false,
+                marked_only,
+                out,
+            );
+            sort_camera(out, &mut self.flight.candidates);
+            return;
         }
         let flight = &mut self.flight;
-        let fresh = !flight
-            .region
-            .is_some_and(|[lo, hi]| camera.cmpge(lo).all() && camera.cmple(hi).all());
+        let (fresh, stopped) = match &mut flight.region {
+            FlightRegion::Still(at) if camera == *at => {
+                out.extend_from_slice(&flight.candidates);
+                return;
+            }
+            FlightRegion::Moving {
+                lo,
+                hi,
+                camera: last,
+            } if camera.cmpge(*lo).all() && camera.cmple(*hi).all() => {
+                let stopped = camera == *last;
+                *last = camera;
+                (false, stopped)
+            }
+            _ => (true, false),
+        };
         let min_y = self.min_y;
         if fresh {
             // For any camera in [lo, hi], origins lie between those evaluated at
             // hi and lo respectively, including the exact f64 -> f32 rounding.
             let lo = camera - DVec3::splat(2.0);
             let hi = camera + DVec3::splat(2.0);
-            flight.region = Some([lo, hi]);
+            flight.region = FlightRegion::Moving { lo, hi, camera };
             flight.candidates.clear();
             flight.edges.resize(self.items.len(), ALWAYS);
 
@@ -601,7 +640,9 @@ impl<T> Resident<T> {
 
             let total_cols = self.column_headers.len();
             for (ci, h) in self.column_headers.iter().enumerate() {
-                if in_view_distance(key.from, radius, h.x, h.z) {
+                let listed =
+                    !marked_only || (self.column_marked_bits[ci >> 6] >> (ci & 63)) & 1 != 0;
+                if listed && in_view_distance(key.from, radius, h.x, h.z) {
                     let bottom = (h.x, h.low, h.z);
                     let top = (h.x, h.high, h.z);
                     let outer_min = origin(bottom, min_y, hi).as_vec3();
@@ -646,9 +687,12 @@ impl<T> Resident<T> {
                             let overlap = full || view.intersects(inner_min, inner_max);
                             let can_contain = full || view.contains(inner_min, inner_max);
                             let col = &self.columns[ci];
-                            for (&(y, slot), &[bmin, bmax]) in
-                                col.sections.iter().zip(&col.section_bounds)
-                            {
+                            let (sections, bounds) = if marked_only {
+                                (&col.marked, &col.marked_bounds)
+                            } else {
+                                (&col.sections, &col.section_bounds)
+                            };
+                            for (&(y, slot), &[bmin, bmax]) in sections.iter().zip(bounds) {
                                 let k = (h.x, y, h.z);
                                 if !reachable(k) {
                                     continue;
@@ -685,16 +729,18 @@ impl<T> Resident<T> {
                 }
             }
         }
-        for v in &mut flight.candidates {
-            let p = origin(v.key, min_y, camera);
-            v.origin = p.as_vec3().to_array();
-            let d = p + DVec3::splat(8.0);
-            // Same addition order as walk_unsorted (XZ first), including ties.
-            v.distance = ((d.x * d.x + d.z * d.z) + d.y * d.y).to_bits();
-        }
         let list = &mut flight.candidates;
-        if fresh || !reorder_nearby(list) {
-            sort_visible(list);
+        if !stopped {
+            for v in &mut *list {
+                let p = origin(v.key, min_y, camera);
+                v.origin = p.as_vec3().to_array();
+                let d = p + DVec3::splat(8.0);
+                // Same addition order as walk_unsorted (XZ first), including ties.
+                v.distance = ((d.x * d.x + d.z * d.z) + d.y * d.y).to_bits();
+            }
+            if fresh || !reorder_nearby(list) {
+                sort_camera(list, out);
+            }
         }
         out.reserve(list.len());
         for (i, &v) in list.iter().enumerate() {
@@ -718,6 +764,10 @@ impl<T> Resident<T> {
                 }
             }
             out.push(v);
+        }
+        if stopped {
+            list.clone_from(out);
+            flight.region = FlightRegion::Still(camera);
         }
     }
 }
@@ -821,8 +871,8 @@ fn section_oy(
     }
 }
 
-/// In-place 2048-bucket American Flag Sort on a squared distance's bits followed by
-/// L1-resident comparison sorts per bucket, preserving exact `(distance, key)` order.
+/// Distance buckets followed by small comparison sorts, preserving exact
+/// `(distance, key)` order.
 ///
 /// `256.0_f64.to_bits() >> 45 == 131_968` (16 blocks = 1 chunk); 2048 bins span
 /// 16 powers of two in squared distance (`[16, 4096]` blocks = RD 1..256), with
@@ -840,6 +890,56 @@ fn distance_bucket(bits: u64) -> usize {
 #[inline]
 fn sort_visible(out: &mut [Visible]) {
     sort_by_distance(out, |v| v.distance, |v| v.key);
+}
+
+/// When the camera turns or meshes arrive, the old candidates are invalid.
+/// Reuse their storage to distribute sections in one forward pass. When the
+/// candidates themselves need sorting, the empty output plays the same role.
+fn sort_camera(out: &mut Vec<Visible>, spare: &mut Vec<Visible>) {
+    if out.len() < 256 || out.len() > u32::MAX as usize {
+        return sort_visible(out);
+    }
+    let mut ends = [0u32; SORT_BUCKETS + 1];
+    let buckets = bucket_starts(out, |v| v.distance, &mut ends);
+    spare.resize(out.len(), out[0]);
+    for &section in out.iter() {
+        let cursor = &mut ends[distance_bucket(section.distance)];
+        spare[*cursor as usize] = section;
+        *cursor += 1;
+    }
+    std::mem::swap(out, spare);
+    spare.clear();
+    let mut start = 0;
+    for &end in &ends[buckets] {
+        let end = end as usize;
+        if end - start > 1 {
+            out[start..end].sort_unstable_by_key(|v| (v.distance, v.key));
+        }
+        start = end;
+    }
+}
+
+/// The first position of each occupied bucket and the exclusive end of the last one.
+fn bucket_starts<T>(
+    out: &[T],
+    distance: impl Fn(&T) -> u64,
+    counts: &mut [u32; SORT_BUCKETS + 1],
+) -> std::ops::RangeInclusive<usize> {
+    let (mut lo, mut hi) = (SORT_BUCKETS, 0);
+    for v in out {
+        let b = distance_bucket(distance(v));
+        counts[b] += 1;
+        lo = lo.min(b);
+        hi = hi.max(b);
+    }
+    let mut sum = 0;
+    for count in &mut counts[lo..=hi] {
+        let size = *count;
+        *count = sum;
+        sum += size;
+    }
+    counts[hi + 1] = sum;
+    lo..=hi
 }
 
 /// Sorts `out` by `(distance, key)`: a section list's order, and far terrain's.
@@ -861,20 +961,11 @@ pub(super) fn sort_by_distance<T, K: Ord>(
         out.sort_unstable_by(order);
         return;
     }
-    let mut ends = [0u32; SORT_BUCKETS];
-    for v in &*out {
-        ends[distance_bucket(distance(v))] += 1;
-    }
-    let mut offsets = [0u32; SORT_BUCKETS];
-    let mut sum = 0u32;
-    for (offset, end) in offsets.iter_mut().zip(&mut ends) {
-        let c = *end;
-        *offset = sum;
-        sum += c;
-        *end = sum;
-    }
-    for b in 0..SORT_BUCKETS {
-        let end = ends[b];
+    let mut offsets = [0u32; SORT_BUCKETS + 1];
+    let buckets = bucket_starts(out, &distance, &mut offsets);
+    let starts = offsets;
+    for b in buckets.clone() {
+        let end = starts[b + 1];
         while offsets[b] < end {
             let cur = offsets[b] as usize;
             let target = distance_bucket(distance(&out[cur]));
@@ -888,7 +979,7 @@ pub(super) fn sort_by_distance<T, K: Ord>(
         }
     }
     let mut start = 0usize;
-    for &end in &ends {
+    for &end in &offsets[buckets] {
         let end = end as usize;
         if end - start > 1 {
             out[start..end].sort_unstable_by(order);

@@ -51,8 +51,54 @@ fn moving_camera_keeps_the_exact_walk_through_edits_and_frustum_crossings() {
         let reach = |k: SectionKey| graph.is_none() || (k.0 + k.1 + k.2).rem_euclid(3) != 0;
         got.clear();
         expected.clear();
-        r.walk_camera(camera, radius, &view, graph, reach, &mut got);
+        r.walk_camera(camera, radius, &view, graph, false, reach, &mut got);
         r.visible(camera, radius, &view, reach, |_, _| false, &mut expected);
+        assert_eq!(got, expected, "frame {frame}");
+    }
+}
+
+#[test]
+fn gpu_camera_keeps_the_exact_marked_subset_across_stops_and_streaming() {
+    let mut r = Resident::default();
+    for x in -18i32..=18 {
+        for z in -8..=24 {
+            for y in 4..12 {
+                let key = (x, y, z);
+                let bounds = (y == 7).then_some([Vec3::splat(1.0), Vec3::splat(3.0)]);
+                r.insert_marked(key, (), bounds, (x + y + z).rem_euclid(3) == 0);
+            }
+        }
+    }
+    let projection = super::super::world_projection(70.0, 16.0 / 9.0, 512.0);
+    let (mut got, mut expected) = (Vec::new(), Vec::new());
+    for frame in 0i32..96 {
+        match frame {
+            7 => r.set_marked((0, 6, 3), false),
+            12 => r.set_marked((0, 6, 3), true),
+            27 => r.insert_marked((2, 6, 5), (), None, true),
+            44 => {
+                r.remove((2, 6, 5));
+            }
+            60 => {
+                r.remove_columns(&[(0, 5), (1, 4)].into_iter().collect());
+            }
+            _ => {}
+        }
+        let marked = !(30..38).contains(&frame);
+        let yaw = if frame < 52 { 0.0 } else { 41.0 };
+        let view =
+            Frustum::from_view_projection(projection * crate::camera::view_matrix(yaw, 25.0));
+        let camera = DVec3::new(0.5, 68.0, f64::from((frame - 16).max(0)) * 0.375);
+        let graph = (frame >= 64).then_some(1);
+        let reach = |key: SectionKey| graph.is_none() || key.1 != 7;
+        got.clear();
+        expected.clear();
+        r.walk_camera(camera, 16, &view, graph, marked, reach, &mut got);
+        // The entire CPU walk filtered afterwards is independent of the marked lists.
+        r.visible(camera, 16, &view, reach, |_, _| false, &mut expected);
+        if marked {
+            expected.retain(|v| r.is_marked(v.key));
+        }
         assert_eq!(got, expected, "frame {frame}");
     }
 }
