@@ -432,12 +432,13 @@ fn overlapping_flushes_send_and_count_each_batch_once() {
 
     let home = home("overlap");
     answer(&home, Choices::ALL);
-    leftover(&home, &crash(), "first.json");
-    leftover(&home, &perf(), "second.json");
+    for i in 0..65 {
+        leftover(&home, &crash(), &format!("{i}.json"));
+    }
     let (other_url, other_seen) = mock_server(204);
     let at_home = home.clone();
     let (tx, rx) = mpsc::channel();
-    let (url, seen) = mock_server_with(413, move || {
+    let (url, seen) = mock_server_with(204, move || {
         let home = at_home.clone();
         let other_url = other_url.clone();
         let tx = tx.clone();
@@ -447,13 +448,19 @@ fn overlapping_flushes_send_and_count_each_batch_once() {
         // The second launcher must defer while the first owns the queue.
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Flush::Later));
     });
-    assert_eq!(upload::flush(&home, &url), Flush::Later);
-    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert_eq!(
+        upload::flush(&home, &url),
+        Flush::Sent {
+            items: 65,
+            batches: 2
+        }
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
     assert!(other_seen.lock().unwrap().is_empty());
     assert!(outbox::pending(&home).is_empty());
     let state: serde_json::Value = serde_json::from_slice(
         &std::fs::read(horizon_telemetry::dir(&home).join("upload.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(state["batches"], 3);
+    assert_eq!(state["batches"], 2);
 }
