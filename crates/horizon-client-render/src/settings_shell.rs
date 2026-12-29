@@ -332,8 +332,19 @@ pub(crate) fn page_tab(
         (false, false) => style::muted(),
     };
     let ty = py + ((ph - 8.0) / 2.0).floor();
-    let name = Text::literal(style::fit(atlas, name, pw - 12.0));
-    batch.text_styled(atlas, &name, px + 8.0, ty, color, true);
+    // Keep a short count on a tab legible before resorting to an ellipsis.
+    let room = pw - 12.0;
+    let name = style::fit(atlas, name, room / 0.875);
+    let scale = (room / atlas.font.width(&name)).min(1.0);
+    batch.text_styled_scaled(
+        atlas,
+        &Text::literal(name),
+        px + 8.0,
+        ty,
+        color,
+        true,
+        scale,
+    );
     if focused {
         style::ring(batch, atlas, rect, style::WHITE);
     }

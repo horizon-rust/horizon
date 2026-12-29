@@ -104,11 +104,7 @@ impl Page {
             if changed > 0 {
                 return Text::option_name_value(
                     Text::literal(lang::get(self.name())),
-                    if changed == 1 {
-                        Text::literal(lang::get("1 edit"))
-                    } else {
-                        Text::tr("%s edits", &[&changed])
-                    },
+                    Text::tr("%s changed", &[&changed]),
                 )
                 .plain();
             }
@@ -119,11 +115,11 @@ impl Page {
     pub fn about(self) -> &'static str {
         match self {
             Page::General => "The preset, how far you see, the window and the frame rate.",
-            Page::Display => "Frame generation, resolution and the HUD.",
+            Page::Display => "Frame timing, the resolution and the HUD.",
             Page::Quality => "The sky, lighting, plants, water, textures and effects.",
-            Page::Performance => "Power use, distant terrain and ice.",
+            Page::Performance => "Power use, distant detail, culling and simpler blocks.",
             Page::Shaders => "Shader packs, Horizon's and shaders/ folder ones, and their options.",
-            Page::Advanced => "Chunk loading, culling, frame timing, renderer and caches.",
+            Page::Advanced => "Chunk loading, terrain culling, renderer and caches.",
             Page::Hdr => "Brighter-than-white output on an HDR display.",
             Page::Benchmark => benchmark::ABOUT,
         }
@@ -352,6 +348,16 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                 (
                     "Frame rate",
                     vec![
+                        h(
+                            H::PresentMode,
+                            None,
+                            "How frames reach the screen while VSync is off.",
+                        ),
+                        h(
+                            H::Pacing,
+                            None,
+                            "Efficient sleeps until the next frame; Precise spins, like vanilla.",
+                        ),
                         v(
                             Opt::InactivityFps,
                             None,
@@ -547,16 +553,58 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Medium,
                             "Reduced draws far terrain coarser, for GPUs it slows down.",
                         ),
+                        h(
+                            H::SimpleDistantChunks,
+                            Medium,
+                            "Farther chunks lose small plants, see-through leaves and soft lighting.",
+                        ),
+                        h(
+                            H::SimpleDistantDecorations,
+                            Medium,
+                            "Far signs lose text, frames and armor stands items (not maps), banners freeze.",
+                        ),
+                        h(
+                            H::SimpleDistantMobs,
+                            Medium,
+                            "Far mobs animate less. Far mobs and players show no armor or held items.",
+                        ),
                         e(crate::extras::Item::LodZoomDetail, Low),
                     ],
                 ),
                 (
+                    "Culling",
+                    vec![
+                        h(
+                            H::EntityCulling,
+                            None,
+                            "Hides entities behind opaque blocks.",
+                        ),
+                        h(
+                            H::ParticleCulling,
+                            Saves,
+                            "Skips particles outside the view, below one pixel or behind terrain.",
+                        ),
+                        h(
+                            H::LeafCulling,
+                            Saves,
+                            "Draws or drops leaf faces inside canopies. Off keeps vanilla's fancy leaves.",
+                        ),
+                    ],
+                ),
+                (
                     "Simpler blocks",
-                    vec![h(
-                        H::OpaqueIce,
-                        Saves,
-                        "Draws ice in the solid pass, without its see-through texture.",
-                    )],
+                    vec![
+                        h(
+                            H::OpaqueIce,
+                            Saves,
+                            "Draws ice in the solid pass, without its see-through texture.",
+                        ),
+                        h(
+                            H::GreedyMeshing,
+                            Saves,
+                            "Merges matching opaque cube faces when Smooth Lighting is Off and Blend is 0.",
+                        ),
+                    ],
                 ),
             ],
         ),
@@ -610,9 +658,9 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             "Threads that generate, light and mesh chunks. Next start.",
                         ),
                         h(
-                            H::GreedyMeshing,
-                            Saves,
-                            "Merges matching opaque cube faces when Smooth Lighting is Off and Blend is 0.",
+                            H::LodDiskCache,
+                            None,
+                            "Disk limit per dimension in your own worlds. Applies on the next world load.",
                         ),
                         h(
                             H::ParallelTick,
@@ -635,64 +683,9 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             "Culls nearby terrain on the GPU: less CPU at high render distance, more GPU.",
                         ),
                         h(
-                            H::EntityCulling,
-                            None,
-                            "Hides entities behind opaque blocks.",
-                        ),
-                        h(
                             H::EntityCullingPrecheck,
                             Saves,
                             "Runs the mob AABB precheck after this many loaded mobs. Zero disables it.",
-                        ),
-                        h(
-                            H::ParticleCulling,
-                            Saves,
-                            "Skips particles outside the view, below one pixel or behind terrain.",
-                        ),
-                        h(
-                            H::LeafCulling,
-                            Saves,
-                            "Draws or drops leaf faces inside canopies. Off keeps vanilla's fancy leaves.",
-                        ),
-                    ],
-                ),
-                (
-                    "Distant terrain",
-                    vec![
-                        h(
-                            H::SimpleDistantChunks,
-                            Medium,
-                            "Farther chunks lose small plants, see-through leaves and soft lighting.",
-                        ),
-                        h(
-                            H::SimpleDistantDecorations,
-                            Medium,
-                            "Far signs lose text, frames and armor stands items (not maps), banners freeze.",
-                        ),
-                        h(
-                            H::SimpleDistantMobs,
-                            Medium,
-                            "Far mobs animate less. Far mobs and players show no armor or held items.",
-                        ),
-                        h(
-                            H::LodDiskCache,
-                            None,
-                            "Disk limit per dimension in your own worlds. Applies on the next world load.",
-                        ),
-                    ],
-                ),
-                (
-                    "Frame rate",
-                    vec![
-                        h(
-                            H::PresentMode,
-                            None,
-                            "How frames reach the screen while VSync is off.",
-                        ),
-                        h(
-                            H::Pacing,
-                            None,
-                            "Efficient sleeps until the next frame; Precise spins, like vanilla.",
                         ),
                     ],
                 ),
@@ -1761,24 +1754,11 @@ impl Item {
             Item::Horizon(H::ChunkUpdates) => g.chunk_updates != d.chunk_updates,
             Item::Horizon(H::UploadBudget) => g.upload_budget_kib != d.upload_budget_kib,
             Item::Horizon(H::Workers) => g.workers != d.workers,
-            Item::Horizon(H::ParallelTick) => g.parallel_tick != d.parallel_tick,
             Item::Horizon(H::GpuCulling) => g.gpu_culling != d.gpu_culling,
-            Item::Horizon(H::EntityCulling) => g.entity_culling != d.entity_culling,
             Item::Horizon(H::EntityCullingPrecheck) => {
                 g.entity_culling_precheck != d.entity_culling_precheck
             }
-            Item::Horizon(H::ParticleCulling) => g.particle_culling != d.particle_culling,
-            Item::Horizon(H::LeafCulling) => g.leaf_culling != d.leaf_culling,
-            Item::Horizon(H::SimpleDistantChunks) => {
-                g.simple_distant_chunks != d.simple_distant_chunks
-            }
-            Item::Horizon(H::SimpleDistantDecorations) => {
-                g.simple_distant_decorations != d.simple_distant_decorations
-            }
-            Item::Horizon(H::SimpleDistantMobs) => g.simple_distant_mobs != d.simple_distant_mobs,
             Item::Horizon(H::LodDiskCache) => g.lod_disk_cache_mib != d.lod_disk_cache_mib,
-            Item::Horizon(H::PresentMode) => g.present_mode != d.present_mode,
-            Item::Horizon(H::Pacing) => g.pacing != d.pacing,
             Item::Horizon(H::GraphicsApi) => g.api != d.api,
             Item::Horizon(H::TerrainPipeline) => g.terrain_pipeline != d.terrain_pipeline,
             Item::Horizon(H::TranslucentBatching) => {
@@ -1981,7 +1961,16 @@ fn parts(item: Item, s: &Settings, out: &EffectiveOutput) -> (String, Option<Str
 fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
     let item = setting.item;
     let (name, value) = value(item, s, out);
-    let blocked = item.blocked(s, out);
+    let blocked = item.blocked(s, out).map(|why| {
+        let reason = lang::get(why);
+        if item == Item::Horizon(H::EntityCullingPrecheck) {
+            let page = lang::get(Page::Performance.name());
+            let setting = lang::get("Entity Culling");
+            format!("{reason} ({page} → {setting})")
+        } else {
+            reason
+        }
+    });
     let default = (blocked.is_none() && item.has_default())
         .then(|| DEFAULTS.with(|d| self::value(item, d, out).1));
     let about = lang::get(setting.text);
@@ -2005,7 +1994,7 @@ fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
         ..Row::new(item, name, value)
             .about(about)
             .cost(setting.cost)
-            .blocked(blocked.map(lang::get))
+            .blocked(blocked)
             .inactive(item.inactive(s, out))
     };
     if let Some(value) = default {
@@ -2352,51 +2341,53 @@ mod tests {
         use crate::widgets;
         let mut s = Settings::default();
         let mut ui = ui();
-        let mut batch = HudBatch::scratch([1280, 960]);
+        let mut batch = HudBatch::scratch([1200, 1000]);
         let size = (batch.width, batch.height);
         let upload = Item::Horizon(H::UploadBudget);
         assert!(!ui.listed(&s, size).iter().any(|(_, id)| *id == upload));
-        // Two saved changes, one in a disabled row. An ordinary setting does not count.
-        s.horizon.upload_budget_kib = 4096;
+        // A disabled precheck still counts. The mode on Performance does not.
+        s.horizon.entity_culling = EntityCullingMode::Synchronous;
+        let mut tab = |s: &Settings, expected: &str| {
+            widgets::set_narrating(true);
+            widgets::begin_screen(|| widgets::ScreenInfo::new("video", "Video"));
+            ui.draw_test_frame(
+                s,
+                &mut batch,
+                &crate::hud::test_atlas(),
+                (-1.0, -1.0),
+                true,
+                None,
+                &mut |_, _| {},
+            );
+            widgets::end_frame(widgets::generation() + 1);
+            let narration = widgets::take_last_narration();
+            widgets::set_narrating(false);
+            let button = narration
+                .items
+                .iter()
+                .find(|n| {
+                    matches!(&n.what, widgets::What::Button { message, active: true }
+                    if message == expected)
+                })
+                .unwrap_or_else(|| panic!("missing narrated tab {expected}"));
+            assert!(
+                widgets::last_targets()
+                    .iter()
+                    .any(|t| t.rect == button.rect)
+            );
+            button.rect
+        };
+        tab(&s, "Advanced");
         s.horizon.entity_culling_precheck = 0;
-        s.horizon.battery = true;
-        widgets::set_narrating(true);
-        widgets::begin_screen(|| widgets::ScreenInfo::new("video", "Video"));
-        ui.draw_test_frame(
-            &s,
-            &mut batch,
-            &crate::hud::test_atlas(),
-            (-1.0, -1.0),
-            true,
-            None,
-            &mut |_, _| {},
-        );
-        widgets::end_frame(widgets::generation() + 1);
-        let narration = widgets::take_last_narration();
-        widgets::set_narrating(false);
-        let tab = narration
-            .items
-            .iter()
-            .find(|n| {
-                matches!(&n.what, widgets::What::Button { message, active: true }
-                if message == "Advanced: 2 edits")
-            })
-            .expect("narrated Advanced tab with saved changes");
-        assert!(widgets::last_targets().iter().any(|t| t.rect == tab.rect));
-        let [x, y, ..] = tab.rect;
+        tab(&s, "Advanced: 1 changed");
+        s.horizon.upload_budget_kib = 4096;
+        let [x, y, ..] = tab(&s, "Advanced: 2 changed");
         assert_eq!(
             ui.click(&mut s, (x + 2.0, y + 2.0), size, false, false, false),
             [CLICK]
         );
         assert!(ui.listed(&s, size).contains(&(Page::Advanced, upload)));
         assert_eq!(s.horizon.upload_budget_kib, 4096);
-        s.horizon = Default::default();
-        let advanced = GraphicsScreen::default()
-            .sheets(&s)
-            .into_iter()
-            .find(|sheet| sheet.id == Page::Advanced)
-            .unwrap();
-        assert_eq!(advanced.name, "Advanced");
     }
 
     #[test]
@@ -3011,7 +3002,7 @@ mod tests {
         assert!(!precheck.live);
         assert_eq!(
             precheck.why.as_deref(),
-            Some("Only applies to asynchronous entity culling.")
+            Some("Only applies to asynchronous entity culling. (Performance → Entity Culling)")
         );
         let calibrate = find(&s, Item::Horizon(H::HdrCalibrate));
         assert_eq!(calibrate.value, Value::Press);
@@ -3554,20 +3545,15 @@ mod tests {
         item.cycle(&mut s, true, FB, &NONE);
         assert_eq!(s.horizon.leaf_culling, LeafCullingMode::Hollow);
 
-        // The culling settings share one group on Advanced.
+        // The three culling settings share one group of the Performance page.
         let culling = rows()
             .into_iter()
             .flat_map(|(page, groups)| groups.into_iter().map(move |(_, b)| (page, b)))
             .find(|(_, b)| b.iter().any(|r| r.item == item))
             .unwrap();
-        assert_eq!(culling.0, Page::Advanced);
+        assert_eq!(culling.0, Page::Performance);
         let block: Vec<Item> = culling.1.iter().map(|r| r.item).collect();
-        for h in [
-            H::CaveCulling,
-            H::EntityCulling,
-            H::ParticleCulling,
-            H::LeafCulling,
-        ] {
+        for h in [H::EntityCulling, H::ParticleCulling, H::LeafCulling] {
             assert!(block.contains(&Item::Horizon(h)), "{h:?}");
         }
         // The block-entity caches are a group of the Advanced page, in this order.
@@ -3830,8 +3816,7 @@ mod tests {
                 "Done",
                 "Only with the default resource pack.",
                 MESH_MEMORY,
-                "1 edit",
-                "%s edits",
+                "%s changed",
             ] {
                 lang::get(text);
             }
@@ -4163,19 +4148,19 @@ mod tests {
     }
 
     #[test]
-    fn lod_disk_cache_is_in_distant_terrain_settings() {
-        let distant = rows()
+    fn lod_disk_cache_is_in_advanced_chunk_loading() {
+        let loading = rows()
             .into_iter()
             .find(|(page, _)| *page == Page::Advanced)
             .and_then(|(_, groups)| {
                 groups
                     .into_iter()
-                    .find(|(name, _)| *name == "Distant terrain")
+                    .find(|(name, _)| *name == "Chunk loading")
                     .map(|(_, items)| items)
             })
-            .expect("Distant terrain group on Advanced page");
+            .expect("Chunk loading group on Advanced page");
         assert!(
-            distant
+            loading
                 .iter()
                 .any(|s| s.item == Item::Horizon(H::LodDiskCache))
         );

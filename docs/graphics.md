@@ -71,15 +71,15 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | General | render distance, simulation distance, entity distance, window (vanilla's fullscreen and exclusive fullscreen) and the exclusive mode, GUI scale, brightness, max framerate, VSync | `options.txt` (vanilla keys) |
 | | preset, LOD distance | `horizon-graphics.txt` |
 | Display | inactivity framerate, menu background blur, attack indicator, autosave indicator | `options.txt` |
-| | frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
+| | present mode, frame pacing, frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
 | Quality | clouds, cloud distance, weather radius, smooth lighting, entity shadows, cutout leaves, biome blend, improved transparency, mipmap levels, texture filtering, max anisotropy, particles, chunk fade, vignette | `options.txt` |
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
-| Performance | battery mode, far detail, opaque ice | `horizon-graphics.txt` |
+| Performance | battery mode, far detail, simple distant chunks, decorations and mobs, entity, particle and leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
 | | LOD zoom detail | `horizon-extras.txt` |
 | Shaders | **Shader Packs...**: the list of shader packs, [Horizon's `.hshader` ones](shaders.md) and classic `shaders/` folder ones, and the picked pack's options; shadow cache; ray tracing (Auto, On, Off) | `horizon-graphics.txt`, the pack's own options file |
 | Advanced | chunk builder | `options.txt` |
-| | chunk updates and upload budget per frame, worker threads, greedy meshing, cave and GPU culling, entity culling and precheck, particle and leaf culling, simple distant chunks, decorations and mobs, LOD disk cache, present mode, frame pacing, graphics API, terrain pipeline, translucent batching, and the block-entity caches (shulker boxes, signs, decorated pots, bells, chests, banners, copper golem statues) | `horizon-graphics.txt` |
+| | chunk updates and upload budget per frame, worker threads, LOD disk cache, cave and GPU culling, entity culling precheck (requires Asynchronous under Performance → Entity Culling), graphics API, terrain pipeline, translucent batching, and the block-entity caches (shulker boxes, signs, decorated pots, bells, chests, banners, copper golem statues) | `horizon-graphics.txt` |
 | HDR | HDR, calibration, black level, peak brightness, paper white, UI brightness, look | `horizon-graphics.txt` |
 
 Classic `shaders/` packs use GLSL. The translator allows up to 64 active nesting steps while parsing
@@ -139,7 +139,7 @@ decodes and is cached with it, so the option costs nothing while it is off.
 
 ## Leaf culling
 
-**Leaf Culling** (Advanced, beside Cave and Entity Culling, off by default) changes only terrain section meshes: entities, particles and block entities are untouched, and the work happens on the mesh workers with the section's padded block snapshot, never on the render thread or per frame. Changing the mode remeshes loaded sections, like `cutoutLeaves`. It is stored as `leafCulling` in `horizon-graphics.txt` with the stable values `off`, `hidden`, `solid`, `solid_aggressive` and `hollow`; presets keep the player's choice. From outside a canopy the modes look alike: they change the faces inside it and the layers behind its cutouts, so the effect shows at a canopy's holes, from under a crown, or as the frame time, not in a side-by-side of the same tree.
+**Leaf Culling** (Performance, beside Entity and Particle Culling, off by default) changes only terrain section meshes: entities, particles and block entities are untouched, and the work happens on the mesh workers with the section's padded block snapshot, never on the render thread or per frame. Changing the mode remeshes loaded sections, like `cutoutLeaves`. It is stored as `leafCulling` in `horizon-graphics.txt` with the stable values `off`, `hidden`, `solid`, `solid_aggressive` and `hollow`; presets keep the player's choice. From outside a canopy the modes look alike: they change the faces inside it and the layers behind its cutouts, so the effect shows at a canopy's holes, from under a crown, or as the frame time, not in a side-by-side of the same tree.
 
 - **Off** draws every leaf face as vanilla's fancy leaves do. The section-mesh parity gate runs with Off and compares it byte for byte with the pinned client.
 - **Hidden** removes a quad only when the block on the other side is a known leaf and the leaf behind that one is backed by another leaf or a full opaque cube, so no gap opens in what the canopy's cutouts show. It saves the geometry no player can see through; the layers behind a canopy's holes still draw.
@@ -153,7 +153,7 @@ A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and
 
 ## Simple distant mobs
 
-**Simple Distant Mobs** (Advanced, under Distant terrain; a slider from Off to 64 blocks, off by default) draws mobs and other players past that distance with less detail: **past it you don't see what another player or a mob holds, or the armour it wears.** It is stored as `simpleDistantMobs` in `horizon-graphics.txt`, and no preset changes it. It only changes drawing.
+**Simple Distant Mobs** (Performance, under Far Detail; a slider from Off to 64 blocks, off by default) draws mobs and other players past that distance with less detail: **past it you don't see what another player or a mob holds, or the armour it wears.** It is stored as `simpleDistantMobs` in `horizon-graphics.txt`, and no preset changes it. It only changes drawing.
 
 - A far mob is posed once in four frames, a quarter of them each frame. Its limbs and head hold that pose in between, while it still moves and turns every frame. Light and texture changes can be three frames late.
 - Its armour and held items are not drawn, nor another player's armour, ears, shoulder parrots and stuck arrows. What makes a mob look like itself stays: wool, markings, a slime's outer shell, glowing eyes, clothing, saddles, a horse's or wolf's body armour, a llama's carpet, capes and elytra.
@@ -164,11 +164,11 @@ A mob is near again once it is four blocks inside the distance.
 
 ## Simple distant decorations
 
-**Simple Distant Decorations** (Advanced, under Distant terrain; a slider of Off, 8, 16, 24, 32 or 48 blocks, off by default) draws decorations past that distance with less detail: signs without their text, item frames without their items (framed maps stay), armor stands with empty hands, and banners that do not wave. An invisible item frame shows nothing past the distance unless it holds a map. It is stored as `simpleDistantDecorations` in `horizon-graphics.txt`, and no preset changes it. The distance is in blocks because vanilla stops drawing signs and banners at 64. A thing switches 2 blocks past the distance and switches back at it.
+**Simple Distant Decorations** (Performance, under Far Detail; a slider of Off, 8, 16, 24, 32 or 48 blocks, off by default) draws decorations past that distance with less detail: signs without their text, item frames without their items (framed maps stay), armor stands with empty hands, and banners that do not wave. An invisible item frame shows nothing past the distance unless it holds a map. It is stored as `simpleDistantDecorations` in `horizon-graphics.txt`, and no preset changes it. The distance is in blocks because vanilla stops drawing signs and banners at 64. A thing switches 2 blocks past the distance and switches back at it.
 
 ## Simple distant chunks
 
-**Simple Distant Chunks** (Advanced, under Distant terrain; a slider from Off to 64 chunks, off by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.
+**Simple Distant Chunks** (Performance, under Far Detail; a slider from Off to 64 chunks, off by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.
 
 - Small plants are left out: short and tall grass, ferns, flowers, bushes, saplings, mushrooms, and nether roots, sprouts and fungi. Crops, stems, sugar cane, bamboo, vines, kelp, tall flowers, petals, leaf litter and anything with light, fluid or a block entity stay.
 - Leaves draw solid, as with Cutout Leaves off.
