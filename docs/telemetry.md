@@ -18,7 +18,7 @@ Two exceptions:
 - `version` is the consent version the player answered (`CONSENT_VERSION`). It goes up when what is collected changes. The launcher then asks again, and until the player answers nothing new is kept or sent.
 - `answered` is when they answered, in seconds since 1970 (UTC).
 - `install_id` is 128 random bits, made the first time the player says yes to anything. It ties their items together so they can be deleted, and nothing else. "Delete my data" takes the ID out of use before asking the server to delete everything under it. After confirmation, the launcher clears waiting items and saves a fresh ID if any switch is on.
-- If the first request fails, the launcher tries to restore the previous ID and choices. If deletion is interrupted or a local write fails after the request, the ID stays inactive as `pending_delete`. Changing switches still saves your choices. Use "Delete my data" again to finish deletion before uploads resume. A failed retry leaves the ID inactive.
+- If the first request fails, the launcher tries to restore the previous ID and choices. If deletion is interrupted or a local write fails after the request, the ID stays inactive as `pending_delete`. Changing switches still saves your choices. Use "Delete my data" again to finish deletion before uploads resume. A failed retry leaves the ID inactive. If the server refuses a retry for an older install without a registered proof (403), Horizon cannot send another batch under that ID to register it. The old rows must expire before deletion can be confirmed. Retry after the retention period (180 days by default).
 
 Nothing leaves the machine without consent:
 

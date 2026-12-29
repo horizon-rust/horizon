@@ -472,6 +472,10 @@ fn delete_my_data_in(
                 // active ID from this attempt, never one parked by a previous attempt.
                 if !original.install_id.is_empty() {
                     original.save(home).map_err(|e| e.to_string())?;
+                } else if e.starts_with("the server refused") {
+                    // A legacy ID without registered proof cannot be uploaded again
+                    // to establish it: the previous request may have succeeded.
+                    return Err(format!("{e}. {} · {}", tr("Upload"), tr("Stopped")));
                 }
                 return Err(if e.starts_with("the server refused") {
                     format!(

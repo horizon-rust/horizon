@@ -360,13 +360,18 @@ impl Launcher {
         ));
         let waiting = telemetry::waiting_count();
         let id = match consent.install_id.as_str() {
+            "" if !consent.pending_delete.is_empty() => {
+                format!("{}… {}", tr("Delete my data"), tr("Retry"))
+            }
             "" => tr("No install ID: nothing has been collected").to_string(),
             id => trf(
                 "Install ID {prefix}…{suffix}",
                 &[("prefix", &id[..4]), ("suffix", &id[id.len() - 4..])],
             ),
         };
-        let server = if horizon_telemetry::endpoint().is_some() {
+        let server = if !consent.pending_delete.is_empty() {
+            format!("{} · {}", tr("Upload"), tr("Stopped"))
+        } else if horizon_telemetry::endpoint().is_some() {
             trf(
                 "{count} waiting to be sent",
                 &[("count", &waiting.to_string())],
