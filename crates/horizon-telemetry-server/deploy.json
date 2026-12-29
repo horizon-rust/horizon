@@ -1,5 +1,5 @@
 {
-  "$comment": "Service image check inputs and health check path; see the Horizon VPS runbook for production deployment.",
+  "$comment": "watchPatterns lists build inputs. Check healthcheckPath after deploying.",
   "watchPatterns": [
     "/crates/horizon-telemetry/**",
     "/crates/horizon-addresses/**",

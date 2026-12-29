@@ -115,7 +115,13 @@ App installation token read a public repository outside the ones they were given
 access to it, nor the App an installation there. If the comparison cannot be read, the registry
 does not dispatch the build.
 
-Production runs on the Horizon VPS. Deployment is manual after a merge; operators should use the maintained [Horizon VPS runbook](https://github.com/horizon-rust/horizon-vps) for deployment, secrets and backups. The `Dockerfile` builds the service image, which the `mod-registry` workflow checks.
+The registry runs on the shared server alongside the website. The website proxies `/api/mods/*` to
+`horizon-registry` at `REGISTRY_UPSTREAM=http://127.0.0.1:8183`. The service has no public domain.
+Keep the port private when using `REGISTRY_TRUST_PROXY=1` to read Cloudflare's `CF-Connecting-IP` header.
+
+Deployment is manual after a merge. See the council’s [Horizon VPS runbook](https://github.com/horizon-rust/horizon-vps)
+for deployment, access, backups and rollbacks. Check `/healthz` after deployment.
+The `Dockerfile` builds the service as an image (checked by the `mod-registry` workflow).
 
 ### Catalogue backup and recovery
 

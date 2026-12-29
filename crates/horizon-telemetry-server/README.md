@@ -109,6 +109,11 @@ All are environment variables:
 
 `Dockerfile` builds it from the repository root (`docker build -f crates/horizon-telemetry-server/Dockerfile .`). The database goes on a volume mounted at `/data`.
 
-Production runs on the Horizon VPS. Deployment is manual after a merge; operators should use the maintained [Horizon VPS runbook](https://github.com/horizon-rust/horizon-vps) for deployment, secrets and backups.
+The hosting team deploys `horizon-telemetry` manually after a merge. See the council’s
+[Horizon VPS runbook](https://github.com/horizon-rust/horizon-vps) for deployment, access, backups and rollbacks.
+Check service health with
+`curl https://telemetry.playhorizon.dev/healthz`.
 
-Check the public service with `curl https://telemetry.playhorizon.dev/healthz`.
+The service listens on `127.0.0.1:8182` behind a Cloudflare Tunnel. The deployment uses
+`HORIZON_TELEMETRY_TRUST_PROXY=1` with `HORIZON_TELEMETRY_CLIENT_IP_HEADER=cf-connecting-ip`.
+Keep the service port private when trusting the proxy header.
