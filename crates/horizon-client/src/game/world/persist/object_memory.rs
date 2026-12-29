@@ -523,9 +523,9 @@ impl Game<'_> {
         let mut tag = tag;
         let riders = passenger_graph::take_passengers(&mut tag);
         let id = self.next_entity + 1;
-        if let Some(mut c) =
-            decode_disk_entity(|| crate::game::minecarts::Minecart::from_nbt(&tag, id, kind))
-        {
+        if let Some((mut c, fresh)) = decode_disk_entity(|| {
+            crate::game::minecarts::Minecart::from_nbt_with_uuid(&tag, id, kind)
+        }) {
             c.items
                 .iter_mut()
                 .flatten()
@@ -537,7 +537,7 @@ impl Game<'_> {
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(id, state);
             }
-            self.remember(id, uuid, tag);
+            self.remember(id, Some(uuid.unwrap_or(fresh)), tag);
             if refused {
                 self.persist.off_level.insert(id, OffLevel::Cart(c));
             } else {
