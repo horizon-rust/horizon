@@ -288,3 +288,44 @@ fn custom_data_codec_matches_vanilla_tree_bins_on_save_and_reopen() {
             .unwrap();
     }
 }
+
+#[test]
+fn anonymous_custom_entity_data_keeps_separate_equal_owners() {
+    use crate::entity_nbt::{EntityData, write_entity_chunk_with_data};
+    use horizon_core::nbt::{NamedTag, parse_saved_snbt};
+
+    let (source, _) = parse_saved_snbt("{Entities:[{data:{q:3,a:4}},{data:{a:4,q:3}}]}").unwrap();
+    let data = EntityData::capture(source.value(), source.order());
+    let root = NamedTag {
+        name: "".into(),
+        tag: source.into_value(),
+    };
+    let Some(Tag::List(entities)) = root.tag.get("Entities") else {
+        unreachable!()
+    };
+    assert_eq!(entities[0], entities[1]);
+
+    let payloads: [&[u8]; 2] = [
+        b"\x03\0\x01q\0\0\0\x03\x03\0\x01a\0\0\0\x04\0",
+        b"\x03\0\x01a\0\0\0\x04\x03\0\x01q\0\0\0\x03\0",
+    ];
+    let mut expected = b"\x0a\0\0\x09\0\x08Entities\x0a\0\0\0\x02".to_vec();
+    let mut cursor = 0;
+    for (tree, payload) in entities.iter().zip(payloads) {
+        expected.extend(b"\x0a\0\x04data");
+        expected.extend(payload);
+        expected.push(0);
+        let mut pending = data.for_pending(tree, &mut cursor);
+        let loaded = pending
+            .take_loaded(Some([1; 4]), tree.get("data").unwrap())
+            .unwrap();
+        let mut raw = Vec::new();
+        loaded.write(Limits::default(), &mut raw).unwrap();
+        assert_eq!(raw, [b"\x0a\0\0".as_slice(), payload].concat());
+    }
+    expected.push(0);
+    let mut raw = Vec::new();
+    write_entity_chunk_with_data(&root, &data.subset(entities), Limits::default(), &mut raw)
+        .unwrap();
+    assert_eq!(raw, expected);
+}

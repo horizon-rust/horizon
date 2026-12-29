@@ -312,6 +312,7 @@ impl<'a> CustomOrder<'a> {
         tree: &Tag,
         base: &'static Order,
         custom: &'a super::EntityData,
+        cursor: &mut usize,
         remaining: usize,
     ) -> Self {
         let mut order = Self {
@@ -326,13 +327,13 @@ impl<'a> CustomOrder<'a> {
             "Entities"
         } else {
             order.data = custom
-                .matching(super::uuid(tree), tree.get("data"))
+                .matching(super::uuid(tree), tree.get("data"), cursor)
                 .map(|tag| tag.order());
             "Passengers"
         };
         if let Some(Tag::List(children)) = tree.get(field) {
             for (index, item) in children.iter().enumerate() {
-                let child = Self::new(item, &Order::Entity, custom, remaining - 1);
+                let child = Self::new(item, &Order::Entity, custom, cursor, remaining - 1);
                 if child.data.is_some() || !child.children.is_empty() {
                     order.children.insert(index, child);
                 }
@@ -379,6 +380,6 @@ pub fn write_entity_chunk_with_data(
     if custom.is_empty() {
         return write_entity_chunk_into(root, limits, out);
     }
-    let order = CustomOrder::new(&root.tag, &Order::Chunk, custom, limits.max_depth);
+    let order = CustomOrder::new(&root.tag, &Order::Chunk, custom, &mut 0, limits.max_depth);
     nbt::write_named_ordered_into(root, limits, out, &order)
 }

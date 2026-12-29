@@ -2973,6 +2973,7 @@ impl Streaming {
         if !entities.is_empty() {
             // Structure placements precede the trees read from storage, even
             // when both arrive together in a newly generated column.
+            let mut cursor = 0;
             let pending = entities
                 .into_iter()
                 .enumerate()
@@ -2980,7 +2981,8 @@ impl Streaming {
                     if i < chunk.generated_entities {
                         crate::world::PendingEntity::generated(tag)
                     } else {
-                        crate::world::PendingEntity::with_data(tag, data.clone())
+                        let payloads = data.for_pending(&tag, &mut cursor);
+                        crate::world::PendingEntity::with_data(tag, payloads)
                     }
                 })
                 .collect();

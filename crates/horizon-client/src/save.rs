@@ -3448,7 +3448,9 @@ impl EntitySnapshot {
             Record::Entities(root, data)
         }
     }
-    fn keep(&mut self, key: (i32, i32), data: EntityData) {
+    /// Retain the raw payloads for a chunk whose original trees have no
+    /// simulated owner, including records held until a terminal merge.
+    pub fn keep(&mut self, key: (i32, i32), data: EntityData) {
         if !data.is_empty() {
             self.stored.insert(key, data);
         }

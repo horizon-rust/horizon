@@ -59,13 +59,29 @@ impl Game<'_> {
             for pending in tags {
                 let (mut tag, reason, mut data) = pending.into_ordered_parts();
                 let before = self.next_entity;
+                let prior =
+                    (!data.is_empty()).then(|| self.persist.unknown.get(&key).map_or(0, Vec::len));
                 let fresh = is_fresh(&tag);
                 stored &= !fresh;
                 if !fresh && reason == horizon_client::world::EntityLoadReason::Ordinary {
                     repair_legacy_villager_pickup(&mut tag);
                 }
                 self.spawn_loaded_entity_inner(key, tag, None, reason, provenance);
-                if !data.is_empty() {
+                if let Some(prior) = prior {
+                    // A record retained verbatim bypasses Entity.load. Keep
+                    // its original payload without applying the codec copies.
+                    if let Some(trees) = self.persist.unknown.get(&key)
+                        && trees.len() > prior
+                    {
+                        let kept = data.subset(&trees[prior..]);
+                        if !kept.is_empty() {
+                            self.persist
+                                .unknown_custom
+                                .entry(key)
+                                .or_default()
+                                .extend(&kept);
+                        }
+                    }
                     // The recursive loader allocates in tree order. Never
                     // attach an incoming payload to a resident whose duplicate
                     // was refused, or to a differently decoded value.

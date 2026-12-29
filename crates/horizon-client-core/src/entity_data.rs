@@ -14,7 +14,7 @@ pub struct EntityData(Option<Arc<Payloads>>);
 #[derive(Default, Clone, Debug)]
 struct Payloads {
     by_id: HashMap<Uuid, Arc<SavedTag>>,
-    // A summon can omit the UUID. These come from just the supplied tree.
+    // A summon or legacy file can omit UUIDs. Ordered by tree traversal.
     unnamed: Vec<Arc<SavedTag>>,
 }
 
@@ -48,19 +48,31 @@ impl EntityData {
         }
     }
 
-    pub fn matching(&self, id: Option<Uuid>, data: Option<&Tag>) -> Option<&Arc<SavedTag>> {
+    /// Walk anonymous owners in tree order. Equal compounds belonging to
+    /// separate actors can have different collision chains.
+    pub fn matching(
+        &self,
+        id: Option<Uuid>,
+        data: Option<&Tag>,
+        cursor: &mut usize,
+    ) -> Option<&Arc<SavedTag>> {
         let payloads = self.0.as_ref()?;
         let data = data?;
         match id {
             Some(id) => payloads.by_id.get(&id).filter(|tag| tag.value() == data),
-            None => payloads.unnamed.iter().find(|tag| tag.value() == data),
+            None => {
+                let rest = payloads.unnamed.get(*cursor..)?;
+                let position = rest.iter().position(|tag| tag.value() == data)?;
+                *cursor += position + 1;
+                rest.get(position)
+            }
         }
     }
     /// The UUIDs of newly created entities need not exist in the source.
     /// Consume equal anonymous payloads in the loader's depth-first order.
     pub fn take_loaded(&mut self, id: Option<Uuid>, data: &Tag) -> Option<SavedTag> {
         if id.is_some()
-            && let Some(value) = self.matching(id, Some(data))
+            && let Some(value) = self.matching(id, Some(data), &mut 0)
         {
             return Some((**value).clone().through_codec());
         }
@@ -127,29 +139,41 @@ impl EntityData {
     }
 
     fn id(tree: &Tag) -> Option<Uuid> {
-        let Tag::IntArray(id) = tree.get("UUID")? else {
-            return None;
-        };
-        id.as_slice().try_into().ok()
+        match tree.get("UUID")? {
+            Tag::IntArray(id) => id.as_slice().try_into().ok(),
+            Tag::String(id) => crate::uuid::uuid_from_text(&id.to_string_lossy()),
+            _ => None,
+        }
+    }
+
+    /// The common UUID-only case can share the chunk's immutable snapshot.
+    /// Split anonymous inputs before loaders allocate new UUIDs for them.
+    pub fn for_pending(&self, tree: &Tag, cursor: &mut usize) -> Self {
+        if self.0.as_ref().is_none_or(|d| d.unnamed.is_empty()) {
+            return self.clone();
+        }
+        let mut data = Self::default();
+        data.retain_from(self, std::slice::from_ref(tree), cursor);
+        data
     }
 
     /// Keep a queued snapshot local to its chunk and release unrelated owners.
     pub fn subset(&self, trees: &[Tag]) -> Self {
         let mut data = Self::default();
         if !self.is_empty() {
-            data.retain_from(self, trees);
+            data.retain_from(self, trees, &mut 0);
         }
         data
     }
 
-    fn retain_from(&mut self, all: &Self, trees: &[Tag]) {
+    fn retain_from(&mut self, all: &Self, trees: &[Tag], cursor: &mut usize) {
         for tree in trees {
             let id = Self::id(tree);
-            if let Some(payload) = all.matching(id, tree.get("data")) {
+            if let Some(payload) = all.matching(id, tree.get("data"), cursor) {
                 self.insert(id, payload.clone());
             }
             if let Some(Tag::List(riders)) = tree.get("Passengers") {
-                self.retain_from(all, riders);
+                self.retain_from(all, riders, cursor);
             }
         }
     }

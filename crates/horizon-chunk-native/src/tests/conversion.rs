@@ -2163,10 +2163,7 @@ fn custom_entity_data_survives_native_and_anvil_conversion_in_both_directions() 
         )
         .unwrap();
     drop(backend);
-    for pass in 0..2 {
-        if pass == 1 {
-            run(root, Format::Native);
-        }
+    let export = |root: &Path| {
         run(root, Format::Anvil);
         let chunk = RegionFile::open(root.join(ENTITY_FILE))
             .unwrap()
@@ -2181,5 +2178,15 @@ fn custom_entity_data_survives_native_and_anvil_conversion_in_both_directions() 
             \x03\0\x01q\0\0\0\x03\x03\0\x01a\0\0\0\x02\
             \x03\0\x03\xef\xbf\xbd\0\0\0\x06\0";
         assert!(bytes.windows(expected.len()).any(|w| w == expected));
-    }
+    };
+    export(root);
+
+    // Reimport just the resulting region in a fresh world. Its export
+    // must not reuse the backup created by the original export.
+    let second = tempfile::tempdir().unwrap();
+    let next = second.path();
+    fs::create_dir(next.join("entities")).unwrap();
+    fs::copy(root.join(ENTITY_FILE), next.join(ENTITY_FILE)).unwrap();
+    run(next, Format::Native);
+    export(next);
 }
