@@ -327,6 +327,7 @@ impl Game<'_> {
         if let Some(n) = entity_nbt::trident_from_nbt(&tag) {
             let mut t =
                 crate::game::trident::ThrownTrident::from_nbt(n, &tag, self.pack.assets.registry);
+            let fresh = horizon_client::save::insecure_uuid(&mut t.random);
             t.read_loyalty(&world_stations!(self).enchantments, &mut self.world.random);
             t.id = self.take_entity_id();
             // One that came through a portal keeps its cooldown.
@@ -335,7 +336,7 @@ impl Game<'_> {
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(id, state);
             }
-            self.remember(id, uuid, tag);
+            self.remember(id, Some(uuid.unwrap_or(fresh)), tag);
         }
     }
 
@@ -350,6 +351,7 @@ impl Game<'_> {
         if let Some(r) = entity_nbt::firework_rocket_from_nbt(&tag, player_uuid) {
             let id = self.take_entity_id();
             let mut rocket = crate::game::fireworks::Rocket::from_nbt(r);
+            let fresh = horizon_client::save::insecure_uuid(&mut rocket.random);
             rocket.id = id;
             // One that came through a portal keeps its cooldown.
             self.restore_portal_cooldown(id, &tag);
@@ -357,7 +359,7 @@ impl Game<'_> {
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(id, state);
             }
-            self.remember(id, uuid, tag);
+            self.remember(id, Some(uuid.unwrap_or(fresh)), tag);
         }
     }
 
@@ -455,6 +457,7 @@ impl Game<'_> {
             let (wood, chest) = crate::game::boats::any_boat_wood(k).unwrap_or(("oak", false));
             let mut b =
                 crate::game::boats::Boat::new(id, std::sync::Arc::from(wood), position, yaw);
+            let fresh = horizon_client::save::insecure_uuid(&mut b.random);
             b.no_gravity = entity_nbt::flag(&tag, "NoGravity");
             b.on_ground = entity_nbt::flag(&tag, "OnGround");
             b.fire_ticks = crate::game::boats::saved_fire(&tag);
@@ -482,7 +485,7 @@ impl Game<'_> {
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(id, state);
             }
-            self.remember(id, uuid, tag);
+            self.remember(id, Some(uuid.unwrap_or(fresh)), tag);
             if refused {
                 self.persist.off_level.insert(id, OffLevel::Boat(b));
             } else {
