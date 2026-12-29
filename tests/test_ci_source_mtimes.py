@@ -225,6 +225,32 @@ class SourceMtimesTests(unittest.TestCase):
         self.assertEqual(source.stat().st_mtime_ns, newer["src/value.txt"][1])
         self.assertGreater(other.stat().st_mtime_ns, newer["src/other.txt"][1])
 
+    @unittest.skipIf(os.name == "nt", "the testbox's wrapper is a Unix shell script")
+    def test_the_testbox_cargo_wrapper_changes_only_the_builds_that_can_reuse_main(self):
+        steps = yaml.safe_load((ROOT / ".github/workflows/testbox.yml").read_text())["jobs"]["testbox"]["steps"]
+        script = next(step["run"] for step in steps if ".local/bin/cargo" in step.get("run", ""))
+        wrapper = script.split("<<'EOF' > \"$HOME/.local/bin/cargo\"\n", 1)[1].split("\nEOF\n", 1)[0]
+        home = self.root / "target/home"
+        (home / ".cargo/bin").mkdir(parents=True)
+        (home / ".testbox-start").touch()
+        stand_in = home / ".cargo/bin/cargo"
+        stand_in.write_text('#!/bin/sh\necho "$CARGO_RESOLVER_FEATURE_UNIFICATION|$CARGO_TARGET_DIR|$RUSTFLAGS"\n')
+        stand_in.chmod(0o755)
+        (home / "cargo").write_text(wrapper.replace("@WORKSPACE@", str(self.root.resolve())))
+        clean = {name: value for name, value in os.environ.items()
+                 if not name.startswith("CARGO_") and name != "RUSTFLAGS"}
+
+        def cargo(*arguments, **env):
+            return subprocess.check_output(["bash", str(home / "cargo"), *arguments], cwd=self.root, text=True,
+                                           env={**clean, "HOME": str(home), **env}).strip()
+
+        lint = f"{home}/horizon-lint-target"
+        self.assertEqual(cargo("+stable", "-v", "--config", "x", "clippy"), f"workspace|{lint}|-Zthreads=8")
+        self.assertEqual(cargo("clippy", RUSTFLAGS="-D warnings"), f"workspace|{lint}|-D warnings -Zthreads=8")
+        self.assertEqual(cargo("clippy", "--no-default-features"), f"|{lint}|-Zthreads=8")
+        self.assertEqual(cargo("test", "-p", "x"), "workspace||")
+        self.assertEqual(cargo("build", "--release"), "||")
+
     def test_a_damaged_snapshot_is_ignored_with_a_warning(self):
         # A cache entry cut short: nothing is restored, every input dated now, and the job goes on.
         restore_and_snapshot(self.root, self.snapshot)
@@ -382,32 +408,6 @@ class BlacksmithBuildFolderTests(unittest.TestCase):
             self.assertEqual(restore["env"]["TRIM_TEST_DISK"], "1")
         mount = next(step for step in box if step.get("uses", "").startswith("useblacksmith/stickydisk@"))
         self.assertIs(mount["with"]["commit"], False)
-
-    @unittest.skipIf(os.name == "nt", "the testbox's wrapper is a Unix shell script")
-    def test_the_testbox_cargo_wrapper_changes_only_the_builds_that_can_reuse_main(self):
-        steps = yaml.safe_load((ROOT / ".github/workflows/testbox.yml").read_text())["jobs"]["testbox"]["steps"]
-        script = next(step["run"] for step in steps if ".local/bin/cargo" in step.get("run", ""))
-        wrapper = script.split("<<'EOF' > \"$HOME/.local/bin/cargo\"\n", 1)[1].split("\nEOF\n", 1)[0]
-        home = self.root / "target/home"
-        (home / ".cargo/bin").mkdir(parents=True)
-        (home / ".testbox-start").touch()
-        stand_in = home / ".cargo/bin/cargo"
-        stand_in.write_text('#!/bin/sh\necho "$CARGO_RESOLVER_FEATURE_UNIFICATION|$CARGO_TARGET_DIR|$RUSTFLAGS"\n')
-        stand_in.chmod(0o755)
-        (home / "cargo").write_text(wrapper.replace("@WORKSPACE@", str(self.root.resolve())))
-        clean = {name: value for name, value in os.environ.items()
-                 if not name.startswith("CARGO_") and name != "RUSTFLAGS"}
-
-        def cargo(*arguments, **env):
-            return subprocess.check_output(["bash", str(home / "cargo"), *arguments], cwd=self.root, text=True,
-                                           env={**clean, "HOME": str(home), **env}).strip()
-
-        lint = f"{home}/horizon-lint-target"
-        self.assertEqual(cargo("+stable", "-v", "--config", "x", "clippy"), f"workspace|{lint}|-Zthreads=8")
-        self.assertEqual(cargo("clippy", RUSTFLAGS="-D warnings"), f"workspace|{lint}|-D warnings -Zthreads=8")
-        self.assertEqual(cargo("clippy", "--no-default-features"), f"|{lint}|-Zthreads=8")
-        self.assertEqual(cargo("test", "-p", "x"), "workspace||")
-        self.assertEqual(cargo("build", "--release"), "||")
 
     def test_the_testbox_builds_with_verify_tests_incremental_setting(self):
         # The testbox mounts verify-test's disk, and the setting is part of every workspace crate's build hash.
