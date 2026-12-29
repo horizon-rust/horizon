@@ -393,7 +393,43 @@ fn configuring_the_allocator_purges_at_once() {
             unsafe { libmimalloc_sys::mi_option_get(super::ALLOW_THP) },
             0
         );
+        kept_pages_go_back();
     }
+}
+
+/// Pages freed under [`super::keep_free_pages`] stay resident until it ends. Part of the test
+/// above, as the option is the process's.
+#[cfg(target_os = "linux")]
+fn kept_pages_go_back() {
+    const MIB: usize = 1 << 20;
+    let use_and_free = || {
+        let blocks: Vec<_> = (0..64)
+            .map(|_| {
+                // SAFETY: a new block of 1 MiB, written whole.
+                unsafe {
+                    let block = libmimalloc_sys::mi_malloc(MIB);
+                    std::ptr::write_bytes(block.cast::<u8>(), 1, MIB);
+                    block
+                }
+            })
+            .collect();
+        for block in blocks {
+            // SAFETY: allocated above and used no more.
+            unsafe { libmimalloc_sys::mi_free(block) };
+        }
+    };
+    let resident = || super::process_memory::resident_bytes().unwrap();
+    let before = resident();
+    let kept = super::keep_free_pages();
+    use_and_free();
+    assert!(resident() > before + 48 * MIB as u64, "kept");
+    drop(kept);
+    assert!(resident() < before + 16 * MIB as u64, "given back");
+    use_and_free();
+    assert!(
+        resident() < before + 16 * MIB as u64,
+        "purged at once again"
+    );
 }
 
 #[cfg(target_os = "linux")]

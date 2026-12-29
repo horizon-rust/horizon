@@ -906,6 +906,31 @@ pub fn configure_allocator() {
     }
 }
 
+/// Keep the pages freed from now on until the returned value is dropped, which gives them back:
+/// for a server's start, which frees what the next step allocates again. Giving each page back
+/// and faulting it in anew took about a sixth of the start's processor time.
+pub fn keep_free_pages() -> KeptPages {
+    // Longer than any start, but not never (-1): mimalloc only remembers which pages to give back
+    // when it plans to.
+    const HOUR_MS: std::ffi::c_long = 60 * 60 * 1000;
+    // SAFETY: an integer option, which mimalloc reads at each purge.
+    unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, HOUR_MS) };
+    KeptPages(())
+}
+
+/// [`keep_free_pages`] holds until this is dropped.
+pub struct KeptPages(());
+
+impl Drop for KeptPages {
+    fn drop(&mut self) {
+        // First what was kept, of every thread: mimalloc no longer looks for it with a delay of 0.
+        release_free_memory();
+        // SAFETY: as in `keep_free_pages`.
+        unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, 0) };
+        release_everywhere();
+    }
+}
+
 /// The bytes the allocator has committed now and at its peak (mimalloc's
 /// process info), for `horizon-ctl memory`.
 pub fn allocator_commit() -> (usize, usize) {
