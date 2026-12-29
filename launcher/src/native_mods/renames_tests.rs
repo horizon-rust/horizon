@@ -147,8 +147,22 @@ fn the_shipped_list_is_read_whole() {
         .parse()
         .unwrap();
     for made_for in list["made_for"].as_array().unwrap() {
-        let rows = made_for["rename"].as_array().unwrap();
+        let rows = made_for.get("rename").and_then(toml::Value::as_array);
         let read = read(&folder, made_for["horizon"].as_str().unwrap()).unwrap();
-        assert_eq!(read.len(), rows.len());
+        assert_eq!(read.0.len(), rows.map_or(0, Vec::len));
+        assert!(!read.0.is_empty() || read.1);
     }
+}
+
+#[test]
+fn the_complete_old_dimension_literal_gets_defaults_in_the_build_copy_only() {
+    let list = format!("format = 1\n[[made_for]]\nhorizon = \"{A}\"\ndimension_defaults = true\n");
+    let fields = "min_y, height, logical_height, has_skylight, has_ceiling, generator, noise_settings, biome, biome_source, mod_biome_source, biomes, biome_points, biome_scale, biome_preset, has_fixed_time, has_ender_dragon_fight, coordinate_scale, ambient_light, infiniburn, monster_spawn_light_level, monster_spawn_block_light_limit, skybox, cardinal_light, water_evaporates, fast_lava, respawn_anchor_works, nether_portal_spawns_piglin, piglins_zombify, snow_golem_melts, can_start_raid, sky_light_level, sea_level, bed_can_sleep, bed_can_set_spawn, bed_destroy_on_use, bed_destroy_on_leave, straw_bed_can_sleep, straw_bed_can_set_spawn, straw_bed_destroy_on_use, straw_bed_destroy_on_leave, sky_color, fog_color, cloud_height, day_cycle";
+    let source = format!("use mod_api::DimensionSettings; fn f() {{ let a = DimensionSettings {{ {fields}, }}; let b = DimensionSettings {{ {fields}, ..other }}; }}");
+    let (compiled, kept, _) = built("dimension-defaults", Some(&list), &source);
+    assert_eq!(kept, source);
+    assert_eq!(
+        compiled,
+        source.replacen(", }", ", ..::core::default::Default::default()}", 1)
+    );
 }
