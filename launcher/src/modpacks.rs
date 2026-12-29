@@ -309,7 +309,12 @@ pub fn load(work: &Path) -> Result<Imported, String> {
             .files
             .iter()
             .filter(|o| o.how == How::NeedsKey)
-            .map(|o| format!("{}: CurseForge downloads unavailable", o.key)),
+            .map(|o| {
+                crate::i18n::trf(
+                    "{mod}: CurseForge downloads unavailable",
+                    &[("mod", &o.key)],
+                )
+            }),
     );
     // The resource reports are read here, for the outcomes they leave off only, and dropped
     // before the inventory below is read: none of them is kept in what `load` returns.

@@ -1,6 +1,7 @@
 {
+  "{mod}: CurseForge downloads unavailable": "{mod}：无法从 CurseForge 下载",
+  "CurseForge search and downloads are unavailable in the mod browser.": "模组浏览器无法搜索或下载 CurseForge 的内容。",
   "only on CurseForge (downloads unavailable: choose your installed instance instead)": "仅在 CurseForge 上可用（无法下载：请改选已安装的实例）",
-  "CurseForge search and downloads are unavailable.": "无法搜索或下载 CurseForge 的内容。",
   "A game is running or starting. Update once it is closed.": "游戏正在运行或启动中。请在其关闭后再更新。",
   "A running game uses the same folder. Close it before you play this instance.": "正在运行的游戏使用同一个文件夹。请先关闭它，再启动此实例。",
   "Could not download the older game code. Try again or update without this mod.": "无法下载旧版游戏代码。请重试，或在不使用此模组的情况下更新。",

@@ -1186,4 +1186,4 @@ the mods that need porting (not counting performance mods and libraries), 2 of 8
 - Contacting authors of permissively licensed mods to publish ports (none contacted).
 - Whether players should run code-port agents themselves (their own Claude Code or Codex
   login, as Zenith does) or only download published ports.
-- CurseForge search and downloads are unavailable. CurseForge packs import from their zip or an installed instance.
+- CurseForge search and downloads through the mod browser are unavailable. CurseForge packs import from their zip or an installed instance.

@@ -352,7 +352,8 @@ pub trait Source: Send + Sync {
 }
 
 /// What the launcher says wherever CurseForge would be.
-pub const CURSEFORGE_UNAVAILABLE: &str = "CurseForge search and downloads are unavailable.";
+pub const CURSEFORGE_UNAVAILABLE: &str =
+    "CurseForge search and downloads are unavailable in the mod browser.";
 /// What another source answers for shader packs: Horizon's own are on its registry only.
 pub const SHADERS_ON_HORIZON: &str =
     "Horizon's shader packs are on Horizon's registry: pick Horizon.";

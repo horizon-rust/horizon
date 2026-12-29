@@ -1,4 +1,7 @@
 {
+  "only on CurseForge (downloads unavailable: choose your installed instance instead)": "uniquement sur CurseForge (téléchargements indisponibles : choisissez plutôt votre instance installée)",
+  "{mod}: CurseForge downloads unavailable": "{mod} : les téléchargements CurseForge ne sont pas disponibles",
+  "CurseForge search and downloads are unavailable in the mod browser.": "La recherche et les téléchargements CurseForge ne sont pas disponibles dans le navigateur de mods.",
   "A game is running or starting. Update once it is closed.": "Un jeu est en cours ou se lance. Faites la mise à jour une fois qu’il est fermé.",
   "\"I'm playing\" ping": "Ping « En jeu »",
   ", {count} listed by their Modrinth download": ", {count} référencés par leur téléchargement Modrinth",
