@@ -1,5 +1,5 @@
-//! Input and output for tools/test_level_no_collision_parity.py. No expected
-//! outcomes here. Every answer comes from the same level handle a mod gets.
+//! Exercise the public level handle in both daily regressions and the larger
+//! vanilla comparison driven by tools/test_level_no_collision_parity.py.
 use super::tests::{add_entity, empty_column};
 use crate::game::{
     Game,
@@ -201,10 +201,7 @@ fn viewed_cases(game: &mut Game<'_>, inputs: &str, answers: &mut String) {
     }
 }
 
-#[test]
-#[ignore = "run by tools/test_level_no_collision_parity.py"]
-fn level_no_collision_parity_fixture() {
-    let inputs = std::fs::read_to_string(std::env::var_os("HORIZON_FIT_INPUT").unwrap()).unwrap();
+fn run_cases(inputs: &str) -> String {
     let mut answers = String::new();
     let mut run = |game: &mut Game<'_>, side: &str| {
         let level = game.level("minecraft:overworld").unwrap();
@@ -243,6 +240,49 @@ fn level_no_collision_parity_fixture() {
     game.handle_packet(layered(0, 0, 0)).unwrap();
     game.player = Some(PlayerMotion::new(game.motion, AWAY).unwrap());
     run(&mut game, "client");
-    viewed_cases(&mut game, &inputs, &mut answers);
-    std::fs::write(std::env::var_os("HORIZON_FIT_OUTPUT").unwrap(), answers).unwrap();
+    viewed_cases(&mut game, inputs, &mut answers);
+    answers
+}
+
+#[test]
+#[ignore = "daily"]
+fn level_no_collision_parity_fixture() {
+    match (
+        std::env::var_os("HORIZON_FIT_INPUT"),
+        std::env::var_os("HORIZON_FIT_OUTPUT"),
+    ) {
+        (Some(input), Some(output)) => {
+            let inputs = std::fs::read_to_string(input).unwrap();
+            std::fs::write(output, run_cases(&inputs)).unwrap();
+        }
+        (None, None) => {
+            // The daily run only needs game resources. Exercise both outcomes of
+            // the actor, passenger, pushability and changing-lid rules.
+            let mut inputs = String::new();
+            let mut expected = String::new();
+            for (row, fits) in [
+                ("server boat pig apart", false),
+                ("server boat climbing-pig apart", true),
+                ("server boat inactive-pig apart", true),
+                ("server boat pig passenger", true),
+                ("server ghast ghast apart", true),
+                ("server ghast ridden-ghast apart", false),
+                ("server player boat nested", true),
+                ("server player shulker siblings", true),
+                ("server player-top ghast apart", true),
+                ("client player-top ghast apart", false),
+                ("client player-below ghast apart", true),
+                ("client player-below still-ghast apart", false),
+                ("client player-top baby-ghast apart", true),
+                ("client boat player apart", false),
+                ("viewed none -100 10", true),
+                ("viewed none -100 65", false),
+            ] {
+                writeln!(inputs, "{row}").unwrap();
+                writeln!(expected, "{row} {fits}").unwrap();
+            }
+            assert_eq!(run_cases(&inputs), expected);
+        }
+        _ => panic!("set both HORIZON_FIT_INPUT and HORIZON_FIT_OUTPUT to run the parity harness"),
+    }
 }
