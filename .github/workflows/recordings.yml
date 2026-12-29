@@ -336,7 +336,9 @@ jobs:
           7z e -y -oloader loader.zip '*/x64/vulkan-1.dll' > /dev/null
           # Windows takes both libraries from the program's own folder first.
           cp loader/vulkan-1.dll mesa/x64/opengl32.dll mesa/x64/libgallium_wgl.dll "$GITHUB_WORKSPACE/.local/tuned-build/"
-          { echo "VK_DRIVER_FILES=$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")"; echo "GALLIUM_DRIVER=llvmpipe"; } >> "$GITHUB_ENV"
+          # Not VK_DRIVER_FILES: the Vulkan loader ignores it in an administrator's session, which the runner's is.
+          MSYS_NO_PATHCONV=1 reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$(cygpath -w "$PWD/mesa/x64/lvp_icd.x86_64.json")" /t REG_DWORD /d 0 /f
+          echo "GALLIUM_DRIVER=llvmpipe" >> "$GITHUB_ENV"
       - name: Play, and pack the recording
         run: |
           set -euo pipefail
