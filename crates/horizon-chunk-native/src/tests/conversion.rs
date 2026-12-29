@@ -241,6 +241,21 @@ fn round_trip_preserves_full_proto_entities_and_poi() {
 }
 
 #[test]
+fn empty_anvil_export_stays_anvil_even_with_native_default() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::create_dir(root.join("region")).unwrap();
+    fs::File::create(root.join(EMPTY_FILE)).unwrap();
+    run(root, Format::Native);
+    let Outcome::Converted(report) = run(root, Format::Anvil) else {
+        panic!("expected new conversion");
+    };
+    assert_eq!(report.verified(), 0);
+    assert!(factory()(root, root, SHAPE).unwrap().is_none());
+    assert!(root.join("chunks.anvil.backup").join(EMPTY_FILE).is_file());
+}
+
+#[test]
 fn legacy_end_gateway_exits_survive_native_conversion_and_export() {
     use horizon_client_lib::{
         chunk::{LevelShape, LevelShapes},
@@ -353,21 +368,6 @@ fn legacy_end_gateway_exits_survive_native_conversion_and_export() {
     assert_eq!(convert(Format::Anvil).verified(), 1);
     check(&read(&end, PROTO_FILE, (0, 0)));
     assert!(!legacy.exists());
-}
-
-#[test]
-fn empty_anvil_export_stays_anvil_even_with_native_default() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    fs::create_dir(root.join("region")).unwrap();
-    fs::File::create(root.join(EMPTY_FILE)).unwrap();
-    run(root, Format::Native);
-    let Outcome::Converted(report) = run(root, Format::Anvil) else {
-        panic!("expected new conversion");
-    };
-    assert_eq!(report.verified(), 0);
-    assert!(factory()(root, root, SHAPE).unwrap().is_none());
-    assert!(root.join("chunks.anvil.backup").join(EMPTY_FILE).is_file());
 }
 
 #[test]
