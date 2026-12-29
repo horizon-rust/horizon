@@ -262,7 +262,7 @@ fn a_change_of_consent_stops_the_batches_after_it() {
         let at_home = home.clone();
         let (url, seen) = mock_server_with(204, move || {
             // No deletion starts while the batch is out.
-            assert!(upload::hold_now(&at_home).is_err());
+            assert!(upload::hold_now(&at_home).unwrap().is_none());
             let mut consent = Consent::load(&at_home);
             change(&mut consent);
             consent.save(&at_home).unwrap();

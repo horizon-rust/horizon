@@ -65,35 +65,39 @@ fn agent() -> ureq::Agent {
 /// Neither goes on without it. A batch waits for a deletion to end; the deletion, which the window
 /// asks for, takes [`hold_now`].
 pub fn hold(home: &Path) -> Result<std::fs::File, String> {
-    held(home, std::fs::File::lock)
+    let (file, path) = lock_file(home)?;
+    file.lock().map_err(|e| not_locked(&path, e))?;
+    Ok(file)
 }
 
-/// [`hold`] without waiting: an error while a batch is out.
-pub fn hold_now(home: &Path) -> Result<std::fs::File, String> {
-    held(home, |file| {
-        file.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => std::io::Error::other("a batch is being sent"),
-            std::fs::TryLockError::Error(e) => e,
-        })
-    })
+/// [`hold`] without waiting: None while a batch is out.
+pub fn hold_now(home: &Path) -> Result<Option<std::fs::File>, String> {
+    let (file, path) = lock_file(home)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(not_locked(&path, e)),
+    }
 }
 
-fn held(
-    home: &Path,
-    lock: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
-) -> Result<std::fs::File, String> {
+fn lock_file(home: &Path) -> Result<(std::fs::File, PathBuf), String> {
     let dir = crate::dir(home);
     let path = dir.join("upload.lock");
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| {
-            std::fs::File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)
-        })
-        .and_then(|file| lock(&file).map(|()| file))
-        .map_err(|e| format!("could not lock {}: {e}", path.display()))
+    let file = std::fs::create_dir_all(&dir).and_then(|()| {
+        std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+    });
+    match file {
+        Ok(file) => Ok((file, path)),
+        Err(e) => Err(not_locked(&path, e)),
+    }
+}
+
+fn not_locked(path: &Path, e: std::io::Error) -> String {
+    format!("{}: {e}", path.display())
 }
 
 /// Sends what the player allows to `endpoint` (`https://host`, without a trailing slash).

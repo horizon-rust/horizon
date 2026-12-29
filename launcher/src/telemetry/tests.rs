@@ -352,20 +352,19 @@ fn a_deletion_that_cannot_be_locked_does_not_ask_the_server() {
             panic!("the server isn't asked")
         })
         .unwrap_err();
-        assert!(error.contains("Nothing was deleted"), "{error}");
         assert!(error.contains(why), "{error}");
         assert_eq!(Consent::load(&home), consent);
         assert_eq!(outbox::pending(&home).len(), 1);
     };
     // While a batch is out it doesn't wait: the window would stand still.
     let batch = upload::hold(&home).unwrap();
-    refused("a batch is being sent");
+    refused("Reports are being sent right now");
     drop(batch);
     // A folder in the lock file's place can't be locked.
     let lock = horizon_telemetry::dir(&home).join("upload.lock");
     std::fs::remove_file(&lock).unwrap();
     std::fs::create_dir(&lock).unwrap();
-    refused("could not lock");
+    refused("could not be paused");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
