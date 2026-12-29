@@ -631,6 +631,20 @@ fn a_removed_mods_blocks_and_items_read_as_the_vanilla_ones_it_named() {
     assert_eq!((&*plain.item, plain.count), ("minecraft:barrel", 3));
     assert!(plain.extra.is_some(), "the components stay");
 
+    // A stack inside another stack's components reads the same way.
+    let bundle = Tag::compound([
+        ("id", text("minecraft:bundle")),
+        (
+            "components",
+            Tag::compound([("minecraft:bundle_contents", Tag::List(vec![stack.clone()]))]),
+        ),
+    ]);
+    let saved_bundle = horizon_items::item_nbt::item_to_nbt(
+        &horizon_items::item_nbt::item_from_nbt(&bundle).unwrap(),
+    );
+    let inside = format!("{saved_bundle:?}");
+    assert!(!inside.contains("plainwoods"), "{inside}");
+
     // With the mod loaded, its ids are its own.
     let loaded = Loaded {
         namespaces: vec!["plainwoods".to_owned()],

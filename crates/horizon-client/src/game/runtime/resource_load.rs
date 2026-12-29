@@ -968,11 +968,20 @@ pub(super) fn load_resources_with_source(
                 .chain(declared.iter().copied());
             let mut others = level_mods::mod_namespaces(other_names);
             others.extend(data_namespaces.iter().cloned());
-            level_mods::set_replacements(Some(replacements.resolve(
-                blocks,
-                items,
-                others.iter().map(String::as_str),
-            )));
+            let resolved =
+                replacements.resolve(blocks, items, others.iter().map(String::as_str));
+            // The block entity data stays, but another type of block cannot use it.
+            let types = horizon_client::block_entity_types::type_for;
+            for (id, to) in &resolved.blocks {
+                if let Some(kind) = types(id)
+                    && types(to) != Some(kind)
+                {
+                    log::warn!(
+                        "Horizon: {id}: without_mod: {to} has no {kind} block entity, so it cannot use what {id} holds"
+                    );
+                }
+            }
+            level_mods::set_replacements(Some(resolved));
         }
         namespaces.extend(data_namespaces);
         namespaces.sort();

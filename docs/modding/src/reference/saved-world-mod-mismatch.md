@@ -16,8 +16,10 @@ would lose its blocks, and what they hold, for good on the next save. A saved mo
 loaded at another version can change what the world holds just as quietly. So the world asks
 before it opens. Blocks and items with a `without_mod` name
 ([content mods](../how-to/content-mods.md#choosing-what-remains-after-removal)), recorded in
-`horizon.WithoutMod`, become vanilla ones instead: the question says so, and still asks, since
-the change cannot be undone.
+`horizon.WithoutMod`, become vanilla ones instead, but only when nothing registered now is in
+their namespace (no block and no persistent registry entry): an updated mod that dropped one of
+its blocks still loses it. The question says what becomes vanilla, and still asks, since the
+change cannot be undone.
 
 - **Client:** a blocking question lists each missing mod with its saved version and what it
   loses, and each mod at another version with the version it has now. **Don't Open** is the
