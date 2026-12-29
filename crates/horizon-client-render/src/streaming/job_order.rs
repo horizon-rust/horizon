@@ -94,7 +94,7 @@ mod tests {
             at: Some((x, z)),
             bias: 1,
             order,
-            job: Job::Decorate(x, z, region, Vec::new()),
+            job: Job::Decorate(x, z, region, Vec::new(), [(x, z); 9]),
         }
     }
 

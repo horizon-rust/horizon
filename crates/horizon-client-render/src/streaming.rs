@@ -3204,14 +3204,14 @@ fn oriented_light_chunk(
                 let image = alias.logical_neighbor(logical_center.0, logical_center.1, dx, dz);
                 region[(dz + 1) as usize][(dx + 1) as usize] = match world.chunks.get(&n) {
                     Some(chunk) => Some(if alias.has_topology() {
-                        oriented_light_chunk(&alias, chunk, image)
+                        Self::oriented_light_chunk(&alias, chunk, image)
                     } else {
                         chunk.clone()
                     }),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
                         if let Some(view) = self.light_views.get(&n) {
                             Some(if alias.has_topology() {
-                                oriented_light_chunk(&alias, view, image)
+                                Self::oriented_light_chunk(&alias, view, image)
                             } else {
                                 view.clone()
                             })

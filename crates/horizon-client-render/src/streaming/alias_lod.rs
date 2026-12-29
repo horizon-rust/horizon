@@ -210,8 +210,9 @@ impl LodSampler for AliasSampler {
     }
     fn sample(&mut self, x: i32, z: i32) -> Option<Surface> {
         let (dx, dz) = self.offset(x, z);
+        let column = Column::from_surface(self.inner.sample(x - dx, z - dz));
         self.reindex_column(
-            &Column::from_surface(self.inner.sample(x - dx, z - dz)),
+            &column,
             (x >> 4, z >> 4),
             (x - dx) >> 4,
             (z - dz) >> 4,
@@ -220,8 +221,9 @@ impl LodSampler for AliasSampler {
     }
     fn column(&mut self, x: i32, z: i32) -> Column {
         let (dx, dz) = self.offset(x, z);
+        let column = self.inner.column(x - dx, z - dz);
         self.reindex_column(
-            &self.inner.column(x - dx, z - dz),
+            &column,
             (x >> 4, z >> 4),
             (x - dx) >> 4,
             (z - dz) >> 4,
@@ -229,8 +231,9 @@ impl LodSampler for AliasSampler {
     }
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> Column {
         let (dx, dz) = self.offset(x, z);
+        let column = self.inner.reduced_column(x - dx, z - dz, width);
         self.reindex_column(
-            &self.inner.reduced_column(x - dx, z - dz, width),
+            &column,
             (x >> 4, z >> 4),
             (x - dx) >> 4,
             (z - dz) >> 4,

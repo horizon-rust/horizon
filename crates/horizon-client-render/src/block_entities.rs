@@ -1223,7 +1223,7 @@ impl BlockEntities {
     pub fn get_mut(&mut self, pos: &Pos) -> Option<&mut BlockEntity> {
         let pos = self.stored(*pos);
         self.wake_stored(&pos);
-        let entity = self.map.get_mut(pos)?;
+        let entity = self.map.get_mut(&pos)?;
         if matches!(entity, BlockEntity::Sign(_) | BlockEntity::Skull(_)) {
             self.sign_revision.0 = next_sign_revision();
         }

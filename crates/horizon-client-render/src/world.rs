@@ -1048,7 +1048,7 @@ impl World {
         let below = i32::from(self.mesh_reads_two_above);
         let mut mark = |x: i32, y: i32, z: i32| {
             let sy = (y - min_y) >> 4;
-            let mut insert = |section| {
+            let mut insert = |section: (i32, i32, i32)| {
                 if !(0..sections).contains(&section.1) {
                     return;
                 }
@@ -1085,7 +1085,7 @@ impl World {
             let mut mark = |x: i32, y: i32, z: i32| {
                 let (x, y, z) = alias.block3(x, y, z);
                 let sy = (y - min_y) >> 4;
-                let mut insert = |section| {
+                let mut insert = |section: (i32, i32, i32)| {
                     if !(0..sections).contains(&section.1) {
                         return;
                     }
