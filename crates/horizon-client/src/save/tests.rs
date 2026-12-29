@@ -54,7 +54,8 @@ fn an_existing_unmarked_dimension_refuses_first_topology_adoption() {
         .is_err());
 }
 
-
+#[test]
+fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
     use super::*;
     let temp = tempfile::tempdir().unwrap();
     let orphan = temp.path().join("orphan");

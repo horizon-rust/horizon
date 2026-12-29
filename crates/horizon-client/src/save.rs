@@ -4238,9 +4238,9 @@ impl SaveDir {
         let key = mapping.compatibility_key();
         match try_read_dat(&path) {
             Ok(Tag::Compound(data)) => {
-                let saved_dimension = text(data.get("dimension"))
+                let saved_dimension = text(data.get(&JavaString::from("dimension")))
                     .ok_or_else(|| format!("{} has no dimension", path.display()))?;
-                let saved_key = text(data.get("mapping"))
+                let saved_key = text(data.get(&JavaString::from("mapping")))
                     .ok_or_else(|| format!("{} has no mapping", path.display()))?;
                 if saved_dimension != dimension || saved_key != key {
                     return Err(format!(
@@ -4264,8 +4264,8 @@ impl SaveDir {
             Err(DatIssue::Missing) => write_dat(
                 &path,
                 Tag::compound([
-                    ("dimension", Tag::String(dimension.into())),
-                    ("mapping", Tag::String(key.into())),
+                    ("dimension", Tag::String(JavaString::from(dimension))),
+                    ("mapping", Tag::String(JavaString::from(key.as_str()))),
                     ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
                 ]),
             ),
