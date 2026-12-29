@@ -758,6 +758,7 @@ impl Arena {
                 // The arena may have been cleared since: the buffer is freed here.
                 let _ = made.send(new.flatten());
             });
+        self.drop_ahead();
         self.ahead = Some(Ahead {
             page,
             from,
@@ -776,7 +777,7 @@ impl Arena {
             return false;
         };
         if growing != Some((ahead.page, ahead.from)) {
-            self.ahead = None;
+            self.drop_ahead();
             return false;
         }
         if let AheadBuffer::Making(making) = &ahead.buffer {
@@ -794,22 +795,35 @@ impl Arena {
             self.grow(device, encoder, page, capacity);
         }
     }
-    /// The buffer made ahead for `page`, when it holds `capacity`, and what it holds. Waits for
-    /// one still being made: that ends sooner than a second one would.
-    fn take_ahead(&mut self, page: usize, capacity: u64) -> Option<(wgpu::Buffer, u64)> {
+    /// The capacity of the buffer made ahead for `page`, when it holds `capacity`. Waits for one
+    /// still being made: that ends sooner than a second one would. A refusal stays, or every
+    /// range placed while memory is short would ask again.
+    fn wait_ahead(&mut self, page: usize, capacity: u64) -> Option<u64> {
         let from = self.pages[page].as_ref()?.capacity;
-        // A refusal stays, or every range placed while memory is short would ask again.
-        let ahead = self.ahead.take_if(|a| {
-            (a.page, a.from) == (page, from)
-                && a.capacity >= capacity
-                && !matches!(a.buffer, AheadBuffer::Refused)
-        })?;
-        let buffer = match ahead.buffer {
-            AheadBuffer::Making(making) => making.recv().ok().flatten(),
-            AheadBuffer::Made(buffer) => Some(buffer),
-            AheadBuffer::Refused => None,
-        };
-        Some((buffer?, ahead.capacity))
+        let ahead = (self.ahead.as_mut())
+            .filter(|a| (a.page, a.from) == (page, from) && a.capacity >= capacity)?;
+        if let AheadBuffer::Making(making) = &ahead.buffer {
+            ahead.buffer = AheadBuffer::received(making.recv().ok().flatten());
+        }
+        matches!(ahead.buffer, AheadBuffer::Made(_)).then_some(ahead.capacity)
+    }
+    /// Forgets the buffer made ahead. `trim` gives it back: dropped here, the render thread
+    /// would free it.
+    fn drop_ahead(&mut self) {
+        match self.ahead.take().map(|a| a.buffer) {
+            Some(AheadBuffer::Made(buffer)) => self.left.push(buffer),
+            Some(AheadBuffer::Making(making)) => self.left.extend(making.try_recv().ok().flatten()),
+            Some(AheadBuffer::Refused) | None => {}
+        }
+    }
+    /// Gives up the buffer made ahead, as there is no memory for what goes with it.
+    fn refuse_ahead(&mut self) {
+        if let Some(ahead) = &mut self.ahead
+            && let AheadBuffer::Made(buffer) =
+                std::mem::replace(&mut ahead.buffer, AheadBuffer::Refused)
+        {
+            self.left.push(buffer);
+        }
     }
     fn buffer_usage(&self) -> wgpu::BufferUsages {
         self.usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC
@@ -1150,18 +1164,22 @@ impl Arena {
         capacity: u64,
     ) -> bool {
         let capacity = capacity.next_multiple_of(GRAIN).min(self.page_limit);
-        let (ahead, capacity) = match self.take_ahead(page, capacity) {
-            Some((buffer, capacity)) => (Some((buffer, false)), capacity),
-            None => (None, capacity),
-        };
+        let ahead = self.wait_ahead(page, capacity);
+        let capacity = ahead.unwrap_or(capacity);
         let spill = capacity * self.stride <= PAGE_BYTES;
-        let Some(looks) = self.look_buffer(device, capacity) else {
+        let beside = (self.look_buffer(device, capacity))
+            .and_then(|looks| Some((looks, self.page_sources(device, capacity)?)));
+        let Some((looks, sources)) = beside else {
+            if ahead.is_some() {
+                self.refuse_ahead();
+            }
             return false;
         };
-        let Some((buffer, host)) = ahead.or_else(|| self.create(device, capacity, spill)) else {
-            return false;
+        let made = match self.ahead.take_if(|_| ahead.is_some()).map(|a| a.buffer) {
+            Some(AheadBuffer::Made(buffer)) => Some((buffer, false)),
+            _ => self.create(device, capacity, spill),
         };
-        let Some(sources) = self.page_sources(device, capacity) else {
+        let Some((buffer, host)) = made else {
             return false;
         };
         let stride = self.source_stride();
@@ -1220,7 +1238,7 @@ impl Arena {
     /// Drops every page; gives back their buffers, for a [`Graveyard`].
     pub fn clear(&mut self) -> Vec<wgpu::Buffer> {
         self.closing = None;
-        self.ahead = None;
+        self.drop_ahead();
         self.sources_enabled = false;
         let mut released = std::mem::take(&mut self.left);
         for p in self.pages.drain(..).flatten() {
@@ -1551,9 +1569,17 @@ mod tests {
             return;
         };
         let used = AHEAD_MIN_BYTES / 4 - AHEAD_MIN_BYTES / 4 / AHEAD_FREE_PART + GRAIN;
+        let asked = std::time::Instant::now();
+        while !arena.ahead_ready() {
+            assert!(asked.elapsed().as_secs() < 30, "the buffer never came");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         arena.release(page, 0, used);
         assert_eq!(arena.trim().len(), 1);
         assert!(!arena.ahead_ready() && arena.ahead.is_none());
+        // It is given back like the page's own.
+        let left: Vec<u64> = arena.trim().iter().map(|b| b.size()).collect();
+        assert_eq!(left, [20 << 20]);
 
         let mut arena = Arena::indices(&device, AHEAD_MIN_BYTES / 4, false);
         let (page, _) = alloc(&mut arena, &device, &queue, used).unwrap();
@@ -1574,6 +1600,14 @@ mod tests {
         let more = AHEAD_MIN_BYTES / 4 / AHEAD_FREE_PART;
         assert!(alloc(&mut arena, &device, &queue, more).is_none());
         alloc(&mut arena, &device, &queue, GRAIN).unwrap();
+        assert!(matches!(&arena.ahead, Some(a) if matches!(a.buffer, AheadBuffer::Refused)));
+
+        // Nor when the page filled up before the answer came.
+        let mut arena = Arena::indices(&device, AHEAD_MIN_BYTES / 4, false);
+        alloc(&mut arena, &device, &queue, used).unwrap();
+        arena.video_memory_full = true;
+        alloc(&mut arena, &device, &queue, GRAIN).unwrap();
+        assert!(alloc(&mut arena, &device, &queue, more).is_none());
         assert!(matches!(&arena.ahead, Some(a) if matches!(a.buffer, AheadBuffer::Refused)));
     }
 
