@@ -213,9 +213,9 @@ impl Game<'_> {
         self.state_dispatch = (server && *ENABLED).then(Default::default);
     }
 
-    /// `ServerLevel.tickNonPassenger` / `ServerLevel.tickPassenger`: record at each family's
-    /// actual dispatch, after its eligibility checks, never in the post-tick join-order walk.
-    /// The mob pass has lent out its list: read the live row, not a lookup by id.
+    /// Record the family's dispatch after its eligibility checks. The Java
+    /// agent instruments both root and passenger tick entry points for comparison.
+    /// The mob pass has lent out its list, so read the live row before rejoining it.
     pub(super) fn trace_dispatch(&self, entity: &impl super::entity::Entity, passenger: bool) {
         if let Some(dispatch) = &self.state_dispatch {
             dispatch.borrow_mut().push(serde_json::json!({
