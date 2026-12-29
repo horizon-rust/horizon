@@ -546,7 +546,7 @@ impl Backend for NativeBackend {
         let modified = self
             .read(
                 || format!("stat chunk {x},{z}"),
-                || self.store.record_modified(Key::chunk(x, z)),
+                || Ok(self.store.record_modified(Key::chunk(x, z))?),
             )
             .ok()??;
         let since_epoch = modified
