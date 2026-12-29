@@ -448,10 +448,12 @@ mod tests {
 
     #[test]
     fn a_changed_choice_reads_back_and_makes_the_preset_custom() {
-        let mut settings = horizon_client::settings::Settings::default();
-        settings.graphics_preset = "fancy".into();
         // As the Options screen leaves it: the live field changed, the parsed file not.
-        settings.clouds = "false".into();
+        let settings = horizon_client::settings::Settings {
+            graphics_preset: "fancy".into(),
+            clouds: "false".into(),
+            ..Default::default()
+        };
         assert_eq!(cloud_status_of(&settings), 0);
         let same = cloud_status_update(&settings, 0).unwrap();
         assert_eq!(same.graphics_preset, "fancy");
