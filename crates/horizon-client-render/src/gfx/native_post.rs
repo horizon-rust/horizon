@@ -3869,7 +3869,9 @@ fn post(input: PostInput) -> vec4<f32> {
                 None,
                 None,
             );
-            for pixel in read_screen(&device, &queue, encoder, &screen, 4).chunks_exact(4) {
+            let image = read_screen(&device, &queue, encoder, &screen, 4);
+            assert_eq!(image.len(), 4 * 4 * 4);
+            for pixel in image.as_chunks::<4>().0 {
                 assert!(
                     pixel[0].abs_diff(want) <= 1 && pixel[1..] == [255; 3],
                     "{pixel:?}"

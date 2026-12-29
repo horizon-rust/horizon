@@ -3021,8 +3021,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
         });
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let decoded: Vec<QuadLook> = bytemuck::pod_collect_to_vec(&rx.recv().unwrap());
-        for (q, actual) in decoded.chunks_exact(4).enumerate() {
-            assert_eq!(actual, [looks[q]; 4], "quad {q}");
+        assert_eq!(decoded.len(), 4 * QUADS);
+        for (q, actual) in decoded.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(actual, &[looks[q]; 4], "quad {q}");
         }
     }
 
