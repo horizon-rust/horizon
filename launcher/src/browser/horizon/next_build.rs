@@ -187,7 +187,14 @@ fn read<'a>(
         name,
         version: manifest.version.clone(),
         native: native.is_some(),
-        patch: native.is_some() && index::native::changes_game(&manifest, None).is_some(),
+        patch: native.as_ref().is_some_and(|bundle| {
+            let cargo = bundle
+                .files
+                .get("Cargo.toml")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .and_then(|text| text.parse::<toml::Table>().ok());
+            index::native::changes_game(&manifest, cargo.as_ref()).is_some()
+        }),
         untested: false,
         trial: false,
         retry: false,
@@ -468,7 +475,10 @@ fn look<'a>(
         };
         let skip = shown.skipped.iter().find(|(id, _)| *id == m.id);
         m.why = match (skip, native) {
-            (Some((_, why)), _) => Some(why.clone()),
+            (Some((_, why)), _) => {
+                m.untested = shown.checked.iter().any(|c| c.id == m.id && c.untested);
+                Some(why.clone())
+            }
             (None, Some(bundle)) => match native_refusal(bundle, &mut m, place.stop) {
                 // Missing historical sources say nothing about the other mods.
                 // The native build still checks this patch before running it.

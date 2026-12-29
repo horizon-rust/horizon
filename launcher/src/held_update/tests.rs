@@ -1470,3 +1470,75 @@ fn a_missing_held_build_never_advances_to_an_older_nightly() {
         .resolve_version(None)
         .is_err());
 }
+
+#[test]
+fn replacing_a_mod_during_a_check_discards_the_result() {
+    let Some(root) = own_home("replacing_a_mod_during_a_check_discards_the_result") else {
+        return;
+    };
+    let home = two_instances(&root);
+    publish(NOV_22);
+    settle_with(|_, _| {
+        fs::write(home.join("horizon-mods/ores.hmod"), "gems").unwrap();
+        Ok(Mods::default())
+    });
+    assert_eq!(plays("modded"), NOV_21);
+    settle_with(|_, _| Ok(Mods::default()));
+    assert_eq!(plays("modded"), NOV_22);
+}
+
+#[test]
+fn a_damaged_stay_choice_keeps_the_working_build() {
+    let Some(root) = own_home("a_damaged_stay_choice_keeps_the_working_build") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    let path = root.join("launcher/instances.json");
+    let mut store: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    store["instances"]["modded"]["held"]["stayed"] = true.into();
+    fs::write(path, store.to_string()).unwrap();
+    assert_eq!(plays("modded"), NOV_21);
+}
+
+#[test]
+fn offline_recovery_of_a_missing_build_backs_up_before_moving() {
+    let Some(root) = own_home("offline_recovery_of_a_missing_build_backs_up_before_moving") else {
+        return;
+    };
+    let home = two_instances(&root);
+    publish(NOV_22);
+    world(&home, "mine", "Mine");
+    assert!(recover_missing("modded", NOV_21, NOV_22).is_err());
+    fs::remove_dir_all(backend::version_dir(NOV_21)).unwrap();
+    let waiting = settle_with(|_, _| Err("offline".into()));
+    assert!(matches!(waiting[0].state, State::Unknown(_)));
+    assert!(instances::find("modded")
+        .unwrap()
+        .resolve_version(None)
+        .is_err());
+    let backups = home.join("backups");
+    fs::write(&backups, "occupied").unwrap();
+    assert!(recover_missing("modded", NOV_21, NOV_22).is_err());
+    assert_eq!(
+        instances::find("modded").unwrap().held.on.as_deref(),
+        Some(NOV_21)
+    );
+    fs::remove_file(&backups).unwrap();
+    publish(NOV_23);
+    assert!(recover_missing("modded", NOV_21, NOV_22).is_err());
+    recover_missing("modded", NOV_21, NOV_23).unwrap();
+    assert_eq!(plays("modded"), NOV_23);
+    let path = fs::read_dir(backups)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut backup = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    assert!(backup.by_name("mine/level.dat").is_ok());
+    assert_eq!(
+        fs::read(home.join("horizon-mods/ores.hmod")).unwrap(),
+        b"ores"
+    );
+}

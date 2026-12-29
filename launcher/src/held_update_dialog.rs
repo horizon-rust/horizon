@@ -265,6 +265,7 @@ impl Launcher {
                 held_update::headline(check)
             }
         };
+        let recover = check.is_none() && !self.installed.contains(&w.on);
         let retry = failed.is_none() && check.is_some_and(|c| c.mods.retry());
         let changed = again.is_some() && failed.is_none();
         let worlds = check.map_or(&[][..], |c| &c.worlds);
@@ -354,10 +355,15 @@ impl Launcher {
         if let Some(check) = check.filter(|c| !c.worlds.is_empty()) {
             notes = notes.child(note(held_update::worlds_text(check), t.warn));
         }
-        notes = notes.child(note(
-            tr("If you stay, you can update later from Home.").into(),
-            t.muted,
-        ));
+        if recover {
+            let home = &self.selected_instance()?.home;
+            notes = notes.child(note(held_update::recovery_warning(home, &to), t.warn));
+        } else {
+            notes = notes.child(note(
+                tr("If you stay, you can update later from Home.").into(),
+                t.muted,
+            ));
+        }
         let foot = match &self.held.busy {
             Some(step) => crate::glass_ui::tabular(div()).child(note(step.clone(), t.ink)),
             None => div()
@@ -368,7 +374,11 @@ impl Launcher {
                 .child(
                     button(
                         "held-update-stay",
-                        trf("Stay on {build}", &[("build", &on)]),
+                        if recover {
+                            tr("Cancel").to_owned()
+                        } else {
+                            trf("Stay on {build}", &[("build", &on)])
+                        },
                         stay_kind,
                         &t,
                     )
@@ -386,6 +396,33 @@ impl Launcher {
                             cx.notify();
                         })),
                 )
+                .children(recover.then(|| {
+                    let target = w.clone();
+                    button(
+                        "held-update-recover",
+                        tr("Update anyway"),
+                        Kind::Secondary,
+                        &t,
+                    )
+                    .track_focus(&self.held.without_focus)
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            if this.held.busy.is_some() || this.held_waits_for_game(&target.id) {
+                                return;
+                            }
+                            this.held.busy = Some(tr("Updating…").into());
+                            this.held.error = None;
+                            let tx = this.tx.clone();
+                            let w = target.clone();
+                            std::thread::spawn(move || {
+                                let result =
+                                    held_update::recover_missing(&w.id, &w.on, &w.to).map(|_| None);
+                                let _ = tx.send(Msg::HeldUpdated(Box::new(result)));
+                            });
+                            cx.notify();
+                        },
+                    ))
+                }))
                 .children(retry.then(|| {
                     let id = w.id.clone();
                     button("held-update-retry", tr("Try again"), Kind::Secondary, &t)
@@ -427,7 +464,7 @@ impl Launcher {
                             let failed = this
                                 .held_now()
                                 .and_then(|w| this.held_again(w)?.failed.as_ref());
-                            if retry || failed.is_some() {
+                            if recover || retry || failed.is_some() {
                                 stops.push(&this.held.without_focus);
                             }
                             let at = stops.iter().position(|stop| stop.is_focused(window));

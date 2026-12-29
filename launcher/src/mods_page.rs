@@ -2392,6 +2392,7 @@ impl Launcher {
         .map(|e| trf("Removed {name}.", &[("name", &e.title)]));
         if let Ok(said) = &removed {
             crate::glass_toast::say(said.clone());
+            self.instance_mods_changed();
         }
         self.mods.message = Some(removed.clone());
         self.mods.reload_installed();

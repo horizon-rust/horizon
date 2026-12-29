@@ -224,6 +224,16 @@ fn a_failed_version_leaves_every_file_as_it_was() {
         // Going on without it is a plan of its own, also once the version could be had again.
         index.projects[0].versions[0].file.url = url;
         assert_eq!(install(&index, &left, &|_| Ok(())), Ok(()));
+        // A missing compatibility list can leave the same failed replacement untested.
+        let mut unknown = mods.clone();
+        unknown
+            .checked
+            .iter_mut()
+            .find(|m| m.id == "coords_hud")
+            .unwrap()
+            .untested = true;
+        let skipped = without(&home, &unknown, &failed).unwrap();
+        assert_eq!(install(&index, &skipped, &|_| Ok(())), Ok(()));
         assert_eq!(fs::read(&file).unwrap(), ours);
 
         // Only what the player was shown is installed, over what it was shown for.
@@ -614,4 +624,30 @@ fn historical_stop_before_the_final_switch_keeps_the_instance() {
         &|| Err("Stopped".into()),
     );
     assert_eq!(result, Err(NotInstalled::Stopped("Stopped".into())));
+}
+
+#[test]
+fn raw_game_dependencies_warn_instead_of_waiting_for_a_build_comparison() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let mods = home.join(crate::native_mods::INSTALLED);
+    fs::create_dir_all(&mods).unwrap();
+    let manifest = format!(
+        "id='hud'\nname='HUD'\nversion='1.0.0'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='26.3'\nhorizon='{}'\nmixins='{}'\n",
+        "a".repeat(40), "b".repeat(40)
+    );
+    let files: &[(&str, &[u8])] = &[
+        ("Cargo.toml", b"[package]\nname='hud'\nversion='1.0.0'\n[dependencies]\nhorizon-mod-api='1'\nraw={package='horizon-internals', version='1'}\n"),
+        ("src/lib.rs", b"pub fn hooks() {}"),
+    ];
+    fs::write(
+        mods.join("hud.hmod"),
+        Package::write_files(&manifest, files).unwrap(),
+    )
+    .unwrap();
+    crate::browser::java::set_enabled(home, "hud", true).unwrap();
+    let plan = check_from(home, true, true, || Err("offline".into())).unwrap();
+    assert!(plan.patch("hud"));
+    assert!(plan.fitting.is_empty());
+    assert!(plan.unfit.is_empty());
 }

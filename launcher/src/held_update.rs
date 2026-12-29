@@ -111,34 +111,74 @@ pub fn settle() -> Vec<Waiting> {
     settle_with(next_build::check_follower)
 }
 
+/// Compare local inputs on either side of the potentially slow registry and SDK
+/// checks. A file can be replaced without changing its name or version.
+fn mod_inputs(home: &Path) -> Result<impl PartialEq, String> {
+    use horizon_platform::mod_package::{index, Package};
+    let list = crate::browser::installed::Installed::load(home)?;
+    let (switches, files) = next_build::inventory(home)?;
+    let hashes = files
+        .iter()
+        .map(|path| {
+            if path.is_dir() {
+                let contents = Package::read(path)?.directory_files(path)?;
+                Ok(crate::native_mods::digest(
+                    contents
+                        .iter()
+                        .map(|(name, data)| (name.as_str(), data.as_slice())),
+                ))
+            } else {
+                index::sha256_file(path)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((list.entries, switches, files, hashes))
+}
+
 fn settle_with(check: impl Fn(&Path, &str) -> Result<Mods, String>) -> Vec<Waiting> {
     finish_started();
     instances::list()
         .iter()
         .filter_map(|i| {
             let (on, to) = held_back(i)?;
-            let checked = judge(i, &on, &to, &check).and_then(|check| {
-                if !check.mods.retry() {
-                    forget_fitting(i, &check.mods)?;
-                }
-                Ok(check)
-            });
-            let state = match checked {
-                Err(why) => State::Unknown(why),
-                Ok(check) if nothing_new(i, &check.mods) => {
-                    return match let_go(&i.id, &on, &to, None) {
-                        Ok(true) => advisory(&check.mods)
-                            .map(|note| waiting(i, on, to, State::Advanced(note))),
-                        Ok(false) => None,
-                        Err(why) => Some(waiting(i, on, to, State::Unknown(why))),
-                    };
-                }
-                Ok(check) if i.held.stayed.as_deref() == Some(to.as_str()) => State::Stayed(check),
-                Ok(check) => State::Ask(check),
-            };
+            let state =
+                settle_one(i, &on, &to, &check).unwrap_or_else(|why| Some(State::Unknown(why)))?;
             Some(waiting(i, on, to, state))
         })
         .collect()
+}
+
+fn settle_one(
+    i: &Instance,
+    on: &str,
+    to: &str,
+    check: impl Fn(&Path, &str) -> Result<Mods, String>,
+) -> Result<Option<State>, String> {
+    let lock = || crate::browser::lock_home(&i.home).map_err(|e| e.to_string());
+    let before = {
+        let _guard = lock()?;
+        mod_inputs(&i.home)?
+    };
+    let check = judge(i, on, to, check)?;
+    let _guard = lock()?;
+    if before != mod_inputs(&i.home)? {
+        return Err(changed().into());
+    }
+    if !check.mods.retry() {
+        forget_fitting(i, &check.mods)?;
+    }
+    if nothing_new(i, &check.mods) {
+        return Ok(if let_go(&i.id, on, to, None)? {
+            advisory(&check.mods).map(State::Advanced)
+        } else {
+            None
+        });
+    }
+    Ok(Some(if i.held.stayed.as_deref() == Some(to) {
+        State::Stayed(check)
+    } else {
+        State::Ask(check)
+    }))
 }
 
 fn waiting(i: &Instance, on: String, to: String, state: State) -> Waiting {
@@ -183,17 +223,24 @@ fn at_stake(home: &Path, mods: &Mods) -> Result<Vec<World>, String> {
 
 /// The worlds in `home` saved with any of `ids`. Err when the saves can't be listed.
 fn saved_with(home: &Path, ids: &[String]) -> Result<Vec<World>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(worlds::saved_with(&all_worlds(home)?, ids)
+        .into_iter()
+        .map(|(world, _)| world.clone())
+        .collect())
+}
+
+fn all_worlds(home: &Path) -> Result<Vec<World>, String> {
     let saves = home.join("saves");
     match std::fs::read_dir(&saves) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound && !ids.is_empty() => {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(format!("{}: {e}", saves.display()));
         }
         _ => {}
     }
-    Ok(worlds::saved_with(&worlds::list(home), ids)
-        .into_iter()
-        .map(|(world, _)| world.clone())
-        .collect())
+    Ok(worlds::list(home))
 }
 
 /// What the update does to the worlds at stake, naming the mods it leaves out of them.
@@ -227,7 +274,7 @@ fn forget_fitting(i: &Instance, mods: &Mods) -> Result<(), String> {
     if i.held.without.iter().all(|m| off.contains(m)) {
         return Ok(());
     }
-    instances::edit(&i.id, |meta| meta.held.without.retain(|m| off.contains(m))).map(|_| ())
+    instances::edit_id(&i.id, |meta| meta.held.without.retain(|m| off.contains(m))).map(|_| ())
 }
 
 /// Only move the base here. Native compilation, consent and world protection
@@ -282,7 +329,7 @@ fn let_go(id: &str, on: &str, to: &str, without: Option<Vec<String>>) -> Result<
         return Err(backend::version_gone(to));
     }
     let mut moved = false;
-    instances::edit(id, |meta| {
+    instances::edit_id(id, |meta| {
         // Any such choice ends the hold.
         if meta.held.on.as_deref() != Some(on) {
             return;
@@ -295,6 +342,47 @@ fn let_go(id: &str, on: &str, to: &str, without: Option<Vec<String>>) -> Result<
         }
     })
     .map(|_| moved)
+}
+
+fn back_up(home: &Path, worlds: &[World]) -> Result<(), String> {
+    for world in worlds {
+        worlds::backup(home, world).map_err(|why| {
+            trf(
+                "{world} couldn't be backed up, so nothing was updated: {error}",
+                &[("world", &world.name), ("error", &why)],
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Without a usable mod check we cannot narrow down the affected worlds.
+pub fn recovery_warning(home: &Path, to: &str) -> String {
+    let risk = trial_warning(to);
+    let backups = trf(
+        "Backups go to {path}, one zip per world.",
+        &[("path", &home.join("backups").display().to_string())],
+    );
+    format!("{risk}\n{backups}")
+}
+
+/// Explicit recovery only. Never transfer consent to a different target or
+/// change any mod files. Preparation and native consent still run on Play.
+pub fn recover_missing(id: &str, on: &str, to: &str) -> Result<(), String> {
+    let instance = instances::find_id(id)?;
+    let _guard = crate::browser::lock_home(&instance.home).map_err(|e| e.to_string())?;
+    let installed = backend::installed_checked()?;
+    let selected = backend::Settings::load_checked()?.selected;
+    if instance.missing_pin(&installed) != Some(on)
+        || instance.held_back(&installed, selected.as_deref()) != Some((on.into(), to.into()))
+    {
+        return Err(other_version(&instance));
+    }
+    back_up(&instance.home, &all_worlds(&instance.home)?)?;
+    if !let_go(id, on, to, Some(Vec::new()))? {
+        return Err(other_version(&instance));
+    }
+    Ok(())
 }
 
 /// Refuses an update of `was` once another version was chosen for it, or it is gone.
@@ -711,14 +799,7 @@ fn carry_out(
             let more = all.into_iter();
             worlds.extend(more.filter(|w| agreed.names(&w.path) && !known.contains(&w.path)));
         }
-        for world in &worlds {
-            worlds::backup(home, world).map_err(|why| {
-                NotInstalled::Stopped(trf(
-                    "{world} couldn't be backed up, so nothing was updated: {error}",
-                    &[("world", &world.name), ("error", &why)],
-                ))
-            })?;
-        }
+        back_up(home, &worlds).map_err(NotInstalled::Stopped)?;
         if matches!(goal, Goal::Native { .. }) {
             crate::native_mods::check_cancelled().map_err(NotInstalled::Stopped)?;
         }
@@ -791,11 +872,15 @@ pub fn names(on: &str, to: &str) -> (String, String) {
     (on_name, to_name)
 }
 
+fn trial_warning(to: &str) -> String {
+    trf("Some mods may need an update for {build}. The build tries them and leaves out any that fail.", &[("build", to)])
+}
+
 /// What the dialog and the command line say first.
 pub fn headline(check: &Check) -> String {
     let (_, to) = names(&check.on, &check.to);
     if !check.mods.trials.is_empty() {
-        return trf("Some mods may need an update for {build}. The build tries them and leaves out any that fail.", &[("build",&to)]);
+        return trial_warning(&to);
     }
     if check.mods.unfit.iter().any(|m| check.mods.untested(m)) {
         return trf("Move to {build}?", &[("build", &to)]);
@@ -847,7 +932,13 @@ pub fn lines(w: &Waiting) -> Vec<String> {
             out.extend(check.mods.unfit.iter().map(left_out));
         }
     }
-    out.push(match &w.state {
+    let action = match &w.state {
+        State::Unknown(_) if !backend::is_installed(&w.on) => {
+            if let Ok(i) = instances::find_id(&w.id) {
+                out.push(recovery_warning(&i.home, &to));
+            }
+            recovery_hint(&w.id)
+        }
         State::Unknown(_) => check_again(&w.name),
         State::Ask(c) | State::Stayed(c) if c.mods.retry() && !c.mods.trials.is_empty() => {
             trial_window().into()
@@ -856,7 +947,8 @@ pub fn lines(w: &Waiting) -> Vec<String> {
             format!("{}\n{}", check_again(&w.name), retry_or_skip(&w.name))
         }
         _ => how(&w.name),
-    });
+    };
+    out.push(action);
     out
 }
 
@@ -934,6 +1026,13 @@ pub fn how(name: &str) -> String {
     )
 }
 
+pub fn recovery_hint(id: &str) -> String {
+    format!(
+        "{}: horizon-launcher instance version \"{id}\" latest --skip-mod-check",
+        tr("Update anyway")
+    )
+}
+
 /// How to check and update without a window, after a check that couldn't be made.
 fn check_again(name: &str) -> String {
     trf(
@@ -945,6 +1044,9 @@ fn check_again(name: &str) -> String {
 /// The start of an instance held back, said without a check: it must not wait for one.
 pub fn start_line(instance: &Instance) -> Option<String> {
     let (on, to) = held_back(instance)?;
+    if !backend::is_installed(&on) {
+        return None;
+    }
     let (on, to) = names(&on, &to);
     Some(format!(
         "{} {}",

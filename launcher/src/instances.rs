@@ -215,7 +215,13 @@ fn holds_nothing(held: &Held) -> bool {
 
 // A malformed hold must not invalidate unrelated instance metadata.
 fn saved_held<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Held, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Held {
+        previous_native: serde_json::from_value(value["previous_native"].clone()).ok(),
+        on: value["on"].as_str().map(str::to_owned),
+        stayed: value["stayed"].as_str().map(str::to_owned),
+        without: serde_json::from_value(value["without"].clone()).unwrap_or_default(),
+    })
 }
 
 /// The player's choices about one instance.
@@ -548,10 +554,18 @@ impl Instance {
             if self.follows_horizon() {
                 let missing =
                     crate::i18n::trf("{version} is not installed", &[("version", pinned)]);
-                return Err(format!(
-                    "{}: {missing}. horizon-launcher install {pinned}",
+                let mut hint = format!(
+                    "{}: {missing}. horizon-launcher install {pinned} --download-only",
                     self.name
-                ));
+                );
+                if let Some((_, to)) = crate::held_update::held_back(self) {
+                    hint.push_str(&format!(
+                        "\n{}\n{}",
+                        crate::held_update::recovery_warning(&self.home, &to),
+                        crate::held_update::recovery_hint(&self.id)
+                    ));
+                }
+                return Err(hint);
             }
             return Err(crate::i18n::trf(
                 "{instance} plays {version}, which is not installed: install it, or horizon-launcher instance version \"{instance}\" latest",
