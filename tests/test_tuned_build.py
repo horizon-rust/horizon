@@ -142,6 +142,18 @@ class TunedBuildTests(unittest.TestCase):
             with self.subTest(log), self.assertRaisesRegex(SystemExit, "clear_view"):
                 tuned_build.check_pack("", "clear_view", log)
 
+    def test_only_a_session_with_attempts_left_plays_again(self):
+        for attempts, crashes, played in ((3, 2, 3), (3, 3, None), (1, 1, None)):
+            with self.subTest(attempts=attempts, crashes=crashes), \
+                 patch.object(tuned_build, "play_game", side_effect=[RuntimeError("crashed")] * crashes + [None]) as play:
+                session = tuned_build.Session("traced", "vulkan", attempts=attempts)
+                if played is None:
+                    with self.assertRaises(RuntimeError):
+                        tuned_build.play_session(Path(), Path(), session)
+                else:
+                    tuned_build.play_session(Path(), Path(), session)
+                    self.assertEqual(play.call_count, played)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -217,6 +217,8 @@ class Session:
     graphics: str = ""
     pack: str = ""
     changes: tuple = ()
+    flights: tuple = FLIGHTS
+    attempts: int = 1
 
 
 MAIN = Session("main", APIS[0], CARD)
@@ -233,7 +235,10 @@ def sessions() -> list[Session]:
             Session("plain", api),
             Session("flat", api, {**CARD, "HORIZON_FLAT_DRAWS": "1"}, "terrainPipeline:flat\n"),
             Session("hdr", api, {**CARD, "HORIZON_HDR_OUTPUT": "pq"}, "hdr:true\n"),
-            *(Session(pack, api, CARD, pack=pack) for pack in (PACKS[:1] if api == "opengl" else PACKS)),
+            # One landscape with rays: Mesa's software driver traces slowly, and crashes in about one of 12 (a segmentation
+            # fault in llvmpipe), more often over the forest.
+            *(Session(pack, api, CARD, pack=pack, flights=FLIGHTS[:1], attempts=3) if pack.startswith("traced_")
+              else Session(pack, api, CARD, pack=pack) for pack in (PACKS[:1] if api == "opengl" else PACKS)),
         ]
         if api != "opengl":
             found.append(Session("horizon_hdr", api, {**CARD, "HORIZON_HDR_OUTPUT": "pq"}, "hdr:true\n", "horizon_hdr"))
@@ -259,7 +264,7 @@ def play_game(programs: Path, raw: Path, session: Session, main: bool = False) -
         if session.pack:
             shutil.copytree(pack_folder(session.pack), folder / "shaderpacks" / session.pack)
             environment["HORIZON_SHADER_PACK"] = session.pack
-        socket = folder / "control.sock"
+        socket, log = folder / "control.sock", folder / "game.log"
         # A file for each program (%m): horizon-ctl runs too often for one each time.
         environment = lab.game_env(LLVM_PROFILE_FILE=raw / f"{counts}-%m.profraw", HORIZON_GRAPHICS_API=session.api, **environment)
         game = graphics_bench.Game(lab.binary(programs, "horizon-ctl"), socket, environment, folder)
@@ -267,7 +272,8 @@ def play_game(programs: Path, raw: Path, session: Session, main: bool = False) -
         process = subprocess.Popen(
             [lab.binary(programs, "horizon-client"), "--control-socket", socket, "--world", "Tuned", "--seed", graphics_bench.SEED,
              "--creative", "--render-distance", str(FLIGHT_DISTANCE), "--resources", lab.RESOURCES, "--no-pause", "--weather",
-             "clear", "--time", "6000", "--offscreen", *PICTURE], cwd=folder, env=environment, stdin=subprocess.DEVNULL)
+             "clear", "--time", "6000", "--offscreen", *PICTURE], cwd=folder, env=environment, stdin=subprocess.DEVNULL,
+            stdout=log.open("wb"), stderr=subprocess.STDOUT)
         try:
             for _ in range(START_SECONDS):
                 if process.poll() is not None or "error" not in game.run("status", check=False):
@@ -279,7 +285,7 @@ def play_game(programs: Path, raw: Path, session: Session, main: bool = False) -
             if main:
                 write_scenes(folder / "saves/Tuned")
                 game.run("command", "reload")
-            flights = [scene for scene in graphics_bench.SCENES if scene[0] in FLIGHTS]
+            flights = [scene for scene in graphics_bench.SCENES if scene[0] in session.flights]
             for name, start, end, pitch in flights + (list(map(stress_scenes.scene, SCENES)) if main else []):
                 print(f"recording {label}: {name}", flush=True)
                 if name == SCENES[0]:
@@ -298,13 +304,15 @@ def play_game(programs: Path, raw: Path, session: Session, main: bool = False) -
                     game.run("options-set", key, value)
                 game.run("fly", *start, *end, SECONDS, pitch)
             if session.pack:
-                check_pack(label, session.pack, str(game.run("logs", "--lines", 10 ** 9)))
+                check_pack(label, session.pack, log.read_text(encoding="utf-8", errors="replace"))
             game.run("quit")
             if process.wait(timeout=300):
                 raise SystemExit(f"{label}: the game ended with {process.returncode}")
         finally:
             process.kill()
             process.wait()
+            # In one piece: other games may run beside it.
+            print(f"--- {label}\n{log.read_text(encoding='utf-8', errors='replace')}--- end of {label}", flush=True)
     if len(list(raw.glob(f"{counts}-*.profraw"))) != 2:
         raise SystemExit(f"{label}: not both the game and horizon-ctl wrote their counts to {raw}")
 
@@ -336,7 +344,7 @@ def play(folder: Path, merge: Path) -> Path:
     play_game(programs, raw, MAIN, main=True)
     # What is counted doesn't depend on the speed, so these run beside each other where there are cores for it.
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 1) // CORES)) as pool:
-        running = [pool.submit(play_game, programs, raw, session) for session in sessions()]
+        running = [pool.submit(play_session, programs, raw, session) for session in sessions()]
         try:
             for session in as_completed(running):
                 session.result()
@@ -362,6 +370,16 @@ def build_counting(folder: Path) -> None:
     for name in ("horizon-client", "horizon-ctl", "horizon-server"):
         shutil.copy2(lab.binary(built, name), programs)
     shutil.copy2(lab.binary(bots / host() / "fast", "horizon-bots"), programs)
+
+
+def play_session(programs: Path, raw: Path, session: Session) -> None:
+    for left in reversed(range(session.attempts)):
+        try:
+            return play_game(programs, raw, session)
+        except RuntimeError as error:
+            if not left:
+                raise
+            print(f"{session.api} {session.name} again: {error}", flush=True)
 
 
 def merged(folder: Path, merge: Path) -> Path:
