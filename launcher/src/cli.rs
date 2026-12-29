@@ -1610,7 +1610,10 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let base = match version {
                 Some(v) => backend::resolve_version(Some(&v))?,
                 None => {
-                    let plays = target.resolve_version(None).ok();
+                    let plays = match target.resolve_version(None) {
+                        Err(e) if !update && target.held.on.is_some() => return Err(e),
+                        resolved => resolved.ok(),
+                    };
                     native_mods::base_for(plays.as_deref(), &backend::installed(), update)
                         .ok_or_else(backend::no_version_installed)?
                 }

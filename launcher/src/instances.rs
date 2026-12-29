@@ -198,7 +198,7 @@ pub struct Held {
     /// This instance's native build and the preceding update to rebuild on if startup fails.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_native: Option<(String, String)>,
-    /// The build it plays meanwhile, while that is installed.
+    /// The build it plays meanwhile, even if it needs to be downloaded again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
     /// The build the player chose not to move to: not asked about again.
@@ -470,11 +470,17 @@ impl Instance {
         }
     }
 
+    /// Both a deliberate pin and an automatic hold require this exact build.
+    fn required_version(&self) -> Option<&str> {
+        self.java.is_none().then_some(())?;
+        self.version.as_deref().or(self.held.on.as_deref())
+    }
+
     /// The Horizon version it pins when that version isn't in `installed` (deleted while the
     /// window was open, or not installed yet). Such an instance never falls back to another
     /// version: opening its worlds in one could upgrade them.
     pub fn missing_pin(&self, installed: &[String]) -> Option<&str> {
-        let pin = self.version.as_deref().filter(|_| self.java.is_none())?;
+        let pin = self.required_version()?;
         (!installed.iter().any(|t| t == pin)).then_some(pin)
     }
 
@@ -492,19 +498,10 @@ impl Instance {
         if self.java.is_some() {
             return None;
         }
-        match &self.version {
+        match self.required_version() {
             Some(pin) => installed.iter().find(|tag| *tag == pin).cloned(),
-            None => self
-                .held_on(installed)
-                .map(str::to_owned)
-                .or_else(|| nightly::latest_for(installed, selected)),
+            None => nightly::latest_for(installed, selected),
         }
-    }
-
-    /// The installed build it stays on instead of Latest ([`Held::on`]).
-    fn held_on(&self, installed: &[String]) -> Option<&str> {
-        let on = self.held.on.as_deref().filter(|_| self.follows_horizon())?;
-        installed.iter().any(|tag| tag == on).then_some(on)
     }
 
     /// The build it stays on and the one it would move to, while it is held back from that one.
@@ -513,8 +510,21 @@ impl Instance {
         installed: &[String],
         selected: Option<&str>,
     ) -> Option<(String, String)> {
-        let on = self.held_on(installed)?;
+        let on = self.held.on.as_deref().filter(|_| self.follows_horizon())?;
         let to = nightly::latest_for(installed, selected)?;
+        // Losing the folder must never turn a mod check into a downgrade.
+        if !installed.iter().any(|tag| tag == on) {
+            let newer = match backend::compare_versions(&to, on) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => nightly::same_day_time(&to)
+                    .zip(nightly::same_day_time(on))
+                    .is_some_and(|(to, on)| to > on),
+            };
+            if !newer {
+                return None;
+            }
+        }
         (to != on).then(|| (on.to_owned(), to))
     }
 
@@ -535,6 +545,14 @@ impl Instance {
         }
         let installed = backend::installed();
         if let Some(pinned) = self.missing_pin(&installed) {
+            if self.follows_horizon() {
+                let missing =
+                    crate::i18n::trf("{version} is not installed", &[("version", pinned)]);
+                return Err(format!(
+                    "{}: {missing}. horizon-launcher install {pinned}",
+                    self.name
+                ));
+            }
             return Err(crate::i18n::trf(
                 "{instance} plays {version}, which is not installed: install it, or horizon-launcher instance version \"{instance}\" latest",
                 &[("instance", &self.name), ("version", pinned)],
@@ -1624,6 +1642,10 @@ fn use_version_in(
     if !installed.iter().any(|installed| installed == tag) {
         return Err(backend::version_gone(tag));
     }
+    // Reinstalling a held build restores it without turning the hold into a permanent pin.
+    if target.is_some() && instance.follows_horizon() && instance.held.on.as_deref() == Some(tag) {
+        return Ok(true);
+    }
     let latest = nightly::latest_for(&installed, settings.selected.as_deref());
     let pin = (latest.as_deref() != Some(tag)).then(|| tag.to_owned());
     // A finished download leaves the question of the mods open; picking the build answers it.
@@ -1739,12 +1761,7 @@ fn migrate_legacy_channels(
             continue;
         }
         // An active mod hold already keeps this instance on the build it plays.
-        if meta
-            .held
-            .on
-            .as_ref()
-            .is_some_and(|tag| installed.contains(tag))
-        {
+        if meta.held.on.is_some() {
             continue;
         }
         if old != latest {
@@ -1775,6 +1792,9 @@ fn absorb_held_selection_in(
     store.default_hidden = hidden;
     let mut changed = false;
     for instance in instances.into_iter().filter(Instance::follows_horizon) {
+        if instance.held.on.is_some() {
+            continue;
+        }
         let old = if store
             .instances
             .get(&instance.id)
@@ -2195,7 +2215,7 @@ pub(crate) fn hold_followers(tag: &str, keep: impl Fn(&Instance) -> bool) -> Res
     let selected = settings.selected.as_deref();
     let held: Vec<(String, String)> = all
         .iter()
-        .filter(|i| i.follows_horizon() && i.held_on(&installed).is_none())
+        .filter(|i| i.follows_horizon() && i.held.on.is_none())
         .filter_map(|i| Some((i, i.installed_version(&installed, selected)?)))
         .filter(|(_, on)| on != tag)
         .filter(|(i, _)| keep(i))

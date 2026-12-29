@@ -869,8 +869,8 @@ fn an_update_is_only_for_the_instance_as_it_was() {
 }
 
 #[test]
-fn a_trial_patch_keeps_the_old_build_until_the_player_decides() {
-    let Some(root) = own_home("a_trial_patch_keeps_the_old_build_until_the_player_decides") else {
+fn a_patch_warns_without_holding_back_otherwise_ready_mods() {
+    let Some(root) = own_home("a_patch_warns_without_holding_back_otherwise_ready_mods") else {
         return;
     };
     let home = two_instances(&root);
@@ -878,18 +878,47 @@ fn a_trial_patch_keeps_the_old_build_until_the_player_decides() {
     world(&home, "hills", "Hollow Hills");
     let found = |_: &Path, _: &str| {
         Ok(Mods {
-            total: 1,
+            total: 2,
+            checked: vec![
+                Checked {
+                    id: "ores".into(),
+                    name: "Ores".into(),
+                    version: "1".into(),
+                    patch: true,
+                    untested: true,
+                },
+                Checked {
+                    id: "maps".into(),
+                    name: "Maps".into(),
+                    version: "1".into(),
+                    patch: false,
+                    untested: true,
+                },
+            ]
+            .into(),
             trials: vec![("ores".into(), "1".into())],
             ..Mods::default()
         })
     };
-    let State::Ask(check) = settle_with(found).pop().unwrap().state else {
-        panic!("moved without asking")
+    let blocked = |p: &Path, tag: &str| {
+        let mut mods = found(p, tag)?;
+        mods.unfit.push(unfit("maps"));
+        Ok(mods)
+    };
+    let State::Ask(check) = settle_with(blocked).pop().unwrap().state else {
+        panic!("a patch must not hide another mod's refusal")
     };
     assert_eq!(check.worlds, [], "no backup for a mod that is only tried");
     stay("modded", NOV_22).unwrap();
-    assert!(matches!(settle_with(found)[0].state, State::Stayed(_)));
+    assert!(matches!(settle_with(blocked)[0].state, State::Stayed(_)));
     assert_eq!(plays("modded"), NOV_21);
+    let note = lines(&settle_with(found)[0]).join("\n");
+    assert_eq!(plays("modded"), NOV_22);
+    assert!(
+        note.contains("Ores: it changes the game's own code")
+            && note.contains("Not tested with this game: Maps"),
+        "{note}"
+    );
 }
 
 #[test]
@@ -1352,7 +1381,7 @@ fn historical_exclusion_cannot_turn_into_a_trial_at_the_switch() {
             &after,
             &BackUp::Ask,
             "native-unshown",
-            |_, _, _| Err(NotInstalled::Changed(new_trial.clone())),
+            |_, _, _| Err(NotInstalled::Changed(Box::new(new_trial.clone()))),
         )
     } else {
         Ok(())
@@ -1401,4 +1430,43 @@ fn historical_trial_in_the_built_record_needs_consent_even_if_the_files_match() 
     );
     assert_eq!(result, Err(changed().into()));
     assert_eq!(plays("modded"), NOV_21);
+}
+
+#[test]
+fn a_missing_held_build_can_be_reinstalled_without_losing_the_hold() {
+    let Some(root) = own_home("a_missing_held_build_can_be_reinstalled_without_losing_the_hold")
+    else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    fs::remove_dir_all(backend::version_dir(NOV_21)).unwrap();
+    let i = instances::find("modded").unwrap();
+    assert!(i.resolve_version(None).unwrap_err().contains(NOV_21));
+    assert_eq!(i.missing_pin(&backend::installed()), Some(NOV_21));
+    assert_eq!(held_back(&i), Some((NOV_21.into(), NOV_22.into())));
+    publish(NOV_23);
+    let target = instances::manual_install_target("modded".into()).unwrap();
+    publish(NOV_21);
+    instances::finish_manual_install(&target, NOV_21).unwrap();
+    assert_eq!(plays("modded"), NOV_21);
+    assert!(instances::find("modded").unwrap().follows_horizon());
+    settle_with(|_, _| Ok(Mods::default()));
+    assert_eq!(plays("modded"), NOV_23);
+}
+
+#[test]
+fn a_missing_held_build_never_advances_to_an_older_nightly() {
+    let Some(root) = own_home("a_missing_held_build_never_advances_to_an_older_nightly") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    settle_with(|_, _| Ok(Mods::default()));
+    fs::remove_dir_all(backend::version_dir(NOV_22)).unwrap();
+    assert!(settle_with(|_, _| Ok(Mods::default())).is_empty());
+    assert!(instances::find("modded")
+        .unwrap()
+        .resolve_version(None)
+        .is_err());
 }
