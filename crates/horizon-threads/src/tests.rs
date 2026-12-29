@@ -420,16 +420,22 @@ fn kept_pages_go_back() {
     let use_then = |before_free: &dyn Fn()| {
         let blocks: Vec<_> = (0..64)
             .map(|_| {
-                // SAFETY: a new block of 1 MiB, written whole.
+                // SAFETY: a new block of 1 MiB, written whole if there was memory for it.
                 unsafe {
                     let block = libmimalloc_sys::mi_malloc(MIB);
-                    assert!(!block.is_null(), "no memory for the test's blocks");
-                    std::ptr::write_bytes(block.cast::<u8>(), 1, MIB);
+                    if !block.is_null() {
+                        std::ptr::write_bytes(block.cast::<u8>(), 1, MIB);
+                    }
                     block
                 }
             })
             .collect();
+        // Before the check: threads that meet here would wait for ever for one that failed it.
         before_free();
+        assert!(
+            blocks.iter().all(|block| !block.is_null()),
+            "no memory for the test's blocks"
+        );
         for block in blocks {
             // SAFETY: allocated above and used no more.
             unsafe { libmimalloc_sys::mi_free(block) };
