@@ -116,12 +116,9 @@ pub trait ServerServicesRegistrar {
 }
 
 #[derive(Clone)]
-#[cfg_attr(
-    target_arch = "wasm32",
-    allow(
-        dead_code,
-        reason = "only the game validates service owners and requirements"
-    )
+#[expect(
+    dead_code,
+    reason = "registration checks mod_id, interface and required_by on the generated DeclaredServiceInput before installation"
 )]
 pub(crate) struct DeclaredService {
     pub(crate) mod_id: &'static str,

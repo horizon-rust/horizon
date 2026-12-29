@@ -381,7 +381,7 @@ where
 }
 
 pub(crate) struct ModHookRoute {
-    pub(crate) signature: crate::ModHookSignature,
+    pub(crate) signature: ModHookSignature,
     pub(crate) owners: Vec<usize>,
     pub(crate) dispatch: Arc<dyn crate::ModHookCall>,
 }
