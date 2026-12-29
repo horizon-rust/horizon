@@ -69,6 +69,10 @@ pub struct Consent {
     /// so they can be deleted, and nothing else. Empty until then.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub install_id: String,
+    /// While a deletion is in flight, its ID is usable only for retrying the deletion.
+    /// A crash or failed final save must never make this ID active again.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pending_delete: String,
     /// Random, made with the install ID and replaced whenever it is. It proves possession to
     /// the server on `DELETE /v1/installs/<id>` and is kept only on this machine: the server
     /// gets (and keeps) only its SHA-256 ([`delete_hash`]), from the batches this install
@@ -115,6 +119,10 @@ impl Consent {
     /// next batch) and likewise kept when everything is off. Secure randomness failing leaves
     /// the secret unset: the next upload or deletion retries (see [`Self::ensure_delete_secret`]).
     pub fn answer(&mut self, choices: Choices) {
+        if !self.pending_delete.is_empty() {
+            self.pending_delete.clear();
+            self.delete_secret.clear();
+        }
         self.version = CONSENT_VERSION;
         self.answered = crate::now_secs();
         self.choices = choices;
@@ -134,6 +142,7 @@ impl Consent {
     /// a fresh one, rather than pairing a new ID with a guessable secret or silently reusing
     /// the deleted one.
     pub fn reset_install_id(&mut self) -> bool {
+        self.pending_delete.clear();
         self.rotate_install_id(new_delete_secret())
     }
 
