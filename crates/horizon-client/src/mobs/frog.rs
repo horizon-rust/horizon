@@ -1016,9 +1016,10 @@ fn optimal_jump_vector(m: &Mob, w: &MobWorld, target: Vec3) -> Option<Vec3> {
         angles.swap(i - 1, j);
     }
     let max = (m.attrs.jump_strength * f64::from(JUMP_VELOCITY_MULTIPLIER)) as f32;
+    let gravity = m.gravity_in(w.attributes);
     angles
         .iter()
-        .find_map(|&a| super::breeze::jump_vector(m, target, max, a, Some(w)))
+        .find_map(|&a| super::breeze::jump_vector(m, target, max, a, gravity, Some(w)))
 }
 impl Goal for LongJump {
     goal_clone!();

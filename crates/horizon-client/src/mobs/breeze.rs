@@ -119,6 +119,7 @@ pub(super) fn jump_vector(
     target: Vec3,
     max_velocity: f32,
     angle: i32,
+    g: f64,
     collide: Option<&MobWorld>,
 ) -> Option<Vec3> {
     let pos = m.position;
@@ -133,7 +134,6 @@ pub(super) fn jump_vector(
     let r2 = d.x * d.x + 0.0 + d.z * d.z;
     let r = r2.sqrt();
     let y = d.y;
-    let g = m.gravity();
     let sin2 = jmath::sin(f64::from(2.0 * angrad));
     let cos_sq = jmath::pow(jmath::cos(f64::from(angrad)), 2.0);
     let (sin, cos) = (jmath::sin(f64::from(angrad)), jmath::cos(f64::from(angrad)));
@@ -148,11 +148,13 @@ pub(super) fn jump_vector(
     let (v0r, v0y) = (v0 * cos, v0 * sin);
     if let Some(w) = collide {
         // `ceil(r / v0r) * 2` points along the arc, each step clear of blocks.
-        let samples = (r / v0r).ceil() as i32 * 2;
+        // An attribute base of zero makes the horizontal speed zero.
+        // Match Java int arithmetic even when the division saturates.
+        let samples = jmath::ceil_i32(r / v0r).wrapping_mul(2);
         let (sin_xz, cos_xz) = (jmath::sin(xz), jmath::cos(xz));
         let mut ri = 0.0;
         let mut previous: Option<Vec3> = None;
-        for _ in 0..samples - 1 {
+        for _ in 0..samples.wrapping_sub(1) {
             ri += r / f64::from(samples);
             let yi = sin / cos * ri - jmath::pow(ri, 2.0) * g / (2.0 * v0sq * jmath::pow(cos, 2.0));
             let p = Vec3::new(pos.x + ri * cos_xz, pos.y + yi, pos.z + ri * sin_xz);
@@ -190,16 +192,17 @@ fn clear_transition(m: &Mob, w: &MobWorld, from: Vec3, to: Vec3) -> bool {
 }
 /// `LongJump.calculateOptimalJumpVector`: the allowed angles shuffled, the
 /// first that reaches the target.
-pub(super) fn optimal_jump_vector(m: &mut Mob, target: Vec3) -> Option<Vec3> {
+pub(super) fn optimal_jump_vector(m: &mut Mob, w: &MobWorld, target: Vec3) -> Option<Vec3> {
     let mut angles = ALLOWED_ANGLES;
     for i in (2..=angles.len()).rev() {
         let j = m.random.next_int_bound(i as i32).unwrap_or(0) as usize;
         angles.swap(i - 1, j);
     }
     let max = 0.058_333_334_f32 * m.attrs.follow_range as f32;
+    let gravity = m.gravity_in(w.attributes);
     let v = angles
         .iter()
-        .find_map(|&a| jump_vector(m, target, max, a, None))?;
+        .find_map(|&a| jump_vector(m, target, max, a, gravity, None))?;
     if m.has_effect("minecraft:jump_boost") {
         let amp = m
             .extra
