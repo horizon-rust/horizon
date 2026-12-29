@@ -4016,6 +4016,9 @@ impl SharedFrames {
             && cache.pop(chunk_cache::Why::Budget)
         {}
     }
+    fn uses_cache(&self, shared: bool) -> bool {
+        shared || !self.adaptive
+    }
     /// `frame::contents(body, Some(threshold))`, compressed only when no
     /// connection has sent the same body lately or compresses it now.
     fn contents(
@@ -4025,7 +4028,7 @@ impl SharedFrames {
         shared: bool,
     ) -> horizon_protocol::Result<Arc<[u8]>> {
         let stats = chunk_cache::stats();
-        if self.adaptive && !shared {
+        if !self.uses_cache(shared) {
             // Sent to one connection: nobody else will ask for it.
             let start = Instant::now();
             let contents = horizon_protocol::frame::contents(body, Some(threshold))?;
@@ -4133,15 +4136,17 @@ impl SharedFrames {
 /// has logged in: what [`precompress`] compresses for.
 static REMOTE_THRESHOLD: AtomicI32 = AtomicI32::new(-1);
 
-/// Compress `body` into the shared frames now, on the calling (worker) thread, when a remote
-/// connection has logged in, so the connections' writer threads find it done instead of each
-/// compressing its chunk columns one after another.
-pub(super) fn precompress(body: &[u8]) {
+/// Warm the frame on the calling worker when a compressed remote connection has logged in
+/// and its writer uses the cache for this body.
+pub(super) fn precompress(body: &[u8], shared: bool) {
     let Ok(t) = usize::try_from(REMOTE_THRESHOLD.load(Ordering::Relaxed)) else {
         return;
     };
     if body.len() >= t.max(SHARED_FRAME_MIN) {
-        let _ = SharedFrames::get().contents(body, t, true);
+        let frames = SharedFrames::get();
+        if frames.uses_cache(shared) {
+            let _ = frames.contents(body, t, shared);
+        }
     }
 }
 
