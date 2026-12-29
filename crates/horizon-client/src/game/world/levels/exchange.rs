@@ -297,12 +297,10 @@ impl Game<'_> {
         }
         if !self.automatic_saves_enabled()
             || !self.region_write_allowed()
-            || !matches!(view.save.writes_finished(), Ok(true))
-            || view.save.owes_records()
             || self.levels.save_pending(region.dim)
-            || region
-                .columns()
-                .any(|chunk| view.save.has_pending_region_write(chunk))
+            // Include failed or pending entity edits, POI, and storage
+            // errors as well as terrain. An idle writer alone is insufficient.
+            || !view.save.settled()
         {
             return Err(Error::Busy);
         }

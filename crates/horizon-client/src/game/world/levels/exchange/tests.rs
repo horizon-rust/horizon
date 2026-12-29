@@ -81,6 +81,7 @@ fn fixture(test: impl FnOnce(&mut Game<'_>, &Driver)) {
             game.native_lifecycle.world_open_ready().unwrap();
             game.build_registries();
             game.set_allow_commands(true);
+            game.world_root = game.save.root.clone();
             load(game);
             here(game, Dim::Nether);
             load(game);
@@ -499,5 +500,49 @@ fn refused_exchanges_preserve_occupied_and_unavailable_regions() {
             due(&mut game.block_ticks.fluids, 99),
             [(scheduled.pos, scheduled.kind, TickPriority::Normal)]
         );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn items_needing_a_third_record_wait_and_persist_only_at_the_destination() {
+    fn on_disk(game: &mut Game<'_>, x: i32) -> Vec<Tag> {
+        game.save_entities(true).unwrap();
+        game.save.flush_durable().unwrap();
+        SaveDir::new(game.save.root.clone(), game.world.shape)
+            .try_load_entities(x, 0)
+            .unwrap()
+    }
+
+    fixture(|game, driver| {
+        game.world
+            .chunks
+            .insert((1, 0), Arc::new(Chunk::empty(1, 0)));
+        assert!(game.run_command(
+            r#"summon item 19.25 81 4.5 {Item:{id:"minecraft:emerald",count:4},NoGravity:1b}"#
+        ));
+        game.native_joins_flush(false, 0);
+        let before = on_disk(game, 1);
+        assert_eq!(before.len(), 1);
+        let uuid = horizon_client::entity_nbt::uuid(&before[0]).unwrap();
+
+        // The entity now fits in A, but the only saved copy is in a
+        // third column which the exchange will not rewrite.
+        game.dropped[0].position.x = 3.25;
+        assert_eq!(driver.exchange(game), Err(Error::Busy));
+        assert_eq!(game.dropped[0].stack.count, 4);
+        assert!(on_disk(game, 1).is_empty());
+        assert_eq!(driver.exchange(game), Ok(()));
+        assert!(on_disk(game, 0).is_empty());
+        here(game, Dim::Nether);
+        let after = on_disk(game, 0);
+        assert_eq!(after.len(), 1);
+        assert_eq!(horizon_client::entity_nbt::uuid(&after[0]), Some(uuid));
+        let stack = after[0].get("Item").unwrap();
+        assert_eq!(
+            stack.get("id"),
+            Some(&Tag::String("minecraft:emerald".into()))
+        );
+        assert_eq!(stack.get("count"), Some(&Tag::Int(4)));
     });
 }

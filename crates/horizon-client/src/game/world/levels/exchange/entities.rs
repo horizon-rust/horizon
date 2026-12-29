@@ -169,6 +169,14 @@ impl Occupants {
             return Err(Error::Busy);
         }
         for &id in self.selected.keys() {
+            // An entity may come back before this level has saved the
+            // departure. Its earlier record must not be in a third column.
+            if !memory
+                .stored_items
+                .can_exchange(id, |key| view.region.columns().any(|k| k == key))
+            {
+                return Err(Error::Busy);
+            }
             if other.ids.contains(&id)
                 || memory.uuids.contains_key(&id)
                 || memory
