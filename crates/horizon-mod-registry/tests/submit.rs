@@ -1378,7 +1378,10 @@ async fn retired_native_build_routes_return_gone_without_contacting_github() {
             assert_eq!(response.status(), StatusCode::GONE, "{method} {path}");
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let body: Value = serde_json::from_slice(&body).unwrap();
-            assert!(body["error"].as_str().unwrap().contains("retired"));
+            let message = body["error"].as_str().unwrap().to_lowercase();
+            for expected in ["retired", "build", "locally", "launcher"] {
+                assert!(message.contains(expected), "{method} {path}: {message}");
+            }
         }
     }
     assert!(mock.lock().unwrap().requests.is_empty());
