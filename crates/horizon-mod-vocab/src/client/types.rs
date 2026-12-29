@@ -373,6 +373,28 @@ pub struct ClientAudioOptions {
     pub master_volume: f32,
 }
 
+/// A resource pack the player has, as the Resource Packs screen knows it.
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: the game builds it with a literal; mods only read it
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ResourcePackInfo {
+    /// The pack's id: `vanilla`, `file/<name>` for a pack of the player's own, `mod/<location>`
+    /// for a mod's, `server/...` for one a server sent.
+    pub id: String,
+    /// Its name on the screen.
+    pub title: crate::Text,
+    /// The description in its `pack.mcmeta`.
+    pub description: crate::Text,
+    /// Whether it is on.
+    pub enabled: bool,
+    /// Whether it is always on (vanilla's own, a server's, a mod's always-active pack).
+    pub required: bool,
+    /// Whether it was made for this version of the game.
+    pub compatible: bool,
+    /// Whether the screen leaves it out ([`crate::PackRegistration::hidden`]).
+    pub hidden: bool,
+}
+
 /// A client option that [`crate::ClientHost::set_client_option`] can change.
 ///
 /// Each variant names one field of the option snapshots above. The value type is
