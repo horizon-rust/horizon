@@ -988,10 +988,12 @@ pub trait LevelsBackend {
     fn level_has_collisions(&self, level: LevelRef, aabb: [f64; 6]) -> Option<bool>;
     /// Side: both.
     /// Whether `aabb` is free for `entity` (`CollisionGetter.noCollision(entity, aabb)`).
-    /// Uses the entity's block collision context and excludes its own vehicle chain. Boats
-    /// and minecarts also test pushable entities. The border counts when the entity is close
-    /// to it at its current position. With `None`, uses the empty block context, checks
-    /// collidable entities and skips the border.
+    /// Before a teleport or change of pose, `level.no_collision(host, Some(entity), aabb)`
+    /// checks blocks using the entity's current feet and equipment, as for scaffolding and
+    /// powder snow. Boats and living shulkers can block the box unless they share the entity's
+    /// root vehicle. Moving a boat or minecart also checks pushable entities. The border counts
+    /// when the entity is close to it at its current position. With `None`, uses the empty
+    /// block context, checks collidable entities and skips the border.
     ///
     /// The box format, walk limits and missing-column rules are those of `has_collisions`.
     /// Returns `None` also for a stale or unavailable entity or one outside this level.

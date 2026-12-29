@@ -75,13 +75,6 @@ up to the fluid's height, a full block under the same fluid. `has_collisions(hos
 whether any block collision shape is in a box, with `collision_boxes`'s walk and limits and
 without building the list; entities and the world border are not part of it.
 
-For a teleport or a change of pose, `level.no_collision(host, Some(entity), aabb)` checks whether
-the box is free. It uses the entity's current feet and equipment for blocks like scaffolding and
-powder snow. A boat or a living shulker can block it, except when they share the entity's root
-vehicle. A nearby world border also counts. Use `None` for the entity to test with an empty
-block context and no border, as vanilla does. Both forms use the same box limits as
-`has_collisions`. A stale entity or one in another level gives `None` as the result.
-
 `ray_trace_entities(host, from, to, margin, exclude)` lists every entity the segment passes
 through, nearest first, with where it enters each box grown by `margin` and how far that is:
 the test `ProjectileUtil.getEntityHitResult` makes on each candidate. Vanilla's filter is a
