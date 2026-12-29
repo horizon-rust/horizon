@@ -932,13 +932,37 @@ fn mod_tag_lookups_follow_successful_server_bindings() {
                 let key = Tags::key(game, &id).unwrap();
                 assert_eq!(game.lookup_items(key), ItemTagLookup::Unavailable);
                 game.load_world(request(root.path())).unwrap();
-                let ordered = ItemTagLookup::Members(vec![
-                    mod_api::__private::item_key("minecraft:stick").unwrap(),
-                    mod_api::__private::item_key("minecraft:coal").unwrap(),
-                ]);
-                assert_eq!(game.lookup_items(key), ordered);
+                let stick = mod_api::__private::item_key("minecraft:stick").unwrap();
+                let coal = mod_api::__private::item_key("minecraft:coal").unwrap();
+                let ordered = ItemTagLookup::Members(vec![stick, coal]);
+                let check = |tags: &dyn Tags| {
+                    assert_eq!(tags.lookup_items(key), ordered);
+                    assert_eq!(tags.items(key), Some(vec![stick, coal]));
+                    assert_eq!(tags.is_in_tag(stick, key), Some(true));
+                };
+                check(game);
                 assert!(game.item_tag_names().unwrap().contains(&id));
+
+                // A region borrows the server's published tables, never its session lock.
+                let mut worker = crate::game::regions::tests::spare_game(game);
+                assert_eq!(worker.lookup_items(key), ItemTagLookup::Unavailable);
+                worker.copy_world_settings_from(game);
+                worker.regions.worker = true;
+                check(&worker.block_tables());
+                worker.with_level(|_, level, _| check(mod_api::LevelHost::tags(level)));
+
                 assert!(game.run_command("reload"));
+                worker.copy_world_settings_from(game);
+                assert_eq!(
+                    worker.block_tables().lookup_items(key),
+                    ItemTagLookup::Missing
+                );
+                worker.with_level(|_, level, _| {
+                    assert_eq!(
+                        mod_api::LevelHost::tags(level).lookup_items(key),
+                        ItemTagLookup::Missing
+                    );
+                });
                 assert_eq!(game.lookup_items(key), ItemTagLookup::Missing);
                 assert_eq!(Tags::items(game, key), Some(vec![]));
                 assert!(!game.item_tag_names().unwrap().contains(&id));
