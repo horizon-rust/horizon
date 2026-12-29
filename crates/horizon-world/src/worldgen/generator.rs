@@ -4665,7 +4665,9 @@ impl GeneratorWorker {
                     },
                     {
                         let topology = topology.clone();
-                        Box::new(move |state| BlockStateId(topology.logical_state_for(state.0, image)))
+                        Box::new(move |state: BlockStateId| {
+                            BlockStateId(topology.logical_state_for(state.0, image))
+                        })
                     },
                 )
             });
