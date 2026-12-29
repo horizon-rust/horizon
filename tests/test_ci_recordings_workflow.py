@@ -30,7 +30,7 @@ class RecordingsWorkflowTests(unittest.TestCase):
         self.assertEqual({at: found for at, found in holders.items() if found}, {
             ("plan", "Access to the vanilla data"): {KEY, PASSPHRASE},  # only whether they are set
             ("resources", "Fetch the vanilla data"): {KEY, PASSPHRASE},
-            ("resources", "Seal the resources"): {PASSPHRASE},
+            ("resources", "A key pair for this run, its private half sealed"): {PASSPHRASE},
             ("play", "Unseal the resources"): {PASSPHRASE},
             ("publish", "Into the release of horizon-recordings"): {"secrets.RECORDINGS_TOKEN"},
         })
@@ -43,11 +43,14 @@ class RecordingsWorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow["env"]["DATASET"], self.hosted["jobs"]["run"]["env"]["DATASET"])
 
     def test_nothing_of_the_commit_is_there_before_the_data(self):
-        for job, name in (("resources", "Fetch the vanilla data"), ("play", "Unseal the resources")):
+        for job, name in (("resources", "Fetch the vanilla data"), ("resources", "A key pair for this run, its private half sealed"),
+                          ("play", "Unseal the resources")):
             steps = self.workflow["jobs"][job]["steps"]
             before = steps[:steps.index(named(self.workflow, job, name))]
             self.assertFalse([step for step in before if "actions/checkout@" in step.get("uses", "")], job)
             for step in before:
+                if step.get("name") == "Fetch the vanilla data":  # hosted parity's, compared above
+                    continue
                 self.assertNotRegex(step.get("run", ""), r"python3?\b|cargo\b|bash \S|\./", (job, step.get("name")))
 
     def test_only_main_publishes_and_no_pull_request_starts_it(self):
@@ -58,7 +61,7 @@ class RecordingsWorkflowTests(unittest.TestCase):
     def test_only_sealed_resources_and_recordings_leave_the_jobs_with_the_data(self):
         uploads = {(job, step["with"]["path"]) for job in ("resources", "play") for step in self.workflow["jobs"][job]["steps"]
                    if "actions/upload-artifact@" in step.get("uses", "")}
-        self.assertEqual(uploads, {("resources", "${{ runner.temp }}/resources.sealed"), ("play", "packed/")})
+        self.assertEqual(uploads, {("resources", "${{ runner.temp }}/sealed-resources/"), ("play", "packed/")})
         self.assertNotIn("actions/cache", (WORKFLOWS / "recordings.yml").read_text(encoding="utf-8"))
 
 

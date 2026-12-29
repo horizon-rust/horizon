@@ -116,20 +116,48 @@ class TunedBuildTests(unittest.TestCase):
     def test_a_recording_without_one_of_its_parts_stops(self):
         counts = self.folder / "counts"
         counts.mkdir()
-        names = ["server", "main", *(f"extra-{session.api}-{session.name}" for session in tuned_build.sessions())]
+        # Sessions of any system will do, so the same ones on each.
+        played = [tuned_build.Session("flat", "opengl"), tuned_build.Session("mesh", "vulkan")]
+        names = ["server", "main", "extra-opengl-flat", "extra-vulkan-mesh"]
         for name in names:
             (counts / f"{name}-1_0.profraw").touch()
         with patch.object(tuned_build.subprocess, "run") as run:
-            tuned_build.merged(self.folder, Path("llvm-profdata"))
+            tuned_build.merged(self.folder, Path("llvm-profdata"), played)
             self.assertEqual(sum(word.startswith("--weighted-input=") for word in map(str, run.call_args.args[0])), len(names))
             for name in ("server", "main", "extra-opengl-flat"):
                 with self.subTest(name), self.assertRaisesRegex(SystemExit, name):
                     file = counts / f"{name}-1_0.profraw"
                     file.unlink()
                     try:
-                        tuned_build.merged(self.folder, Path("llvm-profdata"))
+                        tuned_build.merged(self.folder, Path("llvm-profdata"), played)
                     finally:
                         file.touch()
+
+    def test_nothing_of_a_crashed_attempt_is_merged(self):
+        counts = self.folder / "counts"
+        counts.mkdir()
+        for name in ("server", "main", "extra-vulkan-traced_lights"):
+            (counts / f"{name}-1_0.profraw").touch()
+        lights, water = (tuned_build.Session(name, "vulkan", attempts=3) for name in ("traced_lights", "traced_water"))
+        controller, game = (counts / f"extra-vulkan-traced_water-{program}_0.profraw" for program in ("ctl", "game"))
+        # What each of the three attempts leaves before it crashes, or `None` where it ends well.
+        for attempts, merged in (([[controller]] * 3, 3), ([[]] * 3, 3), ([[controller], None], 5)):
+            left = iter(attempts)
+
+            def play_game(programs, raw, session):
+                self.assertFalse(controller.exists(), "an attempt starts without the counts of the last one")
+                files = next(left)
+                for file in (controller, game) if files is None else files:
+                    file.touch()
+                if files is not None:
+                    raise tuned_build.Crashed("crashed")
+
+            with self.subTest(attempts=attempts), patch.object(tuned_build, "play_game", play_game), \
+                 patch.object(tuned_build.subprocess, "run") as run:
+                played = [lights, *([water] if tuned_build.play_session(Path(), counts, water) else [])]
+                tuned_build.merged(self.folder, Path("llvm-profdata"), played)
+                inputs = [word for word in map(str, run.call_args.args[0]) if word.startswith("--weighted-input=")]
+                self.assertEqual(len(inputs), merged)
 
     def test_a_session_that_never_draws_its_own_way_stops(self):
         for name in tuned_build.DRAWS:

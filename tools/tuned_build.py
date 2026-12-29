@@ -373,10 +373,11 @@ def play(folder: Path, merge: Path) -> Path:
         except BaseException:
             pool.shutdown(cancel_futures=True)
             raise
-    if not any(done.result() for done, session in running.items() if session.attempts > 1):
+    played = [session for done, session in running.items() if done.result()]
+    if not any(session.attempts > 1 for session in played):
         raise SystemExit("no traced shader pack was played: the recording would lack ray tracing")
     check_draws(raw, merge)
-    return merged(folder, merge)
+    return merged(folder, merge, played)
 
 
 def check_draws(raw: Path, merge: Path) -> None:
@@ -416,14 +417,17 @@ def play_session(programs: Path, raw: Path, session: Session) -> bool:
             if session.attempts == 1:
                 raise
             print(f"{session.api} {session.name}{' again' if left else ''}: {error}", flush=True)
+            # What horizon-ctl counted, and the game if it got that far: half a session, and the next attempt would add to it.
+            for file in raw.glob(f"extra-{session.api}-{session.name}-*.profraw"):
+                file.unlink()
     print(f"::warning::the recording is without {session.api} {session.name}: the game ended early {session.attempts} times", flush=True)
     return False
 
 
-def merged(folder: Path, merge: Path) -> Path:
-    """One recording of what all parts counted."""
+def merged(folder: Path, merge: Path, played: list[Session]) -> Path:
+    """One recording of what all parts counted: the server, the main game and the `played` sessions."""
     counts = sorted((folder / "counts").glob("*.profraw"))
-    wanted = {"server", "main", *(f"extra-{session.api}-{session.name}" for session in sessions())}
+    wanted = {"server", "main", *(f"extra-{session.api}-{session.name}" for session in played)}
     missing = [name for name in sorted(wanted) if not any(file.name.startswith(f"{name}-") for file in counts)]
     if missing:
         raise SystemExit(f"no counts of {', '.join(missing)} in {folder / 'counts'}")
