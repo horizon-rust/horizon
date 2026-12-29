@@ -4646,15 +4646,18 @@ impl GeneratorWorker {
                 let image = (logical_positions[i].x, logical_positions[i].z);
                 let topology = topology.clone();
                 (
-                    Box::new(move |block: BlockPos| {
-                        let (x, y, z) = topology.logical_block_for(
-                            block.x,
-                            block.y,
-                            block.z,
-                            image,
-                        );
-                        BlockPos::new(x, y, z)
-                    }) as Box<dyn Fn(BlockPos) -> BlockPos>,
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |block: BlockPos| {
+                            let (x, y, z) = topology.logical_block_for(
+                                block.x,
+                                block.y,
+                                block.z,
+                                image,
+                            );
+                            BlockPos::new(x, y, z)
+                        }) as Box<dyn Fn(BlockPos) -> BlockPos>
+                    },
                     {
                         let topology = topology.clone();
                         Box::new(move |entity: [f64; 3]| topology.logical_entity_for(entity, image))
@@ -4684,10 +4687,13 @@ impl GeneratorWorker {
                 let image = (logical_positions[i].x, logical_positions[i].z);
                 let topology = topology.clone();
                 (
-                    Box::new(move |block: BlockPos| {
-                        let (x, y, z) = topology.block_for(block.x, block.y, block.z, image);
-                        BlockPos::new(x, y, z)
-                    }) as Box<dyn Fn(BlockPos) -> BlockPos>,
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |block: BlockPos| {
+                            let (x, y, z) = topology.block_for(block.x, block.y, block.z, image);
+                            BlockPos::new(x, y, z)
+                        }) as Box<dyn Fn(BlockPos) -> BlockPos>
+                    },
                     {
                         let topology = topology.clone();
                         Box::new(move |entity: [f64; 3]| topology.stored_entity_for(entity, image))
