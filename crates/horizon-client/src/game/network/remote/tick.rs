@@ -797,7 +797,7 @@ mod tests {
                 "ct_objects",
                 "ct_player",
                 "tp_emitters",
-                "tp_particles",
+                "tp_added",
                 "tp_engine",
                 "eg_mobs",
                 "eg_players",
@@ -807,7 +807,7 @@ mod tests {
             // The entities' steps run inside `ct_entities`, so their times are not counted twice.
             let depth = |name| spans.iter().find(|s| s.name == name).unwrap().depth;
             assert_eq!(depth("ct_mobs"), depth("ct_entities") + 1);
-            assert_eq!(depth("tp_particles"), depth("tp_engine") + 1);
+            assert_eq!(depth("tp_emitters"), depth("tp_engine") + 1);
         });
     }
 
