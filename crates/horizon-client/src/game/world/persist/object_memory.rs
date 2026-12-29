@@ -137,13 +137,15 @@ impl Game<'_> {
             self.next_entity += 1;
             orb.id = self.next_entity;
             let id = orb.id;
-            // Horizon splits a saved `count` into orbs: the first is the saved one.
+            let (_, fresh) = crate::game::item_entities::orb_random();
             if i == 0 {
                 if let Some(state) = transferred.take() {
                     self.adopt_transferred_entity_state(id, state);
                 }
-                self.remember_uuid(id, uuid, &tag);
+                self.remember_uuid(id, Some(uuid.unwrap_or(fresh)), &tag);
                 self.bind_saved_entity_attachments(id, &mut orb.attachment_lifetime);
+            } else {
+                self.persist.uuids.insert(id, fresh);
             }
             // An orb that came through a portal keeps its cooldown.
             self.restore_portal_cooldown(id, &tag);

@@ -2853,6 +2853,8 @@ impl Game<'_> {
                         Vec3::ZERO,
                         0,
                     );
+                    let (_, uuid) = crate::game::item_entities::orb_random();
+                    self.persist.uuids.insert(orb.id, uuid);
                     self.orbs.push(orb);
                     // tryAddFreshEntityWithPassengers refused: ERROR_DUPLICATE_UUID.
                     if !self.native_joins_flush(false, self.next_entity) {
