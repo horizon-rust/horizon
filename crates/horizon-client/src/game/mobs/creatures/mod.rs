@@ -1502,7 +1502,9 @@ impl Game<'_> {
                 Arc::make_mut(c).fresh = false;
             });
             self.world.chunks.remove_fresh(&key);
-            if spawn {
+            // A stand-in's saved chunk had its own, which are stored beside it: more would join
+            // them on every visit.
+            if spawn && !self.is_stand_in(key) {
                 self.spawn_generation_creatures(key.0, key.1);
             }
         }
@@ -4491,7 +4493,8 @@ impl Game<'_> {
                     mob,
                     distance,
                     modifier,
-                } => self.fall_to_passengers(mob, distance, modifier),
+                    source,
+                } => self.fall_to_passengers(mob, distance, modifier, source),
                 MobEvent::ShedScute { mob, at, pitch } => {
                     // The mob already checked `shouldDropLoot` (a baby, `mob_drops`).
                     // Armadillo.customServerAiStep: like an egg, the sound and
@@ -12028,7 +12031,7 @@ mod tests {
             damage_hooks: &horizon_client::health::DamageHooks::NONE,
             block_registries: Some(&game.ui.registries),
         }
-        .cause_mount_fall(10.0, 1.0)
+        .cause_mount_fall(10.0, 1.0, horizon_world::block_landing::LandingDamage::Fall)
         .unwrap();
         assert!(
             damaged,

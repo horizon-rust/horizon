@@ -52,25 +52,6 @@ def notes(chosen=None, picked=(), left_out=(), merged=(), issues=()):
 
 
 class NightlyTests(unittest.TestCase):
-    def test_only_old_dated_nightlies_are_pruned(self):
-        tags = [{"tagName": "nightly", "isPrerelease": True},
-                {"tagName": "nightly-2026-10-20", "isPrerelease": True},
-                {"tagName": "nightly-2026-10-21", "isPrerelease": True},
-                {"tagName": "nightly-2026-10-19", "isPrerelease": False},
-                {"tagName": "v0.2.80", "isPrerelease": False},
-                {"tagName": "nightly-2026-10-15-extra", "isPrerelease": True}]
-        self.assertEqual(nightly.stale(tags, dt.date(2026, 10, 28), 7), ["nightly-2026-10-20"])
-
-    def test_a_negative_retention_window_is_refused_and_today_is_never_pruned(self):
-        tags = [{"tagName": f"nightly-2026-11-{day:02d}", "isPrerelease": True} for day in range(10, 18)]
-        today = dt.date(2026, 11, 17)
-        self.assertEqual(nightly.stale(tags, today, 7), [])
-        # Even at a zero-day window the cutoff is today, so today's nightly is never older than it.
-        self.assertNotIn("nightly-2026-11-17", nightly.stale(tags, today, 0))
-        # A negative window used to move the cutoff into the future and doom every tag, today's included.
-        with self.assertRaisesRegex(ValueError, "non-negative"):
-            nightly.stale(tags, today, -1)
-
     def test_notes_list_what_reached_main_as_a_release_did(self):
         merged = [merged_pr(1, "Fix pistons", ["feature"], issues=[7]), merged_pr(2, "Water flows", []),
                   merged_pr(3, "CI only", ["skip-release"]), merged_pr(4, "Docs", [], paths=[])]
@@ -101,9 +82,8 @@ class NightlyTests(unittest.TestCase):
         text = notes(chosen=nightly.Ref("main", sha, None))
         self.assertIn(f"Source: commit {sha}, kept for good as the tag `nightly-source/2026-10-28-0c02067`", text)
 
-    def test_the_source_tag_outlives_every_prune(self):
+    def test_the_source_tag_is_not_a_dated_nightly(self):
         tag = nightly.source_tag("2026-10-20", "a" * 40)
-        self.assertEqual(nightly.stale([{"tagName": tag, "isPrerelease": True}], dt.date(2026, 11, 28), 7), [])
         self.assertIsNone(nightly.DATED.match(tag))
 
 
@@ -780,7 +760,7 @@ class ConcurrencyTests(unittest.TestCase):
         job = worker["jobs"]["mod-compatibility"]
         self.assertTrue(caller["with"]["candidate"])
         self.assertEqual(worker[True]["workflow_call"]["inputs"]["candidate"]["default"], "")
-        self.assertEqual(job["runs-on"], "${{ inputs.candidate && 'blacksmith-32vcpu-ubuntu-2404' || 'ubuntu-24.04' }}")
+        self.assertEqual(job["runs-on"], "${{ inputs.candidate && 'blacksmith-32vcpu-ubuntu-2404' || 'blacksmith-16vcpu-ubuntu-2404' }}")
         for step in job["steps"]:
             if "download-artifact@" in step.get("uses", ""):
                 self.assertEqual(step["if"], "inputs.candidate != '' && !inputs.smoke")
@@ -805,6 +785,41 @@ class ConcurrencyTests(unittest.TestCase):
         self.assertIn("needs.pick.outputs.dry_run != 'true'", jobs["mod-list"]["if"])
         self.assertIn("needs.pick.outputs.dry_run == 'true' || needs.mod-list.outputs.ready == 'true'",
                       jobs["mod-compatibility"]["if"])
+
+    def test_catalog_report_cannot_hold_this_or_the_next_nightly(self):
+        jobs = yaml.safe_load(self.build)["jobs"]
+        handoff = jobs["mod-catalog"]
+        self.assertEqual(handoff["needs"], "pick")
+        self.assertEqual(handoff["if"], "github.repository == 'horizon-rust/horizon' && "
+                                        "needs.pick.outputs.dry_run == 'false'")
+        self.assertTrue(handoff["continue-on-error"])
+        self.assertEqual(handoff["permissions"], {"contents": "read"})
+        for job in jobs.values():
+            self.assertNotIn("mod-catalog", job.get("needs", []))
+        report = yaml.safe_load((WORKFLOWS / "nightly-mod-report.yml").read_text())
+        self.assertEqual(report[True]["workflow_run"], dict(workflows=["nightly build"], branches=["main"],
+                                                           types=["completed"]))
+        self.assertNotIn("concurrency", report)
+        self.assertEqual(report["jobs"]["catalog"]["uses"], "./.github/workflows/mod-catalog.yml")
+        self.assertNotIn("secrets", report["jobs"]["catalog"])
+
+    def test_catalog_request_round_trip_for_builds_and_reruns(self):
+        send = yaml.safe_load(self.build)["jobs"]["mod-catalog"]["steps"][0]["run"]
+        receive = yaml.safe_load((WORKFLOWS / "nightly-mod-report.yml").read_text())["jobs"]["request"]
+        read = next(step["run"] for step in receive["steps"] if step.get("id") == "read")
+        version = "nightly-2026-12-29-abcdef0"
+        sha = "abcdef0" + "1" * 33
+        for build, attempt in [("true", "1"), ("true", "2"), ("false", "2")]:
+            with self.subTest(build=build, attempt=attempt), tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "output"
+                output.touch()
+                env = dict(os.environ, GITHUB_RUN_NUMBER="123", GITHUB_RUN_ATTEMPT=attempt,
+                           GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(Path(folder) / "summary"),
+                           GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="horizon-rust/horizon",
+                           BUILD=build, VERSION=version, SHA=sha)
+                for script in [send, read]:
+                    subprocess.run(["bash", "-ec", script], cwd=folder, env=env, check=True)
+                self.assertEqual(output.read_text(), f"candidate={version}\ncommit={sha}\n" if build == "true" else "")
 
     def test_dispatch_finds_its_own_run_not_one_whose_base_names_its_request(self):
         runs = [
@@ -1265,7 +1280,7 @@ class OffMainDryRunTests(unittest.TestCase):
         self.assertEqual(step["env"]["NIGHTLY_OFF_MAIN"], "${{ inputs.off_main }}")
         self.assertEqual(pick["outputs"]["dry_run"], "${{ steps.mode.outputs.dry_run }}")
         # Every step that publishes, tags, rotates or prunes runs only when it isn't a dry run.
-        publishing = ("gh release", "nightly.py rotate", "keep-source", "nightly.py prune ", "git/refs")
+        publishing = ("gh release", "nightly.py rotate", "keep-source", "git/refs")
         steps = 0
         for name, job in jobs.items():
             if name == "dry-run-cleanup":
@@ -1298,7 +1313,7 @@ class OffMainDryRunTests(unittest.TestCase):
         cleanup = jobs["dry-run-cleanup"]
         self.assertEqual(cleanup["if"], "always() && needs.pick.outputs.dry_run == 'true' && "
                                         "needs.pick.outputs.pushed != ''")
-        self.assertEqual(set(cleanup["needs"]), set(jobs) - {"dry-run-cleanup"})
+        self.assertEqual(set(cleanup["needs"]), set(jobs) - {"dry-run-cleanup", "mod-catalog"})
         self.assertEqual(cleanup["permissions"], {"contents": "write"})
         self.assertEqual(pick["outputs"]["pushed"], "${{ steps.pick.outputs.pushed }}")
         (clean,) = cleanup["steps"]
