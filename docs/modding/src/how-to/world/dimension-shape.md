@@ -355,7 +355,9 @@ When a level opens, the registered generator receives the whole `generator` obje
 JSON text in `for_settings`. This includes the generator's `type`, its biome source and any
 custom fields. A generator installed with `replace_level_generator` sees its own id as `type`.
 On reopening a world, the saved preset still supplies the settings unless a higher-priority
-level stem replaces it.
+level stem replaces it. Presets created from JSON keep explicit `null` values in generator
+settings. Older saves and edits supplied as NBT alone cannot distinguish a lost `null`
+from an empty string or compound.
 
 The default answer, `None`, keeps the registered generator. In the example a level with no
 `offset` keeps its floor at the bottom. Return `Some(Ok(generator))` to keep the decoded

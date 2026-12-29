@@ -296,33 +296,21 @@ impl WorldRequest {
         // file, its `UUID` and level.dat's `singleplayer_uuid`. Its entities follow as
         // their chunks load (`owner_migration`, `entity_nbt::migrate_player_uuid`).
         let account = owner.as_ref().map(|(_, account)| *account);
+        let mut migration = None;
         let owner_migration = if let Some((player, account)) = owner {
             let old = horizon_protocol::crypto::offline_uuid(&player);
             if created {
                 level.player_uuid = Some(horizon_client::lan::playerdata::uuid_ints(account));
-            } else if horizon_client::lan::playerdata::try_migrate_owner(
-                &save_root, &mut level, old, account,
-            )
-            .map_err(horizon_client::lan::playerdata::load_failure)?
-            {
-                log::info!(
-                    "Horizon: {folder} was made under the offline profile and its owner moved to the account's UUID"
-                );
+            } else {
+                migration = horizon_client::lan::playerdata::prepare_owner_migration(
+                    &save_root, &level, old, account,
+                )
+                .map_err(horizon_client::lan::playerdata::load_failure)?;
             }
             (old != account).then_some((old, account))
         } else {
             None
         };
-        // `MinecraftServer.saveAllChunks` names the profile's own file on every save
-        // (`saveDataTag(worldData, getSingleplayerProfile().id())`): a world with no owner
-        // yet (a vanilla server's, a Realms download) belongs to the account too, so the
-        // first autosave writes the account's player file and not a second one for the
-        // placeholder `offline_uuid("Player")`.
-        if let Some(account) = account
-            && level.player_uuid.is_none()
-        {
-            level.player_uuid = Some(horizon_client::lan::playerdata::uuid_ints(account));
-        }
         // CreateWorldScreen's choices, before streaming reads the generator.
         if created && let Some(o) = create {
             level.hardcore = o.hardcore;
@@ -371,10 +359,6 @@ impl WorldRequest {
         if created {
             level.allow_commands.get_or_insert(creative);
         }
-        if let Some(d) = &options.dimension {
-            level.dimension = d.clone();
-            level.position = None;
-        }
         resolve_world_gen_snapshot(
             &save_root,
             &mut level,
@@ -404,12 +388,48 @@ impl WorldRequest {
         });
         // Do not let the flat-generator fallback swallow a selected pack's codec error.
         overrides.validate_fill_layers(pack.assets.registry)?;
-        let first = if shapes.has(&level.dimension) {
-            level.dimension.as_str()
+        // A newer account file can put the player in a different dimension. Validate
+        // that level before moving either profile or rewriting the world's metadata.
+        let migrated_dimension = migration.as_ref().and_then(|m| m.dimension());
+        let starting_dimension = options
+            .dimension
+            .as_deref()
+            .or(migrated_dimension.as_deref())
+            .unwrap_or(&level.dimension);
+        let first = if shapes.has(starting_dimension) {
+            starting_dimension
         } else {
             Dim::Overworld.id()
         };
-        let generator = initial_mod_generator(first, &overrides, &level, options)?;
+        let generator = initial_mod_generator(
+            first,
+            &overrides,
+            &level,
+            options,
+            res,
+            pack,
+            shapes.overworld,
+        )?;
+        if let Some(migration) = migration {
+            migration.apply(&save_root, &mut level)?;
+            log::info!(
+                "Horizon: {folder} was made under the offline profile and its owner moved to the account's UUID"
+            );
+        }
+        // `MinecraftServer.saveAllChunks` names the profile's own file on every save
+        // (`saveDataTag(worldData, getSingleplayerProfile().id())`): a world with no owner
+        // yet (a vanilla server's, a Realms download) belongs to the account too, so the
+        // first autosave writes the account's player file and not a second one for the
+        // placeholder `offline_uuid("Player")`.
+        if let Some(account) = account
+            && level.player_uuid.is_none()
+        {
+            level.player_uuid = Some(horizon_client::lan::playerdata::uuid_ints(account));
+        }
+        if let Some(d) = &options.dimension {
+            level.dimension = d.clone();
+            level.position = None;
+        }
         // The biome regions are fixed before any chunk generates: a new world records the
         // installed mods' regions; an existing one opens only with a record that reads and a
         // recorded choice for each missing mod's region.
@@ -1324,23 +1344,30 @@ fn initial_mod_generator(
     overrides: &WorldgenOverrides,
     level: &Level,
     options: &Options,
+    res: &Resources,
+    pack: &PackResources,
+    overworld: horizon_client::chunk::LevelShape,
 ) -> Result<Option<LevelGenerator>> {
     if horizon_world::worldgen::mod_generators::mod_chunk_generators().is_empty() {
         return Ok(None);
     }
     let settings = level.world_gen_settings.as_ref();
-    // These Overworld sources take precedence over mod terrain in make_streaming.
-    if id == Dim::Overworld.id() {
-        let kind = settings
-            .and_then(|s| s.get("dimensions")?.get(id)?.get("generator"))
-            .and_then(|generator| horizon_client::save::text(generator.get("type")));
-        if options.test_terrain
-            || kind.is_some_and(|kind| {
-                matches!(kind.trim_start_matches("minecraft:"), "flat" | "debug")
-            })
-        {
-            return Ok(None);
-        }
+    // Only a usable flat or debug generator takes precedence in make_streaming.
+    // The full flat pipeline requires the same layer blocks as FlatTerrain.
+    if id == Dim::Overworld.id()
+        && (options.test_terrain
+            || settings.is_some_and(|s| {
+                let registry = pack.assets.registry;
+                let biomes = res.biomes();
+                horizon_client::flatgen::FlatTerrain::from_settings(s, registry, biomes, overworld)
+                    .is_some()
+                    || horizon_client::debugworld::DebugTerrain::from_settings(
+                        s, registry, biomes, overworld,
+                    )
+                    .is_some()
+            }))
+    {
+        return Ok(None);
     }
     Ok(mod_generator(id, overrides, None, settings).transpose()?)
 }
@@ -1365,7 +1392,7 @@ fn mod_generator(
             .or_else(|| {
                 gen_settings
                     .and_then(|s| s.get("dimensions")?.get(level))
-                    .map(horizon_client::scoreboard::tag_to_json)
+                    .map(horizon_client::save::saved_stem_json)
             })
     })?;
     if let Some(replacement) = level_generator_replacements().get(level) {
@@ -1859,7 +1886,7 @@ pub(super) fn make_streaming(
         horizon_client::save::keep_saved_levels(gen_settings, &mut overrides);
         let saved_stem = gen_settings
             .and_then(|s| s.get("dimensions")?.get(dim.id()))
-            .map(horizon_client::scoreboard::tag_to_json);
+            .map(horizon_client::save::saved_stem_json);
         // Region declarations and saves use multi-noise preset keys:
         // MultiNoiseBiomeSourceParameterLists.NETHER is "minecraft:nether", not the level id.
         let region_key = match dim {
@@ -2526,15 +2553,26 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn invalid_generator_settings_refuse_creation_and_reopen_before_writing_level_data() {
-        use horizon_client::save;
+        use horizon_client::{lan::playerdata, save};
         install_floor();
         let (loaded, options, settings) = integrated_world_resources();
-        for existing in [false, true] {
+        let player = "Player46606";
+        let offline = horizon_protocol::crypto::offline_uuid(player);
+        let account = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
+        for (existing, newer_account) in [(false, false), (true, false), (true, true)] {
             let scratch = tempfile::tempdir().unwrap();
             let root = scratch.path();
-            let dimensions = serde_json::json!({"minecraft:overworld": {
-                "type": "minecraft:overworld", "generator": {"type": "test:floor", "offset": -1}
-            }});
+            let old = playerdata::path(root, offline);
+            let new = playerdata::path(root, account);
+            let offset = if newer_account { 0 } else { -1 };
+            let dimensions = serde_json::json!({
+                "minecraft:overworld": {
+                    "type": "minecraft:overworld", "generator": {"type": "test:floor", "offset": offset}
+                },
+                "minecraft:the_nether": {
+                    "type": "minecraft:the_nether", "generator": {"type": "test:floor", "offset": -1}
+                }
+            });
             save::write_world_gen_settings_for_preset(
                 root,
                 42,
@@ -2548,13 +2586,34 @@ mod tests {
             if existing {
                 Level {
                     seed: 42,
+                    player_uuid: Some(playerdata::uuid_ints(offline)),
+                    dimension: "minecraft:overworld".into(),
                     world_gen_settings: save::world_gen_settings(root),
                     ..Default::default()
                 }
                 .write(root)
                 .unwrap();
+                assert!(old.is_file());
             }
-            let metadata = || std::fs::read(root.join("level.dat")).ok();
+            if newer_account {
+                Level {
+                    player_uuid: Some(playerdata::uuid_ints(account)),
+                    dimension: "minecraft:the_nether".into(),
+                    ..Default::default()
+                }
+                .write_player(root)
+                .unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&old)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
+            let metadata = || {
+                [root.join("level.dat"), old.clone(), new.clone()]
+                    .map(|path| std::fs::read(path).ok())
+            };
             let before = metadata();
             let saved = save::read_saved_preset(root).unwrap();
             let mut request = WorldRequest::new(
@@ -2565,7 +2624,8 @@ mod tests {
                 None,
                 Level::default().rule_registry,
             )
-            .unwrap();
+            .unwrap()
+            .owned_by(player, account);
             request.save_root = root.to_owned();
             let error = request
                 .prepare(
@@ -2579,8 +2639,71 @@ mod tests {
                 .expect("bad settings accepted")
                 .to_string();
             assert!(error.contains("negative offset"), "{error}");
+            let level = if newer_account {
+                "minecraft:the_nether"
+            } else {
+                "minecraft:overworld"
+            };
+            assert!(error.contains(level), "{error}");
             assert_eq!(metadata(), before);
+            assert!(!old.with_extension("dat_offline").exists());
+            assert!(!new.with_extension("dat_old").exists());
             assert_eq!(save::read_saved_preset(root).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_unavailable_flat_layer_allows_the_overworld_replacement() {
+        use horizon_client::save;
+        use horizon_world::worldgen::mod_generators::install_level_generator_replacements;
+        let floor = install_floor();
+        install_level_generator_replacements([("minecraft:overworld".into(), floor)].into())
+            .unwrap();
+        let (loaded, options, settings) = integrated_world_resources();
+        for (block, offset, expected) in [
+            ("minecraft:stone", -1, "minecraft:flat"),
+            ("removed:stone", 1, "test:floor"),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let dimensions = serde_json::json!({"minecraft:overworld": {
+                "type": "minecraft:overworld",
+                "generator": {"type": "minecraft:flat", "offset": offset, "settings": {
+                    "layers": [{"block": block, "height": 1}], "structure_overrides": []
+                }}
+            }});
+            save::write_world_gen_settings_with(
+                scratch.path(),
+                42,
+                Default::default(),
+                None,
+                None,
+                Some(save::json_tag(&dimensions)),
+            )
+            .unwrap();
+            let mut request = WorldRequest::new(
+                "flat",
+                None,
+                None,
+                false,
+                None,
+                Level::default().rule_registry,
+            )
+            .unwrap();
+            request.save_root = scratch.path().to_owned();
+            let prepared = request
+                .prepare(
+                    &loaded.resources,
+                    &loaded.pack,
+                    &options,
+                    &settings,
+                    &horizon_world::datafix::progress::UpgradeProgress::new(),
+                )
+                .unwrap();
+            assert_eq!(
+                prepared.world.generator_type.as_ref().unwrap().to_string(),
+                expected
+            );
         }
     }
 
