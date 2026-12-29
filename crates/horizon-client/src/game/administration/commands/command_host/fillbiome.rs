@@ -7,18 +7,19 @@ use horizon_core::{
 use horizon_gameplay::commands::{fillbiome::FillbiomeHost, host::R};
 use std::collections::BTreeSet;
 
-/// Resolves the biome at `at` in a legacy quart section using `zoom` and pre-edit loaded chunks.
-/// Reads the chosen cell at `q << 2` to match `execute.rs`, `native_level_refs.rs`, and
-/// `world.rs`; falls back to `chunk`'s own quart cell if the selected chunk is absent.
+/// Resolves the biome at `at` in a legacy quart section using `zoom`, the dimension's inclusive
+/// height range `y_bounds`, and pre-edit loaded chunks. Reads the chosen cell at `q << 2` to match
+/// `execute.rs`, `native_level_refs.rs`, and `world.rs`; falls back to `chunk`'s own quart cell
+/// if the selected chunk is absent.
 fn resolve_legacy_biome<'a>(
     zoom: BiomeZoom,
+    y_bounds: (i32, i32),
     chunk: &Chunk,
     get_chunk: impl Fn((i32, i32)) -> Option<&'a Chunk>,
     at: [i32; 3],
 ) -> u16 {
     let pos = BlockPos::new(at[0], at[1], at[2]);
-    let min_y = chunk.min_y();
-    let max_y = min_y + chunk.sections.len() as i32 * 16 - 1;
+    let (min_y, max_y) = y_bounds;
     if BiomeZoom::stays_in_column(pos)
         && let Some(biome) = chunk.uniform_zoomed_biome_y(at[1], min_y, max_y)
     {
@@ -36,6 +37,7 @@ fn resolve_legacy_biome<'a>(
 /// chunks before any block edit mutates the section or its neighbors.
 fn expand_legacy_section<'a>(
     zoom: BiomeZoom,
+    y_bounds: (i32, i32),
     chunk: &Chunk,
     get_chunk: &impl Fn((i32, i32)) -> Option<&'a Chunk>,
     section_idx: usize,
@@ -50,6 +52,7 @@ fn expand_legacy_section<'a>(
         let ly = (i >> 8) as i32;
         *slot = u32::from(resolve_legacy_biome(
             zoom,
+            y_bounds,
             chunk,
             get_chunk,
             [base_x + lx, base_y + ly, base_z + lz],
@@ -68,6 +71,7 @@ struct ColumnPlan {
 /// still unmodified, so cross-section and cross-column edits never leak into neighbor expansions.
 fn plan_fillbiome<'a>(
     zoom: BiomeZoom,
+    y_bounds: (i32, i32),
     columns: &[(i32, i32)],
     get_chunk: &impl Fn((i32, i32)) -> Option<&'a Chunk>,
     region: BoundingBox,
@@ -93,7 +97,7 @@ fn plan_fillbiome<'a>(
                     let current = if is_block {
                         chunk.biome(x, y, z)
                     } else {
-                        resolve_legacy_biome(zoom, chunk, get_chunk, [x, y, z])
+                        resolve_legacy_biome(zoom, y_bounds, chunk, get_chunk, [x, y, z])
                     };
                     if current != target && filter.is_none_or(|matches| matches(current)) {
                         edits.push([x, y, z]);
@@ -119,7 +123,7 @@ fn plan_fillbiome<'a>(
                 let section_y = chunk.min_y() + section_idx as i32 * 16;
                 (
                     section_y,
-                    expand_legacy_section(zoom, chunk, get_chunk, section_idx),
+                    expand_legacy_section(zoom, y_bounds, chunk, get_chunk, section_idx),
                 )
             })
             .collect();
@@ -168,8 +172,10 @@ impl FillbiomeHost for Game<'_> {
             let match_id = filter
                 .as_ref()
                 .map(|matches| move |id: u16| matches(biomes.name(id)));
+            let y_bounds = (self.world.shape.min_y, self.world.shape.max_y() - 1);
             plan_fillbiome(
                 self.streaming.biome_zoom,
+                y_bounds,
                 columns,
                 &get_chunk,
                 region,
@@ -276,6 +282,7 @@ mod tests {
         let columns = [(0, 0), (1, 0)];
         let (total, plans) = plan_fillbiome(
             zoom,
+            (0, 31),
             &columns,
             &(|key| chunks.get(&key)),
             region,
@@ -321,6 +328,7 @@ mod tests {
         // is swamp, and leave the resolved change count accurate.
         let (recolored, _) = plan_fillbiome(
             zoom,
+            (0, 31),
             &[(0, 0)],
             &get_pre,
             BoundingBox::from_corners(boundary, boundary),
@@ -333,7 +341,36 @@ mod tests {
         let mut isolated = HashMap::new();
         isolated.insert((0, 0), quart_chunk(0, 0, plains));
         assert_eq!(
-            resolve_legacy_biome(zoom, &isolated[&(0, 0)], |key| isolated.get(&key), boundary),
+            resolve_legacy_biome(
+                zoom,
+                (0, 31),
+                &isolated[&(0, 0)],
+                |key| isolated.get(&key),
+                boundary
+            ),
+            plains
+        );
+
+        // Padded storage (e.g. End/Nether) must clamp legacy zoom to dimension bounds, not storage
+        // padding below min_y.
+        let mut padded = Chunk::with_layout(0, 0, ColumnLayout::new(-16, 48).unwrap());
+        for qy in 0..4 {
+            for qz in 0..4 {
+                for qx in 0..4 {
+                    padded.set_biome_cell(qx, qy, qz, swamp);
+                }
+            }
+        }
+        for qy in 4..12 {
+            for qz in 0..4 {
+                for qx in 0..4 {
+                    padded.set_biome_cell(qx, qy, qz, plains);
+                }
+            }
+        }
+        assert_eq!(zoom.quart_at_block(BlockPos::new(2, 0, 2))[1], -1);
+        assert_eq!(
+            resolve_legacy_biome(zoom, (0, 31), &padded, |_| Some(&padded), [2, 0, 2]),
             plains
         );
     }
