@@ -29,6 +29,14 @@ fn builtin_calls_and_containers_share_the_limit_on_a_small_stack() {
             assert_eq!(to_snbt(&parse_snbt(&text).unwrap()), "{flag:[1b]}");
             let error = parse_snbt(&format!("{{flag:[{}]}}", nested(511))).unwrap_err();
             assert_eq!(error.key(), "arguments.nbtpath.too_deep");
+
+            for (open, close) in [("[", "]"), ("{x:", "}")] {
+                let containers = |n| format!("{}1{}", open.repeat(n), close.repeat(n));
+                let text = containers(512);
+                assert_eq!(to_snbt(&parse_snbt(&text).unwrap()), text);
+                let error = parse_snbt(&containers(513)).unwrap_err();
+                assert_eq!(error.key(), "arguments.nbtpath.too_deep");
+            }
         })
         .unwrap()
         .join()
