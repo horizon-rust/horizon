@@ -360,7 +360,11 @@ impl Game<'_> {
                 .map_or(Cow::Borrowed(""), |p| Cow::Borrowed(p.entity_type())),
             Target::Stand(_) => Cow::Borrowed("minecraft:armor_stand"),
             Target::General(id) => self.general_row(id).map_or(Cow::Borrowed(""), |row| {
-                Cow::Borrowed(crate::game::general::general_type_catalog().key(row.type_slot))
+                Cow::Owned(
+                    crate::game::general::general_type_catalog()
+                        .key(row.type_slot)
+                        .to_owned(),
+                )
             }),
             Target::Frame(id) => {
                 if self.item_frames.iter().any(|f| f.id == id && f.glow) {
