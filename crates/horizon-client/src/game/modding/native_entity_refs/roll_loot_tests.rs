@@ -42,6 +42,16 @@ const SIFT: &str = r#"{"type":"minecraft:fishing","pools":[
 const SEQUENCE: &str = r#"{"type":"minecraft:fishing","random_sequence":"test:sift_sequence","pools":[
  {"rolls":{"type":"minecraft:uniform","min":1,"max":3},"entries":[{"type":"minecraft:item","name":"minecraft:flint"}]}]}"#;
 
+const OFFSET: &str = r#"{"pools":[
+ {"rolls":1,"condition":{"type":"minecraft:location_check","offsetY":1,
+  "predicate":{"block":{"blocks":"minecraft:stone"},"dimension":"minecraft:overworld",
+  "position":{"y":{"min":101.5,"max":101.5}}}},
+  "entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]},
+ {"rolls":1,"condition":{"type":"minecraft:location_check","offsetY":1,
+  "predicate":{"block":{"blocks":"minecraft:stone"},"dimension":"minecraft:the_nether"}},
+  "entries":[{"type":"minecraft:item","name":"minecraft:coal"}]}
+]}"#;
+
 const CONTEXT: &str = r#"{"pools":[
  {"rolls":1,"bonus_rolls":0.75,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
   "modifier":{"type":"minecraft:copy_components","source":"block_entity","include":["minecraft:custom_name"]}}]},
@@ -143,6 +153,7 @@ fn game<'a>(
     .unwrap();
     std::fs::write(tables.join("sift.json"), SIFT).unwrap();
     std::fs::write(tables.join("sequence.json"), SEQUENCE).unwrap();
+    std::fs::write(tables.join("offset.json"), OFFSET).unwrap();
     std::fs::write(tables.join("context.json"), CONTEXT).unwrap();
     std::fs::write(tables.join("small.json"), r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:ender_pearl","modifier":[{"type":"minecraft:set_components","components":{"minecraft:max_stack_size":8}},{"type":"minecraft:set_count","count":40}]}]}]}"#).unwrap();
     std::fs::write(
@@ -518,6 +529,35 @@ fn supplied_loot_parameters_are_independent_of_the_world_at_the_origin() {
 
 #[test]
 #[ignore = "daily"]
+fn offset_loot_location_checks_the_world_at_the_shifted_position() {
+    use crate::game::api_values::TryIntoApi;
+    let mut resources = None;
+    let (mut game, level) = game(&mut resources, "offset");
+    let stone = game.block_state_id("minecraft:stone").unwrap();
+    let dirt = game.block_state_id("minecraft:dirt").unwrap();
+    game.world.set(8, 101, 8, stone).unwrap();
+    let mut roll = LootRoll::new(ORIGIN);
+    roll.block_state = Some(dirt.try_into_api().unwrap());
+    let drops = level
+        .roll_loot_with(&mut game, "test:offset", &roll)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        drops.iter().map(|s| s.item().id(&game)).collect::<Vec<_>>(),
+        ["minecraft:diamond"]
+    );
+    // Neither the supplied state nor the origin's own block can satisfy the offset.
+    game.world.set(8, 100, 8, stone).unwrap();
+    game.world.set(8, 101, 8, dirt).unwrap();
+    roll.block_state = Some(stone.try_into_api().unwrap());
+    assert_eq!(
+        level.roll_loot_with(&mut game, "test:offset", &roll),
+        Ok(Some(Vec::new()))
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn invalid_loot_parameters_refuse_before_a_draw() {
     use crate::game::api_values::TryIntoApi;
     use horizon_client::containers::BlockEntity;
@@ -563,6 +603,14 @@ fn invalid_loot_parameters_refuse_before_a_draw() {
         level.roll_loot_with(&mut game, "test:sift", &roll),
         Ok(None)
     );
+    let sequence = "test:sift_sequence";
+    let seed = game.level.seed;
+    let next = game.rand_sequences.clone().get(sequence, seed).next_long();
+    assert_eq!(
+        level.roll_loot_with(&mut game, "test:sequence", &roll),
+        Ok(None)
+    );
+    assert_eq!(game.rand_sequences.get(sequence, seed).next_long(), next);
     roll.block_entity = None;
     roll.block_state = Some(BlockStateRecord::new(stone.block(), u16::MAX).into());
     assert_eq!(

@@ -98,6 +98,9 @@ fn queried_context_and_ability_reach_native_adapter() {
             modify_default_components: |_, _, _| {},
             loot_function: |_, _, _, _, _| {},
             loot_condition: |kind, _, ctx, holds, _| {
+                if kind == "test:without_entity" {
+                    *holds = ctx.entity.is_none();
+                }
                 if kind == "test:query" {
                     OBSERVED_CONTEXT.with(|v| {
                         *v.borrow_mut() =
@@ -119,6 +122,36 @@ fn queried_context_and_ability_reach_native_adapter() {
         })
         .is_ok()
     );
+    // A death or advancement table has THIS_ENTITY for vanilla predicates.
+    // Existing items-engine condition hooks still see the documented absence.
+    let rewards = data(vec![(
+        "test:reward",
+        json!({"pools":[{"rolls":1,"condition":{"type":"test:without_entity"},
+            "entries":[{"type":"minecraft:item","name":"minecraft:emerald"}]}]}),
+    )]);
+    let player = horizon_world::loot::LootEntity::new("minecraft:player");
+    let mut random = LegacyRandom::new(7);
+    for drops in [
+        rewards.loot_table_with_target(
+            "test:reward",
+            false,
+            None,
+            &player,
+            &|_, _| true,
+            &mut random,
+        ),
+        rewards.entity_drops_with_target(
+            "test:reward",
+            false,
+            None,
+            &player,
+            &|_, _| true,
+            &mut random,
+            false,
+        ),
+    ] {
+        assert_eq!(drops, [ItemStack::new("minecraft:emerald", 1)]);
+    }
     let stack = || {
         super::loot_of(&ItemStack {
             stack_id: horizon_core::provenance::StackId::NONE,
