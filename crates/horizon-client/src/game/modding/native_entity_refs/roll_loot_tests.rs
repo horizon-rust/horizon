@@ -319,6 +319,22 @@ fn a_table_with_a_random_sequence_draws_from_it_not_the_level() {
     let rolled = game
         .level_roll_loot(level, "test:sequence", ORIGIN, None, None)
         .unwrap();
+    let seed = game.level.seed;
+    let id = "test:sift_sequence";
+    // The uniform 1..3 provider takes one bounded draw. The pool has a single entry.
+    let mut expected = sequences.clone();
+    let expected = expected.get(id, seed);
+    let count = 1 + expected.next_int_bound(3).unwrap();
+    game.rand_sequences = sequences.clone();
+    let explicit = level
+        .roll_loot_with(&mut game, "test:sequence", &LootRoll::new(ORIGIN))
+        .unwrap()
+        .unwrap();
+    assert_eq!(explicit.len(), count as usize);
+    assert_eq!(
+        game.rand_sequences.get(id, seed).next_long(),
+        expected.next_long()
+    );
     assert_eq!(
         game.world.random.next_long(),
         LegacyRandom::new(7).next_long(),
@@ -462,6 +478,11 @@ fn supplied_loot_parameters_are_independent_of_the_world_at_the_origin() {
         .roll_loot_with(&mut game, "test:context", &roll)
         .unwrap()
         .unwrap();
+    // The explosion consumed the first float of java.util.Random(7).
+    assert_eq!(
+        game.world.random.next_int_bound(1 << 24).unwrap(),
+        10_712_884
+    );
     assert_eq!(
         drops.iter().map(|s| s.item().id(&game)).collect::<Vec<_>>(),
         [

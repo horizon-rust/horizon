@@ -251,7 +251,8 @@ pub struct LootRoll {
     pub origin: Option<[f64; 3]>,
     /// `TOOL` for tool predicates and enchantment bonuses.
     pub tool: Option<crate::ItemStack>,
-    /// `THIS_ENTITY` in the roll.
+    /// `THIS_ENTITY` for the table's vanilla predicates. The items engine's
+    /// `loot_condition` and `loot_function` hooks keep their usual empty entity field.
     pub entity: Option<crate::EntityRef>,
     /// `LootParams.Builder.withLuck` for bonus rolls and entry quality. Defaults to zero.
     pub luck: Option<f32>,

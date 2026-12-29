@@ -2,7 +2,7 @@
 //! the presence of THIS_ENTITY. The parameterized call captures the entity too.
 
 use crate::game::{Game, api_values::TryIntoEngine, commands::terrain_cmds::loot_location_block};
-use horizon_core::nbt::Tag;
+use horizon_core::{nbt::Tag, random::RandomSource};
 use horizon_items::items::{ItemStack, LootTableRoll};
 use horizon_world::loot::{LootEntity, LootPlace, with_native_loot_place};
 use mod_api::{LevelRef, LootBlockEntity, LootRoll, StackWriteError};
@@ -62,28 +62,16 @@ impl Game<'_> {
             Some(origin) => self.loot_place_at(origin, None),
             None => self.hit_place(None),
         };
-        let mut world = place.clone();
-        let at = roll.origin.map(|p| p.map(|x| x.floor() as i32));
-        if let (Some(pos), Some(block)) = (at, &world.block)
-            && let Some(tag) = self.loot_block_entity(pos, &block.name)
-        {
-            set_block_entity(&mut world, tag, self.mod_entity_components(pos));
-        }
         if let Some(source) = &roll.block_entity {
             match source {
                 LootBlockEntity::Loaded(handle) => {
                     let ((x, y, z), name) = self.native_block_entity_write_target(*handle)?;
                     let pos = [x, y, z];
-                    if Some(pos) == at {
-                        place.block_entity = Some(world.block_entity.clone()?);
-                        place.block_entity_components = world.block_entity_components.clone();
-                    } else {
-                        set_block_entity(
-                            &mut place,
-                            self.loot_block_entity(pos, &name)?,
-                            self.mod_entity_components(pos),
-                        );
-                    }
+                    set_block_entity(
+                        &mut place,
+                        self.loot_block_entity(pos, &name)?,
+                        self.mod_entity_components(pos),
+                    );
                 }
                 LootBlockEntity::Saved(data) => {
                     if data
@@ -100,7 +88,6 @@ impl Game<'_> {
         self.roll_level_table(
             table,
             place,
-            &world,
             LootTableRoll {
                 held: tool,
                 this: entity.as_ref().map(|e| (e, &matcher as &_)),
@@ -112,46 +99,99 @@ impl Game<'_> {
         )
     }
 
-    /// Keep the table's random sequence, stack splitter, global modifiers and
-    /// exploration-map search identical for both entry points.
+    /// The roll's predicates borrow the level for reads. Lend the roll its
+    /// random source and return it with exactly the draws the table consumed.
     fn roll_level_table(
         &mut self,
         table: &str,
         place: LootPlace,
-        world: &LootPlace,
         roll: LootTableRoll<'_>,
     ) -> Option<Vec<ItemStack>> {
         let origin = place.origin;
-        let items = world_items!(self);
-        let chunks = &self.world.chunks;
-        let registry = self.pack.assets.registry;
-        let location = |condition: &serde_json::Value| {
-            if let Some(pos) = origin
-                && let Some(matches) = loot_location_block(
-                    condition,
-                    pos.map(|x| x.floor() as i32),
-                    chunks,
-                    registry,
-                    items,
-                )
-            {
-                return Some(matches);
-            }
-            Some(items.matches_loot_location(condition, world))
-        };
-        let roll = LootTableRoll {
-            location: Some(&location),
-            ..roll
-        };
-        let mut drops = with_native_loot_place(place, || match items.loot_sequence(table) {
-            Some(sequence) => {
-                let random = self.rand_sequences.get(&sequence, self.level.seed);
-                items.roll_loot_table_with(table, roll, random)
-            }
-            None => items.roll_loot_table_with(table, roll, &mut self.world.random),
-        })?;
+        let mut drops =
+            with_native_loot_place(place, || match self.items().loot_sequence(table) {
+                Some(sequence) => {
+                    let mut random = self.rand_sequences.lend(&sequence, self.level.seed);
+                    let drops = self.roll_table_at(table, origin, roll, &mut random);
+                    self.rand_sequences.give_back(sequence, random);
+                    drops
+                }
+                None => {
+                    let mut random = self.world.random.clone();
+                    let drops = self.roll_table_at(table, origin, roll, &mut random);
+                    self.world.random = random;
+                    drops
+                }
+            })?;
         self.search_drop_maps(&mut drops, origin, false);
         Some(drops)
+    }
+
+    fn roll_table_at(
+        &self,
+        table: &str,
+        origin: Option<[f64; 3]>,
+        roll: LootTableRoll<'_>,
+        random: &mut impl RandomSource,
+    ) -> Option<Vec<ItemStack>> {
+        let location = |condition: &serde_json::Value| self.roll_location_check(origin, condition);
+        self.items().roll_loot_table_with(
+            table,
+            LootTableRoll {
+                location: Some(&location),
+                ..roll
+            },
+            random,
+        )
+    }
+
+    /// `LocationCheck.test` applies the whole predicate at ORIGIN + offset.
+    /// The level provides the block entity there, independent of BLOCK_ENTITY.
+    fn roll_location_check(
+        &self,
+        origin: Option<[f64; 3]>,
+        condition: &serde_json::Value,
+    ) -> Option<bool> {
+        let Some(origin) = origin else {
+            return Some(false);
+        };
+        let offset =
+            ["offsetX", "offsetY", "offsetZ"].map(|axis| condition[axis].as_i64().unwrap_or(0));
+        let predicate = &condition["predicate"];
+        let block = &predicate["block"];
+        let components = block["components"]
+            .as_object()
+            .is_some_and(|c| !c.is_empty());
+        let needs_entity = components || !block["nbt"].is_null();
+        if offset == [0; 3] && !needs_entity {
+            // The roll already captured the other level facts at the origin.
+            return None;
+        }
+        if let Some(matches) = loot_location_block(
+            condition,
+            origin.map(|x| x.floor() as i32),
+            &self.world.chunks,
+            self.pack.assets.registry,
+            self.items(),
+        ) {
+            return Some(matches);
+        }
+        let at = std::array::from_fn(|i| origin[i] + offset[i] as f64);
+        let mut place = self.loot_place_at(at, None);
+        let pos = at.map(|x| x.floor() as i32);
+        if needs_entity
+            && let Some(state) = &place.block
+            && let Some(tag) = self.loot_block_entity(pos, &state.name)
+        {
+            if components {
+                set_block_entity(&mut place, tag, self.mod_entity_components(pos));
+            } else {
+                place.block_entity = Some(tag);
+            }
+        }
+        // The captured place already includes the offset.
+        let here = serde_json::json!({"predicate": predicate});
+        Some(self.items().matches_loot_location(&here, &place))
     }
 }
 
