@@ -142,8 +142,7 @@ pub(crate) fn is_software(kind: wgpu::DeviceType) -> bool {
 /// `HORIZON_SOFTWARE_AS_CARD=1` it runs there too, slowly: a tuned build's recording
 /// (`tools/tuned_build.py`) must play it, on machines without a card.
 pub(crate) fn spares_software(info: &wgpu::AdapterInfo) -> bool {
-    is_software(info.device_type)
-        && std::env::var("HORIZON_SOFTWARE_AS_CARD").as_deref() != Ok("1")
+    is_software(info.device_type) && std::env::var("HORIZON_SOFTWARE_AS_CARD").as_deref() != Ok("1")
 }
 /// A device and what it came from.
 pub(crate) struct Opened {
