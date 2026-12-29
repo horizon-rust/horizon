@@ -587,7 +587,7 @@ impl Launcher {
     pub(crate) fn go(&mut self, page: Page) {
         // The CLI or another window may have changed the accounts: read them again (a small
         // file, once a switch).
-        self.accounts = Accounts::load();
+        self.replace_accounts(Accounts::load());
         // Each check reads the keychain (a prompt on macOS): page switches check every account
         // at most once a minute, and an account added meanwhile at once.
         if self

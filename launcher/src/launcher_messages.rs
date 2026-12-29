@@ -30,7 +30,7 @@ impl Launcher {
             if reconcile_profile {
                 let saved = Accounts::load();
                 if saved != self.accounts {
-                    self.accounts = saved;
+                    self.replace_accounts(saved);
                     self.load_profile_heads();
                 }
             }
@@ -151,7 +151,7 @@ impl Launcher {
                     self.retry_pending_recheck();
                     match result {
                         Ok(owns) => {
-                            self.accounts = Accounts::load();
+                            self.replace_accounts(Accounts::load());
                             self.auth_status.remove(&uuid);
                             #[cfg(target_os = "linux")]
                             self.clear_storage_note(&uuid);
@@ -235,7 +235,7 @@ impl Launcher {
                     if let Some(owner) = owner {
                         self.owner = Some(owner);
                         self.owner_screen_open |= !owner;
-                        self.accounts = Accounts::load();
+                        self.replace_accounts(Accounts::load());
                     }
                     self.client_error = notice;
                     self.client_vars = vars;
@@ -913,7 +913,7 @@ impl Launcher {
                     #[cfg(target_os = "linux")]
                     self.clear_storage_note(&account.uuid);
                     self.sign_in_target = None;
-                    self.accounts = Accounts::load();
+                    self.replace_accounts(Accounts::load());
                     self.load_profile_heads();
                     self.load_auth_statuses(false);
                     // Sign-in refuses accounts that don't own the game.
