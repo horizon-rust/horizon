@@ -1572,7 +1572,7 @@ impl Game<'_> {
         }
         self.world.mark_dirty((front.0 >> 4, front.2 >> 4));
         let (id, kind, yaw) = (boat.id, boat.entity_type(), boat.yaw);
-        self.boats.push(boat);
+        self.add_placed_boat(boat);
         // BoatDispenseItemBehavior: createDefaultStackConfig with no user,
         // then setYRot(direction.toYRot()).
         self.apply_item_stack_config(super::commands::Target::Boat(id), &kind, &stack, false);

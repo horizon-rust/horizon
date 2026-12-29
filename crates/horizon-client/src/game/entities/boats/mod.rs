@@ -1338,6 +1338,14 @@ impl Game<'_> {
             });
         }
     }
+    /// Player and dispenser placements both register the constructor UUID
+    /// before the stack's entity data is applied to the live boat.
+    pub(super) fn add_placed_boat(&mut self, mut boat: Boat) {
+        let uuid = horizon_client::save::insecure_uuid(&mut boat.random);
+        self.persist.uuids.insert(boat.id, uuid);
+        self.boats.push(boat);
+    }
+
     /// `BoatItem.use`: aim at a block or the water surface.
     pub(super) fn place_boat(&mut self, stack: &ItemStack) -> bool {
         let Some(boat) = self.boat_to_place(stack) else {
@@ -1350,7 +1358,7 @@ impl Game<'_> {
         );
         self.world.mark_dirty(key);
         let (id, kind, yaw) = (boat.id, boat.entity_type(), boat.yaw);
-        self.boats.push(boat);
+        self.add_placed_boat(boat);
         self.apply_item_stack_config(super::commands::Target::Boat(id), &kind, stack, true);
         // BoatItem.use: setYRot(player.getYRot()) after the stack's config.
         self.set_boat_yaw(id, yaw);
