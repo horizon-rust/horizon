@@ -899,6 +899,40 @@ mod tests {
     };
 
     #[test]
+    #[ignore = "daily"]
+    fn fluid_placement_predicts_the_source_above_the_clicked_floor() {
+        use crate::game::native_entity_refs::tests::with_client_game;
+        use crate::game::remote::tests::{connect_menu_test, spawn_menu_test};
+
+        with_client_game(|game| {
+            let _connection = connect_menu_test(game);
+            spawn_menu_test(game);
+            game.streaming
+                .insert_remote(&mut game.world, Chunk::empty(0, 0));
+            let registry = game.pack.assets.registry;
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let water = registry.default_state("minecraft:water").unwrap();
+            let pad = registry.default_state("minecraft:lily_pad").unwrap();
+            game.world.set(0, 62, 0, stone).unwrap();
+            game.world.set(0, 63, 0, water).unwrap();
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 0.5)).unwrap());
+            game.yaw = 0.0;
+            game.pitch = 90.0;
+            *game.held_mut() = Some(ItemStack::new("minecraft:lily_pad", 2));
+            assert_eq!(game.pick().unwrap().pos, [0, 62, 0]);
+            assert!(
+                !game.remote_use_block(Hand::Main),
+                "the click reaches UseItem"
+            );
+            assert_eq!(game.world.block(0, 64, 0), game.world.air);
+            assert!(game.remote_use_item(Hand::Main));
+            assert_eq!(game.world.block(0, 63, 0), water);
+            assert_eq!(game.world.block(0, 64, 0), pad);
+            assert_eq!(game.held().unwrap().count, 1);
+        });
+    }
+
+    #[test]
     fn dry_level_forwards_mod_placement_and_survival_rules() {
         const MOD_DEFAULT: BlockStateId = BlockStateId(10);
         const MOD_ROTATED: BlockStateId = BlockStateId(11);
