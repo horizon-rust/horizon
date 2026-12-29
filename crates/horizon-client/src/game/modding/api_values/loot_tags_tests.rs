@@ -136,7 +136,11 @@ fn loot_lookups_use_only_successfully_bound_tags() {
     super::super::prepare_stack_boundary_tests();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(root.join("items.json"), r#"{"minecraft:stick":{}}"#).unwrap();
+    std::fs::write(
+        root.join("items.json"),
+        r#"{"minecraft:stick":{},"minecraft:dirt":{}}"#,
+    )
+    .unwrap();
     std::fs::write(
         root.join("command-registries.json"),
         r#"{"by_registry":{"minecraft:block":{"ids":[]},"minecraft:fluid":{"ids":[]}}}"#,
@@ -158,10 +162,23 @@ fn loot_lookups_use_only_successfully_bound_tags() {
             std::fs::write(tags.join(format!("{name}.json")), json).unwrap();
         }
     }
+    std::fs::write(
+        root.join("data/demo/tags/item/ordered.json"),
+        r##"{"values":["minecraft:stick","#demo:empty","minecraft:dirt","minecraft:stick"]}"##,
+    )
+    .unwrap();
     let defaults = horizon_world::item_defaults::read(root).unwrap();
     let data = engine::LootData::load(root, &engine::PackOverlay::NONE, &defaults).unwrap();
     let tags = crate::game::loot_tags::LootTags(&data);
     let id = |name| mod_api::Identifier::parse(name).unwrap();
+    let ordered = tags.key(&id("demo:ordered")).unwrap();
+    assert_eq!(
+        tags.lookup_items(ordered),
+        ItemTagLookup::Members(vec![
+            mod_api::__private::item_key("minecraft:stick").unwrap(),
+            mod_api::__private::item_key("minecraft:dirt").unwrap(),
+        ])
+    );
     for name in ["demo:bad", "demo:parent", "demo:cycle", "demo:never"] {
         let key = tags.key(&id(name)).unwrap();
         assert_eq!(tags.lookup_items(key), ItemTagLookup::Missing);

@@ -89,9 +89,8 @@ impl Game<'_> {
         let items = self
             .remote
             .as_ref()
-            .filter(|_| self.integrated.is_some())
+            .filter(|r| self.integrated.is_some() && r.has_item_tags)
             .and_then(|r| r.tags.as_ref())
-            .filter(|tags| tags.has_tag_registry(horizon_client::items::TagRegistry::Item))
             .unwrap_or_else(|| self.items());
         self.item_enchantments().is_supported_item(items, id, item)
     }

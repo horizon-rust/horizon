@@ -35,14 +35,15 @@ fn lookup<K, R>(
     members: fn(Vec<K>) -> R,
 ) -> Option<R> {
     let source = source?;
-    mod_api::__private::with_tag_name(tag, |name| match source.bound_tag(registry, name?) {
-        BoundTag::Unavailable => None,
-        BoundTag::Missing => Some(missing),
-        BoundTag::Members(ids) => ids
-            .iter()
-            .map(|id| key(id))
-            .collect::<Option<_>>()
-            .map(members),
+    mod_api::__private::with_tag_name(tag, |name| {
+        let resolve = |id: &String| key(id);
+        let keys: Option<Vec<K>> = match source.bound_tag(registry, name?) {
+            BoundTag::Unavailable => return None,
+            BoundTag::Missing => return Some(missing),
+            BoundTag::Members(ids) => ids.iter().map(resolve).collect(),
+            BoundTag::Layer(layer) => layer.bound_ids().map(resolve).collect(),
+        };
+        keys.map(members)
     })
 }
 

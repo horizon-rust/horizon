@@ -6,8 +6,10 @@ pub enum BoundTag<'a> {
     Unavailable,
     /// The registry was bound without this name.
     Missing,
-    /// Successfully bound, even if the list is empty.
+    /// Ordered IDs in an item table, possibly empty.
     Members(&'a [String]),
+    /// A loot tag flattened to direct, deduplicated IDs by the binder.
+    Layer(&'a TagLayers),
 }
 
 /// Authoritative tag reads without a game or registry borrow.
@@ -52,8 +54,7 @@ impl LootTags for super::LootData {
         let Some(tags) = self.tags.get(registry) else {
             return BoundTag::Unavailable;
         };
-        tags.get(tag)
-            .map_or(BoundTag::Missing, |ids| BoundTag::Members(ids))
+        tags.get(tag).map_or(BoundTag::Missing, BoundTag::Layer)
     }
     fn contains(&self, registry: &str, tag: &str, id: &str) -> bool {
         self.in_tag(registry, tag, id)
@@ -77,10 +78,18 @@ impl LootTags for super::LootData {
     }
 }
 
+use crate::tag_layers::TagLayers;
 use std::collections::{HashMap, HashSet};
 
-/// Keep the binder's ordered lists directly, without rebuilding declaration layers.
-pub(super) type Bound = HashMap<&'static str, HashMap<String, Vec<String>>>;
+/// The loot snapshot keeps one normalized layer per successful tag. Only
+/// direct entries remain, so lookups never walk the dependency graph again.
+pub(super) type Bound = HashMap<&'static str, HashMap<String, TagLayers>>;
+
+fn bound_layers(tags: HashMap<String, Vec<String>>) -> HashMap<String, TagLayers> {
+    tags.into_iter()
+        .map(|(name, members)| (name, TagLayers::bound(members)))
+        .collect()
+}
 
 pub(super) fn members<'a>(
     tags: &'a Bound,
@@ -90,7 +99,7 @@ pub(super) fn members<'a>(
     tags.get(registry)
         .and_then(|tags| tags.get(name))
         .into_iter()
-        .flatten()
+        .flat_map(TagLayers::bound_ids)
 }
 
 /// Bind once before walking holder sets, so predicate reads, tag entries,
@@ -178,7 +187,7 @@ pub(super) fn bind(
                 frozen.is_none_or(|names| names.contains(id))
             }
         })?;
-        bound.insert(kind, tags);
+        bound.insert(kind, bound_layers(tags));
     }
     Ok((bound, ids.into_keys().collect()))
 }
@@ -186,11 +195,10 @@ pub(super) fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tag_layers::TagLayers;
     use serde_json::json;
 
     fn resolved(tags: HashMap<String, TagLayers>) -> Bound {
-        HashMap::from([("item", TagLayers::resolve_all(tags, |_| true))])
+        HashMap::from([("item", bound_layers(TagLayers::resolve_all(tags, |_| true)))])
     }
 
     fn layers(values: Vec<serde_json::Value>) -> TagLayers {

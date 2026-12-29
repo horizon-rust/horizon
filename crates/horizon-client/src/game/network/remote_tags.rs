@@ -115,6 +115,7 @@ impl Game<'_> {
         };
         if r.registries.tags.is_empty() {
             r.tags = None;
+            r.has_item_tags = false;
             self.refresh_recipe_property_context();
             self.resolve_enchantment_answers();
             self.resolve_enchant_particles();
@@ -201,6 +202,7 @@ impl Game<'_> {
         };
         self.install_parts(parts);
         if let Some(r) = self.remote.as_mut() {
+            r.has_item_tags = items.has_tag_registry(TagRegistry::Item);
             r.tags = Some(items);
         }
         self.refresh_recipe_property_context();
@@ -606,6 +608,7 @@ mod tests {
                     game.handle_packet(C::UpdateTags(tags)).unwrap();
                     assert_eq!(current_phase(), ModPhase::World);
                     assert_eq!(notices.lock().unwrap().len(), i + 1);
+                    assert_eq!(game.remote.as_ref().unwrap().has_item_tags, i != 0);
                     // An omitted registry is unavailable until first supplied. A bound empty
                     // tag and an explicitly empty registry have different lookup results.
                     match i {
