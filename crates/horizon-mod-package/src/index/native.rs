@@ -2,7 +2,7 @@
 use super::Facts;
 use std::{collections::BTreeMap, io::Read, path::Path};
 
-/// Repository for exact-build SDK prereleases tagged `prebuilt-<commit>` (arismoko/horizon#589).
+/// Repository for exact-build SDK prereleases tagged `sdk-<commit>` (arismoko/horizon#589).
 pub const PREBUILT_REPO: &str = "horizon-rust/horizon";
 
 /// Every prebuilt archive's name starts with this. The `v<N>` is the package layout the launcher
