@@ -181,9 +181,10 @@ pub(super) fn refresh_sleeping_position(m: &mut Mob, w: &MobWorld) {
 }
 /// Whether the block at `p` is an `AbstractBedBlock`: what a sleeper lies in, whatever its id.
 pub(super) fn is_bed(w: &MobWorld, p: [i32; 3]) -> bool {
-    w.facts
-        .get(w.world.block(p[0], p[1], p[2]))
-        .has_class("AbstractBedBlock")
+    is_bed_state(w, w.world.block(p[0], p[1], p[2]))
+}
+fn is_bed_state(w: &MobWorld, state: horizon_world::registry::BlockStateId) -> bool {
+    w.facts.get(state).has_class("AbstractBedBlock")
 }
 /// `LivingEntity.stopSleeping`: the bed is no longer `occupied`, and the
 /// sleeper stands at `AbstractBedBlock.findStandUpPosition` for its yaw,
