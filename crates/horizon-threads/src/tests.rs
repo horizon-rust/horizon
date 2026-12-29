@@ -404,11 +404,12 @@ const KEPT_PAGES_CHILD: &str = "HORIZON_TEST_KEPT_PAGES_CHILD";
 /// own: the resident memory, the allocator's option and the release helpers are the process's.
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "daily"]
 fn kept_pages_go_back() {
     const MIB: usize = 1 << 20;
     if std::env::var_os(KEPT_PAGES_CHILD).is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::kept_pages_go_back", "--test-threads=1"])
+            .args(["--exact", "tests::kept_pages_go_back", "--include-ignored"])
             .env(KEPT_PAGES_CHILD, "1")
             .status()
             .unwrap();
