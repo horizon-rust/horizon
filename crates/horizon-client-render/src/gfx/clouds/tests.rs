@@ -250,9 +250,10 @@ fn indirect_clouds_match_submitted_rings_and_pixels() {
         assert_eq!(bytemuck::cast_slice::<u8, u32>(args), &[6, count, 0, 0, 0]);
         let (expected, actual) = streams.split_at(bytes as usize);
         let mismatch = expected
-            .chunks_exact(4)
-            .zip(actual.chunks_exact(4))
-            .position(|(a, b)| a != b);
+            .iter()
+            .zip(actual)
+            .position(|(a, b)| a != b)
+            .map(|byte| byte / 4);
         assert_eq!(mismatch, None, "instance differs at {x},{y}, fast={fast}");
         let (expected, actual) = pixels.split_at(PIXELS as usize);
         assert_eq!(expected.iter().any(|&v| v != 0), count != 0);
