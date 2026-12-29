@@ -643,8 +643,12 @@ pub trait LivingBackendMut {
     /// own effects run. Stale `direct` and `causing` handles count as absent. A mod's own effect
     /// kinds (`enchant_effect_v2`) are asked only when `causing` is a player.
     ///
+    /// The hit is direct when `direct` and `causing` are the same entity (`DamageSource.isDirect`);
+    /// vanilla's Fire Aspect asks for that.
+    ///
     /// The victim must be a mob: false for a player, an armor stand and the dragon, whose
-    /// effects run only with a real hit, and for a stale handle or an unknown damage type.
+    /// effects run only with a real hit, and for a stale handle or an unknown damage type. False
+    /// too when `causing` is an armor stand or a player in another level.
     #[access(WorldOnly)]
     fn living_post_attack_effects(
         &mut self,

@@ -37,13 +37,14 @@ beam, a weapon that hits several mobs) runs them with `victim.post_attack_effect
 call has answered true:
 
 ```rust,ignore
-if beam_target.hurt(host, "minecraft:magic", 6.0, None, Some(caster)) == Some(true) {
+if victim.entity().hurt(host, "minecraft:magic", 6.0, None, Some(caster)) == Some(true) {
     victim.post_attack_effects(host, "minecraft:magic", None, Some(caster), Some(staff))?;
 }
 ```
 
 Thorns on the victim's armor runs first, then the weapon's Fire Aspect, Bane of Arthropods and
-data pack effects, each if its requirements accept this damage (vanilla's Fire Aspect asks for a
-direct hit). `None` for the weapon uses what the causing entity holds. The call deals no damage
+data pack effects, each if its requirements accept this damage. Vanilla's Fire Aspect asks for a
+direct hit, where the direct and the causing entity are the same one, so this beam sets nothing on
+fire. `None` for the weapon uses what the causing entity holds. The call deals no damage
 or knockback of its own. It answers false for a victim that isn't a mob: a player's effects run
 only with a real hit. Custom effect kinds are asked only when a player is the cause.

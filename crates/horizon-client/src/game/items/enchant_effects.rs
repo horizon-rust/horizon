@@ -821,6 +821,29 @@ impl Game<'_> {
         damage_type: &str,
         bursts: bool,
     ) {
+        self.item_post_attack_from(
+            stack,
+            victim,
+            attacker,
+            Some(direct),
+            None,
+            damage_type,
+            bursts,
+        );
+    }
+    /// [`Self::item_post_attack`] with `DamageSource.isDirect` in `is_direct`, for a caller that
+    /// knows the entities themselves and may have no direct one. None compares the types.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game) fn item_post_attack_from(
+        &mut self,
+        stack: &ItemStack,
+        victim: Who,
+        attacker: Option<Who>,
+        direct: Option<&str>,
+        is_direct: Option<bool>,
+        damage_type: &str,
+        bursts: bool,
+    ) {
         let Who::Mob(victim_id) = victim else {
             return;
         };
@@ -849,23 +872,24 @@ impl Game<'_> {
                 })
                 // An owner that no longer resolves: the direct entity is
                 // the causing one, as for an ownerless trident below.
-                .or_else(|| Some(direct.to_owned())),
+                .or_else(|| direct.map(str::to_owned)),
             // No resolved attacker: vanilla builds the source with the
             // direct entity as its own causing entity, so it is direct.
-            None => Some(direct.to_owned()),
+            None => direct.map(str::to_owned),
         };
+        let is_direct = is_direct.unwrap_or_else(|| attacker_kind.as_deref() == direct);
         let direct_motion = self
             .player
             .as_ref()
-            .filter(|_| direct == "minecraft:player")
+            .filter(|_| direct == Some("minecraft:player"))
             .map(|p| (p.fall_distance, p.fall_flying || p.flying));
         let ctx = EffectContext {
             place: Some(&place),
             direct_motion,
             this: Some(&kind),
             attacker: attacker_kind.as_deref(),
-            direct_attacker: Some(direct),
-            is_direct: attacker_kind.as_deref() == Some(direct),
+            direct_attacker: direct,
+            is_direct,
             damage_type: Some(damage_type),
             items: Some(world_items!(self)),
             // `Enchantment.damageContext`: ORIGIN is the victim's position.
@@ -920,7 +944,14 @@ impl Game<'_> {
                 .mobs
                 .get(mob)
                 .map(|m| [m.position.x, m.position.y, m.position.z]);
-            self.post_attack_bursts(stack, &kind, origin, attacker_kind.as_deref(), direct);
+            self.post_attack_bursts_from(
+                stack,
+                &kind,
+                origin,
+                attacker_kind.as_deref(),
+                direct,
+                is_direct,
+            );
         }
     }
     /// `EnchantmentHelper.doPostAttackEffectsWithItemSource`'s attacker loop
@@ -1559,6 +1590,19 @@ impl Game<'_> {
         attacker: Option<&str>,
         direct: &str,
     ) {
+        let is_direct = attacker == Some(direct);
+        self.post_attack_bursts_from(held, victim, origin, attacker, Some(direct), is_direct);
+    }
+    /// [`Self::post_attack_bursts`] for a hit whose directness is already known.
+    fn post_attack_bursts_from(
+        &mut self,
+        held: &ItemStack,
+        victim: &str,
+        origin: Option<[f64; 3]>,
+        attacker: Option<&str>,
+        direct: Option<&str>,
+        is_direct: bool,
+    ) {
         let Some(p) = self.player.as_ref() else {
             return;
         };
@@ -1568,8 +1612,8 @@ impl Game<'_> {
         let ctx = EffectContext {
             this: Some(victim),
             attacker,
-            direct_attacker: Some(direct),
-            is_direct: attacker.is_some_and(|a| a == direct),
+            direct_attacker: direct,
+            is_direct,
             items: Some(world_items!(self)),
             direct_motion: Some(motion),
             // `Enchantment.damageContext`: ORIGIN is the victim's position.
@@ -1883,6 +1927,19 @@ impl Game<'_> {
         direct: Option<&str>,
         damage_type: Option<&str>,
     ) {
+        self.mob_post_attack_from(target, attacker, direct, None, damage_type);
+    }
+    /// [`Self::mob_post_attack`] with `DamageSource.isDirect` in `is_direct`, for a caller that
+    /// knows the entities themselves: a None `direct` is then no direct entity. With None here
+    /// it is the attacker, and the types are compared.
+    pub(in crate::game) fn mob_post_attack_from(
+        &mut self,
+        target: u32,
+        attacker: Option<Who>,
+        direct: Option<&str>,
+        is_direct: Option<bool>,
+        damage_type: Option<&str>,
+    ) {
         let attacker_kind = match attacker {
             Some(Who::Player) => self.player.as_ref().map(|_| "minecraft:player".to_owned()),
             Some(Who::Mob(id)) => self
@@ -1898,7 +1955,14 @@ impl Game<'_> {
             None => None,
         };
         let attacker = attacker.filter(|_| attacker_kind.is_some());
-        let direct = direct.or(attacker_kind.as_deref());
+        let (direct, is_direct) = match is_direct {
+            Some(is_direct) => (direct, is_direct),
+            None => {
+                let direct = direct.or(attacker_kind.as_deref());
+                let same = direct.is_some() && direct == attacker_kind.as_deref();
+                (direct, same)
+            }
+        };
         use horizon_client::mobs::finalize as f;
         let Some(m) = self.mobs.iter().find(|m| m.id == target) else {
             return;
@@ -1946,7 +2010,7 @@ impl Game<'_> {
                     this: Some(&kind),
                     attacker: attacker_kind.as_deref(),
                     direct_attacker: direct,
-                    is_direct: direct.is_some() && direct == attacker_kind.as_deref(),
+                    is_direct,
                     damage_type,
                     items: Some(world_items!(self)),
                     origin,

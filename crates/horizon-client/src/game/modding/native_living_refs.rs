@@ -821,39 +821,60 @@ impl Game<'_> {
         if self.health_resources.damage.id(damage_type).is_none() {
             return false;
         }
-        let causing = causing.and_then(|e| self.native_entity_target(e));
+        let cause = causing.and_then(|e| self.native_entity_target(e));
+        match cause {
+            Some(Target::Stand(_)) => return false,
+            // `for_player` runs in the guest's level, where the victim isn't.
+            Some(Target::Guest(conn))
+                if self.lan_acting != Some(conn)
+                    && self
+                        .lan
+                        .as_ref()
+                        .and_then(|lan| lan.hub.guest(conn))
+                        .is_none_or(|guest| guest.dimension != self.dim.id()) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        let direct = direct.and_then(|e| self.native_entity_target(e));
+        // `DamageSource.isDirect`: the same entity, not one of the same type.
+        let is_direct = Some(direct == cause);
         let direct = direct
-            .and_then(|e| self.native_entity_target(e))
-            .or(causing)
             .and_then(|t| self.native_entity_kind_key(t))
             .and_then(mod_api::__private::entity_type_key_id);
-        let run = |game: &mut Self, attacker: Option<Who>, weapon: Option<ItemStack>| {
-            game.mob_post_attack(id, attacker, direct.as_deref(), Some(damage_type));
-            if let (Some(_), Some(weapon), Some(direct)) = (attacker, weapon, &direct) {
+        let direct = direct.as_deref();
+        // `LivingEntity.getWeaponItem`: the main hand, also while the other one is used.
+        let weapon = weapon.or_else(|| {
+            let holder = self.living(causing?)?;
+            self.living_equipment(holder, EquipmentSlot::MainHand)
+        });
+        let run = |game: &mut Self, attacker: Option<Who>| {
+            game.mob_post_attack_from(id, attacker, direct, is_direct, Some(damage_type));
+            if let (Some(_), Some(weapon)) = (attacker, &weapon) {
                 let player = attacker == Some(Who::Player);
-                game.item_post_attack(&weapon, Who::Mob(id), attacker, direct, damage_type, player);
+                let victim = Who::Mob(id);
+                game.item_post_attack_from(
+                    weapon,
+                    victim,
+                    attacker,
+                    direct,
+                    is_direct,
+                    damage_type,
+                    player,
+                );
             }
         };
-        match causing {
+        match cause {
             Some(player @ (Target::Player | Target::Guest(_))) => self
-                .for_player(player, |game| {
-                    let weapon = weapon.or_else(|| game.held().cloned());
-                    run(game, Some(Who::Player), weapon);
-                })
+                .for_player(player, |game| run(game, Some(Who::Player)))
                 .is_some(),
             Some(Target::Mob(attacker) | Target::Dragon(attacker)) => {
-                let weapon = weapon.or_else(|| {
-                    let mob = self.mobs.iter().find(|m| m.id == attacker)?;
-                    horizon_client::mobs::finalize::item_stack(
-                        mob,
-                        horizon_items::equipment::MAINHAND,
-                    )
-                });
-                run(self, Some(Who::Mob(attacker)), weapon);
+                run(self, Some(Who::Mob(attacker)));
                 true
             }
             _ => {
-                run(self, None, None);
+                run(self, None);
                 true
             }
         }
@@ -2412,18 +2433,28 @@ mod tests {
     #[ignore = "daily"]
     fn post_attack_effects_come_from_the_named_weapon_or_the_attackers_hand() {
         super::super::native_entity_refs::tests::with_game(|game| {
-            let [zombie, skeleton] = ["minecraft:zombie", "minecraft:skeleton"]
-                .map(|kind| super::spawn_test_mob(game, kind, [2.5, 64.0, 2.5]));
+            let [zombie, skeleton, other] = [
+                "minecraft:zombie",
+                "minecraft:skeleton",
+                "minecraft:skeleton",
+            ]
+            .map(|kind| super::spawn_test_mob(game, kind, [2.5, 64.0, 2.5]));
             let burning = || {
                 let mut sword = ItemStack::new("minecraft:iron_sword", 1);
                 sword.data_mut().enchantments = vec![("minecraft:fire_aspect".into(), 2)];
                 Some(sword)
             };
-            let hit = |game: &mut super::Game<'_>, causing: Option<u32>, weapon, held| {
-                let attacker = game.living(game.entity(skeleton).unwrap()).unwrap();
+            let skeleton_id = skeleton;
+            let hit = |game: &mut super::Game<'_>,
+                       direct: Option<u32>,
+                       causing: Option<u32>,
+                       weapon,
+                       held| {
+                let attacker = game.living(game.entity(skeleton_id).unwrap()).unwrap();
                 assert!(game.living_set_equipment(attacker, EquipmentSlot::MainHand, held));
                 let victim = game.living(game.entity(zombie).unwrap()).unwrap();
-                let causing = causing.map(|id| game.entity(id).unwrap());
+                let [direct, causing] =
+                    [direct, causing].map(|id| id.map(|id| game.entity(id).unwrap()));
                 let mob = |game: &super::Game<'_>| {
                     let mob = game.mobs.iter().find(|m| m.id == zombie).unwrap();
                     (mob.fire_ticks, mob.health)
@@ -2437,7 +2468,7 @@ mod tests {
                 assert!(game.living_post_attack_effects(
                     victim,
                     "minecraft:mob_attack",
-                    causing,
+                    direct,
                     causing,
                     weapon
                 ));
@@ -2445,10 +2476,14 @@ mod tests {
                 mob(game).0
             };
             // fire_aspect.json: 4 seconds a level.
-            assert_eq!(hit(game, Some(skeleton), burning(), None), 160);
-            assert_eq!(hit(game, Some(skeleton), None, burning()), 160);
-            assert_eq!(hit(game, Some(skeleton), None, None), 0);
-            assert_eq!(hit(game, None, burning(), None), 0);
+            let skeleton = Some(skeleton);
+            assert_eq!(hit(game, skeleton, skeleton, burning(), None), 160);
+            assert_eq!(hit(game, skeleton, skeleton, None, burning()), 160);
+            assert_eq!(hit(game, skeleton, skeleton, None, None), 0);
+            assert_eq!(hit(game, None, None, burning(), None), 0);
+            // Fire Aspect asks for a direct hit: not a beam, nor what another skeleton dealt.
+            assert_eq!(hit(game, None, skeleton, burning(), None), 0);
+            assert_eq!(hit(game, Some(other), skeleton, burning(), None), 0);
             let victim = game.living(game.entity(zombie).unwrap()).unwrap();
             assert!(!game.living_post_attack_effects(victim, "demo:unknown", None, None, None));
         });
