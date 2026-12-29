@@ -235,8 +235,8 @@ def sessions() -> list[Session]:
             Session("plain", api),
             Session("flat", api, {**CARD, "HORIZON_FLAT_DRAWS": "1"}, "terrainPipeline:flat\n"),
             Session("hdr", api, {**CARD, "HORIZON_HDR_OUTPUT": "pq"}, "hdr:true\n"),
-            # One landscape with rays: Mesa's software driver traces slowly, and crashes in about one of 12 (a segmentation
-            # fault in llvmpipe), more often over the forest.
+            # One landscape with rays: Mesa's software driver traces slowly. It can crash too (a segmentation fault in its own
+            # code), mostly with traced water.
             *(Session(pack, api, CARD, pack=pack, flights=FLIGHTS[:1], attempts=3) if pack.startswith("traced_")
               else Session(pack, api, CARD, pack=pack) for pack in (PACKS[:1] if api == "opengl" else PACKS)),
         ]
@@ -344,13 +344,15 @@ def play(folder: Path, merge: Path) -> Path:
     play_game(programs, raw, MAIN, main=True)
     # What is counted doesn't depend on the speed, so these run beside each other where there are cores for it.
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 1) // CORES)) as pool:
-        running = [pool.submit(play_session, programs, raw, session) for session in sessions()]
+        running = {pool.submit(play_session, programs, raw, session): session for session in sessions()}
         try:
-            for session in as_completed(running):
-                session.result()
+            for done in as_completed(running):
+                done.result()
         except BaseException:
             pool.shutdown(cancel_futures=True)
             raise
+    if not any(done.result() for done, session in running.items() if session.attempts > 1):
+        raise SystemExit("no traced shader pack was played: the recording would lack ray tracing")
     return merged(folder, merge)
 
 
@@ -372,14 +374,18 @@ def build_counting(folder: Path) -> None:
     shutil.copy2(lab.binary(bots / host() / "fast", "horizon-bots"), programs)
 
 
-def play_session(programs: Path, raw: Path, session: Session) -> None:
+def play_session(programs: Path, raw: Path, session: Session) -> bool:
+    """Whether it was played. Only one that may crash the driver (more than one attempt) can end without."""
     for left in reversed(range(session.attempts)):
         try:
-            return play_game(programs, raw, session)
+            play_game(programs, raw, session)
+            return True
         except RuntimeError as error:
-            if not left:
+            if session.attempts == 1:
                 raise
-            print(f"{session.api} {session.name} again: {error}", flush=True)
+            print(f"{session.api} {session.name}{' again' if left else ''}: {error}", flush=True)
+    print(f"::warning::the recording is without {session.api} {session.name}: the game ended early {session.attempts} times", flush=True)
+    return False
 
 
 def merged(folder: Path, merge: Path) -> Path:

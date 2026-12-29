@@ -46,7 +46,8 @@ server and the main game, on the API that most players get, weigh 8 times as muc
 
 It needs a driver for each API, and Mesa's software ones will do: `mesa-vulkan-drivers`, `libegl1` and `libgl1-mesa-dri`
 on Linux; on Windows, what `recordings.yml` downloads. When the game draws with another API than asked for, or refuses a
-pack, the tool stops. The game leaves out on a software adapter what only pays off on a graphics card (mesh shaders,
+pack, the tool stops. Only a traced pack that crashes the driver three times is left out, with a warning: traced water does
+that with Ubuntu 24.04's Mesa 25.2, and runs with 26.3 on Windows. The game leaves out on a software adapter what only pays off on a graphics card (mesh shaders,
 occlusion culling, GPU clouds); the tool sets `HORIZON_SOFTWARE_AS_CARD=1`, which turns it on there.
 
 ### With a stored recording
