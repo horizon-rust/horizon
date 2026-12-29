@@ -318,7 +318,6 @@ message CounterSample {
   repeated double values = 4;
 }
 
-// A tick or frame over the slow threshold.
 // Wall time between presented frame starts. Request latency overlaps the other times.
 message RedrawGap {
   float previous_redraw_ms = 1;
@@ -344,6 +343,7 @@ message EventCost {
   float longest_ms = 4;
 }
 
+// A tick or frame over the slow threshold.
 message SlowEvent {
   Side side = 1;
   double t = 2;

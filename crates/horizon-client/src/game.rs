@@ -11837,6 +11837,10 @@ impl Game<'_> {
                     self.observe_fullscreen();
                     self.sync_ime();
                     let now = Instant::now();
+                    let pointer =
+                        self.profile.perf.redraw.as_ref().map(|_| {
+                            (self.os_pointer_visible(), self.captured, self.pad_in_menu())
+                        });
                     horizon_threads::work::tick_start();
                     // The simulation delta: every pass advances `previous`, so ticking,
                     // camera and animations see the whole wall time even when a pass
@@ -11979,18 +11983,17 @@ impl Game<'_> {
                         self.last_presented.on_skipped(refused);
                         None
                     };
-                    if rendered && self.profile.perf.redraw.is_some() {
-                        let visible = self.os_pointer_visible();
-                        let menu = self.pad_in_menu();
-                        if let Some(timing) = &mut self.profile.perf.redraw {
-                            timing.presented(
-                                now,
-                                visible,
-                                self.captured,
-                                menu,
-                                !exporting && presented_elapsed.is_some(),
-                            );
-                        }
+                    if rendered
+                        && let Some((visible, grabbed, menu)) = pointer
+                        && let Some(timing) = &mut self.profile.perf.redraw
+                    {
+                        timing.presented(
+                            now,
+                            visible,
+                            grabbed,
+                            menu,
+                            !exporting && presented_elapsed.is_some(),
+                        );
                     }
                     // The frame's spans, taken every frame they are recorded so they never
                     // pile up: the slow-frame line's.

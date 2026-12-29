@@ -10,7 +10,8 @@ pub struct RedrawTiming {
     pending: Option<Instant>,
     idle: Option<Instant>,
     arrival: Option<Instant>,
-    presented: Option<Instant>,
+    frame_start: Option<Instant>,
+    has_baseline: bool,
     skip: &'static str,
     pub(super) completed: Option<RedrawGap>,
 }
@@ -100,10 +101,11 @@ impl RedrawTiming {
         measured: bool,
     ) {
         let mut gap = std::mem::take(&mut self.gap);
-        let previous = self.presented.replace(frame_start);
+        self.frame_start = Some(frame_start);
+        let previous = std::mem::replace(&mut self.has_baseline, true);
         self.completed = None;
         if measured
-            && previous.is_some()
+            && previous
             && let Some(arrival) = self.arrival
         {
             gap.redraw_setup_ms = ms(frame_start.duration_since(arrival));
@@ -118,7 +120,7 @@ impl RedrawTiming {
         let Some(arrival) = self.arrival.take() else {
             return;
         };
-        if let Some(start) = self.presented.filter(|start| *start >= arrival) {
+        if let Some(start) = self.frame_start.take() {
             self.gap.previous_redraw_ms = ms(end.duration_since(start));
         } else {
             add(
@@ -138,6 +140,32 @@ impl RedrawTiming {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_redraw_splits_idle_work_without_consuming_the_native_request() {
+        let mut r = RedrawTiming::default();
+        let base = Instant::now();
+        let at = |n| base + Duration::from_millis(n);
+        r.redraw(at(0), true);
+        r.presented(at(0), false, true, false, true);
+        r.finish_redraw(at(1));
+        r.begin_idle(at(2));
+        r.request(at(3));
+        r.redraw(at(4), false);
+        r.presented(at(4), false, true, false, true);
+        let gap = r.completed.take().unwrap();
+        assert_eq!(gap.handlers[0].total_ms, 2.0);
+        assert_eq!(gap.requests_delivered, 0);
+        r.finish_redraw(at(7));
+        r.end_idle(at(8));
+        r.redraw(at(10), true);
+        r.presented(at(10), false, true, false, true);
+        let gap = r.completed.unwrap();
+        assert_eq!(gap.previous_redraw_ms, 3.0);
+        assert_eq!(gap.handlers[0].total_ms, 1.0);
+        assert_eq!(gap.outside_pending_ms, 2.0);
+        assert_eq!(gap.request_longest_ms, 7.0);
+    }
 
     #[test]
     fn redraw_gap_partitions_callbacks_and_preserves_coalesced_request_latency() {
