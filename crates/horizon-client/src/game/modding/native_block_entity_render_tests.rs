@@ -51,6 +51,7 @@ impl BlockEntityPart for Watch {
             assert_eq!(event.entity.unwrap().position(host), Some(event.pos));
         }
         if event.block == "minecraft:oak_shelf" {
+            event.draw.spin([0., 1., 0.], [0.5, 0., 0.5], 0., 90.);
             marker(event.draw, 5.);
             event.draw.push();
             event.draw.translate([0., 100., 0.]);
@@ -68,6 +69,7 @@ impl BlockEntityPart for Watch {
     ) {
         assert_eq!(event.pos, SHOW);
         if event.block == "minecraft:oak_shelf" {
+            event.draw.spin([0., 1., 0.], [0.5, 0., 0.5], 0., -90.);
             marker(event.draw, 7.);
         }
     }
@@ -211,10 +213,16 @@ fn shelf_replacement_keeps_pre_geometry_and_scopes_the_pose() {
             let hidden: Vec<_> = out.iter().filter(|v| v.pos[0] < 2.).collect();
             let shown: Vec<_> = out.iter().filter(|v| v.pos[0] > 2.).collect();
             assert_eq!(hidden.len(), 4, "replacement only");
-            assert_eq!(hidden[0].pos, [0.5, 5., 3.]);
+            let near = |p: [f32; 3], expected: [f32; 3]| {
+                assert!(
+                    glam::Vec3::from_array(p).abs_diff_eq(expected.into(), 1e-5),
+                    "{p:?}"
+                );
+            };
+            near(hidden[0].pos, [0.5, 5., 4.]);
             assert!(shown.len() > 8, "pre, item and post");
-            assert_eq!(shown[0].pos, [2.5, 5., 3.]);
-            assert_eq!(shown[shown.len() - 4].pos, [2.5, 7., 3.]);
+            near(shown[0].pos, [2.5, 5., 4.]);
+            near(shown[shown.len() - 4].pos, [3.5, 7., 3.]);
             assert!(shown[4..shown.len() - 4].iter().all(|v| v.pos[1] < 2.));
             assert_eq!(game.world.block(1, 64, 1), state);
         },

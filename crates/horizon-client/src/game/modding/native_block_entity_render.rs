@@ -1,7 +1,10 @@
 //! The world pass around a vanilla block entity renderer. Parts are looked up
 //! by block once per registry. A draw borrows the client, never a world writer.
 
-use super::{Game, native_block_entity_draw::BlockEntityDraw};
+use super::{
+    Game,
+    native_block_entity_draw::{BlockEntityDraw, place_turning},
+};
 use glam::{DVec3, Mat4};
 use horizon_client::{
     block_entity_render::{Submission, diffuse_lights, vertex_light},
@@ -127,8 +130,7 @@ impl WorldDraws<'_, '_> {
             .native_client_level()
             .filter(|_| game.world.ghost_at(pos).is_none())
             .and_then(|level| game.block_entity(level, pos));
-        let base =
-            Mat4::from_translation((DVec3::from_array(pos.map(f64::from)) - self.camera).as_vec3());
+        let origin = (DVec3::from_array(pos.map(f64::from)) - self.camera).as_vec3();
         let light = vertex_light(game.world.light(pos[0], pos[1], pos[2]));
         let frame = |out: &mut Vec<Vertex>| {
             BlockEntityDraw::posed(
@@ -136,13 +138,33 @@ impl WorldDraws<'_, '_> {
                 game.world.game_time,
                 light,
                 pos,
-                base,
+                Mat4::IDENTITY,
                 diffuse_lights(game.nether_lighting()),
                 std::mem::take(out),
             )
             .animated(game.animation_time())
         };
+        // Spin pivots are in block coordinates. Move only this phase's vertices
+        // to the camera, leaving prior submissions and stock geometry alone.
+        let finish = |draw: BlockEntityDraw, start: usize| {
+            let time = draw.animation();
+            let (mut vertices, mut spins) = draw.into_turning();
+            let start = start.min(vertices.len());
+            if spins.is_empty() {
+                for vertex in &mut vertices[start..] {
+                    vertex.pos = (glam::Vec3::from_array(vertex.pos) + origin).to_array();
+                }
+            } else {
+                for (at, _) in &mut spins {
+                    *at = at.saturating_sub(start);
+                }
+                let local = vertices.split_off(start);
+                place_turning(&local, &spins, time, origin, &mut vertices);
+            }
+            vertices
+        };
         if mask & PRE != 0 {
+            let start = out.len();
             let mut draw = frame(out);
             let mut canceled = false;
             game.native_render_block_entity_pre(
@@ -153,7 +175,7 @@ impl WorldDraws<'_, '_> {
                 &mut draw,
                 &mut canceled,
             );
-            *out = draw.into_vertices();
+            *out = finish(draw, start);
             if canceled {
                 return;
             }
@@ -161,9 +183,10 @@ impl WorldDraws<'_, '_> {
         stock(out);
         self.pending_cracks.borrow_mut().retain(|p| *p != pos);
         if mask & POST != 0 {
+            let start = out.len();
             let mut draw = frame(out);
             game.native_render_block_entity_post(block, pos, state, entity, &mut draw);
-            *out = draw.into_vertices();
+            *out = finish(draw, start);
         }
     }
 }

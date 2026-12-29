@@ -343,9 +343,10 @@ frame. It leaves the world's data and interactions alone.
 The hooks follow the world renderer after its visibility checks. They cover a chest's whole model,
 a banner's pole, cloth and patterns, and the text on a sign. They also cover separate draws such
 as items on shelves or campfires, a vault's display item, a spawner's mob and a loaded beacon's
-beam. The sign board and a bed in 26.4.1 are terrain models. Use `block_render_visibility` on a
-`BlockPart` to hide an entire state everywhere, including its terrain and block entity. Set
-`event.hidden = true` there and call `refresh_render_visibility` when the answer changes.
+beam. The sign board and a bed in 26.4.1 are terrain models. To hide a state's terrain, set
+`event.hidden = true` in `block_render_visibility` on a `BlockPart` and call
+`refresh_render_visibility` when the answer changes. To hide its block entity too, return
+`Flow::Cancel` from `RenderBlockEntityPre` without drawing a replacement.
 
 Selected models are submitted every frame they draw. Their stock geometry stays out of the
 section and still-head caches so a mod can change its answer each frame. `draw.keep()` has
