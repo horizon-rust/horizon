@@ -205,3 +205,49 @@ fn fluid_placement_reports_the_build_limit() {
     assert_eq!(game.held().unwrap().count, 1);
     assert_eq!(game.stats.get("used", "minecraft:frogspawn"), 0);
 }
+
+/// Block and fluid tags have the same names but independent memberships.
+/// A world's pack replaces water with lava for pads, and allows frogspawn
+/// on dry stone. The other registry's tag still applies in each case.
+#[test]
+#[ignore = "daily"]
+fn fluid_placement_uses_the_worlds_support_tags() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.set_mode(GameMode::Survival);
+    look_down(&mut game, 65.0);
+    let mut items = game.items().clone();
+    items.fluid_tags.insert(
+        "minecraft:supports_lily_pad".into(),
+        ["minecraft:lava".to_owned()].into_iter().collect(),
+    );
+    items.block_tags.insert(
+        "minecraft:supports_frogspawn".into(),
+        ["minecraft:stone".to_owned()].into_iter().collect(),
+    );
+    game.server_items = Some(std::sync::Arc::new(items));
+    let registry = game.pack.assets.registry;
+    let stone = registry.default_state("minecraft:stone").unwrap();
+    let air = game.world.air;
+    game.world.set(0, 62, 0, stone).unwrap();
+    for (item, support, accepts) in [
+        ("minecraft:lily_pad", "minecraft:lava", true),
+        ("minecraft:lily_pad", "minecraft:water", false),
+        ("minecraft:lily_pad", "minecraft:ice", true),
+        ("minecraft:frogspawn", "minecraft:stone", true),
+        ("minecraft:frogspawn", "minecraft:water", true),
+        ("minecraft:frogspawn", "minecraft:lava", false),
+    ] {
+        let ground = registry.default_state(support).unwrap();
+        game.world.set(0, 63, 0, ground).unwrap();
+        game.world.set(0, 64, 0, air).unwrap();
+        *game.held_mut() = Some(ItemStack::new(item, 2));
+        game.guest_use = Some(GuestUse::Item(Hand::Main));
+        game.use_item().unwrap();
+        let plant = registry.default_state(item).unwrap();
+        let (above, left) = if accepts { (plant, 1) } else { (air, 2) };
+        assert_eq!(game.world.block(0, 64, 0), above, "{item} on {support}");
+        assert_eq!(game.world.block(0, 63, 0), ground);
+        assert_eq!(game.held().unwrap().count, left);
+    }
+}

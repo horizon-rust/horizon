@@ -959,6 +959,49 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
+    fn fluid_placement_prediction_uses_server_support_tags() {
+        use crate::game::native_entity_refs::tests::with_client_game;
+        use crate::game::remote::tests::{connect_menu_test, spawn_menu_test};
+        use horizon_protocol::packets::configuration::{RegistryTags, TagEntry, UpdateTags};
+
+        with_client_game(|game| {
+            let _connection = connect_menu_test(game);
+            spawn_menu_test(game);
+            game.streaming
+                .insert_remote(&mut game.world, Chunk::empty(0, 0));
+            let registry = game.pack.assets.registry;
+            let lava = registry.default_state("minecraft:lava").unwrap();
+            let pad = registry.default_state("minecraft:lily_pad").unwrap();
+            game.world.set(0, 63, 0, lava).unwrap();
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 0.5)).unwrap());
+            game.yaw = 0.0;
+            game.pitch = 90.0;
+            *game.held_mut() = Some(ItemStack::new("minecraft:lily_pad", 2));
+
+            let builtin = &game.remote.as_ref().unwrap().builtin;
+            let id = builtin
+                .get("minecraft:fluid")
+                .unwrap()
+                .id("minecraft:lava")
+                .unwrap();
+            game.remote_update_tags(&UpdateTags {
+                registries: vec![RegistryTags {
+                    registry: "minecraft:fluid".into(),
+                    tags: vec![TagEntry {
+                        name: "minecraft:supports_lily_pad".into(),
+                        ids: vec![id],
+                    }],
+                }],
+            });
+            assert!(game.remote_use_item(Hand::Main));
+            assert_eq!(game.world.block(0, 63, 0), lava);
+            assert_eq!(game.world.block(0, 64, 0), pad);
+            assert_eq!(game.held().unwrap().count, 1);
+        });
+    }
+
+    #[test]
     fn dry_level_forwards_mod_placement_and_survival_rules() {
         const MOD_DEFAULT: BlockStateId = BlockStateId(10);
         const MOD_ROTATED: BlockStateId = BlockStateId(11);
