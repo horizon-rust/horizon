@@ -11,6 +11,7 @@ use horizon_client::{
     text::Text,
     ui::{self, EditBox, Scroll},
 };
+use mod_api::{DebugChart, DebugEntryStatus};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -104,6 +105,54 @@ impl Game<'_> {
         let screen_open = self.title.is_some() || self.screen != Screen::Playing;
         let reduced = self.reduced_debug_info();
         self.debug_entries.any_enabled(self.debug, reduced) && !(self.ui.hide_gui && !screen_open)
+    }
+    /// `DebugScreenEntryList.getStatus`, for a mod.
+    pub(in crate::game) fn debug_entry_status(&self, id: &str) -> DebugEntryStatus {
+        match self.debug_entries.status(id) {
+            Status::AlwaysOn => DebugEntryStatus::AlwaysOn,
+            Status::InOverlay => DebugEntryStatus::InOverlay,
+            Status::Never => DebugEntryStatus::Never,
+        }
+    }
+    /// `DebugScreenEntryList.setStatus`, for a mod; only an entry that exists.
+    pub(in crate::game) fn set_debug_entry_status(
+        &mut self,
+        id: &str,
+        status: DebugEntryStatus,
+    ) -> bool {
+        let path = id.strip_prefix("minecraft:").unwrap_or(id);
+        if horizon_client::debug_entries::entry(path).is_none() {
+            return false;
+        }
+        let status = match status {
+            DebugEntryStatus::AlwaysOn => Status::AlwaysOn,
+            DebugEntryStatus::InOverlay => Status::InOverlay,
+            DebugEntryStatus::Never => Status::Never,
+        };
+        self.debug_entries.set_status(path, status);
+        true
+    }
+    /// `DebugScreenOverlay.showProfilerChart`, `showFpsCharts` and `showNetworkCharts`.
+    pub(in crate::game) fn debug_chart_visible(&self, chart: DebugChart) -> bool {
+        self.debug
+            && match chart {
+                DebugChart::Profiler => self.debug_charts.profiler.shown,
+                DebugChart::Fps => self.debug_charts.fps,
+                DebugChart::Network => self.debug_charts.network,
+            }
+    }
+    /// The chart's F3 key, pressed only when it would change what `visible` asks for.
+    pub(in crate::game) fn set_debug_chart_visible(&mut self, chart: DebugChart, visible: bool) {
+        if self.debug_chart_visible(chart) == visible {
+            return;
+        }
+        let mut overlay = self.debug;
+        match chart {
+            DebugChart::Profiler => self.debug_charts.profiler.toggle(&mut overlay),
+            DebugChart::Fps => self.debug_charts.toggle_fps(&mut overlay),
+            DebugChart::Network => self.debug_charts.toggle_network(&mut overlay),
+        }
+        self.set_debug_overlay(overlay);
     }
     /// `KeyboardHandler`'s F3+F6: closes the screen if it is open, else opens
     /// it over whatever screen yields (`canInterruptScreen`), closing that
@@ -731,6 +780,34 @@ mod tests {
             bytemuck::cast_slice::<_, u8>(&copied.vertices),
             bytemuck::cast_slice::<_, u8>(&painted.vertices)
         );
+    }
+
+    /// A mod reads and sets an entry's status and the charts, as the F3 keys and screen do.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_reads_and_sets_debug_entries_and_charts() {
+        use mod_api::{DebugChart, DebugEntryStatus};
+        let mut resources = None;
+        let mut game = title_game(&mut resources);
+        game.debug_entries = Default::default();
+        assert!(game.set_debug_entry_status("minecraft:fps", DebugEntryStatus::AlwaysOn));
+        assert_eq!(game.debug_entry_status("fps"), DebugEntryStatus::AlwaysOn);
+        assert!(!game.set_debug_entry_status("no_such_entry", DebugEntryStatus::AlwaysOn));
+        assert_eq!(
+            game.debug_entry_status("no_such_entry"),
+            DebugEntryStatus::Never
+        );
+        assert!(!game.debug_chart_visible(DebugChart::Fps));
+        game.set_debug_chart_visible(DebugChart::Fps, true);
+        assert!(game.debug && game.debug_chart_visible(DebugChart::Fps));
+        game.set_debug_chart_visible(DebugChart::Network, true);
+        assert!(game.debug_chart_visible(DebugChart::Network));
+        assert!(!game.debug_chart_visible(DebugChart::Fps));
+        game.set_debug_chart_visible(DebugChart::Network, false);
+        assert!(game.debug && !game.debug_chart_visible(DebugChart::Network));
+        game.set_debug_chart_visible(DebugChart::Profiler, true);
+        game.set_debug_chart_visible(DebugChart::Profiler, true);
+        assert!(game.debug_chart_visible(DebugChart::Profiler));
     }
 
     #[test]
