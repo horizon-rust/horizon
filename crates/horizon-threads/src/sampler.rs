@@ -437,18 +437,18 @@ fn on_sample(regs: Regs, wall: bool) {
     let Some(state) = (unsafe { LOCAL.with(Cell::get).as_ref() }) else {
         return;
     };
-    record_sample(state, None, regs, wall, os::thread_cpu_ns);
+    record_sample(state, None, regs, wall, None, os::thread_cpu_ns);
 }
 
 /// Writes one sample of `state` taken with the registers `regs`; `wall` is the wall-clock timer's signal, and
-/// `cpu_ns` reads the sampled thread's CPU clock, where the sample needs it. Linux calls this from the thread's own
-/// signal handler, so the clock it reads is also the one a sample costs; Windows calls it from the sampler thread,
-/// with the cycle count it read while the thread is suspended, which that work is invisible to.
+/// `cpu_ns` reads the sampled thread's CPU clock, where the sample needs it. Windows also supplies `wall_ran` from
+/// whether its target cycle counter advanced; that counter is not converted to time.
 fn record_sample(
     state: &ThreadState,
     live: Option<&AtomicBool>,
     regs: Regs,
     wall: bool,
+    wall_ran: Option<bool>,
     cpu_ns: impl Fn() -> u64,
 ) {
     let Some(_producer) = state.producer() else {
@@ -476,7 +476,8 @@ fn record_sample(
     let tag = if wall {
         let now = cpu_ns();
         let used = now.saturating_sub(state.wall_cpu_ns.swap(now, Relaxed));
-        WALL | u64::from(used > state.wall_period_ns.load(Relaxed) / 2)
+        let ran = wall_ran.unwrap_or(used > state.wall_period_ns.load(Relaxed) / 2);
+        WALL | u64::from(ran)
     } else {
         0
     };

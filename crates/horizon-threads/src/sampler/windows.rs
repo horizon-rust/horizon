@@ -118,6 +118,7 @@ struct Visit {
     live: Arc<AtomicBool>,
     wall: bool,
     count: u64,
+    wall_ran: bool,
     cpu_ns: u64,
 }
 
@@ -134,9 +135,6 @@ static SAMPLER: Mutex<Sampler> = Mutex::new(Sampler {
 static ARMED: Condvar = Condvar::new();
 /// The timer the sampler waits on, made before its thread starts so `wake_sampler` can reach a wait in progress.
 static WAITER: OnceLock<Waiter> = OnceLock::new();
-
-/// The maximum number of CPU samples one late visit may catch up.
-const MAX_CATCH_UP: u64 = 4;
 
 /// The sampler schedules wall visits at the requested rate. CPU samples are admitted only when the target's cycle
 /// counter advanced since the preceding visit, so the cycle counter is never converted to elapsed time.
@@ -317,18 +315,15 @@ fn run() {
                 (armed.due + armed.period).max(now)
             };
             let cycles = armed.state.target.cycles();
-            let ran = cycles != std::mem::replace(&mut armed.cycles, cycles);
-            let count = if armed.wall {
-                1
-            } else {
-                u64::from(ran).min(MAX_CATCH_UP)
-            };
+            let wall_ran = cycles != std::mem::replace(&mut armed.cycles, cycles);
+            let count = u64::from(armed.wall || wall_ran);
             if count > 0 && armed.live.load(Acquire) {
                 visits.push(Visit {
                     state: armed.state.clone(),
                     live: armed.live.clone(),
                     wall: armed.wall,
                     count,
+                    wall_ran,
                     cpu_ns: armed.state.target.cpu_ns(),
                 });
             }
@@ -345,7 +340,8 @@ fn run() {
                     &visit.live,
                     visit.wall,
                     visit.count,
-                    visit.cpu_ns,
+                    visit.wall_ran,
+                    || visit.cpu_ns,
                 );
             }
         }
@@ -371,7 +367,14 @@ fn run() {
 struct Aligned(CONTEXT);
 
 /// Samples one due thread: suspend, read the registers, record the samples, resume.
-fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cpu_ns: u64) {
+fn sample(
+    state: &ThreadState,
+    live: &AtomicBool,
+    wall: bool,
+    count: u64,
+    wall_ran: bool,
+    cpu_ns: impl Fn() -> u64,
+) {
     if !live.load(Acquire) {
         return;
     }
@@ -397,7 +400,14 @@ fn sample(state: &ThreadState, live: &AtomicBool, wall: bool, count: u64, cpu_ns
         };
         for _ in 0..count {
             // SAFETY: the thread is suspended and these are its registers, so its stack above sp stays put.
-            super::record_sample(state, Some(live), regs, wall, || cpu_ns);
+            super::record_sample(
+                state,
+                Some(live),
+                regs,
+                wall,
+                Some(wall_ran),
+                || cpu_ns,
+            );
         }
     }
     // SAFETY: suspended above.
