@@ -58,9 +58,19 @@ impl Game<'_> {
     pub(in crate::game) fn cloud_status(&self) -> i32 {
         self.settings.file.int("renderClouds")
     }
+    /// Sets `Options.cloudStatus`; `false`, changing nothing, for no such choice.
+    pub(in crate::game) fn set_cloud_status(&mut self, status: i32) -> bool {
+        let next = cloud_status_update(&self.settings, status);
+        next.is_some_and(|next| self.apply_client_settings("renderClouds", next).is_ok())
+    }
     /// `Options.textureFiltering`: 0 none, 1 RGSS, 2 anisotropic.
     pub(in crate::game) fn texture_filtering(&self) -> i32 {
         self.settings.file.int("textureFiltering")
+    }
+    /// Sets `Options.textureFiltering`; `false`, changing nothing, for no such choice.
+    pub(in crate::game) fn set_texture_filtering(&mut self, filtering: i32) -> bool {
+        let next = texture_filtering_update(&self.settings, filtering);
+        next.is_some_and(|next| self.apply_client_settings("textureFiltering", next).is_ok())
     }
     /// `Options.darkMojangStudiosBackground`: the dark loading screen theme.
     pub(in crate::game) fn dark_mojang_studios_background(&self) -> bool {
@@ -131,6 +141,30 @@ impl Game<'_> {
         self.apply_client_settings(key, next)
             .map_err(|reason| ClientOptionError::Refused(option, reason.to_string()))
     }
+}
+
+/// The settings with just the Clouds option changed, none for no such choice.
+fn cloud_status_update(
+    settings: &horizon_client::settings::Settings,
+    status: i32,
+) -> Option<horizon_client::settings::Settings> {
+    // options.txt names the cloud choices.
+    let name = match status {
+        0 => "false",
+        1 => "fast",
+        2 => "true",
+        _ => return None,
+    };
+    settings.with_option("renderClouds", name).ok()
+}
+
+/// The settings with just the Texture Filtering option changed, none for no such choice.
+fn texture_filtering_update(
+    settings: &horizon_client::settings::Settings,
+    filtering: i32,
+) -> Option<horizon_client::settings::Settings> {
+    let text = (0..3).contains(&filtering).then(|| filtering.to_string())?;
+    settings.with_option("textureFiltering", &text).ok()
 }
 
 /// The value shape a client option accepts.
@@ -208,8 +242,6 @@ fn client_option_key(option: ClientOption) -> (&'static str, OptionKind) {
         ChatLineSpacing => ("chatLineSpacing", OptionKind::Float),
         ChatDelay => ("chatDelay", OptionKind::Float),
         MasterVolume => ("soundCategory_master", OptionKind::Float),
-        Clouds => ("renderClouds", OptionKind::Int),
-        TextureFiltering => ("textureFiltering", OptionKind::Int),
     }
 }
 
@@ -223,20 +255,6 @@ fn client_option_update(
     let (key, kind) = client_option_key(option);
     let text = match (kind, value) {
         (OptionKind::Bool, ClientOptionValue::Bool(value)) => value.to_string(),
-        // options.txt names the cloud choices; the other int options are numbers.
-        (OptionKind::Int, ClientOptionValue::Int(value)) if option == ClientOption::Clouds => {
-            match value {
-                0 => "false".into(),
-                1 => "fast".into(),
-                2 => "true".into(),
-                _ => {
-                    return Err(ClientOptionError::Refused(
-                        option,
-                        "expects 0, 1 or 2".into(),
-                    ));
-                }
-            }
-        }
         (OptionKind::Int, ClientOptionValue::Int(value)) => value.to_string(),
         (OptionKind::Float, ClientOptionValue::Float(value)) => {
             if !value.is_finite() {
@@ -398,19 +416,15 @@ mod tests {
     #[test]
     fn clouds_and_texture_filtering_take_their_three_choices() {
         let settings = horizon_client::settings::Settings::default();
-        for (option, key) in [
-            (ClientOption::Clouds, "renderClouds"),
-            (ClientOption::TextureFiltering, "textureFiltering"),
-        ] {
-            for choice in 0..3 {
-                let value = ClientOptionValue::Int(choice);
-                let (_, next) = client_option_update(&settings, option, value).unwrap();
-                assert_eq!(i64::from(next.file.int(key)), i64::from(choice));
-            }
-            for choice in [-1, 3] {
-                let value = ClientOptionValue::Int(choice);
-                assert!(client_option_update(&settings, option, value).is_err());
-            }
+        for choice in 0..3 {
+            let next = cloud_status_update(&settings, choice).unwrap();
+            assert_eq!(next.file.int("renderClouds"), choice);
+            let next = texture_filtering_update(&settings, choice).unwrap();
+            assert_eq!(next.file.int("textureFiltering"), choice);
+        }
+        for choice in [-1, 3] {
+            assert!(cloud_status_update(&settings, choice).is_none());
+            assert!(texture_filtering_update(&settings, choice).is_none());
         }
     }
 
@@ -460,8 +474,6 @@ mod tests {
             (ChatLineSpacing, Float(0.0)),
             (ChatDelay, Float(0.5)),
             (MasterVolume, Float(1.0)),
-            (Clouds, Int(1)),
-            (TextureFiltering, Int(2)),
         ]
     }
 

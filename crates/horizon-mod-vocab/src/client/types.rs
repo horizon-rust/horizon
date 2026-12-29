@@ -466,10 +466,6 @@ pub enum ClientOption {
     ChatDelay,
     /// Master volume, 0 to 1.
     MasterVolume,
-    /// Clouds: 0 off, 1 fast, 2 fancy. API @API:cloud_options@.
-    Clouds,
-    /// Texture filtering: 0 none, 1 RGSS, 2 anisotropic. API @API:cloud_options@.
-    TextureFiltering,
 }
 
 /// The value for one [`ClientOption`].
