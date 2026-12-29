@@ -394,8 +394,8 @@ impl<K: JavaKey, V> JavaHashMap<K, V> {
         };
         (found != NIL).then_some((b, found))
     }
-    /// The node of the key equal to `key` in the subtree at `p`. Trees are ordered by hash
-    /// first, so a different hash rules out one side; nodes with the same hash can be on both.
+    /// `HashMap.TreeNode.find`: for matching hashes use the same comparable order
+    /// as insertion. The identity tie-break cannot locate an equal but distinct key.
     fn tree_find(&self, mut p: u32, hash: i32, key: &K) -> u32 {
         while p != NIL {
             let node = self.node(p);
@@ -404,13 +404,17 @@ impl<K: JavaKey, V> JavaHashMap<K, V> {
                 Ordering::Greater => links.left,
                 Ordering::Less => links.right,
                 Ordering::Equal if node.key == *key => return p,
-                Ordering::Equal => {
-                    let found = self.tree_find(links.right, hash, key);
-                    if found != NIL {
-                        return found;
+                Ordering::Equal => match key.comparable_compare(&node.key) {
+                    Some(Ordering::Less) => links.left,
+                    Some(Ordering::Greater) => links.right,
+                    _ => {
+                        let found = self.tree_find(links.right, hash, key);
+                        if found != NIL {
+                            return found;
+                        }
+                        links.left
                     }
-                    links.left
-                }
+                },
             };
         }
         NIL
