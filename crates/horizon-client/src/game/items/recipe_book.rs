@@ -876,15 +876,19 @@ impl Game<'_> {
         let (x, y) = self.book_origin(batch);
         Some([x, y, WIDTH, HEIGHT])
     }
-    /// The stock toggle's bounds for drawing, input, controller focus and narration.
-    fn book_button_rect(&self, book: BookType, batch: &HudBatch) -> [f32; 4] {
-        let (ox, _) = self.inventory_origin(batch);
+    /// The green book button's top-left corner.
+    fn book_button_pos(&self, book: BookType, ox: f32, batch: &HudBatch) -> (f32, f32) {
         let mid = (batch.height / 2.0).floor();
-        let (x, y) = match book {
+        match book {
             BookType::Crafting if self.craft_size == 2 => (ox + 104.0, mid - 22.0),
             BookType::Crafting => (ox + 5.0, mid - 49.0),
             _ => (ox + 20.0, mid - 49.0),
-        };
+        }
+    }
+    /// The stock toggle's bounds for drawing, input, controller focus and narration.
+    fn book_button_rect(&self, book: BookType, batch: &HudBatch) -> [f32; 4] {
+        let (ox, _) = self.inventory_origin(batch);
+        let (x, y) = self.book_button_pos(book, ox, batch);
         [x, y, 20.0, 18.0]
     }
     fn tab_pos(&self, xo: f32, yo: f32, index: usize) -> (f32, f32) {
