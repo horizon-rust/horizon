@@ -7331,6 +7331,8 @@ fn interrupted_metadata_requires_replacement_of_each_unreported_path() {
     let thread = std::thread::spawn(move || {
         let _level = receive.recv().unwrap();
         let _arrivals = receive.recv().unwrap();
+        // A retry after flush wakes must find the worker's input closed too.
+        drop(receive);
         drop(results);
     });
     let mut writes = DatWrites {
@@ -7352,6 +7354,7 @@ fn interrupted_metadata_requires_replacement_of_each_unreported_path() {
             .to_string()
             .contains("arrivals.dat")
     );
+    assert!(read_dat(&level).is_some());
     writes.write(dat(&arrivals)).unwrap();
     writes.flush().unwrap();
     assert!(read_dat(&level).is_some() && read_dat(&arrivals).is_some());
