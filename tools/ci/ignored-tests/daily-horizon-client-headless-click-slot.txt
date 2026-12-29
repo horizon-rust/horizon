@@ -1,0 +1,3 @@
+# Control-socket click-slot clicks menu slots by id on a headless client (no renderer), using prepared vanilla resources.
+horizon-client game::remote::interaction_event_tests::control_input_tests::control_click_slot_on_a_server_needs_no_renderer lib daily resources
+horizon-client game::station_control::slot_click_tests::click_slot_clicks_the_menu_without_a_renderer lib daily resources

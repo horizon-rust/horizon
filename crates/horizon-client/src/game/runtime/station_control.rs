@@ -75,6 +75,14 @@ impl Game<'_> {
             self.settings.gui_scale_inputs(),
         )))
     }
+    /// The menu's origin on the viewport slot geometry uses; works without a renderer.
+    fn slot_origin(&self) -> (f32, f32) {
+        let batch = horizon_client::hud::HudBatch::new(
+            self.slot_viewport(),
+            self.settings.gui_scale_inputs(),
+        );
+        self.inventory_origin(&batch)
+    }
     /// Run the window's direct player-state tools on the integrated server's saved owner.
     /// `selected` is the window's hotbar slot: a `hotbar` in the same control poll has not
     /// reached the server yet.
@@ -149,7 +157,7 @@ impl Game<'_> {
             }
             "click-slot" => {
                 let slot: usize = arg(1)?.parse()?;
-                let (ox, oy) = self.gui_origin()?;
+                let (ox, oy) = self.slot_origin();
                 let (sx, sy) = self.slot_position(slot);
                 self.click_at(ox + sx + 8.0, oy + sy + 8.0, flag("right"), flag("shift"));
                 ok()
@@ -337,6 +345,55 @@ mod close_tests {
                 game.keys.raw(&KeyCode::KeyW),
                 "the held forward key is restored on close"
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod slot_click_tests {
+    use super::*;
+
+    /// A headless client has no renderer (`--headless`), yet `click-slot` still clicks the
+    /// menu slot with that id, not pixels.
+    #[test]
+    #[ignore = "daily"]
+    fn click_slot_clicks_the_menu_without_a_renderer() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            assert!(game.renderer.is_none());
+            game.set_screen(Screen::Inventory);
+            game.inventory[30] = Some(ItemStack::new("minecraft:stone", 16));
+            let reply = game
+                .station_command(&["click-slot", "30"])
+                .expect("click-slot runs without a renderer")
+                .expect("click-slot is a station command");
+            assert_eq!(reply["ok"], true);
+            assert_eq!(
+                game.carried.as_ref().map(|s| (&*s.item, s.count)),
+                Some(("minecraft:stone", 16))
+            );
+            assert!(game.inventory[30].is_none());
+
+            // Right click: one item from the carried stack joins a matching slot.
+            game.inventory[31] = Some(ItemStack::new("minecraft:stone", 5));
+            game.station_command(&["click-slot", "31", "right"])
+                .unwrap();
+            assert_eq!(game.carried.as_ref().map(|s| s.count), Some(15));
+            assert_eq!(game.inventory[31].as_ref().map(|s| s.count), Some(6));
+
+            // Shift click: the slot's stack moves into the empty hotbar.
+            game.carried = None;
+            game.inventory[31] = None;
+            game.inventory[32] = Some(ItemStack::new("minecraft:stone", 4));
+            game.station_command(&["click-slot", "32", "shift"])
+                .unwrap();
+            assert!(game.carried.is_none());
+            assert!(game.inventory[32].is_none());
+            let hotbar: Vec<_> = game.inventory[..9]
+                .iter()
+                .flatten()
+                .map(|s| (&*s.item, s.count))
+                .collect();
+            assert_eq!(hotbar, [("minecraft:stone", 4)]);
         });
     }
 }
