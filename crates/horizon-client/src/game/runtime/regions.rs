@@ -28,11 +28,11 @@
 //! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
 //! alone by the watchdog ([`Game::let_region_go`]).
 #[cfg(test)]
-#[path = "regions/portal_ticket_tests.rs"]
-mod portal_ticket_tests;
-#[cfg(test)]
 #[path = "regions/legacy_combat_tests.rs"]
 mod legacy_combat_tests;
+#[cfg(test)]
+#[path = "regions/portal_ticket_tests.rs"]
+mod portal_ticket_tests;
 #[path = "regions/transfer.rs"]
 mod transfer;
 
@@ -588,6 +588,7 @@ impl Spares {
         let dormant = game.streaming.dormant();
         let old_streaming = std::mem::replace(&mut game.streaming, dormant);
         drop_off_thread(old_streaming);
+        game.release_region_layout();
         if let Some(host) = game.lan.as_mut() {
             host.hub.reset_region_shell();
             host.hub.abandoned = None;
@@ -1375,7 +1376,7 @@ impl Game<'_> {
     /// (copied again when they change: `/gamerule`, `/difficulty`, `/reload`).
     pub(super) fn copy_world_settings_from(&mut self, from: &Game<'_>) {
         self.level.clone_from(&from.level);
-        self.level_shapes = from.level_shapes;
+        self.level_shapes.clone_from(&from.level_shapes);
         self.world_root.clone_from(&from.world_root);
         // The level's save folder: the region saves the chunks and entities it unloads itself.
         self.save = Arc::clone(&from.save);
@@ -2655,6 +2656,15 @@ impl Game<'_> {
         }
     }
 
+    /// A spare or abandoned game no longer reads its world's layout. Both the simulation
+    /// and its packet encoder's hub would otherwise keep the old snapshot alive.
+    fn release_region_layout(&mut self) {
+        self.level_shapes = horizon_client::chunk::LevelShapes::VANILLA;
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.config.levels = horizon_client::chunk::LevelShapes::VANILLA;
+        }
+    }
+
     /// Region `k` of `set`, let go by the watchdog, alone: its players are disconnected (not saved: their files
     /// are as the last save left them) and the others told they left; its sections are freed, so its chunks and
     /// entities are read again from disk by whichever game needs them next. `game` is its game as its failed tick
@@ -2677,7 +2687,9 @@ impl Game<'_> {
         let by = *(self.regions.last_writes_by).get_or_insert(now + LAST_WRITES);
         if !(self.save).wait_for_saves_together(by.saturating_duration_since(now)) {
             // Whoever reads what it queued gets it from the queue.
-            log::warn!("regions: region {uid}'s last writes are not on the disk yet: they are still queued");
+            log::warn!(
+                "regions: region {uid}'s last writes are not on the disk yet: they are still queued"
+            );
         }
         // The regions it split off before it failed are whole: they stay.
         for b in std::mem::take(&mut slot.born) {
@@ -2713,6 +2725,7 @@ impl Game<'_> {
                 if let Some(shell) = w.lan.as_mut() {
                     kicked = shell.hub.drop_all_unsaved(&reason);
                 }
+                w.release_region_layout();
                 // It may hold anything half done: it is not dropped (a drop may write), only forgotten.
                 std::mem::forget(w);
             }
@@ -6904,7 +6917,9 @@ pub(super) mod tests {
         view: i32,
         test: impl FnOnce(&mut Game<'_>, Arc<Spares>) + Send + 'static,
     ) {
-        crate::game::region_teleport_tests::on_server_stack(move || on_worker_region_view(dim, view, test));
+        crate::game::region_teleport_tests::on_server_stack(move || {
+            on_worker_region_view(dim, view, test)
+        });
     }
 
     /// [`with_worker_region`] on the thread it is called on, for a test that installs mods there first.
@@ -7140,9 +7155,10 @@ pub(super) mod tests {
             game.world.chunks.insert((8, 0), Arc::new(far));
             game.world.set(128, 64, 0, stone).unwrap();
             let packed = |game: &Game<'_>| {
-                game.world.chunks.get(&(8, 0)).is_some_and(|chunk| {
-                    chunk.sections.iter().any(|s| s.blocks.is_compressed())
-                })
+                game.world
+                    .chunks
+                    .get(&(8, 0))
+                    .is_some_and(|chunk| chunk.sections.iter().any(|s| s.blocks.is_compressed()))
             };
             assert!(!packed(game), "precondition: the far chunk starts unpacked");
             game.ticks = 0;
@@ -7161,7 +7177,8 @@ pub(super) mod tests {
     fn worker_region_does_not_emit_dedicated_tick_sample() {
         use horizon_protocol::packets::play::debug_subscription::DEDICATED_SERVER_TICK_TIME;
         with_worker_region(Dim::Overworld, |game, _| {
-            game.options.execution_role = crate::game::execution_role::ExecutionRole::DedicatedServer;
+            game.options.execution_role =
+                crate::game::execution_role::ExecutionRole::DedicatedServer;
             let hub = &mut game.lan.as_mut().unwrap().hub;
             hub.update_guest(12, |g| g.permission = 4).unwrap();
             hub.request_debug_subscriptions(12, &[DEDICATED_SERVER_TICK_TIME]);
@@ -7260,7 +7277,9 @@ pub(super) mod tests {
                 let generated = world.path().join("generated/minecraft/structures");
                 std::fs::create_dir_all(&generated).unwrap();
                 std::fs::copy(
-                    a.options.resources.join("data/minecraft/structure/empty.nbt"),
+                    a.options
+                        .resources
+                        .join("data/minecraft/structure/empty.nbt"),
                     generated.join("empty.nbt"),
                 )
                 .unwrap();
@@ -7344,7 +7363,9 @@ pub(super) mod tests {
                 let generated = world.path().join("generated/minecraft/structures");
                 std::fs::create_dir_all(&generated).unwrap();
                 std::fs::copy(
-                    a.options.resources.join("data/minecraft/structure/empty.nbt"),
+                    a.options
+                        .resources
+                        .join("data/minecraft/structure/empty.nbt"),
                     generated.join("empty.nbt"),
                 )
                 .unwrap();
@@ -7364,13 +7385,14 @@ pub(super) mod tests {
                 })
                 .unwrap();
                 assert!(
-                    born.game.run_guest_command(crate::game::lan_actions::GuestCommand {
-                        conn: 13,
-                        command: "test run minecraft:always_pass".into(),
-                        permission: 2,
-                        integrated: false,
-                        quiet: false,
-                    }),
+                    born.game
+                        .run_guest_command(crate::game::lan_actions::GuestCommand {
+                            conn: 13,
+                            command: "test run minecraft:always_pass".into(),
+                            permission: 2,
+                            integrated: false,
+                            quiet: false,
+                        }),
                     "the guest starts a game test in its region"
                 );
                 assert!(born.game.region_has_active_game_tests_for_test());
@@ -7415,9 +7437,10 @@ pub(super) mod tests {
                 // Spares::give also clears a stale runner and the tick-chart clock.
                 let mut dirty = spare_game(a);
                 dirty.install_region_game_test();
-                dirty
-                    .debug_charts
-                    .log_tick(std::time::Instant::now(), std::time::Duration::from_millis(1));
+                dirty.debug_charts.log_tick(
+                    std::time::Instant::now(),
+                    std::time::Duration::from_millis(1),
+                );
                 assert_eq!(dirty.debug_charts.tick_times.len(), 1);
                 spares.give(dirty);
                 let recycled = spares.take().unwrap();
@@ -7912,6 +7935,14 @@ pub(super) mod tests {
                 let chunk = Arc::new(horizon_client::chunk::Chunk::empty(3, 4));
                 spare.world.chunks.insert((3, 4), Arc::clone(&chunk));
                 let mut shell = game.lan.as_ref().unwrap().region_shell();
+                let pocket = horizon_client::chunk::ExtraLevel {
+                    id: "test:pocket",
+                    dimension_type: "minecraft:overworld",
+                    shape: horizon_client::chunk::LevelShape::OVERWORLD,
+                };
+                spare.level_shapes.set_extra(&[pocket]);
+                shell.hub.config.levels.clone_from(&spare.level_shapes);
+                shell.hub.set_dimension(pocket.id);
                 shell.hub.encoder.set_zones(vec![(-128, -128, 128, 128)]);
                 let _ = shell.hub.encoder.body_in(&chunk, &spare.world);
                 assert!(
@@ -7951,6 +7982,8 @@ pub(super) mod tests {
                 assert!(reused.streaming.paused, "dormant streamer is paused");
                 assert!(reused.streaming.own.is_none());
                 let reused_lan = reused.lan.as_ref().expect("region shell retained");
+                assert!(reused.level_shapes.extra().is_empty());
+                assert!(reused_lan.hub.config.levels.extra().is_empty());
                 assert_eq!(
                     reused_lan.hub.encoder.cache_census(),
                     [(0, 0), (0, 0)],
@@ -7982,6 +8015,26 @@ pub(super) mod tests {
                 assert!(
                     !drained.is_empty(),
                     "rebound owners still emit residency events after reset"
+                );
+
+                // Reopen the same id with a different shape. The recycled encoder must now
+                // send the new number of sections, even though the dimension name matches.
+                game.level_shapes
+                    .set_extra(&[horizon_client::chunk::ExtraLevel {
+                        dimension_type: "minecraft:the_nether",
+                        shape: horizon_client::chunk::LevelShape::NETHER,
+                        ..pocket
+                    }]);
+                reused.copy_world_settings_from(game);
+                let host = game.lan.as_mut().unwrap();
+                host.hub.config.levels.clone_from(&game.level_shapes);
+                host.hub.set_dimension(pocket.id);
+                let shell = reused.lan.as_mut().unwrap();
+                host.lend_region(shell, &[], &[], game.dim, Vec::new());
+                assert_eq!(shell.hub.config.levels, reused.level_shapes);
+                assert_eq!(
+                    shell.hub.encoder.body_alone(&chunk),
+                    host.hub.encoder.body_alone(&chunk)
                 );
 
                 // Giving more than MAX_SPARES caps retained shells at MAX_SPARES when idle,

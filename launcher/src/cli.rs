@@ -2102,9 +2102,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
         }
         Cmd::DesktopEntry { remove } => {
-            let mut settings = backend::Settings::load();
-            settings.desktop_entry = Some(!remove);
-            settings.save()?;
+            backend::Settings::set_desktop_entry(!remove)?;
             if remove {
                 horizon_launcher::desktop::remove()?;
                 println!("Removed Horizon from the applications menu.");
@@ -2114,9 +2112,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
         }
         Cmd::CliPath { remove } => {
-            let mut settings = backend::Settings::load();
-            settings.cli_path = Some(!remove);
-            settings.save()?;
+            backend::Settings::set_cli_path(!remove)?;
             if remove {
                 horizon_launcher::cli_path::remove()?;
                 println!("{}", tr("Removed Horizon's command line tool."));
@@ -3237,7 +3233,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
         println!("{}", instance_line(i, selected));
     };
     let changed = |i: instances::Instance| {
-        let selected = i.id == instances::selected().id;
+        let selected = i.matches_home_id(&instances::selected().id);
         match as_json {
             true => json(value(&i, selected)),
             false => line(&i, selected),
@@ -3248,9 +3244,14 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             let selected = instances::selected().id;
             let all = instances::list();
             if as_json {
-                json(all.iter().map(|i| value(i, i.id == selected)).collect());
+                json(
+                    all.iter()
+                        .map(|i| value(i, i.matches_home_id(&selected)))
+                        .collect(),
+                );
             } else {
-                all.iter().for_each(|i| line(i, i.id == selected));
+                all.iter()
+                    .for_each(|i| line(i, i.matches_home_id(&selected)));
                 if let Some(total) = total_line(&all, instances::total_played()) {
                     println!("{total}");
                 }

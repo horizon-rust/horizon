@@ -27,6 +27,21 @@ macro_rules! world_items {
         }
     };
 }
+/// As `Game::native_tag_items`, with disjoint borrows for in-write level views.
+/// A client's gameplay items are not its server-published tag snapshot.
+macro_rules! world_tag_items {
+    ($s:ident) => {
+        if $s.options.execution_role.is_client() {
+            $s.remote.as_ref().and_then(|remote| remote.tags.as_ref())
+        } else if $s.session_lock.is_some() || $s.regions.worker {
+            // collect_region_games copies the server's published tables before
+            // marking a worker. Only the server's main game holds the lock.
+            Some(world_items!($s))
+        } else {
+            None
+        }
+    };
+}
 macro_rules! world_movement {
     ($s:ident) => {
         match (&$s.server_motion, &$s.world_tables) {
@@ -428,6 +443,8 @@ struct GameLevel<'w> {
     cake_probe: bool,
     cake_requested: std::cell::Cell<bool>,
     cake_answer: Option<bool>,
+    /// The stack being placed (`BlockPlaceContext.getItemInHand`), for `can_be_replaced`.
+    placed_stack: Option<ItemStack>,
     api_level: Option<mod_api::LevelRef>,
     positions: piston_carry_state::PositionState<'w>,
     border: &'w horizon_core::geometry::border::BorderGeometry,
@@ -679,6 +696,8 @@ struct FallingBlock {
     pub(super) join: horizon_client::join_seq::JoinSeq,
     /// Its entity id: from the entity counter on the server, the server's on a client.
     id: u32,
+    /// `Entity.random`, already advanced past the two UUID longs.
+    random: horizon_core::random::EntityRandom,
     state: BlockStateId,
     /// `DATA_START_POS`: spawn position used to select weighted block models.
     start_pos: BlockPos,
@@ -963,10 +982,10 @@ pub struct PackResources {
 }
 
 /// A quick craft drag as the screen draws it: each dragged slot's count and
-/// whether the slot caps it (None: hidden), and what stays in hand.
+/// whether the slot caps it, and what stays in hand.
 struct DragView {
-    slots: HashMap<usize, Option<(u32, bool)>>,
-    left: Option<u32>,
+    slots: HashMap<usize, (u32, bool)>,
+    left: u32,
 }
 fn equipment_modifier_applies(group: &str, slot: &str) -> bool {
     group == slot
@@ -1329,6 +1348,9 @@ struct Game<'a> {
     selected: usize,
     carried: Option<ItemStack>,
     craft_grid: Vec<Option<ItemStack>>,
+    /// What the local player's inventory menu holds in its 2x2 while an open crafting table has
+    /// `craft_grid`: `Player.inventoryMenu` keeps its own grid behind another menu.
+    parked_inventory_grid: [Option<ItemStack>; 4],
     craft_size: usize,
     /// The crafting table the 3x3 grid belongs to (`CraftingMenu.access`).
     craft_table: Option<[i32; 3]>,
@@ -1501,6 +1523,8 @@ struct Game<'a> {
         std::cell::RefCell<horizon_client::fast_hash::FxHashMap<u32, armor_stands::StandDraw>>,
     /// The glowing entities' silhouettes this frame (game/entities/glowing.rs).
     glowing_vertices: std::cell::RefCell<Vec<Vertex>>,
+    /// The hand's vertices a mod's pipeline shades this frame, with its slot (`shade_hand`).
+    hand_shading: Vec<(std::ops::Range<u32>, u32)>,
     /// Client mods' sounds (`play_local_sound`): those waiting for the next audio update
     /// (`tick_sound_engine`), the stops and fades asked of them, and their handles.
     mod_sounds: native_local_sounds::ModSounds,
@@ -1523,6 +1547,8 @@ struct Game<'a> {
     pad: pad::Pads,
     /// Play touch controls (Android touch input, part 11a).
     touch_play: android_touch::PlayTouch,
+    /// Menu touch gesture state (Android touch input, parts 9a/11b).
+    touch_menu: android_menu::MenuTouch,
     /// The registered input source, this player's own (`None`: the pad modules answer).
     input_source: Option<Box<dyn horizon_client::input_source::InputSource>>,
     frames: u64,
@@ -1836,6 +1862,9 @@ struct Game<'a> {
     orb_grid: item_entities::OrbGrid,
     xp_delay: u32,
     ordered: ordered_tick::OrderedTicks,
+    /// The current server level's dispatches, including entities gone by the dump walk.
+    #[cfg(feature = "state-digest")]
+    state_dispatch: Option<RefCell<Vec<serde_json::Value>>>,
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
@@ -2166,6 +2195,8 @@ struct Game<'a> {
     mod_container_viewers: HashMap<(&'static str, (i32, i32, i32)), (u32, i64)>,
     /// Where item entities are, while the block entities tick (hoppers).
     item_columns: Option<machines::ItemColumns>,
+    /// The vehicle and item lists as the block entity pass in progress last looked at them.
+    pass_stamps: Option<block_entity_ticks::PassStamps>,
     /// The item columns for one pass of the players' pickups
     /// (`tick_guests`), rebuilt after any write to the items (a pickup, a
     /// command, an explosion): see `item_columns`.
@@ -2344,6 +2375,12 @@ struct Game<'a> {
     /// The open world is shared behind an invite code (game/network/friends.rs).
     #[cfg(feature = "friends")]
     friends: Option<friends::Sharing>,
+    /// What friends may do, as the screen has it before sharing.
+    #[cfg(feature = "friends")]
+    friends_setup: Option<friends::Setup>,
+    /// The Friends screen as last drawn, which a click is on.
+    #[cfg(feature = "friends")]
+    friends_drawn: Option<friends::View>,
     /// The Social Interactions screen and the players whose chat is hidden (game/network/social.rs).
     social: social::Social,
     world_options: Option<lan_screen::WorldOptions>,
@@ -3467,6 +3504,20 @@ impl Game<'_> {
     ) -> R {
         self.with_level_players(false, f)
     }
+    /// `with_level` for a placement from `stack`, which the mod blocks asked whether they may be
+    /// replaced (`can_be_replaced`) then see. It is copied only when one of them listens.
+    pub(super) fn with_placed_stack<R>(
+        &mut self,
+        stack: &ItemStack,
+        f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
+    ) -> R {
+        let placed = mod_api::__private::has_part_hook(mod_api::HookId::CanBeReplaced)
+            .then(|| stack.clone());
+        self.with_level(|behaviours, level, ticks| {
+            level.placed_stack = placed;
+            f(behaviours, level, ticks)
+        })
+    }
     /// Read-only `GameLevel` view for dry-run queries (such as `LevelRef::state_for_placement`):
     /// shares `GameLevel` construction with [`with_level`](Self::with_level), but skips entity/trigger/
     /// container snapshots and `ensure_stateful_entity_table`, passes `&GameLevel` and `&Ticks` shared,
@@ -3566,9 +3617,8 @@ impl Game<'_> {
             .map(|p| [p.position.x, p.position.y, p.position.z])
             .chain(guest_fire)
             .collect();
-        let mut trigger_hooks: Vec<(Aabb, bool)> = self
-            .hook
-            .iter()
+        let mut trigger_hooks: Vec<(Aabb, bool)> = fishing::hook_in(&self.hook, self.dim)
+            .into_iter()
             .map(|h| (h.bounds(), h.applies_block_effects()))
             .collect();
         trigger_hooks.extend(guest_hooks);
@@ -3691,6 +3741,7 @@ impl Game<'_> {
             cake_probe: false,
             cake_requested: std::cell::Cell::new(false),
             cake_answer: None,
+            placed_stack: None,
             api_level: self.level(self.dim.id()),
             command_block_transition: None,
             positions: piston_carry_state::PositionState {
@@ -3753,6 +3804,7 @@ impl Game<'_> {
                 facts: self.res.facts(),
                 behaviours: self.res.behaviours(),
                 items: world_items!(self),
+                tag_items: world_tag_items!(self),
                 motion: self.motion,
                 collision: self.collision,
                 suffocation: match &self.world_tables {
@@ -4112,6 +4164,11 @@ impl Game<'_> {
         self.world.moving_piston_fallback = fallback;
         self.world.moving_pistons = current;
     }
+    /// The food effect of one slice, shared by the server and the predicting client.
+    fn eat_cake_slice(food: &mut horizon_world::food::FoodData) {
+        food.eat(2, 0.1);
+    }
+
     /// Side effects reported by the behaviour library, in vanilla order.
     fn process_level_events(&mut self) -> Result<()> {
         // Blasts a level write queued go off first, as `LevelRef::explode` sets them off
@@ -4594,30 +4651,7 @@ impl Game<'_> {
                         f64::from(pos.y),
                         f64::from(pos.z) + 0.5,
                     );
-                    self.next_entity += 1;
-                    self.falling.push(Box::new(FallingBlock {
-                        attachment_lifetime: Default::default(),
-                        rotation: [0.0, 0.0],
-                        join: Default::default(),
-                        id: self.next_entity,
-                        state,
-                        start_pos: pos,
-                        position: p,
-                        previous: p,
-                        velocity: Vec3::ZERO,
-                        age: 0,
-                        no_gravity: false,
-                        portal: Default::default(),
-                        drop_item: true,
-                        fall_distance: 0.0,
-                        on_ground: false,
-                        support: Default::default(),
-                        stuck: Vec3::ZERO,
-                        touched_water: false,
-                        damage,
-                        saved: None,
-                        size_answer: None,
-                    }));
+                    self.add_falling_block(state, pos, p, Vec3::ZERO, damage, true);
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
                     PlayerEffect::OpenMenu => self.open_block_effect_menu([pos.x, pos.y, pos.z]),
@@ -4634,12 +4668,9 @@ impl Game<'_> {
                     // Popped as the behaviour emits it (GameLevel::emit).
                     PlayerEffect::DropItem(_) => {}
                     PlayerEffect::EatCake => {
-                        // CakeBlock.eat
                         self.award_custom_stat("eat_cake_slice", 1);
-                        if let Some(p) = self.player.as_mut() {
-                            let food = &mut p.health.food;
-                            food.food = (food.food + 2).min(20);
-                            food.saturation = (food.saturation + 0.4).min(food.food as f32);
+                        if let Some(player) = self.player.as_mut() {
+                            Self::eat_cake_slice(&mut player.health.food);
                         }
                     }
                     PlayerEffect::RespawnAnchor => {
@@ -4648,6 +4679,26 @@ impl Game<'_> {
                     PlayerEffect::InteractLoot(_) => {}
                 },
                 LevelEvent::PrimeTnt { pos, rot } => self.prime_tnt_event(pos, rot),
+                LevelEvent::BlockEvent {
+                    pos,
+                    state,
+                    kind: "feature_block_entity",
+                } => {
+                    let key = (pos.x, pos.y, pos.z);
+                    // A later edit may have removed the entity before this event drained.
+                    if self.world.block_entities.contains_key(&key)
+                        && self
+                            .res
+                            .facts()
+                            .get(self.world.block(pos.x, pos.y, pos.z))
+                            .name
+                            == self.res.facts().get(state).name
+                    {
+                        self.update_spawner_display(key);
+                        self.block_entity_updated(key);
+                        self.container_changed(key);
+                    }
+                }
                 LevelEvent::BlockEvent {
                     pos,
                     state,
@@ -4898,8 +4949,7 @@ impl Game<'_> {
             return;
         }
         if &*name == "minecraft:crafting_table" {
-            self.craft_size = 3;
-            self.craft_table = Some(pos);
+            self.use_table_grid(pos);
         } else if &*name == "minecraft:ender_chest" {
             self.open_ender_chest(key);
             // EnderChestBlock.useWithoutItem
@@ -5904,6 +5954,41 @@ impl Game<'_> {
         }
     }
 
+    /// The crafting table at `pos` opens: its 3x3 takes `craft_grid`, and the local player's 2x2
+    /// waits in `parked_inventory_grid` until `close_container`.
+    fn use_table_grid(&mut self, pos: [i32; 3]) {
+        if self.craft_size == 2 && self.lan_acting.is_none() && self.remote.is_none() {
+            self.craft_grid[..4].swap_with_slice(&mut self.parked_inventory_grid);
+        }
+        self.craft_size = 3;
+        self.craft_table = Some(pos);
+    }
+
+    /// The cursor and the crafting grid go back to the acting player's inventory, or to the ground
+    /// when it is full (`AbstractContainerMenu.removed`, `clearContainer`).
+    fn return_menu_items(&mut self) {
+        let mut returned: Vec<ItemStack> = self.carried.take().into_iter().collect();
+        returned.extend(self.craft_grid.iter_mut().filter_map(Option::take));
+        for stack in returned {
+            if let Some(rest) = self.add_stack_to_inventory(stack)
+                && let Some(eye) = self.eye_position()
+            {
+                // AbstractContainerMenu.dropOrPlaceInInventory: `drop(stack, false)`.
+                self.throw_from_eyes(rest, eye, false, false);
+            }
+        }
+    }
+
+    /// `return_menu_items`; behind a crafting table, the local player's 2x2 comes back.
+    fn leave_grid(&mut self) {
+        self.return_menu_items();
+        if self.craft_size == 3 && self.lan_acting.is_none() {
+            self.craft_grid[..4].swap_with_slice(&mut self.parked_inventory_grid);
+        }
+        self.craft_size = 2;
+        self.craft_table = None;
+    }
+
     pub(super) fn close_container(&mut self) {
         // `Gui.setScreen` clears the old screen's focus before it goes: the
         // key that closed the container (Tab bound to the inventory) has
@@ -5917,18 +6002,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             return self.remote_close_container();
         }
-        let mut returned: Vec<ItemStack> = self.carried.take().into_iter().collect();
-        returned.extend(self.craft_grid.iter_mut().filter_map(Option::take));
-        for stack in returned {
-            if let Some(rest) = self.add_stack_to_inventory(stack)
-                && let Some(eye) = self.eye_position()
-            {
-                // AbstractContainerMenu.dropOrPlaceInInventory: `drop(stack, false)`.
-                self.throw_from_eyes(rest, eye, false, false);
-            }
-        }
-        self.craft_size = 2;
-        self.craft_table = None;
+        self.leave_grid();
         self.open_container_slots = None;
         if let Some(key) = self.container.take() {
             // A cart's or chest boat's items go back to it.
@@ -6103,7 +6177,6 @@ impl Game<'_> {
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
         self.players_after_geometry(camera, alpha, &mut out);
         self.block_item_display_geometry(camera, alpha, &mut out);
-        self.general_entity_geometry(camera, alpha, &mut out);
         self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");
         let mut see_through = std::mem::take(&mut self.see_through_vertices);
@@ -6132,9 +6205,9 @@ impl Game<'_> {
                 .view_frustum
                 .as_ref()
                 .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-            for (pos, radius, strength) in casters {
+            for caster in casters {
                 if let Some(view) = shadow_view
-                    && !horizon_client::shadows::in_view(view, camera, pos, radius, strength)
+                    && !horizon_client::shadows::in_view(view, camera, &caster)
                 {
                     continue;
                 }
@@ -6152,9 +6225,7 @@ impl Game<'_> {
                     },
                     sprite,
                     camera,
-                    pos,
-                    radius,
-                    strength,
+                    &caster,
                     ambient,
                     darken,
                     &mut out,
@@ -6820,6 +6891,7 @@ impl Game<'_> {
             rand_sequences,
             locator,
             loot,
+            registry_files,
             owner_migration,
         } = prepared;
         self.server_loot = loot;
@@ -6840,8 +6912,9 @@ impl Game<'_> {
         self.end.set_locator(locator);
         self.share_spawn_conditions();
         self.score = Default::default();
-        let stack = startup::time("open.datapacks", || {
-            self.open_world_datapacks(&level.enabled_features)
+        let stack = startup::time("open.datapacks", || match registry_files {
+            Some(files) => self.open_world_datapacks_with(&level.enabled_features, Some(files)),
+            None => self.open_world_datapacks(&level.enabled_features),
         })?;
         if let Some(tables) = &self.world_tables {
             for id in [
@@ -6850,7 +6923,7 @@ impl Game<'_> {
                 "minecraft:the_end",
             ]
             .into_iter()
-            .chain(shapes.extra.iter().map(|level| level.id))
+            .chain(self.level_shapes.extra().iter().map(|level| level.id))
             {
                 if let Ok(key) = horizon_core::LevelKey::parse(id) {
                     tables.bound.publish_level(key);
@@ -7135,6 +7208,7 @@ impl Game<'_> {
         // worldgen bundle) alive; the empty generator lets them go (#19332).
         self.forget_streaming_terrain();
         self.world = Game::world_for_mods(self.res.facts().air, 0);
+        self.level_shapes = Default::default();
         self.player = None;
         self.native_camera_frame = None;
         // `LocalPlayer`'s constructor: `KeyMapping.resetToggleKeys`, so a sneak or sprint toggled
@@ -7215,65 +7289,65 @@ impl Game<'_> {
     }
     /// Voxel traversal that also stops at fluid source blocks (bucket pick).
     fn pick_fluid(&self) -> Option<Hit> {
+        use horizon_core::geometry::{Vec3, traverse_blocks};
         let (origin, dir) = self.aim()?;
-        let mut t = 0.0;
-        let mut last = origin.map(|v| v.floor() as i32);
-        let mut first = true;
-        while t <= self.reach() {
-            let p = [
-                origin[0] + dir[0] * t,
-                origin[1] + dir[1] * t,
-                origin[2] + dir[2] * t,
-            ];
-            let b = p.map(|v| v.floor() as i32);
-            // `BlockGetter.traverseBlocks` visits the block the ray starts in
-            // first: the eyes' own water, under water (#3787).
-            if first || b != last {
-                let state = self.world.block(b[0], b[1], b[2]);
-                let f = self.res.facts().get(state);
-                let face = [last[0] - b[0], last[1] - b[1], last[2] - b[2]];
-                if f.fluid != Fluid::None
-                    && f.fluid_level == 8
-                    && !f.fluid_falling
-                    && !f.waterlogged
-                {
-                    if !first {
-                        return Some(Hit {
-                            pos: b,
-                            face,
-                            point: p,
-                            inside: false,
-                        });
-                    }
-                    let above = self.world.block(b[0], b[1] + 1, b[2]);
-                    let same_above = self.res.facts().get(above).fluid == f.fluid;
-                    if let Some((face, point)) =
-                        clip_start_source(origin, dir, self.reach(), b, same_above)
-                    {
-                        return Some(Hit {
-                            pos: b,
-                            face,
-                            point,
-                            // A start in the shape hits at the eyes.
-                            inside: point == origin,
-                        });
-                    }
-                } else if !first && !self.res.facts().is_air(state) && f.fluid == Fluid::None {
-                    // `ClipContext.Block.OUTLINE`: the ray stops at the block's
-                    // outline, not its cell; it passes through the empty part
-                    // of a torch, a fence or a flower to the water behind.
-                    if let Some(hit) =
-                        outline_stop(origin, dir, self.reach(), b, face, || self.outline_boxes(b))
-                    {
-                        return Some(hit);
-                    }
-                }
-                last = b;
-                first = false;
+        let reach = self.reach();
+        let end: [f64; 3] = std::array::from_fn(|i| origin[i] + dir[i] * reach);
+        let [start, end] = [origin, end].map(|p| Vec3::new(p[0], p[1], p[2]));
+        // The block before, for the face the ray enters by. `BlockGetter.traverseBlocks`
+        // visits the block the ray starts in first: the eyes' own water, under water (#3787).
+        let mut last: Option<[i32; 3]> = None;
+        let hit = traverse_blocks(start, end, 1_000_000, |p| {
+            let b = [p.x, p.y, p.z];
+            let state = self.world.block(b[0], b[1], b[2]);
+            let f = self.res.facts().get(state);
+            let entered = last
+                .replace(b)
+                .map(|l| std::array::from_fn(|i| l[i] - b[i]));
+            if f.fluid != Fluid::None && f.fluid_level == 8 && !f.fluid_falling {
+                // `BlockGetter.clip` tests the fluid's shape along with the block's outline
+                // (`pick`'s hit, which the callers compare): a ray through the gap of
+                // waterlogged bars or a fence stops at the water in it.
+                let height = self.fluid_shape_height(state, b);
+                let Some(face) = entered else {
+                    let (face, point) = clip_start_source(origin, dir, reach, b, height)?;
+                    return Some(Hit {
+                        pos: b,
+                        face,
+                        point,
+                        // A start in the shape hits at the eyes.
+                        inside: point == origin,
+                    });
+                };
+                let [x, y, z] = b.map(f64::from);
+                let shape = [x, y, z, x + 1.0, y + height, z + 1.0];
+                outline_stop(origin, dir, reach, b, face, || vec![shape])
+            } else if !self.res.facts().is_air(state) && f.fluid == Fluid::None {
+                // `ClipContext.Block.OUTLINE`: the ray stops at the block's
+                // outline, not its cell; it passes through the empty part
+                // of a torch, a fence or a flower to the water behind.
+                outline_stop(origin, dir, reach, b, entered?, || self.outline_boxes(b))
+            } else {
+                None
             }
-            t += 0.05;
-        }
-        None
+        });
+        hit.ok().flatten()
+    }
+    /// How tall the fluid's `FlowingFluid.getShape` is at `pos`. The game keeps the shape of
+    /// each fluid state's first query, so a source first met under more water stays a whole
+    /// block tall in the open, and one first met in the open stays 8/9 tall under water.
+    fn fluid_shape_height(&self, state: BlockStateId, pos: [i32; 3]) -> f64 {
+        use horizon_client::motion::{FluidClip, FluidRayProvider};
+        let fluids = &self.res.motion().fluids;
+        let mut clip = FluidClip {
+            world: &self.world,
+            fluids: fluids.states(),
+            water_tag: None,
+            shapes: &fluids.shapes,
+        };
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        clip.fluid_shape(fluids.fluid(state), at)
+            .map_or(0.0, |shape| shape.max(horizon_core::geometry::Axis::Y))
     }
     /// The cauldron at `pos`, and whether water is above it
     /// (`CauldronInteractions.isUnderWater`).
@@ -9935,6 +10009,7 @@ impl Game<'_> {
         self.custom_sky_frame([camera.x, camera.y, camera.z], &sky, (rain, thunder), title);
         pr.lap("pr_celestial");
         let (mut hand, hand_items) = if title || self.scoping() {
+            self.hand_shading.clear();
             Default::default()
         } else {
             self.hand_geometry(camera_alpha)
@@ -10046,7 +10121,8 @@ impl Game<'_> {
         let entity_motion_posed = std::mem::take(self.entity_motion_posed.get_mut());
         let glowing = std::mem::take(self.glowing_vertices.get_mut());
         let shadow_only = std::mem::take(self.shadow_only_vertices.get_mut());
-        let skin = std::mem::take(self.skin_frame.get_mut());
+        let mut skin = std::mem::take(self.skin_frame.get_mut());
+        skin.separate_cutouts();
         let outline_radius = self.ask_outline_radius(&glowing, skin.outline_vertices);
         let shader_game_time =
             horizon_client::gfx::shader_game_time(self.world.game_time, alpha as f32);
@@ -10237,6 +10313,7 @@ impl Game<'_> {
                 renderer.stage_block_instances(&mut self.block_instances.borrow_mut());
                 renderer.stage_particle_quads(&mut self.particle_quads);
                 renderer.set_outline_radius(outline_radius);
+                renderer.set_hand_shading(&self.hand_shading);
                 consume(renderer, &frame)
             }
             None => Err("renderer".into()),
@@ -10264,7 +10341,6 @@ impl Game<'_> {
         *self.entity_motion_posed.get_mut() = entity_motion_posed;
         *self.glowing_vertices.get_mut() = glowing;
         *self.shadow_only_vertices.get_mut() = shadow_only;
-        let mut skin = skin;
         // The renderer took the new models when its store grew by them; otherwise they stay
         // pending, or the stores restart (`SkinModels::begin`).
         if self
@@ -12420,6 +12496,7 @@ impl<'a> Game<'a> {
             selected: 0,
             carried: None,
             craft_grid: vec![None; 9],
+            parked_inventory_grid: Default::default(),
             craft_size: 2,
             craft_table: None,
             inv_drag: None,
@@ -12507,6 +12584,7 @@ impl<'a> Game<'a> {
             distant_entities: Default::default(),
             stand_draws: Default::default(),
             glowing_vertices: Default::default(),
+            hand_shading: Default::default(),
             mod_sounds: Default::default(),
             mod_clear_particles: Default::default(),
             pack_ids: None,
@@ -12523,6 +12601,7 @@ impl<'a> Game<'a> {
             last_input: now,
             pad: Default::default(),
             touch_play: Default::default(),
+            touch_menu: Default::default(),
             input_source: play_input::input_source(role),
             frames: 0,
             framerate_limit_answer: None,
@@ -12671,6 +12750,8 @@ impl<'a> Game<'a> {
             orb_grid: Default::default(),
             xp_delay: 0,
             ordered: Default::default(),
+            #[cfg(feature = "state-digest")]
+            state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
             swings_started: 0,
@@ -12851,6 +12932,7 @@ impl<'a> Game<'a> {
             mod_screen: None,
             mod_container_viewers: HashMap::new(),
             item_columns: None,
+            pass_stamps: None,
             pickup_columns: None,
             pass_mobs: None,
             geyser_early_launches: Vec::new(),
@@ -12946,6 +13028,10 @@ impl<'a> Game<'a> {
             game_tests: game_tests::GameTests::default(),
             #[cfg(feature = "friends")]
             friends: None,
+            #[cfg(feature = "friends")]
+            friends_setup: None,
+            #[cfg(feature = "friends")]
+            friends_drawn: None,
             social: Default::default(),
             debug_keys: Default::default(),
             debug_charts: Default::default(),
@@ -13496,8 +13582,7 @@ fn outline_stop(
 }
 /// `VoxelShape.clip` of a fluid source's shape for a ray that starts in the
 /// source's own block `cell`: the face and point it hits, in `pick_fluid`'s
-/// `Hit` terms. `FlowingFluid.getShape` is the whole block under the same
-/// fluid and `getOwnHeight` (8/9) tall otherwise. A start inside the shape
+/// `Hit` terms. The shape is `height` tall (`fluid_shape_height`). A start inside the shape
 /// (tested 1e-7 of the way along) hits at the start, on the face opposite
 /// `Direction.getApproximateNearest(dir)`; from above it, a ray going down
 /// enters through the top while still in this block.
@@ -13506,13 +13591,8 @@ fn clip_start_source(
     dir: [f64; 3],
     reach: f64,
     cell: [i32; 3],
-    same_above: bool,
+    height: f64,
 ) -> Option<([i32; 3], [f64; 3])> {
-    let height = if same_above {
-        1.0
-    } else {
-        f64::from(8.0f32 / 9.0f32)
-    };
     let probe_y = eye[1] + dir[1] * reach * 1.0e-7;
     if probe_y - f64::from(cell[1]) < height {
         // Direction.values() order; the first of equal dot products wins.

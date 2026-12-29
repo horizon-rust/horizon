@@ -475,7 +475,7 @@ the notes.
 | Archive | Runs on | Checks |
 | --- | --- | --- |
 | `horizon-linux-x86_64.tar.gz` | Blacksmith `blacksmith-16vcpu-ubuntu-2204` (Ubuntu 22.04 image, older glibc, so it runs on any recent distribution) | the standard loader and libraries only (`tools/check_imports.py`) |
-| `horizon-linux-musl-x86_64.tar.gz` | Alpine 3.22 in Docker on the same Blacksmith `blacksmith-16vcpu-ubuntu-2204`, targeting `x86_64-unknown-linux-musl` | musl loader and libraries only (`tools/check_imports.py --musl`), CPU baseline and every program's startup checked inside Alpine |
+| `horizon-linux-musl-x86_64.tar.gz` | Alpine 3.22 in Docker on Blacksmith `blacksmith-8vcpu-ubuntu-2204`, targeting `x86_64-unknown-linux-musl` | musl loader and libraries only (`tools/check_imports.py --musl`), CPU baseline and every program's startup checked inside Alpine |
 | `horizon-server-linux-x86_64.tar.gz` | the same Linux job, after the client archive: `horizon-server`, `horizon-prepare` and the game built with `--no-default-features` as `horizon-engine` (docs/server.md) | as above, and neither `libasound.so.2` nor `libudev.so.1` (`tools/check_imports.py --server`) |
 | `horizon-windows-x64.zip` | Blacksmith `blacksmith-16vcpu-windows-2025`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is x64 |
 | `horizon-windows-arm64.zip` | GitHub `windows-11-vs2026-arm`, built for `aarch64-pc-windows-msvc`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is ARM64 and binaries start on the native runner |
@@ -498,7 +498,8 @@ takes the same data the same way. Both follow [hosted parity's rules](ci-runners
 
 The musl archive is an optional manual download for musl-based Linux desktops; see
 [installation and updates](native-client.md#musl-linux-manual-installation). The launcher still selects the
-standard glibc archive. The musl client and tools keep audio and controllers enabled and link musl dynamically
+standard glibc archive. Inside Alpine, Cargo's compiler wrapper loads jemalloc to speed up compilation.
+The packaged programs and their startup checks run with the normal system libraries. The musl client and tools keep audio and controllers enabled and link musl dynamically
 (`-C target-feature=-crt-static`) to load graphics and window libraries at runtime. A failed musl build does
 not block other platforms: signing and publication omit the missing archive with a warning. The dedicated
 server archive remains glibc; the bundled musl `horizon-server` refuses automatic updates to glibc archives.
@@ -639,7 +640,11 @@ passes for a game release, nor a game release's for an SDK (`horizon-release-sig
 One publish step ([sdk-publish.yml](../.github/workflows/sdk-publish.yml)), called by the Nightly workflow and by the
 [SDK workflow](../.github/workflows/prebuilt-game.yml)'s hand dispatch, publishes those exact-SHA releases without
 pruning; it signs through the `release` environment on main only, and any other run signs with a throwaway key and
-publishes nothing. Older `prebuilt-<sha>` releases are outside it and are removed by hand.
+publishes nothing. Each new SDK release shows the verified inventory's change notes in order: affected ids,
+why they changed and how to migrate. Preview the description with
+`python3 tools/prebuilt_game.py release-notes dist <commit>` on a verified release folder. The full notes are
+in `sdk.json` under `surface.notes` if they exceed the release page limit. Older `prebuilt-<sha>` releases
+are outside this workflow and are removed by hand.
 These workflows currently have separate concurrency groups (`nightly-build` and `prebuilt-game`): the two
 publication-time checks alone would not make concurrent deletion safe.
 
@@ -809,7 +814,8 @@ files changed, start a new run instead.
   arguments it opens the per-user setup (`launcher/src/installer.rs`) instead of Home, and
   `horizon-launcher.exe uninstall` removes it again. When `SIGNPATH_ORGANIZATION_ID` is configured on a real `main`
   release, the `sign` job (`release` environment) Authenticode-signs the Windows ZIPs and setup executables via
-  SignPath Foundation before `SHA256SUMS` is generated ([`packaging/windows/README.md`](../packaging/windows/README.md)).
+  SignPath Foundation before `SHA256SUMS` is generated. It stays unset: `windows-signing.yml` replaces this, for now
+  by hand and with a test certificate ([`packaging/windows/README.md`](../packaging/windows/README.md)).
   Both files are in the release's signed `SHA256SUMS`.
 - On a real `main` release, the `homebrew` job after `publish` updates `horizon-rust/homebrew-tap`'s
   `Casks/horizon.rb` with the release's `version` and both macOS `.dmg` SHA-256s from the signed
@@ -922,10 +928,11 @@ Online5277 since 2026-10-27, levzzz5154 since 2026-10-28) and for Ludovic, with 
 /unclaim @login           releases someone else's claim on an issue (anyone can `/claim` and `/unclaim` their own)
 ```
 
-- **Where.** On the first line of a comment on the issue or pull request (`.github/workflows/triage-command.yml`,
-  `tools/ci/triage_command.py`). The workflow answers with one comment, `🤖 Triage: <action>, on behalf of @login`,
-  linking the comment that asked; a refusal answers too. Claims are their own workflow
-  (`.github/workflows/claim-command.yml`, `tools/ci/claim_command.py`), open to everyone for their own claim.
+- **Where.** At the start of a comment on the issue or pull request (`.github/workflows/triage-command.yml`,
+  `tools/ci/triage_command.py`), after `🤖 Agent:` when an agent writes it. The workflow answers with one comment,
+  `🤖 Triage: <action>, on behalf of @login`, linking the comment that asked; a refusal answers too. Claims are their
+  own workflow (`.github/workflows/claim-command.yml`, `tools/ci/claim_command.py`), open to everyone for their own
+  claim.
 - **Refused.** Any label with `release` in its name (`release-now`, `release-blocker`, `skip-release`) and
   `full-parity`, `run-parity`, and removing `needs-proof` (adding it is fine); anything on Ludovic's own issues and pull requests; a merged pull request; a locked thread; more
   than 60 actions per reviewer in 24 hours (counted from the workflow's own comments).

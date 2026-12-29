@@ -140,6 +140,11 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
             // A rejected retry must not turn the next ordinary Play into Safe Mode.
             std::fs::rename(world, "saves/away").unwrap();
             game.open_existing_world("broken").unwrap();
+            assert!(matches!(
+                &game.title.as_ref().unwrap().mode,
+                horizon_client::title::Mode::DatapackFailure { folder, safe_failed: true }
+                    if folder == "broken"
+            ));
             std::fs::rename("saves/away", world).unwrap();
             std::fs::write(
                 predicates.join("broken.json"),
@@ -202,5 +207,52 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         game.open_existing_world("broken").unwrap();
         assert_eq!(state(game), ("minecraft:diamond_block".into(), true));
         close(game);
+    });
+}
+
+/// `CreateWorldScreen.createWorldAndCleanup`: packs that can't be copied stop the new world, tell
+/// it and lead back; vanilla's folder walk also stops at one it can't read as a pack.
+#[test]
+#[ignore = "daily"]
+fn a_new_world_whose_packs_cannot_be_copied_is_not_created() {
+    const NAME: &str =
+        "game::datapack_failure_tests::a_new_world_whose_packs_cannot_be_copied_is_not_created";
+    if run_fresh_cases(NAME, "HORIZON_PACK_COPY_CHILD", &["blocked"]) {
+        return;
+    }
+    with_client_game(|game| {
+        let saves = std::path::Path::new("saves");
+        let packs = std::path::Path::new("mcworld-fixture");
+        std::fs::create_dir_all(packs.join("pack")).unwrap();
+        std::fs::create_dir_all(saves.join("New World")).unwrap();
+        // A file where the packs go: nothing can be copied under it.
+        std::fs::write(saves.join("New World/datapacks"), "").unwrap();
+        let mut title = game.new_title(saves.into());
+        title.open_new_world();
+        title.finish_preparing();
+        game.title = Some(title);
+        let options = horizon_client::title::WorldOptions {
+            pack_dir: Some(packs.into()),
+            ..Default::default()
+        };
+        game.open_world(
+            "New World",
+            Some("New World"),
+            Some(1),
+            true,
+            Some(&options),
+        )
+        .unwrap();
+
+        assert!(game.integrated.is_none());
+        assert!(!saves.join("New World/level.dat").exists());
+        assert!(!packs.exists(), "the temporary folder stays");
+        let title = game.title.as_mut().unwrap();
+        assert!(matches!(title.mode, horizon_client::title::Mode::Main));
+        let toast = title.take_pending_toast().unwrap();
+        assert_eq!(
+            (toast.title.plain(), toast.message.unwrap().plain()),
+            ("Failed to copy packs".into(), "New World".into())
+        );
     });
 }

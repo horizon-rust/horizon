@@ -87,6 +87,10 @@ fn generic_root_moves_specialized_vehicle_before_its_mob() {
         let skeleton = id(g, 1102).unwrap();
         assert_eq!(g.passenger_vehicle(cart), Some(root));
         assert_eq!(g.passenger_vehicle(skeleton), Some(cart));
+        // A cart seats its riders once it has ticked.
+        let ticks = g.ticks;
+        let slot = g.carts.iter().position(|c| c.id == cart).unwrap();
+        g.carts.update(slot, |c| c.last_tick = Some(ticks));
         for [x, y, z] in [[4.5, 200.0, 4.5], [8.5, 205.0, 7.5]] {
             g.place_saved_passenger(g.level_entity(root as i32).unwrap(), Vec3::new(x, y, z));
             g.sync_riders();
@@ -117,13 +121,14 @@ fn a_saved_minecart_rider_waits_for_the_parent_tick() {
             r#"data modify entity @e[nbt={UUID:[I;161,26,3,1202]},limit=1] Pos set value [4.5d,300.1875d,4.5d]"#
         ));
         let root = id(g, 1200).unwrap();
-        let saved = g.vehicle_tree_nbt(root).expect("minecart tree saves before a tick");
+        let saved = g
+            .vehicle_tree_nbt(root)
+            .expect("minecart tree saves before a tick");
         let (wrapper, _, attach) = g.parent_vehicle_tag(Some(root), &[]).unwrap();
         g.remove_vehicle_tree(root);
-        let restored = match g.restore_saved_vehicle(
-            attach,
-            Some(&Tag::compound([("RootVehicle", wrapper)])),
-        ) {
+        let restored = match g
+            .restore_saved_vehicle(attach, Some(&Tag::compound([("RootVehicle", wrapper)])))
+        {
             crate::game::persist::SavedVehicle::Restored(id) => id,
             other => panic!("minecart tree restores: {other:?}"),
         };
@@ -171,23 +176,31 @@ fn inventory_vehicles_survive_tree_save_restore_and_remount() {
             assert_eq!(items.len(), 1, "{kind} has one saved stack");
             let (wrapper, _, attach) = g.parent_vehicle_tag(Some(root), &[]).unwrap();
             g.remove_vehicle_tree(root);
-            let restored = match g.restore_saved_vehicle(attach, Some(&Tag::compound([(
-                "RootVehicle",
-                wrapper,
-            )]))) {
+            let restored = match g
+                .restore_saved_vehicle(attach, Some(&Tag::compound([("RootVehicle", wrapper)])))
+            {
                 crate::game::persist::SavedVehicle::Restored(id) => id,
                 other => panic!("{kind} restores: {other:?}"),
             };
-            let restored_body = g.vehicle_tree_nbt(restored).expect("restored inventory saves");
-            assert_eq!(restored_body.get("Items"), body.get("Items"), "{kind} item stack survives");
+            let restored_body = g
+                .vehicle_tree_nbt(restored)
+                .expect("restored inventory saves");
+            assert_eq!(
+                restored_body.get("Items"),
+                body.get("Items"),
+                "{kind} item stack survives"
+            );
             assert!(g.run_command(&format!(
                 "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] dismount"
             )));
             assert!(g.run_command(&format!(
                 "ride @e[nbt={{UUID:[I;161,26,3,{rider_uuid}]}},limit=1] mount @e[nbt={{UUID:[I;161,26,3,{root_uuid}]}},limit=1]"
             )));
-            assert_eq!(g.vehicle_tree_nbt(restored).unwrap().get("Items"), body.get("Items"),
-                       "{kind} inventory is unchanged after remount");
+            assert_eq!(
+                g.vehicle_tree_nbt(restored).unwrap().get("Items"),
+                body.get("Items"),
+                "{kind} inventory is unchanged after remount"
+            );
             g.remove_vehicle_tree(restored);
         }
     });

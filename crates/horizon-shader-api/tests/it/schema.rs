@@ -35,6 +35,20 @@ fn engine_antialiasing_is_asked_for_under_a_post_chain() {
     assert!(refused(sky).contains("frame.antialiasing needs [[post]]"));
 }
 
+/// `[frame] option` names the option that switches the pack off at 0.
+#[test]
+fn a_pack_names_the_option_it_runs_by() {
+    let text = |id: &str| {
+        format!(
+            "{SMALLEST}[frame]\noption = \"{id}\"\n[[options]]\nid = \"on\"\nname = \"On\"\n\
+             type = \"bool\"\ndefault = true\n"
+        )
+    };
+    assert_eq!(Manifest::parse(&text("on")).unwrap().runs_while, Some(0));
+    assert_eq!(Manifest::parse(SMALLEST).unwrap().runs_while, None);
+    assert!(refused(&text("off")).contains("frame.option: `off` is no option"));
+}
+
 #[test]
 fn reads_every_key_of_schema_1() {
     let m = Manifest::parse(&sample_text()).unwrap();
@@ -727,6 +741,33 @@ fn reads_settings_pages_and_refuses_broken_links() {
         let e = refused(&format!("{}{pages}", sample_text()));
         assert!(e.contains(needle), "{needle:?} not in {e:?}");
     }
+}
+
+#[test]
+fn settings_page_and_item_limits_are_independent() {
+    use std::fmt::Write;
+
+    // A chain reaches the last page with only one link per intermediate page.
+    let mut text = sample_text();
+    for i in 0..255 {
+        writeln!(
+            text,
+            "\n[[pages]]\nid = \"p{i}\"\nname = \"Page {i}\"\nitems = [\"page:p{}\"]",
+            i + 1
+        )
+        .unwrap();
+    }
+    text.push_str("\n[[pages]]\nid = \"p255\"\nname = \"Last\"\nitems = [");
+    let options = r#""saturation", "tonemap", "samples", "vignette", "reflections"]"#;
+    text.push_str(&"\"\", ".repeat(59));
+    let full = format!("{text}{options}");
+    let m = Manifest::parse(&full).unwrap();
+    assert_eq!(m.pages.len(), 256);
+    assert_eq!(m.pages[254].items, [PageItem::Page(255)]);
+    assert_eq!(m.pages[255].items.len(), 64);
+    assert!(refused(&format!("{text}\"\", {options}")).contains("65 items"));
+    let extra = "\n[[pages]]\nid = \"p256\"\nname = \"Extra\"\nitems = [\"saturation\"]";
+    assert!(refused(&format!("{full}{extra}")).contains("257 pages; a pack may declare 256"));
 }
 
 #[test]

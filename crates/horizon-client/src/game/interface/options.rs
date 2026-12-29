@@ -365,6 +365,9 @@ impl Game<'_> {
         if self.settings.running_pack.as_deref() != pack {
             self.settings.running_pack = pack.map(str::to_owned);
         }
+        self.ui
+            .options
+            .set_refused_shader_pack(self.native_shaders.refused_selection());
         self.ui.options.set_shader_pack_loading(
             self.renderer
                 .as_ref()
@@ -464,6 +467,7 @@ impl Game<'_> {
         });
         let mut ui = std::mem::take(&mut self.ui.options);
         ui.shift = self.modifiers.shift_key();
+        ui.touch_relative_drag = self.touch_menu.press_active;
         let events = ui.click(
             &mut self.settings,
             &self.gui.atlas,
@@ -484,6 +488,7 @@ impl Game<'_> {
             [r.config.width as i32, r.config.height as i32]
         });
         let mut ui = std::mem::take(&mut self.ui.options);
+        ui.touch_relative_drag = self.touch_menu.press_active;
         let events = ui.click(
             &mut self.settings,
             &self.gui.atlas,
@@ -721,7 +726,7 @@ impl Game<'_> {
                         self.settings.save(&Self::options_path());
                     }
                     self.settings.shader_packs =
-                        horizon_client::shader_pack_list::scan(&Self::shader_packs_dir());
+                        horizon_client::shader_pack_list::list(&Self::shader_packs_dir());
                 }
                 // Saved; the next frame's `shader_pack_inputs` loads the pick.
                 Event::ShaderPack => self.settings.save(&Self::options_path()),

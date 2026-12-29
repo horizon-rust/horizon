@@ -24,8 +24,10 @@ use projectile_fields::{load_projectile_entity_fields, put_projectile_entity_fie
 mod ai_pause;
 pub use ai_pause::write_ai_paused;
 mod mob_death;
+mod record;
 mod refs;
 mod saved_attributes;
+pub use record::write_entity_chunk_into;
 pub use refs::who_by_uuid;
 pub use saved_attributes::{EFFECTS_WITHOUT_MODIFIERS, mark_effects_without_modifiers};
 
@@ -1225,13 +1227,7 @@ pub fn mob_to_nbt(
         put_map(
             map,
             "Inventory",
-            Tag::List(
-                m.extra
-                    .inventory
-                    .iter()
-                    .map(crate::save::item_to_nbt)
-                    .collect(),
-            ),
+            crate::mobs::villager::carried_nbt(&m.extra.inventory),
         );
     }
     let species = m.species();
@@ -1387,13 +1383,7 @@ pub fn mob_to_nbt(
                 // InventoryCarrier.writeInventoryToTag.
                 map.insert(
                     "Inventory".into(),
-                    Tag::List(
-                        m.extra
-                            .inventory
-                            .iter()
-                            .map(crate::save::item_to_nbt)
-                            .collect(),
-                    ),
+                    crate::mobs::villager::carried_nbt(&m.extra.inventory),
                 );
             }
         }
@@ -2233,7 +2223,8 @@ fn mob_from_nbt_at(
     if cube {
         // AbstractCubeMob.readAdditionalSaveData: the size's attributes first,
         // so the saved ones replace them, the type's default too.
-        crate::mobs::cube::set_size(&mut m, number(tag.get("Size")).unwrap_or(0) as i32 + 1);
+        let saved = number(tag.get("Size")).unwrap_or(0) as i32;
+        crate::mobs::cube::set_size(&mut m, saved.wrapping_add(1));
     }
     // LivingEntity.readAdditionalSaveData: the saved attribute bases, then
     // the health, the max health when there is none.

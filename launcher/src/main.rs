@@ -30,6 +30,7 @@ mod export_page;
 mod frame;
 mod game_tools;
 mod gamepad;
+mod games_behind;
 mod gamescope;
 mod github_mods_page;
 mod glass_account;
@@ -105,6 +106,7 @@ mod test_lock;
 mod theme;
 mod themes_page;
 mod titlebar;
+mod version_sizes;
 mod wardrobe_page;
 mod welcome;
 mod while_playing;
@@ -229,6 +231,7 @@ struct Crash {
     /// The game refused its prepared resources: the version to prepare again, and the instance
     /// to start once that is done ("Prepare again").
     prepare: Option<(String, Option<String>)>,
+    recovery: Option<native_mods::Recovery>,
 }
 
 /// What the Prepare error's notice offers to do about it.
@@ -353,9 +356,7 @@ struct Launcher {
     /// nothing can launch, select or prepare it, and its row can't install or remove it again.
     /// More than one may run at once: a row's Remove stays usable while another version goes.
     removing: Vec<String>,
-    /// What each installed version takes on disk, measured on a thread for the Versions page, and
-    /// the installed list it was measured for.
-    disk: Vec<(String, u64)>,
+    disk: version_sizes::VersionSizes,
     storage_report: Option<storage::Report>,
     storage_pending: bool,
     /// The Settings visit (`storage_visit`) the last count or cleanup started in: a count that
@@ -380,9 +381,6 @@ struct Launcher {
     storage_revoke_error: Option<String>,
     /// The native update whose mods change with it: builds of its instance on its base use them.
     native_along: Option<native_build::Along>,
-    disk_for: Vec<String>,
-    /// What the installed versions take together, a file they share counted once.
-    disk_total: u64,
     install_error: Option<(String, String)>,
     /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
     /// and why the last one failed.
@@ -493,6 +491,14 @@ struct Launcher {
     wardrobe_marks: wardrobe_page::Marks,
     /// Ask the service again on the next draw of the Wardrobe (set by each visit).
     wardrobe_reload: bool,
+    /// Whose wish the shared Show my cosmetics switch holds, as this window last pointed
+    /// it (`wardrobe_page::mine_follows_selection`); None until it first does, when the
+    /// selected player's wish is the switch's.
+    mine_owner: Option<String>,
+    /// A wish that could not be parked on disk when its player was deselected: kept here
+    /// (player, wish) so pointing the switch at the next player does not destroy it, and
+    /// retried when its player is selected again.
+    mine_unparked: Option<(String, bool)>,
     /// The Shop page's basket and choices (`wardrobe_page/shop.rs`).
     shop: wardrobe_page::Shop,
     /// The cosmetics service's last word on the founder set's window (`GET /v1/shop`): whether
@@ -526,6 +532,10 @@ struct Launcher {
     /// What `prepare_error`'s notice offers, when something can be done about it.
     prepare_fix: Option<PrepareFix>,
     client: Option<Running>,
+    /// The games running behind it (`games_behind.rs`).
+    clients_behind: Vec<games_behind::GameBehind>,
+    /// How many of them still have lines in the channel (`Msg::BehindLinesEnd`).
+    behind_lines: u32,
     client_error: Option<String>,
     /// When the running client started, to tell its crash report from older ones.
     client_started: Option<std::time::SystemTime>,
@@ -783,7 +793,12 @@ impl Launcher {
     /// Minecraft versions for installed builds, and enriches any loaded release entries
     /// missing Minecraft metadata.
     pub(crate) fn refresh_installed(&mut self) {
-        self.installed = backend::installed();
+        let installed = backend::installed();
+        // The list can change and change back without a Versions frame in between.
+        if self.installed != installed {
+            self.disk.invalidate();
+        }
+        self.installed = installed;
         self.installed_minecraft = self
             .installed
             .iter()
@@ -1180,13 +1195,14 @@ mod tests {
             launch: Default::default(),
             java: None,
         };
-        let instances = [
+        let mut instances = [
             make("inst-1", "Horizon", Kind::Default),
             make("inst-2", "Latest", Kind::Own),
             make("blank", "   ", Kind::Own),
             make("port:cool-pack", "Cool Pack", Kind::Port),
             make("pack:reg-pack", "Registry Pack", Kind::Pack),
         ];
+        instances[4].work = PathBuf::from("registry/reg-pack");
 
         assert_eq!(
             other_game_info(&instances, Some("inst-1")),
@@ -1208,9 +1224,32 @@ mod tests {
         );
         assert_eq!(
             other_game_info(&instances, Some("pack:reg-pack")),
-            (Some("Registry Pack"), false)
+            (Some("Registry Pack"), true)
         );
         assert_eq!(other_game_info(&instances, Some("deleted")), (None, false));
+
+        let registry = instances[4].clone();
+        let mut duplicate = registry.clone();
+        duplicate.work = PathBuf::from("untouched/copy");
+        let open = super::instances_page::registry_pack_on_home;
+        assert_eq!(
+            open(std::slice::from_ref(&registry), &registry.work),
+            Some(&registry)
+        );
+        assert!(open(std::slice::from_ref(&registry), &duplicate.work).is_none());
+        assert!(open(std::slice::from_ref(&duplicate), &duplicate.work).is_none());
+        let play = super::glass_palette::play_target;
+        let id = registry.id.as_str();
+        assert_eq!(play(&instances, id, &registry.work), Some(&registry));
+        assert!(play(&instances, id, &duplicate.work).is_none());
+        let copies = [registry, duplicate];
+        assert!(play(&copies, &copies[0].id, &copies[0].work).is_none());
+        assert!(play(&copies[1..], &copies[0].id, &copies[0].work).is_none());
+        assert!(open(&copies, &PathBuf::from("registry/reg-pack")).is_none());
+        assert_eq!(
+            other_game_info(&copies, Some("pack:reg-pack")),
+            (Some("Registry Pack"), false)
+        );
         assert_eq!(other_game_info(&instances, None), (None, false));
 
         assert_eq!(

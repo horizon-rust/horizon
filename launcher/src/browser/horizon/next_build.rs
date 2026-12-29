@@ -33,6 +33,8 @@ pub struct Unfit {
     pub name: String,
     pub version: String,
     pub why: String,
+    /// A patch could not be checked because the old source was unreachable.
+    pub retry: bool,
 }
 
 /// The mods turned on in a game folder, against a build.
@@ -51,6 +53,10 @@ pub struct Mods {
 }
 
 impl Mods {
+    pub fn retry(&self) -> bool {
+        self.unfit.iter().any(|m| m.retry)
+    }
+
     /// Whether both do the same to the same mods, in whatever order and words.
     fn same_plan(&self, other: &Self) -> bool {
         let files = |mods: &Self| {
@@ -60,7 +66,9 @@ impl Mods {
         };
         let left = |mods: &Self| {
             let left = mods.unfit.iter();
-            let mut left: Vec<_> = left.map(|m| (m.id.clone(), m.version.clone())).collect();
+            let mut left: Vec<_> = left
+                .map(|m| (m.id.clone(), m.version.clone(), m.retry))
+                .collect();
             left.sort();
             left
         };
@@ -107,6 +115,7 @@ struct Found {
     manifest: Manifest,
     native: bool,
     trial: bool,
+    retry: bool,
     /// Why the build doesn't load it, when it is known not to.
     why: Option<String>,
 }
@@ -147,6 +156,7 @@ fn read<'a>(
         version: manifest.version.clone(),
         native: native.is_some(),
         trial: false,
+        retry: false,
         manifest,
         why: None,
     };
@@ -180,6 +190,7 @@ fn check_from(
         home,
         published,
         folder: staging.path(),
+        stop: &|| Ok(()),
         progress: &|_, _| {},
     };
     plan(&place, &registry, &Mods::default(), |mods, _| Ok(mods)).map_err(|e| match e {
@@ -197,6 +208,7 @@ struct Place<'a> {
     /// For the files of versions that are compared.
     folder: &'a Path,
     progress: &'a dyn Fn(&str, f32),
+    stop: &'a dyn Fn() -> Result<(), String>,
 }
 
 /// Plans what the move to this operation's build does to the mods, with every file it needs
@@ -239,6 +251,7 @@ fn plan<R>(
     // A modpack's own mods move with it, and one from elsewhere has no other version here.
     let replaceable = |m: &&Found| {
         m.why.is_some()
+            && !m.retry
             && !shown.skipped.iter().any(|(id, _)| *id == m.id)
             && entry_of(&list, &m.id).is_some()
     };
@@ -400,7 +413,7 @@ fn look<'a>(
         let skip = skipped.iter().find(|(id, _)| *id == m.id);
         m.why = match (skip, native) {
             (Some((_, why)), _) => Some(why.clone()),
-            (None, Some(bundle)) => native_refusal(bundle, &mut m.trial)?,
+            (None, Some(bundle)) => native_refusal(bundle, &mut m, place.stop)?,
             (None, None) => {
                 let index = registry();
                 // Only the registry knows which game such a mod was made for.
@@ -433,6 +446,7 @@ fn leave_out(mods: &mut Mods, found: &[Found], has_none: impl Fn(&Found) -> bool
     for m in found.iter().filter(|m| has_none(m)) {
         if let Some(why) = &m.why {
             mods.unfit.push(Unfit {
+                retry: m.retry,
                 id: m.id.clone(),
                 name: m.name.clone(),
                 version: m.version.clone(),
@@ -507,6 +521,7 @@ fn leave_dependents(mods: &mut Mods, found: &[Found]) {
         let library = named(&needed).map_or(needed.as_str(), |m| m.name.as_str());
         mods.fitting.retain(|f| f.id != id);
         mods.unfit.push(Unfit {
+            retry: false,
             id,
             name: m.name.clone(),
             version: m.version.clone(),
@@ -534,6 +549,7 @@ pub(crate) fn without(
         let m = mods.fitting.remove(at);
         mods.skipped.push((id.clone(), why.clone()));
         mods.unfit.push(Unfit {
+            retry: false,
             id: m.id,
             name: m.name,
             version: m.from,
@@ -568,7 +584,8 @@ fn no_answer(why: &str) -> String {
 /// Why the build of this operation leaves native mod `bundle` out.
 fn native_refusal(
     bundle: index::native::Bundle,
-    trial: &mut bool,
+    found: &mut Found,
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     let target = crate::game_shader_api::wasm_target();
     let build = target.as_ref().and_then(|target| target.native());
@@ -585,12 +602,15 @@ fn native_refusal(
         .native
         .as_ref()
         .is_some_and(|n| !n.mixin.is_empty() || !n.module.is_empty() || !n.bridge.is_empty());
-    Ok(match build.compare(bundle)? {
+    Ok(match build.compare(bundle, stop)? {
         Some(fit::Verdict::Untested { .. }) if patch => {
-            *trial = true;
+            found.trial = true;
             None
         }
-        Some(verdict) => fit::left_out_why(&verdict),
+        Some(verdict) => {
+            found.retry = verdict.retry();
+            fit::left_out_why(&verdict)
+        }
         None => Some(wasm::not_comparable().to_owned()),
     })
 }
@@ -643,10 +663,11 @@ pub(crate) fn install_fitting(
     shown: &Mods,
     before: &dyn Fn(&Mods) -> Result<(), NotInstalled>,
     progress: &dyn Fn(&str, f32),
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), NotInstalled> {
     let _game = crate::game_shader_api::for_build(home, tag);
     let published = crate::nightly::date_of(tag).is_some();
-    install_all(home, published, shown, &loaded, before, progress)
+    install_all(home, published, shown, &loaded, before, progress, stop)
 }
 
 fn install_all(
@@ -656,6 +677,7 @@ fn install_all(
     registry: &dyn Fn() -> Result<Loaded, String>,
     before: &dyn Fn(&Mods) -> Result<(), NotInstalled>,
     progress: &dyn Fn(&str, f32),
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), NotInstalled> {
     let _lock =
         crate::browser::lock_home(home).map_err(|e| NotInstalled::Stopped(e.to_string()))?;
@@ -664,7 +686,12 @@ fn install_all(
         home,
         published,
         folder: staging.path(),
+        stop,
         progress,
+    };
+    let before = |mods: &Mods| {
+        stop().map_err(NotInstalled::Stopped)?;
+        before(mods)
     };
     plan(&place, registry, shown, |mods, made| {
         if !mods.same_plan(shown) {
@@ -713,7 +740,14 @@ pub(crate) fn native_after(
 ) -> Result<Vec<crate::native_status::Mod>, NotInstalled> {
     let _game = crate::game_shader_api::for_build(home, tag);
     let published = crate::nightly::date_of(tag).is_some();
-    native_after_from(home, published, shown, &loaded, out)
+    native_after_from(
+        home,
+        published,
+        shown,
+        &loaded,
+        out,
+        &crate::native_mods::check_cancelled,
+    )
 }
 
 fn native_after_from(
@@ -722,6 +756,7 @@ fn native_after_from(
     shown: &Mods,
     registry: &dyn Fn() -> Result<Loaded, String>,
     out: &Path,
+    stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<Vec<crate::native_status::Mod>, NotInstalled> {
     use NotInstalled::Stopped;
     let _lock = crate::browser::lock_home(home).map_err(|e| Stopped(e.to_string()))?;
@@ -730,6 +765,7 @@ fn native_after_from(
         home,
         published,
         folder: staging.path(),
+        stop,
         progress: &|_, _| {},
     };
     plan(&place, registry, shown, |mods, made| {

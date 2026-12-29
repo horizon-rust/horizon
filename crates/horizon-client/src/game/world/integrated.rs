@@ -174,7 +174,11 @@ impl Flags {
             .lock()
             .ok()
             .and_then(|want| want.map(|(dim, feet, _)| (dim, feet)));
-        let lines = self.debug.lock().map(|debug| debug.clone()).unwrap_or_default();
+        let lines = self
+            .debug
+            .lock()
+            .map(|debug| debug.clone())
+            .unwrap_or_default();
         if lines.at == wanted {
             lines
         } else {
@@ -1436,7 +1440,7 @@ impl Game<'_> {
             view_distance,
             simulation_distance: self.settings.simulation_distance.max(2),
             dimension: self.dim.id().to_owned(),
-            levels: self.level_shapes,
+            levels: self.level_shapes.clone(),
             level_seeds: self.levels.runtime.seeds(),
             seed: self.level.seed,
             max_players: MAX_PLAYERS,
@@ -1481,7 +1485,7 @@ impl Game<'_> {
                 )
                 .then(|| translatable("multiplayer.disconnect.not_whitelisted", &[]))
             })),
-            levels: self.level_shapes,
+            levels: self.level_shapes.clone(),
             owner_profile: launch.owner_profile.clone(),
             // `IntegratedServer.getSingleplayerProfile`: the window's own player logs in
             // through memory as the account's profile, whatever the hello says.
@@ -2165,7 +2169,6 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|flags| flags.debug.lock().is_ok_and(|d| d.heights.is_some()))
     }
-
 }
 
 #[cfg(test)]

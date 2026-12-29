@@ -825,6 +825,13 @@ impl Session {
     /// that did would reach the server as a configuration packet, and
     /// Velocity drops such a client.
     pub fn send(&self, packet: play::Serverbound) {
+        self.try_send(packet);
+    }
+
+    /// Whether this play packet entered the writer queue. A successful enqueue
+    /// does not tell the game whether the server will accept the action.
+    #[doc(hidden)]
+    pub fn try_send(&self, packet: play::Serverbound) -> bool {
         if self.debug
             && !matches!(
                 packet,
@@ -839,7 +846,7 @@ impl Session {
             Ok(body) => body,
             Err(error) => {
                 eprintln!("[net] send refused: {error}");
-                return;
+                return false;
             }
         };
         let mut writer = self.writer.lock().unwrap();
@@ -847,13 +854,16 @@ impl Session {
             || self.client_play_epoch.load(Ordering::Acquire)
                 != self.play_epoch.load(Ordering::Acquire)
         {
-            return;
+            return false;
         }
-        if let Some(w) = writer.as_mut()
-            && w.send(&body).is_err()
-        {
+        let Some(w) = writer.as_mut() else {
+            return false;
+        };
+        if w.send(&body).is_err() {
             w.shutdown();
+            return false;
         }
+        true
     }
     /// Far terrain the server samples, as it offered (`Event::FarTerrain`):
     /// biomes named by this client's indices, block states below `states`.
@@ -1575,7 +1585,7 @@ fn login_once(
             crate::auth::warm_session();
             // Once: a login made again joins with the key it is shown.
             if !lan && asked.is_none() && *rate_limit_waits == 0 {
-                early_join = server_version::key(address)
+                early_join = server_version::take_key(address)
                     .and_then(|key| early_join::EarlyJoin::start(key, account));
             }
         }
@@ -1708,11 +1718,12 @@ fn login_once(
                         .map_err(e)?;
                     let key = RsaPublicKey::from_der(&public_key)
                         .map_err(|err| Reason::plain(format!("Protocol error: {err}")))?;
-                    let joined = early_join
-                        .take()
-                        .filter(|_| should_authenticate)
-                        .and_then(|early| early.finish(&server_id, &public_key));
-                    if should_authenticate && server_id.is_empty() && !lan {
+                    let early = early_join.take().filter(|_| should_authenticate);
+                    // Not the key expected: several servers may share the address, so this one is
+                    // kept only when a login without an early join shows it.
+                    let expected = early.as_ref().is_none_or(|early| early.key == public_key);
+                    let joined = early.and_then(|early| early.finish(&server_id, &public_key));
+                    if should_authenticate && server_id.is_empty() && !lan && expected {
                         server_version::keep_key(address, &public_key);
                     }
                     let secret = match joined {
@@ -3617,9 +3628,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Reads a login's profile from `server` and finishes the login, without a session check.
-    fn finish_login(server: &mut Connection) {
-        server.recv().unwrap(); // login profile
+    fn send_probe_login_finished(server: &mut Connection) {
         server
             .send(
                 &login::Clientbound::LoginFinished(login::LoginFinished {
@@ -3634,6 +3643,12 @@ mod tests {
                 .encode(),
             )
             .unwrap();
+    }
+
+    /// Reads a login's profile from `server` and finishes the login, without a session check.
+    fn finish_login(server: &mut Connection) {
+        server.recv().unwrap(); // login profile
+        send_probe_login_finished(server);
         let (id, body) = server.recv().unwrap();
         assert!(matches!(
             login::Serverbound::decode(id, &body).unwrap(),
@@ -3645,6 +3660,29 @@ mod tests {
         let json =
             r#"{"name":"Probe","uuid":"00000000000000000000000000000001","access_token":"none"}"#;
         Arc::new(AuthSession::parse(json).unwrap())
+    }
+
+    #[test]
+    fn client_connect_pre_prevents_an_authenticated_login_while_loading() {
+        struct Stop;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Stop {
+            fn client_connect_pre(
+                &self,
+                _: &dyn mod_api::ClientHost,
+                _: &mut mod_api::ClientConnectPreEvent<'_>,
+            ) -> mod_api::Flow {
+                mod_api::Flow::Cancel
+            }
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let account = probe_account();
+        let mods = vec![mod_api::ModEntry::new("stop", Box::new(Stop))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            early_login::start(&address, account.clone(), Language::new);
+            assert!(early_login::take(&address, Some(&account)).is_none());
+        });
     }
 
     /// `--server`: the login made while the game loads is the one the connection plays on.
@@ -5025,26 +5063,7 @@ mod tests {
             );
             let (mut server, packet) = accept_login(&listener, Duration::from_secs(5));
             assert_eq!((packet.host.as_str(), packet.port), ("localhost", port));
-            server.recv().unwrap(); // login profile
-            server
-                .send(
-                    &login::Clientbound::LoginFinished(login::LoginFinished {
-                        profile: login::GameProfile {
-                            uuid: 1,
-                            name: "Probe".into(),
-                            properties: vec![],
-                        },
-                        session: 1,
-                        options: 0,
-                    })
-                    .encode(),
-                )
-                .unwrap();
-            let (id, body) = server.recv().unwrap();
-            assert!(matches!(
-                login::Serverbound::decode(id, &body).unwrap(),
-                login::Serverbound::LoginAcknowledged(_)
-            ));
+            finish_login(&mut server);
             // handleLoginFinished: the brand, then vanilla's mod list, then the information.
             let (id, body) = server.recv().unwrap();
             assert_eq!(
@@ -6181,19 +6200,30 @@ mod tests {
                 data: vec![0x83; size],
             })
         };
-        session.send(payload(32_767));
+        assert!(session.try_send(payload(32_767)));
         let (id, bytes) = server.recv().unwrap();
         assert_eq!(
             play::Serverbound::decode(id, &bytes).unwrap(),
             payload(32_767)
         );
-        session.send(payload(32_768));
+        assert!(!session.try_send(payload(32_768)));
         session.send(play::Serverbound::ClientTickEnd(Empty));
         let (id, bytes) = server.recv().unwrap();
         assert_eq!(
             play::Serverbound::decode(id, &bytes).unwrap(),
             play::Serverbound::ClientTickEnd(Empty)
         );
+    }
+
+    #[test]
+    fn a_closed_play_writer_refuses_packets_before_session_cleanup() {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        let (_, writer) = Connection::local(client).split();
+        let (_, events) = event_channel();
+        let session = local_test_session(writer, events, "Player");
+        // A queue failure shuts down the writer before the reader removes it.
+        session.writer.lock().unwrap().as_ref().unwrap().shutdown();
+        assert!(!session.try_send(play::Serverbound::ClientTickEnd(Empty)));
     }
 
     #[test]
@@ -7358,20 +7388,7 @@ mod tests {
             server.recv().unwrap(); // the handshake
             server.recv().unwrap(); // the login hello
             if finish {
-                server
-                    .send(
-                        &login::Clientbound::LoginFinished(login::LoginFinished {
-                            profile: login::GameProfile {
-                                uuid: 1,
-                                name: "Probe".into(),
-                                properties: vec![],
-                            },
-                            session: 1,
-                            options: 0,
-                        })
-                        .encode(),
-                    )
-                    .unwrap();
+                send_probe_login_finished(&mut server);
                 server.recv().unwrap(); // LoginAcknowledged
                 server
                     .send(

@@ -425,10 +425,23 @@ impl Game<'_> {
                 touch.phase,
                 winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled
             );
-            // Play only in this part: menu touch is 9a/11b, so a finger in
-            // a menu marks touch active and otherwise does nothing.
-            if !self.pad_in_menu() && (release || !self.reload_overlay_shown()) {
-                self.play_touch(touch);
+            if self.pad_in_menu() {
+                if release || !self.reload_overlay_shown() {
+                    let overlay = self.reload_overlay_shown();
+                    self.menu_touch(event_loop, touch);
+                    // The overlay gate drops the synthetic release, so let
+                    // an options slider go here or it stays dragging.
+                    if release && overlay && self.screen == Screen::Options {
+                        let _ = self.options_mouse(false, false);
+                    }
+                }
+            } else {
+                // The menu closed under a finger: lift its press before
+                // play touch takes the event.
+                self.clear_menu_touch(event_loop);
+                if release || !self.reload_overlay_shown() {
+                    self.play_touch(touch);
+                }
             }
             self.settle_title_mode();
             return;
@@ -733,6 +746,19 @@ impl Game<'_> {
         ));
     }
 
+    /// MouseHandler.onMove with the pointer grabbed, applied once per frame.
+    pub(super) fn play_mouse_motion(&mut self, event_loop: &dyn EventLoopCtl, x: f64, y: f64) {
+        if x != 0.0 || y != 0.0 {
+            self.pad_yield_to_desktop(event_loop);
+        }
+        self.note_input(
+            input_trace::InputOrigin::User,
+            input_trace::TraceKind::Motion { x, y },
+        );
+        self.mouse.on_move(0.0, 0.0, x, y, true, true);
+        self.last_input = Instant::now();
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn reset_android_frame_timing(&mut self) {
         self.previous = Instant::now();
@@ -764,10 +790,12 @@ impl ApplicationHandler for Game<'_> {
             return;
         }
         debug_keys::warm_debug_cpu();
-        self.hidden_cursor = Some(event_loop.create_custom_cursor(
-            winit::window::CustomCursor::from_rgba(vec![0, 0, 0, 0], 1, 1, 0, 0)
-                .expect("the transparent cursor is a valid one-pixel image"),
-        ));
+        self.hidden_cursor = Some(
+            event_loop.create_custom_cursor(
+                winit::window::CustomCursor::from_rgba(vec![0, 0, 0, 0], 1, 1, 0, 0)
+                    .expect("the transparent cursor is a valid one-pixel image"),
+            ),
+        );
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
         let fullscreen = self.settings.fullscreen || self.options.fullscreen;
         let size = self.options.window_size.map(f64::from);
@@ -954,16 +982,7 @@ impl ApplicationHandler for Game<'_> {
             if self.replay.playing() {
                 return;
             }
-            if x != 0.0 || y != 0.0 {
-                self.pad_yield_input(event_loop);
-            }
-            // MouseHandler.onMove with the pointer grabbed; applied once per frame.
-            self.note_input(
-                input_trace::InputOrigin::User,
-                input_trace::TraceKind::Motion { x, y },
-            );
-            self.mouse.on_move(0.0, 0.0, x, y, true, true);
-            self.last_input = Instant::now();
+            self.play_mouse_motion(event_loop, x, y);
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

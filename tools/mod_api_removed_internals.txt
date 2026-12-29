@@ -5,8 +5,13 @@
 # One line per path: the path as internals.json writes it, then the issue, as `path  #issue`. A line for some of a
 # path's entries names their kind, their cfg or both: `path  kind=field  #issue`, `path  kind=fn  cfg=unix  #issue`
 # (`cfg=` alone: the unconditional ones). Lines starting with # are comments.
+# Runtime layout combinations are now owned snapshots, not permanently leaked tables.
+horizon_client::game::runtime_levels::Leaked::tables  kind=field  #30298
+horizon_client::game::runtime_levels::leaked_table  kind=fn  #30298
 # Moved to horizon_hooks::pack_browser::Hit; re-exported at horizon_client_render::pack_browser::Hit (#27811).
 horizon_client_render::pack_browser::Hit  kind=struct  #27811
+# `review_player_placement` returns the reviewed placement, for `place_reviewed` to make that one and no other.
+horizon_client::game::native_hooks::Game<'_>::player_placement_canceled  kind=method  #30041
 horizon_client::game::native_book_backings::Key  kind=struct  #22884
 horizon_client::game::native_teams::color_name  #27314
 horizon_client::game::native_panel_recipes::tab_places  #28064
@@ -21,6 +26,8 @@ horizon_client::game::permission_service::PermissionService::query  #17822
 horizon_client::game::maps::Game<'_>::resolve_pending_map  #27684
 # Maps and compasses use `add_or_drop`, which throws what doesn't fit along the view.
 horizon_client::game::maps::Game<'_>::give_or_drop_stack  #29569
+# `player_team` is the viewer's own team on a server too.
+horizon_client::game::perspective::Game<'_>::own_team  #30403
 # A loot stack keeps its attribute modifiers as the component they are.
 horizon_world::loot::AttributeAddition  #27686
 # Moved into horizon-world, where loot tables test the same item predicates as the commands.
@@ -489,6 +496,8 @@ horizon_client_render::particles::ParticleEngine::made  kind=field  #24174
 horizon_client::game::campfire_douse::Game<'_>::modified_campfire  #22649
 horizon_client::game::native_components::ITEM_ENVIRONMENT_DAMAGE  kind=const  #23774
 horizon_client::game::native_feature_types::BIOME_WARNED  #22396
+horizon_client::game::native_feature_types::BLOCK_ENTITY_WARNED  #30481
+horizon_client::game::native_feature_types::unbacked  #30481
 horizon_client::game::native_merchant_refs::registry_index  #19382
 # Standalone textures replace the HUD atlas page and its slot allocator.
 horizon_client_render::hud::dynamic_textures::Cuts  #19396
@@ -938,6 +947,30 @@ horizon_client_lib::server_perf::world::LevelCounts  #27349
 horizon_client_lib::server_perf::world::MobCost  #27349
 horizon_client_lib::server_perf::world::MobCosts  #27349
 horizon_client_lib::server_perf::world::WorkerJobs  #27349
+# F3 shape-only entries moved to horizon-client-debug. horizon-client-lib re-exports all seven modules.
+horizon_client_lib::debug_chart::DebugCharts  kind=struct  #27349
+horizon_client_lib::debug_chart::SampleLogger  kind=struct  #27349
+horizon_client_lib::debug_entries::Category  kind=enum  #27349
+horizon_client_lib::debug_entries::DebugEntries  kind=struct  #27349
+horizon_client_lib::debug_entries::Entry  kind=struct  #27349
+horizon_client_lib::debug_entries::Profile  kind=enum  #27349
+horizon_client_lib::debug_entries::Status  kind=enum  #27349
+horizon_client_lib::debug_keys::DebugAction  kind=enum  #27349
+horizon_client_lib::debug_keys::DebugKeys  kind=struct  #27349
+horizon_client_lib::debug_keys::KeyAction  kind=enum  #27349
+horizon_client_lib::debug_keys::OpenScreen  kind=enum  #27349
+horizon_client_lib::debug_layout::Columns  kind=struct  #27349
+horizon_client_lib::debug_layout::Contents  kind=struct  #27349
+horizon_client_lib::debug_layout::Displayer  kind=struct  #27349
+horizon_client_lib::debug_layout::Group  kind=enum  #27349
+horizon_client_lib::debug_layout::Widget  kind=struct  #27349
+horizon_client_lib::debug_overlay::MemoryMeter  kind=struct  #27349
+horizon_client_lib::debug_overlay::PaintCache  kind=struct  #27349
+horizon_client_lib::debug_overlay::PaintLayout  kind=type  #27349
+horizon_client_lib::debug_overlay::ProcessMemory  kind=struct  #27349
+horizon_client_lib::debug_subscriber::DebugSubscriber  kind=struct  #27349
+horizon_client_lib::debug_subscriber::ValueMaps  kind=struct  #27349
+horizon_client_lib::debug_subscriber::ValueWrapper  kind=struct  #27349
 # The entities of a stored tree that are written elsewhere are taken out one by one (`stored_tree::merge`).
 horizon_client::game::persist::tag_overlaps_uuids  #25473
 # One table of the mobs by id answers all three.
@@ -1051,3 +1084,9 @@ horizon_client::game::pad::hardware::steam_sdl::replay  kind=fn  cfg=feature = "
 horizon_client::game::pad::hardware::steam_sdl::state_any  kind=fn  cfg=feature = "controllers"  #30221
 horizon_client::game::pad::hardware::steam_sdl::state_for  kind=fn  cfg=feature = "controllers"  #30221
 horizon_client::game::pad::hardware::steam_sdl::with_sdl  kind=fn  cfg=all(feature = "controllers", target_os = "macos")  #30221
+horizon_client::game::server_travel::drop_hook  kind=fn  #30440
+# Resident entities own the join checkpoint and the discard operation.
+horizon_client::game::transactions::entities::EntityJournal::bolts  kind=field  #30542
+horizon_client::game::transactions::entities::EntityJournal::mark  kind=field  #30542
+horizon_client::game::transactions::entities::EntityJournal::potions  kind=field  #30542
+horizon_client::game::transactions::entities::Game<'_>::discard_joined_since  kind=method  #30542

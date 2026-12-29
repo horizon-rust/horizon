@@ -114,10 +114,14 @@ them. It is licensed under MIT or Apache-2.0; both licenses are in that folder
 fixes to its GLSL frontend and dead override branch pruning in its pipeline-constants pass, each applied in the commit that needed it. It is licensed under MIT or Apache-2.0; both licenses
 are in that folder (`LICENSE.MIT`, `LICENSE.APACHE`).
 
+The GLSL frontend reads `mat2`, `mat3x2` and `mat4x2` in `std140` uniform blocks with
+16-byte spacing between columns, including in arrays and nested structs.
 The GLSL frontend also resets the common type for each comma-separated declarator so one
 variable's array specifier does not change later variables.
 It reads a name as a type only while no variable of that name is in scope, so
 `faceData faceData = ...; faceData.light` reads the variable's member.
+A global whose initializer is not a constant (`vec2 a = fract(UV0);`) is set in the entry point
+before `main` runs, where the initializer was dropped without an error.
 
 The HLSL backend also avoids emitting a duplicate `SV_GroupIndex` parameter and call argument in
 nested mesh/task shader wrappers when the entry point already declares `@builtin(local_invocation_index)`.
