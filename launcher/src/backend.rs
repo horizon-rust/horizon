@@ -10428,14 +10428,14 @@ pub fn {f}("
         assert!(stale_versions(&installed, 9, &[], |_| false).is_empty());
     }
 
-    fn in_cli_update_home(test: &str) -> bool {
-        if std::env::var_os("HORIZON_TEST_CLI_UPDATE").is_some() {
+    fn in_cli_settings_home(test: &str) -> bool {
+        if std::env::var_os("HORIZON_TEST_CLI_SETTINGS").is_some() {
             return true;
         }
         let root = tempfile::tempdir().unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--include-ignored", "--exact", test])
-            .env("HORIZON_TEST_CLI_UPDATE", "1")
+            .env("HORIZON_TEST_CLI_SETTINGS", "1")
             .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
             .env("HORIZON_HOME", root.path().join("game"))
             .env(
@@ -10482,8 +10482,32 @@ pub fn {f}("
     }
 
     #[test]
+    fn cli_switches_preserve_unrelated_preferences() {
+        if !in_cli_settings_home("backend::tests::cli_switches_preserve_unrelated_preferences") {
+            return;
+        }
+        let path = data_dir().join("settings.json");
+        fs::create_dir_all(data_dir()).unwrap();
+        let mut expected = serde_json::json!({
+            "selected": "v0.2.96", "following": null, "game_args": "--keep",
+            "future_preference": {"enabled": true}, "cli_path": true
+        });
+        fs::write(&path, expected.to_string()).unwrap();
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+
+        Settings::set_cli_path(false).unwrap();
+        expected["cli_path"] = false.into();
+        assert_eq!(read(), expected);
+
+        Settings::set_desktop_entry(true).unwrap();
+        expected["desktop_entry"] = true.into();
+        assert_eq!(read(), expected);
+    }
+
+    #[test]
     fn cli_update_keeps_the_settings_saved_during_download() {
-        if !in_cli_update_home(
+        if !in_cli_settings_home(
             "backend::tests::cli_update_keeps_the_settings_saved_during_download",
         ) {
             return;
@@ -10510,7 +10534,7 @@ pub fn {f}("
 
     #[test]
     fn cli_rollback_rejects_malformed_settings_before_pruning() {
-        if !in_cli_update_home(
+        if !in_cli_settings_home(
             "backend::tests::cli_rollback_rejects_malformed_settings_before_pruning",
         ) {
             return;

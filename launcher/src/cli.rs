@@ -2102,10 +2102,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
         }
         Cmd::DesktopEntry { remove } => {
-            backend::Settings::edit(|settings| {
-                settings.desktop_entry = Some(!remove);
-                Ok(true)
-            })?;
+            backend::Settings::set_desktop_entry(!remove)?;
             if remove {
                 horizon_launcher::desktop::remove()?;
                 println!("Removed Horizon from the applications menu.");
@@ -2115,10 +2112,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
         }
         Cmd::CliPath { remove } => {
-            backend::Settings::edit(|settings| {
-                settings.cli_path = Some(!remove);
-                Ok(true)
-            })?;
+            backend::Settings::set_cli_path(!remove)?;
             if remove {
                 horizon_launcher::cli_path::remove()?;
                 println!("{}", tr("Removed Horizon's command line tool."));
