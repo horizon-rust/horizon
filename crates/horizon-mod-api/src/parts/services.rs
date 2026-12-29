@@ -3,19 +3,7 @@ use super::*;
 
 impl ServerServicesRegistrar for PartRegistrar {
     fn declare_service_type(&mut self, name: &str, interface: &str, identity: u64) {
-        if crate::Identifier::parse_namespaced(name).is_none_or(|id| id.namespace() != self.mod_id)
-        {
-            self.refused.push(format!(
-                "mod {} declared invalid service name {name:?}, expected its own namespace",
-                self.mod_id
-            ));
-            return;
-        }
-        if let Some(first) = self.parts.services.get(name) {
-            self.refused.push(format!(
-                "service {name} was declared twice, by {} and {}",
-                first.mod_id, self.mod_id
-            ));
+        if !self.declare_service_name(name) {
             return;
         }
         self.parts.services.insert(
@@ -29,6 +17,48 @@ impl ServerServicesRegistrar for PartRegistrar {
                 provider: None,
             },
         );
+    }
+
+    fn declare_scoped_type(
+        &mut self,
+        name: &str,
+        type_name: &str,
+        factory: Arc<dyn ScopedStateFactory>,
+    ) {
+        if !self.declare_service_name(name) {
+            return;
+        }
+        self.parts.scoped.insert(
+            name.into(),
+            DeclaredScopedState {
+                mod_id: self.mod_id,
+                mod_index: self.mod_index,
+                wasm: self.mod_wasm,
+                type_name: type_name.into(),
+                factory,
+            },
+        );
+    }
+
+    fn require_scoped_type(&mut self, name: &str, type_name: &str) {
+        let Some(state) = self.parts.scoped.get(name) else {
+            self.refused.push(format!(
+                "mod {} requires undeclared scoped state {name:?}",
+                self.mod_id
+            ));
+            return;
+        };
+        if state.wasm != self.mod_wasm {
+            self.refused.push(format!(
+                "mod {} cannot share scoped state {name} with {} across native and wasm targets. Use a ServiceKey interface",
+                self.mod_id, state.mod_id
+            ));
+        } else if state.type_name.as_ref() != type_name {
+            self.refused.push(format!(
+                "mod {} requires scoped state {name} as {type_name}, but {} declared {}",
+                self.mod_id, state.mod_id, state.type_name
+            ));
+        }
     }
 
     fn require_service_type(&mut self, name: &str, interface: &str, identity: u64) {
@@ -65,6 +95,31 @@ impl ServerServicesRegistrar for PartRegistrar {
 }
 
 impl PartRegistrar {
+    fn declare_service_name(&mut self, name: &str) -> bool {
+        if crate::Identifier::parse_namespaced(name).is_none_or(|id| id.namespace() != self.mod_id)
+        {
+            self.refused.push(format!(
+                "mod {} declared invalid service name {name:?}, expected its own namespace",
+                self.mod_id
+            ));
+            return false;
+        }
+        if let Some(first) = self
+            .parts
+            .services
+            .get(name)
+            .map(|service| service.mod_id)
+            .or_else(|| self.parts.scoped.get(name).map(|state| state.mod_id))
+        {
+            self.refused.push(format!(
+                "service {name} was declared twice, by {first} and {}",
+                self.mod_id
+            ));
+            return false;
+        }
+        true
+    }
+
     fn declared_service(
         &mut self,
         name: &str,
@@ -112,8 +167,8 @@ pub(crate) fn validate_services(registrar: &mut PartRegistrar) {
 mod tests {
     use crate::__private::{ServerServices, part_tests::install_parts_fixture};
     use crate::{
-        Hooks, Host, ModEntry, Registrar, RegistrationContext, ServerHost, ServerServiceRef,
-        ServiceKey, WorldEpoch,
+        Hooks, Host, ModEntry, Registrar, RegistrationContext, Scoped, ScopedError, ServerHost,
+        ServerServiceRef, ServiceKey, WorldEpoch,
     };
     use std::sync::{
         Arc,
@@ -271,6 +326,10 @@ mod tests {
     }
 
     impl crate::prelude::ModServicesServerHost for Server {
+        fn scoped_server_state(&mut self, name: &str) -> Option<crate::OwnProvider> {
+            self.0.scoped(name)
+        }
+
         fn resolve_mod_service(&self, name: &str, identity: u64) -> Option<ServerServiceRef> {
             self.0.resolve(name, identity)
         }
@@ -282,6 +341,116 @@ mod tests {
         ) -> Option<Vec<u8>> {
             self.0.for_region().invoke(self, service, method, args)
         }
+    }
+
+    #[derive(Default)]
+    struct Cache {
+        visits: std::cell::Cell<u32>,
+        live: Arc<()>,
+    }
+
+    const CACHE: Scoped<crate::Server, Cache> = Scoped::new("power:cache", Cache::default);
+    const ALIAS: Scoped<crate::Server, Cache> =
+        Scoped::new("power:cache", || panic!("addon initializer"));
+
+    struct Library;
+    #[mod_api::__subscriptions]
+    impl Hooks for Library {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.declare_scoped(&CACHE);
+        }
+    }
+
+    struct Addon;
+    #[mod_api::__subscriptions]
+    impl Hooks for Addon {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            ALIAS.required(r);
+        }
+    }
+
+    #[test]
+    fn scoped_dependencies_across_targets_fail_at_registration_in_either_direction() {
+        for mods in [
+            [
+                ModEntry::new("power", Box::new(Library)),
+                ModEntry::wasm("machine", Box::new(Addon)),
+            ],
+            [
+                ModEntry::wasm("power", Box::new(Library)),
+                ModEntry::new("machine", Box::new(Addon)),
+            ],
+        ] {
+            let errors = install_parts_fixture(&mods).unwrap_err();
+            assert!(
+                errors.iter().any(|e| e.contains("power:cache")
+                    && e.contains("machine")
+                    && e.contains("native and wasm")),
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_borrow_is_exclusive_and_the_value_dies_with_its_server() {
+        let mods = vec![
+            ModEntry::new("power", Box::new(Library)),
+            ModEntry::new("machine", Box::new(Addon)),
+        ];
+        crate::testing::with_mods(mods.into(), || {
+            install_parts_fixture(crate::__private::mods()).unwrap();
+            let mut first = Server(ServerServices::open(|| WorldEpoch::new(1)));
+            let mut region = Server(first.0.for_region());
+            let token = ALIAS
+                .with_mut(&mut first, |cache| {
+                    cache.visits.set(3);
+                    assert_eq!(
+                        CACHE.with_mut(&mut region, |_| ()),
+                        Err(ScopedError::Busy("power:cache"))
+                    );
+                    Arc::downgrade(&cache.live)
+                })
+                .unwrap();
+            assert_eq!(
+                CACHE.with_mut(&mut region, |cache| cache.visits.get()),
+                Ok(3)
+            );
+            assert!(crate::__private::set_mod_enabled("power", false));
+            assert_eq!(
+                CACHE.with_mut(&mut region, |_| ()),
+                Err(ScopedError::Unavailable("power:cache"))
+            );
+            assert!(crate::__private::set_mod_enabled("power", true));
+            let mut other = Server(ServerServices::open(|| WorldEpoch::new(2)));
+            assert_eq!(
+                CACHE.with_mut(&mut other, |cache| cache.visits.get()),
+                Ok(0)
+            );
+            let through_stop = first.0.stopping();
+            assert!(token.upgrade().is_some());
+            drop(through_stop);
+            assert!(token.upgrade().is_none());
+            assert_eq!(
+                CACHE.with_mut(&mut region, |_| ()),
+                Err(ScopedError::Unavailable("power:cache"))
+            );
+        });
+    }
+
+    #[test]
+    fn shadowing_a_scoped_key_with_a_different_rust_type_cannot_borrow_its_state() {
+        crate::testing::with_mods(
+            vec![ModEntry::new("power", Box::new(Library))].into(),
+            || {
+                install_parts_fixture(crate::__private::mods()).unwrap();
+                let mut server = Server(ServerServices::open(|| WorldEpoch::new(1)));
+                let wrong = Scoped::new("power:cache", || 0_u32);
+                assert_eq!(
+                    wrong.with_mut(&mut server, |_| ()),
+                    Err(ScopedError::NotLocal("power:cache"))
+                );
+            },
+        );
     }
 
     #[test]

@@ -76,6 +76,10 @@ by id. The game also connects these extension points across targets.
 - A [server service](services.md) lets mods call one provider's implementation for the whole
   server session. The provider keeps its state on its own target.
 
+[Scoped state](services.md#scoped-state) stays in the declaring native binary or wasm
+group. Requiring it across targets fails at registration and names the key. To offer
+the same operations to other targets, publish a service interface.
+
 List such a library under `[dependencies]` in `horizon-mod.toml` only. A wasm addon must not name a
 native library's crate in `Cargo.toml`: that would compile a second copy of the library into the
 addon, and `cargo horizon-mod build` refuses it, naming the library. A wasm addon may still depend

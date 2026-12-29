@@ -80,3 +80,38 @@ executable code. The game compares the trait name, method order, names and
 [Wire layouts](wire-types.md). The object and its state stay on the provider's target.
 Every call checks the session and both mods' switches. A call through an expired handle
 returns the method's default value outside a transaction and aborts an open transaction.
+
+## Scoped state
+
+A library and its local addons can share a Rust value for the duration of a
+server. For example, the `power` library can collect pending grid repairs.
+
+```rust,ignore
+use mod_api::{Registrar, Scoped, ScopedError, Server, ServerHost};
+
+pub const REPAIRS: Scoped<Server, Vec<[i32; 3]>> =
+    Scoped::new("power:repairs", Vec::new);
+
+fn register_repairs(r: &mut dyn Registrar) {
+    r.declare_scoped(&REPAIRS);
+}
+
+fn queue_repair(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<(), ScopedError> {
+    REPAIRS.with_mut(host, |repairs| repairs.push(pos))
+}
+```
+
+Call `register_repairs` from the library's `Hooks::register`. The library's
+initializer runs on the first successful borrow. The server releases the value
+after `server_stopped`. Starting another server gives it an empty repair queue.
+
+The value needs `Send + 'static`. It can contain types without a Wire codec.
+The closure holds an exclusive borrow, so finish the borrow before calling the
+host again. If another region already holds the value, `with_mut` returns
+`ScopedError::Busy`. An absent or switched-off library gives `ScopedError::Unavailable`.
+
+An addon in the same native binary or wasm group can import the library's key.
+Call `REPAIRS.required(r)` during registration to refuse a missing library or a
+dependency across targets. A runtime borrow from another target, another wasm
+group or with the wrong Rust type returns `ScopedError::NotLocal` with the key.
+Use a [service interface](#declare-a-key) for calls across targets.

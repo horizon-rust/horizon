@@ -97,6 +97,13 @@ where
 // hidden: these operations carry an interface's Wire identity across the registration boundary.
 #[doc(hidden)]
 pub trait ServerServicesRegistrar {
+    fn declare_scoped_type(
+        &mut self,
+        name: &str,
+        type_name: &str,
+        factory: Arc<dyn ScopedStateFactory>,
+    );
+    fn require_scoped_type(&mut self, name: &str, type_name: &str);
     fn declare_service_type(&mut self, name: &str, interface: &str, identity: u64);
     fn require_service_type(&mut self, name: &str, interface: &str, identity: u64);
     fn provide_service_type(
@@ -166,6 +173,7 @@ impl LiveService {
 struct ServiceSession {
     epoch: WorldEpoch,
     entries: Box<[LiveService]>,
+    scoped: HashMap<Box<str>, LiveScopedState>,
 }
 
 /// The server owns the instances. Region games borrow the same table without
@@ -200,13 +208,27 @@ impl ServerServices {
                 })
             })
             .collect();
-        if entries.is_empty() {
+        if entries.is_empty() && installed.keys.scoped.is_empty() {
             return Self::default();
         }
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         let session = Arc::new(ServiceSession {
             epoch: fresh_epoch(),
             entries: entries.into_boxed_slice(),
+            scoped: installed
+                .keys
+                .scoped
+                .iter()
+                .map(|(name, declaration)| {
+                    (
+                        name.clone(),
+                        LiveScopedState {
+                            declaration: declaration.clone(),
+                            cell: OnceLock::new(),
+                        },
+                    )
+                })
+                .collect(),
         });
         Self {
             session: Arc::downgrade(&session),
@@ -230,6 +252,11 @@ impl ServerServices {
             owner: self.owner.take(),
             session: self.session.clone(),
         }
+    }
+
+    /// Recover a local cell only for the current server and an enabled owner.
+    pub fn scoped(&self, name: &str) -> Option<OwnProvider> {
+        self.session.upgrade()?.scoped.get(name)?.local()
     }
 
     /// Resolve a checked handle and initialize its instance on first use.

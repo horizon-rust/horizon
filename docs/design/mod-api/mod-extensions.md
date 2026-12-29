@@ -276,14 +276,19 @@ implementations ends on the first lookup. Tag expansion runs at world open and r
 
 ## 3. Mod services
 
-[Server service interfaces](../../modding/src/concepts/services.md) are implemented.
-The separate `Scoped` API and the additional lifetimes below remain proposals.
+[Server service interfaces and scoped state](../../modding/src/concepts/services.md)
+are implemented. Level and client lifetimes remain proposals.
 
-**Proposed scoped state.** A library that keeps a manager in a `static` shares it between the client thread and the server thread in single player, which runs on a server thread (arismoko/horizon#1514). The state also outlives the world when the player leaves and reopens it. Scoped state ties the object to the host's own lifetime:
+**Scoped state.** A process-wide manager in a static outlives the world and can
+mix the client and server in single player. A `Scoped` key lets the server own
+a library's local Rust value.
 
 ```rust
-pub static NETWORKS: Scoped<Server, Networks> = Scoped::new("chemlib:networks", Networks::default);
-NETWORKS.get_mut(host)  // reached only through a ServerHost
+pub const NETWORKS: Scoped<Server, Networks> = Scoped::new("chemlib:networks", Networks::default);
+// In the library's registration hook
+registrar.declare_scoped(&NETWORKS);
+// In a server hook
+NETWORKS.with_mut(host, |networks| networks.rebuild())?;
 ```
 
 | Scope | Created | Dropped | Reached through |
@@ -294,8 +299,8 @@ NETWORKS.get_mut(host)  // reached only through a ServerHost
 
 - **No new lifecycle callbacks.** A library that wants to act at a scope's start or end listens to the existing hooks named in the table (one hook per moment).
 - **Not saved.** Saved data goes through attachments. A level-scoped state saves through `AttachmentType` on `AttachmentHolder::Level`, which is NeoForge's `SavedData` on a level. Server-wide saved data has no holder today; question 4 asks whether to add `AttachmentHolder::Server`. A service keeps runtime state (graphs, caches, indexes) and rebuilds it from attachments when its scope starts.
-- **Threads and types.** `T: Send + 'static`. Only the scope's thread reaches it, which the host type enforces, so `T` needn't be `Sync`. `get_mut` takes `&mut` of the host, so the borrow is exclusive: a listener can't hold `NETWORKS` while posting a hook whose listeners reach for it too. Code that needs both takes the state out for the call or ends the borrow first.
-- **Names.** Namespaced by the declaring mod, declared once, with the same refusals as hooks.
+- **Threads and types.** `with_mut` borrows both the server host and a `T: Send + 'static` for one call. Regions share the value. A second simultaneous borrower gets `ScopedError::Busy`.
+- **Names.** Server services and scoped state share one namespace. The declaring mod owns the key and supplies the initializer. A consumer can require a key at registration, which refuses cross-target dependencies by name.
 
 **Service interfaces.** For the server scope, the API mod declares its `ServiceKey<dyn EnergyGrid>` with `r.declare_service(&GRID)`. One implementing mod calls `r.provide_service(&GRID, factory)`. Consumers can depend only on the API mod and call `GRID.get(host)` for a typed proxy. A retained proxy works only during the same server session.
 
@@ -309,7 +314,11 @@ Whether a provider may replace another one (an optimisation mod taking over a li
 
 For a server service, the game keeps one handler per provider and session. A wasm implementation stays in its group, with the game keeping its resource handle until the server stops.
 
-For the proposed plain scoped state, the object is an erased resource in the group. Scope identity comes from the host: the server session's `WorldEpoch`, a `LevelRef`, or the client session. The group keeps a map from scope identity to handle. At each scope end, the game calls each group that declared a service of that scope once, to drop the entries for that scope. A lookup costs one host read for the scope identity, which the group caches per call. Nothing of the library's type crosses.
+Scoped state uses the existing erased capability transport. Each server holds
+one resource per requested key. Only the owning wasm group can recover a guest
+resource, and only the declaring Rust type can borrow it. At server stop the
+host releases its handle. The guest drains pending releases before its next call,
+even when the next call belongs to a different server.
 
 ### NeoForge
 
@@ -317,7 +326,7 @@ NeoForge has no service type. Libraries combine Java `ServiceLoader` (an API jar
 
 ### Cost when unused
 
-Without providers there is no session allocation. A server with providers keeps a sorted directory and creates each instance on first lookup. Each method call checks the session and slot before forwarding its Wire arguments.
+Without providers or scoped keys there is no session allocation. A server with providers keeps a sorted directory and creates each instance on first lookup. Each method call checks the session and slot before forwarding its Wire arguments.
 
 ## 4. Mod registries (code-defined)
 
@@ -377,7 +386,7 @@ Native and wasm mods can't call each other's functions: they live in different a
 | Mod registries | The game assigns names and slots. Each `ModRegistry<T>` reader decodes its own copy of the `T: Wire` entries at registration seal. |
 | Part kinds | A library visits implementations on any of the six existing holder types through an `#[mod_api::extension]` trait. |
 | Server service interfaces and capabilities | With `#[mod_api::extension]` the game checks identities and forwards encoded calls. |
-| Scoped state | Service state stays on the provider's target. The separate `Scoped` proposal would refuse attempts to share state across targets, naming the key. |
+| Scoped state | `Scoped<Server, T>` stays in the declaring native binary or wasm group. A refused cross-target borrow names the key. |
 
 **Wire forms for mod types** come from the derive in section 0. Each mod with crossing types has its own layout hash, so a stale cross-target build is refused at load naming the type. The game never decodes a mod's type; it forwards bytes and compares hashes.
 

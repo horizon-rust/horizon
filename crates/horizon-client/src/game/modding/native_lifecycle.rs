@@ -253,6 +253,10 @@ impl NativeLifecycle {
 }
 
 impl Game<'_> {
+    pub(super) fn scoped_server_state(&mut self, name: &str) -> Option<mod_api::OwnProvider> {
+        self.native_lifecycle.services.scoped(name)
+    }
+
     pub(super) fn resolve_mod_service(
         &self,
         name: &str,

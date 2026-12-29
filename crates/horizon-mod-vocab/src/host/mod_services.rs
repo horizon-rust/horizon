@@ -6,6 +6,9 @@ use crate::*;
 #[doc(hidden)]
 #[horizon_mod_api_macros::host_area]
 pub trait ModServicesServerHost {
+    /// Recover this server's scoped state in the declaring native binary or wasm group.
+    #[access(WorldOnly)]
+    fn scoped_server_state(&mut self, name: &str) -> Option<OwnProvider>;
     /// Resolve a declared server service by name and Wire identity.
     #[access(WorldOnly)]
     fn resolve_mod_service(&self, name: &str, identity: u64) -> Option<ServerServiceRef>;

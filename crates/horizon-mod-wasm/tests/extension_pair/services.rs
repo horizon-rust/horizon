@@ -1,7 +1,7 @@
 //! The native library provides a grid visited by the guest and consumes the
 //! guest's meter. Neither instance is global or bound to a block entity.
 use super::{Flow, Host, Registrar, ServerChatEvent, ServerHost, Text, WorldEpoch, chat_with};
-use mod_api::{__private::ServerServices, ServerServiceRef, ServiceKey};
+use mod_api::{__private::ServerServices, Scoped, ScopedError, ServerServiceRef, ServiceKey};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[mod_api::extension]
@@ -19,6 +19,13 @@ trait Meter: Send + Sync {
 const METER: ServiceKey<dyn Meter> = ServiceKey::new("extension_wasm:meter");
 
 #[derive(Default)]
+struct Visits(u32);
+const LOCAL: Scoped<mod_api::Server, Visits> =
+    Scoped::new("extension_native:visits", Visits::default);
+const FOREIGN: Scoped<mod_api::Server, Visits> =
+    Scoped::new("extension_wasm:visits", Visits::default);
+
+#[derive(Default)]
 struct Network(AtomicU32);
 
 impl Grid for Network {
@@ -28,16 +35,27 @@ impl Grid for Network {
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
+    r.declare_scoped(&LOCAL);
     r.declare_service(&GRID);
     r.provide_service(&GRID, || Box::<Network>::default());
 }
 
 pub(super) fn chat(host: &mut dyn ServerHost, event: &mut ServerChatEvent<'_>) -> Option<Flow> {
-    if event.raw_text != "sample" {
-        return None;
-    }
-    let peak = METER.get(host)?.sample(host, 87);
-    *event.message = Text::literal(format!("extension_native: peak={peak}"));
+    let answer = match event.raw_text {
+        "sample" => format!("peak={}", METER.get(host)?.sample(host, 87)),
+        "visit" => LOCAL
+            .with_mut(host, |visits| {
+                visits.0 += 1;
+                format!("visit={}", visits.0)
+            })
+            .unwrap(),
+        "foreign" => match FOREIGN.with_mut(host, |_| ()) {
+            Err(ScopedError::NotLocal(key)) => format!("refused {key}"),
+            result => format!("unexpected {result:?}"),
+        },
+        _ => return None,
+    };
+    *event.message = Text::literal(format!("extension_native: {answer}"));
     Some(Flow::Continue)
 }
 
@@ -48,6 +66,10 @@ impl ServerHost for Server {}
 mod_api::impl_server_host_areas!(Server, except(mod_services));
 
 impl mod_api::prelude::ModServicesServerHost for Server {
+    fn scoped_server_state(&mut self, name: &str) -> Option<mod_api::OwnProvider> {
+        self.0.scoped(name)
+    }
+
     fn resolve_mod_service(&self, name: &str, identity: u64) -> Option<ServerServiceRef> {
         self.0.resolve(name, identity)
     }
@@ -64,6 +86,27 @@ impl mod_api::prelude::ModServicesServerHost for Server {
 
 pub(super) fn exercise() {
     let mut server = Server(ServerServices::open(|| WorldEpoch::new(1)));
+    assert_eq!(
+        chat_with(&mut server, "visit"),
+        [
+            "extension_native: visit=1",
+            "extension_wasm: visit=1 dropped=0",
+        ]
+    );
+    assert_eq!(
+        chat_with(&mut server, "foreign"),
+        [
+            "extension_native: refused extension_wasm:visits",
+            "extension_wasm: refused extension_native:visits",
+        ]
+    );
+    assert_eq!(
+        chat_with(&mut server, "visit"),
+        [
+            "extension_native: visit=2",
+            "extension_wasm: visit=2 dropped=0",
+        ]
+    );
     assert_eq!(
         chat_with(&mut server, "charge"),
         ["extension_wasm: charge=25"]
@@ -88,4 +131,13 @@ pub(super) fn exercise() {
         ["extension_wasm: charge=25"]
     );
     assert_eq!(chat_with(&mut next, "peak"), ["extension_wasm: peak=10"]);
+    // The guest group stays loaded through both servers. Its release queue
+    // must retire the old scoped value before another session reads it.
+    assert_eq!(
+        chat_with(&mut next, "visit"),
+        [
+            "extension_native: visit=1",
+            "extension_wasm: visit=1 dropped=1",
+        ]
+    );
 }

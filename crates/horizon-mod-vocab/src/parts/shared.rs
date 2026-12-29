@@ -90,6 +90,8 @@ pub struct Parts {
     pub(crate) entities: HashMap<Box<str>, Vec<Attached<dyn EntityPart>>>,
     /// Service declarations and optional providers, checked before any server starts.
     pub(crate) services: HashMap<Box<str>, DeclaredService>,
+    /// Values kept on the library's own target, one per server.
+    pub(crate) scoped: HashMap<Box<str>, DeclaredScopedState>,
     /// Capability providers by capability name, then by block entity type, in registration
     /// order.
     pub(crate) capabilities: Capabilities<BlockProviderOf>,
