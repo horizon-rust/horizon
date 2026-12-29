@@ -652,9 +652,37 @@ fn mirror_plan(
     total
 }
 
+/// A visible tile's instance carries its backing level. When it also casts a
+/// shadow, skip the caster before comparing either value with the last frame.
+/// Each list has unique ids. When both are present, use one bit per id.
+pub(super) fn tile_origins<'a, T>(
+    visible: &'a [T],
+    shadow: &'a [T],
+    seen: &'a mut Vec<u32>,
+    origin: impl Fn(&T) -> Option<(u32, [f32; 4])> + 'a,
+) -> impl Iterator<Item = (u32, [f32; 4])> + 'a {
+    let both = !visible.is_empty() && !shadow.is_empty();
+    seen.clear();
+    let tiles = visible.iter().chain(shadow).filter_map(origin);
+    tiles.filter(move |&(id, _)| {
+        if !both {
+            return true;
+        }
+        let word = (id / u32::BITS) as usize;
+        let bit = 1 << (id % u32::BITS);
+        if word >= seen.len() {
+            seen.resize(word + 1, 0);
+        }
+        let first = seen[word] & bit == 0;
+        seen[word] |= bit;
+        first
+    })
+}
+
 /// Scatter into the previous table, returning a single contiguous upload. Flat
 /// draws only read the ids listed this frame. Turning the camera can expose
 /// just a few new ids, while moving it usually changes nearly all of them.
+/// Views of a section agree on its origin. `tile_origins` resolves tile overlaps.
 fn update_origins(
     data: &mut Vec<[f32; 4]>,
     next_id: u32,
@@ -670,8 +698,7 @@ fn update_origins(
             data.resize(id + 1, [0.0; 4]);
         }
         let slot = &mut data[id];
-        // Once inside the upload, a comparison can't save any work. The
-        // visible tile must still win over a caster with the same id.
+        // Once inside the upload, a comparison can't save any work.
         if !(first..end).contains(&id) && slot.map(f32::to_bits) != origin.map(f32::to_bits) {
             first = first.min(id);
             end = end.max(id + 1);
@@ -1815,8 +1842,10 @@ mod tests {
     #[test]
     fn origin_upload_follows_the_view_and_the_last_instance_of_each_id() {
         let near = [16.0, -8.0, 0.0, 1.0 / 32768.0];
-        let caster = [32.0, -8.0, 0.0, 1.0 / 32.0];
-        let backing = [32.0, -8.0, 0.0, -2.03125];
+        let caster = [32.0, -8.0, 0.0, 1.0 / 32.0_f32];
+        let mut backing = caster;
+        backing[3] = f32::from_bits(caster[3].to_bits() | 2);
+        let other = [48.0, -8.0, 0.0, 1.0 / 32.0];
         let mut data = Vec::new();
         let view = [(1, near), (3, caster)];
         assert_eq!(update_origins(&mut data, 5, view.into_iter()), 0..5);
@@ -1824,9 +1853,16 @@ mod tests {
 
         // The visible tile overrides the shadow caster. Turning away from id 1
         // doesn't require clearing it until a mesh pass needs inactive ids zero.
-        let tiles = [(3, caster), (3, backing)];
-        assert_eq!(update_origins(&mut data, 5, tiles.into_iter()), 3..4);
-        assert_eq!(data[3], backing);
+        let mut seen = Vec::new();
+        let visible = [(3, backing)];
+        let shadow = [(3, caster), (4, other)];
+        let mut tiles = || {
+            let origins = tile_origins(&visible, &shadow, &mut seen, |&row| Some(row));
+            update_origins(&mut data, 5, origins)
+        };
+        assert_eq!(tiles(), 3..5);
+        assert!(tiles().is_empty());
+        assert_eq!(&data[3..], &[backing, other]);
         let moved = [15.875, -8.0, 0.0, 1.0 / 32768.0];
         let changed = [(4, caster), (1, moved), (3, backing)];
         let upload = update_origins(&mut data, 5, changed.into_iter());
