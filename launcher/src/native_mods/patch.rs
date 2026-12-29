@@ -9,7 +9,7 @@ use super::{api, prebuilt::Identity, Bundle, Step};
 use crate::i18n::trf;
 use crate::rust_toolchain::Toolchain;
 use horizon_platform::mod_build::api_gen;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -170,18 +170,29 @@ pub(super) fn build(
         return Ok(None);
     };
     // The patched crates, against the prebuilt game and the mods.
+    let mut sources = Vec::new();
+    for bundle in &prepared.bundles {
+        let files = super::package::checked_files(bundle)?;
+        let names: Vec<Names> = files
+            .iter()
+            .filter(|(name, _)| name.ends_with(".rs"))
+            .map(|(_, bytes)| Names::read(&String::from_utf8_lossy(bytes)))
+            .collect();
+        sources.push((crates[bundle.manifest.id.as_str()].as_str(), names));
+    }
     let mut compiled = Vec::new();
     for name in &prepared.names {
         let rlib = out.join(format!("lib{name}.rlib"));
         let source = prepared.dir.join(name).join("src/lib.rs");
         let text = fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
-        // Only the mods this crate names are its inputs, and only they are linked to it: a change
-        // in another mod leaves the compiled crate as it is.
+        // Only the mods this crate can refer to are its inputs, and only they are linked to it: a
+        // change in another mod leaves the compiled crate as it is.
+        let linked = named_mods(&text, &sources);
         let ids: Vec<&str> = prepared
             .bundles
             .iter()
             .map(|bundle| bundle.manifest.id.as_str())
-            .filter(|id| names_crate(&text, &crates[id]))
+            .filter(|id| linked.contains(crates[id].as_str()))
             .collect();
         let fingerprint = fingerprint(
             sdk.commit(),
@@ -239,22 +250,60 @@ pub(super) fn build(
     }))
 }
 
-/// Whether a patch crate's source can refer to the crate `krate`: it holds the name as an
-/// identifier, or inside a literal, which a macro could read as code. Source that doesn't
-/// tokenize counts as naming it.
-fn names_crate(source: &str, krate: &str) -> bool {
-    use proc_macro2::{TokenStream, TokenTree};
-    fn named(tokens: TokenStream, krate: &str) -> bool {
-        tokens.into_iter().any(|token| match token {
-            TokenTree::Group(group) => named(group.stream(), krate),
-            TokenTree::Ident(ident) => ident.to_string().trim_start_matches("r#") == krate,
-            TokenTree::Literal(literal) => literal.to_string().contains(krate),
-            TokenTree::Punct(_) => false,
+/// The crates a Rust source can refer to: its identifiers, and its literals' text, which a macro
+/// could read as code. `None` when it doesn't tokenize: it may name any crate.
+struct Names(Option<(HashSet<String>, Vec<String>)>);
+
+impl Names {
+    fn read(source: &str) -> Self {
+        use proc_macro2::{TokenStream, TokenTree};
+        fn read(tokens: TokenStream, idents: &mut HashSet<String>, literals: &mut Vec<String>) {
+            for token in tokens {
+                match token {
+                    TokenTree::Group(group) => read(group.stream(), idents, literals),
+                    TokenTree::Ident(ident) => {
+                        idents.insert(ident.to_string().trim_start_matches("r#").to_owned());
+                    }
+                    TokenTree::Literal(literal) => {
+                        let text = literal.to_string();
+                        let value = syn::parse_str::<syn::LitStr>(&text);
+                        literals.extend(value.map(|literal| literal.value()));
+                        literals.push(text);
+                    }
+                    TokenTree::Punct(_) => {}
+                }
+            }
+        }
+        let (mut idents, mut literals) = Default::default();
+        Self(source.parse().ok().map(|tokens| {
+            read(tokens, &mut idents, &mut literals);
+            (idents, literals)
+        }))
+    }
+
+    fn has(&self, krate: &str) -> bool {
+        self.0.as_ref().is_none_or(|(idents, literals)| {
+            idents.contains(krate) || literals.iter().any(|text| text.contains(krate))
         })
     }
-    source
-        .parse::<TokenStream>()
-        .map_or(true, |tokens| named(tokens, krate))
+}
+
+/// The crates of `mods` (each with its Rust sources' names) that a patch crate's source can refer
+/// to: those it names, and those their own sources name, as a macro one mod exports may expand to
+/// another mod's path.
+fn named_mods<'a>(source: &str, mods: &[(&'a str, Vec<Names>)]) -> HashSet<&'a str> {
+    let source = Names::read(source);
+    let mut named = HashSet::new();
+    let mut unread = vec![&source];
+    while let Some(names) = unread.pop() {
+        for (krate, sources) in mods {
+            if !named.contains(krate) && names.has(krate) {
+                named.insert(*krate);
+                unread.extend(sources);
+            }
+        }
+    }
+    named
 }
 
 /// What a compiled patch crate is made from: the game build and its features, the patched source
@@ -923,7 +972,7 @@ mod reuse_tests {
             &[],
             source,
             mods.iter()
-                .filter(|(krate, _)| super::names_crate(source, krate))
+                .filter(|(krate, _)| super::Names::read(source).has(krate))
                 .map(|(krate, library)| (*krate, library)),
         )
     }
@@ -939,18 +988,34 @@ mod reuse_tests {
     }
 
     #[test]
+    fn a_mod_that_only_a_linked_mods_macro_names_is_linked() {
+        let beta = "macro_rules! call { () => { fnr_beta::value() } }";
+        let mods = [
+            ("fnr_alpha", vec![super::Names::read(beta)]),
+            ("fnr_beta", vec![super::Names::read("pub fn value() {}")]),
+            (
+                "fnr_gamma",
+                vec![super::Names::read("use fnr_alpha::call;")],
+            ),
+        ];
+        let through = super::named_mods("fn f() { fnr_alpha::call!() }", &mods);
+        assert_eq!(through, ["fnr_alpha", "fnr_beta"].into());
+        let direct = super::named_mods("fn f() { fnr_beta::value() }", &mods);
+        assert_eq!(direct, ["fnr_beta"].into());
+    }
+
+    #[test]
     fn a_mod_named_in_any_form_is_linked() {
         for source in [
             "use fnr_alpha as a;",
             "fn f() { g!({ [r#fnr_alpha::X] }) }",
             r#"fn f() { g!("fnr_alpha::X") }"#,
+            r#"fn f() { g!("\x66nr_alpha::X") }"#,
             "fn f( {",
         ] {
-            assert!(super::names_crate(source, "fnr_alpha"), "{source}");
+            assert!(super::Names::read(source).has("fnr_alpha"), "{source}");
         }
-        assert!(!super::names_crate(
-            "fn f() { fnr_alpha_two::x() } // fnr_alpha",
-            "fnr_alpha"
-        ));
+        let other = "fn f() { fnr_alpha_two::x() } // fnr_alpha";
+        assert!(!super::Names::read(other).has("fnr_alpha"));
     }
 }
