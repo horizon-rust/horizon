@@ -314,7 +314,7 @@ impl Game<'_> {
 
     fn place_remote_general_rider(&mut self, id: u32, at: [f64; 3]) {
         let remote = self.remote.as_mut().unwrap();
-        if let Some(row) = remote.general_entities.rows.get_mut(&(id as i32)) {
+        if let Some(row) = remote.general_entities.get_mut(id as i32) {
             row.position = at;
             row.velocity = [0.0; 3];
         } else if let Some(row) = self
