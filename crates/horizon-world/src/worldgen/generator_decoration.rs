@@ -1741,15 +1741,23 @@ impl PlacementContext for World<'_> {
     fn sea_level(&mut self) -> Result<i32, PlacementQueryError> {
         self.region.sea_level()
     }
+    // A feature can request deferred work even when its block write was rejected
+    // (e.g. lakes mark the blocks above the cavity). Check the destination here too.
     fn schedule_fluid_tick(
         &mut self,
         position: [i32; 3],
         fluid: FluidKind,
         delay: i32,
     ) -> Result<(), PlacementQueryError> {
+        if !self.keeps(position) {
+            return Ok(());
+        }
         self.region.schedule_fluid_tick(position, fluid, delay)
     }
     fn mark_postprocessing(&mut self, position: [i32; 3]) -> Result<(), PlacementQueryError> {
+        if !self.keeps(position) {
+            return Ok(());
+        }
         self.region.mark_postprocessing(position)
     }
     fn water_at(&mut self, position: [i32; 3]) -> Result<bool, PlacementQueryError> {
@@ -1761,6 +1769,9 @@ impl PlacementContext for World<'_> {
         block: BlockStateId,
         delay: i32,
     ) -> Result<(), PlacementQueryError> {
+        if !self.keeps(position) {
+            return Ok(());
+        }
         self.region.schedule_block_tick(position, block, delay)
     }
     fn noise_biome_is(&mut self, quart: [i32; 3], id: &str) -> Result<bool, PlacementQueryError> {

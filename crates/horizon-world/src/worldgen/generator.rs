@@ -6912,7 +6912,7 @@ mod tests {
             )
         }
 
-        fn set_features(
+        pub(super) fn set_features(
             &mut self,
             name: &str,
             steps: Value,

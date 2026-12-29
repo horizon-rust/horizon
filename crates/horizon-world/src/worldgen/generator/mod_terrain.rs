@@ -755,32 +755,35 @@ mod tests {
         );
     }
 
+    /// The centre (1, 0) is vanilla. In the mixed case the slab west of it
+    /// keeps structures and the slab north of it keeps biome features.
+    struct Border {
+        mixed: bool,
+    }
+    impl ModChunkGenerator for Border {
+        fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {
+            Slab(VanillaStages::default()).build_terrain(chunk);
+        }
+        fn declines_chunks(&self) -> bool {
+            true
+        }
+        fn owns_chunk(&self, _: &str, _: i64, pos: ChunkPos) -> bool {
+            pos != ChunkPos::new(1, 0)
+        }
+        fn stages_at(&self, _: &str, _: i64, pos: ChunkPos) -> VanillaStages {
+            VanillaStages {
+                structures: self.mixed && pos == ChunkPos::new(0, 0),
+                features: self.mixed && pos == ChunkPos::new(1, -1),
+                ..Default::default()
+            }
+        }
+    }
+
     /// The ruined portal in (1, 0) spreads netherrack west and north, where the
     /// plains' ores also cross the border. Only the destination's stages count.
     #[test]
     #[ignore = "daily"]
     fn an_owned_chunk_keeps_no_writes_from_its_neighbours() {
-        struct Border {
-            mixed: bool,
-        }
-        impl ModChunkGenerator for Border {
-            fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {
-                Slab(VanillaStages::default()).build_terrain(chunk);
-            }
-            fn declines_chunks(&self) -> bool {
-                true
-            }
-            fn owns_chunk(&self, _: &str, _: i64, pos: ChunkPos) -> bool {
-                pos != ChunkPos::new(1, 0)
-            }
-            fn stages_at(&self, _: &str, _: i64, pos: ChunkPos) -> VanillaStages {
-                VanillaStages {
-                    structures: self.mixed && pos == ChunkPos::new(0, 0),
-                    features: self.mixed && pos == ChunkPos::new(1, -1),
-                    ..Default::default()
-                }
-            }
-        }
         let generate = |mixed| {
             let level = OverworldGenerator::for_mod(
                 data(),
@@ -810,6 +813,67 @@ mod tests {
         for i in [0, 2, 5, 6, 7, 8] {
             assert!(before[i] == after[i], "decoration leaked into chunk {i}");
         }
+    }
+
+    /// A lake and a spring each ask for deferred work even when their writes fail.
+    /// Place both inside the stone of two neighbours, only one of which keeps features.
+    #[test]
+    fn clipped_features_leave_no_ticks_or_postprocessing() {
+        use serde_json::json;
+
+        let mut fixture = super::super::tests::build_synthetic_reuse_data();
+        let (_, resources) =
+            fixture.set_features("minecraft:plains", json!([["test:lake", "test:spring"]]));
+        let lake = json!({
+            "type": "minecraft:lake",
+            "fluid": {"type": "minecraft:simple", "state": "minecraft:lava"},
+            "barrier": {"type": "minecraft:simple", "state": "minecraft:air"},
+            "can_place_feature": {"type": "minecraft:true"},
+            "can_replace_with_air_or_fluid": {"type": "minecraft:true"},
+            "can_replace_with_barrier": {"type": "minecraft:true"}
+        });
+        let spring = json!({
+            "type": "minecraft:spring_feature",
+            "state": {"id": "minecraft:water"},
+            "valid_blocks": "minecraft:stone", "rock_count": 5, "hole_count": 0
+        });
+        // The fixed positions must start in (1, 0). Move them into (0, -1) and (1, -1).
+        for (name, y, feature) in [("test:lake", 16, lake), ("test:spring", 32, spring)] {
+            let placed = json!({
+                "feature": feature,
+                "placement": [
+                    {"type": "minecraft:fixed_placement", "positions": [[16, y, 8], [31, y, 8]]},
+                    {"type": "minecraft:offset", "x": -8, "y": 0, "z": -16}
+                ]
+            });
+            resources.placed.insert(name.into(), placed.to_string());
+        }
+        let level = OverworldGenerator::for_mod(
+            fixture.data,
+            12345,
+            "minecraft:overworld",
+            &stem(Value::from("minecraft:synthetic_overworld")),
+            Arc::new(Border { mixed: true }),
+            false,
+        )
+        .unwrap();
+        let mut worker = level.worker();
+        let mut region = std::array::from_fn(|i| {
+            let i = i as i32;
+            worker
+                .generate_proto(ChunkPos::new(i % 3, i / 3 - 1))
+                .unwrap()
+        });
+        worker.decorate(&mut region).unwrap();
+
+        let kept = &region[1].terrain;
+        assert!(kept.block_ticks().count() > 0);
+        assert!(kept.fluid_ticks().count() > 0);
+        assert!(kept.postprocessing().iter().any(|marks| !marks.is_empty()));
+        let blocked = &region[0].terrain;
+        assert_eq!(blocked.block_ticks().count(), 0);
+        assert_eq!(blocked.fluid_ticks().count(), 0);
+        assert!(blocked.postprocessing().iter().all(Vec::is_empty));
     }
 
     /// The mod writes within the noise range, as the noise fill does: an Overworld-shaped level
@@ -996,7 +1060,7 @@ mod tests {
 
     /// What a proto chunk holds: its blocks, the biome of every quart cell, the structure
     /// starts it owns and those it refers to (sorted, so their order does not matter), its
-    /// status, decoration flag, block entities and entities.
+    /// status, decoration flag, block entities, entities and deferred work.
     #[derive(PartialEq)]
     struct Snapshot {
         blocks: Vec<BlockStateId>,
@@ -1007,6 +1071,9 @@ mod tests {
         decorated: bool,
         block_entities: Vec<([i32; 3], horizon_core::nbt::Compound)>,
         entities: Vec<horizon_core::nbt::Compound>,
+        postprocessing: Vec<Vec<u16>>,
+        block_ticks: Vec<horizon_core::ticks::SavedTick>,
+        fluid_ticks: Vec<horizon_core::ticks::SavedTick>,
     }
 
     fn snapshot(chunk: &ProtoChunk) -> Snapshot {
@@ -1043,6 +1110,9 @@ mod tests {
             decorated: chunk.is_decorated(),
             block_entities: chunk.block_entities.clone(),
             entities: chunk.entities.clone(),
+            postprocessing: chunk.terrain.postprocessing().to_vec(),
+            block_ticks: chunk.terrain.block_ticks().pack(0).to_vec(),
+            fluid_ticks: chunk.terrain.fluid_ticks().pack(0).to_vec(),
         }
     }
 
