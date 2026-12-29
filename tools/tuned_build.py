@@ -58,8 +58,9 @@ APIS = {"win32": ("vulkan", "dx12", "opengl"), "darwin": ("metal",)}.get(sys.pla
 # The name that the game's status gives each.
 BACKENDS = {"vulkan": "vulkan", "dx12": "dx12", "opengl": "gl", "metal": "metal"}
 # What a graphics card runs by default stays off on a software adapter: mesh shaders, occlusion culling, GPU clouds.
-CARD = {"HORIZON_SOFTWARE_AS_CARD": "1"}
-# Without it the game compares mesh shaders with indirect draws at the start, and a software driver is faster with those.
+# Without the speed test that picks between mesh shaders and indirect draws at the start: Mesa's software driver crashes on
+# its shaders, and what it measures there says nothing. `main` then has indirect draws, `MESH` mesh shaders.
+CARD = {"HORIZON_SOFTWARE_AS_CARD": "1", "HORIZON_MESH_TUNE": "default"}
 MESH = {**CARD, "HORIZON_MESH_SHADER": "1"}
 # The function that a session of this name is there for, as in the compiled game. The renderer leaves a path out without a
 # word when a limit of the driver rules it out: mesh shaders were on in two recordings and never drew. On Vulkan only, where
