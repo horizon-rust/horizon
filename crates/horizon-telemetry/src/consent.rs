@@ -119,14 +119,11 @@ impl Consent {
     /// next batch) and likewise kept when everything is off. Secure randomness failing leaves
     /// the secret unset: the next upload or deletion retries (see [`Self::ensure_delete_secret`]).
     pub fn answer(&mut self, choices: Choices) {
-        if !self.pending_delete.is_empty() {
-            self.pending_delete.clear();
-            self.delete_secret.clear();
-        }
         self.version = CONSENT_VERSION;
         self.answered = crate::now_secs();
         self.choices = choices;
-        if choices.any() {
+        // Preserve the proof across a settings change until a retry confirms deletion.
+        if choices.any() && self.pending_delete.is_empty() {
             if self.install_id.is_empty() {
                 self.install_id = new_install_id();
             }

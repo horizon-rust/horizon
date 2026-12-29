@@ -294,9 +294,6 @@ fn answer_in(main: &Path, choices: Choices) -> Result<Consent, String> {
     // Read the ID only after excluding deletion and the uploader's secret upgrade.
     let _held = upload::hold_now(main)?.ok_or_else(|| tr("Try again").to_string())?;
     let mut consent = Consent::load(main);
-    if !consent.pending_delete.is_empty() {
-        clear_waiting(main)?;
-    }
     consent.answer(choices);
     consent.save(main).map_err(|e| e.to_string())?;
     outbox::retain_allowed(main);

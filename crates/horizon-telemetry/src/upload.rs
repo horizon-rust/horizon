@@ -171,6 +171,12 @@ pub fn flush(home: &Path, endpoint: &str) -> Flush {
         {
             break;
         }
+        // Clearing the outbox with sending disabled keeps the ID. Do not send a
+        // cached copy of a removed report, even if its switch is back on.
+        group.retain(|(path, _)| path.is_file());
+        if group.is_empty() {
+            continue;
+        }
         let list = group.iter().map(|(_, item)| item.clone()).collect();
         let mut batch = Batch::new(&consent.install_id, list);
         // Only the hash rides along: the server stores it and asks for the secret to delete.

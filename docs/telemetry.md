@@ -17,7 +17,8 @@ Two exceptions:
 
 - `version` is the consent version the player answered (`CONSENT_VERSION`). It goes up when what is collected changes. The launcher then asks again, and until the player answers nothing new is kept or sent.
 - `answered` is when they answered, in seconds since 1970 (UTC).
-- `install_id` is 128 random bits, made the first time the player says yes to anything. It ties their items together so they can be deleted, and nothing else. "Delete my data" takes the ID out of use before asking the server to delete everything under it. A failed request restores the ID so you can try again. After confirmation, the launcher clears waiting items and saves a fresh ID if any switch is on. If that cleanup or save fails, the old ID stays inactive, recorded as `pending_delete` only for retrying deletion.
+- `install_id` is 128 random bits, made the first time the player says yes to anything. It ties their items together so they can be deleted, and nothing else. "Delete my data" takes the ID out of use before asking the server to delete everything under it. After confirmation, the launcher clears waiting items and saves a fresh ID if any switch is on.
+- If the first request fails, the launcher tries to restore the previous ID and choices. If deletion is interrupted or a local write fails after the request, the ID stays inactive as `pending_delete`. Changing switches still saves your choices. Use "Delete my data" again to finish deletion before uploads resume. A failed retry leaves the ID inactive.
 
 Nothing leaves the machine without consent:
 

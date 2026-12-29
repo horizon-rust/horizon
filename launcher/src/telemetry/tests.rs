@@ -734,7 +734,9 @@ fn confirmed_deletion_survives_a_failed_local_write() {
     let saved = Consent::load(&home);
     assert_ne!(saved.install_id, old.install_id);
     assert!(!saved.allows(Kind::Crash));
-    let fresh = answer_in(&home, Choices::ALL).unwrap();
+    delete_my_data_in(&home, Some("mock".into()), |_, _, _| Ok(())).unwrap();
+    let fresh = Consent::load(&home);
+    assert!(fresh.allows(Kind::Crash));
     assert_ne!(fresh.install_id, old.install_id);
     assert_ne!(fresh.delete_secret, old.delete_secret);
     std::fs::remove_dir_all(home).unwrap();
