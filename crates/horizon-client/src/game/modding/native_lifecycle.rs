@@ -101,7 +101,7 @@ impl NativeLifecycle {
     pub(in crate::game) fn at_exchange_boundary(&self) -> bool {
         self.read_scope
             && mod_api::content::crash::current_native_call()
-                .is_some_and(|call| matches!(call.hook, "server_tick" | "scheduled_task"))
+                .is_some_and(|call| ["server_tick", "scheduled_task"].contains(&call.hook))
     }
 
     /// A read is valid only during a tick hook with its current tick context.
