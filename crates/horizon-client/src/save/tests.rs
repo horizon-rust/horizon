@@ -8111,3 +8111,56 @@ fn old_chunk_search_follows_pending_and_flushed_rewrites() {
         assert_eq!(save.is_old_chunk(at.0, at.1), old);
     }
 }
+
+#[test]
+#[ignore = "daily"]
+fn old_chunk_search_refreshes_a_scanned_region_after_an_upgrade() {
+    use crate::{assets::Assets, biome::Biomes, old_world::SavedOldWorld};
+    use horizon_world::worldgen::{blending::OldWorld, generator::GeneratorData};
+
+    let root = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"));
+    let assets = Assets::load(&root).unwrap();
+    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+        root.clone(),
+    ))
+    .unwrap();
+    let data = GeneratorData::load(&root.join("worldgen"), assets.registry).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let save = Arc::new(SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD));
+    write_old_record(
+        &save,
+        "region",
+        Tag::compound([("DataVersion", Tag::Int(3465))]),
+    );
+    let world = SavedOldWorld::new(save.clone(), Arc::new(assets), Arc::new(biomes), data);
+    assert!(world.is_old_chunk_around(ChunkPos::new(0, 0), 0));
+    assert!(world.is_old_chunk(0, 0));
+    for (replacement, old) in [
+        (
+            Record::Tag(Arc::new(NamedTag {
+                name: "".into(),
+                tag: Tag::compound([("DataVersion", Tag::Int(WORLD_DATA_VERSION))]),
+            })),
+            false,
+        ),
+        (
+            Record::Tag(Arc::new(NamedTag {
+                name: "".into(),
+                tag: Tag::compound([
+                    ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
+                    ("blending_data", Tag::Compound(Default::default())),
+                ]),
+            })),
+            true,
+        ),
+        (Record::Delete, false),
+    ] {
+        let batch = save
+            .register(Folder::Region, vec![((0, 0), replacement)], Vec::new())
+            .unwrap();
+        assert_eq!(world.is_old_chunk(0, 0), old);
+        save.submit(batch).unwrap();
+        save.flush().unwrap();
+        assert_eq!(world.is_old_chunk(0, 0), old);
+    }
+}

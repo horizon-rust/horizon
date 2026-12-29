@@ -4042,6 +4042,48 @@ fn record_entities(record: &Tag) -> Option<Vec<Tag>> {
     Some(list)
 }
 
+/// Keep sparse searches separate from the dense bitmaps that blending
+/// already paid to scan. A rewrite invalidates just its own bit in either.
+#[derive(Default)]
+struct OldChunks {
+    single: HashMap<(i32, i32), bool>,
+    scans: HashMap<(i32, i32), OldScan>,
+}
+
+struct OldScan {
+    bits: Arc<OnceLock<[u64; 16]>>,
+    stale: [u64; 16],
+}
+
+impl OldScan {
+    fn bit(x: i32, z: i32) -> (usize, u64) {
+        let i = ((x & 31) + (z & 31) * 32) as usize;
+        (i / 64, 1 << (i % 64))
+    }
+    fn forget(&mut self, x: i32, z: i32) {
+        let (word, bit) = Self::bit(x, z);
+        self.stale[word] |= bit;
+    }
+}
+
+impl OldChunks {
+    fn get(&self, x: i32, z: i32) -> Option<bool> {
+        if let Some(&old) = self.single.get(&(x, z)) {
+            return Some(old);
+        }
+        let scan = self.scans.get(&(x >> 5, z >> 5))?;
+        let bits = scan.bits.get()?;
+        let (word, bit) = OldScan::bit(x, z);
+        (scan.stale[word] & bit == 0).then_some(bits[word] & bit != 0)
+    }
+    fn forget(&mut self, (x, z): (i32, i32)) {
+        self.single.remove(&(x, z));
+        if let Some(scan) = self.scans.get_mut(&(x >> 5, z >> 5)) {
+            scan.forget(x, z);
+        }
+    }
+}
+
 /// One dimension folder (`dimensions/minecraft/<name>`). Region files are
 /// read lazily by worker threads.
 pub struct SaveDir {
@@ -4054,7 +4096,7 @@ pub struct SaveDir {
     pending: Arc<PendingWrites>,
     /// Point queries from structure searches. A terrain write forgets its answer
     /// when the new snapshot becomes visible, even before the writer starts.
-    old_chunks: Mutex<HashMap<(i32, i32), bool>>,
+    old_chunks: Mutex<OldChunks>,
     /// Regions generate overlapping borders. Remember finished columns even
     /// after their writes drain, one bit per column in a 32 by 32 region.
     finished_columns: Mutex<HashMap<(i32, i32), [u64; 16]>>,
@@ -4761,6 +4803,33 @@ impl SaveDir {
         }
         Ok(out)
     }
+    /// Share a blender scan with point lookups. Register it before reading:
+    /// pending writes can already be ahead of the header, and later writes
+    /// mark the bit stale even if the scan has yet to publish its result.
+    pub(crate) fn share_old_scan(&self, rx: i32, rz: i32, bits: Arc<OnceLock<[u64; 16]>>) {
+        let Ok(pending) = self.pending.lock() else {
+            return;
+        };
+        let mut scan = OldScan {
+            bits,
+            stale: [0; 16],
+        };
+        if !pending.is_empty() {
+            for z in 0..32 {
+                for x in 0..32 {
+                    let (x, z) = ((rx << 5) + x, (rz << 5) + z);
+                    if pending.contains_key(&(Folder::Region, x, z)) {
+                        scan.forget(x, z);
+                    }
+                }
+            }
+        }
+        let mut cache = self.old_chunks.lock().unwrap();
+        if cache.scans.len() >= 1024 {
+            cache.scans.clear();
+        }
+        cache.scans.insert((rx, rz), scan);
+    }
     /// The chunks of a region file that an older version generated, as
     /// `IOWorker.createOldDataForRegion` finds them (bit `x + z * 32`): saved
     /// before DataVersion 4997, or with `blending_data`.
@@ -4805,7 +4874,7 @@ impl SaveDir {
         let key = (x, z);
         let sequence = {
             let cache = self.old_chunks.lock().ok()?;
-            if let Some(&old) = cache.get(&key) {
+            if let Some(old) = cache.get(x, z) {
                 return Some(old);
             }
             self.sequence.load(Ordering::Relaxed)
@@ -4838,10 +4907,10 @@ impl SaveDir {
             // Enough for three full radius-50 searches. Clearing bools
             // instead of retaining the single-query bitmap of every region
             // keeps sparse exploration bounded.
-            if cache.len() >= 32768 {
-                cache.clear();
+            if cache.single.len() >= 32768 {
+                cache.single.clear();
             }
-            cache.insert(key, old);
+            cache.single.insert(key, old);
         }
         Some(old)
     }

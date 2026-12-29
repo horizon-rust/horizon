@@ -59,7 +59,10 @@ impl SavedOldWorld {
             .entry((rx, rz))
             .or_default()
             .clone();
-        cell.get_or_init(|| self.save.old_chunk_bits(rx, rz));
+        cell.get_or_init(|| {
+            self.save.share_old_scan(rx, rz, cell.clone());
+            self.save.old_chunk_bits(rx, rz)
+        });
         cell
     }
     fn is_old(&self, x: i32, z: i32) -> bool {
