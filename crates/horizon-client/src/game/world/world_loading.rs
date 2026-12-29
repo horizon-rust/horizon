@@ -821,9 +821,33 @@ pub(super) fn preload_launch_world(
                 registry,
                 &data_source,
             ) {
-                let preset = horizon_client::save::WorldGen::preset(&world_root);
-                let _step = startup::step("worldgen.decoration");
-                let _ = data.prepare_decoration(preset, "minecraft:overworld");
+                std::thread::scope(|scope| {
+                    let features = horizon_guest_stack::builder()
+                        .name("World features preload".into())
+                        .spawn_scoped(scope, || {
+                            let _step = startup::step("world.live_features");
+                            growth::preload_live_features(
+                                &resources,
+                                registry,
+                                &data_source,
+                                &overrides,
+                            );
+                        });
+                    if let Err(e) = features {
+                        log::warn!("Horizon: world features preload: {e}");
+                    }
+                    // A new world has no settings yet: a dedicated server's are made from its
+                    // `level-type`.
+                    let preset = horizon_client::save::world_gen_settings(&world_root)
+                        .is_none()
+                        .then(crate::game::dedicated::setup_level_type)
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            horizon_client::save::WorldGen::preset(&world_root).to_owned()
+                        });
+                    let _step = startup::step("worldgen.decoration");
+                    let _ = data.prepare_decoration(&preset, "minecraft:overworld");
+                });
             }
             // As in `preload_world_data`: the loot data and the server's
             // data share one read of the recipe folder.
