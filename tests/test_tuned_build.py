@@ -138,14 +138,20 @@ class TunedBuildTests(unittest.TestCase):
 
     def test_a_refused_shader_pack_stops(self):
         tuned_build.check_pack("", "clear_view", "shader pack clear_view 1.0.0: Grade in 12 ms")
-        for log in ("", "shader pack clear_view 1.0.0: Grade\nshader pack clear_view refused: grade.wgsl: Validation Error"):
-            with self.subTest(log), self.assertRaisesRegex(SystemExit, "clear_view"):
-                tuned_build.check_pack("", "clear_view", log)
+        classic = "shader pack classic_passes: 5 programs (final composite) in 80 ms"
+        tuned_build.check_pack("", "classic_passes", classic)
+        loading = "shader pack classic_passes: mc_Entity for 3 of 9 block states in 2 ms"
+        for pack, log in (("clear_view", ""),
+                          ("clear_view", "shader pack clear_view 1.0.0: Grade in 12 ms\nshader pack clear_view refused: grade.wgsl: Validation Error"),
+                          ("classic_passes", loading),
+                          ("classic_passes", f"{classic}\nshader pack classic_passes: turned off: out of memory")):
+            with self.subTest(log), self.assertRaisesRegex(SystemExit, pack):
+                tuned_build.check_pack("", pack, log)
 
     def test_a_crash_ends_the_recording_unless_the_session_has_more_attempts(self):
         for attempts, crashes, played in ((3, 2, True), (3, 3, False), (1, 0, True), (1, 1, None)):
             with self.subTest(attempts=attempts, crashes=crashes), \
-                 patch.object(tuned_build, "play_game", side_effect=[RuntimeError("crashed")] * crashes + [None]) as play:
+                 patch.object(tuned_build, "play_game", side_effect=[tuned_build.Crashed("crashed")] * crashes + [None]) as play:
                 session = tuned_build.Session("traced", "vulkan", attempts=attempts)
                 if played is None:
                     with self.assertRaises(RuntimeError):
@@ -153,6 +159,11 @@ class TunedBuildTests(unittest.TestCase):
                 else:
                     self.assertEqual(tuned_build.play_session(Path(), Path(), session), played)
                     self.assertEqual(play.call_count, min(crashes + 1, attempts))
+        # A command that fails in a running game is no crash of the driver.
+        with patch.object(tuned_build, "play_game", side_effect=RuntimeError("wait-ready: timed out")) as play:
+            with self.assertRaises(RuntimeError):
+                tuned_build.play_session(Path(), Path(), tuned_build.Session("traced", "vulkan", attempts=3))
+            self.assertEqual(play.call_count, 1)
 
 
 if __name__ == "__main__":

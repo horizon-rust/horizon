@@ -24,6 +24,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,9 +54,9 @@ SCENES = ("stress_mob_ai", "stress_held", "stress_frames", "stress_chests", "str
 SCENE_DISTANCE = 16
 SECONDS = 6
 # The first is what Auto takes on this system, so what most players get (gfx/device.rs, `backend_order`).
-APIS = ("vulkan", "dx12", "opengl") if sys.platform == "win32" else ("vulkan", "opengl")
+APIS = {"win32": ("vulkan", "dx12", "opengl"), "darwin": ("metal",)}.get(sys.platform, ("vulkan", "opengl"))
 # The name that the game's status gives each.
-BACKENDS = {"vulkan": "vulkan", "dx12": "dx12", "opengl": "gl"}
+BACKENDS = {"vulkan": "vulkan", "dx12": "dx12", "opengl": "gl", "metal": "metal"}
 # What a graphics card runs by default stays off on a software adapter: mesh shaders, occlusion culling, GPU clouds.
 CARD = {"HORIZON_SOFTWARE_AS_CARD": "1"}
 # Without it the game compares mesh shaders with indirect draws at the start, and a software driver is faster with those.
@@ -73,7 +74,6 @@ SETTINGS = (
     {"frameGeneration": "fsr3.1"},
     {"frameGeneration": "off", "upscaling": "native", "improvedTransparency": "true"},
     {"improvedTransparency": "false", "leafCulling": "solid", "greedyMeshing": "true"},
-    {"gpuCulling": "true"},
     {"simpleDistantChunks": "8", "simpleDistantMobs": "16", "simpleDistantDecorations": "8"},
 )
 # A `shaders/` folder pack, then Horizon's own: OpenGL refuses those, as its shaders can't load from a depth texture.
@@ -226,14 +226,18 @@ class Session:
 MAIN = Session("main", APIS[0], CARD)
 
 
+class Crashed(RuntimeError):
+    """The game ended by itself while it was played."""
+
+
 def sessions() -> list[Session]:
     """What else is played after the main game: what applies at once in one session, and what needs a start in its own."""
     found = []
     for api in APIS:
         found += [
             Session("settings", api, MESH, changes=PRESETS + SETTINGS),
-            # Cards without mesh shaders, and what `software` adapters get.
-            Session("indirect", api, {**CARD, "HORIZON_MESH_SHADER": "0"}),
+            # Cards without mesh shaders, and what `software` adapters get. Mesh shaders leave no work for GPU culling.
+            Session("indirect", api, {**CARD, "HORIZON_MESH_SHADER": "0"}, changes=({"gpuCulling": "true"},)),
             Session("plain", api),
             Session("flat", api, {**CARD, "HORIZON_FLAT_DRAWS": "1"}, "terrainPipeline:flat\n"),
             Session("hdr", api, {**CARD, "HORIZON_HDR_OUTPUT": "pq"}, "hdr:true\n"),
@@ -312,6 +316,13 @@ def play_game(programs: Path, raw: Path, session: Session, main: bool = False) -
             game.run("quit")
             if process.wait(timeout=300):
                 raise SystemExit(f"{label}: the game ended with {process.returncode}")
+        except RuntimeError as error:
+            # A command failed. A game that crashed is gone, or is just about to be; any other failure is ours.
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                raise error from None
+            raise Crashed(f"the game ended with {process.returncode}: {error}") from error
         finally:
             process.kill()
             process.wait()
@@ -322,8 +333,10 @@ def play_game(programs: Path, raw: Path, session: Session, main: bool = False) -
 
 
 def check_pack(label: str, pack: str, log: str) -> None:
-    """A pack that the game refuses leaves it drawing without one, which only the log says."""
-    if f"shader pack {pack}" not in log or f"shader pack {pack} refused" in log:
+    """A pack that the game refuses or turns off leaves it drawing without one, which only the log says."""
+    # Once it draws: "shader pack classic_passes: 5 programs (...) in 80 ms", "shader pack clear_view 1.0.0: Grade in 12 ms".
+    runs = re.search(rf"shader pack {pack}(: \d+ programs| \d\S*:) .* in \d+ ms", log)
+    if not runs or f"shader pack {pack} refused" in log or f"shader pack {pack}: turned off" in log:
         raise SystemExit(f"{label}: the game doesn't draw with the shader pack {pack}. Its log says why")
 
 
@@ -384,7 +397,7 @@ def play_session(programs: Path, raw: Path, session: Session) -> bool:
         try:
             play_game(programs, raw, session)
             return True
-        except RuntimeError as error:
+        except Crashed as error:
             if session.attempts == 1:
                 raise
             print(f"{session.api} {session.name}{' again' if left else ''}: {error}", flush=True)

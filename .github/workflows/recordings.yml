@@ -380,7 +380,18 @@ jobs:
       - name: Into the release of horizon-recordings
         env:
           GH_TOKEN: ${{ secrets.RECORDINGS_TOKEN }}
-        run: gh release upload recordings "$RUNNER_TEMP"/packed/*.xz --repo horizon-rust/horizon-recordings
+        run: |
+          set -euo pipefail
+          # What an earlier attempt of this run already uploaded stays, if it is the same file.
+          assets=$(gh release view recordings --repo horizon-rust/horizon-recordings --json assets)
+          for file in "$RUNNER_TEMP"/packed/*.xz; do
+            there=$(jq -r --arg name "${file##*/}" '.assets[] | select(.name == $name) | .digest' <<< "$assets")
+            if [[ -z "$there" ]]; then
+              gh release upload recordings "$file" --repo horizon-rust/horizon-recordings
+            elif [[ "$there" != "sha256:$(sha256sum < "$file" | cut -d' ' -f1)" ]]; then
+              echo "::error::the release has another ${file##*/}"; exit 1
+            fi
+          done
       # Opened with github.token, its checks start once a person closes and reopens it, as for Crowdin's.
       - name: The pull request that names them
         env:
@@ -398,6 +409,9 @@ jobs:
           git config --local --unset credential.helper
           body="New recordings for the Nightlies' tuned builds, of ${GITHUB_SHA}, made by
           ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (docs/tuned-build.md)."
-          if [[ "$(gh pr list --head ci/recordings --state open --json isCrossRepository --jq 'map(select(.isCrossRepository | not)) | length')" == 0 ]]; then
+          number=$(gh pr list --head ci/recordings --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f body="$body"
+          else
             gh pr create --base main --head ci/recordings --label skip-release --title "tooling(nightly): new recordings for the tuned builds" --body "$body"
           fi
