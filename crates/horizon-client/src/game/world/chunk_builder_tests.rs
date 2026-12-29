@@ -15,6 +15,7 @@ fn nearby_chunk_updates_follow_the_rendered_camera() {
     }
     with_client_game(|game| {
         let _event_loop = frame_scene(game);
+        game.streaming.paused = false;
         game.streaming.remote = true;
         game.streaming.mesh = true;
         game.streaming.radius = 6;
