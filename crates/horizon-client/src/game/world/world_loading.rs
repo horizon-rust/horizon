@@ -1,7 +1,9 @@
 //! Prepare local worlds without blocking the window's event loop.
 use super::*;
+use horizon_client::modgen::LevelGenerator;
 use horizon_client::vanillagen::TerrainResources;
 use horizon_world::item_defaults::ItemData;
+use horizon_world::worldgen::overrides::WorldgenOverrides;
 
 pub(super) struct WorldRequest {
     pub save_root: PathBuf,
@@ -254,18 +256,19 @@ impl WorldRequest {
         let saved_settings = horizon_client::save::world_gen_settings(&save_root);
         let mut saved_shapes = None;
         if let Some(level) = &existing {
-            let shapes = level_shapes(
+            let (shapes, overrides) = read_level_shapes(
                 &save_root,
                 &options.resources,
                 res.biomes(),
                 &level.enabled_features,
                 &pack.additional_data,
                 saved_settings.as_ref(),
+                None,
             );
             horizon_client::save::check_saved_ranges(&save_root, &shapes)
                 .map_err(|why| format!("Failed to load world \"{folder}\": {why}"))?;
             // Without saved settings the level gets new ones below, which its shapes read.
-            saved_shapes = saved_settings.is_some().then_some(shapes);
+            saved_shapes = saved_settings.is_some().then_some((shapes, overrides));
         }
         let fallback_seed = || {
             seed.unwrap_or_else(|| {
@@ -368,15 +371,6 @@ impl WorldRequest {
         if created {
             level.allow_commands.get_or_insert(creative);
         }
-        // The biome regions are fixed before any chunk generates: a new world records the
-        // installed mods' regions; an existing one opens only with a record that reads and a
-        // recorded choice for each missing mod's region.
-        if created {
-            horizon_client::save::biome_regions::create(&save_root)?;
-        } else {
-            horizon_client::save::biome_regions::open(&save_root)
-                .map_err(|why| format!("Failed to load world \"{folder}\": {why}"))?;
-        }
         if let Some(d) = &options.dimension {
             level.dimension = d.clone();
             level.position = None;
@@ -390,6 +384,41 @@ impl WorldRequest {
             pack,
             options,
         );
+        // A new world's pack selection lives in memory until the first metadata write.
+        // Resolve its opening level against those packs first, so a rejected generator
+        // does not publish dimensions or create level.dat (including a native guard).
+        let (shapes, overrides) = saved_shapes.unwrap_or_else(|| {
+            read_level_shapes(
+                &save_root,
+                &options.resources,
+                res.biomes(),
+                &level.enabled_features,
+                &pack.additional_data,
+                level.world_gen_settings.as_ref(),
+                if created {
+                    level.data_packs.as_ref()
+                } else {
+                    None
+                },
+            )
+        });
+        // Do not let the flat-generator fallback swallow a selected pack's codec error.
+        overrides.validate_fill_layers(pack.assets.registry)?;
+        let first = if shapes.has(&level.dimension) {
+            level.dimension.as_str()
+        } else {
+            Dim::Overworld.id()
+        };
+        let generator = initial_mod_generator(first, &overrides, &level, options)?;
+        // The biome regions are fixed before any chunk generates: a new world records the
+        // installed mods' regions; an existing one opens only with a record that reads and a
+        // recorded choice for each missing mod's region.
+        if created {
+            horizon_client::save::biome_regions::create(&save_root)?;
+        } else {
+            horizon_client::save::biome_regions::open(&save_root)
+                .map_err(|why| format!("Failed to load world \"{folder}\": {why}"))?;
+        }
         // Choose storage before the first metadata write: native worlds reserve
         // level.dat for their guard. Generation below reads the selected data
         // packs and features from the world's real metadata in either format.
@@ -422,27 +451,9 @@ impl WorldRequest {
                 &pack.additional_data,
             ),
         );
-        let shapes = saved_shapes.unwrap_or_else(|| {
-            level_shapes(
-                &save_root,
-                &options.resources,
-                res.biomes(),
-                &level.enabled_features,
-                &pack.additional_data,
-                level.world_gen_settings.as_ref(),
-            )
-        });
+        install_level_shapes(&overrides, &shapes, &options.resources);
+        drop(overrides);
         Dim::set_extra(shapes.extra().iter().map(|level| level.id));
-        // The bounded registry-loader leaf slice: fail world preparation before streaming,
-        // rather than letting the flat-generator fallback swallow a selected pack's codec error.
-        let (overrides, _) = worldgen_overrides_of(
-            &save_root,
-            &options.resources,
-            res.biomes(),
-            &level.enabled_features,
-            &pack.additional_data,
-        );
-        overrides.validate_fill_layers(pack.assets.registry)?;
         let dim = Dim::from_id(&level.dimension);
         let shape = shapes.get(dim.id());
         let streaming_step = startup::step("world.make_streaming");
@@ -472,7 +483,7 @@ impl WorldRequest {
             structure_seed_salt,
             &level.enabled_features,
             biomes.clone(),
-            None,
+            LevelSource::Initial(generator),
             None,
             &alias,
             level.world_gen_settings.as_ref(),
@@ -1000,27 +1011,59 @@ pub(super) fn level_shapes(
     additional: &[Arc<horizon_client::datapack::DataPack>],
     gen_settings: Option<&horizon_core::nbt::Tag>,
 ) -> horizon_client::chunk::LevelShapes {
-    let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let saved = horizon_client::save::data_pack_selection(world_root);
-    let enabled = horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, enabled_features);
-    let enabled: Vec<_> = enabled
-        .iter()
-        .filter_map(|id| packs.iter().find(|p| &p.id == id))
-        .collect();
-    // What the packs leave out is logged when the generator reads them.
-    let (mut overrides, _) =
-        horizon_client::datapack::worldgen_overrides_in(resources, &enabled, |b| {
-            biomes.contains(b)
-        });
+    let (shapes, overrides) = read_level_shapes(
+        world_root,
+        resources,
+        biomes,
+        enabled_features,
+        additional,
+        gen_settings,
+        None,
+    );
+    install_level_shapes(&overrides, &shapes, resources);
+    shapes
+}
+
+fn read_level_shapes(
+    world_root: &std::path::Path,
+    resources: &std::path::Path,
+    biomes: &horizon_client::biome::Biomes,
+    enabled_features: &[String],
+    additional: &[Arc<horizon_client::datapack::DataPack>],
+    gen_settings: Option<&horizon_core::nbt::Tag>,
+    selection: Option<&horizon_client::datapack::Selection>,
+) -> (horizon_client::chunk::LevelShapes, WorldgenOverrides) {
+    let saved;
+    let selection = match selection {
+        Some(selection) => Some(selection),
+        None => {
+            saved = horizon_client::save::data_pack_selection(world_root);
+            saved.as_ref()
+        }
+    };
+    let (mut overrides, _) = worldgen_overrides_with_selection(
+        world_root,
+        resources,
+        biomes,
+        enabled_features,
+        selection,
+        additional,
+    );
     horizon_client::save::merge_saved_world_gen_dimensions_from(gen_settings, &mut overrides);
-    let shapes = shapes_of(&overrides);
-    set_level_types(&overrides, &shapes);
+    (shapes_of(&overrides), overrides)
+}
+
+fn install_level_shapes(
+    overrides: &WorldgenOverrides,
+    shapes: &horizon_client::chunk::LevelShapes,
+    resources: &std::path::Path,
+) {
+    set_level_types(overrides, shapes);
     set_level_sea_levels(
-        &overrides,
+        overrides,
         horizon_world::worldgen::overrides::mod_dimensions(),
         resources,
     );
-    shapes
 }
 
 /// The worldgen entries of the world's enabled data packs, and what the
@@ -1269,13 +1312,69 @@ enum ModLevel {
     Staged(VanillaTerrain),
 }
 
-/// The generation of a level whose stem names a generator a mod registered, the
-/// stem being read as the game's own generator reads it: a pack's or mod's,
-/// else the saved one. A stem naming any other generator is left to that
-/// generator, which refuses all but noise. A biome source a mod registered
-/// that names a biome the world lacks refuses the level, and so does a stage
-/// the generator asks for that the level cannot supply. `structures` is the
-/// world's `generate_structures`.
+/// The first level has already decoded its settings before the world was published.
+/// The others, including runtime levels, decode when opened.
+pub(super) enum LevelSource<'a> {
+    Initial(Option<LevelGenerator>),
+    Additional(Option<&'a super::runtime_levels::Generate>),
+}
+
+fn initial_mod_generator(
+    id: &str,
+    overrides: &WorldgenOverrides,
+    level: &Level,
+    options: &Options,
+) -> Result<Option<LevelGenerator>> {
+    if horizon_world::worldgen::mod_generators::mod_chunk_generators().is_empty() {
+        return Ok(None);
+    }
+    let settings = level.world_gen_settings.as_ref();
+    // These Overworld sources take precedence over mod terrain in make_streaming.
+    if id == Dim::Overworld.id() {
+        let kind = settings
+            .and_then(|s| s.get("dimensions")?.get(id)?.get("generator"))
+            .and_then(|generator| horizon_client::save::text(generator.get("type")));
+        if options.test_terrain
+            || kind.is_some_and(|kind| {
+                matches!(kind.trim_start_matches("minecraft:"), "flat" | "debug")
+            })
+        {
+            return Ok(None);
+        }
+    }
+    Ok(mod_generator(id, overrides, None, settings).transpose()?)
+}
+
+/// Read the effective generator object, including any vanilla level replacement.
+/// A runtime stem takes priority, then the world's packs and mods, then its saved preset.
+fn mod_generator(
+    level: &str,
+    overrides: &WorldgenOverrides,
+    runtime_stem: Option<&serde_json::Value>,
+    gen_settings: Option<&horizon_core::nbt::Tag>,
+) -> Option<std::result::Result<LevelGenerator, String>> {
+    use horizon_world::worldgen::{
+        mod_generators::{level_generator_replacements, mod_chunk_generators, with_generator_type},
+        overrides::DIMENSIONS,
+    };
+    let mut stem = runtime_stem.cloned().or_else(|| {
+        overrides
+            .entries(DIMENSIONS)
+            .find(|(id, _)| *id == level)
+            .and_then(|(_, stem)| serde_json::from_str(stem).ok())
+            .or_else(|| {
+                gen_settings
+                    .and_then(|s| s.get("dimensions")?.get(level))
+                    .map(horizon_client::scoreboard::tag_to_json)
+            })
+    })?;
+    if let Some(replacement) = level_generator_replacements().get(level) {
+        stem = with_generator_type(&stem, replacement)?;
+    }
+    LevelGenerator::for_stem(level, stem, mod_chunk_generators())
+}
+
+/// Build the pipeline from the selected instance, including its stages and chunk ownership.
 fn mod_terrain(
     world_root: &std::path::Path,
     resources: &std::path::Path,
@@ -1287,80 +1386,65 @@ fn mod_terrain(
     shape: horizon_client::chunk::LevelShape,
     seed: i64,
     structures: bool,
-    runtime_stem: Option<&serde_json::Value>,
+    source: LevelSource<'_>,
     gen_settings: Option<&horizon_core::nbt::Tag>,
 ) -> Option<std::result::Result<(ModLevel, horizon_core::identifier::Identifier), String>> {
     use horizon_world::worldgen::{
         mod_biome_sources::mod_biome_sources, mod_generators::mod_chunk_generators,
-        overrides::DIMENSIONS,
     };
-    let generators = mod_chunk_generators();
-    if generators.is_empty() {
-        return None;
-    }
-    let (mut overrides, _) =
-        worldgen_overrides_of(world_root, resources, biomes, enabled_features, additional);
-    horizon_client::save::keep_saved_levels(gen_settings, &mut overrides);
-    let replacement = horizon_world::worldgen::mod_generators::level_generator_replacements()
-        .get(dim.id())
-        .cloned();
-    let stem = runtime_stem.cloned().or_else(|| {
+    let overrides = std::cell::LazyCell::new(|| {
+        let (mut overrides, _) =
+            worldgen_overrides_of(world_root, resources, biomes, enabled_features, additional);
+        horizon_client::save::keep_saved_levels(gen_settings, &mut overrides);
         overrides
-            .entries(DIMENSIONS)
-            .find(|(level, _)| *level == dim.id())
-            .and_then(|(_, stem)| serde_json::from_str(stem).ok())
-            .or_else(|| {
-                gen_settings
-                    .and_then(|s| s.get("dimensions")?.get(dim.id()))
-                    .map(horizon_client::scoreboard::tag_to_json)
-            })
-    })?;
-    // A vanilla level a mod's generator owns (`replace_level_generator`): its stem, with that
-    // generator, as a mod's own level stem would name it.
-    let stem = match replacement {
-        Some(generator) => {
-            horizon_world::worldgen::mod_generators::with_generator_type(&stem, &generator)
-                .unwrap_or(stem)
+    });
+    let selected = match source {
+        LevelSource::Initial(selected) => selected?,
+        LevelSource::Additional(runtime) => {
+            if mod_chunk_generators().is_empty() {
+                return None;
+            }
+            let stem = match runtime {
+                Some(super::runtime_levels::Generate::Stem(stem)) => Some(stem),
+                _ => None,
+            };
+            match mod_generator(dim.id(), &overrides, stem, gen_settings)? {
+                Ok(selected) => selected,
+                Err(error) => return Some(Err(error)),
+            }
         }
-        None => stem,
     };
-    let (generator_id, generator) = stem["generator"]["type"]
-        .as_str()
-        .and_then(|id| horizon_core::identifier::Identifier::parse(id).ok())
-        .and_then(|id| generators.get_key_value(&id))?;
-    let generator_id = generator_id.clone();
-    if generator.vanilla_stages().any() || generator.declines_chunks() {
+    if selected.needs_vanilla() {
         let staged = VanillaTerrain::for_mod(
             terrain_resources,
             &overrides,
             seed,
             dim.id(),
-            &stem,
-            generator.clone(),
+            &selected.stem,
+            selected.generator,
             structures,
         );
         return Some(
             staged
-                .map(|terrain| (ModLevel::Staged(terrain), generator_id))
+                .map(|terrain| (ModLevel::Staged(terrain), selected.id))
                 .map_err(|e| format!("{}: {e}", dim.id())),
         );
     }
-    horizon_client::modgen::ModTerrain::for_stem(
-        dim.id(),
-        &stem,
-        generators,
-        mod_biome_sources(),
-        terrain_resources.registry,
-        biomes.index.clone(),
-        shape,
-        seed,
-    )
-    .map(|terrain| {
-        terrain.map(|terrain| {
+    Some(
+        horizon_client::modgen::ModTerrain::from_generator(
+            dim.id(),
+            selected,
+            mod_biome_sources(),
+            terrain_resources.registry,
+            biomes.index.clone(),
+            shape,
+            seed,
+        )
+        .map(|terrain| {
             let id = terrain.generator_type().clone();
             (ModLevel::Terrain(terrain), id)
-        })
-    })
+        }),
+    )
 }
 
 /// Registers the flat default sea level (`FlatLevelSource.getSeaLevel`, -63) only when no
@@ -1427,7 +1511,7 @@ pub(super) fn make_streaming(
     structure_salt: i64,
     enabled_features: &[String],
     biomes: Arc<Biomes>,
-    runtime: Option<&super::runtime_levels::Generate>,
+    source: LevelSource<'_>,
     same_world: Option<&SaveDir>,
     // The level's chunk alias, asked of the hook once per level open and given to the world too.
     alias: &horizon_core::chunk_alias::LevelAlias,
@@ -1439,6 +1523,10 @@ pub(super) fn make_streaming(
     Option<Arc<VanillaTerrain>>,
     horizon_core::identifier::Identifier,
 )> {
+    let runtime = match &source {
+        LevelSource::Initial(_) => None,
+        LevelSource::Additional(runtime) => *runtime,
+    };
     let (seed, feature_seed_salt) = (seeds.world_seed, seeds.feature_seed_salt);
     let mut save = SaveDir::for_world(world_root, dim.id(), shape)?;
     save.enable_trusted_fluid_load();
@@ -1712,10 +1800,7 @@ pub(super) fn make_streaming(
         shape,
         seed,
         automatic_structures,
-        match runtime {
-            Some(super::runtime_levels::Generate::Stem(stem)) => Some(stem),
-            _ => None,
-        },
+        source,
         gen_settings,
     )
     .transpose()?
@@ -2409,6 +2494,96 @@ mod tests {
         assert_eq!(shapes.overworld, LevelShape::OVERWORLD);
     }
 
+    fn install_floor() -> horizon_core::identifier::Identifier {
+        use horizon_world::worldgen::mod_generators::{
+            ChunkAccess, ModChunkGenerator, ModChunkGenerators, install_mod_chunk_generators,
+        };
+        struct Floor;
+        impl ModChunkGenerator for Floor {
+            fn for_settings(
+                &self,
+                settings: &str,
+            ) -> Option<std::result::Result<Arc<dyn ModChunkGenerator>, String>> {
+                let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+                (settings["offset"] == -1).then(|| Err("negative offset".into()))
+            }
+            fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {
+                let stone = chunk.state("stone");
+                chunk.set_block([0, chunk.min_y(), 0], stone);
+            }
+        }
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        let id = horizon_core::identifier::Identifier::parse("test:floor").unwrap();
+        INSTALL.call_once(|| {
+            let floor: Arc<dyn ModChunkGenerator> = Arc::new(Floor);
+            install_mod_chunk_generators(ModChunkGenerators::from([(id.clone(), floor)]))
+                .map_err(|_| "installed twice")
+                .unwrap();
+        });
+        id
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn invalid_generator_settings_refuse_creation_and_reopen_before_writing_level_data() {
+        use horizon_client::save;
+        install_floor();
+        let (loaded, options, settings) = integrated_world_resources();
+        for existing in [false, true] {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path();
+            let dimensions = serde_json::json!({"minecraft:overworld": {
+                "type": "minecraft:overworld", "generator": {"type": "test:floor", "offset": -1}
+            }});
+            save::write_world_gen_settings_for_preset(
+                root,
+                42,
+                Default::default(),
+                None,
+                None,
+                Some(save::json_tag(&dimensions)),
+                Some("test:low"),
+            )
+            .unwrap();
+            if existing {
+                Level {
+                    seed: 42,
+                    world_gen_settings: save::world_gen_settings(root),
+                    ..Default::default()
+                }
+                .write(root)
+                .unwrap();
+            }
+            let metadata = || std::fs::read(root.join("level.dat")).ok();
+            let before = metadata();
+            let saved = save::read_saved_preset(root).unwrap();
+            let mut request = WorldRequest::new(
+                "low",
+                None,
+                None,
+                false,
+                None,
+                Level::default().rule_registry,
+            )
+            .unwrap();
+            request.save_root = root.to_owned();
+            let error = request
+                .prepare(
+                    &loaded.resources,
+                    &loaded.pack,
+                    &options,
+                    &settings,
+                    &horizon_world::datafix::progress::UpgradeProgress::new(),
+                )
+                .err()
+                .expect("bad settings accepted")
+                .to_string();
+            assert!(error.contains("negative offset"), "{error}");
+            assert_eq!(metadata(), before);
+            assert_eq!(save::read_saved_preset(root).unwrap(), saved);
+        }
+    }
+
     /// A registered level's stem finds its generator through the world's
     /// worldgen entries; the Overworld's noise stays the game's. Ignored as it
     /// installs the process-wide tables.
@@ -2416,19 +2591,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_stem_naming_a_mods_generator_opens_on_mod_terrain() {
         use horizon_client::streaming::ChunkGenerator as _;
-        use horizon_world::worldgen::{
-            mod_generators::{
-                ChunkAccess, ModChunkGenerator, ModChunkGenerators, install_mod_chunk_generators,
-            },
-            overrides::{ModDimension, install_mod_dimensions},
-        };
-        struct Floor;
-        impl ModChunkGenerator for Floor {
-            fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {
-                let stone = chunk.state("stone");
-                chunk.set_block([0, chunk.min_y(), 0], stone);
-            }
-        }
+        use horizon_world::worldgen::overrides::{ModDimension, install_mod_dimensions};
         install_mod_dimensions(vec![ModDimension {
             id: "test:pocket".into(),
             stem: r#"{"type":"test:pocket","generator":{"type":"test:floor"}}"#.into(),
@@ -2436,11 +2599,7 @@ mod tests {
             sea_level: None,
         }])
         .unwrap();
-        let floor_id = horizon_core::identifier::Identifier::parse("test:floor").unwrap();
-        let floor: Arc<dyn ModChunkGenerator> = Arc::new(Floor);
-        install_mod_chunk_generators(ModChunkGenerators::from([(floor_id.clone(), floor)]))
-            .map_err(|_| "installed twice")
-            .unwrap();
+        let floor_id = install_floor();
 
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let biomes = horizon_client::biome::Biomes::load(
@@ -2485,7 +2644,7 @@ mod tests {
                 shape,
                 0,
                 true,
-                None,
+                LevelSource::Additional(None),
                 None,
             )
         };
