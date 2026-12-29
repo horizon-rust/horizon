@@ -226,6 +226,7 @@ mod tests {
         impl mod_api::DimensionsRegistrar for Guest {
             fn add_dimension(&mut self, _: &str, _: DimensionSettings) {}
             fn dimension_fixed_time(&mut self, _: &str, _: i64) {}
+            fn bind_topology(&mut self, _: &str, _: &str) {}
         }
         mod_api::DimensionsRegistrar::add_biome_source(&mut Guest, "chaos", Arc::new(Stripes));
     }

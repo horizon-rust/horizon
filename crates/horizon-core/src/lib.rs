@@ -9,6 +9,7 @@ pub mod carving;
 pub mod character_names;
 pub mod chunk_alias;
 pub mod chunk_shape;
+pub mod chunk_topology;
 pub mod color;
 pub mod connection_kind;
 pub mod convention_tags;
