@@ -1881,6 +1881,14 @@ pub trait LevelsBackendMut {
     /// Roll a named table with the supplied [`LootRoll`] parameters. As with `roll_loot`, the
     /// table's sequence or the level random advances and the split stacks are returned without
     /// spawning drops. An omitted block state or block entity stays absent even at a loaded origin.
+    ///
+    /// Start with `LootRoll::new(origin)` or `LootRoll::default()` for no origin. Set
+    /// `roll.luck = Some(2.5)` for a reward with bonus rolls. For a virtual block, use
+    /// `roll.block_state = host.block_state_id("minecraft:oak_log[axis=x]")`. A `match_block`
+    /// condition reads that state and the supplied [`LootBlockEntity`] when needed, while
+    /// `location_check` reads the level at the origin. Set `roll.explosion_radius` to apply
+    /// explosion survival and decay.
+    ///
     /// Returns `Ok(None)` before drawing for a missing table, an unavailable level, a stale handle,
     /// invalid state, excessive NBT depth, non-finite origin or radius, or luck outside vanilla's
     /// attribute range (-1024 through 1024). An invalid tool returns a stack error. An empty roll is

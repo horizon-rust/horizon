@@ -70,16 +70,6 @@ machine that turns an input into a table's roll. The context is the one `/loot â
 `this`. The stacks come split to their stack sizes. It draws as `block_drops` does and fires no
 `loot_drops` event. None for a table that isn't there.
 
-`LevelRef::roll_loot_with(host, table, &roll)` accepts a `LootRoll`. Start with
-`let mut roll = LootRoll::new(origin);` or `LootRoll::default()` for no origin. Set
-`roll.luck = Some(2.5);` for a reward with bonus rolls, or set `roll.block_state` to a
-state from `host.block_state_id("minecraft:oak_log[axis=x]")` for a virtual block. A
-`location_check` still sees the level at the origin. A `match_block` checks the supplied
-state and uses `roll.block_entity` when needed. Use `Some(LootBlockEntity::Loaded(handle))`
-or `Some(LootBlockEntity::Saved(data))` for a detached block's saved compound. Set
-`roll.explosion_radius` to apply explosion survival and decay. The tool and entity are
-optional too. No parameter is inferred from another.
-
 `fluid_shape(host, pos)` is `FluidState.getShape`: no box for no fluid, else one block-local box
 up to the fluid's height, a full block under the same fluid. `has_collisions(host, aabb)` asks
 whether any block collision shape is in a box, with `collision_boxes`'s walk and limits and

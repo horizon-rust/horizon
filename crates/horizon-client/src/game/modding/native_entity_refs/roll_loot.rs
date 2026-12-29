@@ -5,35 +5,9 @@ use crate::game::{Game, api_values::TryIntoEngine, commands::terrain_cmds::loot_
 use horizon_core::nbt::Tag;
 use horizon_items::items::{ItemStack, LootTableRoll};
 use horizon_world::loot::{LootEntity, LootPlace, with_native_loot_place};
-use mod_api::{EntityRef, LevelRef, LootBlockEntity, LootRoll, StackWriteError};
+use mod_api::{LevelRef, LootBlockEntity, LootRoll, StackWriteError};
 
 impl Game<'_> {
-    pub(in crate::game) fn level_roll_loot(
-        &mut self,
-        level: LevelRef,
-        table: &str,
-        origin: [f64; 3],
-        tool: Option<&ItemStack>,
-        entity: Option<EntityRef>,
-    ) -> Option<Vec<ItemStack>> {
-        if !self.level_in_place(level) || !self.items().has_loot_table(table) {
-            return None;
-        }
-        if let Some(entity) = entity {
-            self.native_entity_target(entity)?;
-        }
-        self.roll_level_table(
-            table,
-            self.loot_place_at(origin, None),
-            None,
-            LootTableRoll {
-                held: tool,
-                this_entity: entity.is_some(),
-                ..Default::default()
-            },
-        )
-    }
-
     pub(in crate::game) fn level_roll_loot_with(
         &mut self,
         level: LevelRef,
@@ -126,7 +100,7 @@ impl Game<'_> {
         self.roll_level_table(
             table,
             place,
-            Some(&world),
+            &world,
             LootTableRoll {
                 held: tool,
                 this: entity.as_ref().map(|e| (e, &matcher as &_)),
@@ -144,7 +118,7 @@ impl Game<'_> {
         &mut self,
         table: &str,
         place: LootPlace,
-        world: Option<&LootPlace>,
+        world: &LootPlace,
         roll: LootTableRoll<'_>,
     ) -> Option<Vec<ItemStack>> {
         let origin = place.origin;
@@ -152,7 +126,6 @@ impl Game<'_> {
         let chunks = &self.world.chunks;
         let registry = self.pack.assets.registry;
         let location = |condition: &serde_json::Value| {
-            let world = world?;
             if let Some(pos) = origin
                 && let Some(matches) = loot_location_block(
                     condition,
