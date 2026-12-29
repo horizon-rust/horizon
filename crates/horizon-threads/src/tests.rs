@@ -393,21 +393,36 @@ fn configuring_the_allocator_purges_at_once() {
             unsafe { libmimalloc_sys::mi_option_get(super::ALLOW_THP) },
             0
         );
-        kept_pages_go_back();
     }
 }
 
-/// Pages freed under [`super::keep_free_pages`] stay resident until it ends. Part of the test
-/// above, as the option is the process's.
+/// Set in the child process `kept_pages_go_back` starts.
 #[cfg(target_os = "linux")]
+const KEPT_PAGES_CHILD: &str = "HORIZON_TEST_KEPT_PAGES_CHILD";
+
+/// Pages freed under [`super::keep_free_pages`] stay resident until it ends. In a process of its
+/// own: the resident memory, the allocator's option and the release helpers are the process's.
+#[cfg(target_os = "linux")]
+#[test]
 fn kept_pages_go_back() {
     const MIB: usize = 1 << 20;
+    if std::env::var_os(KEPT_PAGES_CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::kept_pages_go_back", "--test-threads=1"])
+            .env(KEPT_PAGES_CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child process ended with {status}");
+        return;
+    }
+    super::configure_allocator();
     let use_and_free = || {
         let blocks: Vec<_> = (0..64)
             .map(|_| {
                 // SAFETY: a new block of 1 MiB, written whole.
                 unsafe {
                     let block = libmimalloc_sys::mi_malloc(MIB);
+                    assert!(!block.is_null(), "no memory for the test's blocks");
                     std::ptr::write_bytes(block.cast::<u8>(), 1, MIB);
                     block
                 }
