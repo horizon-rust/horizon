@@ -4203,10 +4203,9 @@ fn is_portal_ticket(ticket: &Tag) -> bool {
     matches!(ticket.get("type"), Some(Tag::String(t)) if *t == JavaString::from("minecraft:portal"))
 }
 impl SaveDir {
-    /// Close the region files `/pregen` is past: those with a chunk in their
-    /// last row that `which` names, and that nothing asked for since the last
-    /// call. Each open one keeps its header in memory, and opens again when
-    /// asked for.
+    /// Close region files unused since the previous call, leaving open any still held
+    /// or with a sync to finish. `/pregen` selects regions with a chunk in their last
+    /// row that `which` names. An empty server selects every region.
     pub fn close_unused_regions(&self, which: &dyn Fn(i32, i32) -> bool) {
         for cache in [&self.regions, &self.entity_regions, &self.poi_regions] {
             if let Ok(mut cache) = cache.lock() {

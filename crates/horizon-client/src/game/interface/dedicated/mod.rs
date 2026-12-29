@@ -3561,6 +3561,11 @@ impl Game<'_> {
         if let Some(host) = &self.lan {
             host.hub.encoder.forget_cache();
         }
+        // An open region file keeps its headers after the last column goes. Visit the caches
+        // on both passes so files used during unload can close once they have gone quiet.
+        for save in self.level_saves() {
+            save.close_unused_regions(&|_, _| true);
+        }
         if state.given_back == GIVE_BACK_AFTER.len() {
             self.streaming.forget_kept_starts();
             for streaming in self.levels.parked_streamings() {
