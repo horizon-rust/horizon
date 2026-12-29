@@ -16,10 +16,18 @@ pub(super) fn archive(dir: &Path, generation: u64) -> io::Result<()> {
     let history = dir.join("history");
     fs::create_dir_all(&history)?;
     sync_dir(dir)?;
-    match fs::hard_link(
-        dir.join(WAL_FILE),
-        history.join(format!("{generation}.wal")),
-    ) {
+    let kept = history.join(format!("{generation}.wal"));
+    // The log stays where it is, and Android has no links: there a whole copy takes the name.
+    #[cfg(target_os = "android")]
+    let kept = {
+        let copy = history.join(format!("{generation}.wal.tmp"));
+        fs::copy(dir.join(WAL_FILE), &copy)?;
+        fs::File::open(&copy)?.sync_all()?;
+        horizon_core::publish::publish_new(&copy, &kept)
+    };
+    #[cfg(not(target_os = "android"))]
+    let kept = fs::hard_link(dir.join(WAL_FILE), kept);
+    match kept {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err),

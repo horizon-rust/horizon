@@ -6,7 +6,24 @@
 //! methods this trait instead. winit's loop implements it, so a window's game is unchanged.
 
 use std::time::{Duration, Instant};
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::error::EventLoopError;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+
+/// The window's event loop. Android builds it from the activity the app started with
+/// (`entry::set_android_app`); without one, winit refuses to make a loop there.
+pub(super) fn window_loop() -> Result<EventLoop<()>, EventLoopError> {
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        let mut builder = EventLoop::builder();
+        if let Some(app) = crate::entry::android_app() {
+            builder.with_android_app(app);
+        }
+        builder.build()
+    }
+    #[cfg(not(target_os = "android"))]
+    EventLoop::new()
+}
 
 /// A successful frame only permits polling until the next idle iteration. If
 /// the compositor stops delivering redraws, the old result must not keep the

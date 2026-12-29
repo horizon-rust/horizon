@@ -57,7 +57,7 @@ enum Role {
         /// Became a hold before it dragged; it keeps acting while it turns.
         committed: bool,
     },
-    /// Landed on a control that acted at once; nothing more until it lifts.
+    /// Landed on a control that acted at once, or that acts as the finger lifts.
     Ignore,
     /// Holds the shield up.
     Shield,
@@ -112,6 +112,9 @@ pub struct TouchControls {
     pub debug_requested: bool,
     pub perspective_requested: bool,
     fingers: BTreeMap<u64, (Role, [f32; 2])>,
+    /// Fingers that landed on a shortcut, which acts when they lift there: the shortcuts are at
+    /// the top edge, where a camera drag or the system's own swipe also starts.
+    shortcut_fingers: BTreeMap<u64, Control>,
     /// The key or action each custom button finger holds.
     custom_fingers: BTreeMap<u64, String>,
     /// Presses that must reach the game even if released before the next poll.
@@ -415,7 +418,30 @@ impl TouchControls {
         if turns { delta } else { [0.0; 2] }
     }
 
+    /// The system took finger `id` for a gesture of its own: whatever it held is let go, and
+    /// nothing that waits for a lift happens.
+    pub fn cancel(&mut self, id: u64) {
+        self.shortcut_fingers.remove(&id);
+        if let Some((Role::Look { dragged, .. }, _)) = self.fingers.get_mut(&id) {
+            *dragged = true;
+        }
+        self.update(id, [0.0; 2], false, true);
+    }
+
     fn lift(&mut self, id: u64) {
+        if let Some(shortcut) = self.shortcut_fingers.remove(&id)
+            && let Some((_, at)) = self.fingers.get(&id)
+            && self.control_at(*at) == Some(shortcut)
+        {
+            match shortcut {
+                Control::Chat => self.chat_requested = true,
+                Control::Settings => self.settings_requested = true,
+                Control::Debug => self.debug_requested = true,
+                Control::Perspective => self.perspective_requested = true,
+                Control::Pause => self.tap(Button::Start),
+                _ => {}
+            }
+        }
         let Some((
             Role::Look {
                 start,
@@ -454,20 +480,8 @@ impl TouchControls {
                 self.key_events.push((SWAP_HANDS.into(), false));
                 Role::Ignore
             }
-            Some(Control::Chat) => {
-                self.chat_requested = true;
-                Role::Ignore
-            }
-            Some(Control::Settings) => {
-                self.settings_requested = true;
-                Role::Ignore
-            }
-            Some(Control::Debug) => {
-                self.debug_requested = true;
-                Role::Ignore
-            }
-            Some(Control::Perspective) => {
-                self.perspective_requested = true;
+            Some(c) if Self::auxiliary_control(c) => {
+                self.shortcut_fingers.insert(id, c);
                 Role::Ignore
             }
             Some(Control::Sneak)
@@ -528,6 +542,7 @@ impl TouchControls {
         self.holding_use = false;
         self.holding = false;
         self.chat_requested = false;
+        self.shortcut_fingers.clear();
         self.settings_requested = false;
         self.debug_requested = false;
         self.perspective_requested = false;

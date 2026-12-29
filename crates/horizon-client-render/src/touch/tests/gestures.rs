@@ -283,3 +283,42 @@ fn the_marker_follows_a_look_finger_only_in_tap_schemes() {
     t.update(1, [0.6, 0.4], true, false);
     assert_eq!(t.pointer(), None);
 }
+
+/// The shortcuts are at the top edge, where camera drags and the system's swipes start.
+#[test]
+fn shortcuts_act_only_when_the_finger_lifts_on_their_button() {
+    for control in [
+        Control::Debug,
+        Control::Chat,
+        Control::Pause,
+        Control::Settings,
+        Control::Perspective,
+    ] {
+        let acted = |t: &mut TouchControls| {
+            let paused = t.poll_state().held(Button::Start);
+            [
+                (Control::Debug, t.debug_requested),
+                (Control::Chat, t.chat_requested),
+                (Control::Pause, paused),
+                (Control::Settings, t.settings_requested),
+                (Control::Perspective, t.perspective_requested),
+            ]
+            .into_iter()
+            .filter_map(|(c, on)| on.then_some(c as usize))
+            .collect::<Vec<_>>()
+        };
+        let mut t = TouchControls::default();
+        let at = t.settings.placement(control).center;
+        t.update(1, at, true, false);
+        t.update(1, [at[0], 0.5], false, false);
+        t.update(1, [at[0], 0.5], false, true);
+        assert!(acted(&mut t).is_empty(), "dragged off");
+        t.update(2, at, true, false);
+        t.cancel(2);
+        assert!(acted(&mut t).is_empty(), "taken by the system");
+        t.update(3, at, true, false);
+        assert!(acted(&mut t).is_empty(), "still held");
+        t.update(3, at, false, true);
+        assert_eq!(acted(&mut t), [control as usize]);
+    }
+}

@@ -1324,6 +1324,10 @@ impl Game<'_> {
     /// block or a portal); anyone else over a block they may build at, or act on with
     /// the adventure `can_break`/`can_place_on` predicates.
     pub(super) fn block_outline_allowed(&self, hit: &super::Hit) -> bool {
+        // With taps there is no crosshair: a block is aimed at only under a finger.
+        if self.touch_hides_crosshair() && self.touch_aim().is_none() {
+            return false;
+        }
         if self.spectator() {
             self.block_interactable_for_spectator(hit)
         } else {

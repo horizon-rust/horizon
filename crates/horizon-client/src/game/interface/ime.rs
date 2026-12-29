@@ -2,10 +2,13 @@
 //! field through the same sinks the keyboard and `horizon-ctl type` use.
 //! The window only asks the OS for an input method while such a field has
 //! focus, so movement keys keep arriving as plain key events.
-use super::{Game, Screen, books::BookScreen, editor_overlay::EditorOverlay};
+use super::{
+    Game, Screen, books::BookScreen, editor_overlay::EditorOverlay, text_entry::TextEntry,
+};
 use horizon_client::{
     hud::HudBatch,
     preedit::{self, PreeditEvent},
+    typing::{self, Typed},
 };
 
 impl Game<'_> {
@@ -47,7 +50,10 @@ impl Game<'_> {
 
     /// Allow the input method only while a text box has focus.
     pub(super) fn sync_ime(&mut self) {
+        self.platform_typed();
         let want = self.text_field_focused();
+        #[cfg(target_os = "android")]
+        let want = want && self.touch_wants_keyboard();
         // ios: while a controller plays, its own on-screen keyboard types and the system one
         // stays away; a finger on the screen takes over from the pad and brings it up.
         #[cfg(target_os = "ios")]
@@ -55,13 +61,34 @@ impl Game<'_> {
         if want != self.ime_allowed
             && let Some(window) = &self.window
         {
-            window.set_ime_allowed(want);
+            if !typing::show(want) {
+                window.set_ime_allowed(want);
+            }
             self.ime_allowed = want;
             // The field lost the focus (or a new one took it): the composition
             // and the candidate window's place belong to the old one.
             self.ime_area = None;
             if !want {
                 preedit::reset();
+            }
+        }
+    }
+
+    /// What the platform's own keyboard typed since the last frame ([`typing`]). Without a text
+    /// box it goes nowhere: the one it was for has closed.
+    fn platform_typed(&mut self) {
+        for typed in typing::take() {
+            if !self.text_field_focused() {
+                continue;
+            }
+            match typed {
+                Typed::Text(text) => self.ime_commit(&text),
+                Typed::Backspace => {
+                    self.text_entry(TextEntry::Backspace);
+                }
+                Typed::Enter => {
+                    self.text_entry(TextEntry::Enter);
+                }
             }
         }
     }

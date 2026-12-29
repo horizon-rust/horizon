@@ -14,7 +14,7 @@ use winit::keyboard::KeyCode;
 /// A game at play with no world: input reaches the mappings, as in `Screen::Playing`.
 use crate::game::execution_role::ExecutionRole;
 
-pub(super) fn playing(test: impl FnOnce(&mut Game)) {
+pub(in crate::game) fn playing(test: impl FnOnce(&mut Game)) {
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
     let settings = Settings::default();
     let loaded = load_resources(
@@ -51,7 +51,7 @@ pub(super) fn playing(test: impl FnOnce(&mut Game)) {
 }
 
 /// No window loop runs in these gameplay input tests.
-struct NoEventLoop;
+pub(in crate::game) struct NoEventLoop;
 
 impl crate::game::event_loop::EventLoopCtl for NoEventLoop {
     fn exit(&self) {

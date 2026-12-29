@@ -180,9 +180,9 @@ fn shortcut_only_overlay_keeps_menus_without_movement() {
     assert!(t.auxiliary_at(at));
     assert!(!t.auxiliary_at(t.settings.placement(Control::Jump).center));
     t.update(77, at, true, false);
-    assert!(t.debug_requested && t.owns_pointer(77));
+    assert!(t.owns_pointer(77));
     t.update(77, at, false, true);
-    assert!(!t.owns_pointer(77));
+    assert!(t.debug_requested && !t.owns_pointer(77));
 }
 
 #[test]

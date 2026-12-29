@@ -1700,8 +1700,8 @@ impl RegionWriter {
             .set_len(u64::from(self.next_sector) * SECTOR as u64)?;
         write_region_header(&mut self.file, &self.offsets, &self.timestamps)?;
         self.file.sync_all()?;
-        // Hard-link publication fails atomically if another writer won the name.
-        fs::hard_link(&self.temporary, &self.destination)?;
+        // Fails if another writer won the name.
+        horizon_core::publish::publish_new(&self.temporary, &self.destination)?;
         self.committed = true;
         Ok(())
     }

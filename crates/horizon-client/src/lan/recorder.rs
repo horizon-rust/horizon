@@ -2391,7 +2391,7 @@ impl Store {
                 0 => self.dir.join(name),
                 k => self.dir.join(format!("{stem}-{k}.{EXTENSION}")),
             };
-            match std::fs::hard_link(part, &path) {
+            match horizon_core::publish::publish_new(part, &path) {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 linked => return linked.map(|()| path),
             }

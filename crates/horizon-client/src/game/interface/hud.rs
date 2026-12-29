@@ -343,6 +343,7 @@ impl Game<'_> {
             // Hud.extractCrosshair: a spectator only sees it over something to open.
             if self.camera_type.is_first_person()
                 && (!spectator || self.spectator_crosshair())
+                && !self.touch_hides_crosshair()
                 && !self.debug_crosshair()
                 && !self.overlay_holds_view()
             {

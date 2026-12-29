@@ -39,7 +39,7 @@ impl ClosingSave {
     }
 
     /// The integrated server is saving the world as it stops.
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     pub(super) fn server_stopping(&self) -> bool {
         matches!(self.stage, Stage::Server)
     }

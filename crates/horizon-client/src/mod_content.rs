@@ -4600,7 +4600,7 @@ fn stamp(
     ];
     // The path is not part of the build: the same game binary moved to another
     // path keeps the roots it built.
-    let exe = std::env::current_exe()?;
+    let exe = horizon_mod_package::program::program()?;
     let exe_meta = fs::metadata(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
     let exe_modified = exe_meta
         .modified()?

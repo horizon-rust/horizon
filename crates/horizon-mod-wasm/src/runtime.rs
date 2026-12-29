@@ -518,8 +518,16 @@ thread_local! {
         ).into()
     };
 }
+/// The milliseconds of CPU time a call may take. A phone's cores need several times as long as a
+/// computer's for the same call, and a mod is stopped for good at the end of it.
+const DEFAULT_CALL_BUDGET: u64 = if cfg!(target_os = "android") {
+    400
+} else {
+    100
+};
+
 /// A test's budget for non-load calls in this process, in epoch ticks (about 1 ms each); 0 keeps
-/// a hook's 100. Process-wide: the calls it covers run on the game's own threads.
+/// `DEFAULT_CALL_BUDGET`. Process-wide: the calls it covers run on the game's own threads.
 pub(crate) static CALL_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const WALL_BACKSTOP: std::time::Duration = std::time::Duration::from_secs(5);
 fn thread_cpu() -> Option<std::time::Duration> {
@@ -1654,7 +1662,7 @@ impl WasmMod {
                     horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS
                 } else {
                     match CALL_BUDGET.load(Ordering::Relaxed) {
-                        0 => 100,
+                        0 => DEFAULT_CALL_BUDGET,
                         budget => budget,
                     }
                 };

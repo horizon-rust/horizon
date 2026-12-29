@@ -250,44 +250,49 @@ fn load(
         .collect()
 }
 
-/// Start the fixed executable, registering checked native libraries before the engine seal.
+/// Start the fixed executable.
 pub fn main() {
     horizon_guest_stack::run_main(|| {
         crate::exit_if_compile_child();
         crate::register_platform();
-        let startup = horizon_client::entry::prepare();
-        let result = std::env::current_exe()
-            .map_err(StartupError::Executable)
-            .and_then(|exe| load(exe.parent().expect("executable parent")));
-        let libraries = result.unwrap_or_else(|error| {
-            eprintln!("Horizon: refusing native startup: {error}");
-            std::process::exit(1);
-        });
-        let mut entries = Vec::new();
-        let mut slots = Vec::new();
-        let mut built = Vec::new();
-        let mut installs = Vec::new();
-        // Every patch copy is installed and checked before any mod's hook factory runs, as the
-        // generated `main` did: a factory may call a patched function, and a refused install stops
-        // the start before any mod code beyond the installs has run.
-        for library in &libraries {
-            horizon_client::spans::startup::tick("mods.installs");
-            installs.extend((library.installs)());
-        }
-        horizon_client::entry::installed(&installs);
-        for library in libraries {
-            horizon_client::spans::startup::tick("mods.entries");
-            entries.extend((library.entries)());
-            slots.extend((library.slots)());
-            built.extend_from_slice(library.built);
-        }
-        crate::main_with(
-            entries,
-            &slots,
-            Box::leak(built.into_boxed_slice()),
-            startup,
-        );
+        start(horizon_client::entry::prepare());
     });
+}
+
+/// Starts the game with the native mods that stand beside its program, if there are any:
+/// registers their checked libraries before the engine seal.
+pub fn start(startup: horizon_client::entry::Startup) {
+    let result = horizon_mod_package::program::program()
+        .map_err(StartupError::Executable)
+        .and_then(|exe| load(exe.parent().expect("executable parent")));
+    let libraries = result.unwrap_or_else(|error| {
+        eprintln!("Horizon: refusing native startup: {error}");
+        std::process::exit(1);
+    });
+    let mut entries = Vec::new();
+    let mut slots = Vec::new();
+    let mut built = Vec::new();
+    let mut installs = Vec::new();
+    // Every patch copy is installed and checked before any mod's hook factory runs, as the
+    // generated `main` did: a factory may call a patched function, and a refused install stops
+    // the start before any mod code beyond the installs has run.
+    for library in &libraries {
+        horizon_client::spans::startup::tick("mods.installs");
+        installs.extend((library.installs)());
+    }
+    horizon_client::entry::installed(&installs);
+    for library in libraries {
+        horizon_client::spans::startup::tick("mods.entries");
+        entries.extend((library.entries)());
+        slots.extend((library.slots)());
+        built.extend_from_slice(library.built);
+    }
+    crate::main_with(
+        entries,
+        &slots,
+        Box::leak(built.into_boxed_slice()),
+        startup,
+    );
 }
 
 #[cfg(test)]
