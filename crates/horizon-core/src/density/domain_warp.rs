@@ -16,6 +16,7 @@ impl DensitySampler for ConstantWarpSampler {
         Some(vec![&self.input])
     }
 
+    /// `DomainWarpFunction.ConstOffsetSampler.sampleValue` adds the integer offsets.
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -25,6 +26,7 @@ impl DensitySampler for ConstantWarpSampler {
         self.input.sample_value(context, shifted)
     }
 
+    /// `DomainWarpFunction.ConstOffsetSampler.sampleVolume` shifts only the origin.
     fn sample_volume(
         &self,
         context: &mut SamplerContext,
@@ -69,6 +71,8 @@ impl DensitySampler for DomainWarpSampler {
             .collect()
     }
 
+    /// `DomainWarpFunction.Sampler.sampleValue` and `DomainWarpFunction.FlatXzSampler.sampleValue`
+    /// evaluate every offset at the original position.
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -84,6 +88,8 @@ impl DensitySampler for DomainWarpSampler {
         self.input.sample_value(context, shifted)
     }
 
+    /// `DomainWarpFunction.Sampler.sampleVolume` and `DomainWarpFunction.FlatXzSampler.sampleVolume`
+    /// gather from the shifted bounds or sample the displaced points individually.
     fn sample_volume(
         &self,
         context: &mut SamplerContext,
