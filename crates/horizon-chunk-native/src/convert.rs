@@ -267,7 +267,8 @@ pub(super) fn stage_dimension(
         bytes_before: storage_bytes(root, into.other(), true)?,
         ..Report::default()
     };
-    let legacy = if into == Format::Native && dimension_id == "minecraft:the_end" {
+    let migrate_gateways = into == Format::Native && dimension_id == "minecraft:the_end";
+    let legacy = if migrate_gateways {
         switch::gateway_file(root)?
     } else {
         None
@@ -384,12 +385,13 @@ pub(super) fn stage_dimension(
                 });
             }
         }
+        // A newly arrived file would also make the staged exits stale.
+        if migrate_gateways && switch::gateway_file(root)? != legacy {
+            return Err("legacy End gateway exits changed during conversion".into());
+        }
         // A journal with this exact copy is the proof that the corresponding
         // source file should move into the Anvil backup during the switch.
         if let Some(bytes) = &legacy {
-            if switch::gateway_file(root)?.as_ref() != Some(bytes) {
-                return Err("legacy End gateway exits changed during conversion".into());
-            }
             save::write_durable_io(&stage.join(save::LegacyGatewayExits::FILE), bytes)?;
         }
         Ok(())

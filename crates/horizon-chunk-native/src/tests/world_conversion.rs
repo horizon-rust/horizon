@@ -909,6 +909,29 @@ fn legacy_end_gateway_staging_errors_keep_the_anvil_world_usable() {
 }
 
 #[test]
+fn legacy_end_gateway_file_appearing_during_verification_stops_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    save::Level::default().write(world).unwrap();
+    let end = save::dimension_dir(world, "minecraft:the_end");
+    let [full, ..] = fixture_dimension(&end, LevelShape::END, 40);
+    let path = end.join("horizon-end-gateways.json");
+    let exits = b"[[[1,75,1],[100,80,100],true]]";
+    let (context, _) = world_context();
+    let result = convert_world(world, Format::Native, &context, Options::default(), |p| {
+        if p.progress.phase == Phase::Verify && p.progress.done == p.progress.total {
+            fs::write(&path, exits).unwrap();
+        }
+    });
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("gateway exits changed"), "{error}");
+    assert_eq!(fs::read(path).unwrap(), exits);
+    assert_eq!(read(&end, FULL_FILE, TARGET), full);
+    assert!(!world.join(save::CONVERT_JOURNAL).exists());
+    assert!(!end.join(STORE_DIR).exists());
+}
+
+#[test]
 fn legacy_end_gateway_archive_resumes_after_the_side_file_moves() {
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path();
