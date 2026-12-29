@@ -405,6 +405,21 @@ impl Loader<'_> {
                     coordinate: integer(req(&object, "coordinate")?)?,
                     input: self.input(&object, "input", depth)?,
                 },
+                "minecraft:domain_warp" => {
+                    let input = self.input(&object, "input", depth)?;
+                    let offsets = [
+                        self.optional_input(&object, "offset_x", 0.0, depth)?,
+                        self.optional_input(&object, "offset_y", 0.0, depth)?,
+                        self.optional_input(&object, "offset_z", 0.0, depth)?,
+                    ];
+                    // DomainWarpFunction.validate compares the definitions to
+                    // literal +0. A named holder of zero and -0 are distinct.
+                    let zero = self.graph.insert(GraphNode::Constant(0.0))?;
+                    if offsets == [zero; 3] {
+                        return Err(DecodeError::Field("domain_warp offsets"));
+                    }
+                    GraphNode::DomainWarp { input, offsets }
+                }
                 "minecraft:interpolated" => GraphNode::Interpolated {
                     input: self.input(&object, "input", depth)?,
                     xz: int_range(req(&object, "cell_size_xz")?, "cell_size_xz", 1, i32::MAX)?,
