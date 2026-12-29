@@ -419,7 +419,7 @@ impl Game<'_> {
                 &tag,
                 self.res.mob_types(),
                 0,
-                Some(self.pack.assets.registry),
+                Some(&self.pack.assets.registry),
             )?;
             let bounds = mob.bounds();
             let key = l.provisional_id();
@@ -685,7 +685,7 @@ impl Game<'_> {
             horizon_client::mobs::spawner::display_mob(
                 data,
                 self.res.mob_types(),
-                Some(self.pack.assets.registry),
+                Some(&self.pack.assets.registry),
             )
             .map(|mob| (data.entity.clone(), mob))
         } else {

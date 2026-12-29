@@ -1320,12 +1320,12 @@ fn a_chunk_that_loses_its_last_poi_saves_empty_sections() {
         Some(Tag::Compound(s)) => Some(s.len()),
         _ => None,
     };
-    save.save_later(&[Arc::new(chunk.clone())], assets.registry, &biomes)
+    save.save_later(&[Arc::new(chunk.clone())], &assets.registry, &biomes)
         .unwrap();
     save.flush().unwrap();
     assert_eq!(sections(&save), Some(1));
     chunk.set(5, 71, 5, 0);
-    save.save_later(&[Arc::new(chunk)], assets.registry, &biomes)
+    save.save_later(&[Arc::new(chunk)], &assets.registry, &biomes)
         .unwrap();
     save.flush().unwrap();
     assert_eq!(
@@ -1479,7 +1479,7 @@ fn loaded_chunk_uses_saved_monument_from_its_referenced_start_chunk() {
             crate::vanillagen::TerrainResources {
                 data: None,
                 dir: &root.join("worldgen"),
-                registry: assets.registry,
+                registry: &assets.registry,
                 biomes: &biomes,
                 item_data: &item_data,
             },
@@ -1503,7 +1503,7 @@ fn loaded_chunk_uses_saved_monument_from_its_referenced_start_chunk() {
             Tag::List(vec![Tag::Compound(top.save().unwrap())]),
         ),
     ]);
-    let mut saved = encode(&Chunk::empty(-2, 3), assets.registry, &biomes);
+    let mut saved = encode(&Chunk::empty(-2, 3), &assets.registry, &biomes);
     let Some(Tag::Compound(structures)) = saved.tag.get_mut("structures") else {
         panic!("structures")
     };
@@ -1562,7 +1562,7 @@ fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
             crate::vanillagen::TerrainResources {
                 data: None,
                 dir: &root.join("worldgen"),
-                registry: assets.registry,
+                registry: &assets.registry,
                 biomes: &biomes,
                 item_data: &item_data,
             },
@@ -1581,7 +1581,7 @@ fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
             Tag::compound([("id", string("INVALID"))]),
         ),
     ]);
-    let mut saved = encode(&Chunk::empty(2, -3), assets.registry, &biomes);
+    let mut saved = encode(&Chunk::empty(2, -3), &assets.registry, &biomes);
     let Tag::Compound(root) = &mut saved.tag else {
         panic!("chunk root")
     };
@@ -1589,12 +1589,12 @@ fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
         panic!("structures")
     };
     structures.insert("starts".into(), starts.clone());
-    let loaded = decode(&saved, assets.registry, &biomes).expect("chunk");
+    let loaded = decode(&saved, &assets.registry, &biomes).expect("chunk");
     let Tag::Compound(expected) = &starts else {
         unreachable!()
     };
     assert_eq!(loaded.saved_structure_starts(), Some(expected));
-    let again = encode(&loaded, assets.registry, &biomes);
+    let again = encode(&loaded, &assets.registry, &biomes);
     assert_eq!(
         again.tag.get("structures").and_then(|s| s.get("starts")),
         Some(&starts)
@@ -1662,7 +1662,7 @@ fn saved_scattered_starts_reload_chests_traps_and_continue_placement() {
     let resources = TerrainResources {
         data: None,
         dir: &worldgen,
-        registry: assets.registry,
+        registry: &assets.registry,
         biomes: &biomes,
         item_data: &item_data,
     };
@@ -1769,7 +1769,7 @@ fn saved_scattered_starts_reload_chests_traps_and_continue_placement() {
     let write_protos = |dir: &Path, protos: Vec<SavedProto>| {
         let save = SaveDir::new(dir.to_path_buf(), LevelShape::OVERWORLD);
         let _ = save.tables.set(Arc::new(SaveTables::new(&assets)));
-        save.save_protos(protos, assets.registry, &biomes)
+        save.save_protos(protos, &assets.registry, &biomes)
             .expect("save proto chunks");
         save.flush().expect("flush");
     };
@@ -1815,7 +1815,7 @@ fn saved_scattered_starts_reload_chests_traps_and_continue_placement() {
         for (i, proto) in before_region.iter().enumerate() {
             let mut root = encode_proto(
                 proto,
-                assets.registry,
+                &assets.registry,
                 &biomes,
                 Some(tables.as_ref()),
                 LevelShape::OVERWORLD,
@@ -1846,7 +1846,7 @@ fn saved_scattered_starts_reload_chests_traps_and_continue_placement() {
         let reader = SaveDir::new(first.clone(), LevelShape::OVERWORLD);
         let _ = reader.tables.set(Arc::new(SaveTables::new(&assets)));
         let loaded = reader
-            .load_proto(sx, sz, assets.registry, &biomes)
+            .load_proto(sx, sz, &assets.registry, &biomes)
             .expect("saved proto chunk");
         assert!(!loaded.decorated, "{name}: saved before decoration");
         assert_eq!(
@@ -1939,7 +1939,7 @@ fn saved_scattered_starts_reload_chests_traps_and_continue_placement() {
         let reader = SaveDir::new(second.clone(), LevelShape::OVERWORLD);
         let _ = reader.tables.set(Arc::new(SaveTables::new(&assets)));
         let loaded = reader
-            .load_proto(sx, sz, assets.registry, &biomes)
+            .load_proto(sx, sz, &assets.registry, &biomes)
             .expect("saved decorated proto chunk");
         assert!(loaded.decorated, "{name}: chests saved with features");
         assert_eq!(
@@ -2040,8 +2040,8 @@ fn chunk_attachments_survive_save_and_load() {
         .push((pos, BlockEntity::Chest(vec![None; 27])));
     extras.block_entity_attachments.push((pos, block_data));
     chunk.saved = Some(Arc::new(extras));
-    let saved = encode(&chunk, assets.registry, &biomes);
-    let mut loaded = decode(&saved, assets.registry, &biomes).expect("chunk");
+    let saved = encode(&chunk, &assets.registry, &biomes);
+    let mut loaded = decode(&saved, &assets.registry, &biomes).expect("chunk");
     assert_eq!(
         key.get(
             &mut Arc::make_mut(loaded.saved.as_mut().unwrap()).attachments,
@@ -2086,7 +2086,7 @@ fn unopened_pending_containers_save_their_loot_table() {
     let saved_chest = |chunk: &Chunk| -> Tag {
         let saved = encode_with(
             chunk,
-            assets.registry,
+            &assets.registry,
             &biomes,
             Some(&tables),
             LevelShape::OVERWORLD,
@@ -2148,7 +2148,7 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
     let mut chunk = Chunk::with_layout(0, 0, shape.column());
     chunk.set(0, -64, 0, stone.0);
     chunk.set(0, 2000, 0, stone.0);
-    let saved = encode_with(&chunk, assets.registry, &biomes, Some(&tables), shape);
+    let saved = encode_with(&chunk, &assets.registry, &biomes, Some(&tables), shape);
     assert_eq!(number(saved.tag.get("yPos")), Some(-4));
     let Some(Tag::List(sections)) = saved.tag.get("sections") else {
         panic!("no sections");
@@ -2172,7 +2172,7 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
     );
     let back = decode_with(
         &saved,
-        assets.registry,
+        &assets.registry,
         &biomes,
         Some(&tables),
         shape.column(),
@@ -2184,7 +2184,7 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
     // Read into the vanilla column, the sections above it are left out.
     let short = decode_with(
         &saved,
-        assets.registry,
+        &assets.registry,
         &biomes,
         Some(&tables),
         ColumnLayout::VANILLA,
@@ -2217,7 +2217,7 @@ fn a_block_entity_saved_under_another_chunks_coordinates_moves_here() {
             name: "".into(),
             tag,
         },
-        assets.registry,
+        &assets.registry,
         &biomes,
         None,
         ColumnLayout::VANILLA,
@@ -2253,7 +2253,7 @@ fn nether_and_end_chunks_save_with_their_own_height() {
     }
     let saved = encode_with(
         &chunk,
-        assets.registry,
+        &assets.registry,
         &biomes,
         Some(&tables),
         LevelShape::NETHER,
@@ -2283,7 +2283,7 @@ fn nether_and_end_chunks_save_with_their_own_height() {
     assert_eq!(surface[0] & 0x1ff, 128);
     let overworld = encode_with(
         &chunk,
-        assets.registry,
+        &assets.registry,
         &biomes,
         Some(&tables),
         LevelShape::OVERWORLD,
@@ -2307,16 +2307,24 @@ fn far_reads_take_saved_lit_chunks_only() {
     let dir = std::env::temp_dir().join(format!("horizon-far-save-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let save = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
-    let records = [&lit, &dark].map(|c| ((c.x, c.z), Some(encode(c, assets.registry, &biomes))));
+    let records = [&lit, &dark].map(|c| ((c.x, c.z), Some(encode(c, &assets.registry, &biomes))));
     save.write_records("region", records.into(), true).unwrap();
     let reopened = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
     let far = reopened
-        .load_far(4, -7, assets.registry, &biomes)
+        .load_far(4, -7, &assets.registry, &biomes)
         .expect("saved with its light");
     assert_eq!(far.block(1, 70, 2), stone);
     assert!(far.lit && far.light_loaded);
-    assert!(reopened.load_far(5, -7, assets.registry, &biomes).is_none());
-    assert!(reopened.load_far(6, -7, assets.registry, &biomes).is_none());
+    assert!(
+        reopened
+            .load_far(5, -7, &assets.registry, &biomes)
+            .is_none()
+    );
+    assert!(
+        reopened
+            .load_far(6, -7, &assets.registry, &biomes)
+            .is_none()
+    );
     assert!(reopened.regions.lock().unwrap().is_empty());
     fs::remove_dir_all(&dir).ok();
 }
@@ -2376,7 +2384,7 @@ fn saved_far_surface_reads_builds_and_water_without_gameplay_chunks() {
     chunk.set(12, 100, 2, end_stone.0);
     chunk.set(12, 101, 2, chorus.0);
     chunk.set(12, 102, 2, flower.0);
-    let mut saved = encode(&chunk, assets.registry, &biomes);
+    let mut saved = encode(&chunk, &assets.registry, &biomes);
     put(
         &mut saved.tag,
         "block_entities",
@@ -2457,7 +2465,7 @@ fn saved_far_surface_reads_builds_and_water_without_gameplay_chunks() {
         reopened.regions.lock().unwrap().is_empty(),
         "far reads do not grow gameplay region cache"
     );
-    let mut proto = encode(&chunk, assets.registry, &biomes);
+    let mut proto = encode(&chunk, &assets.registry, &biomes);
     put(
         &mut proto.tag,
         "status",
@@ -2493,7 +2501,7 @@ fn saved_far_surface_reads_builds_and_water_without_gameplay_chunks() {
             std::mem::take(&mut self.0)
         }
     }
-    let inner = Arc::new(crate::testgen::TestTerrain::new(assets.registry, &biomes).unwrap());
+    let inner = Arc::new(crate::testgen::TestTerrain::new(&assets.registry, &biomes).unwrap());
     let generator = Arc::new(Persistent {
         inner,
         save: Arc::new(reopened),
@@ -2681,7 +2689,7 @@ fn saved_far_surface_reads_a_section_once_not_once_a_block() {
     for section in 0..chunk.sections.len() as i32 {
         chunk.set(8, MIN_Y + section * 16 + 8, 8, dandelion.0);
     }
-    let saved = encode(&chunk, assets.registry, &biomes);
+    let saved = encode(&chunk, &assets.registry, &biomes);
     let layout = LevelShape::OVERWORLD.column();
     let far = || decode_lod_surfaces(&saved, &assets, &biomes, layout, true);
     let columns = far().expect("far columns");
@@ -2704,7 +2712,7 @@ fn saved_far_surface_reads_a_section_once_not_once_a_block() {
             std::hint::black_box(far());
         }));
         load_time = load_time.min(time(&|| {
-            std::hint::black_box(decode_with(&saved, assets.registry, &biomes, None, layout));
+            std::hint::black_box(decode_with(&saved, &assets.registry, &biomes, None, layout));
         }));
     }
     // Measured, optimized and not: 3 to 8 loads (the light layers come on
@@ -3244,26 +3252,29 @@ fn a_late_border_proto_cannot_replace_a_finished_chunk_until_deleted() {
         terrain_pending: false,
     };
     let full = Arc::new(Chunk::empty(-1, -33));
-    save.save_later(&[full], assets.registry, &biomes).unwrap();
+    save.save_later(&[full], &assets.registry, &biomes).unwrap();
     // An overlapping border arrives while the full write may still be pending.
-    save.save_protos(vec![proto(-1)], assets.registry, &biomes)
+    save.save_protos(vec![proto(-1)], &assets.registry, &biomes)
         .unwrap();
     save.flush().unwrap();
     // Another arrives after the writer has evicted its pending snapshot.
     // A different region with the same local column index is independent.
-    save.save_protos(vec![proto(-1), proto(31)], assets.registry, &biomes)
+    save.save_protos(vec![proto(-1), proto(31)], &assets.registry, &biomes)
         .unwrap();
     save.flush().unwrap();
     assert!(save.saved_chunk_is_full(-1, -33));
-    assert!(save.load_proto(31, -33, assets.registry, &biomes).is_some());
+    assert!(
+        save.load_proto(31, -33, &assets.registry, &biomes)
+            .is_some()
+    );
     save.delete_chunks(&[(-1, -33)]).unwrap();
-    save.save_protos(vec![proto(-1)], assets.registry, &biomes)
+    save.save_protos(vec![proto(-1)], &assets.registry, &biomes)
         .unwrap();
     save.flush().unwrap();
     drop(save);
     assert!(
         open()
-            .load_proto(-1, -33, assets.registry, &biomes)
+            .load_proto(-1, -33, &assets.registry, &biomes)
             .is_some()
     );
 }
@@ -6566,7 +6577,7 @@ fn older_records_of_a_current_world_upgrade_as_they_are_read() {
             .default_state("minecraft:short_grass")
             .unwrap();
         let loaded = save
-            .load(0, 0, assets.registry, &biomes)
+            .load(0, 0, &assets.registry, &biomes)
             .expect("the chunk loads");
         assert_eq!(loaded.get(3, -60, 7), grass.0);
     }
@@ -6794,7 +6805,7 @@ fn a_chunk_from_before_1_17_loads_the_entities_it_keeps() {
     );
     let id = |e: &Tag| text(e.get("id"));
     let chunk = save
-        .load(0, 0, assets.registry, &biomes)
+        .load(0, 0, &assets.registry, &biomes)
         .expect("the chunk loads");
     let ids: Vec<_> = chunk.entities.iter().map(id).collect();
     assert_eq!(ids, [Some("minecraft:minecart".to_owned())]);
@@ -6843,7 +6854,7 @@ fn far_terrain_reads_and_keeps_bobby_chunks() {
         ))
         .expect("biomes"),
     );
-    let facts = crate::blocks::BlockFacts::load(&root, assets.registry).expect("facts");
+    let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).expect("facts");
     let dir = std::env::temp_dir().join(format!("horizon-bobby-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let (own, bobby) = (dir.join("own"), dir.join("bobby"));
@@ -6905,9 +6916,11 @@ fn far_terrain_reads_and_keeps_bobby_chunks() {
     file.write(ChunkPos::new(-1, 5), &record.unwrap()).unwrap();
     drop(file);
     let before = fs::read(&region).unwrap();
-    let registry = assets.registry;
-    let decode: DecodeChunk =
-        Box::new(move |root| decode_lit(root, registry, &biomes, ColumnLayout::VANILLA, true));
+    let registry = &assets.registry;
+    let decode: DecodeChunk = {
+        let registry = registry.clone();
+        Box::new(move |root| decode_lit(root, &registry, &biomes, ColumnLayout::VANILLA, true))
+    };
     let terrain = ServerTerrain::with_bobby(own.clone(), Some(Bobby::new(bobby, decode, &facts)));
     let mut upright = registry
         .state(registry.default_state("minecraft:oak_log").unwrap())
@@ -6960,8 +6973,7 @@ fn far_terrain_reads_a_real_bobby_cache() {
         ))
         .expect("biomes"),
     );
-    let facts = crate::blocks::BlockFacts::load(&resources, assets.registry).expect("facts");
-    let registry = assets.registry;
+    let facts = crate::blocks::BlockFacts::load(&resources, &assets.registry).expect("facts");
     let levels = [
         ("127.0.0.1", -9030034075591913594),
         ("127.0.0.1", 4696776658964135993),
@@ -6986,8 +6998,9 @@ fn far_terrain_reads_a_real_bobby_cache() {
             std::env::temp_dir().join(format!("horizon-real-bobby-{seed}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&own);
         let biomes = biomes.clone();
+        let registry = assets.registry.clone();
         let decode: DecodeChunk =
-            Box::new(move |root| decode_lit(root, registry, &biomes, ColumnLayout::VANILLA, true));
+            Box::new(move |root| decode_lit(root, &registry, &biomes, ColumnLayout::VANILLA, true));
         let terrain = ServerTerrain::with_bobby(own.clone(), Some(Bobby::new(dir, decode, &facts)));
         let read = chunks
             .iter()
@@ -8329,7 +8342,7 @@ fn old_chunk_search_refreshes_a_scanned_region_after_an_upgrade() {
         root.clone(),
     ))
     .unwrap();
-    let data = GeneratorData::load(&root.join("worldgen"), assets.registry).unwrap();
+    let data = GeneratorData::load(&root.join("worldgen"), &assets.registry).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let save = Arc::new(SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD));
     write_old_record(
@@ -8393,7 +8406,7 @@ fn old_chunk_search_reads_only_requested_starts_and_honours_references() {
     let resources = TerrainResources {
         data: None,
         dir: &root.join("worldgen"),
-        registry: assets.registry,
+        registry: &assets.registry,
         biomes: &biomes,
         item_data: &item_data,
     };

@@ -226,7 +226,7 @@ impl Game<'_> {
                     })
             },
             s,
-            Some(self.pack.assets.registry),
+            Some(&self.pack.assets.registry),
         )
     }
     /// `HashedStack.create` with the connection's registries (the client's

@@ -464,7 +464,7 @@ pub(super) fn streaming(save: Arc<SaveDir>) -> crate::streaming::Streaming {
     )
     .unwrap();
     let assets = Arc::new(crate::assets::Assets {
-        registry: registry(),
+        registry: registry().clone(),
         properties: tables().heightmaps,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),
@@ -654,7 +654,7 @@ fn a_saved_world_forgets_what_its_generator_keeps() {
             LevelShape::OVERWORLD,
         )),
         registry: Arc::new(crate::assets::Assets {
-            registry: registry(),
+            registry: registry().clone(),
             properties: tables().heightmaps,
             material_states: [BlockStateId(0); 6],
             blocks_fluid_flow: Default::default(),
@@ -1149,7 +1149,7 @@ fn native_backend_chunks_feed_far_loads_and_lod() {
         1
     );
     let assets = crate::assets::Assets {
-        registry: registry(),
+        registry: registry().clone(),
         properties: tables().heightmaps,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),

@@ -262,7 +262,7 @@ impl MotionResources {
         Self::load_with_facts(
             root,
             assets,
-            &crate::blocks::BlockFacts::load(root, assets.registry)?,
+            &crate::blocks::BlockFacts::load(root, &assets.registry)?,
         )
     }
     /// The motion tables, with the block facts the game already decoded
@@ -290,7 +290,7 @@ impl MotionResources {
         let attributes = Arc::new(Catalog::from_json(&horizon_world::json_file::read(
             &root.join("attributes.json"),
         )?)?);
-        let file = BlockTableFile::open(&root.join("movement-properties.nbt"), assets.registry)?;
+        let file = BlockTableFile::open(&root.join("movement-properties.nbt"), &assets.registry)?;
         let properties = MovementProperties::from_table(file.table("movement")?)?;
         let bundle: BTreeMap<String, String> =
             horizon_world::json_file::read(&root.join("block-tags.json"))?;
@@ -313,7 +313,7 @@ impl MotionResources {
                 .collect())
         };
         let climbing = ClimbingRegistry::new(
-            assets.registry,
+            &assets.registry,
             &trapdoor_blocks(facts),
             &tag("minecraft:climbable")?,
             &tag("minecraft:can_glide_through")?,
@@ -1483,7 +1483,7 @@ impl MotionWorld<'_, '_, '_> {
             self.loop_context,
             &mut crate::health::DamageLevel::of(
                 self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -2189,7 +2189,7 @@ impl MotionWorld<'_, '_, '_> {
         self.player.hurt(
             &mut crate::health::DamageLevel::of(
                 self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -2743,7 +2743,7 @@ impl MotionWorld<'_, '_, '_> {
         let mut writes = Vec::new();
         let mut level = crate::health::DamageLevel::of(
             &mut *self.scene,
-            self.assets.registry,
+            &self.assets.registry,
             self.tag_items,
             self.block_registries,
             self.damage_hooks,
@@ -2951,7 +2951,7 @@ impl MotionWorld<'_, '_, '_> {
             self.player.hurt(
                 &mut crate::health::DamageLevel::of(
                     self.scene,
-                    self.assets.registry,
+                    &self.assets.registry,
                     self.tag_items,
                     self.block_registries,
                     self.damage_hooks,
@@ -3064,7 +3064,7 @@ impl MotionWorld<'_, '_, '_> {
                 self.player.hurt(
                     &mut crate::health::DamageLevel::of(
                         self.scene,
-                        self.assets.registry,
+                        &self.assets.registry,
                         self.tag_items,
                         self.block_registries,
                         self.damage_hooks,
@@ -3812,7 +3812,7 @@ impl RestitutionWorld for MotionWorld<'_, '_, '_> {
         Ok(crate::block_contact::bounce(
             &mut crate::health::DamageLevel::of(
                 &mut *self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
