@@ -287,6 +287,72 @@ fn animal(game: &mut Game<'_>, id: u32, at: Vec3, mount: Option<u32>) {
 
 #[test]
 #[ignore = "daily"]
+fn a_transferred_pig_cannot_resume_a_deferred_search_in_its_new_level() {
+    use horizon_client::{join_seq::RestoreOrder, mobs::blocks_changed};
+
+    fixture(|game, driver| {
+        // Keep the old target reachable from the arrival spot so a stale
+        // search would actually start the pig walking in the new level.
+        for dim in [Dim::Nether, Dim::Overworld] {
+            here(game, dim);
+            for x in 1..=12 {
+                for z in 2..=12 {
+                    set(game, [x, 80, z], "minecraft:stone");
+                }
+            }
+        }
+        game.world.game_time = 10;
+        animal(game, 21, Vec3::new(3.5, 81., 4.5), None);
+        let mut mobs = game.mobs.lift();
+        let pig = &mut mobs[0];
+        let w = game.mob_world_base(&[]);
+        pig.on_ground = true;
+        assert!(pig.nav_move_to(&w, [10.5, 81., 4.5], 1.0));
+        let near = [6, 81, 4];
+        assert!(pig.should_recompute_path(near));
+        // A collision change within the 20-tick cooldown defers the
+        // search. A navigation tick at the same time leaves it pending.
+        blocks_changed(pig, &w, &[(near, w.game_time)]);
+        pig.nav_tick(&w);
+        pig.move_control_tick(&w, &mut Vec::new());
+        assert!(pig.ai.nav.is_in_progress());
+        assert!(!pig.should_recompute_path(near));
+        game.mobs.restore(mobs, RestoreOrder::SurvivorsFirst);
+
+        assert_eq!(
+            driver.run(game, |host, a, b| a.exchange_region(
+                host,
+                A,
+                b,
+                [8, 80, 8],
+                SIZE
+            )),
+            Ok(())
+        );
+        here(game, Dim::Nether);
+        game.world.game_time = 31;
+        let mut mobs = game.mobs.lift();
+        let pig = &mut mobs[0];
+        let w = game.mob_world_base(&[]);
+        pig.nav_tick(&w);
+        assert!(pig.ai.nav.is_done());
+        assert!(!pig.ai.mov.has_wanted());
+
+        // A supplied route does not replace the last searched target.
+        // Changes must be heard again, without reviving that old target.
+        let route = [[9.5, 81., 10.5], [9.5, 81., 9.5], [9.5, 81., 8.5]];
+        assert!(pig.nav_move_to_supplied(&w, &route, 1.0));
+        let near = [9, 81, 9];
+        assert!(pig.should_recompute_path(near));
+        blocks_changed(pig, &w, &[(near, w.game_time)]);
+        pig.nav_tick(&w);
+        assert_eq!(pig.ai.nav.path.as_ref().unwrap().target, [9, 81, 8]);
+        game.mobs.restore(mobs, RestoreOrder::SurvivorsFirst);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn passenger_groups_move_together_with_stable_identity_and_items_travel_back() {
     fixture(|game, driver| {
         animal(game, 21, Vec3::new(3.25, 81., 4.5), None);

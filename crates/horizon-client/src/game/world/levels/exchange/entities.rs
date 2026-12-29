@@ -607,7 +607,7 @@ impl Travellers {
         for m in &mut self.mobs {
             relocate!(m);
             m.supporting = None;
-            m.ai.nav.stop();
+            m.ai.nav.reset_for_level_change();
             m.sync_position = true;
             m.impulse_impact_pos = m.impulse_impact_pos.map(|pos| pos.add_vector(delta));
         }
