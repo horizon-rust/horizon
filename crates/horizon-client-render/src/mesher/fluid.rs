@@ -316,19 +316,20 @@ pub(super) struct Shading {
 pub(super) fn tesselate(
     tables: &MeshTables,
     parts: &PartTables,
-    Shading {
+    shading: Shading,
+    pad: &Padded,
+    water_color: impl FnOnce() -> u32,
+    out: &mut SectionMesh,
+    [x, y, z]: [i32; 3],
+) {
+    let Shading {
         nether,
         shader_pack_lighting,
         separate_ao,
         shader_pack,
         looks,
         smooth_lighting,
-    }: Shading,
-    pad: &Padded,
-    water_color: impl FnOnce() -> u32,
-    out: &mut SectionMesh,
-    [x, y, z]: [i32; 3],
-) {
+    } = shading;
     let info = &tables.info;
     // The cell's own padded index: every other cell sampled here is a constant
     // step from it (`super::step_index`), so no `pi` per sample.
