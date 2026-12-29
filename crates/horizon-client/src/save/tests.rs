@@ -8059,14 +8059,24 @@ fn saved_starts_are_the_whole_records() {
 fn old_chunk_search_keeps_gameplay_regions_open() {
     let dir = tempfile::tempdir().unwrap();
     let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
-    write_old_record(&save, "region", Tag::compound([("DataVersion", Tag::Int(3465))]));
+    write_old_record(
+        &save,
+        "region",
+        Tag::compound([("DataVersion", Tag::Int(3465))]),
+    );
     let local = Arc::downgrade(
-        save.regions.lock().unwrap().regions[&(0, 0)].0.as_ref().unwrap(),
+        save.regions.lock().unwrap().regions[&(0, 0)]
+            .0
+            .as_ref()
+            .unwrap(),
     );
     for x in 1..=super::MAX_OPEN_REGIONS as i32 {
         assert!(!save.is_old_chunk(x * 37, 0));
     }
-    assert!(local.upgrade().is_some(), "the search evicted the loaded region");
+    assert!(
+        local.upgrade().is_some(),
+        "the search evicted the loaded region"
+    );
 }
 
 #[test]
@@ -8075,22 +8085,26 @@ fn old_chunk_search_follows_pending_and_flushed_rewrites() {
     let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
     let at = (-33, 63);
     assert!(!save.is_old_chunk(at.0, at.1));
-    let record = |version| Record::Tag(Arc::new(NamedTag {
-        name: "".into(),
-        tag: Tag::compound([
-            ("DataVersion", Tag::Int(version)),
-            ("xPos", Tag::Int(at.0)),
-            ("zPos", Tag::Int(at.1)),
-            ("Status", string("minecraft:full")),
-        ]),
-    }));
+    let record = |version| {
+        Record::Tag(Arc::new(NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(version)),
+                ("xPos", Tag::Int(at.0)),
+                ("zPos", Tag::Int(at.1)),
+                ("Status", string("minecraft:full")),
+            ]),
+        }))
+    };
     for (replacement, old) in [
         (record(3465), true),
         (record(WORLD_DATA_VERSION), false),
         (record(3465), true),
         (Record::Delete, false),
     ] {
-        let batch = save.register(Folder::Region, vec![(at, replacement)], Vec::new()).unwrap();
+        let batch = save
+            .register(Folder::Region, vec![(at, replacement)], Vec::new())
+            .unwrap();
         assert_eq!(save.is_old_chunk(at.0, at.1), old);
         save.submit(batch).unwrap();
         save.flush().unwrap();

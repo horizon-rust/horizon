@@ -4052,6 +4052,9 @@ pub struct SaveDir {
     entity_regions: Arc<RegionCache>,
     poi_regions: Arc<RegionCache>,
     pending: Arc<PendingWrites>,
+    /// Point queries from structure searches. A terrain write forgets its answer
+    /// when the new snapshot becomes visible, even before the writer starts.
+    old_chunks: Mutex<HashMap<(i32, i32), bool>>,
     /// Regions generate overlapping borders. Remember finished columns even
     /// after their writes drain, one bit per column in a 32 by 32 region.
     finished_columns: Mutex<HashMap<(i32, i32), [u64; 16]>>,
@@ -4365,6 +4368,7 @@ impl SaveDir {
             entity_regions: Default::default(),
             poi_regions: Default::default(),
             pending: Default::default(),
+            old_chunks: Default::default(),
             finished_columns: Default::default(),
             sequence: AtomicU64::new(0),
             writer: Mutex::new(None),
@@ -4791,8 +4795,91 @@ impl SaveDir {
     /// Whether the saved chunk at `x, z` is old ([`Self::old_chunk_bits`]'s test), from its
     /// record alone: false for a chunk not saved.
     pub fn is_old_chunk(&self, x: i32, z: i32) -> bool {
-        self.read_record_raw("region", x, z)
-            .is_some_and(|root| record_is_old(&root))
+        self.old_chunk_probe(x, z).unwrap_or_else(|| {
+            self.read_record_raw("region", x, z)
+                .is_some_and(|root| record_is_old(&root))
+        })
+    }
+
+    /// Keep a distant search out of the gameplay file cache. A speculative read
+    /// must neither report failures nor read a native backend out of order.
+    /// On a race or error the search itself takes the usual locked path.
+    pub(crate) fn old_chunk_probe(&self, x: i32, z: i32) -> Option<bool> {
+        let key = (x, z);
+        let sequence = {
+            let cache = self.old_chunks.lock().ok()?;
+            if let Some(&old) = cache.get(&key) {
+                return Some(old);
+            }
+            self.sequence.load(Ordering::Relaxed)
+        };
+        if self.backend.is_some()
+            || self
+                .pending
+                .lock()
+                .ok()?
+                .contains_key(&(Folder::Region, x, z))
+        {
+            return None;
+        }
+        let region = (x >> 5, z >> 5);
+        // As in far_region_record, a write can move a record and reuse its
+        // sectors. Check its stamp on both sides of the independent read.
+        let stamp = || {
+            Some(
+                self.regions
+                    .lock()
+                    .ok()?
+                    .written
+                    .get(&region)
+                    .copied()
+                    .unwrap_or(0),
+            )
+        };
+        let before = stamp()?;
+        if before & 1 != 0 {
+            return None;
+        }
+        let path = self.region_path("region", region.0, region.1);
+        let record = match RegionFile::open(path) {
+            Ok(mut file) => file.read(ChunkPos::new(x, z)).ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        if stamp()? != before {
+            return None;
+        }
+        let old = match record {
+            None => false,
+            Some(record) => record_is_old(
+                &record
+                    .nbt_entries(Limits::saved(), &["DataVersion", "blending_data"])
+                    .ok()?,
+            ),
+        };
+        // A newly registered write also invalidates a read still in flight.
+        let mut cache = self.old_chunks.lock().ok()?;
+        if self.sequence.load(Ordering::Relaxed) == sequence {
+            if cache.len() >= 32768 {
+                cache.clear();
+            }
+            cache.insert(key, old);
+        }
+        Some(old)
+    }
+
+    pub(crate) fn prefetch_old_chunks(&self, chunks: &mut [ChunkPos]) {
+        if self.backend.is_none() && chunks.len() >= 8 {
+            crate::parallel::par_chunks_mut_on(
+                chunks,
+                1,
+                crate::parallel::helper_lanes().min(8),
+                |part| {
+                    let c = part[0];
+                    self.old_chunk_probe(c.x, c.z);
+                },
+            );
+        }
     }
     /// A saved chunk brought to the current version, for the readers of its
     /// fields that `load` does not decode (`blending_data`).
