@@ -206,33 +206,29 @@ pub fn data_modify(host: &mut dyn DataHost, ctx: &Context) -> R<i32> {
             tags
         }
     };
-    let mut data = host.data_of()?;
-    let changed = data_cmd::modify(op, &mut data, &target_path, &sources)?;
-    if changed == 0 {
-        // StorageDataAccessor.getData is the stored compound itself: an
-        // edit that changed it and still counted nothing (a wildcard set
-        // that clears an array, then rejects the value) stays. An entity's
-        // or a block's data is a copy.
-        if !ordered.is_empty()
-            && let Some((storage, id)) = host.storage_target()
-        {
-            let before = storage.get_saved(id);
-            let updated = data_cmd::saved_result(op, &before, data, &target_path, &ordered);
-            storage.set_unmarked(id, updated);
-        } else {
-            host.keep_unsaved_storage(data);
-        }
-        return Err(host.error("commands.data.merge.failed", &[]));
-    }
-    if !ordered.is_empty()
-        && let Some((storage, id)) = host.storage_target()
-    {
+    let changed = if let Some((storage, id)) = host.storage_target() {
         let before = storage.get_saved(id);
-        let updated = data_cmd::saved_result(op, &before, data, &target_path, &ordered);
+        let (changed, updated) =
+            data_cmd::modify_saved(op, before, &target_path, sources, ordered)?;
+        // StorageDataAccessor.getData is the stored compound itself. Even
+        // a zero-count edit may have replaced an equal value or cleared
+        // an array before rejecting its replacement.
+        if changed == 0 {
+            storage.set_unmarked(id, updated);
+            return Err(host.error("commands.data.merge.failed", &[]));
+        }
         storage.set_saved(id, updated);
+        changed
     } else {
+        let mut data = host.data_of()?;
+        let changed = data_cmd::modify(op, &mut data, &target_path, &sources)?;
+        if changed == 0 {
+            host.keep_unsaved_storage(data);
+            return Err(host.error("commands.data.merge.failed", &[]));
+        }
         host.set_data_of(data)?;
-    }
+        changed
+    };
     let message = host.modified_text();
     host.feedback(message);
     Ok(changed as i32)

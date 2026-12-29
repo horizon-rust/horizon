@@ -413,6 +413,33 @@ impl SavedTag {
         })
     }
 
+    /// Reproduce a path evaluator's creation of a missing field or appended
+    /// element. Matching by value after the final write is ambiguous when
+    /// the new element ends up equal to one of its existing siblings.
+    pub fn create_at(&mut self, path: &[SavedStep], value: Self) {
+        let Some((last, parent)) = path.split_last() else {
+            return;
+        };
+        let mut node = &mut self.value;
+        for step in parent {
+            let child = match (node, step) {
+                (Tag::Compound(fields), SavedStep::Field(name)) => fields.get_mut(name),
+                (Tag::List(items), SavedStep::Index(i)) => items.get_mut(*i),
+                _ => None,
+            };
+            let Some(child) = child else { return };
+            node = child;
+        }
+        match (node, last) {
+            (Tag::Compound(fields), SavedStep::Field(key)) if !fields.contains_key(key) => {
+                fields.insert(key.clone(), value.value);
+            }
+            (Tag::List(items), SavedStep::Index(i)) if *i == items.len() => items.push(value.value),
+            _ => return,
+        }
+        self.order.replace(path, value.order);
+    }
+
     /// The regular path evaluator decides which writes succeeded. Attach the
     /// source traversal only to a value that the evaluator actually installed.
     pub fn inherit(&mut self, path: &[SavedStep], source: &Self) {

@@ -176,6 +176,33 @@ fn command_storage_reports_live_collision_order_after_path_edits() {
                 .plain()
                 .ends_with("{q: 3, a: 4}")
         );
+        for (command, key, expected) in [
+            ("a{x:1}.x set value {q:1,a:2}", "a.x", "{q: 1, a: 2}"),
+            (
+                "b{x:{p:1}}.x merge value {p:2,q:1,a:2}",
+                "b.x",
+                "{p: 2, q: 1, a: 2}",
+            ),
+        ] {
+            assert!(game.run_command(&format!("data modify storage test:filtered {command}")));
+            let result = say(game, &format!("data get storage test:filtered {key}"))[0].plain();
+            assert!(result.ends_with(expected), "{result}");
+        }
+
+        assert!(
+            game.run_command("summon armor_stand 4.5 200 4.5 {UUID:[I;328,0,0,12],data:{a:2,q:1}}")
+        );
+        assert!(
+            game.run_command("data modify storage test:filtered x set value [{q:1,a:2},{a:2,q:1}]")
+        );
+        assert!(game.run_command(
+            "data modify storage test:filtered x append from entity 00000148-0000-0000-0000-00000000000c data"
+        ));
+        let result = say(game, "data get storage test:filtered x")[0].plain();
+        assert!(
+            result.ends_with("[{q: 1, a: 2}, {a: 2, q: 1}, {a: 2, q: 1}]"),
+            "{result}"
+        );
     });
 }
 
