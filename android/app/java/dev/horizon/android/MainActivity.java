@@ -66,7 +66,7 @@ public final class MainActivity extends Activity {
         launcher = new Launcher(this);
         setup = Setup.of(this);
         pages = new Page[] {
-            new HomePage(this), new ModsPage(this),
+            new HomePage(this), new ModsPage(this), new SettingsPage(this),
         };
 
         frame();
