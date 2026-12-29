@@ -211,33 +211,33 @@ fn asking_whether_bone_meal_would_work_grows_nothing() {
 #[test]
 #[ignore = "daily"]
 fn a_client_can_ask_whether_bone_meal_would_work() {
-    super::native_entity_refs::tests::with_client_game(|game| {
-        game.world
-            .chunks
-            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        let registry = &game.pack.assets.registry;
-        let wheat = |age| {
-            registry
-                .id_by_properties("minecraft:wheat", &[("age", age)])
-                .unwrap()
-        };
-        let sapling = registry.default_state("minecraft:oak_sapling").unwrap();
-        let (young, ripe) = (wheat("0"), wheat("7"));
-        for (x, state) in [(5, young), (6, ripe), (7, sapling)] {
-            game.world.set(x, 64, 5, state).unwrap();
-        }
-        let level = game.level(game.dim.id()).unwrap();
-        let host = &*game as &dyn mod_api::ClientHost;
-        for (x, expected) in [
-            (5, Some(true)),
-            (6, Some(false)),
-            (7, Some(false)),
-            (100_000, None),
-        ] {
-            let valid = level.is_valid_bonemeal_target(host, [x, 64, 5]);
-            assert_eq!(valid, expected, "x = {x}");
-        }
-    });
+    let mut resources = None;
+    let mut game = super::viewed_worlds::tests::client(&mut resources);
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    let registry = &game.pack.assets.registry;
+    let wheat = |age| {
+        registry
+            .id_by_properties("minecraft:wheat", &[("age", age)])
+            .unwrap()
+    };
+    let sapling = registry.default_state("minecraft:oak_sapling").unwrap();
+    let (young, ripe) = (wheat("0"), wheat("7"));
+    for (x, state) in [(5, young), (6, ripe), (7, sapling)] {
+        game.world.set(x, 64, 5, state).unwrap();
+    }
+    let level = game.level(game.dim.id()).unwrap();
+    let host = &game as &dyn mod_api::ClientHost;
+    for (x, expected) in [
+        (5, Some(true)),
+        (6, Some(false)),
+        (7, Some(false)),
+        (100_000, None),
+    ] {
+        let valid = level.is_valid_bonemeal_target(host, [x, 64, 5]);
+        assert_eq!(valid, expected, "x = {x}");
+    }
 }
 
 #[test]
