@@ -1166,31 +1166,6 @@ impl Game<'_> {
         let _ = self.process_level_events();
         grown
     }
-    /// `BonemealableBlock.isValidBonemealTarget` for the block at `pos`, the mods' hook
-    /// included, over a scratch level so nothing changes. None for a position that isn't
-    /// loaded, a stale or parked handle, and in a listener for a change that a later one has
-    /// already replaced: the level no longer holds the block the listener sees.
-    pub(super) fn level_is_valid_bonemeal_target(
-        &mut self,
-        level: LevelRef,
-        pos: [i32; 3],
-    ) -> Option<bool> {
-        if !self.level_handle_current(level) || self.dim.key() != level.dimension() {
-            return None;
-        }
-        let seen = self.level_block_state(level, pos)?;
-        if seen != self.world.block(pos[0], pos[1], pos[2]) {
-            return None;
-        }
-        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
-        let client = !self.is_logical_server();
-        Some(self.with_level_dry(|behaviours, live, _| {
-            let mut dry = crate::game::remote::dry_level::DryLevel::new(live);
-            behaviours
-                .is_valid_bonemeal_target(&mut dry, at, client)
-                .is_valid()
-        }))
-    }
     /// One of the biome's bone meal features placed at the air block `pos` (the flower branch
     /// of `GrassBlock.performBonemeal`). False for a refused write, a stale or parked handle, a
     /// client, a block that is not air and a biome without such a feature.
