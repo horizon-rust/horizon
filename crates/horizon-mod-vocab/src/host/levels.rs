@@ -2548,7 +2548,8 @@ pub trait LevelsBackendMut {
     /// Whether bone meal would work on the block at `pos` now
     /// (`BonemealableBlock.isValidBonemealTarget`): young wheat yes, ripe wheat and stone no.
     /// Asks the mods' `is_valid_bonemeal_target` hook too, and changes nothing. None for a
-    /// position that isn't loaded, a stale or parked handle.
+    /// position that isn't loaded, a stale or parked handle, and in a listener for a block
+    /// change that a later one has already replaced.
     #[access(WorldOnly)]
     fn level_is_valid_bonemeal_target(&mut self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: both.

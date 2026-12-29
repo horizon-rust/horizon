@@ -198,6 +198,10 @@ fn asking_whether_bone_meal_would_work_grows_nothing() {
             let valid = game.level_is_valid_bonemeal_target(level, [x, 64, 5]);
             assert_eq!(valid, expected, "x = {x}");
         }
+        // A listener that still sees the ripe wheat the young one has replaced.
+        game.client_block_notice.set(Some(([5, 64, 5], ripe)));
+        assert_eq!(game.level_is_valid_bonemeal_target(level, [5, 64, 5]), None);
+        game.client_block_notice.set(None);
         assert_eq!(game.world.block(5, 64, 5), young);
         assert!(game.world.modified.is_empty());
     });

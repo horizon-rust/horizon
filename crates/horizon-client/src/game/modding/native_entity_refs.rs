@@ -1168,7 +1168,8 @@ impl Game<'_> {
     }
     /// `BonemealableBlock.isValidBonemealTarget` for the block at `pos`, the mods' hook
     /// included, over a scratch level so nothing changes. None for a position that isn't
-    /// loaded, a stale or parked handle.
+    /// loaded, a stale or parked handle, and in a listener for a change that a later one has
+    /// already replaced: the level no longer holds the block the listener sees.
     pub(super) fn level_is_valid_bonemeal_target(
         &mut self,
         level: LevelRef,
@@ -1177,7 +1178,10 @@ impl Game<'_> {
         if !self.level_handle_current(level) || self.dim.key() != level.dimension() {
             return None;
         }
-        self.level_block_state(level, pos)?;
+        let seen = self.level_block_state(level, pos)?;
+        if seen != self.world.block(pos[0], pos[1], pos[2]) {
+            return None;
+        }
         let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
         let client = !self.is_logical_server();
         Some(self.with_level_dry(|behaviours, live, _| {
