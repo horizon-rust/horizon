@@ -189,6 +189,11 @@ fn composed() -> Vec<(&'static str, Vec<&'static str>, String)> {
             vec!["terrain.wgsl", "quad_cull.wgsl"],
             super::terrain_shader() + include_str!("quad_cull.wgsl"),
         ),
+        (
+            "shadow quad culling",
+            vec!["terrain.wgsl", "flat/shadow_cull.wgsl"],
+            super::terrain_shader() + include_str!("flat/shadow_cull.wgsl"),
+        ),
         // Ray tracing's unpacking of sections into its store (gfx/rt/scene.rs's `Unpacker`).
         (
             "ray tracing unpack",
