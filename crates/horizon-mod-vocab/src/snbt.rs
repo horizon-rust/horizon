@@ -1,11 +1,12 @@
 //! Host-free SNBT conversion for mods.
 use crate::Tag;
+use horizon_core::nbt::SnbtError as CoreSnbtError;
 
 // no wire: the host-free parser returns diagnostics directly to the calling mod.
 /// Why an SNBT value could not be read. The parser reports offsets in UTF-8 bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub struct SnbtError(horizon_core::nbt::SnbtError);
+pub struct SnbtError(CoreSnbtError);
 
 impl SnbtError {
     /// Byte offset in the original text, including any leading whitespace.
