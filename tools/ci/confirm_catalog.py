@@ -18,6 +18,10 @@ from tools.ci import mod_catalog as catalog, nightly_mod_compat as compat
 def stage(home, root, by_id, packages, download_lock=None):
     """Use the exact frozen files, never silently install a different version."""
     download_lock = download_lock or Lock()
+    if by_id[root]["kind"] == "wasm":
+        # The default budget assumes exclusive access to all detected CPUs. Several
+        # containers share the runner. Keep a finite budget inside the worker timeout.
+        (home / "options.txt").write_text("wasm.compile_timeout_secs:120\n")
     installed = set()
     todo = [root]
     while todo:

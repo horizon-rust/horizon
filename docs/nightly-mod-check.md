@@ -50,7 +50,7 @@ files the launcher might select can differ. The report retains the index digest 
 On a cache miss the registry offers a whole archive. Check its size and SHA-256, read members in
 place, and cache only the table, names, imports and relevant metadata by package digest. Newly
 published versions pay the download cost once. The cache also holds public SDK call descriptions.
-Save it before running any third-party code. The comparison timer includes reading the snapshot,
+Only the workflow revision reads and updates this cache. Build the two Nightly loaders afterwards. The comparison timer includes reading the snapshot,
 cache misses, the surface diff, the batch checks and dependency propagation. It excludes building
 the tools, staging SDKs and real compilation and loading.
 
@@ -63,7 +63,8 @@ the tools, staging SDKs and real compilation and loading.
   dependents inherit warnings. Old Wasm packages lacking tables use their actual imports.
 * **Works** means the isolated launcher selected the requested native ID on the exact candidate
   SDK, or the candidate Wasm loader included that ID in its loaded manifests. Each attempt gets
-  a fresh filesystem. Wasm runs without networking. Required packages are staged at their
+  a fresh filesystem. Wasm runs without networking and with a 120-second compile budget because
+  the containers share CPU time. Required packages are staged at their
   current hashes. A missing dependency or ambiguous diagnostic stays uncertain.
 * **Breaks** gives the repeated candidate failure and the baseline outcome. The loader distinguishes
   a refused call or wire layout from missing worker inputs. The launcher's build record catches mods

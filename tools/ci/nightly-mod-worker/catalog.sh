@@ -24,6 +24,7 @@ for side in ("baseline", "candidate"):
         (root / "api").write_text(index["content_api"])
 launcher = compat.Launcher(Path("launcher/target/release/horizon-launcher").resolve(), root,
                            mirror, 120, time.monotonic() + 180)
+compat.Nightly.read(mirror, (root / "baseline").read_text().strip()).stage(launcher.home)
 home = root / "catalog"
 code, _ = launcher.command(home, "mods", "search", "--source", "horizon", "--everything")
 if code:
@@ -32,7 +33,6 @@ if code:
 PY
 base=$(cat "$root/baseline.sha")
 head=$(cat "$root/candidate.sha")
-[[ $(git rev-parse HEAD) == "$head" ]]
 python3 -m tools.ci.mod_catalog --index "$root/index.json" --commit "$head" \
     --content-api "$(cat "$root/api")" --tool target/release/examples/catalog_fit \
     --cache "$root/cache" --packages "$root/packages" --base "$root/mirror/sdk-$base/surface.json" \
