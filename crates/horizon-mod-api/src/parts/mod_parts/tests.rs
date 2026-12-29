@@ -138,6 +138,33 @@ fn a_reload_cannot_redirect_a_live_call_to_another_part() {
     );
 }
 
+#[test]
+fn a_visit_continues_once_per_original_part_when_reload_moves_a_slot() {
+    testing::with_mods(
+        vec![ModEntry::new("factory", Box::new(Factory))].into(),
+        || {
+            install_parts_fixture(game::mods()).unwrap();
+            let _phase = game::PhaseOwner::scope(game::ModPhase::World);
+            game::resolve_items([ITEM, OTHER]).unwrap();
+            let key = PartHolder::Item(game::item_key(ITEM).unwrap());
+            // Multiply follows the tag. Add always applies to ITEM, even if a
+            // reload moves its slot while the first callback is running.
+            for (before, after, expected) in [(ITEM, OTHER, vec![9, 8]), (OTHER, ITEM, vec![8])] {
+                resolve(before).unwrap();
+                let mut answers = Vec::new();
+                RATES.visit(&mut testing::FakeHost::new(), key, |host, rate| {
+                    answers.push(rate.adjust(host, 3));
+                    if answers.len() == 1 {
+                        resolve(after).unwrap();
+                    }
+                    ControlFlow::Continue(())
+                });
+                assert_eq!(answers, expected);
+            }
+        },
+    );
+}
+
 struct Registers(fn(&mut dyn Registrar));
 #[crate::__subscriptions]
 impl Hooks for Registers {

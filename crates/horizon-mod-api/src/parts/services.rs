@@ -495,6 +495,56 @@ mod tests {
     }
 
     #[test]
+    fn a_region_call_still_running_after_stop_cannot_reenter_the_server() {
+        #[derive(Clone, Default)]
+        struct InFlight(Arc<std::sync::Mutex<Option<ServerServices>>>);
+
+        #[mod_api::__subscriptions]
+        impl Hooks for InFlight {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                r.declare_scoped(&CACHE);
+                r.declare_service(&GRID);
+                let probe = self.clone();
+                r.provide_service(&GRID, move || Box::new(probe.clone()));
+            }
+        }
+
+        impl Grid for InFlight {
+            fn add(&self, host: &mut dyn ServerHost, watts: u32) -> u32 {
+                if watts == 0 {
+                    return 7;
+                }
+                let held = GRID.get(host).unwrap();
+                assert_eq!(held.add(host, 0), 7);
+                assert!(CACHE.with_mut(host, |_| ()).is_ok());
+
+                // End the stopped listeners synchronously while this invocation
+                // still holds the session, as an abandoned region would.
+                let stopping = self.0.lock().unwrap().take().unwrap();
+                drop(stopping);
+                let resolved = GRID.get(host).is_some();
+                let nested = held.add(host, 0);
+                let scoped = CACHE.with_mut(host, |_| ());
+                assert_eq!(
+                    (resolved, nested, scoped),
+                    (false, 0, Err(ScopedError::Unavailable("power:cache")))
+                );
+                watts
+            }
+        }
+
+        let probe = InFlight::default();
+        let mods = vec![ModEntry::new("power", Box::new(probe.clone()))];
+        crate::testing::with_mods(mods.into(), || {
+            install_parts_fixture(crate::__private::mods()).unwrap();
+            let mut server = Server(ServerServices::open(|| WorldEpoch::new(1)));
+            let mut region = Server(server.0.for_region());
+            *probe.0.lock().unwrap() = Some(server.0.stopping());
+            assert_eq!(GRID.get(&region).unwrap().add(&mut region, 3), 3);
+        });
+    }
+
+    #[test]
     fn switching_off_either_owner_blocks_calls_through_held_handles() {
         let mods = vec![api(), entry("solar", Role::Provider(Arc::default()))];
         crate::testing::with_mods(mods.into(), || {
