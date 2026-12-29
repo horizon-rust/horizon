@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from tools import state_dump
 
@@ -449,8 +450,15 @@ class FrozenSyncTest(unittest.TestCase):
                 self.log_path = 'server.log'
                 self.batches = iter(batches)
                 self.process = SimpleNamespace(poll=lambda: 0)
+                self.tick = 0
 
             def run(self, commands):
+                if commands == ['time query gametime']:
+                    reply = f'The game time is {self.tick} tick(s)'
+                    self.tick += 1
+                    return [reply]
+                if self.tick == 0:
+                    return ['startup still in progress']
                 replies = next(self.batches)
                 self.lines.extend(replies)
                 return replies
@@ -462,6 +470,19 @@ class FrozenSyncTest(unittest.TestCase):
             Console([frozen], ['digest-sync: unavailable']).freeze_and_sync(vanilla=False)
         Console([frozen, marker]).freeze_and_sync(vanilla=True)
         Console([frozen], ['digest-sync done']).freeze_and_sync(vanilla=False)
+
+    def test_setup_fails_if_only_the_forceload_ticket_was_acknowledged(self):
+        class Console:
+            log_path = 'server.log'
+
+            def run(self, commands, timeout=600):
+                if commands[0].startswith('execute if loaded '):
+                    return ['Test failed']
+                return ['Marked 9 chunks to be force loaded']
+
+        with mock.patch.object(state_dump.time, 'monotonic', side_effect=[0, 1, 31]):
+            with self.assertRaisesRegex(SystemExit, 'fixture chunk never loaded'):
+                state_dump.run_setup(Console(), state_dump.setup_commands())
 
 
 if __name__ == '__main__':

@@ -370,6 +370,27 @@ PREAMBLE = [
     'forceload add -16 -16 31 31',
 ]
 
+
+def run_setup(server, commands, *, run=None):
+    """Wait for the built-in scenes' chunk after forceload, before placing anything in it."""
+    if run is None:
+        run = server.run
+    if commands[:len(PREAMBLE)] == PREAMBLE:
+        run(PREAMBLE)
+        # The ticket is asynchronous. A setblock in the same batch can succeed
+        # before the chunk's block and fluid tick queues are registered.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            replies = server.run(['execute if loaded 0 80 0 run say STATEDUMPREADY'], timeout=30)
+            if any(line.endswith('STATEDUMPREADY') for line in replies):
+                break
+        else:
+            raise SystemExit(f'fixture chunk never loaded (see {server.log_path})')
+        commands = commands[len(PREAMBLE):]
+    if commands:
+        run(commands)
+
+
 # Join the rider *before* its vehicle, so post-tick enumeration cannot stand in for
 # dispatch. The other pig makes type alone insufficient to identify either pig.
 DISPATCH_FIXTURE = [
@@ -380,17 +401,8 @@ DISPATCH_FIXTURE = [
 
 
 def setup_dispatch(server):
-    # All subjects share (0, 0). Forceload starts an asynchronous chunk load; sending
-    # summon and ride in that same console batch can leave the selectors empty.
-    server.run(PREAMBLE + ['gamerule spawn_mobs false'])
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        replies = server.run(['execute if loaded 0 80 0 run say DISPATCHREADY'], timeout=30)
-        if any('DISPATCHREADY' in line for line in replies):
-            break
-    else:
-        raise SystemExit(f'fixture chunk never loaded (see {server.log_path})')
-    server.run([
+    run_setup(server, PREAMBLE + [
+        'gamerule spawn_mobs false',
         'summon minecraft:pig 2.5 80 0.5 {UUID:[I;0,0,0,1],NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Tags:["rider"]}',
         'summon minecraft:minecart 0.5 80 0.5 {UUID:[I;0,0,0,2],NoGravity:1b,Tags:["vehicle"]}',
         'summon minecraft:pig 8.5 80 0.5 {UUID:[I;0,0,0,3],NoAI:1b,NoGravity:1b,PersistenceRequired:1b}',
@@ -478,6 +490,9 @@ class Server:
     def freeze_and_sync(self, *, vanilla):
         """Start the scene only once this server has acknowledged the frozen reset."""
         self.wait_for('Done (')
+        # Done can precede the first world tick. Both servers must have run
+        # their initial spawner countdowns before we reset the level random.
+        wait_for_ticks(self, 0, 1, 'startup')
         start = len(self.lines)
         self.run_checked(['tick freeze'], 'frozen', 'tick freeze was not accepted')
         args = ' '.join(map(str, SYNC))
@@ -525,7 +540,7 @@ def prepare_dir(directory):
 
 
 def wait_for_ticks(server, before, ticks, name):
-    """Wait until the frozen step lands the full tick window; a deadline expiring short of it
+    """Wait for startup or for a frozen step to finish. A deadline expiring short of the target
     is a capture failure, not a partial capture to diff."""
     deadline = time.time() + 600
     while server.game_time() < before + ticks and time.time() < deadline:
@@ -555,7 +570,7 @@ def run_scene(binary, resources, out, ticks, dispatch=False):
         if dispatch:
             setup_dispatch(server)
         else:
-            server.run(setup_commands())
+            run_setup(server, setup_commands())
             time.sleep(0.3)  # frozen ticks dump the post-setup state at the base tick
         server.step(ticks)
         wait_for_ticks(server, before, ticks, name)

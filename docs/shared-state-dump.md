@@ -117,9 +117,13 @@ then 20 stepped ticks) runs on vanilla's dedicated server with
 `-javaagent` SeedAgent and StateDumpAgent and on the Horizon dedicated
 server, both from fresh scratch worlds under `--out` (an `--out` whose server
 directories already hold a saved `world` is rejected rather than reused), and
-prints the diff. The runner freezes each server only after its `Done (` line
-and checks the freeze, seed reset and stepping replies. Setup waits for
-confirmation of the reset on each server. A setup command can itself draw
+prints the diff. The runner waits for each server's `Done (` line and at
+least one world tick before freezing. This keeps the spawners' first
+countdown draws before the reset on both sides. It checks the freeze,
+seed reset and stepping replies. After `forceload`, the built-in scenes
+wait for `execute if loaded` in chunk (0, 0) before summoning entities or
+setting blocks there. The ticket alone can precede registration of the
+chunk's block and fluid tick queues. A setup command can itself draw
 from the level random, so the state at relative tick 0 includes those draws.
 The diff compares the level and entity randoms independently at every tick.
 

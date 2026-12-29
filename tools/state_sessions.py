@@ -39,16 +39,6 @@ except ImportError:
 NAME = re.compile(r'[a-z0-9][a-z0-9-]*')
 MAX_TICKS = 10_000  # per step; a session is a small deterministic scene, not a soak test
 
-# The frozen-world preamble every built-in session starts from (the scene's in state_dump.py):
-# no random ticks, no advancing time/weather, noon, the scene area forceloaded.
-PREAMBLE = [
-    'gamerule random_tick_speed 0',
-    'gamerule advance_time false',
-    'gamerule advance_weather false',
-    'time set noon',
-    'forceload add -16 -16 31 31',
-]
-
 
 def step(commands, ticks):
     return {'commands': list(commands), 'ticks': ticks}
@@ -68,7 +58,7 @@ BUILTIN_SESSIONS = [
         'description': 'falling sand and flowing water land, then more sand and a dropped '
                        'item appear mid-session',
         'steps': [
-            step(PREAMBLE + [
+            step(state_dump.PREAMBLE + [
                 'setblock 6 -58 4 minecraft:sand',
                 'setblock 8 -60 4 minecraft:water',
             ], 10),
@@ -84,7 +74,7 @@ BUILTIN_SESSIONS = [
         'description': 'entities summoned before the session, then an item summoned, a pig '
                        'teleported and a chicken killed between steps',
         'steps': [
-            step(PREAMBLE + [
+            step(state_dump.PREAMBLE + [
                 'summon minecraft:pig 0.5 -59 0.5 {UUID:[I;101,202,303,404],NoAI:1b,PersistenceRequired:1b}',
                 'summon minecraft:chicken 2.5 -59 0.5 {UUID:[I;505,606,707,808],NoAI:1b,PersistenceRequired:1b}',
                 'setblock 0 -60 4 minecraft:chest{Items:[{Slot:0b,id:"minecraft:diamond",count:5}]}',
@@ -225,7 +215,8 @@ def apply_steps(server, session, label):
     current = base
     for one in session['steps']:
         if one['commands']:
-            run_commands_checked(server, one['commands'], label)
+            state_dump.run_setup(server, one['commands'],
+                                 run=lambda commands: run_commands_checked(server, commands, label))
             time.sleep(0.3)
         if one['ticks']:
             server.step(one['ticks'])
