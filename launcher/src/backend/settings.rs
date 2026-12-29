@@ -60,7 +60,7 @@ impl WhilePlaying {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
-    /// Compatibility selection for older launchers and for channels' fallback rules.
+    /// Compatibility selection for older launchers and Latest's installed fallback.
     pub selected: Option<String>,
     /// Compatibility record of the last version followed by the launcher.
     #[serde(default)]
@@ -346,11 +346,7 @@ impl Settings {
 
     /// Reads settings for operations that must preserve existing data on any read failure.
     pub(crate) fn load_checked() -> Result<Self, String> {
-        Self::load_checked_in(&data_dir())
-    }
-
-    pub(crate) fn load_checked_in(dir: &Path) -> Result<Self, String> {
-        Self::read_checked(&dir.join("settings.json"), Self::parse_checked)
+        Self::read_checked(&data_dir().join("settings.json"), Self::parse_checked)
     }
 
     fn read_checked(

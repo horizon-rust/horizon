@@ -1808,6 +1808,7 @@
   "Using the mod tools already downloaded": "Utilisation des outils de mods déjà téléchargés",
   "Wait for the version's download to finish, then press Play again.": "Attendez la fin du téléchargement de la version, puis appuyez à nouveau sur Jouer.",
   "Waiting for another build or a cache cleanup to finish…": "En attente d'une autre compilation ou d'un nettoyage du cache…",
+  "Waiting for another download": "En attente d'un autre téléchargement",
   "Waiting for another program, such as an antivirus, to let go of the new build…": "En attente qu'un autre programme, comme un antivirus, libère la nouvelle version…",
   "Waiting for {instance}": "En attente de {instance}",
   "Where the file is": "Où se trouve le fichier",

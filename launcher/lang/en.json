@@ -1690,6 +1690,7 @@
   "Waiting for Microsoft… the window goes on by itself.": "Waiting for Microsoft… the window goes on by itself.",
   "Waiting for account access…": "Waiting for account access…",
   "Waiting for another build or a cache cleanup to finish…": "Waiting for another build or a cache cleanup to finish…",
+  "Waiting for another download": "Waiting for another download",
   "Waiting for another program, such as an antivirus, to let go of the new build…": "Waiting for another program, such as an antivirus, to let go of the new build…",
   "Waiting for browser sign-in…": "Waiting for browser sign-in…",
   "Waiting for the server's log…": "Waiting for the server's log…",

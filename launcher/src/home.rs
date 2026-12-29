@@ -162,6 +162,7 @@ impl Launcher {
                             .child(progress_bar(Some(self.bar), &t)),
                     )
                     .child(crate::glass_ui::tabular(div()).child(format!("{:.0}%", p * 100.))),
+                None if self.update_waits() => line.child(tr("Waiting for another download")),
                 None => line.child(
                     div()
                         .id("install-update")

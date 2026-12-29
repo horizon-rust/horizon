@@ -494,10 +494,12 @@ impl Launcher {
             mod_state,
             Some(native_status::State::NotBuilt | native_status::State::Outdated)
         );
+        let waiting_for_update = update.is_some() && self.update_waits();
         let busy: Option<(SharedString, Option<f32>)> =
             match (installing, self.preparing, is_selected_starting) {
                 (Some(p), _, _) => Some((tr("Updating").into(), Some(p))),
                 (_, _, _) if own.is_some() => Some((tr("Installing").into(), own.flatten())),
+                _ if waiting_for_update => Some((tr("Waiting for another download").into(), None)),
                 (_, true, _) => Some((
                     tr("Preparing").into(),
                     home::download_progress().map(|(d, n)| d as f32 / n.max(1) as f32),
@@ -590,7 +592,7 @@ impl Launcher {
             self.prepare_job.is_some(),
             installing,
             own,
-            building || stop_pre_launch,
+            waiting_for_update || building || stop_pre_launch,
         );
         let stop_prepare = prepare_stop == Some(PrepareStop::Inline);
         let more = if building || stop_pre_launch || stop_other || stop_prepare {

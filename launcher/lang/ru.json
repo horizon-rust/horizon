@@ -1959,6 +1959,7 @@
   "Using the mod tools for {build} kept from an earlier build": "Используются инструменты для модов под {build}, сохранённые с прошлой компиляции",
   "Wait for the version's download to finish, then press Play again.": "Дождитесь окончания скачивания версии и снова нажмите «Играть».",
   "Waiting for another build or a cache cleanup to finish…": "Ожидание окончания другой компиляции или очистки кэша…",
+  "Waiting for another download": "Ожидание другой загрузки",
   "Waiting for another program, such as an antivirus, to let go of the new build…": "Ожидание, пока другая программа, например антивирус, отпустит новую сборку...",
   "Waiting for {instance}": "Ожидание {instance}",
   "Where the file is": "Где находится файл",

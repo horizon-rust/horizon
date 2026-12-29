@@ -179,8 +179,8 @@ fn saved_profile<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
-// Only the old global-selection migration needs this preference. Unknown or malformed
-// values must not invalidate unrelated metadata.
+// Only migration needs this preference. Unknown or malformed values must not
+// invalidate unrelated metadata.
 fn legacy_channel<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
@@ -390,19 +390,13 @@ impl Store {
         true
     }
 
-    fn save(&mut self, data: &Path) -> Result<(), String> {
-        // A failed migration can be retried even after an unrelated edit or a crash
-        // between saving pins and settings. Only discard its input once settings confirm it.
-        if self
-            .instances
+    fn has_legacy_channels(&self) -> bool {
+        self.instances
             .values()
             .any(|meta| meta.legacy_channel.is_some())
-            && backend::Settings::load_checked_in(data).is_ok_and(|s| s.instance_versions_migrated)
-        {
-            for meta in self.instances.values_mut() {
-                meta.legacy_channel = None;
-            }
-        }
+    }
+
+    fn save(&self, data: &Path) -> Result<(), String> {
         fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
         // A launcher interrupted during migration must leave either all pins or the old store.
         let write = || -> std::io::Result<()> {
@@ -1663,6 +1657,12 @@ pub(crate) fn used_versions(
             used.push((tag, instance.name));
         }
     }
+    // A failed migration can leave the prior build without a pin until the next retry.
+    if store.has_legacy_channels() {
+        if let Some(tag) = legacy_instance_build(installed) {
+            used.push((tag, crate::i18n::tr("Horizon").into()));
+        }
+    }
     // Keep saved pins if a removed pack's folder is put back later.
     used.extend(
         store
@@ -1696,21 +1696,62 @@ pub(crate) fn version_user(installed: &[String], tag: &str) -> Result<Option<Str
         .map(|(_, name)| name))
 }
 
-/// Preserve what old launchers played before Latest became independent of their global pick.
+/// Preserve both the old global pick and selections made after per-instance pins shipped.
 pub fn absorb_held_selection() -> Result<(), String> {
-    if backend::Settings::load_checked()?.instance_versions_migrated {
+    let data = backend::data_dir();
+    if backend::Settings::load_checked()?.instance_versions_migrated
+        && !Store::load(&data)?.has_legacy_channels()
+    {
         return Ok(());
     }
-    let data = backend::data_dir();
     let _lock = lock_store(&data)?;
     let mut settings = backend::Settings::load_checked()?;
-    if settings.instance_versions_migrated {
+    let installed = backend::installed_checked()?;
+    if !settings.instance_versions_migrated {
+        settings.adopt_legacy_selection(&installed);
+        absorb_held_selection_in(&backend::game_home(), &data, &installed, &mut settings)?;
+        settings.save()?;
+    }
+    migrate_legacy_channels(&data, &installed, settings.selected.as_deref())
+}
+
+// After the global migration Stable ignored the launcher's selection. With
+// neither a qualifying release nor a Nightly it played the first installed build.
+fn legacy_instance_build(installed: &[String]) -> Option<String> {
+    nightly::legacy_stable_latest(installed, None).or_else(|| installed.first().cloned())
+}
+
+/// Under the store lock, retire the preference and save any resulting pins in one
+/// atomic write. Unrelated saves leave the preference intact until this succeeds.
+fn migrate_legacy_channels(
+    data: &Path,
+    installed: &[String],
+    selected: Option<&str>,
+) -> Result<(), String> {
+    let mut store = Store::load(data)?;
+    if !store.has_legacy_channels() {
         return Ok(());
     }
-    let installed = backend::installed_checked()?;
-    settings.adopt_legacy_selection(&installed);
-    absorb_held_selection_in(&backend::game_home(), &data, &installed, &mut settings)?;
-    settings.save()
+    let old = legacy_instance_build(installed);
+    let latest = nightly::latest_for(installed, selected);
+    for meta in store.instances.values_mut() {
+        if meta.legacy_channel.take().is_none() || meta.version.is_some() || meta.java.is_some() {
+            continue;
+        }
+        // An active mod hold already keeps this instance on the build it plays.
+        if meta
+            .held
+            .on
+            .as_ref()
+            .is_some_and(|tag| installed.contains(tag))
+        {
+            continue;
+        }
+        if old != latest {
+            meta.version = old.clone();
+        }
+    }
+    store.save(data)
 }
 
 fn absorb_held_selection_in(

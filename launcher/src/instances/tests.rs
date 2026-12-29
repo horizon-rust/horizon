@@ -1877,9 +1877,8 @@ fn legacy_selection_preserves_the_build_played_and_latest_follows_nightlies_afte
     );
     let installed = [NOV_22, "v0.2.97"].map(String::from);
     let legacy = r#"{"selected":"v0.2.97","following":null}"#;
-    put(&data.join("settings.json"), legacy);
     let migrate = || {
-        let mut settings = backend::Settings::load_checked_in(&data).unwrap();
+        let mut settings = backend::Settings::parse(legacy);
         absorb_held_selection_in(&game, &data, &installed, &mut settings).unwrap();
         settings
     };
@@ -1887,10 +1886,7 @@ fn legacy_selection_preserves_the_build_played_and_latest_follows_nightlies_afte
     // Interrupted before writing settings. Another save must keep enough to retry.
     edit_in(&game, &data, "family", |m| m.name = Some("Family".into())).unwrap();
     let migrated = migrate();
-    put(
-        &data.join("settings.json"),
-        &serde_json::to_string(&migrated).unwrap(),
-    );
+    migrate_legacy_channels(&data, &installed, migrated.selected.as_deref()).unwrap();
     let all = list_in(&game, &data);
     assert_eq!(
         find_in(&all, DEFAULT).unwrap().version.as_deref(),
@@ -1903,10 +1899,70 @@ fn legacy_selection_preserves_the_build_played_and_latest_follows_nightlies_afte
         family.installed_version(&installed, None).as_deref(),
         Some(NOV_22)
     );
-    edit_in(&game, &data, "family", |m| m.name = Some("Friends".into())).unwrap();
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(data.join(FILE)).unwrap()).unwrap();
     assert!(saved["instances"]["family"].get("channel").is_none());
+}
+
+#[test]
+fn existing_instance_channels_migrate_even_after_global_selection_was_absorbed() {
+    if ran_in_fresh_home(
+        "instances::tests::existing_instance_channels_migrate_even_after_global_selection_was_absorbed",
+        "HORIZON_TEST_INSTANCE_CHANNELS",
+    ) {
+        return;
+    }
+    let data = backend::data_dir();
+    let settings = data.join("settings.json");
+    let store = data.join(FILE);
+    let versions = backend::versions_dir();
+    let home = backend::game_home();
+    for id in ["pinned", "held", "latest"] {
+        fs::create_dir_all(home.join(OWN).join(id)).unwrap();
+    }
+    let world = home.join("saves/Family/level.dat");
+    put(&world, "existing world");
+    let original = format!(r#"{{"instance_versions_migrated":true,"selected":"{NOV_22}"}}"#);
+    put(&settings, &original);
+    let choices = serde_json::json!({"instances": {
+        "horizon": {"channel":"stable"},
+        "pinned": {"channel":"stable", "version":"v0.2.97"},
+        "held": {"channel":"stable", "held":{"on":NOV_21}},
+        "latest": {"channel":"nightly"}
+    }})
+    .to_string();
+    put(&store, &choices);
+    // Nothing may discard the old choice if the installed list cannot be read.
+    put(&versions, "not a directory");
+    assert!(absorb_held_selection().unwrap_err().contains("versions"));
+    assert_eq!(fs::read_to_string(&store).unwrap(), choices);
+    fs::remove_file(versions).unwrap();
+    for tag in [NOV_21, NOV_22, "v0.2.97", "v0.3.0"] {
+        put(&backend::version_dir(tag).join(backend::COMPLETE), "");
+    }
+    // Cleanup between attempts must not discard the build that still needs a pin.
+    assert!(
+        protected_versions(&backend::installed(), &backend::Settings::load())
+            .unwrap()
+            .contains(&"v0.3.0".to_owned())
+    );
+    absorb_held_selection().unwrap();
+    assert_eq!(find(DEFAULT).unwrap().version.as_deref(), Some("v0.3.0"));
+    assert_eq!(find("pinned").unwrap().version.as_deref(), Some("v0.2.97"));
+    let held = find("held").unwrap();
+    assert_eq!(held.version, None);
+    assert_eq!(
+        held.installed_version(&backend::installed(), None)
+            .as_deref(),
+        Some(NOV_21)
+    );
+    assert_eq!(find("latest").unwrap().version, None);
+    assert_eq!(fs::read_to_string(&world).unwrap(), "existing world");
+    assert_eq!(fs::read_to_string(settings).unwrap(), original);
+    // Once the player opts back into Latest, another launch must not repin the release.
+    edit(DEFAULT, |m| m.version = None).unwrap();
+    absorb_held_selection().unwrap();
+    assert_eq!(find(DEFAULT).unwrap().version, None);
 }
 
 #[test]

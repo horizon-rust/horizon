@@ -214,7 +214,8 @@ fn stale(
         .collect()
 }
 
-/// Reconstructs a pre-instance Stable selection only while migrating it to a pin.
+/// Reconstructs Stable only during migration. Only pre-instance launchers used
+/// the global selection as a fallback before the newest Nightly.
 pub(crate) fn legacy_stable_latest(installed: &[String], selected: Option<&str>) -> Option<String> {
     // v0.2.97 was the last release before Nightlies. Older tags were never eligible.
     let before_nightlies =

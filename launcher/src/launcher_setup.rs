@@ -777,16 +777,18 @@ impl Launcher {
         self.hand_over_launcher_update(true, cx);
     }
 
+    /// An update must not interrupt a download or jump ahead of queued installs.
+    pub(super) fn update_waits(&self) -> bool {
+        self.installing.is_some() || !self.install_queue.is_empty()
+    }
+
     /// Installs the Horizon version the last check found, keeping the player's choice of
     /// version unless they were on the newest one.
     pub(crate) fn install_update(&mut self) {
         let Some(release) = self.updates.horizon.clone() else {
             return;
         };
-        if self.installing.is_some()
-            || !self.install_queue.is_empty()
-            || self.removing.contains(&release.tag)
-        {
+        if self.update_waits() || self.removing.contains(&release.tag) {
             return;
         }
         self.queue_install(release, InstallSource::Update);

@@ -291,8 +291,8 @@ page `servers.json` (the list), `servers/<name>/` (the servers created there) an
   game-architecture auto|x64|arm64`.
 - **Updates**: Horizon ships only [Nightlies](../docs/release-flow.md#nightly-only). The launcher
   checks the signed release list and installs the current Nightly as `nightly-<date>-<commit>`.
-  Older instance settings keep their pins. When upgrading from a launcher with a single global
-  selection, each instance keeps the build it played if that differs from **Latest**.
+  Existing pins and mod holds are kept. When upgrading from older instance settings or a single
+  global selection, the launcher pins the build an instance played if **Latest** would change it.
   Cleanup protects pinned builds and leaves manually installed Nightlies alone. Worlds stay in
   the game's folder. The Versions page still offers older Nightlies, `vX.Y.Z` releases and Alpha
   pre-releases for manual installation.

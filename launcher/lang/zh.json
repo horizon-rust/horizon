@@ -1957,6 +1957,7 @@
   "Using the mod tools for {build} kept from an earlier build": "正在使用此前构建保留的 {build} 模组工具",
   "Wait for the version's download to finish, then press Play again.": "等待该版本的下载完成，然后再次点击开始游戏。",
   "Waiting for another build or a cache cleanup to finish…": "正在等待另一项构建或缓存清理完成…",
+  "Waiting for another download": "正在等待另一项下载",
   "Waiting for another program, such as an antivirus, to let go of the new build…": "正在等待另一个程序（例如杀毒软件）释放新构建…",
   "Waiting for {instance}": "正在等待 {instance}",
   "Where the file is": "文件所在位置",
