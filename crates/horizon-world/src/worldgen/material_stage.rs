@@ -11,6 +11,7 @@ use super::{
     terrain::{ColumnBounds, TerrainAquifer, TerrainBlockStates, TerrainChunk, TerrainError},
 };
 use crate::{
+    chunk::replace::SectionRows,
     heightmap::{HeightmapState, HeightmapType},
     registry::BlockStateId,
 };
@@ -37,9 +38,9 @@ pub(crate) fn release_scratch() {
             *guard = ColumnCache::default();
         }
     });
-    let _ = DENSITY_CACHE.try_with(|slot| {
+    let _ = FUSED_SCRATCH.try_with(|slot| {
         if let Ok(mut guard) = slot.try_borrow_mut() {
-            *guard = Vec::new();
+            *guard = FusedScratch::default();
         }
     });
 }
@@ -809,8 +810,20 @@ pub struct FusedTerrainInputs<'a, R: RandomSource, S: MaterialSurfaceQueries> {
 /// the column bottom reports as its ceiling index.
 const WAY_BELOW_MIN_Y: i32 = -32512;
 
+/// Reusable per-worker scratch buffers for `build_terrain_fused`.
+#[derive(Default)]
+struct FusedScratch {
+    density: Vec<f32>,
+    runs: Vec<Vec<(i32, i32)>>,
+    dirty_cols: Vec<u8>,
+    cells: Vec<NoiseCellView>,
+    fluid_updates: Vec<bool>,
+    marks: Marks,
+    write_blocks: Vec<(BlockStateId, SectionRows)>,
+}
+
 thread_local! {
-    static DENSITY_CACHE: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static FUSED_SCRATCH: RefCell<FusedScratch> = RefCell::new(FusedScratch::default());
 }
 
 /// The block column the frozen-ocean extension writes through after a fused
@@ -943,7 +956,7 @@ where
     {
         return Err(TerrainError::InvalidVolume.into());
     }
-    let mut density = DENSITY_CACHE
+    let mut scratch = FUSED_SCRATCH
         .try_with(|slot| {
             slot.try_borrow_mut()
                 .map(|mut guard| std::mem::take(&mut *guard))
@@ -951,6 +964,7 @@ where
         })
         .unwrap_or_default();
     let result = (|| -> Result<(), SurfaceError> {
+        let density = &mut scratch.density;
         // Above `rows` the density is negative and the aquifer gives air.
         let rows = rows.min(sy);
         let sampled = DensityVolume::new([16, rows.max(1) as i32, 16], [bx0, by0, bz0], [1; 3])
@@ -1056,22 +1070,37 @@ where
         let gen_min_y = chunk.min_y();
         let gen_max_y = gen_min_y.wrapping_add(chunk.height()).wrapping_sub(1);
         // Carved runs per local column, for the walk and the frozen column.
-        let mut runs: Vec<Vec<(i32, i32)>> = vec![Vec::new(); 256];
+        if scratch.runs.len() != 256 {
+            scratch.runs.resize_with(256, Vec::new);
+        }
+        for col in scratch.dirty_cols.drain(..) {
+            scratch.runs[col as usize].clear();
+        }
         if !mask.is_empty() {
             for column in mask.columns() {
                 if (0..16).contains(&column.x) && (0..16).contains(&column.z) {
-                    runs[(column.x as usize) * 16 + column.z as usize]
-                        .push((column.min_y, column.max_y));
+                    let idx = (column.x as usize) * 16 + column.z as usize;
+                    if scratch.runs[idx].is_empty() {
+                        scratch.dirty_cols.push(idx as u8);
+                    }
+                    scratch.runs[idx].push((column.min_y, column.max_y));
                 }
             }
         }
         let check_extensions = extensions_possible(&worker);
-        let mut cells = vec![NoiseCellView::Air; sy];
+        scratch.cells.clear();
+        scratch.cells.resize(sy, NoiseCellView::Air);
         // Read only for fluid cells, and written with each of them.
-        let mut fluid_updates = vec![false; sy];
+        scratch.fluid_updates.clear();
+        scratch.fluid_updates.resize(sy, false);
         // `cells` from here up are air.
         let mut air_from = 0usize;
-        let mut marks = Marks::new(gen_min_y, chunk.height());
+        scratch.marks.reset(gen_min_y, chunk.height());
+        let density = &scratch.density;
+        let runs = &scratch.runs;
+        let cells = &mut scratch.cells;
+        let fluid_updates = &mut scratch.fluid_updates;
+        let marks = &mut scratch.marks;
         let entries = chunk.postprocessing_lens();
         let walked = (|| -> Result<(), SurfaceError> {
             for xi in 0..sx {
@@ -1139,7 +1168,7 @@ where
                             let is_water =
                                 |state: BlockStateId| chunk.same_block(state, water_block);
                             extensions.eroded_badlands_column(
-                                &mut cells, by0, top_index, bx, bz, &is_water,
+                                cells, by0, top_index, bx, bz, &is_water,
                             )
                         };
                     }
@@ -1367,7 +1396,7 @@ where
                         let minimum = worker.minimum_surface_level()?;
                         let mut column = FrozenColumn {
                             chunk,
-                            marks: &mut marks,
+                            marks,
                             x: bx,
                             z: bz,
                             lx: xi as i32,
@@ -1395,7 +1424,7 @@ where
         })();
         let result = walked.and_then(|()| marks.check(&worker, chunk));
         let result = match result {
-            Ok(()) => marks.write(&worker, chunk),
+            Ok(()) => marks.write(&worker, chunk, &mut scratch.write_blocks),
             Err(error) => {
                 // No block is written, so no fluid needs an update.
                 chunk.truncate_postprocessing(&entries);
@@ -1407,9 +1436,9 @@ where
         std::mem::swap(&mut context, density_context);
         result
     })();
-    let _ = DENSITY_CACHE.try_with(|slot| {
+    let _ = FUSED_SCRATCH.try_with(|slot| {
         if let Ok(mut guard) = slot.try_borrow_mut() {
-            *guard = density;
+            *guard = scratch;
         }
     });
     result

@@ -144,23 +144,25 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
         for bound in &mut self.densities {
             bound.scalar_cache = None;
         }
-        let mut sampled = vec![false; self.buffers.len()];
-        let mut pending = Vec::new();
-        for bound in &self.densities {
-            let Some(buffer) = bound.buffer else { continue };
-            if sampled.get(buffer).copied().unwrap_or(true) {
-                continue;
+        if !self.buffers.is_empty() {
+            let mut sampled = vec![false; self.buffers.len()];
+            let mut pending = Vec::new();
+            for bound in &self.densities {
+                let Some(buffer) = bound.buffer else { continue };
+                if sampled.get(buffer).copied().unwrap_or(true) {
+                    continue;
+                }
+                sampled[buffer] = true;
+                pending.push((bound.sampler.clone(), buffer));
             }
-            sampled[buffer] = true;
-            pending.push((bound.sampler.clone(), buffer));
-        }
-        for (sampler, buffer) in pending {
-            let mut values = std::mem::take(&mut self.buffers[buffer].values);
-            values.clear();
-            values.resize(volume.size(), 0.0);
-            let sampled = sampler.sample_volume(&mut self.context, &mut values, volume);
-            self.buffers[buffer] = DensityBuffer::new(values, volume);
-            sampled?;
+            for (sampler, buffer) in pending {
+                let mut values = std::mem::take(&mut self.buffers[buffer].values);
+                values.clear();
+                values.resize(volume.size(), 0.0);
+                let sampled = sampler.sample_volume(&mut self.context, &mut values, volume);
+                self.buffers[buffer] = DensityBuffer::new(values, volume);
+                sampled?;
+            }
         }
         Ok(())
     }

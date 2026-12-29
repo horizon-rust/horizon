@@ -25,18 +25,26 @@ struct Mark {
     columns: [u16; 256],
 }
 /// The marks of every section of a chunk. A position has at most one.
+#[derive(Default)]
 pub(super) struct Marks {
     lowest: i32,
+    active: usize,
     sections: Vec<Vec<Mark>>,
 }
 fn column(x: i32, z: i32) -> usize {
     ((x & 15) << 4 | (z & 15)) as usize
 }
 impl Marks {
-    pub(super) fn new(min_y: i32, height: i32) -> Self {
-        Self {
-            lowest: min_y >> 4,
-            sections: (0..height >> 4).map(|_| Vec::new()).collect(),
+    /// Clears existing marks while retaining section vector capacities.
+    pub(super) fn reset(&mut self, min_y: i32, height: i32) {
+        self.lowest = min_y >> 4;
+        let count = (height >> 4) as usize;
+        self.active = count;
+        for section in &mut self.sections {
+            section.clear();
+        }
+        if self.sections.len() < count {
+            self.sections.resize_with(count, Vec::new);
         }
     }
     fn section(&self, y: i32) -> usize {
@@ -64,7 +72,11 @@ impl Marks {
     }
     /// The block marked at a position. A block at an edge is given as its fill's.
     pub(super) fn get(&self, [x, y, z]: [i32; 3]) -> Option<BlockStateId> {
-        let marks = self.sections.get(self.section(y))?;
+        let section = self.section(y);
+        if section >= self.active {
+            return None;
+        }
+        let marks = &self.sections[section];
         marks
             .iter()
             .find(|mark| mark.columns[column(x, z)] >> (y & 15) & 1 != 0)
@@ -95,7 +107,11 @@ impl Marks {
                 chunk.knows(fill) && worker.edge_states(rule).all(|state| chunk.knows(state))
             }
         };
-        if self.sections.iter().flatten().all(|mark| known(mark.block)) {
+        if self.sections[..self.active]
+            .iter()
+            .flatten()
+            .all(|mark| known(mark.block))
+        {
             return Ok(());
         }
         Err(TerrainError::InvalidState.into())
@@ -105,13 +121,13 @@ impl Marks {
         &self,
         worker: &MaterialConditions<R, S>,
         chunk: &mut TerrainChunk<'_, B>,
+        blocks: &mut Vec<(BlockStateId, SectionRows)>,
     ) -> Result<(), SurfaceError>
     where
         R::Positional: Clone,
     {
         let corner = chunk.position();
-        let mut blocks: Vec<(BlockStateId, SectionRows)> = Vec::new();
-        for (section, marks) in (self.lowest..).zip(&self.sections) {
+        for (section, marks) in (self.lowest..).zip(&self.sections[..self.active]) {
             if marks.is_empty() {
                 continue;
             }

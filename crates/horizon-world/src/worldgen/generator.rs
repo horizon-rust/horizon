@@ -61,7 +61,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::Path,
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{
+        Arc, Mutex, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 #[derive(Debug)]
@@ -685,11 +688,14 @@ impl<T> std::ops::Deref for CachePadded<T> {
 pub(super) struct ChunkWork(
     Box<[CachePadded<Mutex<FxHashMap<(i32, i32), std::sync::Weak<Mutex<()>>>>>]>,
 );
-const WORK_SHARDS: usize = 64;
+const WORK_SHARDS: usize = 256;
 /// The shard of `key` among `shards` (a power of two).
 pub(super) fn shard_of(key: (i32, i32), shards: usize) -> usize {
-    let hash = (key.0 as u32).wrapping_mul(0x9E37_79B9) ^ (key.1 as u32).wrapping_mul(0x85EB_CA6B);
-    (hash >> (32 - shards.trailing_zeros())) as usize
+    let mut hash = (key.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (key.1 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    hash ^= hash >> 30;
+    hash = hash.wrapping_mul(0x94D0_49BB_1331_11EB);
+    (hash as usize) & (shards - 1)
 }
 impl ChunkWork {
     pub(super) fn new() -> Self {
@@ -713,22 +719,73 @@ impl ChunkWork {
 
 /// Origin chunks a worker keeps for itself, to read them without a lock.
 const WORKER_CARVER_LIMIT: usize = 1024;
-const CACHE_SHARDS: usize = 64;
+const CACHE_SHARDS: usize = 256;
 /// ~33 KB a chunk in To The Max; misses only resample.
 const LATTICE_CACHE_LIMIT: usize = 1024;
 
-struct BiomeCache(Box<[CachePadded<RwLock<BiomeChunks>>]>);
+/// Direct-mapped 8x4 spatial L1 chunk cache owned by one `GeneratorWorker`.
+/// Any 3x3 neighborhood (and any 8x4 strip) maps to strictly distinct slots
+/// with zero synchronization and zero hashing on hit.
+struct SpatialL1<V> {
+    entries: Box<[Option<((i32, i32), V)>; 32]>,
+    epoch: u64,
+}
+impl<V: Clone> SpatialL1<V> {
+    fn new() -> Self {
+        Self {
+            entries: Box::new(std::array::from_fn(|_| None)),
+            epoch: 0,
+        }
+    }
+    #[inline]
+    fn slot(key: (i32, i32)) -> usize {
+        ((key.0 as usize & 7) << 2) | (key.1 as usize & 3)
+    }
+    #[inline]
+    fn sync(&mut self, epoch: u64) {
+        if self.epoch != epoch {
+            self.clear();
+            self.epoch = epoch;
+        }
+    }
+    #[inline]
+    fn get(&mut self, key: (i32, i32), epoch: u64) -> Option<V> {
+        self.sync(epoch);
+        let entry = self.entries[Self::slot(key)].as_ref()?;
+        (entry.0 == key).then(|| entry.1.clone())
+    }
+    #[inline]
+    fn insert(&mut self, key: (i32, i32), value: V, epoch: u64) {
+        self.sync(epoch);
+        self.entries[Self::slot(key)] = Some((key, value));
+    }
+    fn clear(&mut self) {
+        for entry in self.entries.iter_mut() {
+            *entry = None;
+        }
+    }
+}
+
+struct BiomeCache {
+    shards: Box<[CachePadded<RwLock<BiomeChunks>>]>,
+    epoch: CachePadded<AtomicU64>,
+}
 impl BiomeCache {
     fn new() -> Self {
         let per = (super::biome_chunks::CACHE_LIMIT / CACHE_SHARDS).max(2);
-        Self(
-            (0..CACHE_SHARDS)
+        Self {
+            shards: (0..CACHE_SHARDS)
                 .map(|_| CachePadded(RwLock::new(BiomeChunks::with_limit(per))))
                 .collect(),
-        )
+            epoch: CachePadded(AtomicU64::new(0)),
+        }
+    }
+    #[inline]
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
     }
     fn get(&self, key: &(i32, i32)) -> Option<Arc<BiomeChunk<BiomeId>>> {
-        let shard = &self.0[shard_of(*key, CACHE_SHARDS)];
+        let shard = &self.shards[shard_of(*key, CACHE_SHARDS)];
         {
             let read = shard.read().unwrap();
             if let Some(chunk) = read.get_now(key) {
@@ -741,20 +798,21 @@ impl BiomeCache {
         shard.write().unwrap().get(key).cloned()
     }
     fn insert(&self, key: (i32, i32), chunk: Arc<BiomeChunk<BiomeId>>) {
-        self.0[shard_of(key, CACHE_SHARDS)]
+        self.shards[shard_of(key, CACHE_SHARDS)]
             .write()
             .unwrap()
             .insert(key, chunk);
     }
     fn forget(&self, which: &dyn Fn(i32, i32) -> bool) {
-        for shard in &self.0 {
+        for shard in &self.shards {
             let gone = shard.write().unwrap().forget(which);
             drop(gone);
         }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
     }
     fn clear(&self) {
         let mut dropped = Vec::with_capacity(CACHE_SHARDS);
-        for shard in &self.0 {
+        for shard in &self.shards {
             let mut guard = shard.write().unwrap();
             let old = std::mem::replace(
                 &mut *guard,
@@ -762,16 +820,20 @@ impl BiomeCache {
             );
             dropped.push(old);
         }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         drop(dropped);
     }
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.0.iter().map(|shard| shard.read().unwrap().len()).sum()
+        self.shards
+            .iter()
+            .map(|shard| shard.read().unwrap().len())
+            .sum()
     }
     fn census(&self) -> (usize, usize) {
         let mut chunks = 0;
         let mut bytes = 0;
-        for shard in &self.0 {
+        for shard in &self.shards {
             let guard = shard.read().unwrap();
             chunks += guard.len();
             bytes += guard
@@ -789,20 +851,30 @@ type LatticeCache = PositionCache<Arc<Vec<LatticeSamples>>, LATTICE_CACHE_LIMIT>
 type OriginPaths = Option<Arc<CarverPaths>>;
 type CarverCache = PositionCache<OriginPaths, CARVER_CACHE_LIMIT>;
 
-struct PositionCache<V, const LIMIT: usize>(Box<[CachePadded<RwLock<FxHashMap<(i32, i32), V>>>]>);
+struct PositionCache<V, const LIMIT: usize> {
+    shards: Box<[CachePadded<RwLock<FxHashMap<(i32, i32), V>>>]>,
+    epoch: CachePadded<AtomicU64>,
+}
 impl<V: Clone, const LIMIT: usize> PositionCache<V, LIMIT> {
     fn new() -> Self {
-        Self((0..CACHE_SHARDS).map(|_| CachePadded::default()).collect())
+        Self {
+            shards: (0..CACHE_SHARDS).map(|_| CachePadded::default()).collect(),
+            epoch: CachePadded(AtomicU64::new(0)),
+        }
+    }
+    #[inline]
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
     }
     fn get(&self, key: &(i32, i32)) -> Option<V> {
-        self.0[shard_of(*key, CACHE_SHARDS)]
+        self.shards[shard_of(*key, CACHE_SHARDS)]
             .read()
             .unwrap()
             .get(key)
             .cloned()
     }
     fn insert(&self, key: (i32, i32), value: V) {
-        let mut shard = self.0[shard_of(key, CACHE_SHARDS)].write().unwrap();
+        let mut shard = self.shards[shard_of(key, CACHE_SHARDS)].write().unwrap();
         let evicted =
             (shard.len() >= (LIMIT / CACHE_SHARDS).max(1)).then(|| std::mem::take(&mut *shard));
         let replaced = shard.insert(key, value);
@@ -810,24 +882,29 @@ impl<V: Clone, const LIMIT: usize> PositionCache<V, LIMIT> {
         drop((evicted, replaced));
     }
     fn forget(&self, which: &dyn Fn(i32, i32) -> bool) {
-        for shard in &self.0 {
+        for shard in &self.shards {
             let gone: Vec<_> = {
                 let mut shard = shard.write().unwrap();
                 shard.extract_if(|&(x, z), _| which(x, z)).collect()
             };
             drop(gone);
         }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
     }
     fn clear(&self) {
         let mut dropped = Vec::with_capacity(CACHE_SHARDS);
-        for shard in &self.0 {
+        for shard in &self.shards {
             let old = std::mem::take(&mut *shard.write().unwrap());
             dropped.push(old);
         }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         drop(dropped);
     }
     fn len(&self) -> usize {
-        self.0.iter().map(|shard| shard.read().unwrap().len()).sum()
+        self.shards
+            .iter()
+            .map(|shard| shard.read().unwrap().len())
+            .sum()
     }
 }
 
@@ -1212,7 +1289,13 @@ where
         pos: ChunkPos,
         wait: bool,
     ) -> Result<Option<Arc<BiomeChunk<BiomeId>>>, GeneratorError> {
-        if let Some(chunk) = self.biome_cache.get(&(pos.x, pos.z)) {
+        let key = (pos.x, pos.z);
+        let epoch = self.biome_cache.epoch();
+        if let Some(chunk) = worker.biome_l1.get(key, epoch) {
+            return Ok(Some(chunk));
+        }
+        if let Some(chunk) = self.biome_cache.get(&key) {
+            worker.biome_l1.insert(key, chunk.clone(), epoch);
             return Ok(Some(chunk));
         }
         // An old chunk keeps the biomes it was saved with.
@@ -1223,7 +1306,7 @@ where
         {
             return Ok(Some(old));
         }
-        let work = self.biome_work.at((pos.x, pos.z));
+        let work = self.biome_work.at(key);
         let _work = if wait {
             work.lock().unwrap()
         } else {
@@ -1233,7 +1316,9 @@ where
                 Err(std::sync::TryLockError::Poisoned(error)) => panic!("{error}"),
             }
         };
-        if let Some(chunk) = self.biome_cache.get(&(pos.x, pos.z)) {
+        let epoch = self.biome_cache.epoch();
+        if let Some(chunk) = self.biome_cache.get(&key) {
+            worker.biome_l1.insert(key, chunk.clone(), epoch);
             return Ok(Some(chunk));
         }
         let (min, height) = (self.settings.level_min_y, self.settings.level_height);
@@ -1258,7 +1343,11 @@ where
         let lattice = context.take_lattice_capture();
         let volume = volume.map_err(stage("biomes"))?;
         if !lattice.is_empty() {
-            self.lattice_cache.insert((pos.x, pos.z), Arc::new(lattice));
+            let lattice = Arc::new(lattice);
+            self.lattice_cache.insert(key, lattice.clone());
+            worker
+                .lattice_l1
+                .insert(key, lattice, self.lattice_cache.epoch());
         }
         let ids = &self.data.biome_ids;
         let blender = self.blender_at(pos);
@@ -1291,8 +1380,25 @@ where
         self.apply_mod_biomes(pos, &mut chunk)
             .map_err(stage("biomes"))?;
         let chunk = Arc::new(chunk);
-        self.biome_cache.insert((pos.x, pos.z), chunk.clone());
+        self.biome_cache.insert(key, chunk.clone());
+        worker
+            .biome_l1
+            .insert(key, chunk.clone(), self.biome_cache.epoch());
         Ok(Some(chunk))
+    }
+    #[inline]
+    fn lattice_chunk(
+        &self,
+        worker: &mut WorkerState,
+        key: (i32, i32),
+    ) -> Option<Arc<Vec<LatticeSamples>>> {
+        let epoch = self.lattice_cache.epoch();
+        if let Some(samples) = worker.lattice_l1.get(key, epoch) {
+            return Some(samples);
+        }
+        let samples = self.lattice_cache.get(&key)?;
+        worker.lattice_l1.insert(key, samples.clone(), epoch);
+        Some(samples)
     }
     /// The walks of the carvers that start in `origin`, for every chunk around it.
     fn carver_paths(
@@ -1301,6 +1407,11 @@ where
         origin: ChunkPos,
     ) -> Result<OriginPaths, MaskGenerationError<String>> {
         let key = (origin.x, origin.z);
+        let epoch = self.carver_cache.epoch();
+        if worker.carver_epoch != epoch {
+            worker.carver_paths.clear();
+            worker.carver_epoch = epoch;
+        }
         if let Some(paths) = worker.carver_paths.get(&key) {
             return Ok(paths.clone());
         }
@@ -1492,10 +1603,12 @@ where
                     .is_none_or(|terrain| terrain.stages_at(pos).structures) =>
             {
                 let alias = worker.alias.clone();
+                let mut valid = std::mem::take(&mut worker.valid_biomes);
+                valid.clear();
                 let mut queries = StructureQueries {
                     pipeline: self,
                     worker,
-                    valid: BTreeSet::new(),
+                    valid,
                 };
                 // Across an aliased edge, the starts reaching an alias of this chunk shape its
                 // terrain too, moved back by the alias's offset (they are placed there as well).
@@ -1506,11 +1619,14 @@ where
                         across.push((starts, [(x - pos.x) * 16, (z - pos.z) * 16]));
                     }
                 });
-                (
+                let result = (
                     structures.references(&mut queries, pos),
                     structures.starts_at(&mut queries, pos),
                     across,
-                )
+                );
+                let StructureQueries { worker, valid, .. } = queries;
+                worker.valid_biomes = valid;
+                result
             }
             _ => (Vec::new(), Starts::default(), Vec::new()),
         };
@@ -1643,10 +1759,12 @@ where
         // of this chunk and its +X/+Z neighbours, sampled for their biomes.
         let mut lattice = Vec::new();
         for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            if let Some(samples) = self
-                .lattice_cache
-                .get(&(pos.x.wrapping_add(dx), pos.z.wrapping_add(dz)))
+            if let Some(samples) =
+                self.lattice_chunk(worker, (pos.x.wrapping_add(dx), pos.z.wrapping_add(dz)))
             {
+                if lattice.is_empty() {
+                    lattice.reserve(samples.len() * 4);
+                }
                 lattice.extend(samples.iter().cloned());
             }
         }
@@ -2574,6 +2692,12 @@ pub(super) struct WorkerState {
     /// Seed/dimension-bound lookups avoid the shared mutex for overlapping
     /// carver neighborhoods. Bounded independently of the shared cache.
     carver_paths: FxHashMap<(i32, i32), OriginPaths>,
+    carver_epoch: u64,
+    /// Direct-mapped 8x4 L1 caches avoiding shared RwLock lookups on repeated neighbors.
+    biome_l1: SpatialL1<Arc<BiomeChunk<BiomeId>>>,
+    lattice_l1: SpatialL1<Arc<Vec<LatticeSamples>>>,
+    /// Reusable set of valid structure biomes for `StructureQueries`.
+    valid_biomes: BTreeSet<BiomeId>,
     /// Noise biomes asked one at a time by structure placement checks
     /// (`StartContext::noise_biome`): several structures test the same
     /// quarts, column checks whole columns, and each is a full climate sample.
@@ -4239,6 +4363,10 @@ impl OverworldGenerator {
                 column_density: Vec::new(),
                 climate_buffers: Default::default(),
                 carver_paths: FxHashMap::default(),
+                carver_epoch: 0,
+                biome_l1: SpatialL1::new(),
+                lattice_l1: SpatialL1::new(),
+                valid_biomes: BTreeSet::new(),
                 structure_biomes: FxHashMap::default(),
                 timings: StageTimings::default(),
                 structures_only: false,
@@ -4478,6 +4606,10 @@ impl GeneratorWorker {
         state.column_density = Vec::new();
         state.climate_buffers = Default::default();
         state.carver_paths = FxHashMap::default();
+        state.carver_epoch = 0;
+        state.biome_l1.clear();
+        state.lattice_l1.clear();
+        state.valid_biomes = BTreeSet::new();
         state.structure_biomes = FxHashMap::default();
         state.heights = FxHashMap::default();
         state.surface_rule = None;

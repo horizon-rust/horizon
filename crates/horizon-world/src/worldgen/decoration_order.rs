@@ -579,6 +579,41 @@ pub fn forced_order(x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<(i32, i32)> {
     ticket_order(tickets, usize::MAX, (x0 - pad, z0 - pad), side)
 }
 
+/// Number of non-overlapping 3x3 decoration waves (`(cx mod 3, cz mod 3)`).
+pub const DECORATION_WAVE_COUNT: usize = 9;
+
+/// The 3x3 non-overlapping wave index (`0..9`) for chunk `(cx, cz)`.
+///
+/// Keyed by `(cx.rem_euclid(3), cz.rem_euclid(3))`, i.e.
+/// `cx.rem_euclid(3) * 3 + cz.rem_euclid(3)`. Distinct chunks sharing a wave
+/// are separated by at least 3 chunks along X or Z, so their 3x3 decoration
+/// write regions never overlap and they can decorate in parallel without
+/// mutual locks or write races.
+#[inline]
+pub fn decoration_wave(cx: i32, cz: i32) -> usize {
+    (cx.rem_euclid(3) * 3 + cz.rem_euclid(3)) as usize
+}
+
+/// Partition a batch of chunk coordinates ready for decoration into 9
+/// non-overlapping waves keyed by [`decoration_wave`].
+///
+/// Waves are indexed `0..9` in deterministic `(cx mod 3, cz mod 3)` order,
+/// and each wave is sorted in canonical `(cx, cz)` order with duplicates
+/// removed so execution is deterministic regardless of input iteration order.
+pub fn partition_decoration_waves(
+    chunks: impl IntoIterator<Item = (i32, i32)>,
+) -> [Vec<(i32, i32)>; DECORATION_WAVE_COUNT] {
+    let mut waves: [Vec<(i32, i32)>; DECORATION_WAVE_COUNT] = std::array::from_fn(|_| Vec::new());
+    for (cx, cz) in chunks {
+        waves[decoration_wave(cx, cz)].push((cx, cz));
+    }
+    for wave in &mut waves {
+        wave.sort_unstable();
+        wave.dedup();
+    }
+    waves
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

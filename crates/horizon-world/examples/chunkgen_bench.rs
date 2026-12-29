@@ -38,9 +38,12 @@ use {
         DATA_VERSION,
         heightmap::HeightmapType,
         registry::BlockRegistry,
-        worldgen::generator::{
-            DecorateStats, GeneratorData, GeneratorWorker, OverworldGenerator, ProtoChunk,
-            StageTimings,
+        worldgen::{
+            decoration_order::partition_decoration_waves,
+            generator::{
+                DecorateStats, GeneratorData, GeneratorWorker, OverworldGenerator, ProtoChunk,
+                StageTimings,
+            },
         },
     },
 };
@@ -537,23 +540,22 @@ fn generate_region(
         let totals = Mutex::new(DecorateStats::default());
         let start = Instant::now();
         let mut decorated = 0;
-        // Disjoint 3x3 regions per phase can be decorated concurrently.
-        for phase in 0..9 {
-            let mut regions = Vec::new();
-            for z in 1..size - 1 {
-                for x in 1..size - 1 {
-                    if (x % 3) * 3 + z % 3 != phase {
-                        continue;
+        // Disjoint 3x3 regions per wave can be decorated concurrently.
+        let ready = (1..size - 1).flat_map(|z| (1..size - 1).map(move |x| (x0 + x, z0 + z)));
+        for wave in partition_decoration_waves(ready) {
+            if wave.is_empty() {
+                continue;
+            }
+            let mut regions = Vec::with_capacity(wave.len());
+            for (cx, cz) in wave {
+                let (x, z) = (cx - x0, cz - z0);
+                let mut region = Vec::with_capacity(9);
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        region.push(chunks[((z + dz) * size + x + dx) as usize].take().unwrap());
                     }
-                    let mut region = Vec::with_capacity(9);
-                    for dz in -1..=1 {
-                        for dx in -1..=1 {
-                            region
-                                .push(chunks[((z + dz) * size + x + dx) as usize].take().unwrap());
-                        }
-                    }
-                    regions.push(((x, z), region));
                 }
+                regions.push(((x, z), region));
             }
             decorated += regions.len();
             let queue = Mutex::new(regions);
