@@ -48,6 +48,31 @@ pub mod tests {
     }
 
     #[test]
+    fn a_setting_key_conflict_names_both_keys_on_the_owners_page() {
+        struct Settings;
+        impl Hooks for Settings {
+            fn subscribed(&self) -> &'static [Option<HookId>] {
+                &[]
+            }
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                let toggle = |key| SettingSpec::toggle(key, "test.label", true);
+                r.register_setting(toggle("fog")).unwrap();
+                let _ = r.register_setting(toggle("fog.enabled"));
+            }
+        }
+        let mods = [ModEntry::new("weather", Box::new(Settings))];
+        crate::__private::install_parts(&mods, &crate::parts::tests::rule_schema(), |_| false)
+            .unwrap();
+        assert_eq!(
+            crate::__private::registration_warnings("weather"),
+            [LoadingMessage::new(
+                "horizon.mods.warning.setting.conflict",
+                &["fog.enabled", "fog"]
+            )]
+        );
+    }
+
+    #[test]
     pub(crate) fn nested_setting_keys_refuse_a_leaf_prefix_collision() {
         let mut registrar = super::PartRegistrar::new("first");
         let toggle = |key: &str| SettingSpec::toggle(key, "first.label", true);

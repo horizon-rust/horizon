@@ -3748,6 +3748,50 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_setting_is_visible_on_its_native_mods_page() {
+        use mod_api::{Hooks, Registrar, SettingSpec};
+
+        struct Settings;
+        #[mod_api::__subscriptions]
+        impl Hooks for Settings {
+            fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
+                let _ = r.register_setting(SettingSpec::range(
+                    "speed",
+                    "sample.speed",
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.5,
+                ));
+                r.register_setting(SettingSpec::toggle("on", "sample.on", true))
+                    .unwrap();
+                cx.warn("sample.optional", &["other"]);
+            }
+        }
+        let entries = [ModEntry::new("machine_sample", Box::new(Settings))];
+        mod_platform::__private::part_tests::install_parts_fixture(&entries).unwrap();
+        let f = Fixture::new("setting-warning");
+        hmod(&f.0, "machine_sample");
+        let runtime = f.runtime();
+        let mut mods = mod_list::ModList::default();
+        crate::game::startup_menu::list_menu_mods(&mut mods, &f.0, &runtime);
+
+        assert!(mods.is_on(0));
+        assert!(mod_api::__private::setting("machine_sample", "speed").is_none());
+        assert!(mod_api::__private::setting("machine_sample", "on").is_some());
+        assert_eq!(
+            mods.info["machine_sample"].warnings,
+            [
+                (
+                    "horizon.mods.warning.setting.step".into(),
+                    vec!["speed".into()]
+                ),
+                ("sample.optional".into(), vec!["other".into()]),
+            ]
+        );
+    }
+
+    #[test]
     fn a_potion_with_an_unknown_effect_is_refused() {
         use horizon_client::mod_content::ContentMod;
         let f = Fixture::new("unknown-potion-effect");
