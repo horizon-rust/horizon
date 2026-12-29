@@ -60,7 +60,7 @@ impl Game<'_> {
             .board
             .objectives
             .iter()
-            .position(|o| o.instance() == fields.instance)
+            .position(|o| o.has_instance(fields.instance))
             .ok_or(Error::Stale)
     }
 

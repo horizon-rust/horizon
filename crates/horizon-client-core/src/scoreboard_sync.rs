@@ -17,6 +17,8 @@ use std::collections::BTreeSet;
 pub enum BoardOp {
     /// An objective made, preserving its identity across copies.
     Objective(Objective),
+    /// A remove followed by a creation. Do not combine two competing replacements.
+    ObjectiveReplaced(Objective),
     /// Settings of an existing objective. A late edit must not recreate it.
     ObjectiveEdited(Objective),
     ObjectiveRemoved {
@@ -101,7 +103,8 @@ pub fn diff(base: &Scoreboard, now: &Scoreboard) -> Vec<BoardOp> {
                     ops.push(BoardOp::ObjectiveEdited(o.clone()));
                 }
             }
-            _ => ops.push(BoardOp::Objective(o.clone())),
+            Some(_) => ops.push(BoardOp::ObjectiveReplaced(o.clone())),
+            None => ops.push(BoardOp::Objective(o.clone())),
         }
     }
     let slots: BTreeSet<&String> = base.display.keys().chain(now.display.keys()).collect();
@@ -200,24 +203,45 @@ pub fn diff(base: &Scoreboard, now: &Scoreboard) -> Vec<BoardOp> {
     ops
 }
 
+/// Settings are last-writer-wins, but edits must keep every live handle.
+fn apply_settings(current: &mut Objective, incoming: &Objective) {
+    current.display_name.clone_from(&incoming.display_name);
+    current.render_type = incoming.render_type;
+    current.display_auto_update = incoming.display_auto_update;
+    current.number_format.clone_from(&incoming.number_format);
+}
+
 /// Takes in one change another copy of the board made. A change to something this board no longer has (a score
 /// of an objective removed here meanwhile, a member of a team removed) is dropped: the removal won.
 pub fn apply(board: &mut Scoreboard, op: &BoardOp) {
     match op {
         BoardOp::Objective(o) => {
+            // Both regions started without this name. Keep the first identity
+            // and accept the second region's dependent ops, even in a later
+            // message sent before it saw the global board.
+            if let Some(current) = board.objective_mut(&o.name) {
+                if current.criteria == o.criteria && !current.has_instance(o.instance) {
+                    current.concurrent_instances.push(o.instance);
+                    apply_settings(current, o);
+                }
+            } else {
+                board.insert_objective(o.clone());
+            }
+        }
+        BoardOp::ObjectiveReplaced(o) => {
             board.insert_objective(o.clone());
         }
         BoardOp::ObjectiveEdited(o) => {
             if let Some(current) = board.objective_mut(&o.name)
-                && current.instance == o.instance
+                && current.has_instance(o.instance)
             {
-                current.clone_from(o);
+                apply_settings(current, o);
             }
         }
         BoardOp::ObjectiveRemoved { name, instance } => {
             if board
                 .objective(name)
-                .is_some_and(|o| o.instance == *instance)
+                .is_some_and(|o| o.has_instance(*instance))
             {
                 board.remove_objective(name);
             }
@@ -231,7 +255,7 @@ pub fn apply(board: &mut Scoreboard, op: &BoardOp) {
             // Slot writes are last-writer-wins while their original objective exists.
             if board
                 .objective(objective)
-                .is_some_and(|o| o.instance == *instance)
+                .is_some_and(|o| o.has_instance(*instance))
             {
                 board.set_display_objective(slot, show.then_some(objective.as_str()));
             }
@@ -248,7 +272,7 @@ pub fn apply(board: &mut Scoreboard, op: &BoardOp) {
         } => {
             if board
                 .objective(objective)
-                .is_none_or(|o| o.instance != *instance)
+                .is_none_or(|o| !o.has_instance(*instance))
                 || (!created && board.score(holder, objective).is_none())
             {
                 return;
@@ -272,7 +296,7 @@ pub fn apply(board: &mut Scoreboard, op: &BoardOp) {
         } => {
             if board
                 .objective(objective)
-                .is_some_and(|o| o.instance == *instance)
+                .is_some_and(|o| o.has_instance(*instance))
             {
                 board.reset_one(holder, objective);
             }
@@ -375,6 +399,77 @@ mod tests {
         );
         let s = out.score("Alice", "points").unwrap();
         assert_eq!((s.value, s.locked), (14, false));
+    }
+
+    #[test]
+    fn concurrent_creations_share_scores_and_handles_until_removal() {
+        let empty = Scoreboard::default();
+        let mut a = board();
+        let mut b = board();
+        b.set("Alice", "points", 2);
+        b.set("Bob", "points", 5);
+        b.set_display_objective("sidebar", Some("points"));
+        let first = a.objective("points").unwrap().instance();
+        let second = b.objective("points").unwrap().instance();
+        for op in diff(&empty, &b) {
+            apply(&mut a, &op);
+        }
+        assert_eq!(a.score("Alice", "points").unwrap().value, 12);
+        assert_eq!(a.score("Bob", "points").unwrap().value, 5);
+        let shown = a.display_objective("sidebar").unwrap();
+        assert_eq!(shown.instance(), first);
+        assert!(shown.has_instance(second));
+
+        // Another tick from the second region before it received the acknowledgement.
+        let mut next = b.clone();
+        next.add("Bob", "points", 3);
+        next.objective_mut("points").unwrap().display_name = literal("Total");
+        let edits = diff(&b, &next);
+        for op in &edits {
+            apply(&mut a, op);
+        }
+        assert_eq!(a.score("Bob", "points").unwrap().value, 8);
+        assert_eq!(
+            a.objective("points").unwrap().display_name,
+            literal("Total")
+        );
+        assert_eq!(a.objective("points").unwrap().instance(), first);
+
+        for op in diff(&next, &empty) {
+            apply(&mut a, &op);
+        }
+        assert!(a.objective("points").is_none());
+        for op in diff(&empty, &board()).iter().chain(&edits) {
+            apply(&mut a, op);
+        }
+        assert!(a.score("Bob", "points").is_none());
+        let replacement = a.objective("points").unwrap();
+        assert!(!replacement.has_instance(first) && !replacement.has_instance(second));
+        assert_eq!(replacement.display_name, literal("Points"));
+    }
+
+    #[test]
+    fn competing_replacements_and_different_criteria_do_not_combine() {
+        let out = merged(&board(), |r| *r = board(), |r| *r = board());
+        assert_eq!(out.score("Alice", "points").unwrap().value, 10);
+        let out = merged(
+            &Scoreboard::default(),
+            |r| *r = board(),
+            |r| {
+                r.add_objective(
+                    "points",
+                    "playerKillCount",
+                    literal("Kills"),
+                    RenderType::Integer,
+                    false,
+                    None,
+                );
+                r.set("Bob", "points", 3);
+                r.set_display_objective("sidebar", Some("points"));
+            },
+        );
+        assert!(out.score("Bob", "points").is_none());
+        assert!(out.display_objective("sidebar").is_none());
     }
 
     #[test]
