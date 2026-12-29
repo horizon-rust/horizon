@@ -1,5 +1,6 @@
 use super::Game;
 use super::api_values::{TryIntoApi, TryIntoEngine};
+use super::attachment_sync::server_attachment_listener;
 use horizon_client::health::HitWrite;
 use mod_api::{AttachmentAccess, BlockPos, Direction};
 use {
@@ -707,18 +708,6 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
             self.world, pos,
         ))
     }
-}
-
-// A reaction can itself write an attachment. Sync that edit normally without
-// feeding the listener another notification on every subsequent level pass.
-fn server_attachment_listener(namespace: &str) -> Option<&'static str> {
-    let owner = mod_api::__private::attachment_listener(namespace)?;
-    if mod_api::content::crash::current_native_call()
-        .is_some_and(|call| call.hook == "attachment_changed")
-    {
-        return None;
-    }
-    Some(owner)
 }
 
 impl mod_api::AttachmentHost for Game<'_> {

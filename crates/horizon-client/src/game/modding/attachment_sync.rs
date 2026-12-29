@@ -16,7 +16,27 @@ use horizon_client::{fast_hash::FxHashMap, raw_payloads::Endpoint};
 use horizon_mod_runtime::attachments::{Attachments, Holder};
 use horizon_protocol::attachment_sync::{self, Message};
 use mod_api::{PayloadBytes, PayloadId, PayloadSendError};
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet};
+
+thread_local! {
+    static IN_ATTACHMENT_CHANGED: Cell<bool> = const { Cell::new(false) };
+}
+
+// A listener can synchronously enter other hooks, changing the innermost
+// mod call. Keep the entire reaction in scope and restore it even on unwind.
+struct AttachmentReaction(bool);
+
+impl Drop for AttachmentReaction {
+    fn drop(&mut self) {
+        IN_ATTACHMENT_CHANGED.set(self.0);
+    }
+}
+
+/// Writes during a reaction still sync, but never queue a further server notice.
+pub(super) fn server_attachment_listener(namespace: &str) -> Option<&'static str> {
+    let owner = mod_api::__private::attachment_listener(namespace)?;
+    (!IN_ATTACHMENT_CHANGED.get()).then_some(owner)
+}
 
 /// Whether `guest` reads attachment sync: placed, and its connection's play epoch
 /// has the channel negotiated. A vanilla client never offers it.
@@ -348,6 +368,7 @@ impl Game<'_> {
         }
         self.send_attachment_changes(messages);
         for (holder, (owner, namespace, name)) in notices {
+            let _reaction = AttachmentReaction(IN_ATTACHMENT_CHANGED.replace(true));
             self.native_attachment_changed(holder, &namespace, &name, owner);
         }
     }
