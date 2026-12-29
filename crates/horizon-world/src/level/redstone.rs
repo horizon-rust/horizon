@@ -1385,18 +1385,21 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         }
         power
     }
-    /// Whether [`Self::wire_connection_state`] of `state` at `pos` has a side toward `toward`: the
-    /// one thing `wire_signal` asks of it, once per block beside every wire. Building the state
-    /// takes all four sides and a dozen property writes; this mostly takes one or two sides.
+    /// Whether the live connection state has a side toward `toward`.
     pub(super) fn wire_reaches(
         &self,
         state: BlockStateId,
         pos: BlockPos,
         toward: Direction,
     ) -> bool {
-        if self.level.has_redstone_wire_connection_hook() || self.level.has_signal_source_hook() {
+        let has_hook = self.level.has_redstone_wire_connection_hook();
+        if has_hook || self.level.has_signal_source_hook() {
             // A mod's Part is asked for all four sides, in vanilla's order.
-            return self.wire_connected(self.wire_connection_state(state, pos), toward);
+            let sides = self.wire_connections(state, pos, has_hook);
+            return HORIZONTAL
+                .into_iter()
+                .zip(sides)
+                .any(|(direction, side)| direction == toward && side != "none");
         }
         let can_up = self.wire_can_connect_up(pos);
         if self.wire_side_connects(pos, toward, can_up) {
@@ -1624,41 +1627,52 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
     ) -> BlockStateId {
         let b = self.b;
         let table = &b.table;
-        let was_dot = self.wire_is_dot(state);
         let mut result = table.set_int(
             b.default_of(b.named.redstone_wire),
             b.props.power,
             table.int(state, b.props.power),
         );
-        let can_up = self.wire_can_connect_up(pos);
-        for direction in HORIZONTAL {
-            if !self.wire_connected(result, direction) {
-                let side = self.wire_connecting_side(pos, direction, can_up, has_hook);
+        for (direction, side) in HORIZONTAL
+            .into_iter()
+            .zip(self.wire_connections(state, pos, has_hook))
+        {
+            if side != "none" {
                 result = table.set_text(result, self.direction_prop(direction), side);
             }
         }
-        if was_dot && self.wire_is_dot(result) {
-            return result;
-        }
-        let north = self.wire_connected(result, Direction::North);
-        let south = self.wire_connected(result, Direction::South);
-        let east = self.wire_connected(result, Direction::East);
-        let west = self.wire_connected(result, Direction::West);
-        let ns_empty = !north && !south;
-        let ew_empty = !east && !west;
-        if !west && ns_empty {
-            result = table.set_text(result, b.props.west, "side");
-        }
-        if !east && ns_empty {
-            result = table.set_text(result, b.props.east, "side");
-        }
-        if !north && ew_empty {
-            result = table.set_text(result, b.props.north, "side");
-        }
-        if !south && ew_empty {
-            result = table.set_text(result, b.props.south, "side");
-        }
         result
+    }
+
+    /// Live sides in `HORIZONTAL` order, including the straight-line and cross fill-ins.
+    fn wire_connections(&self, state: BlockStateId, pos: BlockPos, has_hook: bool) -> [&str; 4] {
+        let b = self.b;
+        let default = b.default_of(b.named.redstone_wire);
+        let can_up = self.wire_can_connect_up(pos);
+        let mut sides = HORIZONTAL.map(|direction| {
+            let side = b.table.text(default, self.direction_prop(direction));
+            if side == "none" {
+                self.wire_connecting_side(pos, direction, can_up, has_hook)
+            } else {
+                side
+            }
+        });
+        let [north, east, south, west] = sides;
+        let ns_empty = north == "none" && south == "none";
+        let ew_empty = east == "none" && west == "none";
+        if ns_empty && ew_empty && self.wire_is_dot(state) {
+            return sides;
+        }
+        for (direction, side) in HORIZONTAL.into_iter().zip(&mut sides) {
+            let across_empty = if axis_of(direction) == Axis::X {
+                ns_empty
+            } else {
+                ew_empty
+            };
+            if *side == "none" && across_empty {
+                *side = "side";
+            }
+        }
+        sides
     }
 }
 
