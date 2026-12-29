@@ -1,7 +1,137 @@
 use crate::game::Game;
+use horizon_client::chunk::Chunk;
 use horizon_client::command::Context;
-use horizon_core::bounding_box::BoundingBox;
+use horizon_core::{
+    biome::BiomeZoom, bounding_box::BoundingBox, paletted::Kind, position::BlockPos,
+};
 use horizon_gameplay::commands::{fillbiome::FillbiomeHost, host::R};
+use std::collections::BTreeSet;
+
+/// Resolves the biome at `at` in a legacy quart section using `zoom` and pre-edit loaded chunks.
+/// Reads a neighboring section's quart cell center (`4 * q + 2`) so mixed-layout neighbors match
+/// `Section::quart_biomes`; falls back to `chunk`'s own quart cell if the selected chunk is absent.
+fn resolve_legacy_biome<'a>(
+    zoom: BiomeZoom,
+    chunk: &Chunk,
+    get_chunk: impl Fn((i32, i32)) -> Option<&'a Chunk>,
+    at: [i32; 3],
+) -> u16 {
+    let pos = BlockPos::new(at[0], at[1], at[2]);
+    let min_y = chunk.min_y();
+    let max_y = min_y + chunk.sections.len() as i32 * 16 - 1;
+    if BiomeZoom::stays_in_column(pos)
+        && let Some(biome) = chunk.uniform_zoomed_biome_y(at[1], min_y, max_y)
+    {
+        return biome;
+    }
+    let [qx, qy, qz] = zoom.quart_at_block(pos);
+    let qy = qy.clamp(min_y >> 2, max_y >> 2);
+    let Some(neighbor) = get_chunk((qx >> 2, qz >> 2)) else {
+        return chunk.biome(at[0], at[1], at[2]);
+    };
+    neighbor.biome((qx << 2) | 2, (qy << 2) | 2, (qz << 2) | 2)
+}
+
+/// Expands one legacy quart section of `chunk` into per-block resolved biomes against pre-edit
+/// chunks before any block edit mutates the section or its neighbors.
+fn expand_legacy_section<'a>(
+    zoom: BiomeZoom,
+    chunk: &Chunk,
+    get_chunk: &impl Fn((i32, i32)) -> Option<&'a Chunk>,
+    section_idx: usize,
+) -> Box<[u32; 4096]> {
+    let base_x = chunk.x << 4;
+    let base_y = chunk.min_y() + section_idx as i32 * 16;
+    let base_z = chunk.z << 4;
+    let mut values = Box::new([0u32; 4096]);
+    for (i, slot) in values.iter_mut().enumerate() {
+        let lx = (i & 15) as i32;
+        let lz = ((i >> 4) & 15) as i32;
+        let ly = (i >> 8) as i32;
+        *slot = u32::from(resolve_legacy_biome(
+            zoom,
+            chunk,
+            get_chunk,
+            [base_x + lx, base_y + ly, base_z + lz],
+        ));
+    }
+    values
+}
+
+struct ColumnPlan {
+    key: (i32, i32),
+    expansions: Vec<(i32, Box<[u32; 4096]>)>,
+    edits: Vec<[i32; 3]>,
+}
+
+/// Plans legacy section expansions and per-block edits for all `columns` while every chunk is
+/// still unmodified, so cross-section and cross-column edits never leak into neighbor expansions.
+fn plan_fillbiome<'a>(
+    zoom: BiomeZoom,
+    columns: &[(i32, i32)],
+    get_chunk: &impl Fn((i32, i32)) -> Option<&'a Chunk>,
+    region: BoundingBox,
+    filter: Option<&dyn Fn(u16) -> bool>,
+    target: u16,
+) -> (i32, Vec<ColumnPlan>) {
+    let (lo, hi) = (region.min, region.max);
+    let mut total = 0i32;
+    let mut plans = Vec::new();
+    for &key in columns {
+        let Some(chunk) = get_chunk(key) else {
+            continue;
+        };
+        let (base_x, base_z) = (key.0 << 4, key.1 << 4);
+        let min_x = lo[0].max(base_x);
+        let max_x = hi[0].min(base_x + 15);
+        let mut edits = Vec::new();
+        let mut quart_sections = BTreeSet::new();
+        for z in lo[2].max(base_z)..=hi[2].min(base_z + 15) {
+            for y in lo[1]..=hi[1] {
+                let is_block = chunk.block_biomes_at_y(y);
+                for x in min_x..=max_x {
+                    let current = if is_block {
+                        chunk.biome(x, y, z)
+                    } else {
+                        resolve_legacy_biome(zoom, chunk, get_chunk, [x, y, z])
+                    };
+                    if current != target && filter.is_none_or(|matches| matches(current)) {
+                        edits.push([x, y, z]);
+                        if !is_block
+                            && let Ok(section_idx) = usize::try_from((y - chunk.min_y()) >> 4)
+                            && chunk
+                                .sections
+                                .get(section_idx)
+                                .is_some_and(|s| s.biomes.strategy().kind != Kind::BlockBiomes)
+                        {
+                            quart_sections.insert(section_idx);
+                        }
+                    }
+                }
+            }
+        }
+        if edits.is_empty() {
+            continue;
+        }
+        let expansions = quart_sections
+            .into_iter()
+            .map(|section_idx| {
+                let section_y = chunk.min_y() + section_idx as i32 * 16;
+                (
+                    section_y,
+                    expand_legacy_section(zoom, chunk, get_chunk, section_idx),
+                )
+            })
+            .collect();
+        total += edits.len() as i32;
+        plans.push(ColumnPlan {
+            key,
+            expansions,
+            edits,
+        });
+    }
+    (total, plans)
+}
 
 impl FillbiomeHost for Game<'_> {
     fn block_pos_arg(&self, ctx: &Context, name: &str) -> R<[i32; 3]> {
@@ -23,49 +153,44 @@ impl FillbiomeHost for Game<'_> {
         self.world.chunks.contains_key(&key)
     }
     /// `FillBiomeCommand.makeResolver`: preserve the biome outside the box or filter.
-    fn fill_biomes_in_column(
+    fn fill_biomes_in_columns(
         &mut self,
-        key: (i32, i32),
+        columns: &[(i32, i32)],
         region: BoundingBox,
         filter: Option<&str>,
         target: u16,
-    ) -> i32 {
-        let Some(chunk) = self.world.chunks.get(&key) else {
-            return 0;
-        };
-        let (base_x, base_z) = (key.0 << 4, key.1 << 4);
-        let (lo, hi) = (region.min, region.max);
-        let min_x = lo[0].max(base_x);
-        let max_x = hi[0].min(base_x + 15);
-        let edits = {
+    ) -> (i32, Vec<(i32, i32)>) {
+        let (total, plans) = {
+            let chunks = &self.world.chunks;
+            let get_chunk = |key: (i32, i32)| chunks.get(&key).map(std::sync::Arc::as_ref);
+            let biomes = world_biomes!(self);
             let filter = filter.map(|wanted| self.biome_filter(wanted));
-            let mut edits = Vec::new();
-            for z in lo[2].max(base_z)..=hi[2].min(base_z + 15) {
-                for y in lo[1]..=hi[1] {
-                    for x in min_x..=max_x {
-                        let current = chunk.biome(x, y, z);
-                        if current != target
-                            && filter
-                                .as_ref()
-                                .is_none_or(|matches| matches(world_biomes!(self).name(current)))
-                        {
-                            edits.push([x, y, z]);
-                        }
-                    }
-                }
-            }
-            edits
+            let match_id = filter
+                .as_ref()
+                .map(|matches| move |id: u16| matches(biomes.name(id)));
+            plan_fillbiome(
+                self.streaming.biome_zoom,
+                columns,
+                &get_chunk,
+                region,
+                match_id.as_ref().map(|f| f as &dyn Fn(u16) -> bool),
+                target,
+            )
         };
-        if edits.is_empty() {
-            return 0;
+        let mut changed_columns = Vec::with_capacity(plans.len());
+        for plan in plans {
+            changed_columns.push(plan.key);
+            self.world.chunks.mutate_chunk(plan.key, |chunk| {
+                let chunk = std::sync::Arc::make_mut(chunk);
+                for (section_y, values) in &plan.expansions {
+                    chunk.set_section_block_biomes_if_quart(*section_y, values);
+                }
+                for &[x, y, z] in &plan.edits {
+                    chunk.set_biome_block(x, y, z, target);
+                }
+            });
         }
-        self.world.chunks.mutate_chunk(key, |chunk| {
-            let chunk = std::sync::Arc::make_mut(chunk);
-            for &[x, y, z] in &edits {
-                chunk.set_biome_block(x, y, z, target);
-            }
-        });
-        edits.len() as i32
+        (total, changed_columns)
     }
     fn commit_biome_columns(
         &mut self,
@@ -73,5 +198,116 @@ impl FillbiomeHost for Game<'_> {
         columns: &[(i32, i32)],
     ) {
         Game::commit_biome_columns(self, touched, columns);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_client::chunk::ColumnLayout;
+    use std::collections::HashMap;
+
+    fn quart_chunk(cx: i32, cz: i32, biome: u16) -> Chunk {
+        let mut chunk = Chunk::with_layout(cx, cz, ColumnLayout::new(0, 32).unwrap());
+        for qy in 0..8 {
+            for qz in 0..4 {
+                for qx in 0..4 {
+                    chunk.set_biome_cell(qx, qy, qz, biome);
+                }
+            }
+        }
+        chunk
+    }
+
+    #[test]
+    fn legacy_expansion_preserves_resolved_boundary_biomes_across_columns_and_sections() {
+        let zoom = BiomeZoom::new(0x5eed_1234_i64);
+        let plains = 1u16;
+        let desert = 2u16;
+        let forest = 3u16;
+        let mut chunks = HashMap::new();
+        chunks.insert((0, 0), quart_chunk(0, 0, plains));
+        chunks.insert((1, 0), quart_chunk(1, 0, desert));
+
+        let pre_edit = chunks.clone();
+        let get_pre = |key: (i32, i32)| pre_edit.get(&key);
+
+        // Find a block in chunk (0, 0) near x=15, y=14..=17 whose BiomeZoom selects chunk (1, 0).
+        let boundary = (14..=17)
+            .flat_map(|y| (0..16).map(move |z| [15, y, z]))
+            .find(|&at| resolve_legacy_biome(zoom, &pre_edit[&(0, 0)], get_pre, at) == desert)
+            .expect("expected a boundary block in (0, 0) zooming to (1, 0)");
+        let edit_z = if boundary[2] == 2 { 1 } else { 2 };
+
+        // Edit across both columns, both sections, and quart centers (14,14,2)/(18,14,2), leaving
+        // `boundary` outside the z range. Any mutation before expanding neighbors would leak
+        // `forest` into the expanded section(s).
+        let region = BoundingBox::from_corners([14, 14, edit_z], [18, 16, edit_z]);
+        let columns = [(0, 0), (1, 0)];
+        let (total, plans) = plan_fillbiome(
+            zoom,
+            &columns,
+            &(|key| chunks.get(&key)),
+            region,
+            None,
+            forest,
+        );
+        assert!(total > 0);
+
+        for plan in plans {
+            let chunk = chunks.get_mut(&plan.key).unwrap();
+            for (section_y, values) in &plan.expansions {
+                chunk.set_section_block_biomes_if_quart(*section_y, values);
+            }
+            for &[x, y, z] in &plan.edits {
+                chunk.set_biome_block(x, y, z, forest);
+            }
+        }
+
+        // Every untouched block in both columns and sections must match its pre-edit zoomed biome.
+        for &(cx, cz) in &columns {
+            let chunk = &chunks[&(cx, cz)];
+            assert!(chunk.block_biomes_at_y(0));
+            assert!(chunk.block_biomes_at_y(16));
+            for y in 0..32 {
+                for z in 0..16 {
+                    for x in (cx * 16)..(cx * 16 + 16) {
+                        let expected = if region.is_inside([x, y, z]) {
+                            forest
+                        } else {
+                            resolve_legacy_biome(zoom, &pre_edit[&(cx, cz)], get_pre, [x, y, z])
+                        };
+                        assert_eq!(chunk.biome(x, y, z), expected, "at ({x}, {y}, {z})");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            chunks[&(0, 0)].biome(boundary[0], boundary[1], boundary[2]),
+            desert
+        );
+
+        // Filling with the raw quart value (plains) must still recolor a block whose zoomed biome
+        // is desert, and leave the resolved desert count accurate.
+        let mut solo = HashMap::new();
+        solo.insert((0, 0), quart_chunk(0, 0, plains));
+        solo.insert((1, 0), quart_chunk(1, 0, desert));
+        let (recolored, _) = plan_fillbiome(
+            zoom,
+            &[(0, 0)],
+            &(|key| solo.get(&key)),
+            BoundingBox::from_corners(boundary, boundary),
+            None,
+            plains,
+        );
+        assert_eq!(recolored, 1);
+
+        // When a neighbor column is unloaded, fall back to the block's own quart cell.
+        let mut isolated = HashMap::new();
+        isolated.insert((0, 0), quart_chunk(0, 0, plains));
+        assert_eq!(
+            resolve_legacy_biome(zoom, &isolated[&(0, 0)], |key| isolated.get(&key), boundary),
+            plains
+        );
     }
 }

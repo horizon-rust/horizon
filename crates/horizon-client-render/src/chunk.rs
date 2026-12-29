@@ -1845,7 +1845,18 @@ impl Chunk {
             .or_else(|| self.sections.last())
             .is_some_and(|s| s.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes)
     }
+    /// Expands a legacy quart biome section containing world height `y` into a per-block
+    /// palette using `values` if it does not already store one biome per block.
+    pub fn set_section_block_biomes_if_quart(&mut self, y: i32, values: &[u32; 4096]) {
+        let y = y - self.min_y;
+        let section = Arc::make_mut(&mut self.sections[(y >> 4) as usize]);
+        if section.biomes.strategy().kind != horizon_core::paletted::Kind::BlockBiomes {
+            section.biomes = PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, values);
+        }
+    }
     /// Sets one block's biome. Expand an older quart palette before the first block edit.
+    /// Callers editing a legacy section in a live world should expand it with
+    /// [`Self::set_section_block_biomes_if_quart`] using `BiomeZoom`-resolved values first.
     pub fn set_biome_block(&mut self, x: i32, y: i32, z: i32, biome: u16) {
         let y = y - self.min_y;
         let section = Arc::make_mut(&mut self.sections[(y >> 4) as usize]);
