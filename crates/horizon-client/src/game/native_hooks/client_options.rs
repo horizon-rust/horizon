@@ -91,7 +91,12 @@ impl Game<'_> {
     /// The player's resource packs: the selected ones from the lowest priority up, then the
     /// others by id, as `PackSelectionModel` splits them.
     pub(in crate::game) fn resource_packs(&mut self) -> Vec<ResourcePackInfo> {
-        resource_packs_snapshot(&self.resource_pack_infos(), &self.settings.resource_packs)
+        let infos = self.resource_pack_infos();
+        // The server's packs lie over the player's own in the order they loaded (`startup_root`).
+        let server = self.server_packs.active.iter().map(|pack| &pack.id);
+        let selected: Vec<_> =
+            (self.settings.resource_packs.iter().chain(server).cloned()).collect();
+        resource_packs_snapshot(&infos, &selected)
     }
     /// Whether fullbright is on as the player sees it: the extra's own switch
     /// (`extras.fullbright`), unless this window's server holds it off (`fullbright_held`, a
@@ -130,8 +135,8 @@ impl Game<'_> {
     }
 }
 
-/// `infos` in the order [`Game::resource_packs`] gives them, for the `selected` ids of
-/// options.txt.
+/// `infos` in the order [`Game::resource_packs`] gives them, for the `selected` ids: those of
+/// options.txt, then the server's packs.
 fn resource_packs_snapshot(
     infos: &[horizon_client::pack_screen::PackInfo],
     selected: &[String],
@@ -347,6 +352,16 @@ mod tests {
                 ("mod/demo:hidden", false),
             ]
         );
+        // Two packs of a server, the later one loaded over the first.
+        let server = |id| PackInfo {
+            position: Position::Top,
+            ..pack(id, Compat::Compatible, true)
+        };
+        let infos_online = [server("server/2"), server("server/1"), infos[1].clone()];
+        let selected = ["file/B", "server/2", "server/1"].map(String::from);
+        let online = resource_packs_snapshot(&infos_online, &selected);
+        let order: Vec<_> = online.iter().map(|p| &*p.id).collect();
+        assert_eq!(order, ["file/B", "server/2", "server/1"]);
         assert_eq!(listed[1].title.plain(), "Title of file/B");
         let flags = |f: fn(&ResourcePackInfo) -> bool| -> Vec<&str> {
             listed.iter().filter(|p| f(p)).map(|p| &*p.id).collect()

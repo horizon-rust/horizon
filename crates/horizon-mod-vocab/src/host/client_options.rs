@@ -69,7 +69,7 @@ pub trait ClientOptionsClientHost {
     /// The player's resource packs (`PackRepository.getAvailablePacks` and `getSelectedPacks`):
     /// first the ones that are on, from the lowest priority to the highest, then the others by
     /// id. Reads the pack folder and every pack's metadata each time, so call it when a screen
-    /// opens, not every frame.
+    /// opens, not every frame. Inside `add_pack_finders` the packs that mods add are left out.
     #[access(ClientSetup)]
     fn resource_packs(&mut self) -> Vec<ResourcePackInfo>;
     /// Side: client.

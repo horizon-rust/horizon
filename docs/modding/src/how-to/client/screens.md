@@ -711,4 +711,5 @@ let dark = host
 The packs that are on come first, from the lowest priority to the highest (as `options.txt` has
 them), then the others by id. `required` packs are always on, and `hidden` ones are left out of
 the game's own screen. Each call reads the pack folder and every pack's metadata, so call it when
-a screen opens or resources reload, not every frame. The list can't be changed through this call.
+a screen opens or resources reload, not every frame. The list can't be
+changed through this call. Inside `add_pack_finders` it leaves out the packs that mods add.
