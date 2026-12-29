@@ -129,6 +129,8 @@ SCANNED = {"horizon-client-core": ["crates"], "horizon-client-render": ["crates"
 # "machines/.." in a test's sample paths, "mods/" in an instance's file names: no read either.
 # A cache test's dummy Cargo.lock in its temp root is written, never read from the workspace.
 NOT_READS = {
+    # Its own copy, unpacked from the APK.
+    "horizon-android-setup": {"research-lock.json"},
     "horizon-client": {"crates"}, "horizon-client-lib": {"crates"}, "horizon-mod-package": {"crates"},
     "horizon-mod-vocab": {"."}, "horizon-perf-format": {"crates/horizon-world/src/lib.rs"},
     "horizon-port-pack": {"mods"}, "horizon-prepare": {"crates"},
