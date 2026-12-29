@@ -346,7 +346,11 @@ impl Settings {
 
     /// Reads settings for operations that must preserve existing data on any read failure.
     pub(crate) fn load_checked() -> Result<Self, String> {
-        Self::read_checked(&data_dir().join("settings.json"), Self::parse_checked)
+        Self::load_checked_in(&data_dir())
+    }
+
+    pub(crate) fn load_checked_in(dir: &Path) -> Result<Self, String> {
+        Self::read_checked(&dir.join("settings.json"), Self::parse_checked)
     }
 
     fn read_checked(
@@ -508,8 +512,7 @@ impl Settings {
             .as_ref()
             .is_none_or(|s| !installed.contains(s))
         {
-            self.selected =
-                crate::nightly::latest_for(crate::instances::Channel::Nightly, installed, None);
+            self.selected = crate::nightly::latest_for(installed, None);
             self.following = self.selected.clone();
         }
     }

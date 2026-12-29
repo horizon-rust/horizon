@@ -211,20 +211,16 @@ impl JoinAction {
 }
 
 /// Whether an active download blocks joining Official Horizon SMP: the download is updating the
-/// current build, installing a Stable or instance update for the selected instance, or installing
+/// current build, installing an instance update for the selected instance, or installing
 /// the selected tag itself.
 pub(crate) fn install_blocks_smp(
     installing_tag: Option<&str>,
     update_install: Option<&str>,
     instance_install: Option<&str>,
-    stable_install_tag: Option<&str>,
     selected_tag: Option<&str>,
 ) -> bool {
     installing_tag.is_some_and(|tag| {
-        update_install == Some(tag)
-            || instance_install == Some(tag)
-            || stable_install_tag == Some(tag)
-            || selected_tag == Some(tag)
+        update_install == Some(tag) || instance_install == Some(tag) || selected_tag == Some(tag)
     })
 }
 
@@ -280,8 +276,6 @@ impl Launcher {
             self.installing.as_ref().map(|(tag, _)| tag.as_str()),
             self.update_install.as_deref(),
             self.instance_install.as_deref(),
-            self.stable_install.as_ref().map(|r| r.tag.as_str()),
-            self.selected().map(String::as_str),
         );
         let busy_native = self.native_step.is_some()
             && self
@@ -636,33 +630,22 @@ mod tests {
     }
 
     #[test]
-    fn stable_and_instance_installs_disable_smp_join() {
-        // Installing a new Stable or instance update while an older tag is selected must block Join.
-        assert!(install_blocks_smp(
-            Some("26.3-rc2"),
-            None,
-            None,
-            Some("26.3-rc2"),
-            Some("26.3-rc1"),
-        ));
+    fn update_and_instance_installs_disable_smp_join() {
         assert!(install_blocks_smp(
             Some("nightly-2026-12-15"),
             None,
             Some("nightly-2026-12-15"),
-            None,
             Some("nightly-2026-12-14"),
         ));
         assert!(install_blocks_smp(
             Some("nightly-2026-12-15"),
             Some("nightly-2026-12-15"),
-            None,
             None,
             Some("nightly-2026-12-14"),
         ));
         // Unrelated manual install of a different tag does not block the selected build.
         assert!(!install_blocks_smp(
             Some("26.3-other"),
-            None,
             None,
             None,
             Some("26.3-rc1"),
@@ -672,7 +655,6 @@ mod tests {
             None,
             None,
             Some("nightly-2026-12-15"),
-            Some("26.3-rc2"),
             Some("26.3-rc1"),
         ));
     }
