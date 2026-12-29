@@ -580,6 +580,7 @@ pub(super) fn content_with(
         return div()
             .flex()
             .items_center()
+            .children(focused.then(typed_into))
             .child(div().flex_none().w(px(1.)).h(px(14.)).bg(t.ink))
             .child(div().text_color(color).child(placeholder));
     }
@@ -599,6 +600,7 @@ pub(super) fn content_with(
         .flex()
         .items_center()
         .text_color(t.ink)
+        .children(focused.then(typed_into))
         .child(text(before))
         .when(focused && caret_first, |d| d.child(caret()))
         .when(!selected.is_empty(), |d| {
@@ -629,6 +631,22 @@ pub(super) fn content_with(
         )
 }
 
+/// Tells the window that a field has the focus: a phone's keyboard comes for it, and its text comes
+/// as key presses. Elsewhere the keys need nothing.
+fn typed_into() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, _, window, cx| {
+            #[cfg(target_os = "android")]
+            if let Some(focus) = window.focused(cx) {
+                window.handle_input(&focus, horizon_gpui_android::Field, cx);
+            }
+            let _ = (window, cx);
+        },
+    )
+    .absolute()
+}
+
 /// Draw a one-line field in its actual laid-out width, including proportional fonts.
 pub(super) fn content_in_width(
     edit: &LineEdit,
@@ -652,7 +670,8 @@ pub(super) fn content_in_width(
     let selection = t.accent.opacity(theme::SELECTION);
     let area = edit.area.clone();
     let hit_area = area.clone();
-    div().w_full().min_w_0().h_full().child(
+    let typed = focused.then(typed_into);
+    div().w_full().min_w_0().h_full().children(typed).child(
         canvas(
             move |bounds, window, _| {
                 let style = window.text_style();

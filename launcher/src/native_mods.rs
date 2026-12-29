@@ -3435,6 +3435,9 @@ fn pipeline(
     timed("Planning the build", started)?;
     let fetching = std::time::Instant::now();
     let (game, sdk_index_sha256) = {
+        #[cfg(target_os = "android")]
+        let local = Some(crate::android::kit()?.join("sdk"));
+        #[cfg(not(target_os = "android"))]
         let local = developer_key
             .is_some()
             .then(|| std::env::var_os(prebuilt::DEVELOPER_SDK))

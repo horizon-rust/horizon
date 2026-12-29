@@ -481,6 +481,8 @@ fn spawn_inner(
 ) -> std::io::Result<std::process::Child> {
     #[cfg(any(not(unix), target_os = "android"))]
     let _ = (piped, stop);
+    #[cfg(target_os = "android")]
+    crate::android::open(command)?;
     #[cfg(all(unix, not(target_os = "android")))]
     {
         use horizon_platform::mod_package::{holder, selection::LaunchArguments};

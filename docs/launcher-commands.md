@@ -899,37 +899,9 @@ Search for packs Horizon loads, or for what a Java instance runs (made for its M
 - `--kind` (mod, resource, modpack, shader, datapack)
 - `--everything`: Also what was made for other versions or runs only partly, each marked
 - `--source` (modrinth, curseforge, horizon)
-- `--offset`: Leave out this many results: the next page starts where the last one ended
-- `--limit`: Keep asking for the source's next page until there are this many results
-- `--sort` (relevance, downloads, follows, newest, updated): The order (default: by relevance with search text, else by downloads)
-- `--category`: Only what has this category; may be given again (`mods filters` lists them)
-- `--tag`: Only what has this tag; may be given again. Horizon's registry only
-- `--game-version`: Made for this Minecraft version instead of the one Horizon plays
 - `--instance`: The instance (default: the selected one)
 
 MCP: `mods_search`.
-
-## `horizon-launcher mods filters`
-
-What a search can be narrowed to: categories, tags and Minecraft versions.
-
-    horizon-launcher mods filters
-
-- `--kind` (mod, resource, modpack, shader, datapack)
-- `--source` (modrinth, curseforge, horizon)
-
-MCP: `mods_filters`.
-
-## `horizon-launcher mods project`
-
-One project's page: its description, pictures, links and dependencies.
-
-    horizon-launcher mods project <PROJECT>
-
-- `PROJECT`
-- `--source` (modrinth, curseforge, horizon)
-
-MCP: `mods_project`.
 
 ## `horizon-launcher mods check`
 

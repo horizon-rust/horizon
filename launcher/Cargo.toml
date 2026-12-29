@@ -80,20 +80,26 @@ png = "0.18"
 cap-std = "3"
 cap-fs-ext = "3"
 
-# The window. The Android app draws its own (android/app) over the library and the command line.
-[target.'cfg(not(target_os = "android"))'.dependencies]
 # The catalog and mod-owned trait injections share their generation rules.
 # GPUI Fast (longbridge/gpui-fast): Zed's GPUI with retained views and cached scroll layers, under
-# its own name. wgpu renders on Linux, not blade (#3812).
+# its own name. wgpu renders on Linux and Android, not blade (#3812).
 gpui = { package = "gpui-fast", version = "0.1.15" }
+# The sunset scene, painted skies, rain and frosted glass (`scenery/`).
+horizon-launcher-scenery = { path = "scenery" }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.15", features = ["wayland", "x11", "font-kit"] }
 # A controller drives the launcher (`gamepad.rs`): the gilrs the game reads controllers with, and
 # the channel that hands its presses to the window (already in the lockfile through gpui).
 gilrs = "0.11"
-# The sunset scene, painted skies, rain and frosted glass (`scenery/`).
-horizon-launcher-scenery = { path = "scenery" }
 # Deleting a world moves it to the system's trash
 trash = "5"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# GPUI's window and event loop there (`android/`).
+horizon-gpui-android = { path = "android" }
+# The mod kit in the APK (`android.rs`).
+xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc64"] }
 
 # Native builds at low priority (rust_toolchain::low_priority); already in the lockfile.
 [target.'cfg(unix)'.dependencies]

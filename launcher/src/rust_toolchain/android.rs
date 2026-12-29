@@ -1,6 +1,6 @@
 //! The toolchain on Android. Rust has no compiler that runs on Android itself, so this is the one
 //! for Linux with musl: Android's kernel runs it, given musl's loader. The app brings that loader
-//! and what a link against Android's libraries needs ([`TOOLS`]), and Rust brings its own linker.
+//! and what a link against Android's libraries needs (`TOOLS`), and Rust brings its own linker.
 //!
 //! `bin/rustc` and `bin/cargo` are shell scripts that start the real programs, so the rest of the
 //! launcher runs them as on any other system.
@@ -8,10 +8,11 @@ use super::{Host, VERSION};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The folder of musl's loader, Android's link stubs and `libhorizon_thread_keys.so`, set by the
 /// app (tools/prebuilt_android writes it into the mod kit).
+#[cfg(not(target_os = "android"))]
 const TOOLS: &str = "HORIZON_ANDROID_BUILD_TOOLS";
 
 pub(super) const AARCH64: Host = Host {
@@ -78,8 +79,11 @@ pub(super) fn archive(name: &str, host: &Host) -> String {
 /// Finishes an unpacked toolchain in `dir`: the app's tools and the programs' scripts. They find
 /// everything from their own place, as the folder is renamed once it is whole.
 pub(super) fn finish(dir: &Path, host: &Host) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    let tools = crate::android::kit()?.join("tools");
+    #[cfg(not(target_os = "android"))]
     let tools = std::env::var_os(TOOLS)
-        .map(PathBuf::from)
+        .map(std::path::PathBuf::from)
         .ok_or_else(|| format!("{TOOLS} is not set: the app names its build tools there"))?;
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     crate::backend::copy_dir(&tools, &dir.join("android"))

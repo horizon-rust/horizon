@@ -117,20 +117,6 @@ pub fn is_native_mod(id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// What code the registry's project `id` brings, by the index already read (never the network):
-/// `native`, `wasm`, or None for content alone. Android's game runs neither yet.
-pub fn code(id: &str) -> Option<&'static str> {
-    let index = known_index()?;
-    let project = index.project(id)?;
-    match project.kind {
-        index::Kind::NativeMod => Some("native"),
-        index::Kind::Mod => (project.versions.iter())
-            .any(|v| v.wasm.is_some())
-            .then_some("wasm"),
-        _ => None,
-    }
-}
-
 /// How many of the registry's projects this Horizon left out because none of their versions
 /// passes the index's rules (mods published for the earlier mod system), by the index already
 /// read (never the network): None when no index was read.

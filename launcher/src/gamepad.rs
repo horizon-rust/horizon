@@ -266,8 +266,15 @@ fn stick_dir(x: f32, y: f32, past: f32) -> Option<Dir> {
     }
 }
 
+/// Android hands a pad's buttons to the window, as keys.
+#[cfg(target_os = "android")]
+pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
+    None
+}
+
 /// Reads the pads on a thread of its own and hands their presses over the channel. None where
 /// gilrs reads no pads (an unsupported platform) or can't start.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
     let (tx, rx) = async_channel::unbounded();
     std::thread::Builder::new()
@@ -314,6 +321,7 @@ pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
 }
 
 /// What the connected pads hold now, all together.
+#[cfg(not(target_os = "android"))]
 fn held(gilrs: &gilrs::Gilrs) -> Held {
     use gilrs::{Axis, Button};
     let mut held = Held::default();

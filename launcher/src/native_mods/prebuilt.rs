@@ -965,7 +965,7 @@ pub(super) fn compile(
             resolution,
             super::registry_compile::Options {
                 consent,
-                adapter: &std::env::current_exe().map_err(|e| e.to_string())?,
+                adapter: crate::backend::exe_path(),
                 diagnostics,
                 on_timings,
                 on_units,
