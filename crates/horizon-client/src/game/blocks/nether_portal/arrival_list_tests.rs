@@ -505,11 +505,11 @@ fn a_late_arrivals_write_failure_prevents_autosave_success() {
         light_the_exit(&mut region);
         region.land_portal_arrivals();
         resident(server, region, shared);
-        // The server writes the shulker before the region can finish. Its stack ID must
-        // only reach the ledger on the retry, even if the chunk is no longer dirty.
+        // The server writes the shulker before the region can finish. Its stack ID
+        // belongs to the live census now, even if the arrivals write later fails.
         use horizon_core::provenance::{BLOCK_SELF_SLOT, Loaded, Location, StackId};
         let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
-            "[antidupe]\nenabled=true\nlog=''",
+            "[antidupe]\nenabled=true\nlog=''\ncheckpoint_mb=0",
             &server.world_root,
         ) else {
             panic!("expected ledger")
@@ -540,7 +540,8 @@ fn a_late_arrivals_write_failure_prevents_autosave_success() {
         server.save_game_with(false).unwrap();
         // Drain the first snapshot and every player while the region still owes its part.
         assert!(!server.finish_player_autosaves(true).unwrap());
-        assert!(!sink.live_at(id, at));
+        assert!(sink.live_at(id, at));
+        assert!(sink.last_checkpoint_write().is_none());
         assert!(server.message.is_none());
         assert_eq!(on_their_way(server, &[uuid]), [true]);
 
@@ -556,7 +557,8 @@ fn a_late_arrivals_write_failure_prevents_autosave_success() {
         server.save_portal_arrivals(false);
         server.finish_player_autosaves(true).unwrap_err();
         server.finish_player_autosaves(false).unwrap();
-        assert!(!sink.live_at(id, at));
+        assert!(sink.live_at(id, at));
+        assert!(sink.last_checkpoint_write().is_none());
         assert!(server.message.is_none());
         assert_eq!(on_their_way(server, &[uuid]), [true]);
 

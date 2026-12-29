@@ -81,6 +81,7 @@ impl Game<'_> {
     pub(super) fn finish_player_autosaves(&mut self, wait: bool) -> Result<bool> {
         let finished = self.drain_player_writes(wait)?;
         if std::mem::take(&mut self.pending_autosave_notification) {
+            self.publish_saved_chunks(finished);
             return self
                 .complete_autosave(finished, wait)
                 .inspect_err(|_| self.retry_deferred_save());
@@ -107,7 +108,6 @@ impl Game<'_> {
         }
         self.save.check_storage()?;
         self.check_player_saves()?;
-        self.publish_save_seals();
         self.notify_game_saved(false);
         Ok(true)
     }
@@ -160,10 +160,8 @@ impl Game<'_> {
         self.save.check_storage()?;
         // An earlier autosave's `level.dat` may still be in flight: it goes before this
         // tick's, so the tag built below and any synchronous write cannot be overtaken.
-        // An earlier failure is logged rather than blocking this newer save from replacing it.
-        if let Err(error) = self.world_writes.flush() {
-            log::warn!("Horizon: an earlier autosave's level.dat did not reach the disk: {error}");
-        }
+        // The writer reports failures as it collects them. A retry can still replace the file.
+        let _ = self.world_writes.flush();
         self.save_maps();
         self.save_random_sequences();
         self.save_fight();
@@ -376,6 +374,7 @@ impl Game<'_> {
                         log::error!("the save also failed in part: {partial}");
                     }
                 })?;
+        self.publish_saved_chunks(players_finished);
         if wait {
             let mut region_flush = Ok(());
             if let Some(round) = region_round {
@@ -400,9 +399,6 @@ impl Game<'_> {
                 return Err(error);
             }
             self.check_portal_arrivals_saved()?;
-            if players_finished {
-                self.publish_save_seals();
-            }
             self.notify_game_saved(true);
         } else {
             if let Some(error) = limbo_error {
@@ -413,18 +409,21 @@ impl Game<'_> {
         Ok(())
     }
 
-    /// Keep the chunk census through a pending or failed metadata/arrivals write. A retry
-    /// can finish the save without rewriting those already clean chunks.
-    fn publish_save_seals(&mut self) {
-        use horizon_core::provenance::{Flush, Pass};
-        let pending = std::mem::take(&mut self.pending_provenance_saves);
-        self.publish_provenance_census(Pass::Save, &pending);
-        if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
-            sink.flush(Flush::Save);
+    /// Publish the chunks alongside their player files. While metadata or a region is
+    /// outstanding a later tick can already change or unload one of these chunks.
+    fn publish_saved_chunks(&mut self, players_finished: bool) {
+        if players_finished {
+            let pending = std::mem::take(&mut self.pending_provenance_saves);
+            self.publish_provenance_census(horizon_core::provenance::Pass::Save, &pending);
         }
     }
 
     fn notify_game_saved(&mut self, wait: bool) {
+        self.autosave_failures = 0;
+        // Only a successful world save can checkpoint the ledger.
+        if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
+            sink.flush(horizon_core::provenance::Flush::Save);
+        }
         self.message = Some(("Saved the game".into(), Instant::now()));
         self.native_world_saved(wait);
         if self.is_dedicated_server() {
@@ -617,6 +616,78 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn chunk_census_reaches_the_ledger_while_level_dat_is_pending() {
+        use horizon_core::nbt::Tag;
+        use horizon_core::provenance::{BLOCK_SELF_SLOT, Loaded, Location, StackId};
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        visibility_unwind_tests::with_save_game(dir.path(), |game| {
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\nlog=''\ncheckpoint_mb=0",
+                dir.path(),
+            ) else {
+                panic!("expected ledger")
+            };
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .set_provenance(Some(sink.clone()));
+            game.save.set_provenance(true);
+            let state = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:shulker_box")
+                .unwrap();
+            let id = StackId::from_raw(sink.reserve(1).start);
+            let at = Location::Block {
+                dim: horizon_client::lan::provenance::dimension_id(game.dim.id()),
+                pos: [2, 64, 2],
+                slot: BLOCK_SELF_SLOT,
+            };
+            game.world.set(2, 64, 2, state).unwrap();
+            game.world.set_block_stack_id((2, 64, 2), id);
+            game.message = None;
+
+            // Hold the rename of level.dat while the autosave writes the player files.
+            let path = dir.path().join("level.dat");
+            std::thread::scope(|scope| {
+                let (held, ready) = mpsc::channel();
+                let (release, released) = mpsc::channel();
+                scope.spawn(move || {
+                    let staging = std::cell::Cell::new(true);
+                    horizon_client::save::write_dat_fenced(&path, Tag::Int(0), false, || {
+                        if staging.replace(false) {
+                            return true;
+                        }
+                        held.send(()).unwrap();
+                        let _ = released.recv_timeout(Duration::from_secs(30));
+                        false
+                    })
+                    .unwrap();
+                });
+                ready.recv_timeout(Duration::from_secs(30)).unwrap();
+                game.save_game_with(false).unwrap();
+                assert!(!game.world_writes.writes_finished().unwrap());
+                assert!(sink.live_at(id, at));
+                assert!(sink.last_checkpoint_write().is_none());
+                assert!(game.message.is_none());
+                release.send(()).unwrap();
+            });
+            game.save.flush().unwrap();
+            if game.finish_arrivals_save() {
+                game.save_portal_arrivals(false);
+            }
+            assert!(game.finish_player_autosaves(true).unwrap());
+            assert!(game.message.is_some());
+            assert!(dir.path().join("level.dat").is_file());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn failed_arrivals_cancel_immediate_and_deferred_autosave_notifications() {
         let dir = tempfile::tempdir().unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -784,6 +855,36 @@ mod autosave_retry_tests {
     use crate::game::native_guest_turn_tests::with_guests;
     use horizon_client::join_seq::visibility::{PassLease, PassOwner};
 
+    #[test]
+    #[ignore = "daily"]
+    fn repeated_metadata_failures_count_until_a_save_finishes() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            crate::game::visibility_unwind_tests::with_save_game(dir.path(), |game| {
+                let blocker = dir.path().join("level.dat_new");
+                std::fs::create_dir(&blocker).unwrap();
+                for attempt in 1..=2 {
+                    game.ticks_until_autosave = 1;
+                    game.tick_server(false).unwrap();
+                    game.world_writes.flush().unwrap_err();
+                    game.tick_server(false).unwrap();
+                    assert_eq!(game.autosave_failures, attempt);
+                    assert!(game.ticks_until_autosave <= i64::from(AUTOSAVE_RETRY_TICKS));
+                }
+                std::fs::remove_dir(blocker).unwrap();
+                game.ticks_until_autosave = 1;
+                game.tick_server(false).unwrap();
+                game.save.flush().unwrap();
+                if game.finish_arrivals_save() {
+                    game.save_portal_arrivals(false);
+                }
+                game.finish_player_autosaves(true).unwrap();
+                assert!(dir.path().join("level.dat").is_file());
+                assert_eq!(game.autosave_failures, 0);
+            });
+        });
+    }
+
     /// An autosave that finds an entity pass lifted fails without ending the server's tick (which would stop the
     /// server), and is tried again until it writes the world.
     #[test]
@@ -801,12 +902,14 @@ mod autosave_retry_tests {
                 assert_eq!(game.autosave_failures, 1);
                 assert_eq!(game.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
                 drop(lease);
-                for _ in 0..=AUTOSAVE_RETRY_TICKS {
+                for _ in 0..AUTOSAVE_RETRY_TICKS {
                     game.tick_server(false).unwrap();
-                    if game.autosave_failures == 0 {
-                        break;
-                    }
                 }
+                game.save.flush().unwrap();
+                if game.finish_arrivals_save() {
+                    game.save_portal_arrivals(false);
+                }
+                game.finish_player_autosaves(true).unwrap();
                 assert_eq!(game.autosave_failures, 0, "the autosave never ran again");
                 assert!(game.ticks_until_autosave > i64::from(AUTOSAVE_RETRY_TICKS));
             });

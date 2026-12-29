@@ -7340,8 +7340,10 @@ impl DatWrites {
     fn record(&mut self, path: PathBuf, error: Option<String>) {
         if let Some(error) = error {
             let error = format!("{}: {error}", path.display());
-            log::warn!("Horizon: {error}");
-            self.errors.insert(path, error);
+            if self.errors.get(&path) != Some(&error) {
+                log::warn!("Horizon: {error}");
+                self.errors.insert(path, error);
+            }
         } else {
             self.errors.remove(&path);
         }
