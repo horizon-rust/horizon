@@ -7,6 +7,7 @@ use horizon_telemetry::{Choices, Consent, Kind as DataKind};
 /// What the window keeps about data collection.
 pub(crate) struct Collection {
     pub consent: Consent,
+    defer_question: bool,
     body_scroll: Scrollbar,
     json_scroll: Scrollbar,
     /// The welcome's list, and whether its ping row shows what is sent.
@@ -31,6 +32,7 @@ impl Collection {
     fn with_consent(consent: Consent) -> Self {
         Self {
             consent,
+            defer_question: false,
             body_scroll: Scrollbar::default(),
             json_scroll: Scrollbar::default(),
             welcome_scroll: Scrollbar::default(),
@@ -42,14 +44,22 @@ impl Collection {
             sent_open: Vec::new(),
         }
     }
+
     fn asking(&self) -> bool {
-        self.consent.needs_asking()
+        !self.defer_question && self.consent.needs_asking()
     }
 
     fn record_answer(&mut self, result: Result<Consent, String>) {
         match result {
-            Ok(consent) => self.consent = consent,
+            Ok(consent) => {
+                self.consent = consent;
+                self.note = None;
+                self.defer_question = false;
+            }
             Err(e) => {
+                // A failed save must not trap the player here. Keep the saved choice
+                // (nothing on first run) and let them retry in Settings.
+                self.defer_question = self.consent.needs_asking();
                 self.note = Some(trf("Could not save your choice: {error}", &[("error", &e)]))
             }
         }
