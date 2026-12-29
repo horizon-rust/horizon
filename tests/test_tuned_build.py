@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -36,6 +37,8 @@ class TunedBuildTests(unittest.TestCase):
                 tuned_build.lab.binary(bots, "horizon-bots").touch()
             elif command[1:2] == ["merge"]:
                 Path(command[3]).write_bytes(recordings.pop(0))
+            elif command[1:2] == ["show"]:
+                return subprocess.CompletedProcess(command, 0, "    Block counts: [1]\n", "")
             return subprocess.CompletedProcess(command, 0, "", "")
 
         def play_server(programs, bots, out, raw):
@@ -127,6 +130,19 @@ class TunedBuildTests(unittest.TestCase):
                         tuned_build.merged(self.folder, Path("llvm-profdata"))
                     finally:
                         file.touch()
+
+    def test_a_session_that_never_draws_its_own_way_stops(self):
+        for name in tuned_build.DRAWS:
+            (self.folder / f"extra-vulkan-{name}-1_0.profraw").touch()
+        for counts, stops in (("[0, 12, 3]", False), ("[0, 0]", True), (None, True)):
+            shown = "Counters:\n" + (f"  name:\n    Counters: 3\n    Block counts: {counts}\n" if counts else "") + "Total functions: 9\n"
+            with self.subTest(counts), patch.object(tuned_build, "APIS", ("vulkan",)), \
+                 patch.object(tuned_build.subprocess, "run", return_value=types.SimpleNamespace(stdout=shown)):
+                if stops:
+                    with self.assertRaisesRegex(SystemExit, "never ran"):
+                        tuned_build.check_draws(self.folder, Path("llvm-profdata"))
+                else:
+                    tuned_build.check_draws(self.folder, Path("llvm-profdata"))
 
     def test_a_game_that_draws_with_another_graphics_api_stops(self):
         vulkan = tuned_build.Session("main", "vulkan")

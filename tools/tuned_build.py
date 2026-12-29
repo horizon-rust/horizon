@@ -61,6 +61,10 @@ BACKENDS = {"vulkan": "vulkan", "dx12": "dx12", "opengl": "gl", "metal": "metal"
 CARD = {"HORIZON_SOFTWARE_AS_CARD": "1"}
 # Without it the game compares mesh shaders with indirect draws at the start, and a software driver is faster with those.
 MESH = {**CARD, "HORIZON_MESH_SHADER": "1"}
+# The function that a session of this name is there for, as in the compiled game. The renderer leaves a path out without a
+# word when a limit of the driver rules it out: mesh shaders were on in two recordings and never drew. On Vulkan only, where
+# the driver is Mesa's on both systems and has them all.
+DRAWS = {"mesh": "11MeshTerrain10draw_solid", "flat": "4Flat9draw_with", "indirect": "10GpuCulling4draw"}
 # As the settings screen applies them, one after the other in a running game. Each preset sets everything that the last
 # one did. Those after the presets are on top of `quality`, which draws far terrain.
 PRESETS = tuple({"preset": name} for name in ("full_performance", "performance", "balanced", "ultra", "quality"))
@@ -370,7 +374,17 @@ def play(folder: Path, merge: Path) -> Path:
             raise
     if not any(done.result() for done, session in running.items() if session.attempts > 1):
         raise SystemExit("no traced shader pack was played: the recording would lack ray tracing")
+    check_draws(raw, merge)
     return merged(folder, merge)
+
+
+def check_draws(raw: Path, merge: Path) -> None:
+    for name, function in DRAWS.items() if "vulkan" in APIS else ():
+        # Of the game and of horizon-ctl, which has no such function.
+        shown = [subprocess.run([merge, "show", "--counts", f"--function={function}", file], check=True, capture_output=True,
+                                text=True).stdout for file in raw.glob(f"extra-vulkan-{name}-*.profraw")]
+        if not re.search(r"Block counts: \[.*[1-9]", "\n".join(shown)):
+            raise SystemExit(f"vulkan {name}: the game never ran {function}, which this session is there for")
 
 
 def counting_programs() -> Path:
