@@ -347,11 +347,7 @@ fn hand_depth_clears_in_a_pass_except_on_intel_integrated_vulkan() {
     };
     let (shared, discrete) = (DeviceType::IntegratedGpu, DeviceType::DiscreteGpu);
     assert!(!clears(shared, Backend::Vulkan, 0x8086));
-    let desktop = cfg!(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_os = "android"),
-        not(target_vendor = "apple"),
-    ));
+    let desktop = super::HAND_DEPTH_CLEARS_IN_A_PASS;
     assert_eq!(clears(shared, Backend::Dx12, 0x8086), desktop);
     assert_eq!(clears(discrete, Backend::Vulkan, 0x8086), desktop);
     assert_eq!(clears(shared, Backend::Vulkan, 0x1002), desktop);

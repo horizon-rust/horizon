@@ -2110,14 +2110,18 @@ impl AnimatedTickCache {
 /// Whether `hand_in_world` clears the depth with a render pass of the hand's own instead of
 /// drawing in the world pass. A desktop GPU clears a depth attachment for next to nothing.
 /// A tile-based GPU (phones, Apple) loads and stores the colour for each pass, so there
-/// the draw stays. It stays on Intel's integrated GPUs under Vulkan too: on a UHD Graphics
-/// 620 the extra pass made the whole frame about 0.2 ms slower.
+/// the draw stays.
+const HAND_DEPTH_CLEARS_IN_A_PASS: bool = cfg!(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(target_os = "android"),
+    not(target_vendor = "apple"),
+));
+
+/// `HAND_DEPTH_CLEARS_IN_A_PASS` for this adapter: the draw stays on Intel's integrated GPUs
+/// under Vulkan too. On a UHD Graphics 620 the extra pass made the whole frame about 0.2 ms
+/// slower.
 fn hand_depth_clears_in_a_pass(info: &wgpu::AdapterInfo) -> bool {
-    cfg!(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        not(target_os = "android"),
-        not(target_vendor = "apple"),
-    )) && !intel_integrated_vulkan(info)
+    HAND_DEPTH_CLEARS_IN_A_PASS && !intel_integrated_vulkan(info)
 }
 
 /// Bounds the pixels the built-in hand vertex shader can reach. With positive clip W, a
