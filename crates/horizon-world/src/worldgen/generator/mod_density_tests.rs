@@ -515,9 +515,10 @@ fn a_panicking_mod_function_is_not_turned_into_an_error() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn only_reachable_mod_densities_prevent_surface_sharing() {
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     install();
-    let Some(root) = resources() else { return };
     let mut data = data(&root);
     let inputs = Arc::get_mut(&mut data).unwrap();
     inputs.densities.insert(
