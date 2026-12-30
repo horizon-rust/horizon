@@ -1,0 +1,186 @@
+//! Low Latency: the wait for the GPU and the display moved ahead of the input a frame reads.
+//!
+//! A frame applies the mouse, then the renderer waits for the frames before it: what it shows
+//! is older by that wait. [`Pacer`] watches how long frames wait and has the next one start
+//! that much later, before its input is read, so that it is ready just as the GPU gets to it.
+//! A small wait is left on purpose: with none the GPU would run dry, which costs frame rate.
+
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+/// The wait always left in a frame, on top of what the slow frames lately need.
+const MARGIN: f32 = 0.000_4;
+/// The longest a frame is held back.
+const MAX_DELAY: f32 = 0.05;
+/// How much of a wait longer than wanted is taken over per frame. A change of the delay
+/// shows in the waits a frame or two later, so taking all of it at once would swing.
+const APPROACH: f32 = 0.2;
+/// How fast the average wait follows.
+const FOLLOW: f32 = 0.1;
+/// What is kept of the reserve for slow frames from one frame to the next.
+const KEEP: f32 = 0.99;
+
+/// What `HORIZON_LOW_LATENCY` leaves on, for A/B runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// `0`: neither.
+    Off,
+    /// `wait`: frames are held back, and two may still be queued on the GPU.
+    Wait,
+    /// Unset: frames are held back and one is queued at most.
+    On,
+}
+
+/// Read once.
+pub fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("HORIZON_LOW_LATENCY").as_deref() {
+        Ok("0") => Mode::Off,
+        Ok("wait") => Mode::Wait,
+        _ => Mode::On,
+    })
+}
+
+/// How late a sleep may wake: Windows' high-resolution timer keeps to steps of half a
+/// millisecond, which made frames start unevenly.
+const SLEEP_LATE: Duration = Duration::from_micros(600);
+
+/// Waits `time`: asleep, then awake for the end a sleep would miss.
+pub fn hold(time: Duration) {
+    let started = Instant::now();
+    horizon_threads::sleep_high_res(time.saturating_sub(SLEEP_LATE));
+    while started.elapsed() < time {
+        std::hint::spin_loop();
+    }
+}
+
+/// Measures how old a frame's input is once the GPU has drawn it (`HORIZON_LATENCY=1`): the
+/// `input_age` of `horizon-ctl stats`. The display's own delay comes on top.
+pub struct Probe {
+    sender: Sender<f32>,
+    ages: Receiver<f32>,
+}
+
+impl Probe {
+    pub fn from_env(device: &wgpu::Device) -> Option<Self> {
+        if std::env::var("HORIZON_LATENCY").as_deref() != Ok("1") {
+            return None;
+        }
+        let (sender, ages) = channel();
+        let device = device.clone();
+        // wgpu runs callbacks only when polled: often enough to time them, until the game ends.
+        std::thread::Builder::new()
+            .name("latency probe".into())
+            .spawn(move || {
+                while device.poll(wgpu::PollType::Poll).is_ok() {
+                    horizon_threads::sleep_high_res(Duration::from_micros(200));
+                }
+            })
+            .ok()?;
+        Some(Self { sender, ages })
+    }
+
+    /// Times the frame in `encoder`, whose input was read at `input`.
+    pub fn frame(&self, encoder: &wgpu::CommandEncoder, input: Instant) {
+        let sender = self.sender.clone();
+        encoder.on_submitted_work_done(move || {
+            let _ = sender.send(input.elapsed().as_secs_f32() * 1000.0);
+        });
+    }
+
+    /// The ages in milliseconds measured since the last call.
+    pub fn take(&self) -> impl Iterator<Item = f32> {
+        self.ages.try_iter()
+    }
+}
+
+/// How long to hold back the next frame, from how long the ones before it waited.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pacer {
+    delay: f32,
+    average: f32,
+    /// How far below the average the shortest wait lately was: a frame that takes that much
+    /// longer to build still comes in time.
+    reserve: f32,
+}
+
+impl Pacer {
+    /// Takes in a drawn frame that waited `waited` for the GPU and the display after its input
+    /// was read, and returns how long to wait before the next frame's input is read.
+    pub fn frame(&mut self, waited: Duration) -> Duration {
+        let waited = waited.as_secs_f32().min(MAX_DELAY);
+        self.reserve = (self.reserve * KEEP).max(self.average - waited);
+        self.average += FOLLOW * (waited - self.average);
+        let over = waited - (MARGIN + self.reserve);
+        // Too little wait: the frame came late, so give all of it back at once.
+        let step = if over > 0.0 { over * APPROACH } else { over };
+        self.delay = (self.delay + step).clamp(0.0, MAX_DELAY);
+        Duration::from_secs_f32(self.delay)
+    }
+
+    /// Forgets the waits: the frames after a pause, a refused frame or a changed setting have
+    /// nothing to do with the ones before.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A GPU that takes `gpu` seconds a frame and a CPU that takes `cpu`, with one frame
+    /// queued at most. Returns the mean frame time and the mean age of the input when its
+    /// frame is done, over the last half of `frames`.
+    fn run(paced: bool, frames: usize, cpu: impl Fn(usize) -> f32, gpu: f32) -> (f32, f32) {
+        let mut pacer = Pacer::default();
+        let (mut now, mut done, mut delay) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let (mut started, mut age) = (0.0, 0.0);
+        for i in 0..frames {
+            if i == frames / 2 {
+                started = done;
+            }
+            now += delay;
+            let input = now;
+            now += cpu(i);
+            let waited = (done - now).max(0.0);
+            now += waited;
+            done = now + gpu;
+            if i >= frames / 2 {
+                age += done - input;
+            }
+            if paced {
+                delay = pacer.frame(Duration::from_secs_f32(waited)).as_secs_f32();
+            }
+        }
+        let counted = (frames - frames / 2) as f32;
+        ((done - started) / counted, age / counted)
+    }
+
+    #[test]
+    fn a_gpu_bound_game_reads_input_later_at_the_same_frame_rate() {
+        let (plain_time, plain_age) = run(false, 2000, |_| 0.002, 0.010);
+        let (time, age) = run(true, 2000, |_| 0.002, 0.010);
+        assert!(time < plain_time * 1.01, "{time} against {plain_time}");
+        // 2 ms of CPU and 10 ms of GPU work are the least there is; unpaced it is 20 ms.
+        assert!(plain_age > 0.0195, "{plain_age}");
+        assert!(age < 0.0135, "{age}");
+    }
+
+    #[test]
+    fn a_cpu_bound_game_is_never_held_back() {
+        let plain = run(false, 2000, |_| 0.008, 0.003);
+        assert_eq!(run(true, 2000, |_| 0.008, 0.003), plain);
+    }
+
+    #[test]
+    fn uneven_frames_keep_their_rate() {
+        // Every eighth frame takes three times as long, as one with chunk uploads does.
+        let cpu = |i: usize| if i % 8 == 0 { 0.006 } else { 0.002 };
+        let (plain_time, plain_age) = run(false, 4000, cpu, 0.010);
+        let (time, age) = run(true, 4000, cpu, 0.010);
+        assert!(time < plain_time * 1.03, "{time} against {plain_time}");
+        assert!(age < plain_age, "{age} against {plain_age}");
+    }
+}

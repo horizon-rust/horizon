@@ -1,6 +1,8 @@
 //! Frames in flight: the readbacks a submission starts, landing frames the submit thread
-//! submitted, keeping frames no swapchain paces at most two ahead of the GPU, and a
+//! submitted, keeping frames no swapchain paces one or two ahead of the GPU, and a
 //! screenshot's copy.
+
+use crate::low_latency::{self, Mode};
 
 use super::{Renderer, ScreenshotRequest, copy_frame, gpu_wait, submit};
 
@@ -97,8 +99,30 @@ impl Renderer {
     pub(super) fn unpaced(&self) -> bool {
         self.config.present_mode != wgpu::PresentMode::Fifo
     }
+    /// How long to wait before the next frame reads its input, after a frame that was drawn
+    /// (`drawn`) or not. Frame generation, splitscreen and video export pace their frames
+    /// themselves and keep two queued.
+    pub fn hold_next_frame(&mut self, drawn: bool) -> std::time::Duration {
+        let paced = drawn && !self.paced_elsewhere && !self.frame_gen.shown();
+        self.queue_one = paced && low_latency::mode() == Mode::On;
+        self.held = if !paced {
+            self.pacer.reset();
+            std::time::Duration::ZERO
+        } else if low_latency::mode() == Mode::Off {
+            std::time::Duration::ZERO
+        } else {
+            self.pacer.frame(self.last_wait)
+        };
+        self.held
+    }
+    /// The last frame's waits for the GPU and the display, before its input was read and after.
+    /// Only until `hold_next_frame` is asked about the frame after it.
+    pub fn waited(&self) -> std::time::Duration {
+        self.held + self.last_wait
+    }
     pub(super) fn wait_frames(&mut self) {
-        while self.in_flight.len() > 2 {
+        let most = if self.queue_one { 1 } else { 2 };
+        while self.in_flight.len() > most {
             let index = self.in_flight.pop_front();
             let _ = self.device.poll(wgpu::PollType::Wait {
                 submission_index: index,

@@ -127,6 +127,12 @@ HDR's light sources shine by the kind of light rather than its level (`mesher::h
 
 Which settings each page shows, their descriptions and costs are in `crates/horizon-client-render/src/graphics_ui.rs` (`rows`); `graphics_style.rs` holds its colours, sizes and controls.
 
+## Input latency
+
+A frame used to read the mouse and then wait for the GPU or the display, so its view was old by that wait. Now the wait comes first (`low_latency.rs`): from how long the last frames waited, the next one starts that much later, with a little to spare so that the GPU never runs dry. One frame is queued on the GPU at most, where it was two. A game held back by its CPU or by a frame rate limit waits for neither and is not delayed. Frame generation, splitscreen and video export pace their frames themselves.
+
+For A/B runs, `HORIZON_LOW_LATENCY=0` turns both off and `HORIZON_LOW_LATENCY=wait` keeps two frames queued. With `HORIZON_LATENCY=1`, `horizon-ctl stats` and `bench` report `input_age`: milliseconds from reading the mouse until the GPU has drawn that frame. The display's own delay comes on top.
+
 ## Player skins
 
 **3D Skin Layers** (Options → Skin Customization, `threeDSkinLayers` in `horizon-extras.txt`, off by
