@@ -63,6 +63,9 @@ impl Game<'_> {
     /// The old player goes (`handleRespawn`, `handleLogin`): after a respawn its attributes are
     /// kept for the next one; a login starts from nothing.
     pub(in crate::game) fn drop_remote_player(&mut self) {
+        // handleRespawn copies the effect intensities, but not the old portal process.
+        self.portals.client_inside = false;
+        self.portals.client_was_inside = false;
         let respawn = &mut self.portals.respawn_attributes;
         match (respawn.keep_modifiers.take(), self.player.as_ref()) {
             (Some(keep_modifiers), Some(old)) => {
