@@ -196,19 +196,12 @@ impl Game<'_> {
                     r.attachments.clear();
                     r.general_entities.clear();
                     r.viewed.clear();
-                    r.inventory_extra_slots.clear();
-                    r.inventory_extra_geometry_rev = r.inventory_extra_geometry_rev.wrapping_add(1);
+                    r.clear_extra_inventory();
                     // A new ClientPacketListener owns a fresh clock manager.
                     r.clocks.clear();
                     r.clock_game_time = 0;
                     self.world.game_time = 0;
-                    // ...and fresh chat state: its nextChatIndex is 0, so a
-                    // backend switch that logs in again without reconfiguring
-                    // counts its chat from 0 too.
-                    r.next_chat_index = 0;
-                    r.signatures = Default::default();
-                    r.chat_validators.clear();
-                    r.chat_sessions.clear();
+                    r.reset_chat_session();
                 }
                 // handleLogin makes a new MultiPlayerGameMode (carried index 0) and a
                 // new LocalPlayer (slot 0, no effects, riding nothing: the server
@@ -373,6 +366,17 @@ impl Game<'_> {
                     r.sequence = 0;
                 }
                 self.portals.respawn_attributes.respawn(p.keep & 1 != 0);
+                // The level being left, for `level_loading_screen`. A replay draws no
+                // loading screen, so there is none to ask about.
+                let left = self
+                    .remote
+                    .as_ref()
+                    .filter(|_| {
+                        dimension_changed
+                            && !self.replay.playing()
+                            && mod_api::__private::listened(mod_api::HookId::LevelLoadingScreen)
+                    })
+                    .map(|r| r.level.clone());
                 self.enter_respawn_level(&p, reason);
                 // handleRespawn adds the new LocalPlayer after what the kept
                 // level holds; a new level holds nothing yet.
@@ -390,6 +394,30 @@ impl Game<'_> {
                     };
                     r.level_load.set_transition_cause(cause);
                     r.ticked_before_player = before;
+                }
+                // A travel into a viewed level swaps worlds with no screen to ask about.
+                if let Some(left) = left
+                    && self
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| r.level_load.is_active())
+                {
+                    let cause = if died {
+                        DimensionTransitionCause::DeathRespawn
+                    } else {
+                        DimensionTransitionCause::Travel
+                    };
+                    let mut cancel = false;
+                    self.native_level_loading_screen(
+                        &left,
+                        &p.spawn.dimension,
+                        Self::dimension_transition_reason(reason),
+                        cause,
+                        &mut cancel,
+                    );
+                    if cancel && let Some(r) = self.remote.as_mut() {
+                        r.level_load.hide_screen();
+                    }
                 }
                 if dimension_changed {
                     // LevelExtractor.setLevel: a new level drops the highlights.
