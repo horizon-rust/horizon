@@ -69,6 +69,86 @@ fn bundled_horizon_strings_follow_the_language() {
 }
 
 #[test]
+fn commonwealth_english_uses_a_sparse_bundled_override() {
+    let us = Language::load(&[], "en_us");
+    assert_eq!(us.get("horizon.pvp.crosshair_colour"), Some("Color"));
+    assert_eq!(us.get("horizon.pvp.hitbox_colour"), Some("Hitbox color"));
+    assert_eq!(us.get("horizon.pvp.picker"), Some("Color picker"));
+    assert_eq!(
+        us.get("horizon.pvp.hit_colour.tooltip"),
+        Some("The color hurt mobs and players flash. Red at 30% is vanilla's.")
+    );
+    assert_eq!(
+        us.get("horizon.pvp.preset.about"),
+        Some(
+            "Turns on the armor and effects widgets, toggle sprint, lower fire, and the FPS counter and keystrokes mods if installed. Your settings for each stay."
+        )
+    );
+    let en = bundled("en_us");
+    assert!(bundled("en_gb").keys().all(|key| en.contains_key(key)));
+    assert_eq!(
+        us.get("horizon.screenshot.canceled"),
+        Some("Screenshot canceled")
+    );
+    for code in ["en_gb", "en_au", "en_nz", "en_ca"] {
+        let language = Language::load(&[], code);
+        assert_eq!(language.code, code);
+        assert_eq!(language.get("horizon.pvp.crosshair_colour"), Some("Colour"));
+        assert_eq!(
+            language.get("horizon.pvp.hitbox_colour"),
+            Some("Hitbox colour")
+        );
+        assert_eq!(language.get("horizon.pvp.picker"), Some("Colour picker"));
+        assert_eq!(
+            language.get("horizon.pvp.hit_colour.tooltip"),
+            Some("The colour hurt mobs and players flash. Red at 30% is vanilla's.")
+        );
+        assert_eq!(
+            language.get("horizon.pvp.preset.about"),
+            Some(
+                "Turns on the armour and effects widgets, toggle sprint, lower fire, and the FPS counter and keystrokes mods if installed. Your settings for each stay."
+            )
+        );
+        assert_eq!(
+            language.get("horizon.pvp.header.hitboxes"),
+            Some("Hitboxes")
+        );
+        assert_eq!(
+            language.get("horizon.screenshot.canceled"),
+            Some("Screenshot cancelled")
+        );
+        // Unchanged keys need no copy in the British file and still resolve.
+        assert!(!bundled("en_gb").contains_key("horizon.options.controller"));
+        assert_eq!(
+            language.get("horizon.options.controller"),
+            Some("Controller")
+        );
+    }
+    let unknown = Language::load(&[], "xx_xx");
+    assert_eq!(unknown.get("horizon.pvp.crosshair_colour"), Some("Color"));
+
+    // Only Horizon's bundled text is aliased: the selected locale still
+    // loads its own vanilla and resource-pack strings, at higher priority.
+    let pack = Mem(HashMap::from([
+        (
+            "assets/minecraft/lang/en_gb.json".into(),
+            br#"{"fixture.locale":"British"}"#.to_vec(),
+        ),
+        (
+            "assets/minecraft/lang/en_ca.json".into(),
+            br#"{"fixture.locale":"Canadian"}"#.to_vec(),
+        ),
+        (
+            "assets/horizon/lang/en_ca.json".into(),
+            br#"{"horizon.pvp.crosshair_colour":"Pack colour"}"#.to_vec(),
+        ),
+    ]));
+    let ca = Language::load(&[&pack], "en_ca");
+    assert_eq!(ca.get("fixture.locale"), Some("Canadian"));
+    assert_eq!(ca.get("horizon.pvp.crosshair_colour"), Some("Pack colour"));
+}
+
+#[test]
 fn a_lang_files_number_formats_load_as_string_formats() {
     // Expected from java.util.regex on Language.UNSUPPORTED_FORMAT_PATTERN, replaceAll("%$1s").
     let cases = [

@@ -39,13 +39,13 @@ class TableTests(unittest.TestCase):
                          "a lang file without a Crowdin language, or a Crowdin language without "
                          "a lang file, is an error: docs/translations.md")
         codes = {path.stem for path in crowdin_import.LANG.glob("*.json")} - {"en_us"}
-        self.assertEqual(codes, set(crowdin_import.LOCALES) | set(crowdin_import.NOT_IN_CROWDIN))
+        self.assertEqual(codes, set(crowdin_import.LOCALES) | set(crowdin_import.GAME_NOT_IN_CROWDIN))
 
     def test_a_lang_file_no_one_has_placed_complains(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             write(folder, "en_us.json", ENGLISH)
-            for code in crowdin_import.LOCALES | crowdin_import.NOT_IN_CROWDIN:
+            for code in crowdin_import.LOCALES | crowdin_import.GAME_NOT_IN_CROWDIN:
                 write(folder, f"{code}.json", {})
             write(folder, "xx_yy.json", {"horizon.a": "Manzana"})
             problems = crowdin_import.check(folder)
@@ -722,10 +722,14 @@ class SyncTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, lang, review, export = self.fixture(tmp)
             write(lang, "lmo.json", {"horizon.a": "Poma"})
+            british = write(lang, "en_gb.json", {"horizon.a": "Apple"})
+            before = british.read_bytes()
             folder = root / "stage"
             rows, hand_kept = crowdin_import.stage(lang, folder)
             self.assertEqual({row["code"] for row in rows}, {"es_es"})
-            self.assertEqual(hand_kept, ["lmo"])
+            self.assertEqual(hand_kept, ["en_gb", "lmo"])
+            self.assertFalse((folder / "en_GB.json").exists())
+            self.assertEqual(british.read_bytes(), before)
             self.assertTrue((folder / "es_ES.json").exists())
             self.assertEqual(list(json.loads((folder / "es_ES.json").read_text(encoding="utf-8"))),
                              list(ENGLISH))
@@ -789,6 +793,14 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(hand_kept, ["lmo"])
             staged = json.loads((root / "staged" / "fr_FR.json").read_text(encoding="utf-8"))
             self.assertEqual(list(staged), list(LAUNCHER_ENGLISH))
+
+    def test_game_only_british_catalog_is_not_exempt_in_launcher_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, lang, _, _, _ = self.fixture(tmp)
+            write(lang, "en_gb.json", LAUNCHER_ENGLISH)
+            with self.assertRaisesRegex(crowdin_import.InventoryError, "en_gb"):
+                crowdin_import.stage(lang, root / "staged", launcher=True)
+            self.assertFalse((root / "staged").exists())
 
     def test_every_launcher_file_has_a_crowdin_language_and_the_other_way_round(self):
         self.assertEqual(crowdin_import.check(crowdin_import.LAUNCHER_LANG, launcher=True), [])

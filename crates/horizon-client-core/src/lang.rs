@@ -96,6 +96,7 @@ fn bundled_code(code: &str) -> (&str, bool) {
         "de_at" => ("de_de", false),
         "de_ch" => ("de_de", true),
         "fr_ca" | "fr_ch" => ("fr_fr", false),
+        "en_au" | "en_nz" | "en_ca" => ("en_gb", false),
         "es_ar" | "es_cl" | "es_ec" | "es_mx" | "es_uy" | "es_ve" => ("es_es", false),
         code => (code, false),
     }
@@ -161,14 +162,14 @@ impl ResourceSource for Bundled {
         }
         let body = bundled!(
             "af_za", "ar_sa", "az_az", "ba_ru", "be_by", "bg_bg", "br_fr", "bs_ba", "ca_es",
-            "cs_cz", "cv_cu", "cy_gb", "da_dk", "de_de", "el_gr", "en_us", "eo_uy", "es_es",
-            "et_ee", "eu_es", "fa_ir", "fi_fi", "fil_ph", "fo_fo", "fr_fr", "fur_it", "fy_nl",
-            "ga_ie", "gd_gb", "gl_es", "haw_us", "he_il", "hi_in", "hr_hr", "hu_hu", "hy_am",
-            "id_id", "ig_ng", "is_is", "it_it", "ja_jp", "ka_ge", "kk_kz", "kn_in", "ko_kr",
-            "ky_kg", "la_la", "lb_lu", "li_li", "lmo", "lo_la", "lt_lt", "lv_lv", "mk_mk", "mn_mn",
-            "ms_my", "mt_mt", "nl_nl", "no_no", "oc_fr", "pl_pl", "pt_br", "pt_pt", "ro_ro",
-            "ru_ru", "sah_sah", "se_no", "sk_sk", "sl_si", "so_so", "sq_al", "sr_cs", "sr_sp",
-            "sv_se", "szl", "ta_in", "th_th", "tr_tr", "tt_ru", "uk_ua", "ur_pk", "uz_uz",
+            "cs_cz", "cv_cu", "cy_gb", "da_dk", "de_de", "el_gr", "en_gb", "en_us", "eo_uy",
+            "es_es", "et_ee", "eu_es", "fa_ir", "fi_fi", "fil_ph", "fo_fo", "fr_fr", "fur_it",
+            "fy_nl", "ga_ie", "gd_gb", "gl_es", "haw_us", "he_il", "hi_in", "hr_hr", "hu_hu",
+            "hy_am", "id_id", "ig_ng", "is_is", "it_it", "ja_jp", "ka_ge", "kk_kz", "kn_in",
+            "ko_kr", "ky_kg", "la_la", "lb_lu", "li_li", "lmo", "lo_la", "lt_lt", "lv_lv", "mk_mk",
+            "mn_mn", "ms_my", "mt_mt", "nl_nl", "no_no", "oc_fr", "pl_pl", "pt_br", "pt_pt",
+            "ro_ro", "ru_ru", "sah_sah", "se_no", "sk_sk", "sl_si", "so_so", "sq_al", "sr_cs",
+            "sr_sp", "sv_se", "szl", "ta_in", "th_th", "tr_tr", "tt_ru", "uk_ua", "ur_pk", "uz_uz",
             "vec_it", "vi_vn", "yi_de", "yo_ng", "zh_cn", "zh_tw",
         );
         if swiss {

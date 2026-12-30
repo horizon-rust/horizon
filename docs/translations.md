@@ -61,10 +61,12 @@ What the project does not check, the import does:
   dropped or invented is dropped and reported the same way a broken `%s` field is.
 - **Control characters.** A translation that carries a control character is dropped and reported: a line break is
   fine, a tab or a bidi embedding, override or isolate control only where its English text has one.
-- **Project-only locales.** Pirate English (`en-PT`) and Traditional Chinese (`zh-TW`) are enabled in Crowdin
-  but have no local game or launcher catalog yet. The importer skips their files in both downloads; their
-  translations and approvals stay in Crowdin until those catalogs exist. Never treat them as European
-  Portuguese (`pt-PT`) or Simplified Chinese (`zh-CN`). Other unknown locales still fail the import.
+- **Project-only locales.** Pirate English (`en-PT`) is enabled in Crowdin but has no local game or launcher
+  catalog yet, so both downloads skip it. The game imports Traditional Chinese (`zh-TW`) into `zh_tw`
+  and Serbian Latin (`sr-CS`) into `sr_cs`; the launcher skips these two because it has no corresponding
+  catalogs. Their translations and approvals stay in Crowdin for the skipped scope. Never treat Pirate English
+  as European Portuguese (`pt-PT`), Traditional Chinese as Simplified Chinese (`zh-CN`), or Serbian Latin
+  as Serbian Cyrillic (`sr-SP`). Other unknown locales still fail the import.
 - **Broken exports.** An export file that names no language the table knows, or a second file for the same
   language, in either download fails the run before anything is written, and so does an export that is not a flat
   map of key to text, repeats a key, is larger than 4 MiB (no more is read) or holds a string longer than 4,096
@@ -125,7 +127,13 @@ back unless every changed string is in the export this run's proofreaders approv
 waiting for a Team member, exactly as before.
 
 Not in Crowdin, and still hand-edited: `lmo` and `szl` (Lombard and Silesian) in both catalogs —
-Crowdin has no such languages. The launcher's language list is still fixed in code
+Crowdin has no such languages. The game also keeps a sparse `en_gb.json` in the repository by
+choice: `en_us.json` is the US English source, and the British file overrides only spelling
+variants. `en_au`, `en_nz` and `en_ca` use this same bundled override without changing their
+vanilla/resource-pack locale. Keep keys stable and add or update the British override when
+new US English text requires a different spelling. Do not enable `en-GB` as a Crowdin target
+without coordinating a future change to the importer; the launcher has no British override.
+The launcher's language list is still fixed in code
 (`Language::ALL` in `launcher/src/i18n.rs`); Crowdin carries every code in it except those two,
 plus `zu` (Zulu), which only the launcher has.
 
@@ -151,7 +159,7 @@ get in and where a single wrong string is still reported.
    records the checked entries as reviewed. **The same wording has to be entered in Crowdin as well** (as a
    translation, approved by a proofreader): the sync writes the game's text from the project, so a change that only
    exists in the repository is replaced by the project's text at the next run. The repository-only path stays for
-   what Crowdin does not carry — `lmo` and `szl`, in the game and launcher catalogs alike:
+   repository-only catalogs — `lmo` and `szl` in both scopes, and `en_gb` in the game only:
 
    ```sh
    python3 tools/lang_coverage.py --lang fr_fr --mark-reviewed horizon.options.foo horizon.options.bar
