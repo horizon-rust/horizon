@@ -2060,6 +2060,11 @@ fn run(
 /// One still-open bundle packet: wire id, raw frame bytes and the decoded value.
 type BundleEntry = (i32, Vec<u8>, play::Clientbound, Option<u64>);
 
+/// Tests' stand-in for a listener in [`arrival_time`]: their mods are installed for one thread,
+/// which the network thread is not.
+#[cfg(feature = "test-arrival-listener")]
+pub static TEST_LISTENER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The time now on the clock `ClientPacket::received_nanos` reads (nanoseconds of this
 /// process's monotonic clock from an origin of its own), or None, reading no clock, while no
 /// mod listens to a play packet.
@@ -2068,6 +2073,8 @@ fn arrival_time() -> Option<u64> {
     static ORIGIN: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
     let heard = mod_api::__private::listened(mod_api::HookId::ClientPacket)
         || mod_api::__private::listened(mod_api::HookId::ClientPacketBody);
+    #[cfg(feature = "test-arrival-listener")]
+    let heard = heard || TEST_LISTENER.load(Ordering::Relaxed);
     heard.then(|| {
         // The origin first, so that no time is before it.
         let origin = *ORIGIN;
