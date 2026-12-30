@@ -1,7 +1,8 @@
 use super::*;
+use mod_api::ClientEntityLeaveReason;
 
 impl Game<'_> {
-    pub(super) fn apply_add_entity_packet(&mut self, p: &play::AddEntity) -> Result<()> {
+    pub(super) fn apply_add_entity_packet(&mut self, p: &play::AddEntity) {
         let kind = self
             .remote
             .as_ref()
@@ -31,7 +32,7 @@ impl Game<'_> {
                 "Server attempted to add player prior to sending player info (Player id {})",
                 horizon_protocol::crypto::uuid_string(p.uuid)
             );
-            return Ok(());
+            return;
         }
         // EntityLookup.add: an entity whose UUID another one holds never gets its id,
         // so no later packet finds it (SetPassengers seats the others without it).
@@ -49,15 +50,18 @@ impl Game<'_> {
                 p.id
             );
             if self.tracks_remote_entity(p.id) {
-                return self.apply_packet_body(C::RemoveEntities(play::RemoveEntities {
-                    ids: vec![p.id],
-                }));
+                let reason = ClientEntityLeaveReason::Replaced;
+                self.tell_client_entities_leave(&[p.id], reason);
+                self.drop_remote_entities(&[p.id]);
             }
-            return Ok(());
+            return;
         }
+        // ClientLevel.addEntity removes the entity that had the id.
+        self.tell_client_entities_leave(&[p.id], ClientEntityLeaveReason::Replaced);
         self.audio.remove_sound_entity(p.id as u32);
         let rotation = [p.yaw, p.pitch, p.head_yaw].map(horizon_protocol::buf::unpack_degrees);
         if let Some(r) = self.remote.as_mut() {
+            r.entity_mirror.apply(&C::AddEntity(p.clone()));
             // ClientLevel.addEntity: an id it holds already is removed
             // and added again, after the player.
             r.ticked_before_player.remove(&(p.id as u32));
@@ -146,24 +150,11 @@ impl Game<'_> {
         self.move_remote_text_display(p.id, Some(p.position), turned);
         self.move_remote_interaction(p.id, p.position);
         self.entity_initialization.constructing_kind = previous_kind;
-        Ok(())
     }
 
     pub(super) fn apply_remove_entities_packet(&mut self, p: &play::RemoveEntities) {
-        for &id in &p.ids {
-            // ClientLevel.removeEntity: ClientDebugSubscriber.dropEntity.
-            self.debug_subscriber.drop_entity(id);
-            self.forget_remote_entity_construction(id);
-            if let Some(r) = self.remote.as_mut() {
-                if let Some(uuid) = r.level_players.remove(&id) {
-                    r.attachments.remove(&Holder::Player(uuid));
-                }
-                r.level_player_names.remove(&id);
-                r.level_player_textures.remove(&id);
-                r.attachments.remove(&Holder::Entity(id as u32));
-            }
-        }
-        self.remove_entities(&p.ids);
+        self.tell_client_entities_leave(&p.ids, ClientEntityLeaveReason::Removed);
+        self.drop_remote_entities(&p.ids);
     }
 
     pub(super) fn apply_move_entity_packet(&mut self, m: &play::MoveEntity) {

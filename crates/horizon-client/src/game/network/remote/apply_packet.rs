@@ -26,7 +26,11 @@ fn drop_long_properties(entries: &mut [horizon_protocol::packets::play::PlayerIn
 impl Game<'_> {
     pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
         self.observe_client_packet(&packet);
-        if let Some(r) = self.remote.as_mut() {
+        // An entity's row starts and ends where the packet puts in or drops the entity itself: a
+        // mod told that one leaves (`client_entity_leave`) still reads the old row.
+        if !matches!(packet, C::AddEntity(_) | C::RemoveEntities(_))
+            && let Some(r) = self.remote.as_mut()
+        {
             r.entity_mirror.apply(&packet);
         }
         match packet {
@@ -266,7 +270,7 @@ impl Game<'_> {
             C::StopSound(p) => self
                 .audio
                 .stop_sounds(p.sound.as_deref(), p.source.map(|s| s as usize)),
-            C::AddEntity(p) => self.apply_add_entity_packet(&p)?,
+            C::AddEntity(p) => self.apply_add_entity_packet(&p),
             C::RemoveEntities(p) => self.apply_remove_entities_packet(&p),
             C::MoveEntityPos(play::MoveEntityPos(m))
             | C::MoveEntityPosRot(play::MoveEntityPosRot(m))

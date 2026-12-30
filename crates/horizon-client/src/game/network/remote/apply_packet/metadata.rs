@@ -1,4 +1,5 @@
 use super::*;
+use mod_api::ClientEntityLeaveReason;
 
 impl Game<'_> {
     pub(super) fn apply_set_entity_data_packet(&mut self, p: &play::SetEntityData) {
@@ -500,9 +501,10 @@ impl Game<'_> {
                 super::super::super::pickups::Taken::Arrow(Box::new(shot)),
                 collector,
             );
-        } else if let Some(i) = self.tridents.iter().position(|t| t.id == p.item as u32) {
+        } else if let Some(trident) =
+            (self.tridents.iter().find(|t| t.id == p.item as u32)).cloned()
+        {
             // So does a trident: a server's client keeps them apart.
-            let trident = self.tridents.remove(i);
             self.add_pickup(
                 super::super::super::pickups::Taken::Trident(Box::new(trident)),
                 collector,
@@ -520,6 +522,7 @@ impl Game<'_> {
             });
         // An orb stays: the server may still hold merged ones in it.
         if !orb && rest.is_none() {
+            self.tell_client_entities_leave(&[p.item], ClientEntityLeaveReason::Removed);
             self.remove_entity(p.item);
         }
     }
