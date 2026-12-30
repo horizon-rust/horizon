@@ -2735,7 +2735,7 @@ impl Game<'_> {
                 for z in (at.z - 0.125).floor() as i32..=(at.z + 0.125).floor() as i32 {
                     if let Some(column) = horizon_client::motion::bubble_column_at(
                         &self.world,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         self.res.facts(),
                         self.collision,
                         horizon_core::position::BlockPos::new(x, y, z),
@@ -3630,7 +3630,7 @@ mod tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry.clone();
             let mut lift = registry
                 .state(registry.default_state("minecraft:bubble_column").unwrap())
                 .unwrap()
