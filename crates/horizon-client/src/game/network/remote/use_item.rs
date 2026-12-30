@@ -76,15 +76,20 @@ impl Game<'_> {
                     if let Some(r) = g.remote.as_mut() {
                         r.placing = None;
                     }
-                    return g.with_hand(hand, |g| g.start_eating(&info));
+                    // BlockItem.useOn then runs Item.use for a consumable, which CONSUMEs.
+                    return if g.with_hand(hand, |g| g.start_eating(&info)) {
+                        Used::Consume
+                    } else {
+                        Used::Fail
+                    };
                 };
                 g.predict_held_block(hand, held, &placed, seq);
                 if g.use_duration(held) <= 0 {
                     g.with_hand(hand, |g| g.apply_after_use_components(held));
                 }
-                true
+                Used::Success
             });
-            return done(placed, Used::Fail);
+            return placed;
         }
         // a mod's item used over time starts here too, as the server starts it.
         if self.with_hand(hand, |g| g.start_mod_use(held)) {

@@ -571,6 +571,11 @@ impl Game<'_> {
                 "minecraft:crossbow" => loaded || self.get_projectile(held).is_some(),
                 "minecraft:trident" => self.use_trident(held),
                 "minecraft:ender_eye" => !self.aims_at_end_portal_frame(),
+                // InstrumentItem.use plays and cools down, the other use going on.
+                "minecraft:goat_horn" => {
+                    self.remote_use_instrument(held);
+                    true
+                }
                 _ => true,
             };
         }

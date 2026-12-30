@@ -2408,6 +2408,10 @@ pub(super) mod tests {
             trident.damage = 249;
             game.inventory[3] = Some(trident);
             assert_eq!(game.send_use_item(false), Ok(InteractionResult::Fail));
+            // InstrumentItem.use: the horn sounds and cools down, though the shield is up.
+            game.inventory[3] = Some(ItemStack::new("minecraft:goat_horn", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Consume));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
             // EnderEyeItem.use PASSes on an End portal frame.
             let frame = game.pack.assets.registry;
             let frame = frame.default_state("minecraft:end_portal_frame").unwrap();
