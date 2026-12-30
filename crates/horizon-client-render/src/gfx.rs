@@ -506,15 +506,19 @@ fn tiled_solid_gpu(info: &wgpu::AdapterInfo) -> bool {
     info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple")
 }
 
+/// Whether the adapter is one of Intel's integrated GPUs under Vulkan.
+fn intel_integrated_vulkan(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Vulkan
+        && info.vendor == 0x8086
+        && info.device_type == wgpu::DeviceType::IntegratedGpu
+}
+
 /// Whether solid terrain draws in two passes, opaque quads through a shader that never
 /// discards and then the cutout ones: on Apple's tiled GPUs, and on Intel's integrated GPUs
 /// under Vulkan. There the pixels, not the second pass's draws, are the dear part: on a UHD
 /// Graphics 620 a fixed scene took 15 to 25% less GPU time.
 fn splits_solid(info: &wgpu::AdapterInfo) -> bool {
-    let intel_integrated = info.backend == wgpu::Backend::Vulkan
-        && info.vendor == 0x8086
-        && info.device_type == wgpu::DeviceType::IntegratedGpu;
-    tiled_solid_gpu(info) || intel_integrated
+    tiled_solid_gpu(info) || intel_integrated_vulkan(info)
 }
 
 /// The vertices flat draws bind for a call's page key: a page of the section arena, or of
@@ -2106,12 +2110,15 @@ impl AnimatedTickCache {
 /// Whether `hand_in_world` clears the depth with a render pass of the hand's own instead of
 /// drawing in the world pass. A desktop GPU clears a depth attachment for next to nothing.
 /// A tile-based GPU (phones, Apple) loads and stores the colour for each pass, so there
-/// the draw stays.
-const HAND_DEPTH_CLEARS_IN_A_PASS: bool = cfg!(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    not(target_os = "android"),
-    not(target_vendor = "apple"),
-));
+/// the draw stays. It stays on Intel's integrated GPUs under Vulkan too: on a UHD Graphics
+/// 620 the extra pass made the whole frame about 0.2 ms slower.
+fn hand_depth_clears_in_a_pass(info: &wgpu::AdapterInfo) -> bool {
+    cfg!(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_os = "android"),
+        not(target_vendor = "apple"),
+    )) && !intel_integrated_vulkan(info)
+}
 
 /// Bounds the pixels the built-in hand vertex shader can reach. With positive clip W, a
 /// triangle (including any part clipped at the sides) stays inside its projected vertices.
@@ -2394,7 +2401,7 @@ pub struct Renderer {
     dark_disc_after_solid: wgpu::RenderPipeline,
     /// Clears the world pass's depth to the far plane so the first-person hand draws in the
     /// same pass (`hand_in_world`), where a pass of its own would cost more
-    /// (`HAND_DEPTH_CLEARS_IN_A_PASS`).
+    /// (`hand_depth_clears_in_a_pass`).
     depth_reset: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     lines_secondary: wgpu::RenderPipeline,
@@ -11552,7 +11559,7 @@ impl Renderer {
         }
         // The hand draws right after the world, into its targets and over a reset depth, when
         // nothing runs between them (a scaled world's post pass, HDR's world copy, a native
-        // mod's `world_drawn`, a pack's outline chain). `HAND_DEPTH_CLEARS_IN_A_PASS` says how the
+        // mod's `world_drawn`, a pack's outline chain). `hand_depth_clears_in_a_pass` says how the
         // depth is reset.
         let hand_in_world = (frame.hand.len() / 4) > 0
             && !pack_draws_hand
@@ -13307,7 +13314,7 @@ impl Renderer {
                     world_primitives::STAGES - 1,
                 );
             }
-            if hand_in_world && HAND_DEPTH_CLEARS_IN_A_PASS {
+            if hand_in_world && hand_depth_clears_in_a_pass(&self.info) {
                 // The attachment's clear leaves the depth the reset below would write,
                 // without filling every pixel.
                 drop(pass);

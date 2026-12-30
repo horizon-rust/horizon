@@ -335,6 +335,29 @@ fn solid_terrain_splits_on_apple_and_intel_integrated_gpus() {
     assert!(!splits(gpu(discrete, vulkan, 0x10de, "GeForce RTX 4060")));
 }
 
+/// The hand's depth clears in a pass of its own on x86 desktops, except on Intel's integrated
+/// GPUs under Vulkan, where the extra pass was measured to cost more than the draw.
+#[test]
+fn hand_depth_clears_in_a_pass_except_on_intel_integrated_vulkan() {
+    use wgpu::{Backend, DeviceType};
+    let clears = |kind, backend, vendor| {
+        let mut info = adapter(kind);
+        (info.backend, info.vendor) = (backend, vendor);
+        super::hand_depth_clears_in_a_pass(&info)
+    };
+    let (shared, discrete) = (DeviceType::IntegratedGpu, DeviceType::DiscreteGpu);
+    assert!(!clears(shared, Backend::Vulkan, 0x8086));
+    let desktop = cfg!(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        not(target_os = "android"),
+        not(target_vendor = "apple"),
+    ));
+    assert_eq!(clears(shared, Backend::Dx12, 0x8086), desktop);
+    assert_eq!(clears(discrete, Backend::Vulkan, 0x8086), desktop);
+    assert_eq!(clears(shared, Backend::Vulkan, 0x1002), desktop);
+    assert_eq!(clears(discrete, Backend::Vulkan, 0x10de), desktop);
+}
+
 /// GPU culling is offered where the device draws counts the GPU wrote and runs compute
 /// shaders with storage buffers enough, outside OpenGL, where vanilla frames
 /// are never drawn flat, and never
