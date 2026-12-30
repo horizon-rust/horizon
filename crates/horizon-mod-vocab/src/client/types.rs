@@ -179,7 +179,7 @@ pub struct ClientPacket {
     /// of the game's monotonic clock from an origin of its own, so only differences mean
     /// anything. None for a packet on its way to the server (`client_packet_send`), and for
     /// one that was not read off a connection (a replay's).
-    #[wire(since = 9, absent = None)]
+    #[wire(since = 10, absent = None)]
     pub received_nanos: Option<u64>,
 }
 
