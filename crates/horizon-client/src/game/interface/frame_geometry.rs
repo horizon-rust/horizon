@@ -473,8 +473,7 @@ impl Game<'_> {
                 ),
                 _ if spinning => ItemPose::SpinAttack,
                 // ItemInHandRenderer: a STAB swing of this hand jabs.
-                _ if self
-                    .swing
+                _ if drawn
                     .current
                     .is_some_and(|c| c.hand == hand && c.animation.kind == 2) =>
                 {

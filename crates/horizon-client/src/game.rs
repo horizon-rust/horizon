@@ -7174,6 +7174,7 @@ impl Game<'_> {
         horizon_threads::release_everywhere();
     }
     fn finish_close_world(&mut self) -> Result<()> {
+        self.drawn_swing = Default::default();
         self.ambience.clear(&mut self.audio);
         // updateLevelInEngines(null): every sound stops; the music manager
         // lets go of its track.

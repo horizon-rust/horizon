@@ -27,8 +27,9 @@ impl Game<'_> {
         animation: horizon_client::first_person::SwingAnimation,
         vanilla: i32,
     ) {
-        // A LAN host swinging for a guest draws nothing of its own.
-        if self.lan_acting_uuid.is_some()
+        // Only the window draws a hand: not a server, nor a LAN host swinging for a guest.
+        if !self.native_window()
+            || self.lan_acting_uuid.is_some()
             || !mod_api::__private::listened(mod_api::HookId::FirstPersonSwingDuration)
         {
             return;
