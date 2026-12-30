@@ -35,6 +35,47 @@ impl PartRegistrar {
             }
         }
     }
+
+    /// Refuses a topology binding to a mod generator that has not opted into the coordinate
+    /// callbacks. Vanilla generators are checked by the level opener in the later integration.
+    pub(crate) fn refuse_incompatible_topology_generators(&mut self) {
+        let mut refusals = Vec::new();
+        for (level, topology) in &self.dimension_topologies {
+            let generator = self
+                .dimensions
+                .iter()
+                .find(|dimension| *dimension.id == *level)
+                .map(|dimension| dimension.settings.generator.clone())
+                .or_else(|| {
+                    self.level_generators
+                        .iter()
+                        .find(|(vanilla, _, _)| **vanilla == **level)
+                        .map(|(_, generator, _)| generator.to_string())
+                });
+            let Some(generator) = generator else {
+                continue;
+            };
+            if generator == mod_vocab::__private::NOISE_GENERATOR
+                || generator == mod_vocab::FLAT_GENERATOR
+            {
+                continue;
+            }
+            let Some(info) = self
+                .chunk_generators
+                .iter()
+                .find(|registered| *registered.id == *generator)
+            else {
+                continue;
+            };
+            if !info.generator.supports_topology() {
+                refusals.push(format!(
+                    "{} bound chunk topology {topology} to {level}, but generator {generator} does not support coordinate topologies",
+                    self.mod_id
+                ));
+            }
+        }
+        self.refused.extend(refusals);
+    }
 }
 
 impl DimensionsRegistrar for PartRegistrar {

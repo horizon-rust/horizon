@@ -18,9 +18,19 @@ fn map_entity(pos: [f64; 3], map: impl Fn(BlockPos) -> BlockPos) -> [f64; 3] {
     );
     let mapped = map(block);
     [
-        f64::from(mapped.x) + pos[0] - f64::from(block.x),
-        f64::from(mapped.y) + pos[1] - f64::from(block.y),
-        f64::from(mapped.z) + pos[2] - f64::from(block.z),
+        pos[0] + (f64::from(mapped.x) - f64::from(block.x)),
+        pos[1] + (f64::from(mapped.y) - f64::from(block.y)),
+        pos[2] + (f64::from(mapped.z) - f64::from(block.z)),
+    ]
+}
+
+fn move_entity_to_image(pos: [f64; 3], image: ChunkPos) -> [f64; 3] {
+    let x = pos[0].floor() as i32;
+    let z = pos[2].floor() as i32;
+    [
+        pos[0] + f64::from(image.x.wrapping_sub(x >> 4).wrapping_shl(4)),
+        pos[1],
+        pos[2] + f64::from(image.z.wrapping_sub(z >> 4).wrapping_shl(4)),
     ]
 }
 
@@ -88,7 +98,8 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
         )
     }
 
-    /// The stored block corresponding to logical block `pos` for the requested image.
+    /// The stored block corresponding to logical block `pos` in logical chunk `image`.
+    /// The default ignores `image` because `pos` already carries its owning logical chunk.
     fn stored_block_for(&self, pos: BlockPos, _image: ChunkPos) -> BlockPos {
         self.stored_block(pos)
     }
@@ -120,12 +131,15 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
         map_entity(pos, |block| self.logical_block(block))
     }
 
-    /// The logical block represented by stored block `pos` for the requested image.
+    /// The logical block represented by stored block `pos` in logical chunk `image`.
+    /// The default applies [`Self::logical_block`] first, then places its local X/Z
+    /// coordinates in `image`; transformed Y and other axes are preserved.
     fn logical_block_for(&self, pos: BlockPos, image: ChunkPos) -> BlockPos {
+        let logical = self.logical_block(pos);
         BlockPos::new(
-            image.x.wrapping_shl(4) | (pos.x & 15),
-            pos.y,
-            image.z.wrapping_shl(4) | (pos.z & 15),
+            image.x.wrapping_shl(4) | (logical.x & 15),
+            logical.y,
+            image.z.wrapping_shl(4) | (logical.z & 15),
         )
     }
 
@@ -135,8 +149,10 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
     }
 
     /// Map an absolute stored entity coordinate into the requested logical image.
+    /// The default preserves the continuous inverse supplied by [`Self::logical_entity`]
+    /// and then moves its X/Z into `image`.
     fn logical_entity_for(&self, pos: [f64; 3], image: ChunkPos) -> [f64; 3] {
-        map_entity(pos, |block| self.logical_block_for(block, image))
+        move_entity_to_image(self.logical_entity(pos), image)
     }
 
     /// Transform a block state from logical to stored orientation.
@@ -492,6 +508,92 @@ mod tests {
         fn logical_block(&self, pos: BlockPos) -> BlockPos {
             self.stored_block(pos)
         }
+
+        fn stored_entity(&self, pos: [f64; 3]) -> [f64; 3] {
+            [pos[0], -pos[1], pos[2]]
+        }
+
+        fn logical_entity(&self, pos: [f64; 3]) -> [f64; 3] {
+            self.stored_entity(pos)
+        }
+    }
+
+    #[derive(Debug)]
+    struct FlipXZ;
+
+    impl ChunkTopology for FlipXZ {
+        fn stored_chunk(&self, pos: ChunkPos) -> ChunkPos {
+            pos
+        }
+
+        fn compatibility_key(&self) -> String {
+            "test:flip-xz".into()
+        }
+
+        fn stored_block(&self, pos: BlockPos) -> BlockPos {
+            BlockPos::new(
+                pos.x.wrapping_neg().wrapping_sub(1),
+                pos.y,
+                pos.z.wrapping_neg().wrapping_sub(1),
+            )
+        }
+
+        fn logical_block(&self, pos: BlockPos) -> BlockPos {
+            self.stored_block(pos)
+        }
+
+        fn stored_entity(&self, pos: [f64; 3]) -> [f64; 3] {
+            [-pos[0], pos[1], -pos[2]]
+        }
+
+        fn logical_entity(&self, pos: [f64; 3]) -> [f64; 3] {
+            self.stored_entity(pos)
+        }
+
+        fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+            [rotation[0] + 180.0, rotation[1]]
+        }
+
+        fn logical_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+            [rotation[0] - 180.0, rotation[1]]
+        }
+    }
+
+    #[derive(Debug)]
+    struct QuarterTurn;
+
+    impl ChunkTopology for QuarterTurn {
+        fn stored_chunk(&self, pos: ChunkPos) -> ChunkPos {
+            pos
+        }
+
+        fn compatibility_key(&self) -> String {
+            "test:quarter-turn".into()
+        }
+
+        fn stored_block(&self, pos: BlockPos) -> BlockPos {
+            BlockPos::new(pos.z & 15, pos.y, 15 - (pos.x & 15))
+        }
+
+        fn logical_block(&self, pos: BlockPos) -> BlockPos {
+            BlockPos::new(15 - (pos.z & 15), pos.y, pos.x & 15)
+        }
+
+        fn stored_entity(&self, pos: [f64; 3]) -> [f64; 3] {
+            [pos[2], pos[1], 15.0 - pos[0]]
+        }
+
+        fn logical_entity(&self, pos: [f64; 3]) -> [f64; 3] {
+            [15.0 - pos[2], pos[1], pos[0]]
+        }
+
+        fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+            [rotation[0] + 90.0, rotation[1]]
+        }
+
+        fn logical_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
+            [rotation[0] - 90.0, rotation[1]]
+        }
     }
 
     #[derive(Debug)]
@@ -527,6 +629,47 @@ mod tests {
             topology.logical_entity([1.25, -2.5, -0.75]),
             [1.25, 2.5, -0.75]
         );
+    }
+
+    #[test]
+    fn identity_entity_mapping_keeps_boundary_coordinates_in_their_chunk() {
+        let topology = LevelTopology::new(Some(Arc::new(Identity)));
+        let x = f64::from_bits(16.0_f64.to_bits() - 1);
+        assert_eq!(topology.entity([x, 0.25, 0.25]), [x, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn reflected_y_maps_blocks_and_entity_images_with_non_half_offsets() {
+        let topology = LevelTopology::new(Some(Arc::new(FlipY)));
+        assert_eq!(topology.block(1, 2, -1), (1, -3, -1));
+        assert_eq!(topology.entity([1.25, 2.25, -0.75]), [1.25, -2.25, -0.75]);
+        assert_eq!(
+            topology.logical_entity([1.25, -2.25, -0.75]),
+            [1.25, 2.25, -0.75]
+        );
+        assert_eq!(topology.logical_block_for(1, -3, 1, (0, 0)), (1, 2, 1));
+        assert_eq!(
+            topology.logical_entity_for([1.25, -2.25, 1.25], (0, 0)),
+            [1.25, 2.25, 1.25]
+        );
+    }
+
+    #[test]
+    fn xz_reflection_transforms_blocks_entities_and_rotation() {
+        let topology = LevelTopology::new(Some(Arc::new(FlipXZ)));
+        assert_eq!(topology.block(1, 2, -2), (-2, 2, 1));
+        assert_eq!(topology.entity([1.25, 2.5, -2.25]), [-1.25, 2.5, 2.25]);
+        assert_eq!(topology.stored_rotation([10.0, 20.0]), [190.0, 20.0]);
+        assert_eq!(topology.logical_rotation([190.0, 20.0]), [10.0, 20.0]);
+    }
+
+    #[test]
+    fn seam_rotation_transforms_blocks_entities_and_rotation() {
+        let topology = LevelTopology::new(Some(Arc::new(QuarterTurn)));
+        assert_eq!(topology.block(1, 2, 3), (3, 2, 14));
+        assert_eq!(topology.entity([1.25, 2.25, 3.5]), [3.5, 2.25, 13.75]);
+        assert_eq!(topology.stored_rotation([10.0, 20.0]), [100.0, 20.0]);
+        assert_eq!(topology.logical_rotation([100.0, 20.0]), [10.0, 20.0]);
     }
 
     #[test]

@@ -165,6 +165,11 @@ pub trait ModChunkGenerator: Send + Sync {
     fn create_biomes(&self, chunk: &mut dyn ChunkBiomes) {
         let _ = chunk;
     }
+    /// Whether this generator implements logical/stored coordinate callbacks and can run in a
+    /// level with a registered coordinate topology. Old generators default to refusing it.
+    fn supports_topology(&self) -> bool {
+        false
+    }
     /// The vanilla stages the registered or configured generator requested.
     fn vanilla_stages(&self) -> VanillaStages {
         VanillaStages::default()

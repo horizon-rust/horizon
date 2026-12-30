@@ -270,6 +270,7 @@ pub(crate) fn register_all(
     }
     registrar.expand_block_entity_parts();
     registrar.refuse_unknown_generators_and_biome_sources();
+    registrar.refuse_incompatible_topology_generators();
     registrar
 }
 

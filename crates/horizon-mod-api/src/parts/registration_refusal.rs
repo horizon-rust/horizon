@@ -140,6 +140,13 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    struct UnsupportedGenerator;
+    #[cfg(not(target_arch = "wasm32"))]
+    impl crate::ChunkGenerator for UnsupportedGenerator {
+        fn build_terrain(&self, _: &mut dyn crate::ChunkAccess) {}
+    }
+
     struct Refuses;
     impl crate::BiomeMapperType for Refuses {
         fn decode(&self, _: &str) -> Result<std::sync::Arc<dyn crate::BiomeMapper>, String> {
@@ -234,6 +241,38 @@ mod tests {
         assert_eq!(registrar.dimension_topologies.len(), 2);
         assert_eq!(registrar.dimension_topologies[0].0.as_ref(), "minecraft:overworld");
         assert_eq!(registrar.dimension_topologies[1].0.as_ref(), "mods:pocket");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct IncompatibleTopology;
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Hooks for IncompatibleTopology {
+        fn subscribed(&self) -> &'static [Option<crate::HookId>] {
+            &[]
+        }
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.register_chunk_generator("generator", UnsupportedGenerator);
+            r.register_dimension(
+                "pocket",
+                crate::DimensionSettings {
+                    generator: "mods:generator".into(),
+                    ..Default::default()
+                },
+            );
+            r.register_chunk_topology("identity", IdentityTopology);
+            r.bind_dimension_topology("pocket", "identity");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn topology_binding_refuses_generators_without_coordinate_support() {
+        let mods = [ModEntry::new("mods", Box::new(IncompatibleTopology))];
+        let registrar = super::super::register_all(&mods, |_| true);
+        assert!(registrar
+            .refused
+            .iter()
+            .any(|refusal| refusal.contains("does not support coordinate topologies")));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
