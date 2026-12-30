@@ -965,6 +965,7 @@ impl Game<'_> {
         // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn: its
         // armour, wings, held and head items read it; the screens' previews don't.
         let _equipment = self.mod_render_equipment(m, true, alpha as f32);
+        let _appearance = self.mod_render_appearance(m, true, alpha as f32);
         // The colour of its own model as a mod's `render_living_tint` gave it.
         let _tint = self.mod_render_tint(m, true, alpha as f32);
         let _model_posed = self.mod_model_posed_scope(true);
@@ -1525,6 +1526,9 @@ impl Game<'_> {
     ) {
         // The worn stack's own `equippable`, for the chest slot, with an asset
         // (getEquipmentIfRenderable: anything else counts as nothing worn).
+        // A mod's appearance for the chest slot draws the wings as it draws the chest.
+        let drawn = stack.map(|s| horizon_client::mobs::render::drawn_armor(1, s));
+        let stack = drawn.as_deref();
         let equippable = match stack {
             Some(s) => horizon_client::item_sync::equippable(s, self.items()),
             None => chest

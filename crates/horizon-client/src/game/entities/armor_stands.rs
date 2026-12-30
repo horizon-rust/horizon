@@ -347,6 +347,8 @@ pub(super) fn worn_equipment_layers<'a>(
         // The effective stack: spawned equipment (`equip_stack`) keeps the
         // plain item here, its trim and enchantments only in the gear store.
         let stack = horizon_client::mobs::finalize::item_stack(m, slot)?;
+        let index = ARMOR.iter().position(|&s| s == slot)?;
+        let stack = horizon_client::mobs::render::drawn_armor(index, &stack).into_owned();
         let asset = horizon_client::item_sync::equippable(&stack, items)
             .filter(|e| e.slot == SLOT_NAMES[slot])
             .and_then(|e| e.asset_id)?;
@@ -479,6 +481,23 @@ impl Game<'_> {
             let Some((item, stack)) = item else {
                 continue;
             };
+            // A mod's appearance for the slot (`render_worn_appearance`).
+            let index = match worn_slot {
+                Worn::Chest => 1,
+                Worn::Legs => 2,
+                Worn::Feet => 3,
+                _ => 0,
+            };
+            let replaced = horizon_client::mobs::render::shown_appearance()
+                .is_some()
+                .then(|| {
+                    let worn = stack.cloned().unwrap_or_else(|| ItemStack::new(item, 1));
+                    horizon_client::mobs::render::drawn_armor(index, &worn).into_owned()
+                });
+            let (item, stack) = match &replaced {
+                Some(drawn) => (&*drawn.item, Some(drawn)),
+                None => (item, stack),
+            };
             if shown.hides(worn_slot, Drawn::Base) {
                 continue;
             }
@@ -603,6 +622,8 @@ impl Game<'_> {
     /// goes into an atlas trim slot, a free one, else the least recently
     /// drawn. Reuse the completed preparation while the requests and atlas stay the same.
     pub(super) fn prepare_trims(&mut self) {
+        // What mods' appearances drew with a trim last frame.
+        let appearance_trims = horizon_client::mobs::render::take_appearance_trims();
         let assets = &self.armor_stand_assets;
         let items = self.items();
         let mut wanted: Vec<TrimTexture> = Vec::new();
@@ -660,7 +681,10 @@ impl Game<'_> {
                 };
                 (Some(stack), layer)
             });
-        for (stack, layer) in stacks.chain(preview) {
+        let replaced = appearance_trims
+            .iter()
+            .map(|(stack, legs)| (Some(stack), if *legs { "leggings" } else { "" }));
+        for (stack, layer) in stacks.chain(preview).chain(replaced) {
             // Only a trimmed stack needs a sprite: asking any other for its asset decoded
             // its components every frame.
             let Some(stack) = stack.filter(|s| s.extra.as_ref().is_some_and(|e| e.trim.is_some()))
@@ -2968,6 +2992,9 @@ impl Game<'_> {
             };
             let hidden = self.mod_stand_pre(&hooks, a, frame, out);
             let drawn = hidden.is_some();
+            let _appearance = drawn
+                .then(|| self.mod_stand_appearance(a, alpha as f32))
+                .flatten();
             // A name no part of the model has refuses the model, as a mob's does.
             let hidden = hidden
                 .as_ref()
@@ -3392,9 +3419,11 @@ impl Game<'_> {
             (3, "leggings", "legs"),
             (2, "boots", "feet"),
         ] {
-            let Some(stack) = &a.equipment[slot] else {
+            let Some(worn_stack) = &a.equipment[slot] else {
                 continue;
             };
+            let drawn = horizon_client::mobs::render::drawn_armor(5 - slot, worn_stack);
+            let stack: &ItemStack = &drawn;
             // HumanoidArmorLayer.renderArmorPiece: the stack's own
             // `equippable`, drawn when it has an asset and is worn in its slot.
             let Some(asset) = horizon_client::item_sync::equippable(stack, self.res.items())
@@ -3609,6 +3638,8 @@ struct StandKey {
     flags: [bool; 6],
     /// Feet, legs, chest, head.
     worn: [Option<ItemStack>; 4],
+    /// What a mod's `render_worn_appearance` replaced in it.
+    appearance: Option<std::sync::Arc<mod_api::WornAppearance>>,
     /// The parts a mod hid; none when it hid nothing.
     hidden: Option<HiddenParts>,
     epoch: StandEpoch,
@@ -3639,6 +3670,7 @@ impl StandKey {
             packed,
             flags: Self::flags(a),
             worn: std::array::from_fn(|i| a.equipment[i + 2].clone()),
+            appearance: horizon_client::mobs::render::shown_appearance(),
             hidden: (!hidden.is_empty()).then_some(*hidden),
             epoch: *epoch,
         }
@@ -3662,6 +3694,7 @@ impl StandKey {
             && self.pose == a.pose.map(|p| p.map(f32::to_bits))
             && self.flags == Self::flags(a)
             && (0..4).all(|i| self.worn[i] == a.equipment[i + 2])
+            && self.appearance == horizon_client::mobs::render::shown_appearance()
     }
 }
 

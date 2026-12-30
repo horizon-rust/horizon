@@ -177,6 +177,91 @@ pub fn shown_equipment() -> mod_api::EquipmentRender {
 }
 
 thread_local! {
+    /// What the mods' `render_worn_appearance` replaced in the armour of the entity being drawn
+    /// on this thread ([`AppearanceScope`]).
+    static SHOWN_APPEARANCE: std::cell::RefCell<Option<std::sync::Arc<mod_api::WornAppearance>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Trimmed stacks an appearance drew, with whether each was on the legs: their sprites are
+    /// loaded before the next frame.
+    static APPEARANCE_TRIMS: std::cell::RefCell<Vec<(crate::items::ItemStack, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Draws one entity's armour as a mod's `render_worn_appearance` replaced it, until it is
+/// dropped. Draws outside one (a screen's preview) show the worn stacks.
+#[must_use]
+pub struct AppearanceScope(Option<std::sync::Arc<mod_api::WornAppearance>>);
+impl AppearanceScope {
+    /// Draws the entity's armour as `appearance` says until the scope is dropped.
+    pub fn enter(appearance: mod_api::WornAppearance) -> Self {
+        Self(SHOWN_APPEARANCE.replace(Some(std::sync::Arc::new(appearance))))
+    }
+}
+impl Drop for AppearanceScope {
+    fn drop(&mut self) {
+        SHOWN_APPEARANCE.set(self.0.take());
+    }
+}
+/// What the entity being drawn has replaced in its armour ([`AppearanceScope`]).
+pub fn shown_appearance() -> Option<std::sync::Arc<mod_api::WornAppearance>> {
+    SHOWN_APPEARANCE.with_borrow(Clone::clone)
+}
+
+/// The stack armour slot `slot` (0 head, 1 chest, 2 legs, 3 feet) is drawn from: `worn`, or a
+/// copy with what the entity's appearance replaces. Drawing only; `worn` is never written.
+pub fn drawn_armor(
+    slot: usize,
+    worn: &crate::items::ItemStack,
+) -> std::borrow::Cow<'_, crate::items::ItemStack> {
+    use mod_api::EquipmentRenderSlot as Worn;
+    let Some(appearance) = shown_appearance() else {
+        return std::borrow::Cow::Borrowed(worn);
+    };
+    let Some(look) = [Worn::Head, Worn::Chest, Worn::Legs, Worn::Feet]
+        .get(slot)
+        .and_then(|&slot| appearance.slot(slot))
+        .filter(|look| !look.is_empty())
+    else {
+        return std::borrow::Cow::Borrowed(worn);
+    };
+    let mut drawn = match &look.item {
+        Some(id) => {
+            let mut drawn = crate::items::ItemStack::new(id, 1);
+            if let Some(data) = worn.extra.as_ref()
+                && !data.enchantments.is_empty()
+            {
+                drawn.data_mut().enchantments = data.enchantments.clone();
+            }
+            drawn
+        }
+        None => worn.clone(),
+    };
+    if let Some(dye) = look.dye {
+        drawn.data_mut().dyed_color = Some(dye as i32);
+    }
+    if let Some(trim) = &look.trim {
+        drawn.data_mut().trim = Some((trim.material.as_str().into(), trim.pattern.as_str().into()));
+    }
+    if drawn.extra.as_ref().is_some_and(|data| data.trim.is_some()) {
+        APPEARANCE_TRIMS.with_borrow_mut(|wanted| {
+            let legs = slot == 2;
+            if !wanted
+                .iter()
+                .any(|(stack, on_legs)| *on_legs == legs && *stack == drawn)
+            {
+                wanted.push((drawn.clone(), legs));
+            }
+        });
+    }
+    std::borrow::Cow::Owned(drawn)
+}
+
+/// The trimmed stacks appearances drew since the last call.
+pub fn take_appearance_trims() -> Vec<(crate::items::ItemStack, bool)> {
+    APPEARANCE_TRIMS.take()
+}
+
+thread_local! {
     /// The tint a mod's `render_living_pre` gave the model of the entity being drawn on this
     /// thread ([`ModelTintScope`]), as `body_color` packs colours; white outside one.
     static MODEL_TINT: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
@@ -1497,7 +1582,8 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
         if !show_base && !show_trim && !show_glint {
             continue;
         }
-        let stack = m.extra.slot_stack(slot);
+        let stack = m.extra.slot_stack(slot).map(|s| drawn_armor(i, s));
+        let stack = stack.as_deref();
         let model = interned(format_args!("{base}#{layer}"));
         if show_base {
             for (texture, undyed) in piece.layers {

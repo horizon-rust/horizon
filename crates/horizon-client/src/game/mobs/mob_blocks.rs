@@ -731,6 +731,11 @@ impl Game<'_> {
         } else {
             return;
         };
+        // A mod's appearance for the head slot (`render_worn_appearance`).
+        if swallowed_skull.is_none() {
+            let drawn = render::drawn_armor(0, &stack).into_owned();
+            stack = drawn;
+        }
         // Helmets are drawn by HumanoidArmorLayer, not CustomHeadLayer
         // (LivingEntityRenderer.extractRenderState: HumanoidArmorLayer.shouldRender).
         if swallowed_skull.is_none()
