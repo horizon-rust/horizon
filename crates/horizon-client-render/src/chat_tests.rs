@@ -2281,7 +2281,7 @@ fn a_display_decision_leaves_a_scrolled_reader_on_the_same_line() {
     let font = font();
     let mut chat = Chat::default();
     let add = |chat: &mut Chat, i: usize, focused: bool| {
-        let text = Text::literal(&i.to_string());
+        let text = Text::literal(i.to_string());
         chat.add_message(&font, text, None, ChatSource::Server, 0, focused);
     };
     for i in 0..40 {
