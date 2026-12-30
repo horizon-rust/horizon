@@ -518,6 +518,39 @@ fn server_list_row_decorations(
 }
 ```
 
+## Reading and changing the saved servers
+
+`host.saved_servers()` gives a client mod the servers on the player's Multiplayer list, in its order, each
+a `SavedServer` with a `name` and an `address`. `add_saved_server` puts one at the end, as Add Server's Done
+does, and `remove_saved_server` takes one off. They work on the title and in a world, and an open Multiplayer
+list shows the change at once. Servers joined by Direct Connection and LAN games are not on the list.
+
+The addresses are private player data, so a native mod asks for all three in its own manifest:
+
+```toml
+[native]
+saved_servers = true
+```
+
+Without it, and for a wasm mod, each call answers `SavedServersError::NotPermitted`. The game doesn't ask the
+player before a change: add or remove a server when they choose to, and don't add again one they deleted. Do
+not log the addresses or send them off the client.
+
+A modpack that brings its own server adds it from a button on its screen:
+
+```rust,ignore
+let server = SavedServer::new("My Pack", "play.example.net");
+match host.add_saved_server(&server) {
+    Ok(()) | Err(SavedServersError::AlreadySaved) => {}
+    Err(error) => eprintln!("could not save the pack's server: {error}"),
+}
+```
+
+To remove a server, pass it as `saved_servers` gave it: it is named, not numbered, so a list that changed in
+between never loses another server. A change answers `Busy` while the player edits, deletes or drags a saved
+server, and `File` when the list can't be read in full; that file is never overwritten. Each call reads the
+file, so ask when your screen opens, not every frame.
+
 ## Quit Game
 
 A native client mod with its own Quit Game confirmation can call `host.request_client_quit()`
@@ -553,6 +586,26 @@ Draw the entire replacement with `event.draw` in GUI pixels and return
 leave the decision to the next listener or Horizon. The first replacement
 wins. This affects only the frame: mods cannot cancel, complete, or reschedule
 the save through this hook. The default widget screen ID remains `saving`.
+
+## Replacing loading and reload overlays
+
+Native and wasm client mods can use `Hooks::reload_overlay_v2` to replace
+resource-pack reloads (`ReloadOverlayCause::ResourceReload`), in-game shader
+compiles/toggles (`ShaderCompile`), and mod-requested previews (`Preview`).
+The event carries `event.state` (`cause`, `stage`, raw `progress`,
+`smoothed_progress`, `elapsed_ms`, `delta_ms`, `finishing_ms`, and the resolved
+`LoadingOverlayStyle`), the stock status `line`, and `event.draw` in GUI pixels.
+
+Return `Some(ReloadOverlayReplacement)` to claim the frame (the first
+replacement wins, running before `reload_overlay` v1 on resource reloads). Return
+`None` without drawing to fall through to `reload_overlay` v1 for
+`ResourceReload`, or directly to Horizon's stock painter for `ShaderCompile` and
+`Preview`. `opaque` controls whether world rendering is skipped underneath and
+satisfies deferred shader-swap gating; `block_input` gates input independently;
+and `keep_alive` keeps calling the hook after `finishing_ms` becomes `Some` so a
+custom exit animation can finish, capped at `MAX_RELOAD_OVERLAY_KEEP_ALIVE_MS`.
+Existing `reload_overlay` v1 listeners continue to work unchanged on resource
+reloads when no v2 listener claims the frame.
 
 ## Taking a screenshot
 
