@@ -131,6 +131,40 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
         map_entity(pos, |block| self.logical_block(block))
     }
 
+    /// Map a logical entity velocity at `pos` into stored space.
+    ///
+    /// The position is in logical coordinates and the velocity is a displacement per tick in that
+    /// frame. Translation does not affect velocity; a topology with a rotated or reflected seam
+    /// should apply the local linear part of its position mapping. Rigid mappings preserve speed.
+    fn stored_velocity(&self, _pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+        velocity
+    }
+
+    /// Map a stored entity velocity at `pos` back into logical space.
+    fn logical_velocity(&self, _pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+        velocity
+    }
+
+    /// Map a logical entity velocity into a requested stored image.
+    fn stored_velocity_for(
+        &self,
+        pos: [f64; 3],
+        velocity: [f64; 3],
+        _image: ChunkPos,
+    ) -> [f64; 3] {
+        self.stored_velocity(pos, velocity)
+    }
+
+    /// Map a stored entity velocity into a requested logical image.
+    fn logical_velocity_for(
+        &self,
+        pos: [f64; 3],
+        velocity: [f64; 3],
+        _image: ChunkPos,
+    ) -> [f64; 3] {
+        self.logical_velocity(pos, velocity)
+    }
+
     /// The logical block represented by stored block `pos` in logical chunk `image`.
     /// The default applies [`Self::logical_block`] first, then places its local X/Z
     /// coordinates in `image`; transformed Y and other axes are preserved.
@@ -381,6 +415,30 @@ impl LevelTopology {
     }
 
     #[inline]
+    pub fn stored_velocity_for(
+        &self,
+        pos: [f64; 3],
+        velocity: [f64; 3],
+        image: (i32, i32),
+    ) -> [f64; 3] {
+        self.0.as_ref().map_or(velocity, |topology| {
+            topology.stored_velocity_for(pos, velocity, ChunkPos::new(image.0, image.1))
+        })
+    }
+
+    #[inline]
+    pub fn logical_velocity_for(
+        &self,
+        pos: [f64; 3],
+        velocity: [f64; 3],
+        image: (i32, i32),
+    ) -> [f64; 3] {
+        self.0.as_ref().map_or(velocity, |topology| {
+            topology.logical_velocity_for(pos, velocity, ChunkPos::new(image.0, image.1))
+        })
+    }
+
+    #[inline]
     pub fn stored_state(&self, state: u32) -> u32 {
         self.0
             .as_ref()
@@ -450,6 +508,22 @@ impl LevelTopology {
         self.0
             .as_ref()
             .map_or(pos, |topology| topology.logical_entity(pos))
+    }
+
+    /// Map a logical entity velocity into stored space.
+    #[inline]
+    pub fn stored_velocity(&self, pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+        self.0
+            .as_ref()
+            .map_or(velocity, |topology| topology.stored_velocity(pos, velocity))
+    }
+
+    /// Map a stored entity velocity back to logical space.
+    #[inline]
+    pub fn logical_velocity(&self, pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+        self.0
+            .as_ref()
+            .map_or(velocity, |topology| topology.logical_velocity(pos, velocity))
     }
 
     /// Other logical chunk positions naming a stored chunk near it.
@@ -550,6 +624,14 @@ mod tests {
             self.stored_entity(pos)
         }
 
+        fn stored_velocity(&self, _pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+            [-velocity[0], velocity[1], -velocity[2]]
+        }
+
+        fn logical_velocity(&self, _pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+            self.stored_velocity([0.0; 3], velocity)
+        }
+
         fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
             [rotation[0] + 180.0, rotation[1]]
         }
@@ -585,6 +667,14 @@ mod tests {
 
         fn logical_entity(&self, pos: [f64; 3]) -> [f64; 3] {
             [16.0 - pos[2], pos[1], pos[0]]
+        }
+
+        fn stored_velocity(&self, _pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+            [velocity[2], velocity[1], -velocity[0]]
+        }
+
+        fn logical_velocity(&self, _pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+            [-velocity[2], velocity[1], velocity[0]]
         }
 
         fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
@@ -659,6 +749,14 @@ mod tests {
         let topology = LevelTopology::new(Some(Arc::new(FlipXZ)));
         assert_eq!(topology.block(1, 2, -2), (-2, 2, 1));
         assert_eq!(topology.entity([1.25, 2.5, -2.25]), [-1.25, 2.5, 2.25]);
+        assert_eq!(
+            topology.stored_velocity([1.25, 2.5, -2.25], [1.0, 2.0, -3.0]),
+            [-1.0, 2.0, 3.0]
+        );
+        assert_eq!(
+            topology.logical_velocity([-1.25, 2.5, 2.25], [-1.0, 2.0, 3.0]),
+            [1.0, 2.0, -3.0]
+        );
         assert_eq!(topology.stored_rotation([10.0, 20.0]), [190.0, 20.0]);
         assert_eq!(topology.logical_rotation([190.0, 20.0]), [10.0, 20.0]);
     }
@@ -668,6 +766,14 @@ mod tests {
         let topology = LevelTopology::new(Some(Arc::new(QuarterTurn)));
         assert_eq!(topology.block(1, 2, 3), (3, 2, 14));
         assert_eq!(topology.entity([1.25, 2.25, 3.5]), [3.5, 2.25, 14.75]);
+        assert_eq!(
+            topology.stored_velocity([1.25, 2.25, 3.5], [1.0, 2.0, 3.0]),
+            [3.0, 2.0, -1.0]
+        );
+        assert_eq!(
+            topology.logical_velocity([3.5, 2.25, 14.75], [3.0, 2.0, -1.0]),
+            [1.0, 2.0, 3.0]
+        );
         assert_eq!(topology.stored_rotation([10.0, 20.0]), [100.0, 20.0]);
         assert_eq!(topology.logical_rotation([100.0, 20.0]), [10.0, 20.0]);
     }

@@ -195,6 +195,18 @@ impl LevelAlias {
         self.topology.logical_entity(pos)
     }
 
+    /// Map a logical entity velocity into stored space.
+    #[inline]
+    pub fn velocity(&self, pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+        self.topology.stored_velocity(pos, velocity)
+    }
+
+    /// Map a stored entity velocity back to logical space.
+    #[inline]
+    pub fn logical_velocity(&self, pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
+        self.topology.logical_velocity(pos, velocity)
+    }
+
     /// [`ChunkAlias::aliases_near`]: none, without an alias or topology.
     #[inline]
     pub fn aliases_near(&self, cx: i32, cz: i32, reach: i32, mut out: impl FnMut((i32, i32))) {
@@ -319,6 +331,36 @@ impl LevelAlias {
     #[inline]
     pub fn logical_entity_for(&self, pos: [f64; 3], image: (i32, i32)) -> [f64; 3] {
         self.topology.logical_entity_for(pos, image)
+    }
+
+    /// Map a logical entity velocity into a requested stored image.
+    #[inline]
+    pub fn velocity_for(
+        &self,
+        pos: [f64; 3],
+        velocity: [f64; 3],
+        image: (i32, i32),
+    ) -> [f64; 3] {
+        self.topology.stored_velocity_for(
+            pos,
+            velocity,
+            crate::position::ChunkPos::new(image.0, image.1),
+        )
+    }
+
+    /// Map a stored entity velocity into a requested logical image.
+    #[inline]
+    pub fn logical_velocity_for(
+        &self,
+        pos: [f64; 3],
+        velocity: [f64; 3],
+        image: (i32, i32),
+    ) -> [f64; 3] {
+        self.topology.logical_velocity_for(
+            pos,
+            velocity,
+            crate::position::ChunkPos::new(image.0, image.1),
+        )
     }
 
     /// Transform a block state from logical to stored orientation for an image.
