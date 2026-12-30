@@ -2631,7 +2631,9 @@ pub(super) mod tests {
             assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
             // EnderEyeItem.use PASSes on an End portal frame.
             let registry = &game.pack.assets.registry;
-            let frame = registry.default_state("minecraft:end_portal_frame").unwrap();
+            let frame = registry
+                .default_state("minecraft:end_portal_frame")
+                .unwrap();
             let chunk = horizon_client::chunk::Chunk::empty(0, 0);
             game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
             game.world.set(0, 64, 2, frame).unwrap();
