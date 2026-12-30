@@ -531,6 +531,27 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn set_local_head_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
     /// Side: client.
+    /// Sets the head pitch the local player's model is drawn with, in degrees, positive down
+    /// (`Entity.setXRot`, so `% 360` and clamped to -90..90): the head, and the arms that follow
+    /// it (a drawn bow, a spyglass). The player's look is not changed: the camera, the
+    /// first-person hands, the reach and what the server is told stay as they are
+    /// ([`ClientViewClientHost::set_local_rotation`](super::ClientViewClientHost::set_local_rotation)
+    /// is what turns those). The previous shown pitch is left alone. As the head yaw of
+    /// [`Self::set_local_head_yaw`], it lasts until the next client tick, which eases back to
+    /// the look from it: set it every tick, from `client_tick_post`, to hold it. `NotFinite`,
+    /// changing nothing, for a NaN or infinite value; `NoWorld` outside a logged-in client world
+    /// or without a local player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_pitch(&mut self, pitch: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the previous-frame pitch the model is drawn from (`Entity.xRotO`), as given, leaving
+    /// the current shown pitch and the look alone. Lasts until the next client tick, as
+    /// [`Self::set_local_head_pitch`] does. `NotFinite`, changing nothing, for a NaN or infinite
+    /// value; `NoWorld` outside a logged-in client world or without a local player. Sends
+    /// nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_pitch_previous(&mut self, pitch: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
     /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping, leaving
     /// the previous body yaw untouched. The local body model is built first if it has not been.
     /// `NotFinite`, changing nothing, for a NaN or infinite value; `NoWorld` outside a logged-in
@@ -1486,6 +1507,19 @@ pub trait PlayersBackendMut {
         name: Option<Text>,
     ) -> Result<bool, TextFormError>;
     /// Side: server.
+    /// Give this viewer alone a styled Tab list name for `target`. The viewer must be
+    /// in the current server region and allowed to see the target's existing entry.
+    /// `Some` overrides global list names, nicknames and formatting until that entry
+    /// is removed or this viewer disconnects. `None` restores its current formatted name.
+    /// Profiles, name tags, chat and other viewers' lists are unchanged.
+    #[access(WorldOnly)]
+    fn player_set_list_name_for(
+        &mut self,
+        viewer: PlayerRef,
+        target: PlayerRef,
+        name: Option<Text>,
+    ) -> Result<(), TabListNameRefusal>;
+    /// Side: server.
     /// Shows `score` under the name of `target` in `viewer`'s client only: in the Tab list next to
     /// the name or under the name in the world, as `slot` says. Only that client holds the objective
     /// (`ClientboundSetObjectivePacket`, `SetDisplayObjective`, `SetScore`): the scoreboard,
@@ -2040,6 +2074,20 @@ pub trait PlayersBackendMut {
     #[access(WorldOnly)]
     fn player_remove_fake(&mut self, player: PlayerRef) -> bool;
     /// Side: server.
+    /// Replace a fake player's participation in level simulation, returning the previous
+    /// choices. A new fake starts with all four off. Retrieving it again keeps the choices.
+    /// The server uses the change on its next simulation pass. Each region reads the
+    /// latest published choices at the start of its tick. Use `FakePlayerPresence::default()` to
+    /// opt out. Refuses real players (`NotFake`), stale, departing or out-of-level
+    /// players (`Stale`) and calls during a guest turn, action or transaction (`Busy`).
+    /// Call from `server_tick` after placing the fake.
+    #[access(WorldOnly)]
+    fn player_set_fake_presence(
+        &mut self,
+        player: PlayerRef,
+        presence: FakePlayerPresence,
+    ) -> Result<FakePlayerPresence, ActionRefused>;
+    /// Side: server.
     /// `Player.awardStat(stat, amount)`: adds `amount`, as the game does
     /// for its own counts, so `player_stat_award` hears it and may rewrite or cancel
     /// it, and scoreboard criteria follow. False for a player it can't
@@ -2110,6 +2158,23 @@ pub trait PlayersBackendMut {
         volume: f32,
         pitch: f32,
     ) -> bool;
+    /// Side: server.
+    /// Play a sound at a fixed position in this player's world for this player alone.
+    /// The server sends it even at a distance. Client volume, range and resource packs
+    /// still determine whether it can be heard. Coordinates must fit the sound packet's
+    /// signed eighth-block units. Volume and pitch must be finite and nonnegative.
+    /// Uses [`PlayerRef::play_sound`]'s event checks and seed draw. A transaction
+    /// publishes the sound at root commit, provided the player is still available.
+    #[access(WorldOnly)]
+    fn player_play_sound_at(
+        &mut self,
+        player: PlayerRef,
+        sound: &str,
+        source: SoundSource,
+        at: [f64; 3],
+        volume: f32,
+        pitch: f32,
+    ) -> Result<(), PlayerSoundRefusal>;
     /// Side: server.
     /// Applies the profile properties a mod set (`player_set_profile_property`) the way
     /// SkinsRestorer's `applySkin` does: the other players get the player again as

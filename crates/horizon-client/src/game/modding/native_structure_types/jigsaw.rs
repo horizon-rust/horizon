@@ -272,11 +272,7 @@ impl SolidRender for Stone {
     }
 }
 
-fn place(
-    start: &StructureStart,
-    resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
-) {
+fn place(start: &StructureStart, resources: &StructureResources, bindings: &FeatureBlockBindings) {
     let catalog = FeatureCatalog::from_resources(
         &BTreeMap::from([("garden:stone".into(), json!({
             "type":"minecraft:replace_single_block", "targets":[{
@@ -291,7 +287,7 @@ fn place(
     ).unwrap();
     let mut garden = Garden::default();
     let mut random = LegacyRandom::new(73);
-    let blocks = FeatureBlocks::from_registry(resources.registry).unwrap();
+    let blocks = FeatureBlocks::from_registry(&resources.registry).unwrap();
     place_in_chunk(
         start,
         &mut garden,

@@ -1384,7 +1384,7 @@ pub trait StartContext: JigsawContext {
 pub fn create_starts(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     possible_sets: &[usize],
     rings: &Rings,
@@ -1409,7 +1409,7 @@ pub fn create_starts(
 pub(crate) fn create_starts_with_saved(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     possible_sets: &[usize],
     rings: &Rings,
@@ -1546,7 +1546,7 @@ fn pick_structure(options: &[(usize, i32)], random: &mut impl RandomSource) -> O
 pub(crate) fn try_generate(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
@@ -1574,7 +1574,7 @@ pub(crate) fn try_generate(
 pub(crate) fn may_start(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
@@ -1604,7 +1604,7 @@ pub struct JigsawOutput {
 /// only the resulting pieces live beyond `find_generation_point`.
 pub struct JigsawGeneration<'a> {
     pub resources: &'a StructureResources,
-    bindings: &'a FeatureBlockBindings<'a>,
+    bindings: &'a FeatureBlockBindings,
     pools: &'a Pools,
     biomes: Option<&'a BTreeSet<BiomeId>>,
     terrain: TerrainAdjustment,
@@ -1614,7 +1614,7 @@ pub struct JigsawGeneration<'a> {
 impl<'a> JigsawGeneration<'a> {
     pub fn new(
         resources: &'a StructureResources,
-        bindings: &'a FeatureBlockBindings<'a>,
+        bindings: &'a FeatureBlockBindings,
         pools: &'a Pools,
         biomes: Option<&'a BTreeSet<BiomeId>>,
         terrain: TerrainAdjustment,
@@ -1750,7 +1750,7 @@ enum Generated {
 fn generate(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,

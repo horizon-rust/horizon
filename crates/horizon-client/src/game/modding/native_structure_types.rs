@@ -85,7 +85,7 @@ struct Start<'a> {
 
 impl GenerationContext for Start<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        self.worker.metadata.as_ref()
     }
     fn chunk(&self) -> ChunkPos {
         self.chunk
@@ -192,7 +192,7 @@ impl<'a> Placing<'a> {
     fn new<'b>(
         inner: &'a mut horizon_world::worldgen::structure::legacy::PieceContext<'b>,
     ) -> Result<Self, PlacementQueryError> {
-        let worker = WorkerResources::get(inner.resources.registry)?;
+        let worker = WorkerResources::get(&inner.resources.registry)?;
         Ok(Self {
             world: inner.world,
             worker,
@@ -207,7 +207,7 @@ impl<'a> Placing<'a> {
 
 impl PieceContext for Placing<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        self.worker.metadata.as_ref()
     }
     fn chunk(&self) -> ChunkPos {
         self.chunk
@@ -223,7 +223,7 @@ impl PieceContext for Placing<'_> {
     }
     fn state_with(&self, block: BlockKey, properties: &[(&str, &str)]) -> BlockState {
         self.worker
-            .state_with(self.resources.registry, block, properties)
+            .state_with(&self.resources.registry, block, properties)
     }
     fn is_air(&self, state: BlockState) -> bool {
         self.worker.is_air(state)
@@ -317,7 +317,7 @@ impl ModStructureType for Adapter {
         [i32; 3],
         Vec<Box<dyn horizon_world::worldgen::structure::legacy::LegacyPiece>>,
     )> {
-        let worker = WorkerResources::get(generation.resources.registry).ok()?;
+        let worker = WorkerResources::get(&generation.resources.registry).ok()?;
         let mut context = Start {
             worker,
             generation,
@@ -355,7 +355,7 @@ impl ModStructureType for Adapter {
         registry: &horizon_world::registry::BlockRegistry,
         tag: &Compound,
     ) -> Option<Box<dyn horizon_world::worldgen::structure::legacy::LegacyPiece>> {
-        let metadata = WorkerResources::get(registry).ok()?.metadata;
+        let metadata = WorkerResources::definitions(registry).ok()?;
         // Preserve the engine's existing bad-piece refusal. The API loader's diagnostic is typed.
         let piece = self.inner.load_piece(metadata, tag).ok()?;
         Some(Box::new(ModPiece {
