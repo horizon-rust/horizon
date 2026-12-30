@@ -62,10 +62,11 @@ impl Launcher {
                 body.child(
                     ui::empty()
                         .flex()
+                        .flex_wrap()
                         .gap(px(4.))
-                        .child(tr(
+                        .child(div().max_w_full().child(tr(
                             "No worlds yet. Make one in the game and it shows up here.",
-                        ))
+                        )))
                         .child(ui::link("worlds-folder", tr("Open folder"), &t).on_click(
                             move |_, _, cx| {
                                 let _ = std::fs::create_dir_all(&saves);
@@ -300,8 +301,13 @@ impl Launcher {
                 body.child(
                     ui::empty()
                         .flex()
+                        .flex_wrap()
                         .gap(px(4.))
-                        .child(tr("No servers saved in this instance."))
+                        .child(
+                            div()
+                                .max_w_full()
+                                .child(tr("No servers saved in this instance.")),
+                        )
                         .child(
                             ui::link("server-add", tr("Add server"), &t).on_click(toggle_add(cx)),
                         ),

@@ -135,6 +135,7 @@ impl Scrollbar {
         watch: Option<Box<WheelWatch>>,
     ) -> Div {
         let state = self.clone();
+        let theme_glass = theme.glass;
         // Nested scroll areas must not also move the page behind them, but at their ends the
         // wheel goes on to it. Listeners bubble backwards, so `watch`, added after, runs first.
         let content = content.take_wheel(self);
@@ -164,12 +165,17 @@ impl Scrollbar {
             .child(
                 canvas(
                     move |bounds, window, _| {
+                        // A finger moves the page itself, and a bar at the edge would catch it.
+                        let fingers = cfg!(target_os = "android")
+                            || theme_glass
+                                && window.viewport_size().width < px(crate::frame::NARROW);
                         let geometry = Geometry::new(
                             bounds.size.height.into(),
                             state.handle.bounds().size.height.into(),
                             state.handle.max_offset().y.into(),
                             state.handle.offset().y.into(),
-                        );
+                        )
+                        .filter(|_| !fingers);
                         let hitbox =
                             geometry.map(|_| window.insert_hitbox(bounds, HitboxBehavior::Normal));
                         (state, geometry, hitbox)

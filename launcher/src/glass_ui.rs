@@ -1377,6 +1377,8 @@ pub fn list_text(name: impl Into<SharedString>, note: impl Into<SharedString>) -
 /// A tab's line while it has nothing to list (`Empty`): 14 px, white at 60 %, `px-3 py-10`.
 pub fn empty() -> Div {
     text(14., FontWeight::NORMAL, ink::NOTE)
+        .w_full()
+        .min_w_0()
         .line_height(px(21.))
         .px(px(12.))
         .py(px(40.))

@@ -12,13 +12,15 @@ use super::*;
 use crate::glass_ui::{self as ui, white};
 use horizon_theme::glass::{fill, ink, radius};
 
-/// The index of Updates in [`SECTIONS`], for deep-linking straight to Settings → Updates.
+/// The index of Updates in [`EVERY_SECTION`], for deep-linking straight to Settings → Updates.
 pub(super) const UPDATES_SECTION: usize = 3;
-/// Total number of sections in [`SECTIONS`].
-pub(super) const SECTION_COUNT: usize = SECTIONS.len();
+/// How many sections there are.
+pub(super) fn section_count() -> usize {
+    listed().len()
+}
 
 /// The list's entries: name and icon. The settings sections, in the mockup's order.
-const SECTIONS: [(&str, &str); 10] = [
+const EVERY_SECTION: [(&str, &str); 11] = [
     ("General", "sliders-horizontal"),
     ("Appearance", "color-picker"),
     ("Accounts", "user"),
@@ -29,11 +31,26 @@ const SECTIONS: [(&str, &str); 10] = [
     ("Data & privacy", "view"),
     ("AI", "ai-chat-02"),
     ("About", "information-circle"),
+    ("Touch controls", "dashboard-square-01"),
 ];
 
-/// What the search finds in each section, in [`SECTIONS`]' order: its rows' names and words a
+/// Those this launcher has, by their place in [`EVERY_SECTION`]. A phone has touch, but no
+/// accounts yet, no version to pick (it is the app's) and no agent beside it.
+fn order() -> &'static [usize] {
+    if touch_page::wanted() {
+        &[0, 1, 10, 4, 5, 6, 7, 9]
+    } else {
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    }
+}
+
+fn listed() -> Vec<(&'static str, &'static str)> {
+    order().iter().map(|&i| EVERY_SECTION[i]).collect()
+}
+
+/// What the search finds in each section, in [`EVERY_SECTION`]' order: its rows' names and words a
 /// player may look for them by. English; a query matches them and their translation.
-const INDEX: [&[&str]; 10] = [
+const INDEX: [&[&str]; 11] = [
     &["Language", "While playing"],
     &[
         "Theme",
@@ -85,6 +102,13 @@ const INDEX: [&[&str]; 10] = [
         "Applications menu",
         "Command line",
     ],
+    &[
+        "How you play",
+        "Button layout",
+        "Camera speed",
+        "Button size",
+        "Left-handed",
+    ],
 ];
 
 /// The settings `query` finds: (section, the row's name, or `None` when the section's own name
@@ -99,11 +123,16 @@ fn search(query: &str) -> Vec<(usize, Option<&'static str>)> {
         words.iter().all(|w| hay.contains(w.as_str()))
     };
     let mut hits = Vec::new();
-    for (i, &(label, _)) in SECTIONS.iter().enumerate() {
+    for (i, &(label, _)) in listed().iter().enumerate() {
         if finds(label) {
             hits.push((i, None));
         }
-        hits.extend(INDEX[i].iter().filter(|e| finds(e)).map(|&e| (i, Some(e))));
+        hits.extend(
+            INDEX[order()[i]]
+                .iter()
+                .filter(|e| finds(e))
+                .map(|&e| (i, Some(e))),
+        );
     }
     hits
 }
@@ -131,9 +160,9 @@ fn card() -> Div {
 }
 
 /// Section `i`'s card, under its heading: the section's icon in the accent and its name.
-fn section(i: usize) -> Div {
-    let (label, icon) = SECTIONS[i];
-    card().child(
+fn section(i: usize, named: bool) -> Div {
+    let (label, icon) = EVERY_SECTION[i];
+    let head = named.then(|| {
         div()
             .flex()
             .items_center()
@@ -146,8 +175,9 @@ fn section(i: usize) -> Div {
                 ui::text(17., FontWeight::SEMIBOLD, ink::FULL)
                     .font_family(horizon_theme::glass::DISPLAY_FONT)
                     .child(tr(label).to_string()),
-            ),
-    )
+            )
+    });
+    card().children(head)
 }
 
 /// A tile (the mockup's `AboutTile`, `rounded-[14px] bg-white/[0.045] p-5`): its lead, name, a
@@ -209,6 +239,9 @@ impl Launcher {
             self.refresh_storage(None, false);
         }
         let t = self.theme;
+        if self.narrow() {
+            return self.phone_settings(b, cx);
+        }
         let sections = ui::flat_rows(|| self.glass_settings_sections(b, cx));
         let query = self.settings_query.text().trim().to_string();
         let searching = !query.is_empty();
@@ -239,7 +272,7 @@ impl Launcher {
             hits.iter()
                 .enumerate()
                 .map(|(k, &(i, row))| {
-                    let (label, icon) = SECTIONS[i];
+                    let (label, icon) = listed()[i];
                     let at = shown.iter().position(|&s| s == i).unwrap_or(0);
                     let (title, sub) = match row {
                         Some(row) => (tr(row).to_string(), Some(tr(label).to_string())),
@@ -263,7 +296,7 @@ impl Launcher {
                 })
                 .collect()
         } else {
-            SECTIONS
+            listed()
                 .iter()
                 .enumerate()
                 .map(|(i, &(label, icon))| {
@@ -314,6 +347,7 @@ impl Launcher {
                 .child(crate::pad_nav::viewport_scope(
                     crate::glass::plate(radius::PANEL)
                         .id("settings-nav-strip")
+                        .flex()
                         .flex_none()
                         .w_full()
                         .flex_row()
@@ -355,7 +389,7 @@ impl Launcher {
                 // the section changed.
                 .on_scroll(cx.listener(|_, _: &gpui::ScrollEvent, window, cx| {
                     cx.on_next_frame(window, |this, _, cx| {
-                        if this.settings_section(SECTIONS.len()) != this.settings_marked {
+                        if this.settings_section(listed().len()) != this.settings_marked {
                             cx.notify();
                         }
                     });
@@ -409,8 +443,62 @@ impl Launcher {
             .child(content)
     }
 
+    /// The open section's name on a phone, for the top bar.
+    pub(super) fn settings_open_name(&self) -> Option<&'static str> {
+        let open = self.settings_open.filter(|_| self.page == Page::Settings)?;
+        Some(listed().get(open)?.0)
+    }
+
+    /// Settings on a phone: a list of the sections, or the one that was picked from it.
+    fn phone_settings(&mut self, b: Built, cx: &mut Context<Self>) -> Div {
+        let page = div().flex().flex_col().w_full().min_w_0().pt(px(6.));
+        if let Some(open) = self.settings_open {
+            // The top bar names the section.
+            let sections = ui::flat_rows(|| self.glass_settings_sections(b, cx));
+            return page.children(sections.into_iter().nth(open));
+        }
+        let t = self.theme;
+        let soft = ui::color(ui::look().accent_soft);
+        let rows = listed().into_iter().enumerate().map(|(i, (label, icon))| {
+            ui::row(format!("settings-open-{i}"), false, 14., &t)
+                .h(px(54.))
+                .px(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(34.))
+                        .rounded(px(radius::CONTROL))
+                        .bg(white(0.07))
+                        .child(ui::icon(icon, 18., soft)),
+                )
+                .child(
+                    ui::text(15.5, FontWeight::MEDIUM, ink::FULL)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(tr(label)),
+                )
+                .child(ui::icon("arrow-right-01", 17., white(ink::FAINT)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.settings_open = Some(i);
+                    this.content_scroll.handle.set_offset(Default::default());
+                    this.switches += 1;
+                    cx.notify();
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        page.child(card().children(rows))
+    }
+
     /// Escape closes the Settings dialog, back to the page under it.
     pub(super) fn settings_escape(&mut self) -> bool {
+        if self.page == Page::Settings && self.settings_open.take().is_some() {
+            self.switches += 1;
+            return true;
+        }
         if self.theme.glass && self.page == Page::Settings {
             self.go(self.behind);
             return true;
@@ -457,8 +545,8 @@ impl Launcher {
             .flex()
             .flex_col()
             .w_full()
-            .max_w(px(960.))
             .h_full()
+            .max_w(px(960.))
             .max_h(px(660.))
             .px(px(18.))
             .pb(px(16.))
@@ -481,7 +569,12 @@ impl Launcher {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(24.))
+            // A phone's dialog takes all but a rim.
+            .p(px(if self.window_width < crate::glass_home::COMPACT {
+                8.
+            } else {
+                24.
+            }))
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             // Frosted glass over the page the player was on: the blurred sky laid partly over it,
@@ -641,9 +734,11 @@ impl Launcher {
             ))
     }
 
-    /// The cards, one per entry of [`SECTIONS`], in its order.
+    /// The cards, one per entry of [`EVERY_SECTION`], in its order.
     fn glass_settings_sections(&mut self, b: Built, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme;
+        let named = !self.narrow();
+        let section = |i| section(i, named);
         let n = 0;
         let account = section(2).child(self.glass_account(cx));
         let updates = section(3)
@@ -761,7 +856,7 @@ impl Launcher {
                     &t,
                 ))
             });
-        vec![
+        let all = [
             launcher,
             appearance,
             account,
@@ -772,7 +867,10 @@ impl Launcher {
             section(7).child(self.collection_section(cx)),
             ai,
             about,
-        ]
+            section(10).children(self.touch_rows(cx)),
+        ];
+        let mut all = all.map(Some);
+        order().iter().filter_map(|&i| all[i].take()).collect()
     }
 
     /// About's version line, with a button that copies it (for a bug report).
@@ -974,16 +1072,16 @@ impl Launcher {
 
 #[cfg(test)]
 mod search_tests {
-    use super::{search, SECTIONS};
+    use super::{listed, search};
 
     #[test]
     fn updates_section_constant_matches_updates_entry() {
-        assert_eq!(SECTIONS[super::UPDATES_SECTION].0, "Updates");
+        assert_eq!(listed()[super::UPDATES_SECTION].0, "Updates");
     }
 
     #[test]
     fn search_finds_rows_and_sections_by_every_word() {
-        let look = SECTIONS.iter().position(|s| s.0 == "Appearance").unwrap();
+        let look = listed().iter().position(|s| s.0 == "Appearance").unwrap();
         assert!(search("blur").contains(&(look, Some("Blur"))));
         assert!(search("APPEAR").contains(&(look, None)));
         assert!(search("old delete")

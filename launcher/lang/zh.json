@@ -2352,6 +2352,11 @@
   "The other {count} will be tried.": "将尝试使用其余 {count} 个模组。",
   "1 native mod will be tried.": "将尝试使用 1 个原生模组。",
   "{count} native mods will be tried.": "将尝试使用 {count} 个原生模组。",
+  "Add a button": "添加按钮",
+  "Button layout": "按钮布局",
+  "Could not save the touch controls: {error}": "无法保存触屏控制：{error}",
+  "How you play": "操作方式",
+  "Reset touch controls": "重置触屏控制",
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "正在发送报告，因此未删除任何内容。请稍后重试。",
   "Nothing was deleted, as the uploads could not be paused: {error}": "无法暂停上传，因此未删除任何内容：{error}"
 }

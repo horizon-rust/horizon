@@ -49,7 +49,12 @@ pub fn set_scale() {
 /// when it is smaller in logical pixels than they are (a 1080p screen is 720 tall at scale 1.5),
 /// so nothing is cut off and no control sits past the screen's edge.
 pub fn window_sizes() -> ((f32, f32), (f32, f32)) {
-    SCREEN.get().copied().map_or((WINDOW, LEAST), fitting)
+    let (window, least) = SCREEN.get().copied().map_or((WINDOW, LEAST), fitting);
+    // The phone's layout can be tried in a narrow window (HORIZON_LAUNCHER_TOUCH).
+    if crate::touch_page::wanted() {
+        return (window, (least.0.min(360.), least.1.min(600.)));
+    }
+    (window, least)
 }
 
 /// [`window_sizes`]' sizes on a screen `screen` logical pixels across: the window, kept
