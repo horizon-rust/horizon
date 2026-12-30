@@ -21,7 +21,10 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod client_packet_tests {
-    use horizon_protocol::packets::{configuration::Ping, play::Clientbound};
+    use horizon_protocol::packets::{
+        configuration::{KeepAlive, Ping},
+        play::Clientbound,
+    };
     use mod_api::{ClientHost, ClientPacketEvent, ClientPacketSendEvent, Flow, Hooks, ModEntry};
     use mod_platform::testing::with_mods;
     use std::sync::atomic::Ordering;
@@ -102,24 +105,29 @@ mod client_packet_tests {
                 };
                 // Read by the network thread long before the game asks for them. The chunk
                 // goes through the decoder, which may hold it over a frame.
-                // The frame is the wire id and then the body. The ping ids are this test's
-                // own, as other tests' connections add to the same record.
-                let was_read = |frame: &[u8]| {
+                // Each is followed by a keep-alive with an id of this test's own: other tests'
+                // connections add to the same record, and the stream is in order, so once that
+                // one is read, the packet before it has been too.
+                let was_read = |marker: i64| {
                     horizon_client::net::TEST_READS
                         .lock()
                         .unwrap()
                         .iter()
-                        .any(|(_, body)| frame.len() <= body.len() + 2 && frame.ends_with(body))
+                        .any(|(id, body)| {
+                            *id == horizon_protocol::ids::play::clientbound::KEEP_ALIVE
+                                && body[..] == marker.to_be_bytes()
+                        })
                 };
-                for packet in [
-                    Clientbound::Ping(Ping { id: 0x3192_9001 }),
+                for (marker, packet) in (0x3192_9000_i64..).zip([
+                    Clientbound::Ping(Ping { id: 1 }),
                     chunk,
-                    Clientbound::Ping(Ping { id: 0x3192_9002 }),
-                ] {
-                    let frame = packet.encode();
-                    writer.send(&frame).unwrap();
+                    Clientbound::Ping(Ping { id: 2 }),
+                ]) {
+                    writer.send(&packet.encode()).unwrap();
+                    let keep_alive = Clientbound::KeepAlive(KeepAlive { id: marker });
+                    writer.send(&keep_alive.encode()).unwrap();
                     let deadline = Instant::now() + Duration::from_secs(10);
-                    while !was_read(&frame) {
+                    while !was_read(marker) {
                         assert!(Instant::now() < deadline, "the packet was not read");
                         std::thread::yield_now();
                     }
