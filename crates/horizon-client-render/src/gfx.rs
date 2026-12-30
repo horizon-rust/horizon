@@ -2551,9 +2551,9 @@ pub struct Renderer {
     frame_lost: bool,
     /// Window frames given up in a row (`frame_given_up`).
     given_up: u32,
-    /// The last frame went to the submit thread, and whether it was given up there is not
-    /// looked at yet.
-    handed_off: bool,
+    /// Whether the last frame landed from the submit thread got a submission index,
+    /// until its errors have been checked.
+    landed_submission: Option<bool>,
     /// That frame's atlas patches, uploaded again where the submit thread gave it up.
     handed_patches: Vec<crate::font::Patch>,
     /// The world border's vertices go up on the next frame that draws it, rebuilt or not.
@@ -6295,7 +6295,7 @@ impl Renderer {
             lightmap_key: None,
             frame_lost: false,
             given_up: 0,
-            handed_off: false,
+            landed_submission: None,
             handed_patches: Vec::new(),
             border_stale: false,
             sprite_minimum_size,
@@ -6810,6 +6810,7 @@ impl Renderer {
         self.animated_tick.forget();
         self.last_hud_animated_tick = None;
         self.hud.forget_pictures();
+        self.hud.forget_vertex_upload();
         // The given-up frame's commands never reached the GPU, so TAA history from it is
         // stale (including an external-upscaler handoff recorded into its encoder): the
         // next frame resets instead of sampling it.
@@ -8846,7 +8847,7 @@ impl Renderer {
         if frame.gui_only {
             self.frame_serial += 1;
             self.show_stats(self.frame_serial, [0; 3]);
-            self.hud.prepare(
+            self.hud.prepare_frame(
                 &self.device,
                 &mut self.uploads,
                 &mut encoder,
@@ -11296,7 +11297,7 @@ impl Renderer {
                 );
             }
         }
-        self.hud.prepare(
+        self.hud.prepare_frame(
             &self.device,
             &mut self.uploads,
             &mut encoder,
@@ -14567,7 +14568,6 @@ impl Renderer {
             {
                 Ok(()) => {
                     self.deferred = Some(offscreen || self.unpaced());
-                    self.handed_off = true;
                     self.handed_patches.clone_from(&frame.hud.patches);
                     // The frame's waits for the previous one on the submit thread.
                     self.last_wait += self.queue.take_waited();
@@ -14657,6 +14657,9 @@ impl Renderer {
             post.screenshot_checked(failed.is_some());
         }
         let accepted = failed.is_none();
+        if accepted && submission.is_some() {
+            self.hud.vertices_submitted();
+        }
         if !accepted {
             self.refusal = Some(NotDrawn::ScreenshotNoMemory);
             // A scaled screenshot's encoder hit a GPU error and may have been rejected:

@@ -4511,6 +4511,34 @@ const GUI_ADDITIVE: wgpu::BlendState = wgpu::BlendState {
     alpha: GUI_ADD,
 };
 
+// Bound the extra CPU copy and the cost of checking it for large batches.
+const HUD_VERTEX_CACHE_BYTES: usize = 256 * 1024;
+
+#[derive(Default)]
+struct HudVertexUpload {
+    bytes: Vec<u8>,
+    submitted: bool,
+}
+
+impl HudVertexUpload {
+    fn needs_upload(&mut self, bytes: &[u8]) -> bool {
+        if self.submitted && self.bytes.as_slice() == bytes {
+            return false;
+        }
+        self.forget();
+        if bytes.len() <= HUD_VERTEX_CACHE_BYTES {
+            self.bytes.reserve_exact(bytes.len().next_power_of_two());
+            self.bytes.extend_from_slice(bytes);
+        }
+        true
+    }
+
+    fn forget(&mut self) {
+        self.bytes.clear();
+        self.submitted = false;
+    }
+}
+
 pub struct HudRenderer {
     pictures: HashMap<u64, pictures::GpuPicture>,
     pack_sprite_animation: Option<pack_sprites::Animation>,
@@ -4544,6 +4572,7 @@ pub struct HudRenderer {
     cit_glint: Option<cit_glint::CitGlintPass>,
     uniform: wgpu::Buffer,
     buffer: wgpu::Buffer,
+    vertex_upload: Option<HudVertexUpload>,
     format: wgpu::TextureFormat,
     coverage: bool,
     atlas_view: wgpu::TextureView,
@@ -4869,6 +4898,7 @@ impl HudRenderer {
             cit_glint: None,
             uniform,
             buffer,
+            vertex_upload: Some(HudVertexUpload::default()),
             format,
             coverage,
             atlas_view: view.clone(),
@@ -5077,11 +5107,26 @@ impl HudRenderer {
             return false;
         };
         self.buffer = buffer;
+        self.forget_vertex_upload();
         true
     }
 
+    /// The frame's vertex copy was submitted on the graphics queue.
+    pub(crate) fn vertices_submitted(&mut self) {
+        if let Some(upload) = &mut self.vertex_upload {
+            upload.submitted = true;
+        }
+    }
+
+    /// A rejected frame may have dropped the vertex copy alongside its other uploads.
+    pub(crate) fn forget_vertex_upload(&mut self) {
+        if let Some(upload) = &mut self.vertex_upload {
+            upload.forget();
+        }
+    }
+
     /// Stage the batch's atlas patches, vertices and uniform before the first pass.
-    /// The window reserves space ahead of time so it can skip a frame on allocation failure.
+    /// The caller controls when its encoder is submitted.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -5090,6 +5135,27 @@ impl HudRenderer {
         batch: &HudBatch,
         size: [u32; 2],
     ) {
+        // A caller-owned encoder can overwrite this buffer independently of frame submission.
+        self.vertex_upload = None;
+        self.prepare_frame(device, uploads, encoder, batch, size);
+    }
+
+    /// Stage a frame whose submission is tracked by the renderer.
+    pub(crate) fn prepare_frame(
+        &mut self,
+        device: &wgpu::Device,
+        uploads: &mut crate::gfx::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        batch: &HudBatch,
+        size: [u32; 2],
+    ) {
+        // An earlier attempt may have returned without submitting its encoder. An empty
+        // frame cannot promote that attempt's bytes into a reusable upload.
+        if let Some(upload) = &mut self.vertex_upload
+            && !upload.submitted
+        {
+            upload.forget();
+        }
         self.prepare_pictures(device, uploads, encoder, batch);
         self.prepare_pack_sprite_animation(uploads, encoder);
         self.prepare_dynamic_textures(device, uploads, encoder, batch);
@@ -5102,12 +5168,14 @@ impl HudRenderer {
             self.reserve_vertices(device, batch.vertices.len()),
             "not enough memory for HUD vertices"
         );
-        uploads.buffer(
-            encoder,
-            &self.buffer,
-            0,
-            bytemuck::cast_slice(&batch.vertices),
-        );
+        let vertices = bytemuck::cast_slice(&batch.vertices);
+        if self
+            .vertex_upload
+            .as_mut()
+            .is_none_or(|upload| upload.needs_upload(vertices))
+        {
+            uploads.buffer(encoder, &self.buffer, 0, vertices);
+        }
         uploads.buffer(
             encoder,
             &self.uniform,

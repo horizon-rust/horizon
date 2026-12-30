@@ -64,6 +64,7 @@ impl Renderer {
             return;
         };
         let submission = self.queue.landed();
+        self.landed_submission = Some(submission.is_some());
         if let Some(timer) = &mut self.gpu_timer {
             timer.submitted(&self.queue);
             timer.collect(&self.device, &mut self.gpu_times);

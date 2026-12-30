@@ -17,8 +17,13 @@ impl Renderer {
             );
         }
         let lost_there = self.queue.take_lost();
-        if std::mem::take(&mut self.handed_off) && !lost_there {
+        if let Some(submitted) = self.landed_submission.take()
+            && !lost_there
+        {
             self.given_up = 0;
+            if submitted {
+                self.hud.vertices_submitted();
+            }
         }
         if lost_there {
             self.upload_handed_patches();
