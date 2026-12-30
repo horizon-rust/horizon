@@ -7724,6 +7724,38 @@ fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> R
     Ok(())
 }
 
+/// Keep the current name readable until the final rename. Most saved data readers
+/// only look there, even when a previous save was interrupted.
+fn backup_dat(path: &Path, old: &Path) -> std::io::Result<()> {
+    let staged = own_staging(path)?;
+    if fs::hard_link(path, &staged).is_err() {
+        // Filesystems such as exFAT have no hard links. Copy to a fresh file so
+        // a short write leaves both the current file and the previous backup intact.
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Err(std::io::Error::other("expected a regular save file"));
+        }
+        let mut source = horizon_core::no_follow::open(fs::OpenOptions::new().read(true), path)?;
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(source.metadata()?.permissions().mode() & 0o777);
+        }
+        let mut copy = options.write(true).create_new(true).open(&staged)?;
+        let result = std::io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+        drop(copy);
+        if let Err(error) = result {
+            let _ = fs::remove_file(staged);
+            return Err(error);
+        }
+    }
+    let result = fs::rename(&staged, old);
+    // After an interrupted replacement both names can be links to the same
+    // file. POSIX rename then succeeds without consuming the staging name.
+    let _ = fs::remove_file(staged);
+    result
+}
+
 /// The staged `temporary` renamed to `path`, the file it replaces kept as `_old`. False, with
 /// nothing renamed, when `allow` says no.
 fn put_in_place(path: &Path, temporary: &Path, allow: impl FnOnce() -> bool) -> Result<bool> {
@@ -7741,11 +7773,10 @@ fn put_in_place(path: &Path, temporary: &Path, allow: impl FnOnce() -> bool) -> 
             Some(stem) => path.with_file_name(format!("{stem}.dat_old")),
             None => path.with_file_name(format!("{file}_old")),
         };
-        // Util.safeReplaceFile: no backup, no replacement; and the backup comes back when the
-        // replacement fails.
-        fs::rename(path, &old).map_err(|e| format!("{}: {e}", path.display()))?;
+        backup_dat(path, &old).map_err(|e| format!("{}: {e}", path.display()))?;
         if let Err(e) = fs::rename(temporary, path) {
-            let _ = fs::rename(&old, path);
+            // The original is still at its own name, even on a sharing violation.
+            let _ = fs::remove_file(&old);
             return Err(e.into());
         }
         return Ok(true);
