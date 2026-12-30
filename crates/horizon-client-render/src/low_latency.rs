@@ -5,12 +5,16 @@
 //! that much later, before its input is read, so that it is ready just as the GPU gets to it.
 //! A small wait is left on purpose: with none the GPU would run dry, which costs frame rate.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The wait always left in a frame, on top of what the slow frames lately need.
 const MARGIN: f32 = 0.000_4;
+/// A wait this short is only the cost of asking: the GPU was done already.
+const NO_WAIT: f32 = 0.000_05;
 /// The longest a frame is held back.
 const MAX_DELAY: f32 = 0.05;
 /// How much of a wait longer than wanted is taken over per frame. A change of the delay
@@ -62,6 +66,17 @@ pub fn hold(time: Duration) {
 pub struct Probe {
     sender: Sender<f32>,
     ages: Receiver<f32>,
+    stop: Arc<AtomicBool>,
+    poller: Option<JoinHandle<()>>,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(poller) = self.poller.take() {
+            let _ = poller.join();
+        }
+    }
 }
 
 impl Probe {
@@ -71,16 +86,24 @@ impl Probe {
         }
         let (sender, ages) = channel();
         let device = device.clone();
-        // wgpu runs callbacks only when polled: often enough to time them, until the game ends.
-        std::thread::Builder::new()
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        // wgpu runs callbacks only when polled: often enough to time them.
+        let poller = std::thread::Builder::new()
             .name("latency probe".into())
             .spawn(move || {
-                while device.poll(wgpu::PollType::Poll).is_ok() {
+                while !stopped.load(Ordering::Relaxed) && device.poll(wgpu::PollType::Poll).is_ok()
+                {
                     horizon_threads::sleep_high_res(Duration::from_micros(200));
                 }
             })
             .ok()?;
-        Some(Self { sender, ages })
+        Some(Self {
+            sender,
+            ages,
+            stop,
+            poller: Some(poller),
+        })
     }
 
     /// Times the frame in `encoder`, whose input was read at `input`.
@@ -116,8 +139,15 @@ impl Pacer {
         self.reserve = (self.reserve * KEEP).max(self.average - waited);
         self.average += FOLLOW * (waited - self.average);
         let over = waited - (MARGIN + self.reserve);
-        // Too little wait: the frame came late, so give all of it back at once.
-        let step = if over > 0.0 { over * APPROACH } else { over };
+        let step = if waited < NO_WAIT {
+            // Late by an unknown amount: the GPU may have far less to do now.
+            over - self.delay / 2.0
+        } else if over > 0.0 {
+            over * APPROACH
+        } else {
+            // Too little wait: give all that is missing back at once.
+            over
+        };
         self.delay = (self.delay + step).clamp(0.0, MAX_DELAY);
         Duration::from_secs_f32(self.delay)
     }
@@ -136,7 +166,12 @@ mod tests {
     /// A GPU that takes `gpu` seconds a frame and a CPU that takes `cpu`, with one frame
     /// queued at most. Returns the mean frame time and the mean age of the input when its
     /// frame is done, over the last half of `frames`.
-    fn run(paced: bool, frames: usize, cpu: impl Fn(usize) -> f32, gpu: f32) -> (f32, f32) {
+    fn run(
+        paced: bool,
+        frames: usize,
+        cpu: impl Fn(usize) -> f32,
+        gpu: impl Fn(usize) -> f32,
+    ) -> (f32, f32) {
         let mut pacer = Pacer::default();
         let (mut now, mut done, mut delay) = (0.0_f32, 0.0_f32, 0.0_f32);
         let (mut started, mut age) = (0.0, 0.0);
@@ -149,7 +184,7 @@ mod tests {
             now += cpu(i);
             let waited = (done - now).max(0.0);
             now += waited;
-            done = now + gpu;
+            done = now + gpu(i);
             if i >= frames / 2 {
                 age += done - input;
             }
@@ -163,8 +198,8 @@ mod tests {
 
     #[test]
     fn a_gpu_bound_game_reads_input_later_at_the_same_frame_rate() {
-        let (plain_time, plain_age) = run(false, 2000, |_| 0.002, 0.010);
-        let (time, age) = run(true, 2000, |_| 0.002, 0.010);
+        let (plain_time, plain_age) = run(false, 2000, |_| 0.002, |_| 0.010);
+        let (time, age) = run(true, 2000, |_| 0.002, |_| 0.010);
         assert!(time < plain_time * 1.01, "{time} against {plain_time}");
         // 2 ms of CPU and 10 ms of GPU work are the least there is; unpaced it is 20 ms.
         assert!(plain_age > 0.0195, "{plain_age}");
@@ -173,16 +208,27 @@ mod tests {
 
     #[test]
     fn a_cpu_bound_game_is_never_held_back() {
-        let plain = run(false, 2000, |_| 0.008, 0.003);
-        assert_eq!(run(true, 2000, |_| 0.008, 0.003), plain);
+        let plain = run(false, 2000, |_| 0.008, |_| 0.003);
+        assert_eq!(run(true, 2000, |_| 0.008, |_| 0.003), plain);
+    }
+
+    #[test]
+    fn a_delay_ends_soon_after_the_gpu_catches_up() {
+        // Looking away from a heavy view: counted from the frame the load changes.
+        let cpu = |i: usize| if i < 100 { 0.002 } else { 0.008 };
+        let gpu = |i: usize| if i < 100 { 0.030 } else { 0.003 };
+        let (plain, _) = run(false, 200, cpu, gpu);
+        let (paced, _) = run(true, 200, cpu, gpu);
+        let lost = (paced - plain) * 100.0;
+        assert!(lost < 0.08, "{lost} s lost over the change");
     }
 
     #[test]
     fn uneven_frames_keep_their_rate() {
         // Every eighth frame takes three times as long, as one with chunk uploads does.
         let cpu = |i: usize| if i % 8 == 0 { 0.006 } else { 0.002 };
-        let (plain_time, plain_age) = run(false, 4000, cpu, 0.010);
-        let (time, age) = run(true, 4000, cpu, 0.010);
+        let (plain_time, plain_age) = run(false, 4000, cpu, |_| 0.010);
+        let (time, age) = run(true, 4000, cpu, |_| 0.010);
         assert!(time < plain_time * 1.03, "{time} against {plain_time}");
         assert!(age < plain_age, "{age} against {plain_age}");
     }
