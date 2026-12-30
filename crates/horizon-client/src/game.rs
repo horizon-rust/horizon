@@ -2041,6 +2041,9 @@ struct Game<'a> {
     /// The yaw and pitch a native mod's camera drew the last frame from (`native_camera_pose`),
     /// none when it drew from vanilla's.
     posed_rotation: Option<(f32, f32)>,
+    /// A mod asked for this frame's first-person hand under the posed view
+    /// (`set_hand_follows_camera`).
+    hand_follows_camera: std::cell::Cell<bool>,
     /// The roll, in degrees, a native mod's camera drew the last frame with (`native_camera_roll`),
     /// 0 when none rolled it.
     posed_roll: f32,
@@ -9405,6 +9408,8 @@ impl Game<'_> {
         self.apply_requested_camera_type();
         let vanilla = self.camera_view(camera_alpha as f32);
         let mod_camera = !self.shows_panorama();
+        // Asked for again each frame, in `camera_pose` or `camera_roll`.
+        self.hand_follows_camera.set(false);
         let view = vanilla.map(|view| {
             if mod_camera {
                 self.native_camera_pose_now(camera_alpha as f32, view)
@@ -12909,6 +12914,7 @@ impl<'a> Game<'a> {
             native_camera_frame: None,
             local_player_skin_override: None,
             posed_rotation: None,
+            hand_follows_camera: Default::default(),
             posed_roll: 0.0,
             sequence_frame_roll: None,
             sequence_frame_asks: None,

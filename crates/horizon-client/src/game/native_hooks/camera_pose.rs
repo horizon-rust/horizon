@@ -21,6 +21,36 @@ impl Game<'_> {
     }
 }
 
+/// What the camera calls of the host read and set.
+impl Game<'_> {
+    pub(in crate::game) fn camera_placement(&self) -> Option<mod_api::CameraPlacement> {
+        self.player.as_ref()?;
+        let view = &self.view;
+        // `self.camera_type`, not `view.detached`, which a mod may report as it likes.
+        let distance = if self.camera_type.is_first_person() {
+            0.0
+        } else {
+            glam::DVec3::from_array(view.position).distance(glam::DVec3::from_array(view.eye)) as f32
+        };
+        Some(mod_api::CameraPlacement::new(view.eye, distance))
+    }
+    pub(in crate::game) fn set_hand_follows_camera(&self, follows: bool) {
+        self.hand_follows_camera.set(follows);
+    }
+    /// `to_world`, the hand's pose under vanilla's view, carried over to the posed one when a
+    /// mod asked for that: the hand then lands where vanilla shows it.
+    pub(in crate::game) fn hand_under_posed_view(&self, to_world: glam::Mat4) -> glam::Mat4 {
+        match self.posed_rotation {
+            Some((yaw, pitch)) if self.hand_follows_camera.get() => {
+                horizon_client::camera::view_matrix(yaw, pitch).inverse()
+                    * horizon_client::camera::view_matrix(self.view.y_rot, self.view.x_rot)
+                    * to_world
+            }
+            _ => to_world,
+        }
+    }
+}
+
 /// The pose a native mod asks for the first-person hand, each out-of-range
 /// or non-finite component replaced by its identity.
 pub(in crate::game) fn hand_pose_matrix(values: [f32; 7]) -> glam::Mat4 {
