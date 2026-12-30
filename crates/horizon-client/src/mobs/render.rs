@@ -3571,6 +3571,9 @@ fn render_visible_with_packs(
                         job.overlay |= crate::gfx::OIT_ENTITY;
                         job.cull |= u32::from(see_through);
                     }
+                    if see_through {
+                        skin.forget_walk();
+                    }
                 }
             }
         }
