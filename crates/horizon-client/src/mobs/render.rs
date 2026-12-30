@@ -4378,15 +4378,19 @@ fn posed_hand(m: &Mob, s: &anim::State, mut t: glam::Mat4, left: bool) -> glam::
     let off_hand = left != m.main_arm_left();
     if super::spear_use::is_using_item(m)
         && m.extra.using_off_hand == off_hand
-        && let Some(kinetic) = (if off_hand {
-            m.extra.off_hand_id()
-        } else {
-            m.extra.main_hand_id()
-        })
-        .and_then(crate::spear::Kinetic::of)
+        && let Some(stack) = held_item_stack(&m.extra, off_hand)
+        && let Some(kinetic) = crate::spear::Kinetic::of(&stack.item)
+        && let Some(timing) = crate::spear::timing(&stack)
     {
         let time_held = m.extra.using_item as f32 + s.partial;
-        t *= crate::spear::third_person_use_item(&kinetic, time_held, s.swing, 0.0, !left);
+        t *= crate::spear::third_person_use_item(
+            &timing,
+            kinetic.forward_movement,
+            time_held,
+            s.swing,
+            0.0,
+            !left,
+        );
     }
     t
 }
