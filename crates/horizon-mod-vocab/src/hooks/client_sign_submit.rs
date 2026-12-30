@@ -5,8 +5,8 @@ pub trait Hooks {
     /// server (`ServerboundSignUpdatePacket`), or kept on the sign of the window's own world.
     /// `pos` is the sign, `front` the side edited, `lines` its four lines as typed. Change
     /// `lines` to submit other text (formatting codes are stripped, a line is cut at 384
-    /// characters, missing lines are empty and extra ones dropped). Set `cancel` to submit
-    /// nothing: the sign shows the text it had when the editor opened. A remote server is then
+    /// UTF-16 units, missing lines are empty and extra ones dropped). Return `Flow::Cancel`
+    /// to submit nothing: the sign shows the text it had when the editor opened. A remote server is then
     /// sent nothing, so it counts this player as the sign's editor until they move out of reach.
     /// The editor closes either way. Client-side.
     #[hook(

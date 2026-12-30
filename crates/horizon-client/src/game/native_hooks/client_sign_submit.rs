@@ -1,6 +1,6 @@
 use super::*;
 
-/// The longest line `ServerboundSignUpdatePacket` carries (`STRING_UTF8` of 384).
+/// The longest line `ServerboundSignUpdatePacket` carries, in UTF-16 units (`STRING_UTF8` of 384).
 const PACKET_LINE: usize = 384;
 
 impl Game<'_> {
@@ -36,10 +36,10 @@ impl Game<'_> {
         }
         lines.resize(4, String::new());
         let mut lines = lines.into_iter().map(|line| {
-            horizon_client::clipboard::strip_formatting(&line)
-                .chars()
-                .take(PACKET_LINE)
-                .collect()
+            horizon_client::ui::utf16_prefix(
+                &horizon_client::clipboard::strip_formatting(&line),
+                PACKET_LINE,
+            )
         });
         Some(std::array::from_fn(|_| lines.next().unwrap_or_default()))
     }
@@ -125,9 +125,12 @@ pub(in crate::game) mod tests {
                 );
                 heard.lock().unwrap().rewrite = Some(vec!["\u{a7}cmine".into()]);
                 assert_eq!(write(game), ["mine", "", "", ""]);
+                // The packet counts UTF-16 units, two to each of these.
+                heard.lock().unwrap().rewrite = Some(vec!["\u{1f600}".repeat(200)]);
+                assert_eq!(write(game)[0], "\u{1f600}".repeat(192));
                 heard.lock().unwrap().cancel = true;
                 assert_eq!(write(game), ["", "old", "", ""]);
-                assert_eq!(heard.lock().unwrap().heard.len(), 3);
+                assert_eq!(heard.lock().unwrap().heard.len(), 4);
             });
         });
     }

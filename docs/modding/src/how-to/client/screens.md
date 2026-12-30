@@ -472,13 +472,14 @@ existing text checks and server validation.
 
 `client_sign_submit` runs as the sign editor closes, on a remote server and in the window's own world, with
 the sign's `pos`, the `front` side flag and the four `lines` as typed. Change `event.lines` to submit other
-text, or set `event.cancel` to submit nothing:
+text, or return `Flow::Cancel` to submit nothing:
 
 ```rust,ignore
-fn client_sign_submit(&self, _: &dyn ClientHost, event: &mut ClientSignSubmitEvent<'_>) {
+fn client_sign_submit(&self, _: &dyn ClientHost, event: &mut ClientSignSubmitEvent<'_>) -> Flow {
     if event.lines[0] == ":heart:" {
         event.lines[0] = "\u{2764}".into();
     }
+    Flow::Continue
 }
 ```
 
