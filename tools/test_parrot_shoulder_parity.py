@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Compare shoulder parrot imitation of a nearby dragon with pinned vanilla.
 
 The Java oracle invokes ServerPlayer.playShoulderEntityAmbientSound for nearby
