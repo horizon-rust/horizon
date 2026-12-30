@@ -3546,6 +3546,7 @@ name = "horizon-prepare"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "horizon-core",
  "libc",
  "regex",
  "sha1 0.10.7",
