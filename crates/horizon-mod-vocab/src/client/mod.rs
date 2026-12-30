@@ -6,6 +6,7 @@ pub(crate) mod block_state_definition;
 #[doc(hidden)]
 pub mod camera;
 pub(crate) mod camera_overlay;
+pub(crate) mod chat_display;
 pub(crate) mod client_folder;
 pub(crate) mod client_reload;
 pub(crate) mod client_session;
@@ -92,6 +93,7 @@ pub(crate) mod screen_slot_refusal;
 pub(crate) mod screenshot;
 pub(crate) mod server_pack;
 pub(crate) mod server_ping;
+pub(crate) mod session_join;
 pub(crate) mod skull_models;
 pub(crate) mod sound_effects;
 pub(crate) mod special_model_renderers;
@@ -103,7 +105,6 @@ pub(crate) mod types;
 /// Retained controls for mod screens.
 pub mod widgets;
 pub(crate) mod world_draw;
-pub(crate) mod session_join;
 pub(crate) mod world_request;
 
 pub(crate) mod spectator_shader;

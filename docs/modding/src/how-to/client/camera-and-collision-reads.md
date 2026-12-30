@@ -241,6 +241,26 @@ A client `EntityRef` supports `bounding_box(host)`, `eye_height(host)` and
 for a tracked target they use the client's displayed body. Stale handles and entities the
 client cannot read return `None`.
 
+`attachment_point(host, attachment, index)` reads a named point of the entity's size
+(`Entity.getAttachments`), on either side: `EntityAttachment::Passenger` where a rider sits,
+`Vehicle` the entity's own point that goes there, `NameTag` where its name hangs and `WardenChest`.
+They differ by type, pose and age, so use them for a health bar or a chat bubble instead of the
+height. The point is relative to the entity and turned with it; add `position(host)`. The name is
+drawn half a block above `NameTag`:
+
+```rust
+if let (Some([x, y, z]), Some([px, py, pz])) = (
+    entity.position(host),
+    entity.attachment_point(host, EntityAttachment::NameTag, 0),
+) {
+    let above_the_name = [x + px, y + py + 0.5 + 0.3, z + pz];
+}
+```
+
+`index` picks the seat of a type with several (a happy ghast has four) and is 0 otherwise; past the
+last point the answer is `None`. The points are the size's own: a rearing horse's slide and a
+camel's two places come from their class as it seats a rider, and aren't in them.
+
 The local `PlayerRef` also supports `within_entity_reach(host, target, rule)`: it reads the
 predicted eyes, the target's displayed bounding box, the synchronized interaction-range
 attribute and the main hand's attack-range component. `EntityReach::Interact` and `Container`
@@ -300,6 +320,13 @@ These read the local player as the client sees it. None of them sends packets.
 - `ClientHost::client_session().client_boss_bars()` is the boss bars the window shows, in the
   order the server added them: `Vec<ClientBossBarEntry>` with each bar's `name` and `progress`
   (0 to 1, as drawn). It is `None` outside a world.
+- `ClientHost::client_session().client_sent_movement()` is what this client last told the server
+  about the local player: `ClientSentMovement { position, yaw, pitch, on_ground, sneak }`. The
+  server works from these, not from the live player, so use them to predict where a teleport or a
+  thrown item will start. A report a mod cancelled isn't counted. A teleport's answer is
+  (keeping the on-ground flag), and so is a packet a mod sends itself. A passenger's moves carry
+  no position, so `position` stays at the last one sent. It is `None` outside a world
+  and until the first position has been sent.
 - `ClientHost::client_session().client_fishing_hook()` is the local player's fishing hook:
   `ClientFishingHook { position, biting, open_water }`. `position` is the bobber's position as
   the client tracks it; `biting` is true while a fish is biting; `open_water` is the
