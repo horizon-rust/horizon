@@ -370,7 +370,7 @@ pub struct Chat {
     /// The smooth chat extra: a new line slides in from the left while it
     /// fades in, instead of appearing whole.
     pub smooth: bool,
-    /// The smooth chat extra: no indicator bar at the left of a line.
+    /// The message indicator extra, off: no indicator bar at the left of a line.
     pub hide_indicator: bool,
     /// Messages printed to stdout as `[CHAT]` (vanilla logs them).
     pub log: bool,
@@ -1518,7 +1518,14 @@ impl Chat {
             let line = &self.lines[index];
             let bottom = chat_bottom - i as i32 * entry_height;
             let top = bottom - entry_height;
-            let width = font.width_text(&line.content).ceil() as i32;
+            // Measuring lays the line out: only for the row under the cursor or a tag's icon.
+            let measured =
+                inside(0, top, i32::MAX, bottom) || line.tag.as_ref().is_some_and(|tag| tag.icon);
+            let width = if measured {
+                font.width_text(&line.content).ceil() as i32
+            } else {
+                0
+            };
             hovered_message |= inside(0, top, width, bottom);
             // GuiMessage.Line.endOfEntry: the next newer line is another message's.
             let end_of_entry = index == 0

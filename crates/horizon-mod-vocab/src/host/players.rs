@@ -531,6 +531,27 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn set_local_head_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
     /// Side: client.
+    /// Sets the head pitch the local player's model is drawn with, in degrees, positive down
+    /// (`Entity.setXRot`, so `% 360` and clamped to -90..90): the head, and the arms that follow
+    /// it (a drawn bow, a spyglass). The player's look is not changed: the camera, the
+    /// first-person hands, the reach and what the server is told stay as they are
+    /// ([`ClientViewClientHost::set_local_rotation`](super::ClientViewClientHost::set_local_rotation)
+    /// is what turns those). The previous shown pitch is left alone. As the head yaw of
+    /// [`Self::set_local_head_yaw`], it lasts until the next client tick, which eases back to
+    /// the look from it: set it every tick, from `client_tick_post`, to hold it. `NotFinite`,
+    /// changing nothing, for a NaN or infinite value; `NoWorld` outside a logged-in client world
+    /// or without a local player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_pitch(&mut self, pitch: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the previous-frame pitch the model is drawn from (`Entity.xRotO`), as given, leaving
+    /// the current shown pitch and the look alone. Lasts until the next client tick, as
+    /// [`Self::set_local_head_pitch`] does. `NotFinite`, changing nothing, for a NaN or infinite
+    /// value; `NoWorld` outside a logged-in client world or without a local player. Sends
+    /// nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_pitch_previous(&mut self, pitch: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
     /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping, leaving
     /// the previous body yaw untouched. The local body model is built first if it has not been.
     /// `NotFinite`, changing nothing, for a NaN or infinite value; `NoWorld` outside a logged-in
@@ -2052,6 +2073,20 @@ pub trait PlayersBackendMut {
     /// Remove a fake without treating it as a disconnect or saving it.
     #[access(WorldOnly)]
     fn player_remove_fake(&mut self, player: PlayerRef) -> bool;
+    /// Side: server.
+    /// Replace a fake player's participation in level simulation, returning the previous
+    /// choices. A new fake starts with all four off. Retrieving it again keeps the choices.
+    /// The server uses the change on its next simulation pass. Each region reads the
+    /// latest published choices at the start of its tick. Use `FakePlayerPresence::default()` to
+    /// opt out. Refuses real players (`NotFake`), stale, departing or out-of-level
+    /// players (`Stale`) and calls during a guest turn, action or transaction (`Busy`).
+    /// Call from `server_tick` after placing the fake.
+    #[access(WorldOnly)]
+    fn player_set_fake_presence(
+        &mut self,
+        player: PlayerRef,
+        presence: FakePlayerPresence,
+    ) -> Result<FakePlayerPresence, ActionRefused>;
     /// Side: server.
     /// `Player.awardStat(stat, amount)`: adds `amount`, as the game does
     /// for its own counts, so `player_stat_award` hears it and may rewrite or cancel

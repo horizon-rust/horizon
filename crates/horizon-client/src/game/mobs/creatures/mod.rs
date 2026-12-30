@@ -575,12 +575,8 @@ impl Game<'_> {
     /// modifiers. A map already there (commands, armor) is kept.
     fn init_sulfur_attribute_maps(&mut self) {
         for m in &mut self.mobs {
-            if m.species() == horizon_client::mobs::Species::SulfurCube
-                && m.extra.armor_attributes.is_none()
-                && let Some(mut map) = self.motion.attributes.create(&m.kind.id)
-            {
-                horizon_client::mobs::sulfur_cube::seed_saved_attributes(&mut map, m);
-                m.extra.armor_attributes = Some(Box::new(map));
+            if m.species() == horizon_client::mobs::Species::SulfurCube {
+                horizon_client::mobs::armor::ensure_map(m, &self.motion.attributes);
             }
         }
     }
@@ -1941,6 +1937,9 @@ impl Game<'_> {
     ) -> Result<()> {
         self.drain_entity_inside();
         laps.lap("creature_events");
+        // Carts held behind an earlier mob tick after it and before the
+        // ordered entities that joined after them.
+        self.tick_deferred_carts()?;
         self.ordered_before(super::ordered_tick::Batch::Projectiles)?;
         let late_cut = self.ordered.late_stand_cut();
         self.tick_projectiles_until(horizon_client::join_seq::JoinSeq::UNJOINED, late_cut, true)?;
@@ -6933,7 +6932,7 @@ impl Game<'_> {
     pub(super) fn arrow_scene<'s>(
         &'s self,
         rain: &'s dyn Fn(BlockPos) -> bool,
-    ) -> horizon_client::arrows::ArrowScene<'s, 's> {
+    ) -> horizon_client::arrows::ArrowScene<'s> {
         horizon_client::arrows::ArrowScene {
             world: &self.world,
             registry: self.pack.assets.registry,
@@ -10219,7 +10218,11 @@ impl Game<'_> {
         };
         // An ordinary scene's bodies are posed ahead on the frame pool.
         let mut ahead = (skinning && !mob_packs.has_cem() && mod_api::__private::mods().is_empty())
-            .then(|| self.pose_mob_bodies(&view, &mob_packs))
+            .then(|| {
+                horizon_client::spans::time("eg_mob_pose", || {
+                    self.pose_mob_bodies(&view, &mob_packs)
+                })
+            })
             .flatten();
         move |mob, out| {
             let (visit, posed) = match ahead.as_mut().and_then(|ahead| ahead.take(mob.id)) {
@@ -10280,6 +10283,7 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let _appearance = self.mod_render_appearance(mob, false, alpha as f32);
             // The colour of its own model as a mod's `render_living_tint` gave it.
             let _tint = self.mod_render_tint(mob, false, alpha as f32);
             let _model_posed = self.mod_model_posed_scope(false);
@@ -10507,17 +10511,7 @@ impl Game<'_> {
                     }
                 }
             });
-            // HDR output: mobs that are light shine by their kind, as blocks do (entity.wgsl
-            // hdr_entity_mark); a tier's window lifts only their bright texels.
-            if let Some(tier) = match mob.species() {
-                Species::Blaze => Some(horizon_client::mesher::BRIGHT),
-                Species::MagmaCube | Species::GlowSquid => Some(horizon_client::mesher::LOW),
-                _ => None,
-            } {
-                for v in &mut out[body..] {
-                    v.layer |= u32::from(tier) << 16;
-                }
-            }
+            horizon_client::mobs::render::mark_glow(mob, &mut out[body..]);
             // AvatarRenderer.shouldRenderLayers: a spectator draws no layers.
             let layers = horizon_client::mobs::render::layers_shown(mob);
             if is_player && layers {
@@ -11017,16 +11011,12 @@ fn thrown_item_quad(
     [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|k| centre + right * k.0 * s + up * k.1 * s)
 }
-/// Whether vanilla draws the kind as `ThrownItemRenderer`'s item billboard, the
-/// only ones that take that lift. Llama spit shares this quad but
-/// `LlamaSpitRenderer` is a model, with its own offset, and a fireball's item
-/// is drawn as the item model that carries the lift itself.
+/// Whether vanilla draws the kind as `ThrownItemRenderer`'s item billboard; the
+/// kinds are those of `ProjectileKind::is_item_billboard`.
 fn is_item_billboard(kind: &ProjectileKind) -> bool {
-    matches!(
-        kind,
-        ProjectileKind::Snowball | ProjectileKind::Egg | ProjectileKind::EnderPearl
-    )
+    kind.is_item_billboard()
 }
+
 /// `Bucketable.getBucketItemStack` and `getPickupSound` of a mob that a water
 /// bucket picks up.
 fn bucketable(species: Species) -> Option<(&'static str, &'static str)> {
@@ -12095,6 +12085,23 @@ mod tests {
         let (lo, hi) = bounds(&thrown_item_quad(at, right, up, 1.0, lifted));
         assert_eq!((lo.x, hi.x), (-0.125, 0.375));
         assert_eq!((lo.y, hi.y), (100.0, 100.0));
+    }
+
+    /// `EntityRenderers` registers an ice ball as a snowball's `ThrownItemRenderer`,
+    /// so `item/generated`'s ground transform lifts it 0.125 blocks too.
+    #[test]
+    fn a_flying_ice_ball_is_drawn_as_high_as_a_snowball() {
+        let lifted = is_item_billboard(&ProjectileKind::IceBall);
+        assert!(lifted, "an ice ball takes the thrown item billboard's lift");
+        let at = glam::Vec3::Y * 100.0;
+        let (lo, hi) = bounds(&thrown_item_quad(
+            at,
+            glam::Vec3::X,
+            glam::Vec3::Y,
+            1.0,
+            lifted,
+        ));
+        assert_eq!((lo.y, hi.y), (99.875, 100.375));
     }
 
     #[test]

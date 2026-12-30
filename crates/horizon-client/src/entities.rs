@@ -305,6 +305,9 @@ pub struct ItemEntity {
     /// before joining the level.
     pub section_order: u64,
     pub health: i32,
+    /// A hit emptied the health, so `ItemEntity.hurtServer` discarded the item.
+    /// One loaded with a `Health` of 0 is alive until then.
+    pub destroyed: bool,
     pub fire_ticks: i32,
     pub id: u32,
     pub stack: ItemStack,
@@ -578,7 +581,7 @@ impl ItemEntity {
         world: &World,
         registry: &horizon_world::registry::BlockRegistry,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         no_physics: bool,
         fluids: &crate::motion::FluidResources,
         entity_boxes: &[Aabb],
@@ -717,6 +720,12 @@ impl ItemEntity {
             Aabb::new_ordered(min, max)
         }
     }
+    /// `ItemEntity.hurtServer`'s subtraction, in float and then truncated. What a
+    /// destroyed item held stays in it until `hurt(0)` takes it out.
+    pub fn take_damage(&mut self, amount: f32) {
+        self.health = (self.health as f32 - amount) as i32;
+        self.destroyed = self.health <= 0;
+    }
     /// `ItemEntity.hurtServer`'s health: `amount` off the health, and an item
     /// whose health reaches 0 is destroyed at once (`ItemStack.onDestroyed`,
     /// then `discard`), so what it held leaves it here. None while the item
@@ -726,6 +735,7 @@ impl ItemEntity {
         if self.health > 0 {
             return None;
         }
+        self.destroyed = true;
         // `ItemStack.onDestroyed` runs the item's own arm, and the component
         // the stack holds is the dispatch: a bundle's (`BundleItem.onDestroyed`)
         // `bundle_contents` and a container item's (`BlockItem.onDestroyed`)
@@ -1372,7 +1382,7 @@ impl ExperienceOrb {
         &mut self,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -1403,7 +1413,7 @@ impl ExperienceOrb {
         &mut self,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -1437,7 +1447,7 @@ impl ExperienceOrb {
         &mut self,
         mut world: &mut World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -1470,7 +1480,7 @@ impl ExperienceOrb {
         &mut self,
         world: &mut W,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -2330,6 +2340,8 @@ pub struct ArmorStand {
     /// Its `minecraft:scale` attribute (`LivingEntity.getScale`), which sizes its box as any
     /// living entity's: servers build balls, NPC parts and holograms from scaled stands.
     pub scale: f32,
+    /// Its `minecraft:camera_distance` attribute, read while a server's camera is on it.
+    pub camera_distance: f64,
     /// `Entity.isNoGravity` (`NoGravity` in the save). `ArmorStand.hasPhysics`
     /// is false with it, as with `Marker`: `travel` does nothing, so the stand
     /// never moves, and the blocks it stands in do not touch it.
@@ -2365,9 +2377,9 @@ pub struct ArmorStand {
     pub stuck: Vec3,
     /// Last equipment seen by `collectEquipmentChanges`; not saved to NBT.
     pub enchantment_equipment: horizon_items::equipment::Equipment,
-    /// What its boots' Soul Speed adds to its `movement_efficiency` while it is active
+    /// What Soul Speed in each slot adds to its `movement_efficiency` while it is active there
     /// (`LivingEntity.activeLocationDependentEnchantments`); not saved to NBT.
-    pub soul_speed: Option<f64>,
+    pub soul_speed: [Option<f64>; 8],
     /// The live attribute map (`AttributeMap`), built when an item with
     /// attribute modifiers is worn or it is read.
     pub live: crate::living_attributes::LivingAttributes,
@@ -2498,7 +2510,7 @@ impl ArmorStand {
         &mut self,
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         in_water: bool,
         border: Option<&BorderGeometry>,
     ) {
@@ -2854,6 +2866,7 @@ impl ArmorStand {
             invisible: false,
             marker: false,
             scale: 1.0,
+            camera_distance: 4.0,
             no_gravity: false,
             no_physics: None,
             custom_name: None,
@@ -2866,7 +2879,7 @@ impl ArmorStand {
             enchantment_fall_distance: 0.0,
             stuck: Vec3::ZERO,
             enchantment_equipment: Default::default(),
-            soul_speed: None,
+            soul_speed: [None; 8],
             live: Default::default(),
             first_tick: true,
             support: Default::default(),
@@ -3131,6 +3144,16 @@ impl ArmorStand {
     pub fn eye_height(&self) -> f64 {
         f64::from(self.dims()[2])
     }
+    /// How far above its feet a passenger sits: the top of its box (a marker has none), but
+    /// scaled in double (`EntityAttachments.scale`) where the box is in float.
+    pub fn seat_height(&self) -> f64 {
+        let dims = self.dims();
+        if self.marker || dims != self.vanilla_dims() {
+            return f64::from(dims[1]);
+        }
+        let height = if self.small { 0.9875_f32 } else { 1.975_f32 };
+        f64::from(height) * f64::from(self.scale)
+    }
     /// EntityType.ARMOR_STAND dimensions (0.5 x 1.975F, half for small), times its scale
     /// (`LivingEntity.getDimensions`: `getDefaultDimensions(pose).scale(getScale())`); a
     /// marker's are empty (`ArmorStand.MARKER_DIMENSIONS`), its box a point.
@@ -3202,7 +3225,7 @@ impl ArmorStand {
     fn shape_move(
         &self,
         world: &World,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
     ) -> StandMove {
         let v = self.velocity;
@@ -3258,7 +3281,7 @@ impl ArmorStand {
     pub fn planned_move_velocity(
         &self,
         world: &World,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
     ) -> Vec3 {
         if self.marker || self.is_no_gravity() {
@@ -3291,7 +3314,7 @@ impl ArmorStand {
         &mut self,
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
@@ -3318,7 +3341,7 @@ impl ArmorStand {
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
         blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
@@ -3729,6 +3752,7 @@ fn dropped_item(at: Vec3, stack: ItemStack) -> ItemEntity {
         target: None,
         stack,
         health: 5,
+        destroyed: false,
         fire_ticks: 0,
         position: at,
         previous: at,
@@ -3751,6 +3775,33 @@ fn dropped_item(at: Vec3, stack: ItemStack) -> ItemEntity {
 #[cfg(test)]
 mod fire_environment_tests {
     use super::*;
+    /// `ItemEntity.tick` never reads `health`: an item saved with `Health` 0 stays until
+    /// `hurtServer` hits it, and that hit discards it.
+    #[test]
+    fn an_item_saved_without_health_lives_until_something_hurts_it() {
+        let Some(v) = crate::test_fixtures::vanilla() else {
+            return;
+        };
+        let (assets, render, facts) = (&v.assets, &v.render, &v.facts);
+        let mut world = World::test_scene(assets, render, 3).unwrap();
+        let mut item = dropped_item(
+            Vec3::new(20.5, 4.0, 20.5),
+            ItemStack::new("minecraft:written_book", 1),
+        );
+        item.health = 0;
+        let can_hurt = |_: &ItemStack, _: &str| true;
+        assert!(item.environment_tick(&world, facts, &can_hurt, false).alive);
+        world
+            .set(
+                20,
+                4,
+                20,
+                assets.registry.default_state("minecraft:fire").unwrap(),
+            )
+            .unwrap();
+        assert!(!item.environment_tick(&world, facts, &can_hurt, false).alive);
+    }
+
     #[test]
     #[ignore = "daily"]
     fn ordinary_items_burn_but_native_netherite_resists_lava() {
@@ -5563,7 +5614,7 @@ mod armor_stand_motion_tests {
         stand: &mut ArmorStand,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
     ) {
         let mut scene = SceneCollisions {
             world,
@@ -6781,7 +6832,7 @@ mod orb_lava_tests {
         mut f: impl FnMut(
             &mut World,
             &BlockFacts,
-            &BlockCollisionRegistry<'_>,
+            &BlockCollisionRegistry,
             &crate::motion::FluidResources,
             &crate::assets::Assets,
         ),

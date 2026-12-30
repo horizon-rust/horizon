@@ -1,7 +1,7 @@
 //! `apply_packet`: one play packet from the server, applied to the window's game.
 
 use super::*;
-use mod_api::DimensionTransitionCause;
+use mod_api::{ClientEntityLeaveReason, DimensionTransitionCause};
 
 /// The players a server can make the client keep; a whole network's list is a few thousand.
 pub(super) const MOST_PLAYERS: usize = 8192;
@@ -19,7 +19,11 @@ fn drop_long_properties(entries: &mut [horizon_protocol::packets::play::PlayerIn
 impl Game<'_> {
     pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
         self.observe_client_packet(&packet);
-        if let Some(r) = self.remote.as_mut() {
+        // An entity's row starts and ends where the packet puts in or drops the entity itself: a
+        // mod told that one leaves (`client_entity_leave`) still reads the old row.
+        if !matches!(packet, C::AddEntity(_) | C::RemoveEntities(_))
+            && let Some(r) = self.remote.as_mut()
+        {
             r.entity_mirror.apply(&packet);
         }
         match packet {
@@ -159,6 +163,8 @@ impl Game<'_> {
                 }
             }
             C::Login(p) => {
+                // Another login takes the level it had.
+                self.tell_client_level_entities_leave();
                 // A client's parts, from the tags it plays with.
                 if let Err(e) = self.bind_parts() {
                     log::warn!("Horizon: {e}");
@@ -208,6 +214,7 @@ impl Game<'_> {
                 // new LocalPlayer (slot 0, no effects, riding nothing: the server
                 // pairs a vehicle again with ClientboundSetPassengersPacket).
                 self.selected = 0;
+                self.drawn_swing = Default::default();
                 self.cooldowns = Default::default();
                 self.shield_cooldown = 0;
                 self.stats = Default::default();
@@ -287,6 +294,9 @@ impl Game<'_> {
                 }
             }
             C::Respawn(p) => {
+                if (self.remote.as_ref()).is_some_and(|r| r.level != p.spawn.dimension) {
+                    self.tell_client_level_entities_leave();
+                }
                 self.ui.death_time = 0;
                 // The new LocalPlayer copies reduced debug info through its setter.
                 self.debug_entries.invalidate();
@@ -310,6 +320,7 @@ impl Game<'_> {
                 self.end_mod_use();
                 // handleRespawn's new LocalPlayer has an empty `ItemCooldowns`: the hotbar
                 // draws no cooldown left from before, on a death or a change of level.
+                self.drawn_swing = Default::default();
                 self.cooldowns = Default::default();
                 self.shield_cooldown = 0;
                 // After a death (no KEEP_ENTITY_DATA) the new LocalPlayer
@@ -331,6 +342,7 @@ impl Game<'_> {
                         r.own_pose = None;
                         r.local_entity_silent = false;
                         r.last_input = 0;
+                        r.sent_movement.set(r.sent_movement.get().released());
                         r.was_sprinting = false;
                     }
                 }
@@ -462,6 +474,9 @@ impl Game<'_> {
             // block plays); what it doesn't handle reaches the client copy of
             // the block entity (chest lids, shulker boxes).
             C::BlockEvent(p) => {
+                if self.client_mod_block_event(Self::native_client_level, &p) {
+                    return Ok(());
+                }
                 let pos = horizon_core::position::BlockPos::new(p.pos[0], p.pos[1], p.pos[2]);
                 let triggered = self.with_level(|b, level, ticks| {
                     b.client_block_event(level, ticks, pos, i32::from(p.b0), i32::from(p.b1))
@@ -578,16 +593,19 @@ impl Game<'_> {
                         p.id
                     );
                     if self.tracks_remote_entity(p.id) {
-                        return self.apply_packet_body(C::RemoveEntities(play::RemoveEntities {
-                            ids: vec![p.id],
-                        }));
+                        let reason = ClientEntityLeaveReason::Replaced;
+                        self.tell_client_entities_leave(&[p.id], reason);
+                        self.drop_remote_entities(&[p.id]);
                     }
                     return Ok(());
                 }
+                // ClientLevel.addEntity removes the entity that had the id.
+                self.tell_client_entities_leave(&[p.id], ClientEntityLeaveReason::Replaced);
                 self.audio.remove_sound_entity(p.id as u32);
                 let rotation =
                     [p.yaw, p.pitch, p.head_yaw].map(horizon_protocol::buf::unpack_degrees);
                 if let Some(r) = self.remote.as_mut() {
+                    r.entity_mirror.apply(&C::AddEntity(p.clone()));
                     // ClientLevel.addEntity: an id it holds already is removed
                     // and added again, after the player.
                     r.ticked_before_player.remove(&(p.id as u32));
@@ -672,25 +690,14 @@ impl Game<'_> {
                 {
                     r.cart_lerps.insert(p.id, CartLerp::new());
                 }
-                self.move_remote_text_display(p.id, p.position, Some((rotation[0], rotation[1])));
+                let turned = Some((rotation[0], rotation[1]));
+                self.move_remote_text_display(p.id, Some(p.position), turned);
                 self.move_remote_interaction(p.id, p.position);
                 self.entity_initialization.constructing_kind = previous_kind;
             }
             C::RemoveEntities(p) => {
-                for &id in &p.ids {
-                    // ClientLevel.removeEntity: ClientDebugSubscriber.dropEntity.
-                    self.debug_subscriber.drop_entity(id);
-                    self.forget_remote_entity_construction(id);
-                    if let Some(r) = self.remote.as_mut() {
-                        if let Some(uuid) = r.level_players.remove(&id) {
-                            r.attachments.remove(&Holder::Player(uuid));
-                        }
-                        r.level_player_names.remove(&id);
-                        r.level_player_textures.remove(&id);
-                        r.attachments.remove(&Holder::Entity(id as u32));
-                    }
-                }
-                self.remove_entities(&p.ids);
+                self.tell_client_entities_leave(&p.ids, ClientEntityLeaveReason::Removed);
+                self.drop_remote_entities(&p.ids);
             }
             C::MoveEntityPos(play::MoveEntityPos(m))
             | C::MoveEntityPosRot(play::MoveEntityPosRot(m))
@@ -1320,9 +1327,10 @@ impl Game<'_> {
                         super::super::pickups::Taken::Arrow(Box::new(shot)),
                         collector,
                     );
-                } else if let Some(i) = self.tridents.iter().position(|t| t.id == p.item as u32) {
+                } else if let Some(trident) =
+                    (self.tridents.iter().find(|t| t.id == p.item as u32)).cloned()
+                {
                     // So does a trident: a server's client keeps them apart.
-                    let trident = self.tridents.remove(i);
                     self.add_pickup(
                         super::super::pickups::Taken::Trident(Box::new(trident)),
                         collector,
@@ -1340,6 +1348,7 @@ impl Game<'_> {
                     });
                 // An orb stays: the server may still hold merged ones in it.
                 if !orb && rest.is_none() {
+                    self.tell_client_entities_leave(&[p.item], ClientEntityLeaveReason::Removed);
                     self.remove_entity(p.item);
                 }
             }
@@ -1403,12 +1412,20 @@ impl Game<'_> {
                         });
                     self.events
                         .note_hit(cause.unwrap_or_else(|| "unknown".into()), by);
+                    // LivingEntity.handleDamageEvent uses the server's damage
+                    // type ids and skips both pitch draws for a muted hurt voice.
+                    let quiet = self.remote.as_ref().is_some_and(|r| {
+                        r.registries
+                            .tag("minecraft:damage_type", "minecraft:no_hurt_sound")
+                            .is_some_and(|ids| ids.contains(&p.source_type))
+                    });
                     if let Some(pl) = self.player.as_mut() {
                         pl.health.animate_hurt();
-                        // handleDamageEvent's own random: the player's, not the level's.
-                        let pitch = horizon_client::health::sound_pitch(&mut pl.random);
-                        let sound = self.remote_hurt_sound(p.source_type);
-                        self.play_client_player_sound(sound, 1.0, pitch);
+                        if !quiet {
+                            let pitch = horizon_client::health::sound_pitch(&mut pl.random);
+                            let sound = self.remote_hurt_sound(p.source_type);
+                            self.play_client_player_sound(sound, 1.0, pitch);
+                        }
                         // DamageEvent has no amount. The pad starts at full strength
                         // for any hit; use the short one-point duration. Custom input
                         // sources still get the actual amount from SetHealth.

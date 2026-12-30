@@ -64,6 +64,19 @@ pub const FULL_BRIGHT: u32 = 240 | 240 << 8;
 /// HDR output, as `mesher::hdr_tier`.
 const EYES_TIER: u8 = crate::mesher::BRIGHT;
 
+/// HDR output: mobs that are light shine by their kind, as blocks do (entity.wgsl
+/// hdr_entity_mark); a tier's window lifts only the bright texels of `body`.
+pub fn mark_glow(mob: &Mob, body: &mut [Vertex]) {
+    let tier = match mob.species() {
+        Species::Blaze => crate::mesher::BRIGHT,
+        Species::MagmaCube | Species::GlowSquid => crate::mesher::LOW,
+        _ => return,
+    };
+    for vertex in body {
+        vertex.layer |= u32::from(tier) << 16;
+    }
+}
+
 /// Tags quads as drawn by a render type vanilla gives an `OitPipelineSet`
 /// (`gfx::OIT_ENTITY`): improved transparency draws them in its stages.
 fn mark_oit(quads: &mut [Vertex]) {
@@ -99,16 +112,41 @@ fn translucent_layer(m: &Mob, layer: &Layer) -> bool {
         || layer.texture.starts_with("entity/horse/horse_markings")
 }
 
+thread_local! {
+    /// Whether this thread draws a mob around its own feet ([`away_from_camera`]).
+    static AWAY_FROM_CAMERA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the camera of this thread's draw is not where the view is ([`away_from_camera`]).
+pub fn is_away_from_camera() -> bool {
+    AWAY_FROM_CAMERA.get()
+}
+
+/// Runs `draw`, whose camera is the mob's own feet and not where the view is: the vertices are
+/// posed in the world afterwards, so no layer is moved toward the camera.
+pub fn away_from_camera<R>(draw: impl FnOnce() -> R) -> R {
+    /// Puts the previous value back, even if `draw` panics.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AWAY_FROM_CAMERA.set(self.0);
+        }
+    }
+    let _restore = Restore(AWAY_FROM_CAMERA.replace(true));
+    draw()
+}
+
 /// The transform an `EquipmentLayerRenderer` layer draws under: `RenderTypes.armorCutoutNoCull`
 /// and `armorTrim` are `LayeringTransform.VIEW_OFFSET_Z_LAYERING`, which in the world
 /// (`ProjectionType.PERSPECTIVE`) scales by 4095/4096 about the camera, `base`'s origin. The
 /// horse armour's body is no larger than the horse's own (both inflated 0.05), so without it
 /// the markings, drawn after every opaque layer with improved transparency on, tie with the
-/// armour and cover it. A screen's preview keeps its transform: its origin is the mob's feet,
-/// and its quads are drawn in layer order.
+/// armour and cover it. A screen's preview keeps its transform, and so does a mob drawn
+/// [`away_from_camera`], whose origin is the mob's feet: with improved transparency on, such a
+/// horse's markings can still cover its armour.
 fn layer_base(layer: &Layer, base: glam::Mat4) -> glam::Mat4 {
     let equipment = layer.worn.is_some() || layer.texture.starts_with("entity/equipment/");
-    if equipment && !super::cem_anim::drawing_in_gui() {
+    if equipment && !super::cem_anim::drawing_in_gui() && !is_away_from_camera() {
         glam::Mat4::from_scale(glam::Vec3::splat(1.0 - 1.0 / 4096.0)) * base
     } else {
         base
@@ -174,6 +212,99 @@ impl Drop for EquipmentScope {
 /// How the entity being drawn shows its equipment ([`EquipmentScope`]).
 pub fn shown_equipment() -> mod_api::EquipmentRender {
     SHOWN_EQUIPMENT.get()
+}
+
+thread_local! {
+    /// What the mods' `render_worn_appearance` replaced in the armour of the entity being drawn
+    /// on this thread ([`AppearanceScope`]).
+    static SHOWN_APPEARANCE: std::cell::RefCell<Option<std::sync::Arc<mod_api::WornAppearance>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Trimmed stacks an appearance drew, with whether each was on the legs: their sprites are
+    /// loaded before the next frame.
+    static APPEARANCE_TRIMS: std::cell::RefCell<Vec<(crate::items::ItemStack, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Draws one entity's armour as a mod's `render_worn_appearance` replaced it, until it is
+/// dropped. Draws outside one (a screen's preview) show the worn stacks.
+#[must_use]
+pub struct AppearanceScope(Option<std::sync::Arc<mod_api::WornAppearance>>);
+impl AppearanceScope {
+    /// Draws the entity's armour as `appearance` says until the scope is dropped.
+    pub fn enter(appearance: mod_api::WornAppearance) -> Self {
+        Self(SHOWN_APPEARANCE.replace(Some(std::sync::Arc::new(appearance))))
+    }
+}
+impl Drop for AppearanceScope {
+    fn drop(&mut self) {
+        SHOWN_APPEARANCE.set(self.0.take());
+    }
+}
+/// What the entity being drawn has replaced in its armour ([`AppearanceScope`]).
+pub fn shown_appearance() -> Option<std::sync::Arc<mod_api::WornAppearance>> {
+    SHOWN_APPEARANCE.with_borrow(Clone::clone)
+}
+
+/// The stack armour slot `slot` (0 head, 1 chest, 2 legs, 3 feet) is drawn from: `worn`, or a
+/// copy with what the entity's appearance replaces. Drawing only; `worn` is never written.
+pub fn drawn_armor(
+    slot: usize,
+    worn: &crate::items::ItemStack,
+) -> std::borrow::Cow<'_, crate::items::ItemStack> {
+    use mod_api::EquipmentRenderSlot as Worn;
+    let Some(appearance) = shown_appearance() else {
+        return std::borrow::Cow::Borrowed(worn);
+    };
+    let Some(look) = [Worn::Head, Worn::Chest, Worn::Legs, Worn::Feet]
+        .get(slot)
+        .and_then(|&slot| appearance.slot(slot))
+        .filter(|look| !look.is_empty())
+    else {
+        return std::borrow::Cow::Borrowed(worn);
+    };
+    let mut drawn = match &look.item {
+        Some(id) => {
+            let mut drawn = crate::items::ItemStack::new(id, 1);
+            if let Some(data) = worn.extra.as_ref() {
+                if !data.enchantments.is_empty() {
+                    drawn.data_mut().enchantments = data.enchantments.clone();
+                }
+                for id in [
+                    "minecraft:enchantment_glint_override",
+                    "!minecraft:enchantment_glint_override",
+                ] {
+                    if let Some(tag) = data.other(id) {
+                        drawn.data_mut().set_other(id, Some(tag.clone()));
+                    }
+                }
+            }
+            drawn
+        }
+        None => worn.clone(),
+    };
+    if let Some(dye) = look.dye {
+        drawn.data_mut().dyed_color = Some(dye as i32);
+    }
+    if let Some(trim) = &look.trim {
+        drawn.data_mut().trim = Some((trim.material.as_str().into(), trim.pattern.as_str().into()));
+    }
+    if drawn.extra.as_ref().is_some_and(|data| data.trim.is_some()) {
+        APPEARANCE_TRIMS.with_borrow_mut(|wanted| {
+            let legs = slot == 2;
+            if !wanted
+                .iter()
+                .any(|(stack, on_legs)| *on_legs == legs && *stack == drawn)
+            {
+                wanted.push((drawn.clone(), legs));
+            }
+        });
+    }
+    std::borrow::Cow::Owned(drawn)
+}
+
+/// The trimmed stacks appearances drew since the last call.
+pub fn take_appearance_trims() -> Vec<(crate::items::ItemStack, bool)> {
+    APPEARANCE_TRIMS.take()
 }
 
 thread_local! {
@@ -1292,6 +1423,16 @@ fn layers_into(m: &Mob, age: f32, worn: &WornArmor, v: &mut Vec<Layer>) {
                 );
             }
         }
+        // `FrostbiteOuterLayer.submit`: the frost shell of an adult, the
+        // body's boxes a quarter pixel larger (`ModelLayers.FROSTBITE_OUTER_LAYER`);
+        // vanilla registers none for a baby.
+        S::Frostbite if shown && !m.is_baby() => push(
+            v,
+            "frostbite#outer",
+            "entity/zombie/frostbite_outer_layer",
+            white,
+            false,
+        ),
         S::Stray if shown => push(
             v,
             "stray#outer",
@@ -1497,7 +1638,8 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
         if !show_base && !show_trim && !show_glint {
             continue;
         }
-        let stack = m.extra.slot_stack(slot);
+        let stack = m.extra.slot_stack(slot).map(|s| drawn_armor(i, s));
+        let stack = stack.as_deref();
         let model = interned(format_args!("{base}#{layer}"));
         if show_base {
             for (texture, undyed) in piece.layers {
@@ -3555,12 +3697,24 @@ fn render_visible_with_packs(
                     }
                 }
             }
-            // A body below full alpha (`forceTransparent`'s 654311423) blends too.
-            if dynamic_handle.is_none() && (translucent_body(m) || tint >> 24 != 0xFF) {
+            // A body below full alpha (`forceTransparent`'s 654311423) blends too, without its
+            // back faces (`RenderTypes.entityTranslucentCull`): a camera inside such a body sees
+            // nothing of it, and it hides nothing drawn after it.
+            let see_through = tint >> 24 != 0xFF;
+            if dynamic_handle.is_none() && (translucent_body(m) || see_through) {
                 mark_oit(&mut out[start..]);
+                if see_through {
+                    for vertex in &mut out[start..] {
+                        vertex.normal = crate::mesher::cull_back(vertex.normal);
+                    }
+                }
                 if let (Some(skin), Some((first, ..))) = (skin.as_deref_mut(), mark) {
                     for job in &mut skin.frame.jobs[first..] {
                         job.overlay |= crate::gfx::OIT_ENTITY;
+                        job.cull |= u32::from(see_through);
+                    }
+                    if see_through {
+                        skin.forget_walk();
                     }
                 }
             }
@@ -3709,8 +3863,16 @@ fn render_visible_with_packs(
                         && super::stock_layer_mask::armor_layer_slot(worn_slot)
                             .is_none_or(|aslot| hidden_stock.armor_visibility(aslot).1)
                 });
-                let (base, trim) =
-                    armor_glint_overlays(true, super::gear::trimmed(m, slot) && trim_visible);
+                // A mod's trim no pack has adds no trim layer: the glint stays on the armour.
+                let trimmed = super::gear::trimmed(m, slot)
+                    && (shown_appearance().is_none()
+                        || all_layers.iter().any(|l| {
+                            armor_slot(&l.model) == Some(slot)
+                                && l.texture.starts_with("horizon/trim/")
+                                // A trim asked for this frame is in the atlas the next.
+                                && atlas(&l.texture).is_some()
+                        }));
+                let (base, trim) = armor_glint_overlays(true, trimmed && trim_visible);
                 if layer.texture.starts_with("horizon/trim/") {
                     trim
                 } else if armor_base_seen[slot] {
@@ -4366,24 +4528,17 @@ fn posed_hand(m: &Mob, s: &anim::State, mut t: glam::Mat4, left: bool) -> glam::
     // (SpearAnimations.thirdPersonAttackItem, the main hand's forward
     // movement), and a spear in use moves with it (ArmPose.SPEAR's
     // animateUseItem).
+    use horizon_items::equipment::{MAINHAND, OFFHAND};
+    let kinetic = |slot| (m.extra.slot_stack(slot)).and_then(crate::spear::timing);
     let swing_left = m.extra.swing_right_arm.map_or(m.main_arm_left(), |r| !r);
     if m.extra.swing_stab && swing_left == left {
-        let forward = m
-            .extra
-            .main_hand_id()
-            .and_then(crate::spear::Kinetic::of)
-            .map_or(0.0, |k| k.forward_movement);
+        let forward = kinetic(MAINHAND).map_or(0.0, |k| k.forward_movement);
         t *= crate::spear::third_person_attack_item(s.swing, forward);
     }
     let off_hand = left != m.main_arm_left();
     if super::spear_use::is_using_item(m)
         && m.extra.using_off_hand == off_hand
-        && let Some(kinetic) = (if off_hand {
-            m.extra.off_hand_id()
-        } else {
-            m.extra.main_hand_id()
-        })
-        .and_then(crate::spear::Kinetic::of)
+        && let Some(kinetic) = kinetic(if off_hand { OFFHAND } else { MAINHAND })
     {
         let time_held = m.extra.using_item as f32 + s.partial;
         t *= crate::spear::third_person_use_item(&kinetic, time_held, s.swing, 0.0, !left);
@@ -4636,6 +4791,65 @@ mod tests {
                 assert_eq!(a, b, "{part:?}");
             }
         }
+    }
+
+    /// A mod's `render_worn_appearance`: inside its scope an armour slot is drawn from a copy
+    /// of the worn stack with the dye, trim or item replaced, slot by slot; the worn stack
+    /// is never written, and outside the scope it is drawn as it is.
+    #[test]
+    fn an_appearance_scope_replaces_what_an_armour_slot_is_drawn_from() {
+        use mod_api::{EquipmentRenderSlot as Worn, TrimAppearance, WornAppearance};
+        let mut worn = horizon_client::items::ItemStack::new("minecraft:leather_helmet", 1);
+        worn.data_mut().dyed_color = Some(0x10_10_10);
+        worn.enchant("minecraft:protection", 1);
+        let before = worn.clone();
+        assert!(matches!(
+            drawn_armor(0, &worn),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let mut appearance = WornAppearance::new();
+        appearance.set_dye(Worn::Head, 0xF0_E0_D0).unwrap();
+        appearance
+            .set_trim(
+                Worn::Head,
+                TrimAppearance::new("minecraft:gold", "minecraft:coast"),
+            )
+            .unwrap();
+        appearance
+            .set_item(Worn::Chest, "minecraft:iron_chestplate")
+            .unwrap();
+        {
+            let _scope = AppearanceScope::enter(appearance);
+            let head = drawn_armor(0, &worn);
+            let data = head.extra.as_ref().unwrap();
+            assert_eq!(&*head.item, "minecraft:leather_helmet");
+            assert_eq!(
+                data.dyed_color,
+                Some(0xF0_E0_D0),
+                "replaced, not multiplied"
+            );
+            assert!(data.trim.is_some());
+            let chest = drawn_armor(1, &worn);
+            assert_eq!(&*chest.item, "minecraft:iron_chestplate");
+            let data = chest.extra.as_ref().unwrap();
+            assert_eq!(data.dyed_color, None, "the drawn item's own colour");
+            assert!(
+                !data.enchantments.is_empty(),
+                "the worn stack's glint stays"
+            );
+            assert!(matches!(
+                drawn_armor(2, &worn),
+                std::borrow::Cow::Borrowed(_)
+            ));
+            let trims = take_appearance_trims();
+            assert_eq!(trims.len(), 1);
+            assert!(!trims[0].1, "not the leggings");
+        }
+        assert!(matches!(
+            drawn_armor(0, &worn),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(worn == before, "the worn stack is never written");
     }
 
     /// A mod's `render_worn_equipment` (horizon-rust/horizon#11072): inside its scope a mob's
@@ -5509,6 +5723,55 @@ mod tests {
             );
         }
     }
+    /// `FrostbiteRenderer` adds a `FrostbiteOuterLayer`: the body's model a
+    /// quarter pixel larger (`ModelLayers.FROSTBITE_OUTER_LAYER`) under
+    /// `frostbite_outer_layer.png`, for an adult only (`if (!state.isBaby)`)
+    /// and not for an invisible one (`coloredCutoutModelCopyLayerRender`).
+    /// `ModelLayers` registers no shell for a baby.
+    #[test]
+    fn an_adult_frostbite_draws_its_frost_shell_a_baby_or_an_invisible_one_none() {
+        let (mut mob, _) = humanoid_zombie();
+        let mut kind = (*mob.kind).clone();
+        kind.species = Species::Frostbite;
+        mob.kind = std::sync::Arc::new(kind);
+        let shell = |m: &Mob| {
+            layers(m, 0.0, &Default::default())
+                .into_iter()
+                .find(|l| l.model == "frostbite#outer")
+        };
+        let layer = shell(&mob).expect("an adult frostbite draws its frost shell");
+        assert_eq!(layer.texture, "entity/zombie/frostbite_outer_layer");
+        assert_eq!(layer.color, 0xFFFF_FFFF);
+        assert!(!layer.full_bright);
+        mob.extra.age = -1;
+        assert!(mob.is_baby(), "a negative age makes a frostbite a baby");
+        assert!(shell(&mob).is_none(), "a baby frostbite draws no shell");
+        mob.extra.age = 0;
+        mob.invisible = true;
+        assert!(
+            shell(&mob).is_none(),
+            "an invisible frostbite's shell is not drawn"
+        );
+    }
+
+    /// `MobTypes::load` reads every layer whose name shares the type's model
+    /// prefix, so the shell the layer list names is one the renderer can draw.
+    #[test]
+    fn the_frostbite_type_loads_its_shell_model() {
+        let Some((_, types)) = super::test_models() else {
+            return;
+        };
+        let frostbite = &types.types["minecraft:frostbite"];
+        assert!(
+            frostbite.layer("frostbite#main").is_some(),
+            "the body model"
+        );
+        assert!(
+            frostbite.layer("frostbite#outer").is_some(),
+            "the frost shell model, `ModelLayers.FROSTBITE_OUTER_LAYER`"
+        );
+    }
+
     /// PhantomRenderer.scale moves the model down into its 0.5-high box:
     /// the model's origin ends 1.501 - 1.3125 blocks above the feet (times
     /// the size's scale), not 1.501 like other mobs (#3008).

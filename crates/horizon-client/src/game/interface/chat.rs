@@ -563,17 +563,19 @@ fn resource_ids(root: &Path) -> Arc<ResourceIds> {
 
 /// Every block's properties and their values, as `/setblock` completes them.
 pub(super) type BlockProperties = BTreeMap<String, Vec<(String, Vec<String>)>>;
-static BLOCK_PROPERTIES: Mutex<Vec<(usize, Arc<BlockProperties>)>> = Mutex::new(Vec::new());
+static BLOCK_PROPERTIES: Mutex<Vec<(std::sync::Weak<dyn Send + Sync>, Arc<BlockProperties>)>> =
+    Mutex::new(Vec::new());
 
 /// `BlockProperties` of a block registry, listed once: a registry never
 /// changes once built, and walking its tens of thousands of states took
 /// about 30 ms of every world opening.
-pub(super) fn block_properties(registry: &'static BlockRegistry) -> Arc<BlockProperties> {
-    let key = std::ptr::from_ref(registry) as usize;
+pub(super) fn block_properties(registry: &BlockRegistry) -> Arc<BlockProperties> {
+    let key = registry.state_table_identity();
     let mut cache = BLOCK_PROPERTIES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, properties)) = cache.iter().find(|(cached, _)| *cached == key) {
+    if let Some((_, properties)) = cache.iter().find(|(cached, _)| cached.ptr_eq(&key)) {
         return properties.clone();
     }
+    cache.retain(|(table, _)| table.strong_count() != 0);
     let mut blocks: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for id in 0..registry.len() {
         let Some(state) = registry.state(BlockStateId(id as u32)) else {
@@ -760,14 +762,14 @@ impl Game<'_> {
             return;
         }
         let dirs = [self.options.resources.clone(), self.ui.vanilla_root.clone()];
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let spawned = std::thread::Builder::new()
             .name("Registries preload".into())
             .spawn(move || {
                 horizon_threads::behind_server();
                 super::remote::builtin_registries(&dirs[0]);
                 resource_ids(&dirs[0]);
-                block_properties(registry);
+                block_properties(&registry);
                 for dir in &dirs {
                     if command_export(dir, true).is_some() {
                         break;
@@ -1516,6 +1518,7 @@ impl Game<'_> {
     }
     /// Ctrl+A/C/V/X in the chat's input.
     pub(super) fn chat_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+        self.hud_throttle.invalidate();
         let m = Measure(&self.gui.atlas.font);
         let c = chat_commands(&self.remote, &self.ui.registries);
         if let Some(screen) = self.ui.chat_screen.as_mut() {
@@ -1536,6 +1539,7 @@ impl Game<'_> {
     /// A key that is no edit shortcut: from the window, or only a code (the
     /// control socket, a controller's on-screen keyboard).
     pub(super) fn chat_key_code(&mut self, key: KeyCode, event: Option<&KeyEvent>) {
+        self.hud_throttle.invalidate();
         // Tab shows the list with what mods add to the text so far.
         self.ask_chat_suggestions();
         self.ask_command_suggestions();
@@ -1704,6 +1708,7 @@ impl Game<'_> {
     }
     /// Text typed into the chat box (control socket `chat`).
     pub(super) fn chat_type(&mut self, text: &str) {
+        self.hud_throttle.invalidate();
         let m = Measure(&self.gui.atlas.font);
         let c = chat_commands(&self.remote, &self.ui.registries);
         if let Some(screen) = self.ui.chat_screen.as_mut() {
@@ -3984,7 +3989,7 @@ mod enchantment_snapshot_tests {
             .tags = tags.clone();
         let item_ids = game.ui.registries.ids("minecraft:item").to_vec();
         let effects = game.ui.registries.effects.clone();
-        game.sync_function_registries(&stack);
+        game.sync_function_registries();
         for phase in [0, 1] {
             if phase == 1 {
                 game.build_registries();
@@ -4023,7 +4028,7 @@ mod enchantment_snapshot_tests {
                 .get("h024:audit")
                 .is_none()
         );
-        game.sync_function_registries(&stack);
+        game.sync_function_registries();
         assert!(
             !game
                 .ui

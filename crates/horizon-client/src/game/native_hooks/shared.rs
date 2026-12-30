@@ -272,7 +272,8 @@ impl Game<'_> {
             || mod_api::__private::listened(mod_api::HookId::ScreenClosing)
             || mod_api::__private::listened(mod_api::HookId::ScreenInitPre)
             || mod_api::__private::listened(mod_api::HookId::ScreenInitPost)
-            || mod_api::__private::listened(mod_api::HookId::ScreenInitPostV2))
+            || mod_api::__private::listened(mod_api::HookId::ScreenInitPostV2)
+            || mod_api::__private::listened(mod_api::HookId::ScreenControls))
             && self.options.execution_role.is_client()
             && self.lan_acting.is_none()
     }
@@ -435,6 +436,7 @@ impl Game<'_> {
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
         self.screen_state.build.clear_drawn_widgets();
+        self.screen_state.build.presentations.get_mut().close();
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
         let abandoning_menu =
             leaving_mod_screen && screen != Screen::Inventory && self.mod_screen_menu().is_some();
@@ -782,6 +784,7 @@ impl Game<'_> {
             }
             ScreenDecision::Open => {}
         }
+        self.screen_state.build.presentations.get_mut().close();
         if let Some(title) = self.title.as_mut() {
             title.apply_requested(mode, pending);
             title.clear_removed_children();
@@ -903,6 +906,7 @@ impl Game<'_> {
         };
         if changed {
             self.screen_state.build.clear_drawn_widgets();
+            self.screen_state.build.presentations.get_mut().close();
             let old = self
                 .screen_state
                 .observed
@@ -1353,8 +1357,8 @@ impl Game<'_> {
             self.native_panel_key(name);
         }
     }
-    /// Whether a mod listens to one of the four screen render hooks; nothing
-    /// is built to fire them otherwise.
+    /// Whether a mod listens to screen rendering, widget addition or inspection;
+    /// otherwise the render path doesn't need a view.
     pub(super) fn screen_render_listened(&self) -> bool {
         use mod_api::HookId;
         [
@@ -1363,12 +1367,21 @@ impl Game<'_> {
             HookId::ScreenRenderForeground,
             HookId::ScreenRenderPost,
             HookId::ScreenWidgets,
+            HookId::ScreenControls,
         ]
         .into_iter()
         .any(mod_api::__private::listened)
     }
     /// `Render.Pre`: whether the screen draws. The screen owns its later phases.
     pub(super) fn screen_render_begin(&self, draw: &mut HudBatch, screen: &ScreenView<'_>) -> bool {
+        if screen.id == "mod" {
+            horizon_client::widgets::begin_screen(|| {
+                horizon_client::widgets::ScreenInfo::new(
+                    self.native_mod_screen.as_deref().unwrap_or(screen.id),
+                    "",
+                )
+            });
+        }
         let mut canceled = false;
         self.native_screen_render_pre(draw, screen, &mut canceled);
         self.screen_state.build.widget_render_canceled.set(canceled);
@@ -1376,17 +1389,18 @@ impl Game<'_> {
     }
     /// `Render.Post`, including when Pre cancelled the screen's drawing.
     pub(super) fn screen_render_end(&self, draw: &mut HudBatch, screen: &ScreenView<'_>) {
-        if self
+        let canceled = self
             .screen_state
             .build
             .widget_render_canceled
-            .replace(false)
-        {
+            .replace(false);
+        if canceled {
             self.screen_state.build.clear_drawn_widgets();
         } else {
             self.draw_screen_widgets(draw, screen);
         }
         self.native_screen_render_post(draw, screen);
+        self.present_screen_controls(draw, screen, canceled);
     }
     /// The open screen as a native mod sees it (`ScreenView`): its id,
     /// the open menu's type and title, its slot count, and its panel's
@@ -1788,13 +1802,22 @@ impl Game<'_> {
         if !heard && !body {
             return;
         }
-        let view = client_packet_view(packet);
-        if heard {
-            self.native_client_packet(&view);
+        let view = heard.then(|| client_packet_view(packet));
+        if let Some(view) = &view {
+            self.native_client_packet(view);
         }
         if body {
-            let mut bytes = body_after_id(&packet.encode());
-            self.native_client_packet_body(&view, &mut bytes);
+            // A metadata listener can disable a body listener. Check after it ran,
+            // before cloning even a custom payload if nobody needs the view.
+            let id = view.as_ref().map_or_else(
+                || packet_type(clientbound_packet_types(), packet.id()),
+                |view| &view.id,
+            );
+            if mod_api::__private::client_packet_body_listened(id) {
+                let view = view.unwrap_or_else(|| client_packet_view(packet));
+                let mut bytes = body_after_id(&packet.encode());
+                self.native_client_packet_body(&view, &mut bytes);
+            }
         }
     }
     /// Whether a mod cancelled `packet` on its way to the server (`client_packet_send`).
@@ -5016,18 +5039,22 @@ pub(in crate::game) fn body_after_id(encoded: &[u8]) -> Vec<u8> {
     reader.rest().to_vec()
 }
 
-fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> ClientPacket {
-    use horizon_protocol::packets::play::Clientbound;
+fn clientbound_packet_types() -> &'static [mod_api::Identifier] {
     use mod_api::Identifier;
     use std::sync::LazyLock;
 
     static TYPES: LazyLock<Vec<Identifier>> =
         LazyLock::new(|| packet_types(horizon_protocol::ids::play::clientbound::NAMES));
+    &TYPES
+}
+
+fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> ClientPacket {
+    use horizon_protocol::packets::play::Clientbound;
     let payload = match packet {
         Clientbound::CustomPayload(payload) => Some(payload),
         _ => None,
     };
-    packet_view(&TYPES, packet.id(), payload)
+    packet_view(clientbound_packet_types(), packet.id(), payload)
 }
 
 /// `server_packet`'s view of a clientbound play packet already encoded: its type by `id`, and for a
@@ -5035,11 +5062,7 @@ fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> 
 /// channel does not read is shown as a plain packet.
 pub(in crate::game) fn clientbound_body_view(id: i32, payload: &[u8]) -> ClientPacket {
     use horizon_protocol::packets::configuration::CustomPayload;
-    use mod_api::Identifier;
-    use std::sync::LazyLock;
 
-    static TYPES: LazyLock<Vec<Identifier>> =
-        LazyLock::new(|| packet_types(horizon_protocol::ids::play::clientbound::NAMES));
     let custom = (id == horizon_protocol::ids::play::clientbound::CUSTOM_PAYLOAD)
         .then(|| {
             let mut reader = horizon_protocol::buf::Reader::new(payload);
@@ -5051,7 +5074,7 @@ pub(in crate::game) fn clientbound_body_view(id: i32, payload: &[u8]) -> ClientP
             })
         })
         .flatten();
-    packet_view(&TYPES, id, custom.as_ref())
+    packet_view(clientbound_packet_types(), id, custom.as_ref())
 }
 
 /// `client_packet_send`'s view of a packet the game sends, and `serverbound_packet`'s of one a player
@@ -5080,22 +5103,25 @@ fn packet_types(names: &[&str]) -> Vec<mod_api::Identifier> {
         .collect()
 }
 
-/// A packet's type, `horizon:unknown` outside the protocol's table, and its custom payload.
-fn packet_view(
-    types: &[mod_api::Identifier],
-    id: i32,
-    payload: Option<&horizon_protocol::packets::configuration::CustomPayload>,
-) -> ClientPacket {
+/// A packet's type or `horizon:unknown` outside the protocol's table.
+fn packet_type(types: &[mod_api::Identifier], id: i32) -> &mod_api::Identifier {
     use mod_api::Identifier;
     use std::sync::LazyLock;
 
     static UNKNOWN: LazyLock<Identifier> =
         LazyLock::new(|| Identifier::parse("horizon:unknown").unwrap());
-    let id = usize::try_from(id)
+    usize::try_from(id)
         .ok()
         .and_then(|id| types.get(id))
         .unwrap_or(&UNKNOWN)
-        .clone();
+}
+
+fn packet_view(
+    types: &[mod_api::Identifier],
+    id: i32,
+    payload: Option<&horizon_protocol::packets::configuration::CustomPayload>,
+) -> ClientPacket {
+    let id = packet_type(types, id).clone();
     let payload = payload.map(|p| ClientPayload::new(p.channel.clone(), p.data.clone()));
     ClientPacket::new(id, payload)
 }
