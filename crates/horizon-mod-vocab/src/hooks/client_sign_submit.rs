@@ -16,10 +16,5 @@ pub trait Hooks {
         neoforge = "none (vanilla AbstractSignEditScreen.removed; NeoForge has no sign-editing event)",
         cancellable = true
     )]
-    fn client_sign_submit(
-        pos: BlockPos,
-        front: bool,
-        lines: &mut Vec<String>,
-        cancel: &mut bool,
-    );
+    fn client_sign_submit(pos: BlockPos, front: bool, lines: &mut Vec<String>, cancel: &mut bool);
 }
