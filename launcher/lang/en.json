@@ -1,4 +1,6 @@
 {
+  "No additional mods are required. Remove the --approve-dependency options.": "No additional mods are required. Remove the --approve-dependency options.",
+  "Review the required mods and repeat with the listed --approve-dependency options. For update-github, specify one mod ID.": "Review the required mods and repeat with the listed --approve-dependency options. For update-github, specify one mod ID.",
   "This build may be older than the one you were playing.": "This build may be older than the one you were playing.",
   "{mod}: CurseForge downloads unavailable": "{mod}: CurseForge downloads unavailable",
   "CurseForge search and downloads are unavailable in the mod browser.": "CurseForge search and downloads are unavailable in the mod browser.",

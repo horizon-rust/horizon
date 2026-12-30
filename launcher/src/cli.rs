@@ -642,6 +642,9 @@ enum ModsCmd {
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
+        /// Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each
+        #[arg(long)]
+        approve_dependency: Vec<String>,
         /// Allow native code for this install (remembered; revoke in Settings, Storage)
         #[arg(long)]
         trust_native_code: bool,
@@ -657,6 +660,9 @@ enum ModsCmd {
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
+        /// Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID
+        #[arg(long, requires = "id", conflicts_with = "check")]
+        approve_dependency: Vec<String>,
         /// Allow native code for this install (remembered; revoke in Settings, Storage)
         #[arg(long)]
         trust_native_code: bool,
@@ -3069,6 +3075,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             url,
             mod_id,
             all,
+            approve_dependency,
             trust_native_code,
             ..
         } => {
@@ -3081,11 +3088,13 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 mod_id.as_deref(),
                 all,
                 trust_native_code,
+                &approve_dependency,
             )?;
         }
         ModsCmd::UpdateGithub {
             id,
             check,
+            approve_dependency,
             trust_native_code,
             ..
         } => {
@@ -3114,7 +3123,15 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     )
                 );
                 if !check {
-                    github_native(&home, false, &latest, Some(&o.id), false, trust_native_code)?;
+                    github_native(
+                        &home,
+                        false,
+                        &latest,
+                        Some(&o.id),
+                        false,
+                        trust_native_code,
+                        &approve_dependency,
+                    )?;
                 }
             }
         }
@@ -4737,6 +4754,23 @@ mod tests {
         assert_eq!(parse_window("Default"), Ok(None));
         assert!(parse_window("0x720").is_err());
         assert!(parse_window("big").is_err());
+    }
+
+    #[test]
+    fn github_update_approvals_apply_to_one_mod_only() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["horizon-launcher", "mods", "update-github"], args].concat())
+        };
+        assert!(parse(&["--approve-dependency", "a@1:enable"]).is_err());
+        assert!(parse(&["zoom", "--check", "--approve-dependency", "a@1:enable"]).is_err());
+        parse(&[
+            "zoom",
+            "--approve-dependency",
+            "a@1:enable",
+            "--approve-dependency",
+            "b@2:enable",
+        ])
+        .unwrap();
     }
 
     #[test]
