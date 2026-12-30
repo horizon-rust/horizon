@@ -1458,10 +1458,12 @@ impl Game<'_> {
     }
     /// Asks `client_chat_display` about the messages not asked about yet, and lays the chat
     /// out as answered. With no listener, everything shows as stored.
-    fn apply_chat_display(&mut self) {
+    fn apply_chat_display(&mut self, focused: bool) {
         use crate::game::api_values::{TryIntoApi, TryIntoEngine};
         if !mod_api::__private::listened(mod_api::HookId::ClientChatDisplay) {
-            self.ui.chat.forget_displays(&self.gui.atlas.font);
+            self.ui
+                .chat
+                .forget_displays(&self.gui.atlas.font, focused);
             return;
         }
         let pending = self.ui.chat.undecided();
@@ -1491,7 +1493,9 @@ impl Game<'_> {
                 (id, shown)
             })
             .collect();
-        self.ui.chat.decide(&self.gui.atlas.font, decisions);
+        self.ui
+            .chat
+            .decide(&self.gui.atlas.font, decisions, focused);
     }
     pub(super) fn clear_chat(&mut self, clear_sent: bool) {
         if clear_sent {
@@ -2055,7 +2059,7 @@ impl Game<'_> {
         self.ui.chat.set_search(&self.gui.atlas, query);
         self.ui.chat.search_prompt = focused && self.pvp.chat_search;
         // What mods' `client_chat_display` makes of the messages.
-        self.apply_chat_display();
+        self.apply_chat_display(focused);
         // `ChatComponent`'s queue row: the messages Chat Delay holds back.
         self.ui.chat.queue = self.chat_queue_len();
         if self.ui.hide_gui && !focused {

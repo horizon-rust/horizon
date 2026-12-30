@@ -400,6 +400,8 @@ pub struct Chat {
     last_id: u64,
     /// Some message is not decided yet.
     undecided: bool,
+    /// Some message shows otherwise than stored.
+    has_displays: bool,
     /// Control events follow receipt order, not the positions of editable HUD lines.
     receipts: VecDeque<String>,
     /// The Chat option's `visibleMessageFilter` (`set_abilities`).
@@ -853,7 +855,7 @@ impl Chat {
         );
         let repeats = display
             .map(|display| display.repeats)
-            .filter(|&repeats| repeats > 1)
+            .filter(|&repeats| repeats > 0)
             .unwrap_or(message.repeats);
         if !self.qol.timestamps && repeats <= 1 {
             return content;
@@ -948,16 +950,20 @@ impl Chat {
     }
     /// The messages [`Self::decide`] has not been asked about since they changed, oldest
     /// first.
-    pub fn undecided(&self) -> Vec<(u64, u64, Text)> {
+    pub fn undecided(&mut self) -> Vec<(u64, u64, Text)> {
         if !self.undecided {
             return Vec::new();
         }
-        self.messages
+        let pending: Vec<_> = self
+            .messages
             .iter()
             .rev()
             .filter(|m| !m.decided)
             .map(|m| (m.id, m.added, m.content.clone()))
-            .collect()
+            .collect();
+        // Those not asked about may have left the chat since.
+        self.undecided = !pending.is_empty();
+        pending
     }
     /// Asks about every retained message again. They keep showing as last decided until then.
     pub fn redecide(&mut self) {
@@ -968,7 +974,12 @@ impl Chat {
     }
     /// How messages show from now, by id; [`MessageDisplay::default`] is as stored. Lays the
     /// lines out again only when something shown changed.
-    pub fn decide(&mut self, font: &crate::font::Font, decisions: Vec<(u64, MessageDisplay)>) {
+    pub fn decide(
+        &mut self,
+        font: &crate::font::Font,
+        decisions: Vec<(u64, MessageDisplay)>,
+        focused: bool,
+    ) {
         let mut decisions = decisions.into_iter().peekable();
         let mut changed = false;
         // Both run oldest first.
@@ -978,6 +989,7 @@ impl Chat {
             };
             m.decided = true;
             let display = (display != MessageDisplay::default()).then(|| Box::new(display));
+            self.has_displays |= display.is_some();
             if m.display != display {
                 m.display = display;
                 changed = true;
@@ -986,12 +998,12 @@ impl Chat {
         self.undecided = self.messages.iter().any(|m| !m.decided);
         if changed {
             self.rewrap(font);
-            self.scroll_by(0, false);
+            self.scroll_by(0, focused);
         }
     }
     /// Shows every message as stored again (no mod decides any more).
-    pub fn forget_displays(&mut self, font: &crate::font::Font) {
-        if self.messages.iter().all(|m| m.display.is_none()) {
+    pub fn forget_displays(&mut self, font: &crate::font::Font, focused: bool) {
+        if !std::mem::take(&mut self.has_displays) {
             return;
         }
         for m in &mut self.messages {
@@ -1000,7 +1012,7 @@ impl Chat {
         }
         self.undecided = true;
         self.rewrap(font);
-        self.scroll_by(0, false);
+        self.scroll_by(0, focused);
     }
     /// `ChatComponent.setVisibleMessageFilter`: the Chat option changed;
     /// the messages it now hides leave the chat, those it shows again return.
@@ -1027,6 +1039,8 @@ impl Chat {
         self.deletions.clear();
         self.next_key = None;
         self.scroll = 0;
+        self.undecided = false;
+        self.has_displays = false;
     }
     /// Takes the clicks that act on a server (commands, dialogs, custom
     /// actions) off the lines kept from an earlier connection, which must not
@@ -1043,16 +1057,30 @@ impl Chat {
                 )
             )
         };
-        let messages = self.messages.iter_mut().map(|m| &mut m.content);
-        let lines = self.lines.iter_mut().map(|l| &mut l.content);
-        for content in messages.chain(lines) {
-            if content.spans.iter().any(|span| acts(&span.style.click)) {
+        let retire = |content: &mut Text| {
+            let found = content.spans.iter().any(|span| acts(&span.style.click));
+            if found {
                 *content = content.map_styles(|style| {
                     if acts(&style.click) {
                         style.click = None;
                     }
                 });
             }
+            found
+        };
+        for m in &mut self.messages {
+            // A mod's replacement text is kept from the earlier connection too.
+            if let Some(text) = m.display.as_deref_mut().and_then(|d| d.text.as_mut()) {
+                retire(text);
+            }
+            // The stored text changed: ask about it again.
+            if retire(&mut m.content) {
+                m.decided = false;
+                self.undecided = true;
+            }
+        }
+        for line in &mut self.lines {
+            retire(&mut line.content);
         }
     }
     /// `ChatComponent.deleteMessage`: the server deleted a message. One

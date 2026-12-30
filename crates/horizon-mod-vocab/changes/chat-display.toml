@@ -3,7 +3,7 @@ ids = [
     "method:Hooks::client_chat_display",
     "type:ClientChatDisplayEvent",
     "method:ClientSession::client_chat_messages",
-    "method:NetworkClientHost::refresh_chat_display",
+    "method:prelude::NetworkClientHost::refresh_chat_display",
     "type:ChatDisplay",
     "type:ClientChatMessage",
 ]

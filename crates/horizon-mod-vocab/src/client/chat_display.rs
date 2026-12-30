@@ -30,7 +30,8 @@ impl ClientChatMessage {
 pub struct ChatDisplay {
     /// Leave the message out of the chat; it stays in the history.
     pub hidden: bool,
-    /// Show "(xN)" after it when above 1, in place of the chat's own repeat count.
+    /// The repeat count, in place of the chat's own: "(xN)" after it above 1, none at 1.
+    /// 0 keeps the chat's own.
     pub repeats: u32,
     /// Show this in place of the message's text.
     pub text: Option<Text>,
