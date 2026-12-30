@@ -2641,7 +2641,6 @@ pub(super) mod tests {
                 point: [0.5, 65.0, 2.5],
                 inside: false,
             });
-            game.tick_hit.set(None);
             game.inventory[3] = Some(ItemStack::new("minecraft:ender_eye", 1));
             assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
             // ensureHasSentCarriedItem: the new slot goes out before the use.
