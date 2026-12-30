@@ -118,7 +118,8 @@ impl Game<'_> {
         let Some(slot) = row.or_else(shown) else {
             return at;
         };
-        let kind = super::general::general_type_catalog().key(slot);
+        let catalog = super::general::general_type_catalog();
+        let kind = catalog.key(slot);
         let mut position = [at.x, at.y, at.z];
         horizon_client::motion::native_rider_position(
             &self.loop_context,
@@ -135,7 +136,7 @@ impl Game<'_> {
     }
 
     /// The acting player's entity id, on either side.
-    fn acting_rider(&self) -> u32 {
+    pub(in crate::game) fn acting_rider(&self) -> u32 {
         self.remote
             .as_ref()
             .map_or_else(|| self.native_acting_entity(), |r| r.entity_id as u32)
