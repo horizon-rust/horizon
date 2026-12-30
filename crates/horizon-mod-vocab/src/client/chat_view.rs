@@ -1,5 +1,4 @@
 //! How far the chat is scrolled, read and set by a client mod.
-use crate::*;
 
 /// The chat's scroll, read with `ClientSession::client_chat_scroll`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
