@@ -379,7 +379,14 @@ impl Game<'_> {
         }
         if let Some(columns) = self
             .mount_menu_columns()
-            .filter(|_| self.remote.is_some() && self.mount_active())
+            .filter(|_| {
+                // A mod's screen in the mount screen's place keeps the mount's menu.
+                self.remote.is_some()
+                    && (self.mount_active()
+                        || self.screen == super::Screen::Mod
+                            && self.native_replaced_screen
+                                == Some(super::ReplacedScreen::Stock(super::Screen::Inventory)))
+            })
         {
             return Some(Kind::Mount(columns));
         }

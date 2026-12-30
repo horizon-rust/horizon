@@ -59,14 +59,20 @@ impl Game<'_> {
         if self.is_logical_server() || self.remote.is_none() {
             return Err(Refused::NotClient);
         }
-        if self.screen == super::Screen::Creative {
+        if self.screen == super::Screen::Creative
+            || (self.screen == super::Screen::Mod
+                && self.native_replaced_screen
+                    == Some(super::ReplacedScreen::Stock(super::Screen::Creative)))
+        {
             return Err(Refused::CreativeScreen);
         }
         if self.spectator() {
             return Err(Refused::Spectator);
         }
-        let open = self.menu_screen_present()
-            || (self.screen == super::Screen::Playing && menu.fields().window == 0);
+        // A menu the server closed under a mod's screen is no longer open.
+        let open = self.detached_menu().is_none()
+            && (self.menu_screen_present()
+                || (self.screen == super::Screen::Playing && menu.fields().window == 0));
         let name = self
             .native_client_menu_name(menu)
             .filter(|_| open)
