@@ -882,13 +882,36 @@ pub fn set_jump_strength(m: &mut Mob, value: f64) {
     m.extra.vector[0] = value;
     set_base(m, Attr::JumpStrength, value);
 }
+/// The input as if each held key counted in full. The rider's own client scales its keys
+/// (0.98, sneaking, using an item) and the server does not, and a mod must see one value on both.
+pub(super) fn full_strength(input: [f32; 3], r: Rider, species: Species) -> [f32; 3] {
+    let [mut x, y, mut z] = input;
+    if r.strafe != 0.0 {
+        x /= r.strafe.abs();
+    }
+    // Only horses and camels travel on an amount of forward; the others on its direction.
+    let by_direction = matches!(
+        species,
+        Species::Pig
+            | Species::Strider
+            | Species::HappyGhast
+            | Species::Nautilus
+            | Species::ZombieNautilus
+    );
+    if r.forward != 0.0 && !by_direction {
+        z /= r.forward.abs();
+    }
+    [x, y, z]
+}
 /// `ridden_travel`: a mod may change the input the mount is about to travel on and the way it
 /// faces. `before` is its yaw and pitch from before this step.
 fn ask_mods(m: &mut Mob, context: &LoopContext, before: [f32; 2]) {
     let Some(r) = m.rider else {
         return;
     };
-    let mut input = [m.ai.xxa, m.ai.yya, m.ai.zza];
+    let travels_on = [m.ai.xxa, m.ai.yya, m.ai.zza];
+    let asked = full_strength(travels_on, r, m.species());
+    let mut input = asked;
     let turned = [m.yaw, m.head_pitch];
     let mut rotation = turned;
     crate::motion::native_ridden_travel(
@@ -901,7 +924,15 @@ fn ask_mods(m: &mut Mob, context: &LoopContext, before: [f32; 2]) {
         &mut rotation,
     );
     if input.iter().all(|v| v.is_finite()) {
-        [m.ai.xxa, m.ai.yya, m.ai.zza] = input;
+        // What the mod left alone stays as vanilla has it.
+        let [x, y, z]: [f32; 3] = std::array::from_fn(|i| {
+            if input[i] == asked[i] {
+                travels_on[i]
+            } else {
+                input[i]
+            }
+        });
+        [m.ai.xxa, m.ai.yya, m.ai.zza] = [x, y, z];
     }
     if rotation != turned && rotation.iter().all(|v| v.is_finite()) {
         [m.yaw, m.head_pitch] = rotation;
@@ -914,7 +945,8 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
     let Some(r) = m.rider else {
         return;
     };
-    let before = [m.yaw, m.head_pitch];
+    // A rider's client move has already turned the server's mount this tick.
+    let before = m.extra.turned_from.take().unwrap_or([m.yaw, m.head_pitch]);
     // AbstractHorse.tickRidden: not pressing forward ends the gallop.
     if hoof_steps(m.species()) && r.forward <= 0.0 {
         m.ai.steps.gallop = 0;
