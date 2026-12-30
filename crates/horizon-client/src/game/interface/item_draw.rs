@@ -380,6 +380,16 @@ pub(super) struct Host<'a> {
     sprites: &'a HashMap<String, Rect>,
     skins: &'a RefCell<horizon_client::skins::Downloader>,
     profiles: &'a RefCell<horizon_client::skins::Resolver>,
+    heads: &'a dyn HeadOverrides,
+}
+/// What the mods have a player head drawn with (`player_head_skin`).
+trait HeadOverrides {
+    fn head_skin_override(&self, profile: &Value) -> Option<String>;
+}
+impl HeadOverrides for Game<'_> {
+    fn head_skin_override(&self, profile: &Value) -> Option<String> {
+        Game::head_skin_override(self, profile)
+    }
 }
 impl SpecialHost for Host<'_> {
     fn banner_texture(&self, pattern: &str) -> Option<String> {
@@ -397,6 +407,9 @@ impl SpecialHost for Host<'_> {
         // accepts a texture property without a signature, unlike the tab list.
         // A `Dynamic` profile (a name or id only) resolves through the
         // services (`PlayerSkinRenderCache.getOrDefault`).
+        if let Some(sprite) = self.heads.head_skin_override(profile) {
+            return Some(sprite);
+        }
         Some(horizon_client::skins::head_skin(
             profile,
             &mut self.profiles.borrow_mut(),
@@ -454,6 +467,7 @@ impl Game<'_> {
             sprites: &self.gui.atlas.sprites,
             skins: &self.skin_downloads,
             profiles: &self.skin_profiles,
+            heads: self,
         }
     }
     /// Borrow the cached [`LevelState`] for this frame without cloning its `String` fields.

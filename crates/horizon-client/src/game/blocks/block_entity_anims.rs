@@ -995,6 +995,13 @@ impl Game<'_> {
             return None;
         };
         let skin = skull.skin.as_ref()?;
+        if mod_api::__private::listened(mod_api::HookId::PlayerHeadSkin)
+            && let Some(profile) = &skull.profile
+            && let Some(sprite) =
+                self.head_skin_override(&horizon_client::scoreboard::tag_to_json(profile))
+        {
+            return Some(sprite);
+        }
         // PlayerSkin.Patch: a `texture` override replaces the profile's skin.
         if let Some(texture) = &skin.texture
             && let Some(sprite) =

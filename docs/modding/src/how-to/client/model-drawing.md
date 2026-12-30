@@ -590,6 +590,22 @@ fn render_worn_equipment(&self, _: &dyn ClientHost, event: &mut RenderWornEquipm
 It is a hook of its own rather than a field of `RenderLivingPreEvent` so that wasm mods built
 before it keep loading.
 
+## The skin of a player head
+
+`player_head_skin` changes the skin a player head is drawn with, as an item and as a placed block. It is
+given the profile the head carries, so a mod can pick heads by name, id or `textures` value, and answers
+with a 64x64 dynamic texture of its own:
+
+```rust,ignore
+fn player_head_skin(&self, _: &dyn ClientHost, event: &mut PlayerHeadSkinEvent<'_>) {
+    if event.profile.name == "Notch" {
+        *event.texture = Some(Identifier::parse("example:skins/notch").unwrap());
+    }
+}
+```
+
+Only the picture changes. Two heads with the same profile are drawn alike.
+
 ## Unlit drawing
 
 `BlockEntityDrawContext::unlit(true)` makes what is drawn next full bright with no directional
