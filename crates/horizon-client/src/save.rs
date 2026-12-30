@@ -7761,7 +7761,9 @@ fn replace_dat(path: &Path, temporary: &Path, backup: &Path) -> std::io::Result<
     let previous = match fs::symlink_metadata(&old) {
         Ok(meta) if meta.is_dir() => return Err(std::io::ErrorKind::IsADirectory.into()),
         Ok(_) => {
-            let previous = own_staging(path)?;
+            // Stage under the backup name. Startup only cleans .dat_new-*
+            // files, so an interrupted rollback leaves this copy recoverable.
+            let previous = own_staging(&old)?;
             fs::rename(&old, &previous)?;
             Some(previous)
         }
@@ -7776,8 +7778,14 @@ fn replace_dat(path: &Path, temporary: &Path, backup: &Path) -> std::io::Result<
     if let Some(previous) = previous {
         if result.is_ok() {
             let _ = fs::remove_file(previous);
-        } else {
-            let _ = fs::rename(previous, old);
+        } else if let Err(error) = fs::rename(&previous, &old) {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!(
+                    "failed to restore backup kept at {}: {error}",
+                    previous.display()
+                ),
+            ));
         }
     }
     result

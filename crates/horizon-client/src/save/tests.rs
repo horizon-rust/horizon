@@ -7805,6 +7805,7 @@ fn a_fenced_write_removes_what_an_earlier_start_left_staged() {
         "house.nbt_new",
         "house.nbt_new-1",
         "house.nbt_new-1-x",
+        "player.dat_old_new-1-7",
         "house.nbt_new-x-1",
         "house.png_new-1-7",
         "other.nbt",
