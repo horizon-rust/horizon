@@ -1,3 +1,0 @@
-ids = ["method:EntityRef::pushable", "method:EntityRef::pushes", "method:EntityRef::set_pushable", "method:EntityRef::set_pushes"]
-why = "Adds two server switches on a mob (#30771): whether others can shove it, and whether it shoves them."
-migrate = "Additive. Call set_pushable(host, false) or set_pushes(host, false); a mob keeps vanilla's behaviour until a mod does."
