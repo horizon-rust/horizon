@@ -18,7 +18,7 @@ fn release_export_modifiers(
     });
 }
 
-fn mouse_hold_index(button: MouseButton) -> Option<usize> {
+pub(super) fn mouse_hold_index(button: MouseButton) -> Option<usize> {
     match button {
         MouseButton::Left => Some(0),
         MouseButton::Right => Some(1),
@@ -733,6 +733,7 @@ impl Game<'_> {
     /// A mouse button while playing (window or control socket).
     pub(super) fn play_mouse(&mut self, button: MouseButton, pressed: bool) -> Result<()> {
         if pressed {
+            self.extras_click(button);
             self.pvp_click(button);
         }
         if self.sleeping.is_some() {

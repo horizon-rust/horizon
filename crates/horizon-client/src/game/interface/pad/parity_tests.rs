@@ -654,56 +654,69 @@ fn overlapping_trigger_and_mouse_attack_once_until_both_release() {
         game.focused = true;
         game.settings.controller.mixed_input = true;
         game.captured = true;
-        let mouse = |game: &mut Game<'_>, state| {
-            game.handle_window_event(
-                &NoEventLoop,
-                WindowId::dummy(),
-                WindowEvent::MouseInput {
-                    device_id: DeviceId::dummy(),
-                    state,
-                    button: MouseButton::Left,
-                },
-                InputOrigin::User,
-            );
-        };
-        let trigger = |game: &mut Game<'_>, value| {
-            game.pad.feed = Some(PadState {
-                triggers: [0.0, value],
-                ..Default::default()
-            });
-            game.poll_pads(&NoEventLoop);
-        };
-        for mouse_first in [false, true] {
-            if mouse_first {
-                mouse(game, ElementState::Pressed);
-                trigger(game, 1.0);
-            } else {
-                trigger(game, 1.0);
-                mouse(game, ElementState::Pressed);
-            }
-            assert_eq!(game.attack_clicks.take_tick(), 1);
-            game.ticks += 1;
-            if mouse_first {
-                mouse(game, ElementState::Released);
-                assert!(game.left);
-                trigger(game, 0.0);
-            } else {
-                trigger(game, 0.0);
-                assert!(game.left);
-                mouse(game, ElementState::Released);
-            }
-            assert!(!game.left);
-        }
+        let mut clicks = [0, 0];
+        for (slot, button) in [MouseButton::Left, MouseButton::Right]
+            .into_iter()
+            .enumerate()
+        {
+            let held = |game: &Game<'_>| [game.left, game.right][slot];
+            let mouse = |game: &mut Game<'_>, state| {
+                game.handle_window_event(
+                    &NoEventLoop,
+                    WindowId::dummy(),
+                    WindowEvent::MouseInput {
+                        device_id: DeviceId::dummy(),
+                        state,
+                        button,
+                    },
+                    InputOrigin::User,
+                );
+            };
+            let trigger = |game: &mut Game<'_>, value| {
+                let mut triggers = [0.0; 2];
+                // RT attacks and LT uses.
+                triggers[1 - slot] = value;
+                game.pad.feed = Some(PadState {
+                    triggers,
+                    ..Default::default()
+                });
+                game.poll_pads(&NoEventLoop);
+            };
+            for toggle in [false, true] {
+                game.settings.toggle_attack = toggle;
+                game.settings.toggle_use = toggle;
+                for press_mouse_first in [false, true] {
+                    for release_mouse_first in [false, true] {
+                        let expected = !toggle || !held(game);
+                        if press_mouse_first {
+                            mouse(game, ElementState::Pressed);
+                            trigger(game, 1.0);
+                        } else {
+                            trigger(game, 1.0);
+                            mouse(game, ElementState::Pressed);
+                        }
+                        assert_eq!(game.attack_clicks.take_tick(), u32::from(slot == 0));
+                        assert_eq!(game.use_clicks.take_tick(), u32::from(slot == 1));
+                        clicks[slot] += 1;
+                        assert_eq!(game.native_clicks(), (clicks[0], clicks[1]));
+                        assert_eq!(held(game), expected);
 
-        game.settings.toggle_attack = true;
-        for expected in [true, false] {
-            trigger(game, 1.0);
-            mouse(game, ElementState::Pressed);
-            game.ticks += 1;
-            mouse(game, ElementState::Released);
-            trigger(game, 0.0);
-            assert_eq!(game.attack_clicks.take_tick(), 1);
-            assert_eq!(game.left, expected, "one pull should toggle once");
+                        game.ticks += 1;
+                        if release_mouse_first {
+                            mouse(game, ElementState::Released);
+                            assert!(!game.physical_buttons.contains(&button));
+                            assert_eq!(held(game), expected);
+                            trigger(game, 0.0);
+                        } else {
+                            trigger(game, 0.0);
+                            assert!(game.physical_buttons.contains(&button));
+                            assert_eq!(held(game), expected);
+                            mouse(game, ElementState::Released);
+                        }
+                        assert_eq!(held(game), toggle && expected);
+                    }
+                }
+            }
         }
     });
 }
