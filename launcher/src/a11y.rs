@@ -17,9 +17,10 @@
 //! reads the log and fails on a control with no name. Release builds compile the
 //! log out, so drawing a frame costs nothing.
 //!
-//! What remains: every page's own inline controls still need roles and names, the
-//! tree should be checked with a real screen reader on each platform, and lists
-//! and dialogs still need their structure. See `docs/launcher-accessibility.md`.
+//! What remains: popovers and context menus built by pages still need roles and
+//! names, larger inline buttons and checkboxes need them too, the tree should be
+//! checked with a real screen reader on each platform, and lists and dialogs still
+//! need their structure. See `docs/launcher-accessibility.md`.
 
 use gpui::{prelude::*, Div, Role, SharedString, Stateful};
 
@@ -106,6 +107,33 @@ pub(crate) fn text_input(
     value: impl Into<SharedString>,
 ) -> Stateful<Div> {
     control(id, el, Role::TextInput, name).aria_value(value)
+}
+
+/// `el` as a slider named later, showing `value`.
+pub(crate) fn slider(
+    id: impl Into<SharedString>,
+    el: Stateful<Div>,
+    value: impl Into<SharedString>,
+) -> Stateful<Div> {
+    role(id, el, Role::Slider).aria_value(value)
+}
+
+/// `el` as a dropdown or select trigger named later, open when `expanded`.
+pub(crate) fn combo_box(
+    id: impl Into<SharedString>,
+    el: Stateful<Div>,
+    expanded: bool,
+) -> Stateful<Div> {
+    role(id, el, Role::ComboBox).aria_expanded(expanded)
+}
+
+/// `el` as a disclosure or expand/collapse toggle named later, open when `expanded`.
+pub(crate) fn disclosure(
+    id: impl Into<SharedString>,
+    el: Stateful<Div>,
+    expanded: bool,
+) -> Stateful<Div> {
+    role(id, el, Role::Button).aria_expanded(expanded)
 }
 
 /// Names a control whose name is set after it is built, right after [`role`].
@@ -200,10 +228,26 @@ mod tests {
                 gpui::div().id("sample-search"),
                 "Search",
                 "horizon",
-            ));
+            ))
+            .child(
+                slider("sample-slider", gpui::div().id("sample-slider"), "50")
+                    .a11y_name(tr("Glass")),
+            )
+            .child(
+                combo_box("sample-dropdown", gpui::div().id("sample-dropdown"), false)
+                    .a11y_name(tr("Sort")),
+            )
+            .child(
+                disclosure(
+                    "sample-disclosure",
+                    gpui::div().id("sample-disclosure"),
+                    false,
+                )
+                .a11y_name(tr("Filters")),
+            );
         let controls = recorded();
         assert!(
-            controls.len() >= 9,
+            controls.len() >= 12,
             "each sample control records one: {controls:?}"
         );
         for control in controls {
