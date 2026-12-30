@@ -2127,7 +2127,7 @@ impl Game<'_> {
                     // sees retained UUIDs) can no longer clear them. Logout
                     // unloading keeps the unload semantics and retains them.
                     for id in self.vehicle_tree_ids(root_id) {
-                        self.score_destroyed_once(id);
+                        self.score_destroyed_vehicle_once(id);
                     }
                     self.remove_vehicle_tree_for(root_id, mod_api::LeaveReason::Discarded);
                     SavedVehicle::Discarded
@@ -2173,7 +2173,7 @@ impl Game<'_> {
     /// the holders among the remembered UUIDs.
     pub(super) fn forget_destroyed_entity(&mut self, id: u32) {
         if self.remote.is_none() {
-            self.score_destroyed_once(id);
+            self.score_destroyed_vehicle_once(id);
         }
         self.forget_entity(id);
     }
@@ -3089,7 +3089,7 @@ impl Game<'_> {
     }
     /// Complete a destroyed entity's scoreboard callback at logical removal,
     /// even when a vehicle's physical removal waits for the native-removal sweep.
-    pub(super) fn score_destroyed_once(&mut self, id: u32) {
+    pub(super) fn score_destroyed_vehicle_once(&mut self, id: u32) {
         if self.persist.score_destroyed.insert(id)
             && let Some(uuid) = self.persist.uuids.get(&id)
         {
@@ -3103,7 +3103,7 @@ impl Game<'_> {
     /// the board and its team. Unloaded and
     /// travelling entities leave `persist.uuids` first (`forget_entity`,
     /// `detach_entity`), so they keep their scores, as vanilla's do. Once a
-    /// tick, for what did not go through `score_destroyed_once`; nothing to
+    /// tick, for what did not go through `score_destroyed_vehicle_once`; nothing to
     /// do while no entity holds a score or a team.
     pub(super) fn score_destroyed_entities(&mut self) {
         if !self.persist.off_level.is_empty() {

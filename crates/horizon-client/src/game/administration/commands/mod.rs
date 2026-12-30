@@ -2754,7 +2754,7 @@ impl Game<'_> {
         | Target::Rocket(id)
         | Target::Trident(id) = t
         {
-            self.score_destroyed_once(id);
+            self.score_destroyed_vehicle_once(id);
         }
         if let Some((id, y)) = vehicle {
             self.dismount_removed_passengers(id, Some(y));

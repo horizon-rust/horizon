@@ -80,7 +80,7 @@ impl Game<'_> {
             self.dismount_removed_passengers(entity.id(), vehicle_y);
         }
         if vehicle_y.is_some() {
-            self.score_destroyed_once(entity.id());
+            self.score_destroyed_vehicle_once(entity.id());
         }
         self.native_entity_left(entity.id(), reason);
     }
@@ -271,7 +271,7 @@ impl Game<'_> {
                         self.persist.destroying_vehicles.remove(&t);
                     }
                     self.kill_vehicle_object(t);
-                    self.score_destroyed_once(id);
+                    self.score_destroyed_vehicle_once(id);
                     if marked {
                         self.persist.destroying_vehicles.remove(&t);
                     }
