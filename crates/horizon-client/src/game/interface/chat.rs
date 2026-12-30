@@ -9,8 +9,8 @@ mod suggestion_completion_tests;
 use super::{Game, Screen};
 use horizon_client::{
     chat::{
-        Chat, ChatAbilities, ChatAction, ChatQol, ChatScreen, ChatSource, ChatVisibility, Commands,
-        QUEUE_EXPAND_ID, SYSTEM_INDICATOR, normalize_chat_message,
+        Chat, ChatAbilities, ChatAction, ChatQol, ChatScreen, ChatSource, ChatVisibility,
+        CommandQuery, Commands, QUEUE_EXPAND_ID, SYSTEM_INDICATOR, normalize_chat_message,
     },
     command::{
         ArgType, Context, Dispatcher, MOD_COMMAND, Registries, Suggestion, SuggestionsBuilder,
@@ -1643,9 +1643,21 @@ impl Game<'_> {
         if !mod_api::__private::listened(mod_api::HookId::CommandSuggestions) {
             return;
         }
-        if let Some(mut screen) = self.ui.chat_screen.take() {
-            self.ask_command_suggestions_of(&mut screen);
-            self.ui.chat_screen = Some(screen);
+        // The chat screen stays in place while mods are asked, so they can read it.
+        if let Some(query) = self
+            .ui
+            .chat_screen
+            .as_mut()
+            .and_then(ChatScreen::take_command_query)
+        {
+            let completions = self.command_completions(&query);
+            if let Some(screen) = self.ui.chat_screen.as_mut()
+                && !completions.is_empty()
+            {
+                let m = Measure(&self.gui.atlas.font);
+                let c = chat_commands(&self.remote, &self.ui.registries);
+                screen.add_command_suggestions(&m, &c, &query.input, query.cursor, completions);
+            }
         }
         if let Some(mut block) = self.command_block_screen.take() {
             self.ask_command_suggestions_of(&mut block.command);
@@ -1656,6 +1668,15 @@ impl Game<'_> {
         let Some(query) = screen.take_command_query() else {
             return;
         };
+        let completions = self.command_completions(&query);
+        if completions.is_empty() {
+            return;
+        }
+        let m = Measure(&self.gui.atlas.font);
+        let c = chat_commands(&self.remote, &self.ui.registries);
+        screen.add_command_suggestions(&m, &c, &query.input, query.cursor, completions);
+    }
+    fn command_completions(&self, query: &CommandQuery) -> Vec<Suggestion> {
         let mut completions = Vec::new();
         self.native_command_suggestions(
             &query.input,
@@ -1664,12 +1685,7 @@ impl Game<'_> {
             &query.offered,
             &mut completions,
         );
-        if completions.is_empty() {
-            return;
-        }
-        let m = Measure(&self.gui.atlas.font);
-        let c = chat_commands(&self.remote, &self.ui.registries);
-        screen.add_command_suggestions(&m, &c, &query.input, query.cursor, completions);
+        completions
     }
     /// The server's completions for an `ask_server` request
     /// (ClientPacketListener.handleCommandSuggestions).

@@ -140,6 +140,7 @@ impl Game<'_> {
             && self.command_prompt.is_none()
             && self.server_packs.prompt.is_none()
             && self.book.is_none()
+            && !self.loading_overlay_preview_blocks_input()
     }
 
     /// The open chat's line under a GUI position, for a client mod. None while the chat
@@ -164,6 +165,8 @@ impl Game<'_> {
             // Converted apart, so a hover too deep for the API doesn't take the click with it.
             let mut plain = style.clone();
             plain.hover = None;
+            plain.hover_item = None;
+            plain.hover_entity = None;
             hit.click = events(&text(&horizon_client::text::Text::styled(" ", plain))).0;
             hit.hover = events(&text(&horizon_client::text::Text::styled(" ", style))).1;
         }
@@ -1502,6 +1505,27 @@ pub(super) mod tests {
         assert_eq!(read.lines[0].value, 100);
     }
 
+    thread_local! {
+        /// The point [`Completes`] reads the chat at, and what it found when last asked.
+        static READS_AT: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
+        static READ: std::cell::RefCell<Option<Option<String>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    /// A mod that reads the chat while it is asked for completions.
+    struct Completes;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Completes {
+        fn command_suggestions(
+            &self,
+            host: &dyn mod_api::ClientHost,
+            _: &mut mod_api::CommandSuggestionsEvent<'_>,
+        ) {
+            let (x, y) = READS_AT.get();
+            let hit = host.client_session().client_chat_at(x, y);
+            READ.set(Some(hit.map(|hit| hit.message)));
+        }
+    }
+
     /// The chat under a point, the sent history and the box's text, as a client mod reaches
     /// them.
     #[test]
@@ -1510,55 +1534,101 @@ pub(super) mod tests {
         use mod_api::prelude::ServicesClientHost as _;
         use mod_api::text::TextClick;
 
-        with_client_game(|game| {
-            let _server = logged_client(game);
-            game.player = Some(
-                horizon_client::motion::PlayerMotion::new(
-                    game.motion,
-                    horizon_core::geometry::Vec3::ZERO,
-                )
-                .unwrap(),
-            );
-            let click = TextClick::RunCommand("/spawn".into());
-            let mut line = mod_api::Text::literal("go to spawn");
-            line.style.click = Some(click.clone());
-            mod_api::prelude::NetworkClientHost::chat_line(game, line).unwrap();
-            game.ui.chat.add_recent("hello");
-            game.ui.chat.add_recent("/spawn");
-            assert_eq!(
-                game.client_session().client_chat_history(),
-                Some(vec!["hello".to_owned(), "/spawn".to_owned()])
-            );
+        let mods: mod_api::Mods =
+            vec![mod_api::ModEntry::new("completes", Box::new(Completes))].into();
+        crate::game::api_values::install_parts(&mods).unwrap();
+        mod_platform::testing::with_mods(mods, || {
+            with_client_game(|game| {
+                let _server = logged_client(game);
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::ZERO,
+                    )
+                    .unwrap(),
+                );
+                let click = TextClick::RunCommand("/spawn".into());
+                let mut line = mod_api::Text::literal("go to spawn");
+                line.style.click = Some(click.clone());
+                mod_api::prelude::NetworkClientHost::chat_line(game, line).unwrap();
+                game.ui.chat.add_recent("hello");
+                game.ui.chat.add_recent("/spawn");
+                assert_eq!(
+                    game.client_session().client_chat_history(),
+                    Some(vec!["hello".to_owned(), "/spawn".to_owned()])
+                );
 
-            game.screen = Screen::Playing;
-            assert_eq!(
-                game.set_chat_input("draft"),
-                Err(mod_api::ChatInputError::NotOpen)
-            );
-            game.begin_chat_screen("typed", false);
-            let height = game.gui_size().1 as i32;
-            let target = game
-                .ui
-                .chat
-                .press_targets(&game.gui.atlas.font, height, false)
-                .remove(0);
-            let [x, y, w, h] = target.rect;
-            let at = (f64::from(x + w / 2.0), f64::from(y + h / 2.0));
-            let hit = game.client_session().client_chat_at(at.0, at.1).unwrap();
-            assert_eq!(hit.message, "go to spawn");
-            assert_eq!(hit.click, Some(click));
-            assert_eq!(hit.hover, None);
-            assert_eq!(game.client_session().client_chat_at(at.0, 0.0), None);
+                game.screen = Screen::Playing;
+                assert_eq!(
+                    game.set_chat_input("draft"),
+                    Err(mod_api::ChatInputError::NotOpen)
+                );
+                game.begin_chat_screen("typed", false);
+                let height = game.gui_size().1 as i32;
+                let target = game
+                    .ui
+                    .chat
+                    .press_targets(&game.gui.atlas.font, height, false)
+                    .remove(0);
+                let [x, y, w, h] = target.rect;
+                let at = (f64::from(x + w / 2.0), f64::from(y + h / 2.0));
+                let hit = game.client_session().client_chat_at(at.0, at.1).unwrap();
+                assert_eq!(hit.message, "go to spawn");
+                assert_eq!(hit.click, Some(click.clone()));
+                assert_eq!(hit.hover, None);
+                assert_eq!(game.client_session().client_chat_at(at.0, 0.0), None);
 
-            assert_eq!(game.set_chat_input("draft"), Ok(()));
-            assert_eq!(game.ui.chat_screen.as_ref().unwrap().value(), "draft");
-            assert_eq!(game.ui.chat.recent.len(), 2, "nothing was sent");
-            assert_eq!(game.client_session().client_chat_at(f64::NAN, f64::NAN), None);
-            assert_eq!(game.client_session().client_chat_at(at.0, f64::NAN), None);
-            assert_eq!(game.set_chat_input("a\u{7f}§b\nc"), Ok(()));
-            assert_eq!(game.ui.chat_screen.as_ref().unwrap().value(), "abc");
-            game.screen = Screen::Playing;
-            assert_eq!(game.client_session().client_chat_at(at.0, at.1), None);
+                // A null inside the components has no NBT form, so this item hover can't be
+                // read: the line's click still is.
+                let style = horizon_client::text::Style {
+                    click: Some(horizon_client::text::ClickEvent::RunCommand(
+                        "/spawn".into(),
+                    )),
+                    hover_item: Some(std::sync::Arc::new(serde_json::json!({
+                        "id": "minecraft:stone",
+                        "components": { "minecraft:custom_data": null },
+                    }))),
+                    ..Default::default()
+                };
+                game.ui.chat.add(
+                    &game.gui.atlas,
+                    horizon_client::text::Text::styled("go to spawn", style),
+                    None,
+                    horizon_client::chat::ChatSource::Client,
+                    0,
+                    true,
+                );
+                let hit = game.client_session().client_chat_at(at.0, at.1).unwrap();
+                assert_eq!((hit.click, hit.hover), (Some(click), None));
+
+                // Mods asked for completions read the chat they complete in.
+                READS_AT.set(at);
+                game.begin_chat_screen("/", false);
+                game.ask_command_suggestions();
+                assert_eq!(READ.take(), Some(Some("go to spawn".to_owned())));
+
+                // A loading preview that takes input covers the chat.
+                assert!((&*game as &dyn mod_api::ClientHost).preview_loading_overlay(60_000));
+                assert_eq!(game.client_session().client_chat_at(at.0, at.1), None);
+                assert_eq!(
+                    game.set_chat_input("hidden"),
+                    Err(mod_api::ChatInputError::NotOpen)
+                );
+                game.loading_overlay_preview.set(None);
+
+                assert_eq!(game.set_chat_input("draft"), Ok(()));
+                assert_eq!(game.ui.chat_screen.as_ref().unwrap().value(), "draft");
+                assert_eq!(game.ui.chat.recent.len(), 2, "nothing was sent");
+                assert_eq!(
+                    game.client_session().client_chat_at(f64::NAN, f64::NAN),
+                    None
+                );
+                assert_eq!(game.client_session().client_chat_at(at.0, f64::NAN), None);
+                assert_eq!(game.set_chat_input("a\u{7f}§b\nc"), Ok(()));
+                assert_eq!(game.ui.chat_screen.as_ref().unwrap().value(), "abc");
+                game.screen = Screen::Playing;
+                assert_eq!(game.client_session().client_chat_at(at.0, at.1), None);
+            })
         });
     }
 
