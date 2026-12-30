@@ -28,6 +28,9 @@ enum Dependency {
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Dependencies {
     entries: Vec<(PathBuf, Dependency, String)>,
+    // Required on Windows: older markers have no way to check their junctions.
+    #[cfg(windows)]
+    pub(super) junctions: Vec<PathBuf>,
     #[serde(skip)]
     failed: bool,
     #[serde(skip)]
@@ -444,7 +447,15 @@ pub(super) fn build(vanilla: &Path, packs: &[Pack], out: &Path) -> io::Result<()
         && marker.packs == *signature
         && {
             marker.dependencies.vanilla = vanilla_key.clone();
-            marker.dependencies.valid()
+            #[cfg(windows)]
+            let readable = marker
+                .dependencies
+                .junctions
+                .iter()
+                .all(|rel| fs::read_dir(out.join(rel)).is_ok());
+            #[cfg(not(windows))]
+            let readable = true;
+            readable && marker.dependencies.valid()
         }
         && out.is_dir()
     {

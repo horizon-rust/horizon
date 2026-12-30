@@ -108,6 +108,20 @@ pub fn junction(target: &Path, at: &Path) -> std::io::Result<()> {
     made
 }
 
+/// RedirectionGuard can allow making a junction but refuse to follow it (#31938).
+/// Fall back only after removing our own junction. Never write through a link left behind.
+pub fn try_overlay_link(target: &Path, at: &Path) -> std::io::Result<bool> {
+    if junction(target, at).is_err() {
+        return Ok(false);
+    }
+    if std::fs::read_dir(at).is_ok() {
+        return Ok(true);
+    }
+    std::fs::remove_dir(at)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", at.display())))?;
+    Ok(false)
+}
+
 /// Removes a junction or a link at `path`, leaving what it points to alone.
 pub fn remove_link(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {

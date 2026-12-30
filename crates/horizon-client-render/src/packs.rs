@@ -11,7 +11,7 @@ use crate::text::Style;
 use crate::text::Text;
 pub use horizon_client_core::pattern;
 #[cfg(windows)]
-use horizon_threads::junction;
+use horizon_mod_package::junction::try_overlay_link as junction;
 pub use import::{DropOutcome, import_dropped};
 pub use leaf_overrides::packs_override_leaves;
 use pattern::Pattern;
@@ -1051,7 +1051,10 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
 }
 #[cfg(not(unix))]
 fn link(target: &Path, at: &Path) -> io::Result<()> {
-    if target.is_dir() {
+    if fs::metadata(target)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", target.display())))?
+        .is_dir()
+    {
         Ok(())
     } else {
         // The mirror only reads these files, and unix links them: a hardlink gives
@@ -1062,13 +1065,22 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
     }
 }
 #[cfg(not(windows))]
-fn junction(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+fn junction(_: &Path, _: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 /// Build `out` as `vanilla` with the packs' files layered on top (packs in
 /// load order, last wins). Untouched directories are links into vanilla.
 pub fn build_overlay(vanilla: &Path, packs: &[Pack], out: &Path) -> io::Result<()> {
-    cache::build(vanilla, packs, out)
+    cache::build(vanilla, packs, out).map_err(|e| {
+        if cfg!(windows) {
+            io::Error::new(
+                e.kind(),
+                format!("{} → {}: {e}", vanilla.display(), out.display()),
+            )
+        } else {
+            e
+        }
+    })
 }
 
 struct ResolvedPacks {
@@ -1455,12 +1467,17 @@ fn build_overlay_uncached(
         fs::create_dir_all(&dst)?;
         dependencies.directory(&src);
         let mut names: BTreeSet<String> = BTreeSet::new();
-        if let Ok(entries) = fs::read_dir(&src) {
-            names.extend(
+        match fs::read_dir(&src) {
+            Ok(entries) => names.extend(
                 entries
                     .flatten()
                     .map(|e| e.file_name().to_string_lossy().into_owned()),
-            );
+            ),
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(448) => {
+                return Err(io::Error::new(e.kind(), format!("{}: {e}", src.display())));
+            }
+            Err(_) => {}
         }
         let prefix = if rel.is_empty() {
             String::new()
@@ -1508,9 +1525,11 @@ fn build_overlay_uncached(
             } else if filters.is_empty()
                 && !touched.contains(&child)
                 && vanilla.join(&child).is_dir()
-                && junction(&vanilla.join(&child), &out.join(&child)).is_ok()
+                && junction(&vanilla.join(&child), &out.join(&child))?
             {
-                // Linked whole, like the unix symlink: no file in it is visited or copied.
+                // Check just these links on reuse, without walking a large unpacked pack.
+                #[cfg(windows)]
+                dependencies.junctions.push(child.into());
             } else if touched.contains(&child)
                 // Without a junction Windows cannot link a directory the way unix does (`link`
                 // above), so an untouched one has to be mirrored: skipping it hid textures/font

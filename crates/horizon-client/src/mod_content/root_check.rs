@@ -74,7 +74,26 @@ pub(super) fn check(root: &Path, stamp: &str) -> std::result::Result<bool, Strin
         .map_err(|e| e.to_string())
         .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).map_err(|e| e.to_string()))
         .map_err(|why| format!("{GENERATED_FILES}: {why}"))?;
+    #[cfg(windows)]
+    check_links(root)?;
     Ok(true)
+}
+
+// Only the overlay's own directories. A junction can be opened by one start and refused by
+// the next. Probe each one without walking the thousands of files behind it.
+#[cfg(windows)]
+fn check_links(dir: &Path) -> std::result::Result<(), String> {
+    let error = |e: std::io::Error| format!("{}: {e}", dir.display());
+    for entry in fs::read_dir(dir).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let kind = entry.file_type().map_err(error)?;
+        if kind.is_symlink() {
+            fs::read_dir(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        } else if kind.is_dir() {
+            check_links(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn check_file(path: &Path, len: u64) -> std::result::Result<(), String> {

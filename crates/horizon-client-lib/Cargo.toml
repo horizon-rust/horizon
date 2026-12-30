@@ -113,7 +113,7 @@ horizon-winit-ios = { path = "../../ios/rust/winit" }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "time", "process", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 # Use the registered URI handler without routing links through Explorer/cmd.
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 # Resolve virtualized folders to shell-compatible physical paths (desktop.rs).
@@ -334,6 +334,10 @@ path = "../horizon-client/tests/forced_chunks.rs"
 [[test]]
 name = "generation_saves"
 path = "../horizon-client/tests/generation_saves.rs"
+
+[[test]]
+name = "guarded_resource_overlays"
+path = "../horizon-client/tests/guarded_resource_overlays.rs"
 
 [[test]]
 name = "lan_bot"
