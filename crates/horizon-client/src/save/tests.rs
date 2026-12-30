@@ -2706,6 +2706,46 @@ fn save_batch_preserves_order_coordinates_and_ownership() {
 }
 
 #[test]
+fn revised_single_save_uses_stored_positions_and_omits_leased_entities() {
+    use super::*;
+    use crate::block_entities::BlockEntities;
+    use horizon_core::chunk_alias::{LevelAlias, RepeatX};
+
+    let mut store = BlockEntities::default();
+    store.set_alias(LevelAlias::new(Some(Arc::new(RepeatX(4)))));
+    let stored = (3, 64, -1);
+    let alias = (67, 64, -1);
+    store.insert(alias, BlockEntity::Chest(vec![None; 27]));
+    store.insert((16, 64, -1), BlockEntity::Chest(vec![]));
+    let names = HashMap::from([(stored, string("named"))]);
+    let resident = Arc::new(Chunk::empty(0, -1));
+    let aliased = Arc::new(Chunk::empty(4, -1));
+    let save = |chunk: &Arc<Chunk>, store: &BlockEntities| {
+        chunks_with_revised_block_entities([chunk], store, &names)
+            .pop()
+            .unwrap()
+    };
+
+    let revision = store.revision(&stored).unwrap();
+    let saved = save(&resident, &store);
+    assert_eq!(saved.block_entities.len(), 1);
+    assert_eq!(saved.block_entities[0].0, stored);
+    assert_eq!(saved.block_entity_revision(0), Some(revision));
+    assert!(save(&aliased, &store).block_entities.is_empty());
+
+    let (lease, entity) = store.take(&alias).unwrap();
+    let while_leased = save(&resident, &store);
+    assert!(while_leased.block_entities.is_empty());
+    assert_eq!(while_leased.block_names, [(stored, string("named"))]);
+
+    assert!(store.put(lease, entity));
+    let restored = save(&resident, &store);
+    assert_eq!(restored.block_entities[0].0, stored);
+    assert_ne!(restored.block_entity_revision(0), Some(revision));
+    assert_eq!(restored.block_entity_revision(0), store.revision(&stored));
+}
+
+#[test]
 fn work_shared_out_is_all_done_in_order_when_no_helper_can_start() {
     use super::share_out;
     let squares = |i: usize| i * i;

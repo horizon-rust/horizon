@@ -51,6 +51,7 @@ use crate::{
     Result,
     beehive::BeehiveExt,
     biome::Biomes,
+    block_entities::Pos,
     chunk::{
         BIOME_STRATEGY, BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, Light, Section, block_strategy,
     },
@@ -117,7 +118,7 @@ pub fn chunks_with_block_entities<'a, N: std::hash::BuildHasher, E: std::hash::B
     entities: &HashMap<(i32, i32, i32), crate::containers::BlockEntity, E>,
     names: &HashMap<(i32, i32, i32), Tag, N>,
 ) -> Vec<Chunk> {
-    snapshot(chunks, entities, names, |_| None)
+    snapshot(chunks.into_iter().collect(), entities, names, |_| None)
 }
 /// [`chunks_with_block_entities`] from the world's store, with the revision of
 /// each block entity, so a `SaveDir` can reuse the tag it saved for one that has
@@ -127,33 +128,51 @@ pub fn chunks_with_revised_block_entities<'a, N: std::hash::BuildHasher>(
     entities: &crate::block_entities::BlockEntities,
     names: &HashMap<(i32, i32, i32), Tag, N>,
 ) -> Vec<Chunk> {
-    snapshot(chunks, entities, names, |p| entities.revision(p))
-}
-fn snapshot<'a, N: std::hash::BuildHasher, E: std::hash::BuildHasher>(
-    chunks: impl IntoIterator<Item = &'a Arc<Chunk>>,
-    entities: &HashMap<(i32, i32, i32), crate::containers::BlockEntity, E>,
-    names: &HashMap<(i32, i32, i32), Tag, N>,
-    revision: impl Fn(&(i32, i32, i32)) -> Option<u64>,
-) -> Vec<Chunk> {
     let chunks: Vec<_> = chunks.into_iter().collect();
+    let revision = |p: &Pos| entities.revision(p);
+    if let [chunk] = chunks.as_slice() {
+        let mut positions = entities.in_chunk((chunk.x, chunk.z));
+        let first = positions.next();
+        // The column index has its own order. The NBT list follows the global
+        // map's order, so only use the index when it has at most one entry.
+        if positions.next().is_none() {
+            let entry = first.and_then(|p| entities.get_key_value(p));
+            return vec![snapshot_one(chunk, entry, names, revision)];
+        }
+    }
+    snapshot(chunks, entities, names, revision)
+}
+fn snapshot_one<'a, N: std::hash::BuildHasher>(
+    chunk: &Chunk,
+    entities: impl IntoIterator<Item = (&'a Pos, &'a crate::containers::BlockEntity)>,
+    names: &HashMap<Pos, Tag, N>,
+    revision: impl Fn(&Pos) -> Option<u64>,
+) -> Chunk {
+    let mut c = chunk.clone();
+    let copies: Vec<_> = entities.into_iter().map(|(p, e)| (*p, e.clone())).collect();
+    let revisions: Vec<_> = copies.iter().map(|(p, _)| revision(p)).collect();
+    c.set_revised_block_entities(copies, revisions);
+    c.block_names = names
+        .iter()
+        .filter(|(p, _)| p.0 >> 4 == c.x && p.2 >> 4 == c.z)
+        .map(|(p, n)| (*p, n.clone()))
+        .collect();
+    c
+}
+fn snapshot<N: std::hash::BuildHasher, E: std::hash::BuildHasher>(
+    chunks: Vec<&Arc<Chunk>>,
+    entities: &HashMap<Pos, crate::containers::BlockEntity, E>,
+    names: &HashMap<Pos, Tag, N>,
+    revision: impl Fn(&Pos) -> Option<u64>,
+) -> Vec<Chunk> {
     if chunks.is_empty() {
         return Vec::new();
     }
-    if chunks.len() == 1 {
-        let mut c = (**chunks[0]).clone();
-        let copies: Vec<_> = entities
+    if let [chunk] = chunks.as_slice() {
+        let entries = entities
             .iter()
-            .filter(|(p, _)| p.0 >> 4 == c.x && p.2 >> 4 == c.z)
-            .map(|(p, e)| (*p, e.clone()))
-            .collect();
-        let revisions: Vec<_> = copies.iter().map(|(p, _)| revision(p)).collect();
-        c.set_revised_block_entities(copies, revisions);
-        c.block_names = names
-            .iter()
-            .filter(|(p, _)| p.0 >> 4 == c.x && p.2 >> 4 == c.z)
-            .map(|(p, n)| (*p, n.clone()))
-            .collect();
-        return vec![c];
+            .filter(|(p, _)| p.0 >> 4 == chunk.x && p.2 >> 4 == chunk.z);
+        return vec![snapshot_one(chunk, entries, names, revision)];
     }
     // Index only requested chunks, borrowing their entries so unsaved entities
     // are never cloned. Clone one chunk at a time for inventory cache locality.
