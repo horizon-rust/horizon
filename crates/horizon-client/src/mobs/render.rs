@@ -3809,6 +3809,8 @@ fn render_visible_with_packs(
                         || all_layers.iter().any(|l| {
                             armor_slot(&l.model) == Some(slot)
                                 && l.texture.starts_with("horizon/trim/")
+                                // A trim asked for this frame is in the atlas the next.
+                                && atlas(&l.texture).is_some()
                         }));
                 let (base, trim) = armor_glint_overlays(true, trimmed && trim_visible);
                 if layer.texture.starts_with("horizon/trim/") {

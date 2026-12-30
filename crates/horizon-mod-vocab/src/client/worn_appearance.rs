@@ -136,8 +136,9 @@ impl WornAppearance {
     }
 
     /// Draws `slot`'s piece as the item `id` would be drawn there, keeping the worn stack's
-    /// enchantment glint; the dye and trim are then this appearance's, or none. An id the game
-    /// does not have leaves the worn item.
+    /// enchantment glint where vanilla draws one on that item (a worn skull has none); the dye
+    /// and trim are then this appearance's, or none. An id the game does not have leaves the
+    /// worn item.
     pub fn set_item(
         &mut self,
         slot: EquipmentRenderSlot,
