@@ -1,0 +1,3 @@
+ids = ["type:Side"]
+why = "A package manifest can now say side = \"both_optional\" for a mod that runs on both installations but needs no other half at join time: Side::BothOptional loads on both installations, including the server's data load, but is never in the join list. It is refused at load by name when it declares registry content, vanilla block shapes or a required payload in either direction; client hooks are allowed. BothOptional is appended after Server at ordinal 3, so existing variants keep their wire discriminants; the enum's wire layout hash changes."
+migrate = "Rebuild wasm mods for the appended Side variant and wire layout. Existing Client, Both and Server mods need no manifest or code changes."
