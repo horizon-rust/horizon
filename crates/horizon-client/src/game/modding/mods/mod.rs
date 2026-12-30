@@ -1377,7 +1377,7 @@ pub(in crate::game) fn register_iterated_registries(
     Ok(())
 }
 
-fn register_block_entity_types(
+pub(in crate::game) fn register_block_entity_types(
     root: &std::path::Path,
     mods: &[horizon_client::mod_content::ContentMod],
 ) -> horizon_client::Result<()> {
@@ -1422,9 +1422,13 @@ fn register_block_entity_types(
             })
         {
             types.template(block.id.clone(), block.template.clone(), kind.to_owned());
-            // A template whose vanilla block holds items holds them here too, so a
-            // content mod's chest opens as a chest.
+            // A template whose vanilla block holds items or bees holds them here too, so
+            // a content mod's chest opens as a chest and its campfire cooks.
             if horizon_client::containers::BlockEntity::has_builtin_item_container(&block.template)
+                || matches!(
+                    kind,
+                    "minecraft:lectern" | "minecraft:campfire" | "minecraft:beehive"
+                )
             {
                 types.add_valid(&block.id, kind)?;
             }

@@ -13,7 +13,7 @@ use horizon_core::position::BlockPos;
 /// The `campfire_cooking` recipe kind (`RecipeType.CAMPFIRE_COOKING`).
 const KIND: &str = "minecraft:campfire_cooking";
 
-fn is_campfire(name: &str) -> bool {
+pub(super) fn is_campfire(name: &str) -> bool {
     matches!(
         horizon_client::block_entity_types::factory_block(name),
         "minecraft:campfire" | "minecraft:soul_campfire"

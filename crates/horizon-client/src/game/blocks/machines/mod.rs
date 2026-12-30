@@ -25,6 +25,7 @@ mod tank_reopen_tests;
 use horizon_client::{
     Result,
     block_contact::sweep_movement_segments,
+    block_entity_types::factory_block,
     containers::{BlockEntity, HOPPER_SLOTS, ModContainer},
     fast_hash::FxHashMap,
     items::{ItemStack, Items},
@@ -381,7 +382,7 @@ impl Containers<'_> {
     fn view(&self, pos: Pos, blocked_chests: bool) -> Option<View> {
         let state = self.world.block(pos.0, pos.1, pos.2);
         let name = self.name(state);
-        if is_composter(name) {
+        if is_composter(self.registry.template(name)) {
             let level = self.prop(state, "level").and_then(|l| l.parse().ok())?;
             return Some(View {
                 parts: Parts::One((pos, usize::from(level != 7))),
@@ -944,7 +945,7 @@ pub(super) fn shelf_signal(
     direction: Direction,
 ) -> Option<i32> {
     let info = registry.state(state)?;
-    let chiseled = info.name == "minecraft:chiseled_bookshelf";
+    let chiseled = factory_block(&info.name) == "minecraft:chiseled_bookshelf";
     if !chiseled && !info.name.ends_with("_shelf") {
         return None;
     }
@@ -2507,7 +2508,7 @@ impl Game<'_> {
     pub(super) fn dispense_from(&mut self, pos: BlockPos, state: BlockStateId) -> Result<()> {
         let key = (pos.x, pos.y, pos.z);
         let name = self.res.facts().get(state).name.clone();
-        if &*name == "minecraft:crafter" {
+        if factory_block(&name) == "minecraft:crafter" {
             return self.crafter_dispense(pos, state);
         }
         let dropper = &*name == "minecraft:dropper";

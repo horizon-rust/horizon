@@ -4974,7 +4974,7 @@ impl Game<'_> {
                 return;
             }
         }
-        if &*name == "minecraft:lectern" {
+        if books::is_lectern(&name) {
             self.open_lectern(pos, true);
             return;
         }
@@ -5006,7 +5006,8 @@ impl Game<'_> {
             self.use_sign_empty_hand(pos);
             return;
         }
-        if &*name == "minecraft:crafting_table" {
+        let menu = &*self.menu_block_at(pos).to_owned();
+        if menu == "minecraft:crafting_table" {
             self.use_table_grid(pos);
         } else if &*name == "minecraft:ender_chest" {
             self.open_ender_chest(key);
@@ -5019,8 +5020,8 @@ impl Game<'_> {
             if self.container != Some(key) {
                 return;
             }
-        } else if matches!(&*name, "minecraft:beacon" | "minecraft:enchanting_table")
-            && self.open_station(pos, &name, true)
+        } else if matches!(menu, "minecraft:beacon" | "minecraft:enchanting_table")
+            && self.open_station(pos, menu, true)
         {
             // Station menus whose block has a block entity, not a container.
             self.world.block_entities.get_or_insert_with(key, || {
@@ -5064,7 +5065,7 @@ impl Game<'_> {
             if self.container_opener_event(key, true) {
                 self.container_edge_sound(key, true);
             }
-        } else if self.open_station(pos, &name, true) {
+        } else if self.open_station(pos, menu, true) {
             // Workstation menus: game/blocks/stations.rs.
         } else {
             self.message = Some((
