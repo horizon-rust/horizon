@@ -468,6 +468,23 @@ key does not cancel the separate typed-character event. In `screen_char_typed_pr
 input. Unconsumed input takes the stock editing, page navigation, close or save path and retains all
 existing text checks and server validation.
 
+### The text the editor submits
+
+`client_sign_submit` runs as the sign editor closes, on a remote server and in the window's own world, with
+the sign's `pos`, the `front` side flag and the four `lines` as typed. Change `event.lines` to submit other
+text, or set `event.cancel` to submit nothing:
+
+```rust,ignore
+fn client_sign_submit(&self, _: &dyn ClientHost, event: &mut ClientSignSubmitEvent<'_>) {
+    if event.lines[0] == ":heart:" {
+        event.lines[0] = "\u{2764}".into();
+    }
+}
+```
+
+A cancelled sign shows the text it had when the editor opened. A remote server is sent nothing, so it counts
+this player as the sign's editor until they move out of reach.
+
 ## Reading and interacting with a container
 
 `host.screen_menu()` returns the live menu only when its container screen is open, including the
