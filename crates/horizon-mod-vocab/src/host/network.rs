@@ -60,6 +60,13 @@ pub trait NetworkClientHost {
     #[access(WorldOnly)]
     fn open_chat(&mut self, text: &str) -> Result<(), String>;
     /// Side: client.
+    /// Replaces the text of the open chat box with `text`, the cursor at its end, for the
+    /// player to finish: nothing is sent, unlike a key press. The box keeps its limit of
+    /// 256 characters. Refused while the chat screen isn't open; [`Self::open_chat`] opens
+    /// it with text.
+    #[access(WorldOnly)]
+    fn set_chat_input(&mut self, text: &str) -> Result<(), ChatInputError>;
+    /// Side: client.
     /// Adds `line` to this client's chat HUD and history (vanilla's
     /// `ChatComponent.addClientSystemMessage`): it shows here only, so
     /// nothing is sent to the server. The Chat option's server-message filter

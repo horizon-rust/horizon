@@ -1368,6 +1368,12 @@ impl Chat {
         let (line, x) = self.line_at(height, x, y)?;
         (x >= 0.0).then_some(&*line.message)
     }
+    /// The wrapped line under a GUI-space cursor while chat is focused, as drawn, and the
+    /// whole text of its message.
+    pub fn line_under(&self, height: i32, x: f64, y: f64) -> Option<(&Text, &str)> {
+        let (line, x) = self.line_at(height, x, y)?;
+        (x >= 0.0).then_some((&line.content, &*line.message))
+    }
     /// The hover text under a GUI-space cursor while chat is focused
     /// (ChatScreen.render's `renderComponentHoverEffect`).
     pub fn hover_at(&self, font: &crate::font::Font, height: i32, x: f64, y: f64) -> Option<Text> {

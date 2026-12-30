@@ -70,6 +70,18 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Replaces the open chat box's text (`EditBox.setValue`), sending nothing.
+    pub(super) fn set_chat_input(&mut self, text: &str) -> Result<(), mod_api::ChatInputError> {
+        let open = self.screen == super::Screen::Chat;
+        let Some(screen) = self.ui.chat_screen.as_mut().filter(|_| open) else {
+            return Err(mod_api::ChatInputError::NotOpen);
+        };
+        let m = horizon_client::screen_draw::Measure(&self.gui.atlas.font);
+        let c = super::chat::chat_commands(&self.remote, &self.ui.registries);
+        screen.edit_input(&m, &c, |input| input.set_value(&m, text));
+        Ok(())
+    }
+
     /// Validate and reserve a vanilla packet for root-commit publication on this
     /// exact physical protocol incarnation. Registered and engine-reserved
     /// channels require their payload/service API; unrelated plugin payloads

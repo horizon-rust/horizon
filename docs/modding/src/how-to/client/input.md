@@ -103,3 +103,10 @@ mod can return `None` on external servers to keep stock movement, or remap which
 flags the stick selects there. External movement still uses full-speed digital directions and the
 ordinary input packets; a stick override cannot enable analog movement or skip square shaping on
 an external server.
+
+## Reading the chat under the cursor and filling the chat box
+
+`ClientSession::client_chat_at(x, y)` answers what the open chat screen has at a GUI position: the
+line, the whole message, and the click and hover actions there. `ClientSession::client_chat_history`
+is what the player has sent, oldest first. `ClientHost::set_chat_input(text)` replaces the open
+chat box's text without sending it.

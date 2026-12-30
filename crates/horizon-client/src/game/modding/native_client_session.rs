@@ -9,6 +9,22 @@ use horizon_protocol::packets::play::{self, Serverbound as S};
 use mod_api::prelude::*;
 use mod_api::{BlockBreakingState, BlockPos, ClientFrameStats, ClientServer, PlayerRef};
 
+/// The first click and hover actions in a component tree.
+fn events(
+    text: &mod_api::Text,
+) -> (
+    Option<mod_api::text::TextClick>,
+    Option<mod_api::text::TextHover>,
+) {
+    let (mut click, mut hover) = (text.style.click.clone(), text.style.hover.clone());
+    for child in &text.children {
+        let (c, h) = events(child);
+        click = click.or(c);
+        hover = hover.or(h);
+    }
+    (click, hover)
+}
+
 impl Game<'_> {
     fn native_session(&self) -> Option<&Remote> {
         self.native_window().then_some(())?;
@@ -115,6 +131,36 @@ impl Game<'_> {
         self.native_session()?;
         Some(waypoints(&self.waypoints))
     }
+    /// The open chat's line under a GUI position, for a client mod. None while the chat
+    /// screen isn't open or outside a logged-in client world.
+    pub(super) fn native_client_chat_at(&self, x: f64, y: f64) -> Option<mod_api::ClientChatHit> {
+        use super::api_values::TryIntoApi;
+        self.native_session()?;
+        (self.screen == super::Screen::Chat && self.ui.chat_screen.is_some()).then_some(())?;
+        let height = self.gui_size().1 as i32;
+        let font = &self.gui.atlas.font;
+        let (line, message) = self.ui.chat.line_under(height, x, y)?;
+        // A text too deep for the API reads as its plain words rather than dropping the read.
+        let text = |text: &horizon_client::text::Text| {
+            text.try_into_api()
+                .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
+        };
+        let mut hit = mod_api::ClientChatHit::new(text(line), message.to_owned());
+        if let Some(style) = self.ui.chat.style_at(font, height, x, y) {
+            let span = text(&horizon_client::text::Text::styled(" ", style));
+            let (click, hover) = events(&span);
+            hit.click = click;
+            hit.hover = hover;
+        }
+        Some(hit)
+    }
+
+    /// The sent messages and commands, oldest first. None outside a logged-in client world.
+    pub(super) fn native_client_chat_history(&self) -> Option<Vec<String>> {
+        self.native_session()?;
+        Some(self.ui.chat.recent.iter().cloned().collect())
+    }
+
     /// The local player's fishing hook: its position, whether a fish is biting, and whether
     /// it floats in open water. None when no hook is out or outside a logged-in client world.
     pub(super) fn native_client_fishing_hook(&self) -> Option<mod_api::ClientFishingHook> {
@@ -1439,6 +1485,62 @@ pub(super) mod tests {
             "a blank format draws no score"
         );
         assert_eq!(read.lines[0].value, 100);
+    }
+
+    /// The chat under a point, the sent history and the box's text, as a client mod reaches
+    /// them.
+    #[test]
+    #[ignore = "daily"]
+    fn chat_point_history_and_input_reads_and_writes() {
+        use mod_api::prelude::ServicesClientHost as _;
+        use mod_api::text::TextClick;
+
+        with_client_game(|game| {
+            let _server = logged_client(game);
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::ZERO,
+                )
+                .unwrap(),
+            );
+            let click = TextClick::RunCommand("/spawn".into());
+            let mut line = mod_api::Text::literal("go to spawn");
+            line.style.click = Some(click.clone());
+            mod_api::prelude::NetworkClientHost::chat_line(game, line).unwrap();
+            game.ui.chat.add_recent("hello");
+            game.ui.chat.add_recent("/spawn");
+            assert_eq!(
+                game.client_session().client_chat_history(),
+                Some(vec!["hello".to_owned(), "/spawn".to_owned()])
+            );
+
+            game.screen = Screen::Playing;
+            assert_eq!(
+                game.set_chat_input("draft"),
+                Err(mod_api::ChatInputError::NotOpen)
+            );
+            game.begin_chat_screen("typed", false);
+            let height = game.gui_size().1 as i32;
+            let target = game
+                .ui
+                .chat
+                .press_targets(&game.gui.atlas.font, height, false)
+                .remove(0);
+            let [x, y, w, h] = target.rect;
+            let at = (f64::from(x + w / 2.0), f64::from(y + h / 2.0));
+            let hit = game.client_session().client_chat_at(at.0, at.1).unwrap();
+            assert_eq!(hit.message, "go to spawn");
+            assert_eq!(hit.click, Some(click));
+            assert_eq!(hit.hover, None);
+            assert_eq!(game.client_session().client_chat_at(at.0, 0.0), None);
+
+            assert_eq!(game.set_chat_input("draft"), Ok(()));
+            assert_eq!(game.ui.chat_screen.as_ref().unwrap().value(), "draft");
+            assert_eq!(game.ui.chat.recent.len(), 2, "nothing was sent");
+            game.screen = Screen::Playing;
+            assert_eq!(game.client_session().client_chat_at(at.0, at.1), None);
+        });
     }
 
     /// The fishing hook a client reads is the local player's own, and its bite follows
