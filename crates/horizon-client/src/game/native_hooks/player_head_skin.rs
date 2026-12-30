@@ -59,7 +59,7 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use horizon_client::item_render::SpecialHost;
-    use mod_api::{ClientHost, GameProfile, Hooks, Identifier, ModEntry};
+    use mod_api::{ClientHost, Hooks, Identifier, ModEntry};
     use mod_platform::{content::crash, testing::with_mods};
     use std::sync::{Arc, Mutex};
 
