@@ -27,6 +27,8 @@
 //! reported (the night skip's sleep counts, `/tps`' numbers, the players they hold), leaves work for their next
 //! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
 //! alone by the watchdog ([`Game::let_region_go`]).
+#[path = "regions/animations.rs"]
+mod animations;
 #[cfg(test)]
 #[path = "regions/legacy_combat_tests.rs"]
 mod legacy_combat_tests;
@@ -591,6 +593,7 @@ impl Spares {
         game.release_region_layout();
         if let Some(host) = game.lan.as_mut() {
             host.hub.reset_region_shell();
+            host.region_fakes.clear();
             host.hub.abandoned = None;
             // A shell in the pool holds no level, so its far ring keeps no level's save open.
             if let Some(far) = host.hub.far.as_mut() {
@@ -601,6 +604,7 @@ impl Spares {
             host.hub.wake_epoch = 0;
             host.mob_state.clear();
             host.mob_players.clear();
+            host.silent_mob_revisions.clear();
             host.states = Default::default();
             host.states_next_entity = None;
             host.idle_states = Default::default();
@@ -673,17 +677,7 @@ impl Spares {
         game.persist.leaves_full_at = None;
         game.persist.score_destroyed.clear();
         game.persist.removals.clear();
-        let a = &mut game.be_anims;
-        a.chests.clear();
-        a.books.clear();
-        a.shulkers.clear();
-        a.bells.clear();
-        a.conduits.clear();
-        a.skulls.clear();
-        a.pots.clear();
-        a.gateways.clear();
-        a.gateway_servers.clear();
-        a.conduit_servers.clear();
+        animations::clear_spare(&mut game.be_anims);
         let excess = {
             let mut games = self.lock();
             if games.len() < self.cap() {
@@ -980,7 +974,7 @@ pub(super) struct Slot {
     /// Where its game lives while it is the region's own (region_cell.rs).
     pub(super) cell: Arc<RegionCell>,
     /// Server ticks in a row the region was in its tick when the server's thread looked: past
-    /// [`MISSED_LOOKS`] it is asked to park after its tick, so the server's settings reach it.
+    /// [`MISSED_LOOKS`] the server sends a settings update or asks it to park for work needing its game.
     pub(super) missed: u32,
     /// Where its players stood, as it last reported: the areas the server keeps loaded for them.
     pub(super) places: Vec<(i32, i32)>,
@@ -1041,7 +1035,7 @@ pub(super) struct AwayPlayer {
     pub sender: horizon_client::lan::PlayerSender,
 }
 
-/// Server ticks a region may be found in its tick before it is asked to park for the server's thread.
+/// Server ticks a region may be found in its tick before it must be given a settings update.
 const MISSED_LOOKS: u32 = 10;
 
 impl Slot {
@@ -1671,16 +1665,7 @@ impl Game<'_> {
         w.lid_openers = part.lid_openers;
         w.knot_ids = part.knot_ids;
         w.lectern_pulses = part.lectern_pulses;
-        let a = &mut w.be_anims;
-        a.chests = std::mem::take(&mut part.anims.chests);
-        a.books = std::mem::take(&mut part.anims.books);
-        a.shulkers = std::mem::take(&mut part.anims.shulkers);
-        a.bells = std::mem::take(&mut part.anims.bells);
-        a.conduits = std::mem::take(&mut part.anims.conduits);
-        a.skulls = std::mem::take(&mut part.anims.skulls);
-        a.pots = std::mem::take(&mut part.anims.pots);
-        a.gateway_servers = std::mem::take(&mut part.anims.gateway_servers);
-        a.conduit_servers = std::mem::take(&mut part.anims.conduit_servers);
+        animations::install(&mut w.be_anims, &mut part.anims);
         // The ids of the region's entities: what is remembered of each goes with them.
         let mut ids: Vec<u32> = w.mobs.iter().map(|m| m.id).collect();
         ids.extend(w.dropped.iter().map(|d| d.id));
@@ -1945,16 +1930,7 @@ impl Game<'_> {
         self.lid_openers.extend(w.lid_openers.drain());
         self.knot_ids.extend(w.knot_ids.drain());
         self.lectern_pulses.append(&mut w.lectern_pulses);
-        let (a, b) = (&mut self.be_anims, &mut w.be_anims);
-        a.chests.extend(b.chests.drain());
-        a.books.extend(b.books.drain());
-        a.shulkers.extend(b.shulkers.drain());
-        a.bells.extend(b.bells.drain());
-        a.conduits.extend(b.conduits.drain());
-        a.skulls.extend(b.skulls.drain());
-        a.pots.extend(b.pots.drain());
-        a.gateway_servers.extend(b.gateway_servers.drain());
-        a.conduit_servers.extend(b.conduit_servers.drain());
+        animations::absorb(&mut self.be_anims, &mut w.be_anims);
         self.persist.uuids.append(&mut w.persist.uuids);
         (self.persist.stored_items).absorb(&mut w.persist.stored_items);
         self.persist.raw.extend(w.persist.raw.drain());
@@ -2484,8 +2460,11 @@ impl Game<'_> {
             if !held {
                 slot.missed += 1;
                 if slot.missed >= MISSED_LOOKS {
-                    // Always found in its tick: it parks after the one it is in, for the next turn.
-                    slot.cell.want();
+                    if !first && self.post_region_settings(slot, &pool) {
+                        slot.missed = 0;
+                    } else {
+                        slot.cell.want();
+                    }
                 }
                 continue;
             }
@@ -2549,6 +2528,45 @@ impl Game<'_> {
         Some(set)
     }
 
+    /// A busy worker can finish just after the server asks it to park, losing almost a whole tick
+    /// waiting for the next turn. Send the routine work through its inbox instead. Things that move
+    /// between games or need the server to read the region's ground still have to park.
+    fn post_region_settings(&self, slot: &mut Slot, pool: &Arc<AtomicU32>) -> bool {
+        if slot.fresh
+            || slot.keep
+            || slot.wants.is_some()
+            || slot.cell.hangs()
+            || !self.streaming.forced.is_empty()
+            || !self.tickets.portal_tickets().is_empty()
+            || !self.pending_spawns.is_empty()
+        {
+            return false;
+        }
+        let Some(settings) = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.queued_region_settings())
+        else {
+            return false;
+        };
+        let pool = Arc::clone(pool);
+        let view = self.settings.render_distance;
+        let simulation = self.settings.simulation_distance;
+        slot.post(move |w| {
+            w.refill_entity_ids(&pool);
+            // The server has no forced chunks or joins. Drop any left from its last update.
+            w.streaming.forced.clear();
+            w.streaming.compact_forced.clear();
+            w.regions.join_load.clear();
+            w.settings.render_distance = view;
+            w.settings.simulation_distance = simulation;
+            if let Some(shell) = w.lan.as_mut() {
+                settings(&mut shell.hub);
+            }
+        });
+        true
+    }
+
     /// What the waiting joins need of region `uid`, asked while its game `w` is between two ticks: it goes on
     /// with a new player's spawn search where that reached its ground, keeps the ground loading that the search
     /// or a join's area waits on, and reports the area's chunks that are there.
@@ -2593,10 +2611,7 @@ impl Game<'_> {
         self.pending_spawns
             .iter()
             .filter_map(|p| p.5)
-            .flat_map(|feet| {
-                let (cx, cz) = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
-                (-3..=3).flat_map(move |dz| (-3..=3).map(move |dx| (cx + dx, cz + dz)))
-            })
+            .flat_map(super::initial_spawn::spawn_area)
             .filter(|&c| !shared.server_owns(c))
             .collect()
     }
@@ -3323,11 +3338,7 @@ impl Game<'_> {
                         horizon_client::spans::startup::quiet_time("stop.regions.region", || {
                             w.stop_region()
                         });
-                    if let Some(region_stop_players) = w.stop_players.take() {
-                        self.stop_players
-                            .get_or_insert_default()
-                            .extend(region_stop_players);
-                    }
+                    self.stop_ledger().absorb_region(w.stop_ledger());
                     if let Err(e) = stop_res {
                         log::error!("regions: stop_region failed in {}: {e}", dim.id());
                     }
@@ -3401,7 +3412,6 @@ impl Game<'_> {
         self.tick_item_frames();
         self.tick_explicit_knots();
         self.tick_summoned_eyes();
-        // Each vehicle, stand, rocket, TNT and orb handles its portal as its own tick opens, as in `tick_world`.
         self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::ArmorStands)?;
         let late_stands = self.late_armor_stand_joins();
@@ -3409,9 +3419,9 @@ impl Game<'_> {
         self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))?;
         self.tick_cushions();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
-        self.tick_boats();
+        self.tick_ordered_boats()?;
         self.ordered_before(super::ordered_tick::Batch::Carts)?;
-        self.tick_carts();
+        self.tick_ordered_carts()?;
         self.tick_vehicle_watch();
         self.tick_thunder();
         self.tick_lecterns();
@@ -3424,9 +3434,7 @@ impl Game<'_> {
         self.tick_ominous_item_spawners();
         self.handle_entity_portals();
         self.handle_end_gateway_portals();
-        self.ordered_before(super::ordered_tick::Batch::Items)?;
-        let original_item_moves = self.tick_items();
-        self.hoppers_catch_items(&original_item_moves);
+        self.items_before_mobs()?;
         self.native_leaves_flush();
         self.native_joins_flush(false, 0);
         self.touch_arrows();
@@ -4381,12 +4389,10 @@ impl Game<'_> {
     }
 }
 
-/// Whether region `uid`, whose game is `w`, actively owns the section of chunk `c`.
-fn region_owns(shared: &SetShared, uid: RegionId, w: &Game<'_>, c: (i32, i32)) -> bool {
+/// Whether region `uid` actively owns the section of chunk `c`.
+fn region_owns(shared: &SetShared, uid: RegionId, area: &Area, c: (i32, i32)) -> bool {
     shared.map.owner_of_chunk(c).is_some_and(|o| o.id == uid)
-        && w.regions
-            .area
-            .contains_key(&(c.0 >> SECTION_SHIFT, c.1 >> SECTION_SHIFT))
+        && area.contains_key(&(c.0 >> SECTION_SHIFT, c.1 >> SECTION_SHIFT))
 }
 
 /// Moves the server's `PORTAL` tickets on ground region `uid` owns into its game `w`: only there do they count
@@ -4397,8 +4403,25 @@ fn hand_portal_tickets(
     uid: RegionId,
     w: &mut Game<'_>,
 ) {
-    let handed = server.take_portal_tickets(|c| region_owns(shared, uid, w, c));
+    let handed = server.take_portal_tickets(|c| region_owns(shared, uid, &w.regions.area, c));
     w.tickets.give_portal_tickets(handed);
+}
+
+impl Game<'_> {
+    /// Read the latest published inputs on this region's ground at every tick,
+    /// even when the server could not borrow the region between ticks.
+    pub(super) fn read_region_fakes(&mut self, fakes: &[super::lan::PresentFake]) {
+        let (Some(link), Some(shell)) = (&self.regions.link, &mut self.lan) else {
+            return;
+        };
+        shell.region_fakes.clear();
+        shell.region_fakes.extend(
+            fakes
+                .iter()
+                .filter(|p| region_owns(&link.shared, link.id, &self.regions.area, p.at))
+                .cloned(),
+        );
+    }
 }
 
 /// Copies the forced chunks whose centre section `uid` actively owns into worker region `w`.
@@ -4418,7 +4441,7 @@ fn sync_region_forced(
     let mine: std::collections::HashSet<(i32, i32)> = server_forced
         .iter()
         .copied()
-        .filter(|&c| region_owns(shared, uid, w, c))
+        .filter(|&c| region_owns(shared, uid, &w.regions.area, c))
         .collect();
     // Footprints can change even if the same centre remains forced.
     w.streaming.compact_forced.clear();
@@ -4827,16 +4850,7 @@ impl Game<'_> {
                     }
                     None => true,
                 });
-            let a = &mut self.be_anims;
-            let mut chests = fx_split(&mut a.chests, regions, array_chunk);
-            let mut books = fx_split(&mut a.books, regions, array_chunk);
-            let mut shulkers = fx_split(&mut a.shulkers, regions, array_chunk);
-            let mut bells = fx_split(&mut a.bells, regions, array_chunk);
-            let mut conduits = fx_split(&mut a.conduits, regions, array_chunk);
-            let mut skulls = fx_split(&mut a.skulls, regions, array_chunk);
-            let mut pots = fx_split(&mut a.pots, regions, array_chunk);
-            let mut gateway_servers = fx_split(&mut a.gateway_servers, regions, array_chunk);
-            let mut conduit_servers = fx_split(&mut a.conduit_servers, regions, array_chunk);
+            let mut animations = animations::split(&mut self.be_anims, regions);
             let (worlds, ticks, sections) = match (worlds.join(), ticks.join(), sections.join()) {
                 (Ok(w), Ok(t), Ok(s)) => (w, t, s),
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => std::panic::resume_unwind(e),
@@ -4880,18 +4894,7 @@ impl Game<'_> {
                     knot_ids: std::mem::take(&mut knot_ids[r]),
                     lectern_pulses: std::mem::take(&mut lectern_pulses[r]),
                     scanned: std::mem::take(&mut scanned[r]),
-                    anims: horizon_client::block_entity_anim::BlockEntityAnims {
-                        chests: std::mem::take(&mut chests[r]),
-                        books: std::mem::take(&mut books[r]),
-                        shulkers: std::mem::take(&mut shulkers[r]),
-                        bells: std::mem::take(&mut bells[r]),
-                        conduits: std::mem::take(&mut conduits[r]),
-                        skulls: std::mem::take(&mut skulls[r]),
-                        pots: std::mem::take(&mut pots[r]),
-                        gateway_servers: std::mem::take(&mut gateway_servers[r]),
-                        conduit_servers: std::mem::take(&mut conduit_servers[r]),
-                        ..Default::default()
-                    },
+                    anims: animations(r),
                 });
             }
             parts
@@ -6922,6 +6925,59 @@ pub(super) mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn a_farm_bot_activates_spawners_only_on_the_region_that_owns_its_chunk() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|worker, mut home, _, _| {
+                home.regions.worker = false;
+                home.regions.global = Arc::clone(&worker.regions.global);
+                home.regions.tasks = Arc::clone(&worker.regions.tasks);
+                home.dim = worker.dim;
+                let mut root = worker.lan.as_ref().unwrap().region_shell();
+                let pos = Vec3::new(0.5, 64.0, 12.5);
+                let motion = horizon_client::motion::PlayerMotion::new(worker.motion, pos).unwrap();
+                let mut bot = horizon_client::lan::guest::Guest::connectionless(
+                    900,
+                    900,
+                    "farm".into(),
+                    900,
+                    pos.components(),
+                    motion,
+                );
+                bot.dimension = worker.dim.id().into();
+                bot.fake_presence.spawners = true;
+                bot.fake_presence.natural_spawning = true;
+                root.hub.guests.push(bot);
+                home.lan = Some(root);
+                let near = |game: &Game<'_>, x| game.alive_player_near(x, 64.0, 12.5, 1.0);
+                assert!(!near(worker, 0.5));
+                // The region keeps ticking without ever handing its game back to the server.
+                home.publish_global();
+                worker.read_global();
+                assert!(near(worker, 0.5));
+                assert!(worker.spawning_players().iter().any(|p| p.uuid == 900));
+                assert!(worker.level_players().iter().all(|p| p.uuid != 900));
+                let guests = &mut home.lan.as_mut().unwrap().hub.guests;
+                guests.update(0, |g| g.position[0] = 2048.5);
+                home.publish_global();
+                worker.read_global();
+                assert!(!near(worker, 0.5));
+                assert!(!near(worker, 2048.5));
+                assert!(worker.spawning_players().iter().all(|p| p.uuid != 900));
+                let guests = &mut home.lan.as_mut().unwrap().hub.guests;
+                guests.update(0, |g| g.position[0] = 0.5);
+                home.publish_global();
+                worker.read_global();
+                assert!(near(worker, 0.5));
+                home.lan.as_mut().unwrap().hub.guests.remove(0);
+                home.publish_global();
+                worker.read_global();
+                assert!(!near(worker, 0.5));
+            });
+        });
+    }
+
     /// Sets up a single worker region over a 3x3 lit chunk grid around `(0, 0)` with guests resident,
     /// pausing chunk streaming so synthetic test chunks stay loaded while `tick_region_phases()` runs.
     pub(in crate::game) fn with_worker_region(
@@ -8032,6 +8088,7 @@ pub(super) mod tests {
                     .or_default()
                     .insert(501, (1, false, None));
                 shell.mob_players.insert(501, 1);
+                shell.silent_mob_revisions.insert(spare.dim, vec![1]);
                 spare.lan = Some(shell);
 
                 spare.persist.uuids.insert(501, [1, 2, 3, 4]);
@@ -8067,6 +8124,7 @@ pub(super) mod tests {
                 );
                 assert!(reused_lan.mob_state.is_empty());
                 assert!(reused_lan.mob_players.is_empty());
+                assert!(reused_lan.silent_mob_revisions.is_empty());
                 assert!(reused.persist.uuids.is_empty());
                 assert!(reused.persist.raw.is_empty());
                 assert!(reused.persist.passenger_slots.is_empty());
@@ -9258,7 +9316,7 @@ pub(super) mod tests {
                     "minecraft:ender_pearl",
                 ));
                 a.find_end_gateway_portals();
-                a.handle_end_gateway_portals();
+                a.handle_item_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
                 a.route_end_gateway_arrivals(None);
                 a.keep_gateway_destinations();
@@ -9308,7 +9366,7 @@ pub(super) mod tests {
                     "minecraft:ender_pearl",
                 ));
                 a.find_end_gateway_portals();
-                a.handle_end_gateway_portals();
+                a.handle_item_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
                 a.route_end_gateway_arrivals(None);
                 b.run_region_tasks();
@@ -9397,7 +9455,7 @@ pub(super) mod tests {
                 ));
 
                 a.find_end_gateway_portals();
-                a.handle_end_gateway_portals();
+                a.handle_item_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
                 a.route_end_gateway_arrivals(None);
                 assert!(

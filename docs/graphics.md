@@ -36,8 +36,9 @@ To compare, turn off shader packs and distant terrain, set **Mipmap Levels** to 
 brick floor from just above it. Keep the camera still and compare **None**, **RGSS** and **Anisotropic**
 at 8×. Look at the mortar lines several blocks ahead. If 8× looks identical to **None**, run
 `horizon-client --gpu-diag` and find the entry matching both the GPU name and backend in the game log.
-Without `ANISOTROPIC_FILTERING` in that entry's `downlevel_flags`, the terrain sampler uses 1× even
-when the slider says 8×. **RGSS** works in the shader and does not require that hardware support.
+Without `ANISOTROPIC_FILTERING` in that entry's `downlevel_flags`, the terrain sampler uses 1×.
+With **Anisotropic** selected, both filtering controls explain this limit and keep your saved choice
+for other devices. **RGSS** works in the shader and does not require that hardware support.
 
 With VSync off, **Present Mode: Mailbox** uses FIFO on surfaces that do not support Mailbox, so
 the explicit tear-free choice never becomes Immediate where FIFO is offered; only a surface
@@ -45,6 +46,19 @@ offering neither tear-free mode falls back to Immediate. **Auto** still follows 
 With VSync on, a surface that offers no FIFO uses Mailbox (then Immediate) instead of
 configuring a mode it does not offer.
 The F3 display shows the mode that the surface actually uses. On Wayland, with Mailbox or Immediate the swapchain keeps 7 images, since only the newest frame is shown: a compositor that scans fullscreen frames out directly (GNOME on Wayland) returns images only at each refresh, and with the 3 images FIFO keeps the frame rate stopped at the refresh rate even with VSync off. Everywhere else the swapchain keeps 3 images in every mode: the presenter returns them as frames complete, and queueing more ahead only piles submissions on the GPU (on Windows Vulkan an Intel integrated GPU lost its device repeatedly above 100 FPS with 6 ahead in Immediate, #23086).
+
+**Suggested Preset** under General gives you a starting point. Hover or focus the suggestion for
+the reason and the render and simulation distances. To use it, pick the matching preset above,
+then adjust any setting. Reading the suggestion changes nothing. It leaves first-launch defaults
+and the separate Graphics Benchmark alone.
+
+The game checks locally when you open Video Settings. Fastest suits software rendering or very
+little memory or at most two CPU threads. Fast suits integrated graphics, few available CPU threads, limited
+video memory or low free RAM. Balanced keeps far terrain off on hard drives and mid-range
+systems. Quality needs a discrete GPU with at least 6 GiB of reported video memory, over
+16 GiB of RAM, eight or more available CPU threads and solid-state storage for the game folder.
+Unknown hardware details keep the suggestion below Quality. These are estimates based on
+capacity. The game doesn't measure FPS or reserve memory for the suggestion.
 
 Each preset is a fixed table (`graphics_preset.rs`), so picking one gives the same settings whatever was set before:
 
@@ -159,7 +173,7 @@ decodes and is cached with it, so the option costs nothing while it is off.
 
 Hidden and Hollow also cover the side faces two mangrove roots share. Vanilla skips only the up and down ones (`MangroveRootsBlock.skipRendering`), so Off, Solid and Solid Aggressive draw every shared side. For Hidden, the block behind may be more roots, a leaf or a full opaque cube.
 
-A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). Replacing vanilla leaf textures or their sampling metadata keeps every mode available. The holes in a texture affect how much of the canopy you see through it, so try **Off** if a pack looks too sparse or dense. A pack that replaces leaf blockstates or models, overrides unknown leaf assets, filters leaf assets, applies connected textures to leaves or cannot be inspected disables leaf culling, mangrove roots included. A pack that changes only the roots keeps the selected mode.
+A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). Replacing vanilla leaf textures or their sampling metadata keeps every mode available. The holes in a texture affect how much of the canopy you see through it, so try **Off** if a pack looks too sparse or dense. A pack that replaces leaf blockstates or models, overrides unknown leaf assets, filters leaf assets, applies connected textures to leaves or cannot be inspected disables leaf culling, mangrove roots included. A pack that changes only the roots keeps the selected mode. When Leaf Culling is unavailable, its description names the first pack that prevents it and explains why. Removing the incompatible packs restores the selected mode.
 
 ## Simple distant mobs
 
