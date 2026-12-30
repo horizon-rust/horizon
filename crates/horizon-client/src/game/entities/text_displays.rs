@@ -139,11 +139,11 @@ impl RemoteTextDisplay {
     }
     /// `Entity.positionRider` through `setPos`: where its vehicle seats it this
     /// tick. The previous position stays the last tick's, so it moves smoothly
-    /// with the vehicle; a teleport's interpolation no longer applies.
+    /// with the vehicle; a teleport's position no longer applies. Its turn does:
+    /// `Entity.rideTick` ticks the rider's `InterpolationHandler` like any other's.
     pub(super) fn ride(&mut self, at: glam::DVec3) {
         self.position = at;
         self.target = at;
-        self.steps = 0;
     }
     pub(super) fn position(&self) -> glam::DVec3 {
         self.position
@@ -861,6 +861,21 @@ mod tests {
         let next = glam::DVec3::new(1.0, 65.8, 0.0);
         d.ride(next);
         assert_eq!((d.previous, d.position), (seat, next));
+    }
+
+    /// The turn a rider is sent is eased over its `teleport_duration` like any other display's:
+    /// only its position is the vehicle's.
+    #[test]
+    fn a_ridden_display_keeps_turning() {
+        let seat = glam::DVec3::new(0.0, 65.8, 0.0);
+        let mut d = RemoteTextDisplay::new(Shows::Item, seat.to_array(), 0.0);
+        d.metadata(&[(10, 1, Value::Int(4))]);
+        d.move_to(seat.to_array(), Some((40.0, 0.0)));
+        for yaw in [10.0, 20.0, 30.0, 40.0, 40.0] {
+            d.tick();
+            d.ride(seat);
+            assert_eq!((d.rotation[0], d.position), (yaw, seat));
+        }
     }
 
     /// `DisplayRenderer.extractRenderState` reads `entityRenderDispatcher.camera`'s
