@@ -644,6 +644,27 @@ impl Game<'_> {
         self.run_ordered_ticks(cut, false)
     }
 
+    /// An item between two independent vehicles must get its turn before
+    /// the second one can collect it. Stop at any still waiting batch, which
+    /// includes a mob passenger at its vehicle's join. A vehicle that rides
+    /// another entity does not introduce a new root turn.
+    pub(super) fn advance_items_before_vehicle(
+        &mut self,
+        next: Batch,
+        id: u32,
+        join: JoinSeq,
+    ) -> Result<bool> {
+        let cut = join.min(self.ordered.suffix_min[next as usize]);
+        if !self.ordered.items.due_before(cut) || self.vehicle_rides(id) {
+            return Ok(false);
+        }
+        // Use the whole ordered walk: advancing items alone could skip an
+        // earlier explosion or landing. Either can remove or move vehicles.
+        self.run_ordered_ticks(cut, false)?;
+        self.vehicles_ticking(true);
+        Ok(true)
+    }
+
     /// Drains the ordered entities that joined before `cut` and have not
     /// ticked this tick.
     pub(in crate::game) fn ordered_before_cut(&mut self, cut: JoinSeq) -> Result<()> {
@@ -753,16 +774,22 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_hopper_cart_gets_only_the_expiring_item_that_joined_after_it() {
-        check_hopper_order(false);
+        check_hopper_order(false, false);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_hopper_waits_for_an_item_that_joined_between_carts() {
+        check_hopper_order(false, true);
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_hopper_cart_can_take_an_item_before_its_gateway_turn() {
-        check_hopper_order(true);
+        check_hopper_order(true, false);
     }
 
-    fn check_hopper_order(gateway: bool) {
+    fn check_hopper_order(gateway: bool, earlier_cart: bool) {
         use super::super::minecarts::{CartKind, Minecart};
         use horizon_client::entities::ItemEntity;
         use horizon_client::items::ItemStack;
@@ -803,6 +830,16 @@ mod tests {
                 item.no_gravity = true;
                 item
             };
+            if earlier_cart {
+                // A cart elsewhere in this chunk ticks before the apple, but
+                // the hopper must still wait for the apple to expire.
+                game.next_entity += 1;
+                game.carts.push(Minecart::new(
+                    game.next_entity,
+                    CartKind::Rideable,
+                    Vec3::new(2.5, 64.0625, 8.5),
+                ));
+            }
             game.next_entity += 3;
             game.dropped
                 .push(item_at_cart(game.next_entity - 2, "minecraft:apple"));
@@ -848,7 +885,11 @@ mod tests {
 
             game.tick_world(true).unwrap();
 
-            let cargo: Vec<_> = game.carts[0]
+            let cargo: Vec<_> = game
+                .carts
+                .iter()
+                .find(|cart| cart.kind == CartKind::Hopper)
+                .unwrap()
                 .items
                 .iter()
                 .flatten()

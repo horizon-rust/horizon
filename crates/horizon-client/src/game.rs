@@ -5751,9 +5751,9 @@ impl Game<'_> {
             })?;
             horizon_client::spans::time("tick_cushions", || self.tick_cushions());
             self.ordered_before(ordered_tick::Batch::Boats)?;
-            horizon_client::spans::time("tick_boats", || self.tick_boats());
+            horizon_client::spans::time("tick_boats", || self.tick_ordered_boats())?;
             self.ordered_before(ordered_tick::Batch::Carts)?;
-            horizon_client::spans::time("tick_carts", || self.tick_carts());
+            horizon_client::spans::time("tick_carts", || self.tick_ordered_carts())?;
             self.tick_vehicle_watch();
             horizon_client::spans::time("tick_lecterns", || self.tick_lecterns());
             horizon_client::spans::time("tick_maps", || self.tick_maps());

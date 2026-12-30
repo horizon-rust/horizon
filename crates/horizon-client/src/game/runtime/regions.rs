@@ -3408,9 +3408,9 @@ impl Game<'_> {
         self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))?;
         self.tick_cushions();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
-        self.tick_boats();
+        self.tick_ordered_boats()?;
         self.ordered_before(super::ordered_tick::Batch::Carts)?;
-        self.tick_carts();
+        self.tick_ordered_carts()?;
         self.tick_vehicle_watch();
         self.tick_thunder();
         self.tick_lecterns();

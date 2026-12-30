@@ -1728,12 +1728,19 @@ impl Game<'_> {
             && self.carts.store_back(index, cart)
     }
 
-    /// Every cart but the ridden one (which ticks with its rider).
+    #[cfg(test)]
     pub(super) fn tick_carts(&mut self) {
+        self.tick_ordered_carts().unwrap();
+    }
+
+    /// Every cart but the ridden one (which ticks with its rider).
+    pub(super) fn tick_ordered_carts(&mut self) -> horizon_client::Result<()> {
         self.native_cart_sizes();
         self.vehicles_ticking(true);
-        self.tick_carts_now();
+        let result = self.tick_carts_now();
         self.vehicles_ticking(false);
+        horizon_threads::work::clear_work();
+        result
     }
     /// `Entity.rideTick`: a cart that rides something ticks from rest, then its vehicle seats it.
     fn rest_riding_cart(&mut self, i: usize) {
@@ -1741,7 +1748,7 @@ impl Game<'_> {
             self.carts.update(i, |c| c.velocity = Vec3::ZERO);
         }
     }
-    fn tick_carts_now(&mut self) {
+    fn tick_carts_now(&mut self) -> horizon_client::Result<()> {
         self.push_carts();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
@@ -1761,9 +1768,20 @@ impl Game<'_> {
         };
         let mut hint = 0;
         for &id in &ids {
-            let Some(i) = cart_at(&self.carts, id, hint) else {
+            let Some(mut i) = cart_at(&self.carts, id, hint) else {
                 continue;
             };
+            if self.advance_items_before_vehicle(
+                super::ordered_tick::Batch::Tridents,
+                id,
+                self.carts[i].join,
+            )? {
+                index.forget_carts();
+                let Some(slot) = cart_at(&self.carts, id, i) else {
+                    continue;
+                };
+                i = slot;
+            }
             hint = i + 1;
             let p = self.carts[i].position;
             let (bx, bz) = (
@@ -1829,7 +1847,7 @@ impl Game<'_> {
                 }
             }
         }
-        horizon_threads::work::clear_work();
+        Ok(())
     }
     /// `lavaHurt` twice a tick in lava: from `LavaFluid.entityInside` in the
     /// behaviour's `applyEffectsFromBlocks`, then from `AbstractMinecart.tick`'s
@@ -3158,7 +3176,7 @@ mod tnt_impact_tests {
         let mut last = false;
         for _ in 0..200 {
             game.world.game_time += 1;
-            game.tick_carts_now();
+            game.tick_carts_now().unwrap();
             game.tick_blocks().unwrap();
             let on = registry
                 .state(game.world.block(0, 65, 8))
