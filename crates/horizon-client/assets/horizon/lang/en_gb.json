@@ -14,10 +14,8 @@
   "horizon.pvp.crosshair_hover.tooltip": "Another colour while the crosshair is over a mob or a player you could hit, as vanilla's attack indicator knows it.",
   "horizon.pvp.outline_colour": "Colour",
   "horizon.pvp.outline_colour.tooltip": "The outline's colour. Black at 40% is vanilla's.",
-  "horizon.pvp.hit": "Custom hit colour",
-  "horizon.pvp.hit.tooltip": "Changes the colour mobs and players flash when they are hurt. Red at 30% is vanilla's.",
   "horizon.pvp.hit_colour": "Colour",
-  "horizon.pvp.hit_colour.tooltip": "The colour hurt mobs and players flash.",
+  "horizon.pvp.hit_colour.tooltip": "The colour hurt mobs and players flash. Red at 30% is vanilla's.",
   "horizon.pvp.hit_opacity.tooltip": "How much of the colour covers them.",
   "horizon.pvp.header.hit": "Hit colour",
   "horizon.pvp.hitbox_colour": "Hitbox colour",
@@ -30,7 +28,11 @@
   "horizon.pvp.hud_text_colour.tooltip": "The widgets' text colour. Durability keeps its green to red.",
   "horizon.pvp.glint_colour": "Enchantment glint colour",
   "horizon.pvp.glint_colour.tooltip": "The colour of the shimmer on enchanted items and armour. Off is vanilla's purple.",
-  "horizon.pvp.preset.tooltip": "Turns on the custom crosshair, the armour and effects widgets, toggle sprint and sneak, lower fire, and the FPS counter and keystrokes mods if installed. Your settings for each stay.",
   "horizon.commands.restart.cancelled": "Restart cancelled. The server will stay online.",
-  "horizon.screenshot.canceled": "Screenshot cancelled"
+  "horizon.screenshot.canceled": "Screenshot cancelled",
+  "horizon.pvp.hud_armour_gap.tooltip": "The space between one armour piece and the next, in GUI pixels.",
+  "horizon.pvp.picker": "Colour picker",
+  "horizon.pvp.picker.tooltip": "Press the colour's row again to close the picker.",
+  "horizon.pvp.picker.field.tooltip": "Drag for a paler or a darker colour of the same hue. Press the colour's row again to close the picker.",
+  "horizon.pvp.preset.about": "Turns on the armour and effects widgets, toggle sprint, lower fire, and the FPS counter and keystrokes mods if installed. Your settings for each stay."
 }

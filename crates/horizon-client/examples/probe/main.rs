@@ -49,6 +49,7 @@ mod enchanting_fixture;
 mod entity_anim_fixture;
 mod entity_components_probe;
 mod entity_death_loot_fixture;
+mod entity_nbt_order_probe;
 mod entity_particles_probe;
 mod entity_sound_packet_fixture;
 mod entity_type_facts_fixture;
@@ -88,6 +89,7 @@ mod mob_attribute_nbt_fixture;
 mod mob_attributes_fixture;
 mod music_fixture;
 mod natural_spawn_fixture;
+mod old_chunk_probe;
 mod options_probe;
 mod pack_resources_fixture;
 mod pack_screen_fixture;
@@ -187,6 +189,7 @@ probes! {
     entity_anim_fixture,
     entity_components_probe,
     entity_death_loot_fixture,
+    entity_nbt_order_probe,
     entity_particles_probe,
     environment_attribute_modifier_fixture,
     environment_fixture,
@@ -219,6 +222,7 @@ probes! {
     mob_attributes_fixture,
     music_fixture,
     natural_spawn_fixture,
+    old_chunk_probe,
     options_probe,
     pack_resources_fixture,
     pack_screen_fixture,

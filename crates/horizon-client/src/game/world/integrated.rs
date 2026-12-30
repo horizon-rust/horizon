@@ -1039,6 +1039,7 @@ impl Game<'_> {
             last_attempt: None,
         });
         self.integrated = Some(handle);
+        self.release_after_join = Some(Instant::now());
         Ok(())
     }
 
@@ -1830,9 +1831,11 @@ impl Game<'_> {
             // The server's own view shrank: once it settles, give the peak's
             // memory back as the window does (`update_world`, #19332).
             if view < old {
-                self.release_when_settled = true;
-                // Armed afresh: only the unloads this shrink causes count (`update_world`).
-                self.release_last_unload = None;
+                crate::game::world_update::set_release_pending(
+                    &mut self.release_when_settled,
+                    &mut self.release_last_unload,
+                    true,
+                );
             }
         }
         let simulation = flags.simulation_distance.load(Ordering::Relaxed).max(2);

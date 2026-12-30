@@ -1,17 +1,16 @@
 name: nightly build
 run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main')) && ' (dry run)' || ' (real)' }}${{ inputs.request && format(' (request {0})', inputs.request) || '' }}${{ inputs.base && format(' on {0}', inputs.base) || '' }}${{ inputs.off_main && ' (off main)' || '' }}
-# The Nightly, the only build Horizon ships since 2026-10-28 (docs/release-flow.md "Nightly"; Ludovic). When the batch
-# train decides (release.yml, with the commit as `base`), once a night, and when a trusted
-# reviewer asks (`/nightly 2640 2642`, nightly-command.yml), it builds main plus the pull requests the reviewers
-# picked, merged in order (tools/ci/nightly_set.py), or main alone with none picked. Main is its newest commit where
+# The Nightly runs on the batch train (release.yml), on schedule, or at the request of a trusted
+# reviewer or council member (nightly-command.yml). Official builds use main alone.
+# Forks can include picks from tools/ci/nightly_set.py. Main is its newest commit where
 # checks passed and the vanilla harnesses passed or still run (or the `base` input). No release is signed or published
 # before the harnesses pass (`parity`), nor while a release-blocker is open. It publishes the result as the `nightly` pre-release, which every launcher and
 # `horizon-server update` install. The previous nightly stays a week as nightly-<date>.
 #
 # Why the signing key never meets the pull requests' code:
-# - `pick` merges the picked heads onto main with `git merge-tree --write-tree`: git objects only, no working tree,
+# - On forks, `pick` merges the picked heads onto main with `git merge-tree --write-tree`: git objects only, no working tree,
 #   so none of their files reaches the disk and no hook, filter or script of theirs runs. It refuses any pull
-#   request that changes a path CODEOWNERS gives to Ludovic (this folder, tools/ci/, the signing and update code),
+#   request that changes a path CODEOWNERS gives to the council (this folder, tools/ci/, the signing and update code),
 #   pushes the merge as nightly/build-<date>-<n> and saves the set on the nightly-state branch.
 # - This file, game-build.yml and every script below run from main's copy: a schedule runs the default branch, and
 #   `uses: ./…` takes the caller's commit. A picked pull request's own .github/ is never read.
@@ -28,7 +27,7 @@ run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.
 #   the tag. Like sign, it never executes what build produced.
 # - The source ships with the build: `pick` writes horizon-source.tar.gz with `git archive` (git objects again, nothing
 #   run), `sign` signs it with the builds, and `publish` attaches it and tags the commit nightly-source/<date>-<short>
-#   for good (the dated release and the build branch go after 7 days; native mods pin the commit: docs/native-mods.md).
+#   for good (the build branch goes after 7 days; native mods pin the commit: docs/native-mods.md).
 #   gh workflow run "nightly build"                     # now (skips when the pick is the same commit as last night's)
 #   gh workflow run "nightly build" -f force=true       # build and publish even if unchanged
 #   gh workflow run "nightly build" -f dry_run=true     # build and sign with a throwaway key, publish nothing
@@ -122,7 +121,7 @@ jobs:
           python3 tools/ci/nightly.py pick ${FORCE:+--force} | tee -a "$GITHUB_STEP_SUMMARY"
           { echo; cat nightly-notes.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Old nightly/build-* branches deleted (scheduled runs only)
-        # Ludovic, 2026-10-27: older than 7 days, but never the newest build or one a published nightly points to;
+        # Older than 7 days, but never the newest build or one a published nightly points to;
         # nothing but nightly/build-* (nightly.py stale_builds, tests/test_nightly.py).
         if: github.event_name == 'schedule'
         env:
@@ -305,6 +304,35 @@ jobs:
           path: dist/ephemeral.pub
           retention-days: 3
 
+  # Only send the selection. Running the comparison here would keep the next Nightly queued.
+  mod-catalog:
+    name: Request published mod report
+    needs: pick
+    if: github.repository == 'horizon-rust/horizon' && needs.pick.outputs.dry_run == 'false'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - env:
+          BUILD: ${{ needs.pick.outputs.build }}
+          VERSION: nightly-${{ needs.pick.outputs.date }}-${{ needs.pick.outputs.short }}
+          SHA: ${{ needs.pick.outputs.sha }}
+        run: |
+          echo "$BUILD $VERSION $SHA" > request.txt
+          if [[ "$BUILD" == true ]]; then
+            reports="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/nightly-mod-report.yml"
+            echo "[Published mod reports]($reports) run separately after publication. Look for Nightly #$GITHUB_RUN_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mod-catalog-request
+          path: request.txt
+          overwrite: true
+          retention-days: 3
+          if-no-files-found: error
+
   mod-baseline:
     name: Save previous Nightly index
     needs: pick
@@ -467,6 +495,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/ci/nightly.py require-sdk "$SHA"
+          # A failed archive must leave the current Nightly in place. Retries reuse verified files.
+          python3 tools/ci/nightly.py archive-game "$SHA" dist
           python3 tools/ci/nightly.py rotate
           signature=(); [[ -f dist/SHA256SUMS.sig ]] && signature=(dist/SHA256SUMS.sig)
           [[ -f dist/SHA256SUMS.v2.sig ]] && signature+=(dist/SHA256SUMS.v2.sig)
@@ -509,7 +539,6 @@ jobs:
             "dist/horizon-source.tar.gz#Source of this Nightly, commit ${SHA:0:7} (horizon-source.tar.gz; kept for good as the tag $SOURCE_TAG)" \
             dist/sdk.json dist/SHA256SUMS "${signature[@]}" dist/smoke-test.json
           python3 tools/ci/nightly.py keep-source "$SHA" "$DATE"
-          python3 tools/ci/nightly.py prune --days 7
       - name: Dry run, the nightly that would be published
         if: needs.pick.outputs.dry_run == 'true'
         run: |

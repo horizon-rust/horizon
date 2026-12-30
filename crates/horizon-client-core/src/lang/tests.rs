@@ -73,6 +73,19 @@ fn commonwealth_english_uses_a_sparse_bundled_override() {
     let us = Language::load(&[], "en_us");
     assert_eq!(us.get("horizon.pvp.crosshair_colour"), Some("Color"));
     assert_eq!(us.get("horizon.pvp.hitbox_colour"), Some("Hitbox color"));
+    assert_eq!(us.get("horizon.pvp.picker"), Some("Color picker"));
+    assert_eq!(
+        us.get("horizon.pvp.hit_colour.tooltip"),
+        Some("The color hurt mobs and players flash. Red at 30% is vanilla's.")
+    );
+    assert_eq!(
+        us.get("horizon.pvp.preset.about"),
+        Some(
+            "Turns on the armor and effects widgets, toggle sprint, lower fire, and the FPS counter and keystrokes mods if installed. Your settings for each stay."
+        )
+    );
+    let en = bundled("en_us");
+    assert!(bundled("en_gb").keys().all(|key| en.contains_key(key)));
     assert_eq!(
         us.get("horizon.screenshot.canceled"),
         Some("Screenshot canceled")
@@ -84,6 +97,17 @@ fn commonwealth_english_uses_a_sparse_bundled_override() {
         assert_eq!(
             language.get("horizon.pvp.hitbox_colour"),
             Some("Hitbox colour")
+        );
+        assert_eq!(language.get("horizon.pvp.picker"), Some("Colour picker"));
+        assert_eq!(
+            language.get("horizon.pvp.hit_colour.tooltip"),
+            Some("The colour hurt mobs and players flash. Red at 30% is vanilla's.")
+        );
+        assert_eq!(
+            language.get("horizon.pvp.preset.about"),
+            Some(
+                "Turns on the armour and effects widgets, toggle sprint, lower fire, and the FPS counter and keystrokes mods if installed. Your settings for each stay."
+            )
         );
         assert_eq!(
             language.get("horizon.pvp.header.hitboxes"),

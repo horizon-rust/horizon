@@ -284,6 +284,8 @@ pub struct Guest {
     /// Identity generation and journal binding
     pub residency: crate::join_seq::residency::member::Member,
     pub kind: GuestKind,
+    /// Simulation choices of a connectionless player. Never changes network membership.
+    pub fake_presence: mod_api::FakePlayerPresence,
     pub conn: u32,
     /// The client's address (IP bans, `list`).
     pub address: std::net::SocketAddr,
@@ -783,8 +785,11 @@ pub struct Guest {
     /// What sent this guest back, and how often (diagnostics, `lan::pullback`).
     pub(super) pullbacks: super::pullback::Tally,
     pub ticks: u64,
-    /// The moves accepted since the game last looked, for ServerPlayer.doCheckFallDamage.
+    /// Moves accepted since the last body tick, for each packet's fall check.
     pub moves: Vec<GuestMove>,
+    /// Moves before the latest teleport still need their per-packet fall checks, but
+    /// `Entity.teleportSetPosition` cleared them from the body's block contact history.
+    pub moves_before_teleport: usize,
     /// Whether the guest was on the ground before the first of `moves`.
     pub moves_from_ground: bool,
     /// The bursts that reached the guest's body after `moves`, which vanilla has checked by then
@@ -906,6 +911,8 @@ pub struct Guest {
     pub advancements_read_failed: bool,
     pub advancements_visible: Vec<bool>,
     pub advancements_changed: std::collections::BTreeSet<usize>,
+    /// Completions whose progress must reach this client without a toast.
+    pub quiet_advancements: std::collections::BTreeSet<usize>,
     /// The server's scoreboard as this player's client has it (lan/scoreboard.rs).
     pub scoreboard: super::scoreboard::View,
     /// Whether this guest has received its initial `updateEntireScoreboard` sync.
@@ -1070,6 +1077,17 @@ impl Guest {
     pub fn is_fake(&self) -> bool {
         self.kind == GuestKind::Fake
     }
+    /// Indexed separately so ordinary machines add no work to simulation queries.
+    pub(super) fn has_fake_presence(&self) -> bool {
+        self.is_fake() && self.fake_presence != mod_api::FakePlayerPresence::default()
+    }
+    pub(super) fn fake_present_in(&self, dimension: &str) -> bool {
+        self.is_fake()
+            && self.placed
+            && !self.dead
+            && !self.disconnect_pending
+            && self.dimension == dimension
+    }
     /// Whether this guest is a dedicated-server virtual operator actor (`[virtual_operator]`).
     pub fn is_virtual_operator(&self) -> bool {
         self.kind == GuestKind::VirtualOperator
@@ -1129,6 +1147,7 @@ impl Guest {
         Self {
             residency: Default::default(),
             kind,
+            fake_presence: Default::default(),
             conn: j.conn,
             address: j.address,
             last_action_tick: 0,
@@ -1345,6 +1364,7 @@ impl Guest {
             pullbacks: Default::default(),
             ticks: 0,
             moves: Vec::new(),
+            moves_before_teleport: 0,
             moves_from_ground: false,
             bursts_after_moves: Vec::new(),
             moves_origin: MoveOrigin::default(),
@@ -1391,6 +1411,7 @@ impl Guest {
             advancements_read_failed: false,
             advancements_visible: Vec::new(),
             advancements_changed: Default::default(),
+            quiet_advancements: Default::default(),
             scoreboard: Default::default(),
             scoreboard_synced: false,
             recipes_unlocked: Vec::new(),
