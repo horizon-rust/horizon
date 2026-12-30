@@ -44,7 +44,8 @@ pub fn start(dir: &Path) -> Result<(), String> {
         println!("The server is running.");
         return Ok(());
     }
-    config::Config::load(dir)?;
+    // Here rather than in the background `run`, so the download shows and doesn't count against its start.
+    crate::prepare::if_needed(dir, &config::Config::load(dir)?)?;
     // Left by a supervisor that was killed: the new one writes its own.
     let endpoint = dir.join(".horizon/api.json");
     let _ = std::fs::remove_file(&endpoint);

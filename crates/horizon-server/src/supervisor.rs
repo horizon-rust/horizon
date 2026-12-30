@@ -297,8 +297,10 @@ struct Watch {
 }
 
 pub fn run(dir: &Path) -> Result<(), String> {
-    signals::install();
     let config = Config::load(dir)?;
+    // Before the signal handlers: Ctrl-C ends a download at once.
+    crate::prepare::if_needed(dir, &config)?;
+    signals::install();
     let program = launch::program(&config, dir)?;
     let resources = launch::resources(&config, dir, Some(&program))?;
     // Half-copied game files would only crash the engine again at every restart: name what is missing.

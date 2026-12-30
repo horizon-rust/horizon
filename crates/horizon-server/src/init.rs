@@ -259,6 +259,11 @@ pub fn run(dir: &Path, answers: Answers) -> Result<(), String> {
                         println!("Warning: {e}");
                     }
                 }
+                Err(_) if crate::prepare::available() => {
+                    println!(
+                        "Game files: the first start downloads them from Mojang and prepares them."
+                    )
+                }
                 Err(e) => println!("{e}"),
             }
         }

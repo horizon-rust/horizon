@@ -21,6 +21,7 @@ mod management_tls;
 mod mcp;
 mod panel;
 mod permissions;
+mod prepare;
 mod process;
 mod proxy;
 mod prune;
@@ -54,6 +55,10 @@ Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
   init        Set up a server here: the EULA, the world, the port, who may join (asks, or takes flags:
               --eula --world NAME --seed SEED --level-type ID --generator-settings JSON|@FILE --port N
               --whitelist/--no-whitelist --player NAME... --op NAME --offline --yes)
+  prepare [--eula]
+              Download Minecraft's files from Mojang and prepare the game files, once you agree to the
+              EULA (--eula, or HORIZON_EULA=true); does nothing when they are already prepared. run and
+              start do this themselves
   run         Run the server in the foreground; type console commands, Ctrl-C stops it cleanly. It
               restarts the game if it crashes.
   start       Run the server in the background, or resume a stopped supervisor (output goes to logs/supervisor.log)
@@ -209,6 +214,7 @@ pub fn main() -> ExitCode {
             Ok(())
         }
         Some("init") => init_answers(&args[1..]).and_then(|a| init::run(&dir, a)),
+        Some("prepare") => prepare::command(&dir, &args[1..]),
         Some("run") => no_words(&args).and_then(|()| {
             let done = supervisor::run(&dir);
             signals::stopped();

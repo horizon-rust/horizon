@@ -37,8 +37,8 @@ plan are in [server.md](server.md). For a home server on Proxmox VE, see the
   them.
 - **No Docker image is published.** You build it yourself from the repository (below). The [official image proposal](https://github.com/horizon-rust/horizon/issues/19271)
   needs council approval.
-- Nothing of Mojang's is downloaded or shipped. The server reads the game files you prepare from your own copy
-  of Minecraft 26.4.
+- Horizon ships nothing of Mojang's. The server reads game files made from Minecraft 26.4.1: `horizon-server
+  prepare` downloads them once you accept the EULA, or you prepare them from your own copy (step 2).
 
 ## 1. Install
 
@@ -116,7 +116,24 @@ from there too.
 
 ## 2. Prepare the game files
 
-Horizon reads Minecraft's data from your own copy of the game. You need Minecraft Java Edition 26.4.1, played
+With an installed release there is nothing to run: once `init` has you accept the
+[Minecraft EULA](https://aka.ms/MinecraftEULA), the first start prepares them. To do it ahead of that, in the
+server folder:
+
+```sh
+horizon-server prepare --eula
+```
+
+It accepts the EULA for this server (leave `--eula` out if `eula.txt` already says `eula=true`), downloads 26.4.1's files from Mojang, checks each against its SHA-1, and prepares them.
+No Minecraft account is asked for. It downloads the version file, the client and server jars, the libraries and
+the assets without the sounds, plus Mojang's Java runtime when no Java 25 is installed (Linux: x86-64 with glibc;
+on ARM64 install Java 25 first). The downloads go to `.horizon/mojang/` and are deleted afterwards; a run that
+fails keeps them, so the next one continues. `run` and `start` do the same when
+the game files are missing or an update needs them again; files you put somewhere else are left alone. Preparing needs 2 GB of
+memory (1 GB is too little) and about 1.5 GB of free disk; afterwards the game files and the copy of the jars and
+libraries kept in the release folder take about 600 MB.
+
+The other way is to use your own copy of the game. You need Minecraft Java Edition 26.4.1, played
 once from the official launcher on this computer, a Java 25 runtime, and the 26.4.1 `server.jar`: it's the
 `downloads.server.url` in your launcher's `versions/26.4.1/26.4.1.json`. Then:
 
@@ -1018,11 +1035,12 @@ folder alone.
 
 ## Hosting panels (Pterodactyl, AMP)
 
-The egg installs the server build of the current Nightly (nothing of Mojang's) and runs `horizon-server`
+The egg installs the server build of the current Nightly and runs `horizon-server`
 through `packaging/server/panel-start.sh`: the first start writes `server.toml` from the panel's settings, and the
-port always follows the panel's allocation. Prepare the game files on your own computer (section 2) and upload the
-prepared `26.4.1` folder's contents to `resources/` in the server's files. Set the EULA setting to true before the
-first start: until then the server stops and says why. The settings (world, seed, whitelist, players, operator,
+port always follows the panel's allocation. Set the EULA setting to true before the first start: until then the
+server stops and says why. That start downloads Minecraft's files from Mojang and prepares them into `resources/`
+(section 2), which needs 2 GB of memory. Releases without `horizon-server prepare` need the
+prepared `26.4.1` folder's contents uploaded to `resources/` by hand. The settings (world, seed, whitelist, players, operator,
 online mode) are read on the first start; afterwards edit `server.toml`. The panel's Stop sends `stop`, which saves
 the world first.
 

@@ -452,32 +452,32 @@ CI lints the same build. `horizon-server` runs `horizon-engine` when it is besid
 and copy `target/release/horizon-client` as `horizon-engine`. macOS and Windows have no such libraries to
 avoid, so they keep the one archive.
 
-**Game files: the owner's own copy, as with `prepare`.** Nothing of Mojang's is redistributed and nothing is
-downloaded on the owner's behalf. `horizon-server` looks for prepared resources in this order:
+**Game files.** Nothing of Mojang's is redistributed. `horizon-server` looks for prepared resources in this order:
 
 1. `[engine] resources` in `server.toml`;
 2. `resources/` in the server folder;
 3. `.local/horizon-client/26.4.1` beside the engine or up to four folders above it: a release folder, the
    installer's `game-files` (below), or a checkout.
 
-If none is found, `init` says where it looked. Today the owner runs `horizon-prepare --prepare --server-jar
+`run` and `start` make them when none is found, and again when the ones `prepare` writes are out of date;
+`horizon-server prepare` does the same by hand. Once the EULA is
+accepted (`--eula`, `HORIZON_EULA`, or `eula.txt`) it downloads the files research-lock.json pins from Mojang,
+with no Microsoft sign-in and so no ownership check, and runs `horizon-prepare` on them
+(`crates/horizon-server/src/prepare.rs`). Or the owner runs `horizon-prepare --prepare --server-jar
 PATH` from the release folder (it needs a JDK and the client files, as for playing), or copies a folder
-prepared on their own computer to the server (`scp -r`). Planned wrappers:
+prepared on their own computer to the server (`scp -r`).
 
-- **On this machine:** `horizon-server prepare --server-jar PATH` runs `horizon-prepare` on the owner's own
-  server jar plus their launcher install.
-- **Prepared elsewhere:** `horizon-server import-resources DIR` copies a folder prepared on the owner's own
-  computer, for example by the launcher, to a headless machine. It first checks the folder: `horizon-resources.json`
-  is there and names Minecraft 26.4.1, the derived files match their checksums, and the font and texture folders
-  aren't empty; otherwise it lists what is wrong and changes nothing. It copies next to the destination and
-  renames the copy in, so a failure partway keeps the old copy. The destination is the first place the server
-  reads: `[engine] resources` when set, else `resources/` in the server folder when it exists or the server
-  wasn't installed by `install.sh`, else the installer's `game-files/horizon-client/26.4.1` (where the release's
-  `.local/horizon-client` points). It ends by saying to start or restart the server.
+`horizon-server import-resources DIR` copies a folder prepared on the owner's own computer, for example by the
+launcher, to a headless machine. It first checks the folder: `horizon-resources.json` is there and names Minecraft
+26.4.1, the derived files match their checksums, and the font and texture folders aren't empty; otherwise it lists
+what is wrong and changes nothing. It copies next to the destination and renames the copy in, so a failure partway
+keeps the old copy. The destination, for this and for `prepare`, is the first place the server reads: `[engine]
+resources` when set, else `resources/` in the server folder when it exists or the server wasn't installed by
+`install.sh`, else the installer's `game-files/horizon-client/26.4.1` (where the release's `.local/horizon-client`
+points).
 
-A server-only `prepare` (from `server.jar` alone, without the client jar or a JDK) is the follow-up that
-removes the last Java step. It needs a list of which prepared files the server really reads, and that list
-comes out of the headless-engine work.
+Preparing from `server.jar` alone, without the client jar or Java, is the follow-up. It needs a list of which
+prepared files the server really reads, and that list comes out of the headless-engine work.
 
 **One-command install** (`packaging/server/`):
 

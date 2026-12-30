@@ -134,6 +134,7 @@ NOT_READS = {
     "horizon-client": {"crates"}, "horizon-client-lib": {"crates"}, "horizon-mod-package": {"crates"},
     "horizon-mod-vocab": {"."}, "horizon-perf-format": {"crates/horizon-world/src/lib.rs"},
     "horizon-port-pack": {"mods"}, "horizon-prepare": {"crates"},
+    "horizon-server": {"research-lock.json"},
     "horizon-server-launch": {"crates"},
     "horizon-stage": {
         "Cargo.lock",

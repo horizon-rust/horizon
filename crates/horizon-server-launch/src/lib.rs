@@ -193,9 +193,10 @@ fn resources_for_version(
                 .map(|d| format!("  {}", d.display()))
                 .collect();
             format!(
-                "no prepared game files. Horizon reads them from your own copy of Minecraft {version}:\n\
-                 prepare them with `horizon-prepare --prepare --server-jar PATH` (or the launcher) and copy \
-                 the folder to resources/ here, or set engine.resources in server.toml. Looked in:\n{}",
+                "no prepared game files for Minecraft {version}: `horizon-server prepare` downloads them from Mojang and \
+                 prepares them; or prepare them from your own copy (`horizon-prepare --prepare --server-jar PATH`, \
+                 or the launcher) and copy the folder to resources/ here, or set engine.resources in server.toml. \
+                 Looked in:\n{}",
                 tried.join("\n")
             )
         })
