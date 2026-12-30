@@ -2006,6 +2006,69 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// `set_root` installs the nine-slice metadata from the resolved source,
+    /// not from the prepared directory alone: a pack's override wins over
+    /// vanilla's (Faithful's tooltip/frame border 12, vanilla's 10) and a
+    /// base-only sprite keeps its own metadata.
+    #[test]
+    fn set_root_loads_nine_slice_metadata_from_the_resolved_source() {
+        let root = std::env::temp_dir().join(format!(
+            "horizon-startup-menu-metadata-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let vanilla = root.join("vanilla");
+        let pack = root.join("pack");
+        let write_mcmeta = |dir: &std::path::Path, rel: &str, body: &str| {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write_mcmeta(
+            &vanilla,
+            "assets/minecraft/textures/gui/sprites/tooltip/frame.png.mcmeta",
+            r#"{"gui":{"scaling":{"type":"nine_slice","width":100,"height":100,"border":10,"stretch_inner":true}}}"#,
+        );
+        write_mcmeta(
+            &vanilla,
+            "assets/minecraft/textures/gui/sprites/widget/button.png.mcmeta",
+            r#"{"gui":{"scaling":{"type":"nine_slice","width":20,"height":12,"border":3}}}"#,
+        );
+        write_mcmeta(
+            &pack,
+            "assets/minecraft/textures/gui/sprites/tooltip/frame.png.mcmeta",
+            r#"{"gui":{"scaling":{"type":"nine_slice","width":100,"height":100,"border":12,"stretch_inner":true}}}"#,
+        );
+        let pack_obj = horizon_client::packs::Pack::mod_layer(
+            "file/Pack".into(),
+            horizon_client::packs::Source::Dir(pack.clone()),
+        );
+        let source = horizon_client::packs::resources(
+            horizon_assets::resource_source::ResourceSource::directory(vanilla.clone()),
+            &[pack_obj],
+        )
+        .unwrap();
+        let mut menu = StartupMenu::default();
+        menu.set_root(
+            vanilla.clone(),
+            source,
+            &Settings::default(),
+            Arc::from([]),
+            "",
+        );
+        assert_eq!(
+            horizon_client::ui::installed_nine_slice("gui/sprites/tooltip/frame"),
+            Some((100, 100, [12; 4], true)),
+            "the pack's frame metadata wins over vanilla's"
+        );
+        assert_eq!(
+            horizon_client::ui::installed_nine_slice("gui/sprites/widget/button"),
+            Some((20, 12, [3; 4], false)),
+            "a base-only sprite keeps its metadata"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     fn loading(receiver: Receiver<LoaderMsg>) -> Loading {
         Loading {
             window: None,
