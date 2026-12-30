@@ -426,9 +426,8 @@ impl Game<'_> {
         } else {
             self.be_anims.retain_present(&positions);
         }
-        // Decorated pots carry their wobble data in the chunk, not the block
-        // entity store. They have no client ticker, but their event-driven
-        // animation state remains live while the loaded block is still a pot.
+        // Decorated pot tags live in the chunk. Keep event-driven wobble
+        // while the loaded block is still a pot.
         let world = &self.world;
         let facts = self.res.facts();
         self.be_anims.pots.retain(|p, _| {
@@ -1270,9 +1269,10 @@ mod bell_ownership_tests {
         anims.retain_present_preserving_bells(&[]);
         assert_eq!(anims.bells[&pos].nearby.as_deref(), Some([7].as_slice()));
         assert!(anims.bells[&pos].shaking);
-        assert!(anims.pots.is_empty());
+        assert!(anims.pots.contains_key(&pos));
         anims.retain_present(&[]);
         assert!(anims.bells.is_empty());
+        assert!(anims.pots.contains_key(&pos));
     }
 }
 

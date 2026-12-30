@@ -80,15 +80,15 @@ fn bell_and_pot_animation_lifetimes_ignore_profiler_and_end_on_remote_unload() {
         game.world
             .set(bell[0], bell[1], bell[2], bell_state)
             .unwrap();
+        let air = game.world.block(pot[0], pot[1], pot[2]);
         game.world.set(pot[0], pot[1], pot[2], pot_state).unwrap();
         game.world.block_entities.insert(
             (bell[0], bell[1], bell[2]),
             BlockEntity::for_block("minecraft:bell").unwrap(),
         );
-        game.world.block_entities.insert(
-            (pot[0], pot[1], pot[2]),
-            BlockEntity::for_block("minecraft:decorated_pot").unwrap(),
-        );
+        // Remote pot data goes straight into the chunk, bypassing the ticker store.
+        let key = (pot[0], pot[1], pot[2]);
+        assert!(!game.world.block_entities.contains_key(&key));
         game.world.game_time = 200;
         game.block_entity_event(bell, 1, 2);
         game.block_entity_event(pot, 1, 0);
@@ -107,6 +107,13 @@ fn bell_and_pot_animation_lifetimes_ignore_profiler_and_end_on_remote_unload() {
             assert!(bell_state.shaking);
             trace.push((bell_state.ticks, bell_state.shaking, progress));
         }
+
+        game.world.set(pot[0], pot[1], pot[2], air).unwrap();
+        game.tick_block_entity_anims();
+        assert!(!game.be_anims.pots.contains_key(&pot));
+        game.world.set(pot[0], pot[1], pot[2], pot_state).unwrap();
+        game.block_entity_event(pot, 1, 0);
+        assert!(game.be_anims.pots.contains_key(&pot));
 
         // Exercise the same remote unload path used by ForgetLevelChunk.
         let mut gone = horizon_client::fast_hash::FxHashSet::default();

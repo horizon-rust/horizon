@@ -953,6 +953,8 @@ impl BlockEntityAnims {
     pub fn retain_present_preserving_bells(&mut self, present: &[([i32; 3], Ticker)]) {
         self.retain_animations(present, true);
     }
+    // Event-driven pots can be absent from the ticker list. The client
+    // checks their loaded block state separately.
     fn retain_animations(&mut self, present: &[([i32; 3], Ticker)], keep_bells: bool) {
         let is = |p: &[i32; 3], f: fn(&Ticker) -> bool| {
             present
@@ -970,7 +972,6 @@ impl BlockEntityAnims {
             .retain(|p, _| is(p, |t| *t == Ticker::Conduit));
         self.skulls
             .retain(|p, _| is(p, |t| matches!(t, Ticker::Skull { .. })));
-        self.pots.retain(|p, _| is(p, |t| *t == Ticker::Pot));
         self.gateways
             .retain(|p, _| is(p, |t| *t == Ticker::Gateway));
     }
