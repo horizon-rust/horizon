@@ -313,12 +313,17 @@ mod tests {
                     count(|p| matches!(p, S::Punch(_))),
                 )
             };
+            // The level has loaded: keys act.
+            game.remote.as_mut().unwrap().loaded_sent = true;
+            game.screen = Screen::Playing;
+            game.click_mapping("key.use").unwrap();
+            assert_eq!(tick(game), (1, 0), "a use with no screen");
             game.screen = Screen::Chat;
             game.click_mapping("key.use").unwrap();
             game.click_mapping("key.attack").unwrap();
             assert_eq!(tick(game), (0, 0), "click_mapping behind the chat");
             game.click_mapping_over_chat("key.use").unwrap();
-            assert_eq!(tick(game), (1, 1), "a use, and its swing");
+            assert_eq!(tick(game), (1, 0), "a use, as with no screen");
             assert_eq!(game.screen, Screen::Chat);
             assert_eq!(tick(game), (0, 0));
             game.click_mapping_over_chat("key.attack").unwrap();
