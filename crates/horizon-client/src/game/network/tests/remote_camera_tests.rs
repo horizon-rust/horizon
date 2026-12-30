@@ -655,18 +655,21 @@ fn a_stand_camera_takes_its_pitch_scale_and_distance() {
         let living = view.living.unwrap();
         assert_eq!((living.scale, living.camera_distance), (0.5, 0.0));
 
-        game.handle_packet(C::MoveEntityRot(play::MoveEntityRot(play::MoveEntity {
-            id: 31,
-            delta: None,
-            rotation: Some((0, -64)),
-            on_ground: false,
-        })))
-        .unwrap();
-        for _ in 0..10 {
-            game.tick_remote_entities(true);
+        // 135 degrees is past vertical: `Entity.setXRot` stops at 90.
+        for (sent, pitch) in [(-64, -90.0), (96, 90.0)] {
+            game.handle_packet(C::MoveEntityRot(play::MoveEntityRot(play::MoveEntity {
+                id: 31,
+                delta: None,
+                rotation: Some((0, sent)),
+                on_ground: false,
+            })))
+            .unwrap();
+            for _ in 0..10 {
+                game.tick_remote_entities(true);
+            }
+            let view = game.spectated_camera_snapshot().unwrap();
+            assert_eq!((view.x_rot_o, view.x_rot), (pitch, pitch));
         }
-        let view = game.spectated_camera_snapshot().unwrap();
-        assert_eq!((view.x_rot_o, view.x_rot), (-90.0, -90.0));
     });
 }
 

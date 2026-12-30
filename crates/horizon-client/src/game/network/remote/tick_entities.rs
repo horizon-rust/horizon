@@ -906,7 +906,7 @@ impl Game<'_> {
                         (Vec3::new(p[0], p[1], p[2]), at.yaw)
                     }));
                     if let Some(at) = step {
-                        a.pitch = at.pitch;
+                        a.pitch = interpolated_pitch(a.pitch, at.pitch);
                     }
                 }
             }
