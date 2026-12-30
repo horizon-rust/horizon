@@ -62,7 +62,8 @@ impl Launcher {
     }
 
     fn before_messages(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut changed = self.disk.observe_writes(backend::version_writes());
+        let mut changed = self.poll_picker();
+        changed |= self.disk.observe_writes(backend::version_writes());
         // A game said which shader API it serves: the packs judged by the launcher's own line
         // while it was asked are judged again.
         let answers = horizon_launcher::game_shader_api::answers();
@@ -229,6 +230,7 @@ impl Launcher {
             // Of a game now behind: the log is already the next one's.
             Msg::Line(Job::Client, _) if self.behind_lines > 0 => {}
             Msg::Line(job, line) => self.job_line(job, line),
+            Msg::LogIncomplete(job) => self.client_log_incomplete |= job == Job::Client,
             Msg::BehindLinesEnd => self.behind_lines = self.behind_lines.saturating_sub(1),
             Msg::BehindExit(game, result) => self.game_behind_ended(game, result.err(), cx),
             Msg::Exit(job, result) => {
@@ -325,6 +327,8 @@ impl Launcher {
             // installed builds name their Minecraft version where the list doesn't.
             self.refresh_installed();
             self.follow_min_launcher(cx);
+        } else {
+            self.picker.builds.invalidate();
         }
         self.notes.clear();
         self.stale_list = stale_list();
@@ -868,7 +872,8 @@ impl Launcher {
         let report = horizon_launcher::refusals::crash_report(leases_refused, || {
             since.and_then(|since| backend::crash_report_since(&home, since))
         });
-        let start_crash = if native_crash && report.is_none() {
+        // A cut-short log must not switch the renderer.
+        let start_crash = if native_crash && report.is_none() && !self.client_log_incomplete {
             self.start_crash_action()
         } else {
             None
