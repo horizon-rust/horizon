@@ -155,13 +155,17 @@ fn take_launcher_lock(path: &std::path::Path) -> LauncherLock {
 
 /// What bringing the open window forward found: it is in front now, a window is
 /// there but would not come forward (or another platform showed a response without
-/// one), or no launcher window could be found at all (the holder may be shutting
-/// down, its window already gone while its process still holds the lock).
+/// one), no launcher window could be found at all (the holder may be shutting
+/// down, its window already gone while its process still holds the lock), or the
+/// platform could not say whether a window exists (no window probe answered:
+/// Wayland, missing tools, a failed window-count query).
 #[derive(Clone, Copy, PartialEq)]
+#[allow(dead_code)] // `Unknown` is constructed only by the macOS/Linux focus helpers.
 enum FocusOutcome {
     Focused,
     ExistsUnfocused,
     NoWindow,
+    Unknown,
 }
 
 /// Brings the open launcher's window forward. Windows can point at the holder's
@@ -304,19 +308,23 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    FocusOutcome::ExistsUnfocused
+    if window_count.is_some() {
+        FocusOutcome::ExistsUnfocused
+    } else {
+        FocusOutcome::Unknown
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
     // Where a tool can count the holder's windows (X11 wmctrl/xdotool), a
     // holder with none is closing: report NoWindow so the caller waits for its
-    // lock instead of exiting on a notification. With no probe available the
-    // notification chain below is the response, as before.
-    if let Some(pid) = holder {
-        if windows_of(pid) == Some(false) {
-            return FocusOutcome::NoWindow;
-        }
+    // lock instead of exiting on a notification. When no probe can answer
+    // (Wayland, missing/erroring tools) the outcome is Unknown, handled by the
+    // caller with a short lock grace rather than an instant exit.
+    let probe = holder.and_then(windows_of);
+    if probe == Some(false) {
+        return FocusOutcome::NoWindow;
     }
     // No portable way to raise another process's window on Linux, so show the
     // response with whichever desktop tool exists; with none of them this launch
@@ -356,7 +364,11 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
             .status()
             .ok();
     }
-    FocusOutcome::ExistsUnfocused
+    if probe == Some(true) {
+        FocusOutcome::ExistsUnfocused
+    } else {
+        FocusOutcome::Unknown
+    }
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -364,26 +376,40 @@ fn focus_open_launcher(_holder: Option<u32>) -> FocusOutcome {
     FocusOutcome::ExistsUnfocused
 }
 
-/// Whether `pid` has X11 windows, when wmctrl or xdotool can say (None: neither
-/// tool answered, e.g. Wayland or minimal systems).
+/// Whether `pid` has windows a probe tool can see, when one can say (None: no
+/// tool answered, or the session is Wayland, where wmctrl/xdotool only see
+/// XWayland windows and a negative answer would mistake a live native Wayland
+/// holder for a windowless one; a positive match is trusted on any session).
 #[cfg(all(unix, not(target_os = "macos")))]
 fn windows_of(pid: u32) -> Option<bool> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
     if let Ok(out) = std::process::Command::new("wmctrl").args(["-lp"]).output() {
         if out.status.success() {
             let pid_text = pid.to_string();
             let text = String::from_utf8_lossy(&out.stdout);
-            return Some(
-                text.lines()
-                    .any(|line| line.split_whitespace().nth(2) == Some(pid_text.as_str())),
-            );
+            let found = text
+                .lines()
+                .any(|line| line.split_whitespace().nth(2) == Some(pid_text.as_str()));
+            if found || !wayland {
+                return Some(found);
+            }
+            return None;
         }
     }
     if let Ok(out) = std::process::Command::new("xdotool")
         .args(["search", "--pid", &pid.to_string()])
         .output()
     {
-        // xdotool exits nonzero when nothing matches; answered either way.
-        return Some(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
+        let found = !String::from_utf8_lossy(&out.stdout).trim().is_empty();
+        if found {
+            return Some(true);
+        }
+        // xdotool exits nonzero when nothing matches, but also on errors (no
+        // DISPLAY, bad arguments): only a clean empty answer counts as seen-none.
+        if out.status.success() && !wayland {
+            return Some(false);
+        }
+        return None;
     }
     None
 }
@@ -719,14 +745,79 @@ fn run_launcher() {
                 LauncherLock::Free => {}
             },
             SecondLaunch::FocusOpenWindow => {
-                match focus_open_launcher(focus_pid) {
+                drop(lock);
+                let initial = focus_open_launcher(focus_pid);
+                match initial {
                     FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
                         eprintln!("{}", tr("Horizon Launcher is already open."));
                         std::process::exit(0);
                     }
+                    FocusOutcome::Unknown => {
+                        // The platform could not say whether a window exists
+                        // (no probe answered): the response just shown proves
+                        // nothing either way. Give a closing holder a short
+                        // grace polling the lock: if it frees we open ours,
+                        // if the same holder still holds it at grace end we
+                        // exit as already-open without hanging on it.
+                        let grace = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                        let mut grace_tried = focus_pid;
+                        'grace: loop {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            match take_launcher_lock(&lock_path) {
+                                LauncherLock::Held(file) => {
+                                    if let Some(other) = other_live_launcher_pid(&registry_path) {
+                                        if Some(other) != grace_tried {
+                                            grace_tried = Some(other);
+                                            match focus_open_launcher(Some(other)) {
+                                                FocusOutcome::Focused
+                                                | FocusOutcome::ExistsUnfocused => {
+                                                    eprintln!(
+                                                        "{}",
+                                                        tr("Horizon Launcher is already open.")
+                                                    );
+                                                    std::process::exit(0);
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        if std::time::Instant::now() >= grace {
+                                            eprintln!(
+                                                "{}",
+                                                tr("Horizon Launcher is already open.")
+                                            );
+                                            std::process::exit(0);
+                                        }
+                                    } else {
+                                        launcher_lock = Some(file);
+                                        break 'grace;
+                                    }
+                                }
+                                LauncherLock::AlreadyOpen(current) => {
+                                    if current != grace_tried {
+                                        grace_tried = current;
+                                        match focus_open_launcher(current) {
+                                            FocusOutcome::Focused
+                                            | FocusOutcome::ExistsUnfocused => {
+                                                eprintln!(
+                                                    "{}",
+                                                    tr("Horizon Launcher is already open.")
+                                                );
+                                                std::process::exit(0);
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if std::time::Instant::now() >= grace {
+                                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                                        std::process::exit(0);
+                                    }
+                                }
+                                LauncherLock::Free => break 'grace,
+                            }
+                        }
+                    }
                     FocusOutcome::NoWindow => {}
                 }
-                drop(lock);
                 // No window to focus: the holder may be shutting down (its window
                 // already gone while its process holds the lock until exit; router
                 // cleanup alone can keep it alive ~30s). Wait bounded for the lock
@@ -737,16 +828,59 @@ fn run_launcher() {
                 // only on holder change to avoid activation/notification spam).
                 // A holder with a window that would not focus still exited
                 // above without opening a duplicate.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
-                let mut tried = focus_pid;
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    match take_launcher_lock(&lock_path) {
-                        LauncherLock::Held(file) => {
-                            if let Some(other) = other_live_launcher_pid(&registry_path) {
-                                let outcome = if cfg!(windows) || Some(other) != tried {
-                                    tried = Some(other);
-                                    focus_open_launcher(Some(other))
+                if initial == FocusOutcome::NoWindow {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
+                    let mut tried = focus_pid;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        match take_launcher_lock(&lock_path) {
+                            LauncherLock::Held(file) => {
+                                if let Some(other) = other_live_launcher_pid(&registry_path) {
+                                    let outcome = if cfg!(windows) || Some(other) != tried {
+                                        tried = Some(other);
+                                        focus_open_launcher(Some(other))
+                                    } else {
+                                        FocusOutcome::NoWindow
+                                    };
+                                    match outcome {
+                                        FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                            eprintln!(
+                                                "{}",
+                                                tr("Horizon Launcher is already open.")
+                                            );
+                                            std::process::exit(0);
+                                        }
+                                        FocusOutcome::NoWindow | FocusOutcome::Unknown => {}
+                                    }
+                                    if std::time::Instant::now() >= deadline {
+                                        // One last probe of the survivor before
+                                        // opening ours over it: its window may
+                                        // have appeared since the cached probe
+                                        // (it registers before creating the window).
+                                        match focus_open_launcher(Some(other)) {
+                                            FocusOutcome::Focused
+                                            | FocusOutcome::ExistsUnfocused
+                                            | FocusOutcome::Unknown => {
+                                                eprintln!(
+                                                    "{}",
+                                                    tr("Horizon Launcher is already open.")
+                                                );
+                                                std::process::exit(0);
+                                            }
+                                            FocusOutcome::NoWindow => {}
+                                        }
+                                        launcher_lock = Some(file);
+                                        break;
+                                    }
+                                } else {
+                                    launcher_lock = Some(file);
+                                    break;
+                                }
+                            }
+                            LauncherLock::AlreadyOpen(current) => {
+                                let outcome = if cfg!(windows) || current != tried {
+                                    tried = current;
+                                    focus_open_launcher(current)
                                 } else {
                                     FocusOutcome::NoWindow
                                 };
@@ -755,52 +889,35 @@ fn run_launcher() {
                                         eprintln!("{}", tr("Horizon Launcher is already open."));
                                         std::process::exit(0);
                                     }
-                                    FocusOutcome::NoWindow => {}
+                                    FocusOutcome::NoWindow | FocusOutcome::Unknown => {}
                                 }
                                 if std::time::Instant::now() >= deadline {
-                                    launcher_lock = Some(file);
+                                    // One last probe before opening ours: a holder
+                                    // window that appeared (or was there all along
+                                    // on a platform whose focus has side effects we
+                                    // rationed) still ends this launch as already-open.
+                                    match focus_open_launcher(current) {
+                                        FocusOutcome::Focused
+                                        | FocusOutcome::ExistsUnfocused
+                                        | FocusOutcome::Unknown => {
+                                            eprintln!(
+                                                "{}",
+                                                tr("Horizon Launcher is already open.")
+                                            );
+                                            std::process::exit(0);
+                                        }
+                                        FocusOutcome::NoWindow => {}
+                                    }
+                                    // No window after a full shutdown's grace: open
+                                    // ours rather than leave none; the watcher
+                                    // registers us with the lock when the stuck
+                                    // holder finally exits.
+                                    watch_for_launcher_lock(lock_path.clone());
                                     break;
                                 }
-                            } else {
-                                launcher_lock = Some(file);
-                                break;
                             }
+                            LauncherLock::Free => break,
                         }
-                        LauncherLock::AlreadyOpen(current) => {
-                            let outcome = if cfg!(windows) || current != tried {
-                                tried = current;
-                                focus_open_launcher(current)
-                            } else {
-                                FocusOutcome::NoWindow
-                            };
-                            match outcome {
-                                FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
-                                    eprintln!("{}", tr("Horizon Launcher is already open."));
-                                    std::process::exit(0);
-                                }
-                                FocusOutcome::NoWindow => {}
-                            }
-                            if std::time::Instant::now() >= deadline {
-                                // One last probe before opening ours: a holder
-                                // window that appeared (or was there all along
-                                // on a platform whose focus has side effects we
-                                // rationed) still ends this launch as already-open.
-                                match focus_open_launcher(current) {
-                                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
-                                        eprintln!("{}", tr("Horizon Launcher is already open."));
-                                        std::process::exit(0);
-                                    }
-                                    FocusOutcome::NoWindow => {}
-                                }
-                                // No window after a full shutdown's grace: open
-                                // ours rather than leave none; the watcher
-                                // registers us with the lock when the stuck
-                                // holder finally exits.
-                                watch_for_launcher_lock(lock_path.clone());
-                                break;
-                            }
-                        }
-                        LauncherLock::Free => break,
                     }
                 }
             }
