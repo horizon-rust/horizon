@@ -4738,6 +4738,65 @@ mod tests {
         }
     }
 
+    /// A mod's `render_worn_appearance`: inside its scope an armour slot is drawn from a copy
+    /// of the worn stack with the dye, trim or item replaced, slot by slot; the worn stack
+    /// is never written, and outside the scope it is drawn as it is.
+    #[test]
+    fn an_appearance_scope_replaces_what_an_armour_slot_is_drawn_from() {
+        use mod_api::{EquipmentRenderSlot as Worn, TrimAppearance, WornAppearance};
+        let mut worn = horizon_client::items::ItemStack::new("minecraft:leather_helmet", 1);
+        worn.data_mut().dyed_color = Some(0x10_10_10);
+        worn.enchant("minecraft:protection", 1);
+        let before = worn.clone();
+        assert!(matches!(
+            drawn_armor(0, &worn),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let mut appearance = WornAppearance::new();
+        appearance.set_dye(Worn::Head, 0xF0_E0_D0).unwrap();
+        appearance
+            .set_trim(
+                Worn::Head,
+                TrimAppearance::new("minecraft:gold", "minecraft:coast"),
+            )
+            .unwrap();
+        appearance
+            .set_item(Worn::Chest, "minecraft:iron_chestplate")
+            .unwrap();
+        {
+            let _scope = AppearanceScope::enter(appearance);
+            let head = drawn_armor(0, &worn);
+            let data = head.extra.as_ref().unwrap();
+            assert_eq!(&*head.item, "minecraft:leather_helmet");
+            assert_eq!(
+                data.dyed_color,
+                Some(0xF0_E0_D0),
+                "replaced, not multiplied"
+            );
+            assert!(data.trim.is_some());
+            let chest = drawn_armor(1, &worn);
+            assert_eq!(&*chest.item, "minecraft:iron_chestplate");
+            let data = chest.extra.as_ref().unwrap();
+            assert_eq!(data.dyed_color, None, "the drawn item's own colour");
+            assert!(
+                !data.enchantments.is_empty(),
+                "the worn stack's glint stays"
+            );
+            assert!(matches!(
+                drawn_armor(2, &worn),
+                std::borrow::Cow::Borrowed(_)
+            ));
+            let trims = take_appearance_trims();
+            assert_eq!(trims.len(), 1);
+            assert!(!trims[0].1, "not the leggings");
+        }
+        assert!(matches!(
+            drawn_armor(0, &worn),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(worn == before, "the worn stack is never written");
+    }
+
     /// A mod's `render_worn_equipment` (horizon-rust/horizon#11072): inside its scope a mob's
     /// worn armour is left out, drawn without its glint or tinted, slot by slot, while the body
     /// and the other slots draw as before; outside it everything draws again.
