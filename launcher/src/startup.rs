@@ -252,6 +252,14 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
     }
 }
 
+/// Side-effect-free window check for grace polling. On Windows the search in
+/// `focus_open_launcher` is itself passive until a window is found (and then
+/// bringing it forward is the point), so the probe is the focus call.
+#[cfg(windows)]
+fn probe_window(pid: u32) -> FocusOutcome {
+    focus_open_launcher(Some(pid))
+}
+
 /// Brings the open window forward where the platform lets another process do it
 /// (macOS activation by pid); when there is no window to bring forward says so
 /// (NoWindow, so the caller waits out a closing holder instead of exiting
@@ -262,19 +270,7 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
     // Window count distinguishes a live holder window from a closing holder
     // whose window is already gone (activation alone cannot: an app with no
     // windows still activates). A failed query falls through to activation.
-    let window_count = holder.and_then(|pid| {
-        std::process::Command::new("/usr/bin/osascript")
-            .args([
-                "-e",
-                &format!(
-                    "tell application \"System Events\" to count windows of (first process whose unix id is {pid})"
-                ),
-            ])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok())
-    });
+    let window_count = holder.and_then(window_count_of);
     if window_count == Some(0) {
         return FocusOutcome::NoWindow;
     }
@@ -313,6 +309,33 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
         FocusOutcome::ExistsUnfocused
     } else {
         FocusOutcome::Unknown
+    }
+}
+
+/// How many windows `pid` has, when System Events can count them.
+#[cfg(target_os = "macos")]
+fn window_count_of(pid: u32) -> Option<u32> {
+    std::process::Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            &format!(
+                "tell application \"System Events\" to count windows of (first process whose unix id is {pid})"
+            ),
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok())
+}
+
+/// Side-effect-free window check for grace polling: counting windows neither
+/// activates the app nor shows the dialog, unlike `focus_open_launcher`.
+#[cfg(target_os = "macos")]
+fn probe_window(pid: u32) -> FocusOutcome {
+    match window_count_of(pid) {
+        Some(0) => FocusOutcome::NoWindow,
+        Some(_) => FocusOutcome::ExistsUnfocused,
+        None => FocusOutcome::Unknown,
     }
 }
 
@@ -375,6 +398,22 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
 #[cfg(not(any(windows, unix)))]
 fn focus_open_launcher(_holder: Option<u32>) -> FocusOutcome {
     FocusOutcome::ExistsUnfocused
+}
+
+#[cfg(not(any(windows, unix)))]
+fn probe_window(_pid: u32) -> FocusOutcome {
+    FocusOutcome::ExistsUnfocused
+}
+
+/// Side-effect-free window check for grace polling: the probe tools answer
+/// without notifying, unlike `focus_open_launcher`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn probe_window(pid: u32) -> FocusOutcome {
+    match windows_of(pid) {
+        Some(true) => FocusOutcome::ExistsUnfocused,
+        Some(false) => FocusOutcome::NoWindow,
+        None => FocusOutcome::Unknown,
+    }
 }
 
 /// Whether `pid` has windows a probe tool can see, when one can say (None: no
@@ -591,7 +630,8 @@ fn registered_pid_is_live(pid: u32, generation: Option<&str>) -> bool {
 
 /// The validated pids registered when a wait began. A launcher that registers
 /// after that snapshot claimed its window at its own deadline during our wait:
-/// its window may not exist yet when we probe, so presence alone must count.
+/// its window may be pending or already closed again when we probe, so it
+/// counts only through the pending-claim grace in `any_registered_window`.
 fn validated_registry_pids(registry: &std::path::Path) -> std::collections::HashSet<u32> {
     std::fs::read_to_string(registry)
         .map(|text| {
@@ -609,10 +649,12 @@ fn validated_registry_pids(registry: &std::path::Path) -> std::collections::Hash
 /// deadline open: the lock holder may be windowless while a survivor opened
 /// by an earlier deadline launch is very much windowed, and a first-entry
 /// lookup would miss it (entries append in launch order, holder first). An
-/// entry registered after the wait began counts without a probe: that launch
-/// already passed its own deadline check and claimed the open, but its window
-/// appears only later, so two launches waiting past one lock holder's deadline
-/// would otherwise both open.
+/// entry registered after the wait began counts through a bounded grace for
+/// its window to appear: that launch already passed its own deadline check and
+/// claimed the open, but its window appears only later, so two launches
+/// waiting past one lock holder's deadline would otherwise both open. A claim
+/// whose window never appears (it closed during our wait) releases at grace
+/// end, so this launch opens instead of exiting windowless.
 fn any_registered_window(
     registry: &std::path::Path,
     except: Option<u32>,
@@ -628,9 +670,28 @@ fn any_registered_window(
             pid != ours
                 && Some(pid) != except
                 && registered_pid_is_live(pid, generation.as_deref())
-                && (!seen_at_wait_start.contains(&pid)
-                    || focus_open_launcher(Some(pid)) != FocusOutcome::NoWindow)
+                && (probe_window(pid) != FocusOutcome::NoWindow
+                    || (!seen_at_wait_start.contains(&pid) && pending_claim_window_appears(pid)))
         })
+}
+
+/// Whether a claim registered during this wait shows a window within a bounded
+/// grace. The claiming launch registers before its window exists, so an
+/// immediate NoWindow proves nothing; polling distinguishes a pending window
+/// (appears, claim stands) from a closed one (never appears within the grace,
+/// claim released). Probing is side-effect-free, so the polls cannot spam
+/// notifications or dialogs at the other launch.
+fn pending_claim_window_appears(pid: u32) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if probe_window(pid) != FocusOutcome::NoWindow {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 /// Serializes the deadline decision across processes: under a short claim lock
@@ -638,7 +699,8 @@ fn any_registered_window(
 /// launcher and, if clear, registers this launch before releasing it. Two
 /// launches reaching their deadlines together therefore cannot both pass the
 /// check before either registers: the second, serialized behind the claim,
-/// sees the first's registration (after its wait-start snapshot) and exits. A
+/// sees the first's registration (after its wait-start snapshot) and counts it
+/// through the pending-claim grace in `any_registered_window`. A
 /// claim that sits unclaimed past the bound also refuses, which is the safe
 /// side (the other launch opens). Claim file errors fall back to the plain
 /// check, as lock errors do elsewhere.
@@ -1327,16 +1389,17 @@ mod tests {
         }
     }
 
-    /// The deadline claim serializes check-and-register across processes: a
-    /// launcher that registered first (the holder child here) is seen by a
-    /// claim whose wait-start snapshot predates it, so the claim refuses;
-    /// once it is gone the claim succeeds and registers this launch. The
-    /// simultaneous case (both checks before either registration) cannot be
-    /// staged the same way in one process, but the claim lock makes the second
-    /// checker always run after the first registration, which this covers.
+    /// A registration made during another launch's wait claims the open only
+    /// while its window is pending or open. The holder child registers and
+    /// never opens a window: a claim whose snapshot predates it waits out the
+    /// pending grace, then treats the claim as released (its window closed
+    /// without ever appearing here), opens, and registers this launch. The
+    /// simultaneous case (both checks before either registration) is covered
+    /// by the claim lock serializing check-and-register, plus live two-launch
+    /// testing; this covers the release side.
     #[test]
     #[ignore = "daily"]
-    fn a_deadline_claim_serializes_the_check_and_registration() {
+    fn a_deadline_claim_releases_a_windowless_registration_after_a_grace() {
         use super::{claim_deadline_open, register_launcher_pid, validated_registry_pids};
         use std::collections::HashSet;
         if let Ok(path) = std::env::var("HORIZON_LAUNCHER_CLAIM_HOLDER") {
@@ -1350,7 +1413,7 @@ mod tests {
             .args([
                 "--include-ignored",
                 "--exact",
-                "startup::tests::a_deadline_claim_serializes_the_check_and_registration",
+                "startup::tests::a_deadline_claim_releases_a_windowless_registration_after_a_grace",
                 "--nocapture",
             ])
             .env("HORIZON_LAUNCHER_CLAIM_HOLDER", &registry)
@@ -1375,16 +1438,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         let snapshot_before_first_claim = HashSet::new();
-        assert!(
-            !claim_deadline_open(&registry, None, &snapshot_before_first_claim),
-            "a claim after the first launch registered must refuse to open"
-        );
-        child.kill().unwrap();
-        let _ = child.wait();
+        let grace_start = std::time::Instant::now();
         assert!(
             claim_deadline_open(&registry, None, &snapshot_before_first_claim),
-            "with the first launcher gone the claim opens and registers ours"
+            "a registration whose window never appears releases after the pending grace"
+        );
+        assert!(
+            grace_start.elapsed() >= std::time::Duration::from_millis(4500),
+            "the claim waited out the pending grace before releasing"
         );
         assert!(validated_registry_pids(&registry).contains(&std::process::id()));
+        child.kill().unwrap();
+        let _ = child.wait();
     }
 }

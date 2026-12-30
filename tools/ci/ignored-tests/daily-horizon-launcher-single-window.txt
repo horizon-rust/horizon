@@ -1,3 +1,3 @@
 # The daily single-window lock test of horizon-launcher: #[ignore = "daily"] in its source, runs once a day in the daily run (README.md).
 horizon-launcher startup::tests::the_launcher_lock_tells_a_second_launch_who_holds_it bin:horizon-launcher daily child-process
-horizon-launcher startup::tests::a_deadline_claim_serializes_the_check_and_registration bin:horizon-launcher daily child-process
+horizon-launcher startup::tests::a_deadline_claim_releases_a_windowless_registration_after_a_grace bin:horizon-launcher daily child-process
