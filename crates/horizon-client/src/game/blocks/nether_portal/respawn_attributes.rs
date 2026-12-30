@@ -85,6 +85,7 @@ impl Game<'_> {
             (None, _) => {
                 respawn.carried = None;
                 respawn.login_early.clear();
+                (self.screen_fx.portal, self.screen_fx.o_portal) = (0.0, 0.0);
             }
         }
         self.remove_local_player_body();
