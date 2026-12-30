@@ -97,6 +97,17 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
         } else if name == "oit_features.wgsl" {
             let base = super::entity_shader() + include_str!("../oit.wgsl");
             sources.push((path, base + &text));
+        } else if name == "native_end_sky.wgsl" {
+            // This fragment uses the prefixed sky globals and ray functions from terrain.wgsl.
+            let base = super::native_sky::vanilla_sky();
+            sources.push((
+                path,
+                format!(
+                    "{base}\n{text}\n@fragment fn end_color(in: horizon_sky_SkyOut) -> @location(0) vec4f {{
+                        return vec4f(horizon_sky_input_color(horizon_sky_view_ray(in.ndc)), 1.0);
+                    }}"
+                ),
+            ));
         } else if name == "static_entity.wgsl" {
             sources.push((path, static_entity_shader()));
         } else if name == "prepared_model.wgsl" {
@@ -588,7 +599,7 @@ pub(super) fn section(
 #[test]
 fn a_fade_ends_by_its_deadline_and_never_comes_back() {
     use super::FadeInputs;
-    use crate::fast_hash::{FxHashMap, FxHashSet};
+    use crate::{fast_hash::FxHashSet, section_map::SectionMap};
     use std::time::{Duration, Instant};
     let ms = Duration::from_millis;
     // The steps start at `zero`; what began `t` ms before it began off the steps.
@@ -599,7 +610,7 @@ fn a_fade_ends_by_its_deadline_and_never_comes_back() {
     let states = [(false, false), (true, false), (false, true), (true, true)];
     for fading in [None, Some(0), Some(300), Some(590), Some(700)] {
         for up in [None, Some(0), Some(1), Some(740), Some(2_500)] {
-            let uploaded: FxHashMap<_, _> = up.map(|t| (key, ago(t))).into_iter().collect();
+            let uploaded: SectionMap<_> = up.map(|t| (key, ago(t))).into_iter().collect();
             for (leaving, held) in states {
                 let mut s = section(1, 0, fading.map(ago));
                 s.leaving = leaving.then(|| ago(250));
@@ -655,7 +666,7 @@ fn fading_sections_go_to_the_cpu_and_come_back() {
         FadeInputs, SectionGpu, SectionKey, decide_fade, forget_records, gpu_culling, hold_fading,
         mark_fades,
     };
-    use crate::fast_hash::{FxHashMap, FxHashSet};
+    use crate::{fast_hash::FxHashSet, section_map::SectionMap};
     use std::time::{Duration, Instant};
     /// The level's sections: those at y -1 and 14 have no record.
     const ROWS: usize = 14;
@@ -667,7 +678,7 @@ fn fading_sections_go_to_the_cpu_and_come_back() {
         sections: super::resident::Resident<SectionGpu>,
         records: gpu_culling::Records,
         fades: gpu_culling::Fades,
-        uploaded: FxHashMap<SectionKey, Instant>,
+        uploaded: SectionMap<Instant>,
         retiring: FxHashSet<SectionKey>,
     }
     impl Sim {
@@ -679,8 +690,8 @@ fn fading_sections_go_to_the_cpu_and_come_back() {
                 Some(old) => old.fading,
                 None => far.then_some(at),
             };
-            if fading.is_none() {
-                self.uploaded.entry(key).or_insert(at);
+            if fading.is_none() && !self.uploaded.contains_key(&key) {
+                self.uploaded.insert(key, at);
             }
             self.release(key);
             let mut s = section(quads.0, quads.1, fading);

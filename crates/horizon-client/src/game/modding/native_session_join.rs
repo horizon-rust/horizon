@@ -1063,7 +1063,7 @@ mod tests {
             wait(game);
             // The shader pack turns out to be compiling: the loading overlay goes over this frame.
             let mut hud = HudBatch::scratch([1280, 720]);
-            game.cover_with_shader_loading(&mut hud);
+            game.cover_with_shader_loading([1280, 720], &mut hud);
             refused(game, "under the shader loading overlay");
             // A loading overlay drawn after the question.
             frame(game);

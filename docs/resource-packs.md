@@ -26,15 +26,15 @@ handling. These are CPU budgets, not the GPU atlas size or limits for optional
 LabPBR maps.
 
 Sound effects are limited to 4 MiB encoded Ogg, 16 MiB of decoded samples, and
-90 seconds. Entries marked `stream` in `sounds.json` are limited to 24 MiB
-encoded Ogg, 384 MiB of decoded samples, and 20 minutes, including the vanilla
-End music. Each sound must meet its mode's encoded-size, decoded-size, and
-duration limits. An output admits two stream decodes at a time and holds up to
-640 MiB of stream samples across decoding and playback. A sound that exceeds
-its size or duration limit does not start, and the log names it, once until the
-packs are reloaded; use `stream` for long music instead of buffering it as an
-ordinary effect. Vanilla has no such limits. An ordinary effect in stereo at
-44.1 kHz reaches 16 MiB after 47 seconds.
+90 seconds. Entries marked `stream` in `sounds.json` (music, records) are
+limited to 24 MiB encoded Ogg and a 192 kHz sample rate, and are decoded while
+they play, keeping about four seconds of samples each; they have no duration
+limit. An output admits eight live streams per player sharing it. A sound that
+exceeds its size or duration limit does not start, and the log names it, once
+until the packs are reloaded; a stream over its size or sample rate is named the
+same way. Use `stream` for long music instead of buffering it as an ordinary
+effect. Vanilla has no such limits. An ordinary effect in stereo at 44.1 kHz
+reaches 16 MiB after 47 seconds.
 
 Vanilla 26.4.1's reload listeners (`Minecraft.<init>`, `Gui`, `Hud`): languages, textures, shaders, sounds, atlases,
 fonts, grass / foliage / dry foliage colour maps, models (block states, block models, item definitions), equipment
@@ -177,7 +177,7 @@ A pack's files live under `assets/<namespace>/polytone/` (one pack may use sever
 | `item_modifiers/**.json` (+ `_bar.png`) | Durability bar colours by damage. |
 | `overlay_modifiers/**.json` | Screen (GUI) sprites moved, resized, recoloured, re-UV'd or replaced, with overlays. |
 | `creative_tab_modifiers/**.json` | A creative tab's icon and name, and the items it drops or gains. |
-| `post_chains/**.json`, `post_targets/**.json` | Vanilla `post_effect` chains run while an `activation_condition` holds, with expression uniforms, `PolyGlobals`, and persistent targets of their own. |
+| `post_chains/**.json`, `post_shaders/**.json`, `post_targets/**.json` | Vanilla `post_effect` chains run while an `activation_condition` holds, with expression uniforms, `PolyGlobals`, and persistent targets of their own. |
 
 Beyond that folder, a pack's `pack.mcmeta` overlay entries and `sounds.json` entries may carry a
 `polytone_condition`, and files may set `polytone_ignore`. Not every file kind honours it: fluid fog,

@@ -1867,8 +1867,7 @@ impl Game<'_> {
         }
     }
 
-    /// The attribute map of a living entity whose attributes Horizon does
-    /// not model, created from its type's defaults on first use.
+    /// The map for commands and mod writes on attributes outside `finalize`.
     pub(in crate::game) fn generic_attributes(
         &mut self,
         t: Target,
@@ -1895,6 +1894,25 @@ impl Game<'_> {
             let ty = self.target_type(t);
             let map = self.motion.attributes.create(&ty)?;
             self.cmds.attributes.insert(t, map);
+        }
+        // A summon, a save or /data can supply an instance without passing
+        // through the command map. Take just this attribute from the mob on
+        // each access, including before admitting a modifier add or remove.
+        if let Target::Mob(id) = t {
+            let mob = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
+            let live = &mob.extra.live;
+            if live.built().is_none() && live.unbuilt_names(attribute) {
+                self.live_attribute_base(t, attribute)?;
+            }
+            let source = live.built().and_then(|map| {
+                let handle = map.lookup(Some(&map.key(attribute)?))?;
+                map.instance(&handle).ok()
+            });
+            let key = self.motion.attributes.id(attribute)?;
+            self.cmds
+                .attributes
+                .get_mut(&t)?
+                .cache_instance(key, source);
         }
         self.cmds.attributes.get_mut(&t)
     }
@@ -2364,15 +2382,18 @@ impl Game<'_> {
         }
     }
 
-    /// Entity.getVehicle: the player's mount, or a mob's.
+    /// Entity.getVehicle for a command rider.
     pub(super) fn ride_vehicle(&self, t: Target) -> Option<Target> {
         let id = match t {
             Target::Player => self.riding?,
             Target::Guest(conn) => self.command_guest(conn)?.vehicle?,
             Target::Mob(id) => self.mobs.iter().find(|m| m.id == id)?.extra.mount?,
+            Target::General(id) => self.general_row(id)?.mount?,
             _ => return None,
         };
-        Some(if self.boat_object(id).is_some() {
+        Some(if self.general_row(id).is_some() {
+            Target::General(id)
+        } else if self.boat_object(id).is_some() {
             Target::Boat(id)
         } else if self.cart_object(id).is_some() {
             Target::Cart(id)

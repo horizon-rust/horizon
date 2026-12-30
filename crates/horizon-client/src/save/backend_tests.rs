@@ -688,6 +688,7 @@ fn a_generated_chunk_takes_the_entities_saved_in_it_once() {
             entities: Vec::new(),
             noise_biomes: None,
             retrogen: None,
+            terrain_pending: false,
         }],
         registry(),
         biomes(),
@@ -1421,6 +1422,26 @@ fn a_26_4_proto_is_never_loaded_as_a_completed_chunk() {
         Some("minecraft:terrain")
     );
     assert!(saved.tag.get("Status").is_none());
+}
+
+#[test]
+fn block_biome_saves_accept_legacy_quart_words_but_reject_bad_storage() {
+    let biomes = section_nbt::tests::test_biomes(&["plains", "forest"]);
+    let load = |words| {
+        let tag = Tag::compound([
+            (
+                "palette",
+                Tag::List(vec![string("minecraft:plains"), string("minecraft:forest")]),
+            ),
+            ("data", Tag::LongArray(words)),
+        ]);
+        biome_palette(&tag, &biomes, true)
+    };
+    let legacy = load(vec![i64::MIN]).unwrap();
+    assert_eq!(legacy.strategy(), BIOME_STRATEGY);
+    assert_eq!(legacy.get(63), u32::from(biomes.id("minecraft:forest")));
+    assert!(load(vec![0; 63]).is_none());
+    assert!(load(vec![0; 65]).is_none());
 }
 
 #[test]

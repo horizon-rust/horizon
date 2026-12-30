@@ -118,6 +118,11 @@ impl WorldRequest {
         upgrade: &horizon_world::datafix::progress::UpgradeProgress,
     ) -> Result<PreparedWorld> {
         let _prepare_step = startup::step("world.prepare");
+        // Before anything saved is read: the blocks and items of mods since removed.
+        horizon_client::save::level_mods::install_replacements(
+            &self.save_root,
+            &horizon_client::save::level_mods::Loaded::now(),
+        );
         // Prepare the shared loot snapshot before spawn chunks and server gameplay start.
         // Container loading only installs pending tags; first inventory access uses this data.
         // Every world opens here: on the server thread, on a dedicated server.
@@ -823,6 +828,14 @@ pub(super) fn preload_launch_world(
     let additional = additional.to_vec();
     // Before the server's start goes on, which takes its setup.
     let level_type = crate::game::dedicated::setup_level_type();
+    // A mod may only be ready to shape a level's terrain when the level opens.
+    let new_world = crate::game::dedicated::setup_new_world()
+        .filter(|_| {
+            horizon_threads::jobs::pool().threads() > 1
+                && horizon_mod_package::enabled::EnabledMods::read(&resources)
+                    .is_ok_and(|mods| mods.is_empty())
+        })
+        .map(horizon_client::vanillagen::ahead::announce);
     let spawned = horizon_guest_stack::builder()
         .name("World data preload".into())
         .spawn(move || {
@@ -878,13 +891,19 @@ pub(super) fn preload_launch_world(
                         .unwrap_or_else(|| {
                             horizon_client::save::WorldGen::preset(&world_root).to_owned()
                         });
-                    let _step = startup::step("worldgen.decoration");
-                    // As the opening does with a preset no pack has.
-                    if data
-                        .prepare_decoration(&preset, "minecraft:overworld")
-                        .is_err()
                     {
-                        let _ = data.prepare_decoration("minecraft:normal", "minecraft:overworld");
+                        let _step = startup::step("worldgen.decoration");
+                        // As the opening does with a preset no pack has.
+                        if data
+                            .prepare_decoration(&preset, "minecraft:overworld")
+                            .is_err()
+                        {
+                            let _ =
+                                data.prepare_decoration("minecraft:normal", "minecraft:overworld");
+                        }
+                    }
+                    if let Some(world) = new_world {
+                        world.start(data);
                     }
                 });
             }

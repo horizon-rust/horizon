@@ -1992,6 +1992,16 @@ impl Hub {
                 .filter(|&&c| self.guest(c).is_none() && self.lan.shared.roster_has(c))
                 .count()
     }
+    /// Whether every player on the server still waits for its first view, as when there is none.
+    /// One a region holds counts as playing: its region ticks on the workers.
+    pub fn only_first_views(&self) -> bool {
+        let waiting = self
+            .guests
+            .simulation_iter()
+            .filter(|g| g.participates_online() && !g.view_sent)
+            .count();
+        self.online_or_away_count() == waiting
+    }
     /// Whether an online guest is placed in the level in place (`config.dimension`).
     pub fn here(&self, g: &Guest) -> bool {
         g.placed_in(&self.config.dimension)
@@ -3030,33 +3040,38 @@ impl Hub {
     }
     fn sync_effects(&mut self, i: usize) {
         let g = &self.guests[i];
-        if g.effects.list.is_empty() && g.sent_effects.is_empty() {
+        let now = g.effects.tick_count;
+        let needs_update = |e: &EffectInstance, s: &SentEffect| {
+            let ticked = now.wrapping_sub(s.tick_count);
+            let expected = if s.duration == -1 {
+                -1
+            } else {
+                s.duration - ticked
+            };
+            let refresh = ticked > 0 && e.duration > 0 && e.duration % 600 == 0;
+            s.amplifier != e.amplifier
+                || s.flags != PlayerEffects::flags(e)
+                || e.duration != expected
+                || refresh
+        };
+        // Keep the original send ticks. Order matters too: a later clear removes
+        // effects in sent order, and the diff below appends updates last.
+        if g.effects.list.len() == g.sent_effects.len()
+            && g.effects
+                .list
+                .iter()
+                .zip(&g.sent_effects)
+                .all(|(e, s)| e.id == s.id && !needs_update(e, s))
+        {
             return;
         }
-        let now = g.effects.tick_count;
         let mut sent = Vec::with_capacity(g.effects.list.len());
         let mut changes = Vec::new();
         for e in &g.effects.list {
             match g.sent_effects.iter().find(|s| s.id == e.id) {
                 None => changes.push((e.clone(), true)),
-                Some(s) => {
-                    let ticked = now.wrapping_sub(s.tick_count);
-                    let expected = if s.duration == -1 {
-                        -1
-                    } else {
-                        s.duration - ticked
-                    };
-                    let refresh = ticked > 0 && e.duration > 0 && e.duration % 600 == 0;
-                    if s.amplifier != e.amplifier
-                        || s.flags != PlayerEffects::flags(e)
-                        || e.duration != expected
-                        || refresh
-                    {
-                        changes.push((e.clone(), false));
-                    } else {
-                        sent.push(s.clone());
-                    }
-                }
+                Some(s) if needs_update(e, s) => changes.push((e.clone(), false)),
+                Some(s) => sent.push(s.clone()),
             }
         }
         let removed: Vec<&'static str> = g
@@ -4634,6 +4649,7 @@ impl Hub {
                     *index -= far.partition_point(|idx| *idx < *index);
                 }
                 remove_batch(&mut g.chunk_queue, &taken);
+                g.view_sent |= g.chunk_queue.is_empty();
                 remove_batch(&mut g.far_queue, &far);
             });
         }
@@ -4722,6 +4738,8 @@ impl Hub {
             g.far_retry = None;
             g.far_retry_deferred = false;
             requeue(&mut g.chunk_queue, &g.sent_chunks, (cx, cz), r);
+            // A smaller view may leave nothing to send.
+            g.view_sent |= g.chunk_queue.is_empty();
             if reach > r {
                 requeue_ring(&mut g.far_queue, &g.sent_chunks, (cx, cz), r, reach);
             } else {
@@ -7403,6 +7421,9 @@ impl Hub {
     /// floats. `Hub::collide`'s `stands` sees only a downward step of this move, which a
     /// still player does not send; support at the destination is the same fact.
     fn stands_on_solid_entity(&self, i: usize, at: [f64; 3], ctx: &TickCtx) -> bool {
+        if self.mod_box_supports(&self.guests[i], at) {
+            return true;
+        }
         let width = self.guests[i].dimensions().width;
         !ctx.entities.is_empty()
             && (ctx
@@ -8012,15 +8033,19 @@ impl Hub {
     /// The player's Tab list name as it is now, to this hub's players who list them, and with `far` to
     /// the other hubs'.
     fn send_display_name(&self, uuid: u128, name: &str, far: bool) {
-        let update = play::PlayerInfoUpdate {
+        let update = Self::list_name_update(uuid, self.tab_list_name(uuid, name));
+        self.update_tab_entries(&update, far);
+    }
+
+    fn list_name_update(uuid: u128, display_name: Option<Tag>) -> play::PlayerInfoUpdate {
+        play::PlayerInfoUpdate {
             actions: 0x20,
             entries: vec![play::PlayerInfo {
                 uuid,
-                display_name: Some(self.tab_list_name(uuid, name)),
+                display_name: Some(display_name),
                 ..Default::default()
             }],
-        };
-        self.update_tab_entries(&update, far);
+        }
     }
 
     /// `viewer_entity_spawn`: an `AddEntity` of `kind` (its registry id, `entity_type`) with entity id

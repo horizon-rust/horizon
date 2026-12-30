@@ -1921,7 +1921,10 @@ impl<'a> Game<'a> {
     /// then its general rows, each under its type's category. A general row is no `Mob`, so
     /// it is never persistent and adds to no player's local cap, as vanilla's own non-mob
     /// entities; a `Misc` one is skipped by the count itself.
-    pub(super) fn natural_counted(&self) -> Vec<Counted<'_>> {
+    pub(super) fn natural_counted<'pass>(
+        &'pass self,
+        catalog: &'pass crate::game::general::GeneralTypeCatalog,
+    ) -> Vec<Counted<'pass>> {
         let mobs = self.mobs.iter().map(|m| Counted {
             entity: &m.kind.id,
             category: Category::from_name(&m.kind.category),
@@ -1933,7 +1936,6 @@ impl<'a> Game<'a> {
             is_mob: true,
             persistent: m.persistent || horizon_client::mobs::ai::requires_custom_persistence(m),
         });
-        let catalog = crate::game::general::general_type_catalog();
         let general = self.resident_entities.general.rows.iter().map(|row| {
             use mod_api::MobCategory as M;
             let category = match crate::game::general::mob_category(catalog.category(row.type_slot))
@@ -2154,7 +2156,8 @@ impl<'a> Game<'a> {
                     Some(s) => s,
                     None => {
                         laps.lap("sn_level");
-                        let mut counted = self.natural_counted();
+                        let catalog = crate::game::general::general_type_catalog();
+                        let mut counted = self.natural_counted(&catalog);
                         if !self.streaming.compact_forced.is_empty() {
                             counted.retain(|e| loaders.player_counted(e));
                         }
@@ -2705,7 +2708,8 @@ mod tests {
                 game.mobs
                     .extend((0..71).map(|id| Mob::new(id, kind.clone(), at, 0.0)));
                 let level = game.natural_level();
-                let counted = game.natural_counted();
+                let catalog = crate::game::general::general_type_catalog();
+                let counted = game.natural_counted(&catalog);
                 let player = vec![SpawnPlayer {
                     position: [8.5, 64.0, 8.5],
                     spectator: false,
@@ -2909,6 +2913,56 @@ mod tests {
                 1,
                 "the weather bolt ticks in the same server tick it spawned"
             );
+        });
+    }
+
+    /// A chunk made in place of a saved one that did not read gets no animals of its own: the
+    /// saved ones are stored beside it, and a pack would join them on every visit.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stand_in_chunk_gets_no_generation_animals() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let root =
+                std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+            let terrain = VanillaTerrain::new(
+                horizon_client::vanillagen::TerrainResources {
+                    dir: &root.join("worldgen"),
+                    data: Some(&game.pack.data_changes),
+                    registry: game.pack.assets.registry,
+                    biomes: &game.res.core.biomes,
+                    item_data: &game.res.core.item_data,
+                },
+                42,
+            )
+            .unwrap();
+            game.end.set_locator(Some(Arc::new(terrain)));
+            let registry = game.pack.assets.registry;
+            let grass = registry.default_state("minecraft:grass_block").unwrap().0;
+            let plains = u32::from(game.res.biomes().id("minecraft:plains"));
+            game.install_live_features();
+            let mut animals = |stand_in: bool| {
+                for key in (0..64).map(|i| (i % 8, i / 8)) {
+                    let mut chunk = Chunk::empty(key.0, key.1);
+                    for (x, z) in (0..256).map(|i| (i % 16, i / 16)) {
+                        chunk.set(x, 63, z, grass);
+                    }
+                    for section in &mut chunk.sections {
+                        let section = Arc::make_mut(section);
+                        section.light = horizon_client::chunk::Light::Uniform(0xf0);
+                        for i in 0..64 {
+                            section.biomes.set(i, plains);
+                        }
+                    }
+                    (chunk.lit, chunk.fresh, chunk.stand_in) = (true, true, stand_in);
+                    game.world.chunks.insert(key, Arc::new(chunk));
+                }
+                let before = game.mobs.len();
+                game.spawn_fresh_chunks();
+                assert!(!game.world.chunks.has_fresh());
+                game.mobs.len() - before
+            };
+            assert_eq!(animals(true), 0);
+            assert_ne!(animals(false), 0);
         });
     }
 
