@@ -371,12 +371,10 @@ impl Launcher {
                         .flex_none()
                         .child(c.hint),
                 );
-            rows = rows.child(crate::a11y::control(
-                format!("palette-row-{i}"),
-                row,
-                gpui::Role::ListItem,
-                name,
-            ));
+            rows = rows.child(
+                crate::a11y::control(format!("palette-row-{i}"), row, gpui::Role::ListItem, name)
+                    .aria_selected(i == index),
+            );
         }
         if empty {
             rows = rows.child(
