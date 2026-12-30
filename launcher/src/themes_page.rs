@@ -459,7 +459,7 @@ impl Launcher {
         let base = crate::a11y::slider(
             SharedString::from(format!("look-slider-{knob:?}")),
             base,
-            shown,
+            shown.clone(),
         )
         .a11y_name(tr(title));
         let track = base
