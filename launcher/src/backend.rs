@@ -2047,8 +2047,14 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
     if crate::native_mods::is_native(tag) || copying {
         return None;
     }
-    if to.join(RESOURCES_MANIFEST).exists() {
-        return None;
+    // A repair can leave a nonempty target without a manifest. We cannot
+    // publish over it, so don't stage a full copy for each possible donor.
+    match fs::read_dir(&to) {
+        Ok(mut entries) => {
+            entries.next().is_none().then_some(())?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
     for other in installed_in(versions).into_iter().filter(|t| t != tag) {
         let source = versions.join(&other);
@@ -2056,6 +2062,14 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             continue;
         }
         let from = resources_at(&source);
+        // Copied while no install swaps `other`'s folder (`version_lock`); skipped while one does.
+        let Some(_copying) = installation::try_version_lock_in(versions, &other) else {
+            continue;
+        };
+        // A donor must stay complete from validation through publication.
+        let Some(_preparing) = try_preparation_locks(&source, &from) else {
+            continue;
+        };
         let Some(manifest) = read_json(&from.join(RESOURCES_MANIFEST)) else {
             continue;
         };
@@ -2066,10 +2080,6 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         if !prepared_at(&from) || has_cut_off_report(&from) {
             continue;
         }
-        // Copied while no install swaps `other`'s folder (`version_lock`); skipped while one does.
-        let Some(_copying) = installation::try_version_lock_in(versions, &other) else {
-            continue;
-        };
         // Copied beside it and renamed when complete: an interrupted copy is never "prepared".
         // The name is this call's own, as the window's start and an install can both copy.
         static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -2134,7 +2144,7 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             if to.join(RESOURCES_MANIFEST).exists() {
                 return Ok(false); // Prepared meanwhile, by another copy or the player.
             }
-            // The copy too: a preparation may have been writing the donor's meanwhile.
+            // Check the staged reports before publishing them too.
             if has_cut_off_report(&partial) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
@@ -9438,6 +9448,10 @@ pub fn {f}("
         let swapping = version_lock_in(&versions, "v2026.10.13", true).unwrap();
         assert_eq!(reuse_prepared(&versions, "v2026.10.13.1"), None);
         drop(swapping);
+        let donor = versions.join("v2026.10.13");
+        let held = try_preparation_locks(&donor, &resources_at(&donor)).unwrap();
+        assert_eq!(reuse_prepared(&versions, "v2026.10.13.1"), None);
+        drop(held);
         let repairing = resources_at(&versions.join("v2026.10.13.1")).join(prepare::PREPARING);
         fs::create_dir_all(repairing.parent().unwrap()).unwrap();
         fs::write(&repairing, b"").unwrap();

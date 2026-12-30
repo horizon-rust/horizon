@@ -45,9 +45,12 @@ fn begin(resources: &Path, owner: &[u8]) -> Result<(), String> {
     use std::io::Write;
     discard_data_file(resources)?;
     let path = resources.join(PREPARING);
-    remove(&path)?;
-    std::fs::File::create_new(&path)
+    // Keep an interrupted job's marker in place until its replacement is complete.
+    let staged = resources.join("horizon-data.bin.preparing.tmp");
+    remove(&staged)?;
+    std::fs::File::create_new(&staged)
         .and_then(|mut file| file.write_all(owner))
+        .and_then(|()| std::fs::rename(&staged, &path))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
