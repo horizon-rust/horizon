@@ -3208,7 +3208,10 @@ impl Game<'_> {
         }
         self.lead_killers
             .retain(|id, (_, dim)| *dim != self.dim || alive.contains(id));
-        self.portals.entities.retain(|id, _| alive.contains(id));
+        self.portals
+            .level
+            .entities
+            .retain(|id, _| alive.contains(id));
     }
 
     /// A loaded projectile's `Owner`: living hit credit and vehicle collision identity.
