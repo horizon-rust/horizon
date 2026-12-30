@@ -3767,6 +3767,53 @@ fn completing_an_undrawn_subtree_marks_no_descendants() {
     assert!(!lod.active.contains(&parent));
 }
 
+/// A larger render distance moves the seam out over tiles already drawn (#31925): the
+/// ground there stays until the finer tiles are in, not a ring of nothing.
+#[test]
+fn a_grown_render_distance_keeps_drawn_tiles_until_their_children_are_meshed() {
+    let column = (20, 0);
+    let sample = || vec![Column::default(); CELLS * CELLS];
+    let accept = |lod: &mut Lod, key| {
+        let version = lod.mesh_version[&key];
+        lod.accept_mesh(key, version, SectionMesh::default(), false, &mut Vec::new());
+    };
+    // The tile over `column` at render distance 12, `drawn` or only sampled, once the
+    // distance is 24.
+    let grown = |drawn: bool| {
+        let mut lod = Lod::scheduler_for_test();
+        lod.update([0., 100., 0.], 12, 64, None, None);
+        let tile = lod.plan.planned_leaf(column).unwrap();
+        assert!(tile.level > 0);
+        lod.finish_sample(tile, sample());
+        if drawn {
+            accept(&mut lod, tile);
+        }
+        lod.update([0., 100., 0.], 24, 64, None, None);
+        assert!(lod.plan.split.contains(&tile) && !lod.plan.stands_in(tile));
+        (lod, tile)
+    };
+    let (mut lod, tile) = grown(true);
+    assert!(lod.active.contains(&tile), "dropped before its children");
+    assert!(lod.removed().is_empty());
+    let children = tile.children();
+    assert!(children.iter().all(|key| !lod.plan.split.contains(key)));
+    for child in children {
+        assert!(lod.active.contains(&tile), "dropped with a child missing");
+        lod.finish_sample(child, sample());
+    }
+    assert!(!lod.active.contains(&tile), "its children are all in");
+    for child in children {
+        lod.release_removed();
+        assert!(lod.removed().is_empty(), "released before {child:?}'s mesh");
+        accept(&mut lod, child);
+    }
+    lod.release_removed();
+    assert_eq!(lod.removed(), [tile]);
+    // One not drawn yet still waits for its children: no broad boxes at the seam.
+    let (lod, tile) = grown(false);
+    assert!(!lod.active.contains(&tile));
+}
+
 #[test]
 fn seam_keeps_drawn_children_until_the_unsampled_parent_is_meshed() {
     let mut lod = Lod::scheduler_for_test();

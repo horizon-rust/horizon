@@ -184,7 +184,7 @@ impl Lod {
         let present = self.ready.contains_key(&key);
         // Covered level-0 stand-ins complete their parent but are never drawn.
         let ready = present && !(key.level == 0 && self.covered.contains(&(key.x, key.z)));
-        // Mirrors `Plan::select`: a ready split tile away from the seam is a
+        // As `Plan::select`: a ready split tile away from the seam is a
         // complete stand-in even while its children are still incomplete,
         // so no second fallback is drawn above it.
         let (complete, active) = if self.plan.split.contains(&key) {
@@ -192,7 +192,11 @@ impl Lod {
                 !self.plan.nodes.contains(&child)
                     || self.complete.get(&child).copied().unwrap_or(false)
             });
-            let ready = ready && self.plan.stands_in(key);
+            // At the seam only one already drawn does: a larger render distance splits the
+            // tiles past the old edge, and dropped at once they left a ring of nothing there
+            // until their children were in (#31925). Not one of cells wider than a chunk.
+            let drawn = key.level <= RETURN_FINE_LEVEL && self.shown_version.contains_key(&key);
+            let ready = ready && (drawn || self.plan.stands_in(key));
             (children || ready, ready && !children)
         } else {
             (present, ready)

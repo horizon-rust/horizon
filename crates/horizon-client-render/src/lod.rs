@@ -304,7 +304,7 @@ impl Lod {
             kinds: std::sync::OnceLock::new(),
             wake: Condvar::new(),
             mesh_wake: Condvar::new(),
-            stop: AtomicBool::new(false),
+            stop: Arc::default(),
             approximate: AtomicBool::new(false),
             biome_blend: Default::default(),
             looks: Default::default(),
@@ -430,6 +430,7 @@ impl Lod {
                         horizon_threads::far_terrain_current();
                         let mut behind = true;
                         let mut sampler = source.sampler();
+                        sampler.set_stop(&worker.stop);
                         let count = sampler_threads;
                         let mut sampling = Vec::new();
                         for _ in 0..count {
@@ -488,6 +489,10 @@ impl Lod {
                         let mut asked = 0;
                         'work: loop {
                             for (key, columns) in sampler.drain_details() {
+                                // A batch takes long to reduce, and `Lod`'s drop waits for it.
+                                if worker.stop.load(Ordering::Relaxed) {
+                                    break 'work;
+                                }
                                 if tx
                                     .send(Done::Detail(
                                         key,

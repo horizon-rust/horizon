@@ -483,7 +483,8 @@ pub(super) struct Shared {
     pub(super) kinds: std::sync::OnceLock<Vec<u8>>,
     pub(super) wake: Condvar,
     pub(super) mesh_wake: Condvar,
-    pub(super) stop: AtomicBool,
+    /// The far terrain is going away. The samplers hold it too (`LodSampler::set_stop`).
+    pub(super) stop: Arc<AtomicBool>,
     /// Reduced far detail: samplers approximate wide cells.
     pub(super) approximate: AtomicBool,
     /// The near view's biome blend radius in blocks.
