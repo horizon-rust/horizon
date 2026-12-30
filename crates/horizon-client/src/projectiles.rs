@@ -2619,6 +2619,7 @@ impl Projectile {
     pub fn kind_item(&self) -> Option<&'static str> {
         Some(match &self.kind {
             ProjectileKind::Snowball => "minecraft:snowball",
+            ProjectileKind::IceBall => "minecraft:ice_ball",
             ProjectileKind::Egg => "minecraft:egg",
             ProjectileKind::EnderPearl => "minecraft:ender_pearl",
             ProjectileKind::SmallFireball | ProjectileKind::LargeFireball { .. } => {

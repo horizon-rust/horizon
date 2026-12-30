@@ -365,6 +365,12 @@ impl Game<'_> {
     ) {
         let angles = self.display_camera_angles();
         let scale = self.view_scale();
+        // Asked while the displays are still in place, for a mod that reads them.
+        let looks = if Self::item_looks_change() {
+            self.display_item_looks(camera, partial, scale)
+        } else {
+            Default::default()
+        };
         let mut displays = std::mem::take(&mut self.text_displays);
         let renderer = &self.pack.item_renderer;
         let mut items =
@@ -467,7 +473,9 @@ impl Game<'_> {
                     let pose = matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI);
                     let item_start = out.len();
                     self.mark_material(item_start, &stack.item, EntityKind::Item);
-                    let drawn = self.drawn_stack(stack);
+                    let drawn = looks
+                        .get(id)
+                        .map_or_else(|| self.drawn_stack(stack), std::borrow::Cow::Borrowed);
                     if let Some((model, hdr)) = self.static_item_for_draw(&drawn, context) {
                         let mut sink = self.item_world_sink(hdr, light, lights, out);
                         items.submit(model, &self.item_host(), pose, &mut sink);
@@ -524,6 +532,30 @@ impl Game<'_> {
             }
         }
         replaced
+    }
+    /// What the mods' item looks answer for the item displays on screen.
+    fn display_item_looks(
+        &self,
+        camera: glam::DVec3,
+        partial: f64,
+        scale: f64,
+    ) -> std::collections::HashMap<i32, horizon_client::items::ItemStack> {
+        let mut looks = std::collections::HashMap::new();
+        for (&id, display) in &self.text_displays {
+            let Some(stack) = display
+                .item
+                .as_ref()
+                .filter(|_| display.shows == Shows::Item)
+            else {
+                continue;
+            };
+            let position = display.previous.lerp(display.position, partial);
+            let sight = self.display_sight(camera, position, &display.data, scale);
+            if sight.is_some_and(|s| s.camera) {
+                looks.insert(id, self.drawn_stack(stack).into_owned());
+            }
+        }
+        looks
     }
     /// `TextDisplayRenderer.submitInner` uses zero for the text outline color.
     pub(super) fn text_display_geometry(

@@ -600,13 +600,24 @@ impl Game<'_> {
         hand: CitHand,
     ) -> ItemRenderState {
         let drawn = self.drawn_stack(stack);
-        if let Some((cached, (hdr_tier, hdr_light))) = self.static_item_for_draw(&drawn, display) {
+        self.resolve_drawn_item(&drawn, display, owner, seed, hand)
+    }
+    /// [`Self::resolve_item_in_hand`] of a stack [`Self::drawn_stack`] has answered.
+    pub(super) fn resolve_drawn_item(
+        &self,
+        drawn: &ItemStack,
+        display: DisplayContext,
+        owner: Option<&OwnerState>,
+        seed: i32,
+        hand: CitHand,
+    ) -> ItemRenderState {
+        if let Some((cached, (hdr_tier, hdr_light))) = self.static_item_for_draw(drawn, display) {
             let mut state = cached.state.clone();
             state.hdr_tier = hdr_tier;
             state.hdr_light = hdr_light;
             return state;
         }
-        self.resolve_drawn_into(&drawn, display, owner, seed, hand, Vec::new())
+        self.resolve_drawn_into(drawn, display, owner, seed, hand, Vec::new())
     }
     /// Full uncached item resolution (never touches `static_cache`, safe to call while holding a
     /// [`item_render::StaticDisplayCache`] guard), reusing the allocation of `layers`.
