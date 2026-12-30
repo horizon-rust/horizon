@@ -341,11 +341,7 @@ impl LevelAlias {
         velocity: [f64; 3],
         image: (i32, i32),
     ) -> [f64; 3] {
-        self.topology.stored_velocity_for(
-            pos,
-            velocity,
-            crate::position::ChunkPos::new(image.0, image.1),
-        )
+        self.topology.stored_velocity_for(pos, velocity, image)
     }
 
     /// Map a stored entity velocity into a requested logical image.
@@ -356,11 +352,7 @@ impl LevelAlias {
         velocity: [f64; 3],
         image: (i32, i32),
     ) -> [f64; 3] {
-        self.topology.logical_velocity_for(
-            pos,
-            velocity,
-            crate::position::ChunkPos::new(image.0, image.1),
-        )
+        self.topology.logical_velocity_for(pos, velocity, image)
     }
 
     /// Transform a block state from logical to stored orientation for an image.
