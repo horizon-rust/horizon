@@ -408,6 +408,105 @@ fn pid_alive(_pid: u32) -> bool {
     false
 }
 
+/// A token identifying one process generation, recorded beside a registry pid
+/// and re-checked on read: pids are reused after a process exits, so liveness
+/// alone would let an unrelated later process pose as a registered launcher
+/// and block Single window for as long as it lives.
+#[cfg(windows)]
+fn process_generation(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut creation = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut exit_time = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut kernel_time = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut user_time = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let ok = GetProcessTimes(
+            handle,
+            &mut creation,
+            &mut exit_time,
+            &mut kernel_time,
+            &mut user_time,
+        ) != 0;
+        CloseHandle(handle);
+        ok.then(|| format!("{}:{}", creation.dwHighDateTime, creation.dwLowDateTime))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_generation(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // After the comm in parens, fields resume at state (field 3); starttime is
+    // field 22, the 20th field after the closing paren.
+    stat.rsplit(')')
+        .next()?
+        .split_whitespace()
+        .nth(19)
+        .map(str::to_string)
+}
+
+#[cfg(target_os = "macos")]
+fn process_generation(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+#[cfg(not(any(windows, unix)))]
+fn process_generation(_pid: u32) -> Option<String> {
+    None
+}
+
+/// One registry line: a pid and the generation token recorded for it at
+/// registration (`pid|generation`; a bare pid is a pre-generation entry and
+/// never validates).
+fn registry_entry(line: &str) -> Option<(u32, Option<String>)> {
+    let line = line.trim();
+    let (pid_text, generation) = match line.split_once('|') {
+        Some((pid_text, generation)) if !generation.trim().is_empty() => {
+            (pid_text, Some(generation.trim().to_string()))
+        }
+        _ => (line, None),
+    };
+    let pid: u32 = pid_text.trim().parse().ok()?;
+    Some((pid, generation))
+}
+
+/// Whether a registry entry still identifies the launcher process it was
+/// written for: alive, and the same generation as when it registered.
+fn registered_pid_is_live(pid: u32, generation: Option<&str>) -> bool {
+    if !pid_alive(pid) {
+        return false;
+    }
+    match (generation, process_generation(pid).as_deref()) {
+        (Some(saved), Some(current)) => saved == current,
+        _ => false,
+    }
+}
+
 /// The first other live launcher window a previous launch registered in
 /// `registry` (oldest first), if any. Registration closes the watcher's poll
 /// gap: a launch between the holder exiting and a survivor's next poll still
@@ -418,32 +517,41 @@ fn other_live_launcher_pid(registry: &std::path::Path) -> Option<u32> {
         .ok()?
         .lines()
         .find_map(|line| {
-            let pid: u32 = line.trim().parse().ok()?;
-            (pid != ours && pid_alive(pid)).then_some(pid)
+            let (pid, generation) = registry_entry(line)?;
+            (pid != ours && registered_pid_is_live(pid, generation.as_deref())).then_some(pid)
         })
 }
 
-/// Records this window's pid in `registry`, pruning dead windows. Written on
-/// every desktop launch that opens a window, whichever path led here.
+/// Records this window's pid and generation in `registry`, pruning entries
+/// that no longer identify a live launcher. Written on every desktop launch
+/// that opens a window, whichever path led here.
 fn register_launcher_pid(registry: &std::path::Path) {
     let ours = std::process::id();
-    let mut pids: Vec<u32> = std::fs::read_to_string(registry)
+    let mut lines: Vec<String> = std::fs::read_to_string(registry)
         .map(|text| {
             text.lines()
-                .filter_map(|line| line.trim().parse::<u32>().ok())
-                .filter(|pid| *pid != ours && pid_alive(*pid))
+                .filter_map(registry_entry)
+                .filter(|(pid, generation)| {
+                    *pid != ours && registered_pid_is_live(*pid, generation.as_deref())
+                })
+                .map(|(pid, generation)| match generation {
+                    Some(generation) => format!("{pid}|{generation}"),
+                    None => pid.to_string(),
+                })
                 .collect()
         })
         .unwrap_or_default();
-    if !pids.contains(&ours) {
-        pids.push(ours);
-    }
-    let text = pids
+    let own = match process_generation(ours) {
+        Some(generation) => format!("{ours}|{generation}"),
+        None => ours.to_string(),
+    };
+    if !lines
         .iter()
-        .map(|pid| pid.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let _ = std::fs::write(registry, text);
+        .any(|line| registry_entry(line).is_some_and(|(pid, _)| pid == ours))
+    {
+        lines.push(own);
+    }
+    let _ = std::fs::write(registry, lines.join("\n"));
 }
 
 /// Keeps a window that opened without the lock (Allow, or an accepted Ask first)
