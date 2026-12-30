@@ -443,6 +443,10 @@ impl Hooks for ContainerHelper {
 }
 ```
 
+`MenuClick::Clone` is refused outside creative mode. Server menus often read a middle click as a
+third button, so `menu.middle_click(host, slot)` sends one in any game mode. Outside creative no
+stack changes, here or on a vanilla server.
+
 For a move plan, submit `Pickup` with `MouseButton::Left` or `Right`, `QuickMove` for
 Shift-click, or `PickupAll` to collect matching stacks onto a stack already carried (the
 ordinary double-click action). `Drag` submits a complete quick-craft gesture. These are the

@@ -48,6 +48,42 @@ impl Game<'_> {
         self.remote_menu_ops(&ops)
     }
 
+    /// `AbstractContainerScreen.slotClicked` with `ContainerInput.CLONE` and button 2,
+    /// whatever the game mode: the menu itself decides what a clone does.
+    pub(super) fn menu_middle_click(
+        &mut self,
+        menu: MenuRef,
+        slot: usize,
+    ) -> Result<(), mod_api::MenuMiddleClickError> {
+        use mod_api::MenuMiddleClickError as Refused;
+        if self.is_logical_server() || self.remote.is_none() {
+            return Err(Refused::NotClient);
+        }
+        if self.screen == super::Screen::Creative {
+            return Err(Refused::CreativeScreen);
+        }
+        if self.spectator() {
+            return Err(Refused::Spectator);
+        }
+        let open = self.menu_screen_present()
+            || (self.screen == super::Screen::Playing && menu.fields().window == 0);
+        let name = self
+            .native_client_menu_name(menu)
+            .filter(|_| open)
+            .ok_or(Refused::NotOpen)?;
+        let internal = i32::try_from(slot)
+            .ok()
+            .filter(|_| i16::try_from(slot).is_ok())
+            .and_then(|slot| Self::inventory_screen_slot(name, slot))
+            .filter(|slot| !Self::is_inventory_extra_slot(*slot))
+            .ok_or(Refused::NoSuchSlot)?;
+        if self.remote_menu_ops(&[(Some(internal), 2, Input::Clone)]) {
+            Ok(())
+        } else {
+            Err(Refused::NoSuchSlot)
+        }
+    }
+
     /// Close the local player's open container screen as Escape does
     /// (`AbstractContainerScreen.onClose`, `LocalPlayer.closeContainer`): the
     /// server is told (`ContainerClose`) and the screen goes. Refuses stale
