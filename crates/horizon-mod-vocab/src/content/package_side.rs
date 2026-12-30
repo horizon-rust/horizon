@@ -20,6 +20,7 @@ pub enum Side {
     /// join, so a server without it (or with another version) still accepts the player. It is
     /// refused at load by name when it carries registry content, vanilla block shapes or a
     /// required payload in either direction; client-side hooks and parts are allowed.
+    #[wire(since = 9)]
     #[serde(rename = "both_optional")]
     BothOptional,
 }

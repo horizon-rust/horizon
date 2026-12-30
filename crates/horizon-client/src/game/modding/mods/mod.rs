@@ -4109,18 +4109,14 @@ mod server_side_tests {
     #[test]
     fn a_both_optional_mod_stays_out_of_the_join_list_in_every_direction() {
         use horizon_protocol::mod_list::{self, compare, encode};
-        let optional = super::announced_entry("jade", "0.1.4", Side::BothOptional);
-        assert_eq!(optional.side, mod_list::Side::Client);
-        assert!(
-            mod_list::decode(&encode(&[optional.clone()]))
-                .unwrap()
-                .is_empty()
-        );
-        assert!(compare(&[optional.clone()], &[]).is_empty());
-        assert!(compare(&[], &[optional.clone()]).is_empty());
+        let optional = [super::announced_entry("jade", "0.1.4", Side::BothOptional)];
+        assert_eq!(optional[0].side, mod_list::Side::Client);
+        assert!(mod_list::decode(&encode(&optional)).unwrap().is_empty());
+        assert!(compare(&optional, &[]).is_empty());
+        assert!(compare(&[], &optional).is_empty());
         assert!(
             compare(
-                &[optional.clone()],
+                &optional,
                 &[super::announced_entry("jade", "0.2.0", Side::BothOptional)]
             )
             .is_empty()
