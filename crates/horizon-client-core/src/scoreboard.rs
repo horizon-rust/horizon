@@ -6,8 +6,9 @@ use crate::{
     fastutil_order::{HashSetOrder, OpenOrder},
     registries::Registries,
     text::{self, Style, Text},
+    uuid::{uuid_from_text, uuid_text},
 };
-use horizon_core::nbt::Tag;
+use horizon_core::{fast_hash::FxHashSet, nbt::Tag};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -1027,6 +1028,9 @@ pub struct Scoreboard {
     /// Team name to its index in `teams`; rebuilt whenever `teams` is reordered.
     team_index: HashMap<String, usize>,
     team_of: BTreeMap<String, String>,
+    /// The keys of `team_of` that are an entity's UUID text, so the entities on a team are
+    /// found without reading every member.
+    uuids_on_teams: FxHashSet<[i32; 4]>,
 }
 impl Default for Scoreboard {
     fn default() -> Self {
@@ -1041,8 +1045,13 @@ impl Default for Scoreboard {
             team_order: OpenOrder::default(),
             team_index: HashMap::new(),
             team_of: BTreeMap::new(),
+            uuids_on_teams: FxHashSet::default(),
         }
     }
+}
+/// The UUID whose text (as an entity's scoreboard name is written) `holder` is.
+fn holder_uuid(holder: &str) -> Option<[i32; 4]> {
+    uuid_from_text(holder).filter(|u| uuid_text(*u) == holder)
 }
 fn ranked<T>(items: &mut [T], order: &OpenOrder, name: impl Fn(&T) -> &str) {
     // A hash map, not a tree: this runs per peer add, and a board built from
@@ -1099,6 +1108,8 @@ impl Scoreboard {
             .saturating_add(self.team_of.iter().fold(0usize, |sum, (player, team)| {
                 sum.saturating_add(player.len().saturating_add(team.len()).saturating_add(32))
             }))
+            // A hash set keeps up to two slots per entry, of 16 bytes and a tag.
+            .saturating_add(self.uuids_on_teams.len().saturating_mul(34))
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -1336,6 +1347,19 @@ impl Scoreboard {
         self.team_of.keys().map(String::as_str)
     }
 
+    /// Whether the entity with this UUID is on a team by its own name.
+    pub fn uuid_on_team(&self, uuid: &[i32; 4]) -> bool {
+        self.uuids_on_teams.contains(uuid)
+    }
+    /// Drops the membership of `player`, giving the name of the team it was on.
+    fn leave_team(&mut self, player: &str) -> Option<String> {
+        let team = self.team_of.remove(player)?;
+        if let Some(uuid) = holder_uuid(player) {
+            self.uuids_on_teams.remove(&uuid);
+        }
+        Some(team)
+    }
+
     // teams
     pub fn team(&self, name: &str) -> Option<&Team> {
         self.team_index.get(name).and_then(|&i| self.teams.get(i))
@@ -1394,7 +1418,7 @@ impl Scoreboard {
         };
         let team = self.teams.remove(at);
         for p in team.players.iter() {
-            self.team_of.remove(p);
+            self.leave_team(p);
         }
         self.team_order.remove(name);
         self.reorder_teams();
@@ -1413,11 +1437,12 @@ impl Scoreboard {
         }
         self.remove_from_team(player);
         self.team_of.insert(player.to_owned(), team.to_owned());
+        self.uuids_on_teams.extend(holder_uuid(player));
         self.team_mut(team)
             .is_some_and(|t| t.players.insert(player))
     }
     pub fn remove_from_team(&mut self, player: &str) -> bool {
-        let Some(team) = self.team_of.remove(player) else {
+        let Some(team) = self.leave_team(player) else {
             return false;
         };
         if let Some(t) = self.team_mut(&team) {
@@ -1814,6 +1839,31 @@ mod tests {
         assert!(team.players.is_empty());
         assert!(team.players.retained_bytes() > 0);
         assert!(sb.state_bytes() >= team.players.retained_bytes());
+    }
+
+    #[test]
+    fn uuid_members_follow_joins_moves_and_removed_teams() {
+        const PIG: &str = "00000001-0002-0003-0004-000500000006";
+        const COW: &str = "ffffffff-0002-0003-0004-000500000006";
+        let (pig, cow) = (
+            [1, 0x0002_0003, 0x0004_0005, 6],
+            [-1, 0x0002_0003, 0x0004_0005, 6],
+        );
+        let mut sb = Scoreboard::default();
+        sb.add_team("a");
+        sb.add_team("b");
+        sb.add_to_team(PIG, "a");
+        sb.add_to_team(&COW.to_uppercase(), "a");
+        assert!(sb.uuid_on_team(&pig));
+        assert!(!sb.uuid_on_team(&cow), "an entity's name is lower case");
+        sb.add_to_team(COW, "a");
+        sb.add_to_team(PIG, "b");
+        sb.remove_from_team(&COW.to_uppercase());
+        assert!(sb.uuid_on_team(&pig) && sb.uuid_on_team(&cow));
+        sb.remove_team("a");
+        assert!(sb.uuid_on_team(&pig) && !sb.uuid_on_team(&cow));
+        sb.remove_from_team(PIG);
+        assert!(!sb.uuid_on_team(&pig));
     }
 
     #[test]
