@@ -16,7 +16,8 @@ When a mod needs extra registry packages or needs to turn on disabled mods, the 
 before installing that mod. Review the list and repeat the command with one
 `--approve-dependency ID@VERSION:SHA256` per download and `--approve-dependency ID@VERSION:enable`
 per disabled mod. Copy each option as printed, including any percent escapes in its version.
-For updates, specify the GitHub mod ID. If the plan changes, review it again.
+Bulk updates continue with other mods and report failures at the end. To approve an update,
+specify the GitHub mod ID. If the plan changes, review it again.
 Native build consent is separate.
 
 ## Choose a source

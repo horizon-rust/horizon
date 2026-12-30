@@ -642,8 +642,7 @@ enum ModsCmd {
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
-        /// Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each
-        #[arg(long)]
+        #[arg(long, help = tr("Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each"))]
         approve_dependency: Vec<String>,
         /// Allow native code for this install (remembered; revoke in Settings, Storage)
         #[arg(long)]
@@ -660,8 +659,7 @@ enum ModsCmd {
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
-        /// Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID
-        #[arg(long, requires = "id", conflicts_with = "check")]
+        #[arg(long, requires = "id", conflicts_with = "check", help = tr("Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID"))]
         approve_dependency: Vec<String>,
         /// Allow native code for this install (remembered; revoke in Settings, Storage)
         #[arg(long)]
@@ -3109,8 +3107,15 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     None => "No native mod was installed from GitHub: horizon-launcher mods add-github <url>".into(),
                 });
             }
+            let mut failed = Vec::new();
             for o in origins {
-                let latest = github_mods::resolve(&o.follows(), &github_mods::api)?;
+                let latest = match github_mods::resolve(&o.follows(), &github_mods::api) {
+                    Ok(latest) => latest,
+                    Err(error) => {
+                        failed.push(format!("{}: {error}", o.id));
+                        continue;
+                    }
+                };
                 if !github_mods::is_update(&o, &latest) {
                     println!("{} {}: up to date ({}).", o.id, o.version, o.label());
                     continue;
@@ -3123,7 +3128,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     )
                 );
                 if !check {
-                    github_native(
+                    if let Err(error) = github_native(
                         &home,
                         false,
                         &latest,
@@ -3131,8 +3136,13 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                         false,
                         trust_native_code,
                         &approve_dependency,
-                    )?;
+                    ) {
+                        failed.push(format!("{}: {error}", o.id));
+                    }
                 }
+            }
+            if !failed.is_empty() {
+                return Err(failed.join("\n"));
             }
         }
         ModsCmd::Remove { project, .. }

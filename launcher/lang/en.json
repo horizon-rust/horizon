@@ -1,4 +1,6 @@
 {
+  "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each": "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each",
+  "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID": "Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID",
   "No additional mods are required. Remove the --approve-dependency options.": "No additional mods are required. Remove the --approve-dependency options.",
   "Review the required mods and repeat with the listed --approve-dependency options. For update-github, specify one mod ID.": "Review the required mods and repeat with the listed --approve-dependency options. For update-github, specify one mod ID.",
   "This build may be older than the one you were playing.": "This build may be older than the one you were playing.",
