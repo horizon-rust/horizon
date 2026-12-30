@@ -8,7 +8,7 @@ use crate::game::{
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use mod_api::{
     ClientHost, Flow, Hooks, ModEntry, ScreenInitPostEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenMouseScrolledPreEvent, ScreenPointerMotionEvent, ScreenRenderPostEvent,
 };
 use std::sync::{Arc, Mutex};
 use winit::{
@@ -269,6 +269,13 @@ impl Hooks for Keeper {
             self.0.lock().unwrap().push(format!("drawn {x} {y}"));
         }
     }
+
+    fn screen_pointer_motion(&self, _: &dyn ClientHost, event: &mut ScreenPointerMotionEvent<'_>) {
+        if event.screen.menu.is_some() {
+            let [x, y] = event.screen.mouse;
+            self.0.lock().unwrap().push(format!("moved {x} {y}"));
+        }
+    }
 }
 
 /// Every menu the server opens is a new screen with its own `screen_init_post`, also one of the
@@ -338,6 +345,7 @@ fn a_reopened_menu_is_first_drawn_with_the_pointer_where_a_mod_put_it() {
             }
             // The frame's end put the pointer back: the move is made by the next event.
             assert_eq!(game.screen_mouse()[0].round(), 2.0);
+            seen.lock().unwrap().clear();
             send(
                 game,
                 WindowEvent::ModifiersChanged(winit::event::Modifiers::from(
@@ -345,6 +353,7 @@ fn a_reopened_menu_is_first_drawn_with_the_pointer_where_a_mod_put_it() {
                 )),
             );
             assert_eq!(game.screen_mouse(), [70.0, 45.0]);
+            assert_eq!(*seen.lock().unwrap(), ["moved 70 45"]);
         });
     });
 }
