@@ -55,7 +55,7 @@ fn layer_environments(waiting: &[Unlayered<'_>]) -> Vec<std::result::Result<Envi
 }
 
 /// `here` on this thread with `beside` on a helper, or `beside` first on this one when there is
-/// no thread to spare.
+/// no thread to spare or the helper does not start.
 fn run_beside<A: Send, B>(
     threads: usize,
     beside: impl FnOnce() -> A + Send,
@@ -64,16 +64,28 @@ fn run_beside<A: Send, B>(
     if threads <= 1 {
         return (beside(), here());
     }
-    std::thread::scope(|scope| {
-        let beside = horizon_guest_stack::builder()
-            .spawn_scoped(scope, beside)
-            .expect("world table thread");
-        let here = here();
-        let beside = beside
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        (beside, here)
-    })
+    // A failed spawn drops its closure, so the work stays here for whichever thread takes it.
+    let beside = std::sync::Mutex::new(Some(beside));
+    let run = || {
+        let work = beside
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .expect("world table work runs once");
+        work()
+    };
+    std::thread::scope(
+        |scope| match horizon_guest_stack::builder().spawn_scoped(scope, run) {
+            Ok(helper) => {
+                let here = here();
+                let beside = helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                (beside, here)
+            }
+            Err(_) => (run(), here()),
+        },
+    )
 }
 
 /// The movement and climbing tables of `items`' block tags.
