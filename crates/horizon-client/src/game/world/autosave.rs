@@ -607,6 +607,27 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_blocked_sequence_file_does_not_skip_the_level_and_players() {
+        use horizon_core::random::RandomSource;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        visibility_unwind_tests::with_save_game(root, |game| {
+            let blocked = root.join("data/minecraft/random_sequences.dat_new");
+            std::fs::create_dir_all(&blocked).unwrap();
+            game.rand_sequences.get("minecraft:test", 42).next_long();
+            assert!(game.save_game().is_err());
+            assert!(root.join("level.dat").is_file());
+            assert!(horizon_client::lan::playerdata::path(root, 12).is_file());
+
+            std::fs::remove_dir(blocked).unwrap();
+            game.save_game().unwrap();
+            let saved = trading::read_random_sequences(root);
+            assert_eq!(saved.to_nbt(), game.rand_sequences.to_nbt());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn a_failed_new_save_supersedes_a_pending_autosave_announcement() {
         use horizon_client::join_seq::visibility::{PassLease, PassOwner};
         let dir = tempfile::tempdir().unwrap();

@@ -94,16 +94,3 @@ fn a_new_world_writes_its_first_save() {
     assert!(read_random_sequences(&root).ids().is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
-
-#[test]
-fn a_failed_sequence_write_is_retried_without_another_draw() {
-    let root = tempfile::tempdir().unwrap();
-    let mut level = RandomSequences::default();
-    draw(&mut level);
-    let blocked = root.path().join("data");
-    std::fs::write(&blocked, []).unwrap();
-    assert!(write_random_sequences(root.path(), &mut level).is_err());
-    std::fs::remove_file(blocked).unwrap();
-    write_random_sequences(root.path(), &mut level).unwrap();
-    assert_eq!(read_random_sequences(root.path()).to_nbt(), level.to_nbt());
-}
