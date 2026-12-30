@@ -64,6 +64,7 @@ impl From<&Kinetic> for UseTiming {
             damage_conditions: Some(UseDuration {
                 max_duration_ticks: k.damage.max_duration_ticks,
             }),
+            forward_movement: k.forward_movement,
         }
     }
 }
@@ -382,7 +383,6 @@ pub fn third_person_arm(
 /// held for `time_held` ticks, `swing` into the current swing.
 pub fn third_person_use_item(
     k: &UseTiming,
-    forward_movement: f32,
     time_held: f32,
     swing: f32,
     ticks_since_hit: f32,
@@ -401,7 +401,7 @@ pub fn third_person_use_item(
     Mat4::from_translation(Vec3::new(
         0.0,
         -hit * 0.4,
-        -forward_movement * (raise_modified - u.raise_back) + hit,
+        -k.forward_movement * (raise_modified - u.raise_back) + hit,
     )) * rotate_around(
         Mat4::from_rotation_x(-degrees(
             70.0 * (u.raise - u.raise_back) - 40.0 * (attack - retract),
@@ -712,6 +712,19 @@ mod tests {
         );
         assert_eq!(timing(&plain), None);
         assert_eq!(arm(&plain, 30.0), held);
+
+        // Any item can carry one, with its own push forward.
+        let mut stick = crate::items::ItemStack::new("minecraft:stick", 1);
+        assert_eq!(timing(&stick), None);
+        stick.data_mut().set_other(
+            "minecraft:kinetic_weapon",
+            Some(Tag::compound([(
+                "forward_movement",
+                Tag::Float(1.5f32.to_bits()),
+            )])),
+        );
+        let forward = |stack| timing(stack).unwrap().forward_movement;
+        assert_eq!((forward(&stick), forward(&spear)), (1.5, 0.0));
     }
 
     #[test]

@@ -4366,31 +4366,20 @@ fn posed_hand(m: &Mob, s: &anim::State, mut t: glam::Mat4, left: bool) -> glam::
     // (SpearAnimations.thirdPersonAttackItem, the main hand's forward
     // movement), and a spear in use moves with it (ArmPose.SPEAR's
     // animateUseItem).
+    use horizon_items::equipment::{MAINHAND, OFFHAND};
+    let kinetic = |slot| (m.extra.slot_stack(slot)).and_then(crate::spear::timing);
     let swing_left = m.extra.swing_right_arm.map_or(m.main_arm_left(), |r| !r);
     if m.extra.swing_stab && swing_left == left {
-        let forward = m
-            .extra
-            .main_hand_id()
-            .and_then(crate::spear::Kinetic::of)
-            .map_or(0.0, |k| k.forward_movement);
+        let forward = kinetic(MAINHAND).map_or(0.0, |k| k.forward_movement);
         t *= crate::spear::third_person_attack_item(s.swing, forward);
     }
     let off_hand = left != m.main_arm_left();
     if super::spear_use::is_using_item(m)
         && m.extra.using_off_hand == off_hand
-        && let Some(stack) = held_item_stack(&m.extra, off_hand)
-        && let Some(kinetic) = crate::spear::Kinetic::of(&stack.item)
-        && let Some(timing) = crate::spear::timing(&stack)
+        && let Some(kinetic) = kinetic(if off_hand { OFFHAND } else { MAINHAND })
     {
         let time_held = m.extra.using_item as f32 + s.partial;
-        t *= crate::spear::third_person_use_item(
-            &timing,
-            kinetic.forward_movement,
-            time_held,
-            s.swing,
-            0.0,
-            !left,
-        );
+        t *= crate::spear::third_person_use_item(&kinetic, time_held, s.swing, 0.0, !left);
     }
     t
 }
