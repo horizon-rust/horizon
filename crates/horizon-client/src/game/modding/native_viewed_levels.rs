@@ -704,4 +704,39 @@ mod tests {
         let reopened = game.level(NETHER).unwrap();
         assert_eq!(state(&game, reopened, [3, 71, 5]), Some(1));
     }
+
+    /// `level_block_shape` on a client: the boxes of a block with no collision too, in the
+    /// shown level and a viewed one, and None for a level of another world.
+    #[test]
+    #[ignore = "daily"]
+    fn a_client_reads_a_blocks_shapes_in_the_levels_it_shows() {
+        use crate::game::api_values::TryIntoApi;
+        use mod_api::{BlockShapeKind, LevelHost as _, WorldEpoch};
+
+        if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
+            return;
+        }
+        let mut resources = None;
+        let mut game = client(&mut resources);
+        let (own, viewed) = viewing(&mut game);
+        let lever = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:lever")
+            .unwrap();
+        let lever: BlockState = lever.try_into_api().unwrap();
+        for level in [own, viewed] {
+            let boxes = |kind| level.block_shape(&game, lever, POCKET, kind);
+            assert_eq!(boxes(BlockShapeKind::Collision), Some(Vec::new()));
+            let outline = boxes(BlockShapeKind::Outline).expect("an outline");
+            let [[x0, y0, z0, x1, y1, z1]] = outline[..] else {
+                panic!("one box: {outline:?}");
+            };
+            assert!((x1 - x0) * (y1 - y0) * (z1 - z0) < 0.5, "{outline:?}");
+        }
+        let stale = LevelRef::new(WorldEpoch::new(own.epoch().get() + 1), own.dimension());
+        let kind = BlockShapeKind::Outline;
+        assert_eq!(stale.block_shape(&game, lever, POCKET, kind), None);
+    }
 }
