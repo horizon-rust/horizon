@@ -62,6 +62,16 @@ fn vehicle_tick_groups_boat_pushes_and_preserves_the_drivers_codec() {
         let one_push = Vec3::new(-f64::from(0.05_f32), 0.0, 0.0);
         assert_eq!(game.remote_pushes(true), Vec3::ZERO);
         assert_eq!(game.remote_pushes(false), one_push);
+        // A boat keeps to its team's rule with no mob ticking in its pass.
+        game.persist
+            .uuids
+            .insert(9, horizon_client::lan::playerdata::uuid_ints(9));
+        game.score.board.add_team("still").collision_rule =
+            horizon_client::scoreboard::CollisionRule::Never;
+        let boat = "00000000-0000-0000-0000-000000000009";
+        assert!(game.score.board.add_to_team(boat, "still"));
+        assert_eq!(game.remote_pushes(false), Vec3::ZERO);
+        game.score.board.remove_team("still");
         let remote = game.remote.as_mut().unwrap();
         remote.ticked_before_player.insert(9);
         remote.first_passenger = true;

@@ -25,12 +25,13 @@ impl Game<'_> {
         let bounds = p.bounds();
         let order = |id: u32| r.ticked_before_player.contains(&id) == before_player;
         // `mob_teams` rebuilds its sets over every team member; when no mob
-        // ticks in this pass none of them needs the sets.
-        let teams = if self.mobs.iter().any(|m| order(m.id)) {
-            self.mob_teams()
-        } else {
-            Default::default()
-        };
+        // or boat ticks in this pass nothing needs the sets.
+        let teams =
+            if self.mobs.iter().any(|m| order(m.id)) || self.boats.iter().any(|b| order(b.id)) {
+                self.mob_teams()
+            } else {
+                Default::default()
+            };
         let player_team = self.player_team();
         let mut push = Vec3::ZERO;
         for m in self.mobs.iter().filter(|m| order(m.id)) {
@@ -82,7 +83,9 @@ impl Game<'_> {
             p.position.y.floor() as i32,
             p.position.z.floor() as i32,
         ];
+        // Dead before the death screen opens too, as with immediate respawn.
         self.screen != Screen::Dead
+            && !p.health.dead_or_dying()
             && !p.spectator
             && !self.named_block_in_tag("minecraft:climbable", &self.block_name(feet))
     }

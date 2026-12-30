@@ -1693,7 +1693,9 @@ pub(super) mod tests {
                 "a boat at the player's height"
             );
             assert_eq!(pushes(game, 13), Some(false), "an arrow");
-            assert_eq!(pushes(game, 99), None);
+            let epoch = game.native_lifecycle.epoch().unwrap();
+            let unknown = mod_api::EntityRef::new(epoch, 99);
+            assert_eq!(game.entity_pushes_local_player(unknown), None);
 
             game.player.as_mut().unwrap().spectator = true;
             assert_eq!(
