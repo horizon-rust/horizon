@@ -1,0 +1,4 @@
+# Boot a client Game with prepared resources.
+horizon-client game::native_hotbar_slot::hotbar_slot_tests::a_spectator_selects_a_slot_in_any_mode lib daily resources
+horizon-client game::native_mapping_presses::tests::a_click_over_the_chat_reaches_the_server_once lib daily resources
+horizon-client game::native_mapping_presses::tests::a_click_over_the_chat_acts_in_the_own_world lib daily resources

@@ -1,0 +1,3 @@
+ids = ["method:prelude::ClientInputClientHost::click_mapping_over_chat", "method:prelude::PlayersClientHost::select_hotbar_slot_any_mode"]
+why = "A client mod can click attack, use or pick while the chat is open, and choose the hotbar slot of a spectator (#31908)."
+migrate = "Additive. click_mapping and select_hotbar_slot behave as before."

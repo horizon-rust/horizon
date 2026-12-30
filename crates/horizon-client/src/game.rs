@@ -2526,6 +2526,8 @@ struct Game<'a> {
     /// Set while a mod's `ClientHost::click_mapping` runs `key_pressed`: its number keys
     /// queue into `hotbar_presses` instead of `physical_hotbar_presses`.
     mod_hotbar_click: bool,
+    /// A mod clicked over the chat (`click_mapping_over_chat`); the next tick takes it.
+    chat_click: bool,
     /// Temporary override during `pick_tick_targets`' extended entity occlusion ray.
     entity_reach_override: std::cell::Cell<Option<f64>>,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
@@ -13411,6 +13413,7 @@ impl<'a> Game<'a> {
             hotbar_seq: 0,
             physical_hotbar_stamps: std::array::from_fn(|_| Default::default()),
             mod_hotbar_click: false,
+            chat_click: false,
             entity_reach_override: std::cell::Cell::new(None),
             client_targeting: Default::default(),
             guest_use: None,

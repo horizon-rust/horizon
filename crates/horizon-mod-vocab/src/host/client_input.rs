@@ -166,6 +166,14 @@ pub trait ClientInputClientHost {
     #[access(WorldOnly)]
     fn click_mapping(&mut self, key: &str) -> Result<(), MappingError>;
     /// Side: client.
+    /// [`Self::click_mapping`] that also acts while the chat is open: `key.attack`, `key.use`
+    /// and `key.pickItem` are then taken on the next client tick, with nothing held, and the
+    /// chat stays open. The other mappings are dropped over the chat
+    /// (`select_hotbar_slot` chooses a slot there). Behind any other screen or overlay the
+    /// click is dropped, and with no screen it is `click_mapping`. Refusals are its.
+    #[access(WorldOnly)]
+    fn click_mapping_over_chat(&mut self, key: &str) -> Result<(), MappingError>;
+    /// Side: client.
     /// Milliseconds on the game's own clock (`Util.getMillis`), counting from the game's start:
     /// what a text field's cursor blinks by and what tells a double click from two clicks.
     /// Only differences between two readings mean anything.

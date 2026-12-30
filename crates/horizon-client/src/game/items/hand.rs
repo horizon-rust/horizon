@@ -599,12 +599,20 @@ impl Game<'_> {
     /// The attack and use part of `Minecraft.tick` for the local player:
     /// attack clicks since the last tick and the held attack button.
     pub(super) fn tick_local_hand(&mut self) -> Result<()> {
-        if self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none() {
+        // A mod's click over the chat (`click_mapping_over_chat`) is this tick's alone.
+        let over_chat = std::mem::take(&mut self.chat_click) && self.only_chat_open();
+        if over_chat
+            || self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none()
+        {
             // Up to each queue's bound; the rest act on the next ticks.
             let mut clicks = std::mem::take(&mut self.clicks);
             // keyAttack.isDown(); playing implies the grabbed mouse here
             // (scripts under --control hold buttons without grabbing it).
-            let mut down = self.left;
+            let mut down = self.left && !over_chat;
+            if over_chat {
+                // The screen's `missTime` of 10000 would swallow the attack.
+                clicks.miss_time = 0;
+            }
             let ticks = self.clicks.destroying.ticks;
             // Minecraft.hitResult is picked once per tick, before the number
             // keys: a creative break does not move the use that follows it
@@ -621,7 +629,7 @@ impl Game<'_> {
                 attack_clicks: self.attack_clicks.count(),
                 use_clicks: self.use_clicks.count(),
                 attack_down: down,
-                use_down: self.right,
+                use_down: self.right && !over_chat,
             };
             let mut input = None;
             self.native_client_click_input(mod_api::__private::ClientClickInputCall {
@@ -651,6 +659,9 @@ impl Game<'_> {
             };
             clicks.tick(&mut world, attack_clicks, 0, down, false);
             let error = world.error.take();
+            if over_chat {
+                clicks.miss_time = 10000;
+            }
             self.clicks = clicks;
             if let Some(e) = error {
                 self.release_tick_targets();

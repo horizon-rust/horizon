@@ -12,14 +12,18 @@ impl Game<'_> {
     /// start at the latest, and before an attack, a use, an interact, a release, a drop and a
     /// continued block break.
     pub(super) fn select_hotbar_slot(&mut self, slot: u8) -> Result<(), HotbarSlotError> {
+        if slot <= 8 && self.player.is_some() && self.spectator() {
+            return Err(HotbarSlotError::Refused);
+        }
+        self.select_hotbar_slot_any_mode(slot)
+    }
+    /// [`Self::select_hotbar_slot`] that also writes a spectator's selection.
+    pub(super) fn select_hotbar_slot_any_mode(&mut self, slot: u8) -> Result<(), HotbarSlotError> {
         if slot > 8 {
             return Err(HotbarSlotError::OutOfRange { slot });
         }
         if self.player.is_none() {
             return Err(HotbarSlotError::NoWorld);
-        }
-        if self.spectator() {
-            return Err(HotbarSlotError::Refused);
         }
         self.selected = usize::from(slot);
         Ok(())
@@ -27,7 +31,7 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
-mod hotbar_slot_tests {
+pub(super) mod hotbar_slot_tests {
     use super::*;
     use crate::game::native_entity_refs::tests::with_client_game;
     use crate::game::remote::tests::connect_menu_test;
@@ -36,7 +40,7 @@ mod hotbar_slot_tests {
     use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 
     /// What the window sent since the last call, as play packets.
-    fn sent(reader: &mut ConnReader) -> Vec<S> {
+    pub(in crate::game) fn sent(reader: &mut ConnReader) -> Vec<S> {
         reader
             .set_read_timeout(Some(std::time::Duration::from_millis(200)))
             .unwrap();
@@ -49,7 +53,7 @@ mod hotbar_slot_tests {
 
     /// A window logged in to the overworld at (0.5, 65, 0.5), its player made by the server's
     /// position packet, with everything the login sent already drained.
-    fn logged_in(game: &mut Game<'_>) -> ConnReader {
+    pub(in crate::game) fn logged_in(game: &mut Game<'_>) -> ConnReader {
         let (mut reader, _writer) = connect_menu_test(game);
         game.handle_packet(C::Login(crate::game::login_fixture::overworld(7)))
             .unwrap();
@@ -152,6 +156,24 @@ mod hotbar_slot_tests {
                 [2],
                 "only the earlier change goes out"
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_spectator_selects_a_slot_in_any_mode() {
+        with_client_game(|game| {
+            let mut reader = logged_in(game);
+            game.mode = GameMode::Spectator;
+            assert_eq!(game.select_hotbar_slot_any_mode(4), Ok(()));
+            assert_eq!(game.selected, 4);
+            assert_eq!(
+                game.select_hotbar_slot_any_mode(9),
+                Err(HotbarSlotError::OutOfRange { slot: 9 })
+            );
+            assert_eq!(game.selected, 4);
+            game.tick_remote_level().unwrap();
+            assert_eq!(carried(&sent(&mut reader)), [4]);
         });
     }
 }

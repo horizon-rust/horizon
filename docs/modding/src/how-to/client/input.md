@@ -34,6 +34,13 @@ input below the limits keeps its order and timing.
 | `MappingError::Unknown { key }` | no vanilla mapping has that name (`"nope"`) |
 | `MappingError::NotGameplay { key }` | a vanilla mapping of another category (`key.screenshot`, `key.fullscreen`, `key.chat`...) |
 
+## Clicking while the chat is open
+
+A screen drops a click, as vanilla does. `ClientHost::click_mapping_over_chat(key)` is `click_mapping` that
+also acts while the chat is the screen that is open: `key.attack`, `key.use` and `key.pickItem` are taken on
+the next tick, nothing is held, and the chat stays open. The other mappings are still dropped there; choose a
+hotbar slot with `select_hotbar_slot`. Behind any other screen the click is dropped.
+
 ## What the game does with them
 
 The call only sets the held flag or adds the click. The client tick's key step (`handleKeybinds`) does

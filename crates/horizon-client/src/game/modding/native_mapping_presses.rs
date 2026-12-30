@@ -4,6 +4,7 @@
 //! with all its checks, as it does for the player's own keys, so the server hears the packets of a
 //! normal client at the vanilla moments.
 use super::Game;
+use crate::game::Screen;
 use horizon_client::held::Source;
 use horizon_client::keybinds;
 use horizon_client::keymapping::{SNEAK, SPRINT};
@@ -57,7 +58,6 @@ impl Game<'_> {
     /// `handleKeybinds` takes on the next tick (`interaction_input`); with no server, the attack
     /// and use clicks `tick_local_hand` takes, and pick block at once.
     pub(super) fn mouse_mapping_click(&mut self, button: MouseButton) {
-        use horizon_client::interaction_input::Button;
         if button == MouseButton::Right {
             self.legacy_block_suppressed = None;
         }
@@ -68,6 +68,11 @@ impl Game<'_> {
         } {
             self.toggles.0[slot].click();
         }
+        self.queue_mapping_click(button);
+    }
+    /// The click itself of [`Self::mouse_mapping_click`], without its toggle.
+    fn queue_mapping_click(&mut self, button: MouseButton) {
+        use horizon_client::interaction_input::Button;
         if let Some(remote) = self.remote.as_mut() {
             let input = match button {
                 MouseButton::Left => Button::Attack,
@@ -216,6 +221,28 @@ impl Game<'_> {
         }
         Ok(())
     }
+    /// Whether the chat is the only screen over the world.
+    pub(in crate::game) fn only_chat_open(&self) -> bool {
+        self.screen == Screen::Chat
+            && self.title.is_none()
+            && self.sleeping.is_none()
+            && !self.screen_over_playing()
+    }
+    /// [`Self::click_mapping`] that also acts over the chat: an attack, use or pick click is
+    /// queued as with no screen, and the next tick takes it (`chat_click`).
+    pub(in crate::game) fn click_mapping_over_chat(
+        &mut self,
+        key: &str,
+    ) -> Result<(), MappingError> {
+        if !self.only_chat_open() {
+            return self.click_mapping(key);
+        }
+        if let Err(button) = self.pressable_mapping(key)? {
+            self.chat_click = true;
+            self.queue_mapping_click(button);
+        }
+        Ok(())
+    }
     /// The default key of a gameplay mapping a mod may press now: refused by name, or with no
     /// player in a world.
     fn pressable_mapping(&self, key: &str) -> Result<Result<KeyCode, MouseButton>, MappingError> {
@@ -230,6 +257,7 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::native_entity_refs::tests::with_client_game;
 
     /// The names a mod presses, and the ones refused by name.
     #[test]
@@ -263,5 +291,66 @@ mod tests {
                 Err(MappingError::Unknown { key: key.into() })
             );
         }
+    }
+
+    /// Over the chat a use or attack click reaches a server on the next tick and no later one;
+    /// `click_mapping`, and the new call behind another screen, stay dropped.
+    #[test]
+    #[ignore = "daily"]
+    fn a_click_over_the_chat_reaches_the_server_once() {
+        use crate::game::native_hotbar_slot::hotbar_slot_tests::{logged_in, sent};
+        use horizon_client::items::ItemStack;
+        use horizon_protocol::packets::play::Serverbound as S;
+        with_client_game(|game| {
+            let mut reader = logged_in(game);
+            game.inventory[0] = Some(ItemStack::new("minecraft:snowball", 16));
+            let mut tick = |game: &mut Game<'_>| {
+                game.tick_remote_level().unwrap();
+                let packets = sent(&mut reader);
+                let count = |f: fn(&S) -> bool| packets.iter().filter(|p| f(p)).count();
+                (
+                    count(|p| matches!(p, S::UseItem(_))),
+                    count(|p| matches!(p, S::Punch(_))),
+                )
+            };
+            game.screen = Screen::Chat;
+            game.click_mapping("key.use").unwrap();
+            game.click_mapping("key.attack").unwrap();
+            assert_eq!(tick(game), (0, 0), "click_mapping behind the chat");
+            game.click_mapping_over_chat("key.use").unwrap();
+            assert_eq!(tick(game), (1, 1), "a use, and its swing");
+            assert_eq!(game.screen, Screen::Chat);
+            assert_eq!(tick(game), (0, 0));
+            game.click_mapping_over_chat("key.attack").unwrap();
+            assert_eq!(tick(game), (0, 1), "an attack in the air swings");
+            game.screen = Screen::Paused;
+            game.click_mapping_over_chat("key.use").unwrap();
+            game.click_mapping_over_chat("key.attack").unwrap();
+            assert_eq!(tick(game), (0, 0), "not behind another screen");
+        });
+    }
+
+    /// The same in the window's own world, where the use spends the item.
+    #[test]
+    #[ignore = "daily"]
+    fn a_click_over_the_chat_acts_in_the_own_world() {
+        use horizon_client::{items::ItemStack, motion::PlayerMotion};
+        use horizon_core::geometry::Vec3;
+        with_client_game(|game| {
+            game.title = None;
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 0.5)).unwrap());
+            game.inventory[0] = Some(ItemStack::new("minecraft:snowball", 16));
+            game.screen = Screen::Chat;
+            let left = |game: &mut Game<'_>| {
+                game.tick_local_hand().unwrap();
+                game.inventory[0].as_ref().map(|s| s.count)
+            };
+            game.click_mapping("key.use").unwrap();
+            assert_eq!(left(game), Some(16));
+            game.click_mapping_over_chat("key.use").unwrap();
+            assert_eq!(left(game), Some(15));
+            assert_eq!(left(game), Some(15));
+            assert_eq!(game.screen, Screen::Chat);
+        });
     }
 }

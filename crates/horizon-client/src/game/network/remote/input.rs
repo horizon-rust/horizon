@@ -13,6 +13,7 @@ impl Game<'_> {
         let Some(r) = self.remote.as_mut() else {
             return;
         };
+        let loaded = r.loaded_sent;
         let mut input = r.input.take_queued();
         let stop = std::mem::take(&mut r.stop_mining);
         // Minecraft.tick runs handleKeybinds only while `gui.screen() == null`: a
@@ -33,12 +34,15 @@ impl Game<'_> {
         // vanilla `Screen`). The loading screen rides over `Playing` with
         // none of these, as on the local path; its close grabs through
         // `capture_vanilla_grab` instead.
+        // A mod's click over the chat (`click_mapping_over_chat`) is this tick's alone.
+        let over_chat = std::mem::take(&mut self.chat_click) && loaded && self.only_chat_open();
         let screen_open = self.screen != Screen::Playing
             || self.title.is_some()
             || self.sleeping.is_some()
             || self.screen_over_playing();
         if screen_open {
-            self.clicks.miss_time = 10000;
+            // Over the chat a mod's attack click isn't swallowed by the screen's `missTime`.
+            self.clicks.miss_time = if over_chat { 0 } else { 10000 };
         }
         // MultiPlayerGameMode.tick, first in Minecraft.tick, screen or not: the slot
         // chosen since the last tick (the wheel, the last tick's number keys, the
@@ -51,7 +55,7 @@ impl Game<'_> {
         if stop || !ready {
             self.stop_remote_mining();
         }
-        if !ready {
+        if !ready && !over_chat {
             // A screen's opening released the keys (`KeyMapping.releaseAll`).
             self.hotbar_presses.clear();
             self.physical_hotbar_presses.clear();
@@ -70,7 +74,7 @@ impl Game<'_> {
         // (`self.left` / `self.right`, which include agent and pad holds)
         // rather than raw `mouse_held()`, so rebound mouse buttons do not
         // trigger `attack_down` or `use_down`.
-        let (attack, use_item) = (self.left, self.right);
+        let (attack, use_item) = (self.left && !over_chat, self.right && !over_chat);
         let [attack_clicks, use_clicks, _] = input.queued();
         let adjusted =
             self.apply_remote_click_input(false, [attack_clicks, use_clicks], attack, use_item);
@@ -96,6 +100,9 @@ impl Game<'_> {
         // no count-down (the screen tick above keeps it at 10000).
         if !screen_open && self.clicks.miss_time > 0 {
             self.clicks.miss_time -= 1;
+        }
+        if over_chat {
+            self.clicks.miss_time = 10000;
         }
         if let Some(r) = self.remote.as_mut() {
             input.merge_queued(std::mem::take(&mut r.input));

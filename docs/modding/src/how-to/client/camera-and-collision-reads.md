@@ -28,6 +28,9 @@ above 8 is `OutOfRange { slot }`, a client with no world or player is `NoWorld`,
 `Refused` (its number keys open the spectator menu); each leaves the selection unchanged. Read the slot
 back with `player_selected_slot` on the local player. Native and wasm mods use the same call.
 
+`ClientHost::select_hotbar_slot_any_mode(slot)` is the same without the spectator refusal: it writes a
+spectator's selection too, as `Inventory.setSelectedSlot` does.
+
 `ClientHost::clipboard_text()` reads the system clipboard (`KeyboardHandler.getClipboard`, empty text when it
 holds none) and `ClientHost::set_clipboard_text(text)` writes it (`setClipboard`; empty text copies nothing).
 For native mods, these still work only while the game handles a key, mouse or typed-text event from the

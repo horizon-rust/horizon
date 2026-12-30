@@ -397,6 +397,13 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn select_hotbar_slot(&mut self, slot: u8) -> Result<(), HotbarSlotError>;
     /// Side: client.
+    /// [`Self::select_hotbar_slot`] in any game mode: a spectator's selection is written too,
+    /// as vanilla's `Inventory.setSelectedSlot` writes it, and sent to the server the same
+    /// way. A spectator's hotbar isn't drawn and its number keys still open the spectator
+    /// menu. Refused above 8 with `OutOfRange` and without a client world with `NoWorld`.
+    #[access(WorldOnly)]
+    fn select_hotbar_slot_any_mode(&mut self, slot: u8) -> Result<(), HotbarSlotError>;
+    /// Side: client.
     /// For a client mod: the local player's collision exclusions, the client half of
     /// `EntityRef::set_collision_exclusions`, with the same boxes, rules and refusals (a client
     /// with no player of its own answers `Stale`). The client moves its player itself, so a mod
