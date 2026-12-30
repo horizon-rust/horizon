@@ -3,7 +3,10 @@
 //! the players around as a STAB of the spear's 19 ticks, not a 6-tick whack.
 use super::super::mob_swing_sync_tests::{guest_at, swings};
 use crate::game::native_machines::tests::server_game;
-use horizon_client::{first_person::Hand, spear::Kinetic};
+use horizon_client::{
+    first_person::{Hand, SwingAnimation},
+    spear::Kinetic,
+};
 
 #[test]
 #[ignore = "daily"]
@@ -32,6 +35,89 @@ fn a_mobs_spear_thrust_reaches_guests_as_a_stab() {
 /// `LivingEntity.swing` of the integrated host player sends to the tracking
 /// players too: a guest beside the host sees the host's swing, and the
 /// flush sends it once.
+/// Idle mobs leave no entry in the per-level animation state (absence is their
+/// default), while hurt time, death and a new swing after an idle tick are kept
+/// and still reach guests.
+#[test]
+#[ignore = "daily"]
+fn idle_mobs_keep_no_state_and_swing_after_an_idle_tick() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.build_registries();
+    game.set_allow_commands(true);
+    assert!(game.run_command("difficulty normal"));
+    assert!(game.run_command("summon zombie 8.5 80 8.5 {NoAI:1b,PersistenceRequired:1b}"));
+    let id = game.mobs[0].id;
+    let rx = guest_at(&mut game, [8.5, 80.0, 8.5]);
+
+    game.lan_flush_effects();
+    let host = game.lan.as_ref().unwrap();
+    assert!(
+        host.mob_state
+            .get(&game.dim)
+            .is_none_or(|states| !states.contains_key(&id)),
+        "idle mob has no animation state entry"
+    );
+    assert!(swings(&rx).is_empty());
+
+    game.mobs[0].hurt_time = 10;
+    game.lan_flush_effects();
+    assert_eq!(
+        game.lan
+            .as_ref()
+            .unwrap()
+            .mob_state
+            .get(&game.dim)
+            .and_then(|states| states.get(&id))
+            .map(|s| (s.0, s.1, s.2)),
+        Some((10, false, None))
+    );
+    game.mobs[0].hurt_time = 0;
+    game.lan_flush_effects();
+    assert!(
+        game.lan
+            .as_ref()
+            .unwrap()
+            .mob_state
+            .get(&game.dim)
+            .and_then(|states| states.get(&id))
+            .is_none(),
+        "hurt time back to zero leaves no state entry"
+    );
+
+    game.mobs[0].swing_hand_modified(false, SwingAnimation::DEFAULT);
+    game.lan_flush_effects();
+    let sent = swings(&rx);
+    assert_eq!(
+        sent.iter().filter(|p| p.id == id as i32).count(),
+        1,
+        "the swing after idle reaches the guest once: {sent:?}"
+    );
+    assert!(
+        game.lan
+            .as_ref()
+            .unwrap()
+            .mob_state
+            .get(&game.dim)
+            .and_then(|states| states.get(&id))
+            .is_some_and(|s| s.2.is_some()),
+        "the swing stays in state"
+    );
+
+    game.mobs[0].health = 0.0;
+    game.lan_flush_effects();
+    assert!(
+        game.lan
+            .as_ref()
+            .unwrap()
+            .mob_state
+            .get(&game.dim)
+            .and_then(|states| states.get(&id))
+            .is_some_and(|s| s.0 == 0 && s.1),
+        "the dead mob stays recorded"
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_hosts_swing_reaches_guests() {
