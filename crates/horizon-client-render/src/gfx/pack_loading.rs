@@ -202,6 +202,10 @@ impl Renderer {
             .and_then(|(_, post)| post.as_ref())
             .map_or(&[], pack_post::PackPost::bound_mod_slots)
     }
+    /// Whether the running Horizon pack's terrain takes the quads' looks.
+    pub(super) fn native_looks(&self) -> bool {
+        self.executor.is_some_and(|c| c.looks)
+    }
     /// Whether sections carry their quads' looks: the game meshes the world again when it
     /// changes. Their buffers are made empty or dropped only then; a renderer that takes the
     /// world (`take_world`) takes them with it, and one that doesn't starts without looks, with

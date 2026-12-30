@@ -1,7 +1,7 @@
 //! What the current terrain readers can decode. A section meshed for an older
 //! layout may still be uploaded as vertices, but never as incompatible records.
 
-use super::{Renderer, SectionMesh, narrow, packed, want_packed_layout};
+use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Solid {
@@ -96,7 +96,7 @@ impl Renderer {
             return;
         }
         let looks = Looks {
-            terrain: self.executor.is_some_and(|c| c.looks),
+            terrain: self.native_looks(),
             rays: self.ray_scene.is_some() && self.executor.is_some_and(|c| c.ray_looks),
         };
         if looks != self.terrain_encoding.looks {
@@ -106,7 +106,7 @@ impl Renderer {
         self.follow_packed_layout(looks);
     }
 
-    pub(super) fn follow_packed_layout(&mut self, looks: Looks) {
+    pub(super) fn follow_packed_layout(&mut self, looks: terrain_layout::Looks) {
         if self.world_held {
             return;
         }
