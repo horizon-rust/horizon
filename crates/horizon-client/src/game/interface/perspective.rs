@@ -670,6 +670,9 @@ impl Game<'_> {
         m.previous_body_yaw = m.body_yaw;
         m.previous_head_yaw = m.head_yaw;
         m.previous_head_pitch = m.head_pitch;
+        // A mod's shown pitch lasts the tick it was set in, and is eased from in the next, as
+        // the head yaw it sets is.
+        m.extra.shown_head_pitch = [None, m.extra.shown_head_pitch[0]];
         m.yaw = yaw;
         m.head_yaw = yaw;
         m.head_pitch = pitch;

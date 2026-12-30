@@ -483,6 +483,61 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Sets the head pitch the local player's model is drawn with (`Entity.setXRot`, `% 360`
+    /// clamped to -90..90), leaving the look and the previous shown pitch alone.
+    pub(in crate::game) fn set_local_head_pitch(
+        &mut self,
+        pitch: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !pitch.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.extra.shown_head_pitch[0] =
+            Some((pitch % 360.0).clamp(-90.0, 90.0));
+        Ok(())
+    }
+
+    /// Sets the previous-frame head pitch the model is drawn from (`Entity.xRotO`), as given,
+    /// leaving the look and the current shown pitch alone.
+    pub(in crate::game) fn set_local_head_pitch_previous(
+        &mut self,
+        pitch: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !pitch.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.extra.shown_head_pitch[1] = Some(pitch);
+        Ok(())
+    }
+
+    /// The local player model's head yaw and the previous one; `None` outside a client world.
+    pub(in crate::game) fn local_head_yaw(&self) -> Option<[f32; 2]> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return None;
+        }
+        // Without a model yet, what `ensure_local_player_model` would build it with.
+        Some(
+            self.player_model
+                .as_ref()
+                .map_or([self.yaw; 2], |m| [m.head_yaw, m.previous_head_yaw]),
+        )
+    }
+
+    /// The head pitch the local player's model is drawn with and the previous one; `None`
+    /// outside a client world.
+    pub(in crate::game) fn local_head_pitch(&self) -> Option<[f32; 2]> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return None;
+        }
+        Some(
+            self.player_model
+                .as_ref()
+                .map_or([self.pitch, self.rope_rot_old.1], |m| m.posed_head_pitch()),
+        )
+    }
+
     /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping or
     /// touching the previous body yaw.
     pub(in crate::game) fn set_local_body_yaw(
