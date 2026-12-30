@@ -4467,7 +4467,11 @@ impl Game<'_> {
                     None,
                 );
             }
-            seen.insert(m.id, (m.hurt_time, dead, swing));
+            // An alive mob with no hurt time and no swing is exactly the default an
+            // absent entry stands for; only active transitions need state.
+            if m.hurt_time != 0 || dead || swing.is_some() {
+                seen.insert(m.id, (m.hurt_time, dead, swing));
+            }
         }
         for d in self.dragon.iter().filter(|d| d.id != 0) {
             let id = d.id;
@@ -4483,7 +4487,9 @@ impl Game<'_> {
                     d.last_source.unwrap_or(("minecraft:generic", None, None));
                 host.hub.damage_event(id as i32, kind, cause, direct, at);
             }
-            seen.insert(id, (d.hurt_time, dead, None));
+            if d.hurt_time != 0 || dead {
+                seen.insert(id, (d.hurt_time, dead, None));
+            }
         }
         host.mob_state.insert(self.dim, seen);
         // Level.broadcastEntityEvent(player, 2) of a spear's stab.
@@ -7645,6 +7651,67 @@ mod owner_attachment_save_tests {
             .unwrap();
         game.store_owner();
         assert_eq!(saved_value(&game), Some(9));
+    }
+}
+
+#[cfg(test)]
+mod waiting_owner_save_tests {
+    use super::Owner;
+    use horizon_client::{lan::playerdata, save::Level};
+    use std::sync::Arc;
+
+    /// A world closed while its owner waits for the land around them (this fixture streams no
+    /// terrain, so they wait for good) leaves the file they joined with as it was.
+    #[test]
+    #[ignore = "daily"]
+    fn a_world_closed_while_its_owner_waits_for_land_keeps_their_file() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let dir = tempfile::tempdir().unwrap();
+        game.world_root = dir.path().to_path_buf();
+        game.save = Arc::new(horizon_client::save::SaveDir::new(
+            dir.path().to_path_buf(),
+            horizon_client::save::LevelShape::OVERWORLD,
+        ));
+        // The world as the owner left it, and opened again.
+        let mut left = Level {
+            position: Some([9000.5, 250.0, -7999.5]),
+            dimension: "minecraft:overworld".into(),
+            xp_level: 31,
+            player_uuid: Some([0, 0, 0, 1]),
+            ..game.level.clone()
+        };
+        left.write(dir.path()).unwrap();
+        let file = playerdata::path(dir.path(), 1);
+        let before = std::fs::read(&file).unwrap();
+        game.level = Level::read(dir.path()).unwrap();
+        let saved = Some(Box::new(game.level.clone()));
+        // What finding the spawn does with the position (`settle_spawn`).
+        game.level.position = None;
+        let _rx = super::world_spawn_sync_tests::host_for(&mut game);
+        let host = game.lan.as_mut().unwrap();
+        host.owner = Some(Owner { uuid: 1, saved });
+        host.hub.guests.update(0, |g| g.placed = false);
+
+        game.lan_guest_joined(1, &[], [0.5, 80.0, 0.5]);
+        let owner = &game.lan.as_ref().unwrap().hub.guests[0];
+        assert!(!owner.placed, "the owner waits");
+        assert_eq!(owner.position, left.position.unwrap(), "at their old place");
+        game.save_game_metadata(true).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        game.save_game_metadata(false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+
+        // Placed, they are saved again.
+        let host = game.lan.as_mut().unwrap();
+        host.hub.guests.update(0, |g| {
+            g.placed = true;
+            g.position = [12.5, 70.0, 3.5];
+        });
+        game.save_game_metadata(true).unwrap();
+        let now = Level::read(dir.path()).unwrap();
+        assert_eq!(now.position, Some([12.5, 70.0, 3.5]));
+        assert_eq!(now.xp_level, 31);
     }
 }
 

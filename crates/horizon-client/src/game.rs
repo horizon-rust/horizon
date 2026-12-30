@@ -1880,6 +1880,9 @@ struct Game<'a> {
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
+    /// The first-person hand's drawing of the swing while a mod has a say in its duration
+    /// (`first_person_swing_duration`): drawing only.
+    drawn_swing: horizon_client::first_person::SwingState,
     swings_started: u32,
     swings_asked: u32,
     /// The host's own swings already broadcast to the LAN guests
@@ -2051,12 +2054,17 @@ struct Game<'a> {
     /// The yaw and pitch a native mod's camera drew the last frame from (`native_camera_pose`),
     /// none when it drew from vanilla's.
     posed_rotation: Option<(f32, f32)>,
+    /// A mod asked for this frame's first-person hand under the posed view
+    /// (`set_hand_follows_camera`).
+    hand_follows_camera: std::cell::Cell<bool>,
+    /// `view` was placed in first person, whatever the camera type is by now.
+    view_first_person: bool,
     /// The roll, in degrees, a native mod's camera drew the last frame with (`native_camera_roll`),
     /// 0 when none rolled it.
     posed_roll: f32,
     /// Roll already resolved by `render_sequence_frame` for the next `render_frame` call so
     /// sequence validation and rendering share one `camera_roll` dispatch.
-    sequence_frame_roll: Option<f32>,
+    sequence_frame_roll: Option<(f32, bool)>,
     /// Set by `render_sequence_frame` for its `sequence_scene` call: the frame about to be
     /// drawn, and whether mods are asked for its roll.
     sequence_frame_asks: Option<bool>,
@@ -2227,6 +2235,7 @@ struct Game<'a> {
     /// The `[[native.loop]]` slots' state, per published loop (`published_loops.rs`).
     loop_states: published_loops::LoopStates,
     creative_screen: resource_loader::GameCreative,
+    creative_narration: creative_screen::CreativeNarration,
     creative_features: Arc<[String]>,
     /// `CreativeModeInventoryScreen.ignoreTextInput`: the chat key opened the
     /// search tab, so the letter it carries is not typed into the box.
@@ -7150,6 +7159,7 @@ impl Game<'_> {
         horizon_threads::release_everywhere();
     }
     fn finish_close_world(&mut self) -> Result<()> {
+        self.drawn_swing = Default::default();
         self.ambience.clear(&mut self.audio);
         // updateLevelInEngines(null): every sound stops; the music manager
         // lets go of its track.
@@ -9575,6 +9585,8 @@ impl Game<'_> {
         self.apply_requested_camera_type();
         let vanilla = self.camera_view(camera_alpha as f32);
         let mod_camera = !self.shows_panorama();
+        // Asked for again each frame, in `camera_pose` or `camera_roll`.
+        self.hand_follows_camera.set(false);
         let view = vanilla.map(|view| {
             if mod_camera {
                 self.native_camera_pose_now(camera_alpha as f32, view)
@@ -9582,7 +9594,13 @@ impl Game<'_> {
                 view
             }
         });
-        let sequence_roll = self.sequence_frame_roll.take();
+        let sequence = self.sequence_frame_roll.take();
+        // A sequence's `camera_roll` was asked ahead of this frame: what it asked of the
+        // hand still holds.
+        if matches!(sequence, Some((_, true))) {
+            self.hand_follows_camera.set(true);
+        }
+        let sequence_roll = sequence.map(|(roll, _)| roll);
         self.posed_roll = if mod_camera && view.is_some() {
             self.control_camera
                 .and_then(|camera| camera.roll)
@@ -10697,6 +10715,21 @@ impl Game<'_> {
         mut event: WindowEvent,
         origin: input_trace::InputOrigin,
     ) {
+        // What is typed, clicked or scrolled in the open chat shows on the next frame. Plain mouse
+        // movement waits for the next rebuild: a 1000 Hz mouse would otherwise rebuild every frame.
+        if self.screen == Screen::Chat
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::ModifiersChanged(_)
+                    | WindowEvent::Ime(_)
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::Touch(_)
+            )
+        {
+            self.hud_throttle.invalidate();
+        }
         let pressed = match &event {
             WindowEvent::KeyboardInput { event, .. } => {
                 event.state == ElementState::Pressed && !event.repeat
@@ -13028,6 +13061,7 @@ impl<'a> Game<'a> {
             state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
+            drawn_swing: Default::default(),
             swings_started: 0,
             swings_asked: 0,
             host_swings_sent: 0,
@@ -13117,6 +13151,8 @@ impl<'a> Game<'a> {
             native_camera_frame: None,
             local_player_skin_override: None,
             posed_rotation: None,
+            hand_follows_camera: Default::default(),
+            view_first_person: true,
             posed_roll: 0.0,
             sequence_frame_roll: None,
             sequence_frame_asks: None,
@@ -13214,6 +13250,7 @@ impl<'a> Game<'a> {
             trial_spawner_tick_positions: Vec::new(),
             loop_states: Default::default(),
             creative_screen: prepared.creative_screen,
+            creative_narration: Default::default(),
             creative_features: Arc::default(),
             creative_ignore_text: false,
             control: None,
