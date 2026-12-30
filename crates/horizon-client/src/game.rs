@@ -14875,3 +14875,7 @@ mod device_recovery_tests {
         assert_eq!(sleeps, vec![Duration::from_millis(10)]);
     }
 }
+
+#[cfg(test)]
+#[path = "game/interface/tests/loading_screen_keys_tests.rs"]
+mod loading_screen_keys_tests;
