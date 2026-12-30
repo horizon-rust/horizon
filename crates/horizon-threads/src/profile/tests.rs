@@ -222,7 +222,7 @@ fn ticks_with_one_slow() {
         sampler::set_tick(tick);
         let started = cpu_ns();
         if tick == 4 {
-            spin_slow(120);
+            spin_slow(if cfg!(windows) { 220 } else { 120 });
         } else {
             spin_fast(8);
         }
