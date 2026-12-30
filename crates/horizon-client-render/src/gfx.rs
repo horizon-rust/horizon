@@ -508,7 +508,7 @@ fn tiled_solid_gpu(info: &wgpu::AdapterInfo) -> bool {
 /// Whether solid terrain draws in two passes, opaque quads through a shader that never
 /// discards and then the cutout ones: on Apple's tiled GPUs, and on Intel's integrated GPUs
 /// under Vulkan. There the pixels, not the second pass's draws, are the dear part: on a UHD
-/// Graphics 620 at 1080p the world pass took 6.5 ms instead of 7.4.
+/// Graphics 620 a fixed scene took 15 to 25% less GPU time.
 fn splits_solid(info: &wgpu::AdapterInfo) -> bool {
     let intel_integrated = info.backend == wgpu::Backend::Vulkan
         && info.vendor == 0x8086
