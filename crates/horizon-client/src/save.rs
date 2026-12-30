@@ -4209,6 +4209,26 @@ fn is_forced_ticket(ticket: &Tag) -> bool {
 fn is_portal_ticket(ticket: &Tag) -> bool {
     matches!(ticket.get("type"), Some(Tag::String(t)) if *t == JavaString::from("minecraft:portal"))
 }
+fn dimension_has_chunk_records(path: &Path) -> std::io::Result<bool> {
+    let native = path.join(NATIVE_STORE);
+    if native.is_dir() {
+        return is_native_store_dir(&native);
+    }
+    for folder in ["region", "entities", "poi"] {
+        let folder = path.join(folder);
+        if fs::read_dir(folder).ok().is_some_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.path().extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("mca") || ext.eq_ignore_ascii_case("mcc")
+                })
+            })
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl SaveDir {
     /// Close region files unused since the previous sweep that `/pregen`
     /// is past. A region is past when `which` names a chunk in its last row.
@@ -4227,6 +4247,65 @@ impl SaveDir {
             }
         }
     }
+    /// Refuse to reuse a dimension with a different coordinate mapping. A marker is written only
+    /// for a mapped, otherwise empty dimension, so an existing unmarked world cannot be silently
+    /// reinterpreted by a new topology.
+    pub fn ensure_mapping_compatible(
+        &self,
+        dimension: &str,
+        mapping: &horizon_core::chunk_alias::LevelAlias,
+    ) -> Result<()> {
+        let path = self.topology_marker_path();
+        let key = mapping.compatibility_key();
+        match try_read_dat(&path) {
+            Ok(Tag::Compound(data)) => {
+                let saved_dimension = text(data.get(&JavaString::from("dimension")))
+                    .ok_or_else(|| format!("{} has no dimension", path.display()))?;
+                let saved_key = text(data.get(&JavaString::from("mapping")))
+                    .ok_or_else(|| format!("{} has no mapping", path.display()))?;
+                if saved_dimension != dimension || saved_key != key {
+                    return Err(format!(
+                        "{} uses coordinate mapping {saved_key:?} for {saved_dimension}, but this level uses {key:?} for {dimension}",
+                        path.display()
+                    )
+                    .into());
+                }
+                Ok(())
+            }
+            Ok(_) => Err(format!("{} is not a topology marker", path.display()).into()),
+            Err(DatIssue::Unreadable(error)) => {
+                Err(format!("cannot read {}: {error}", path.display()).into())
+            }
+            Err(DatIssue::Missing) if key.is_empty() => Ok(()),
+            Err(DatIssue::Missing) if dimension_has_chunk_records(&self.root)? => Err(format!(
+                "{} contains saved chunks but has no coordinate mapping marker; refusing to open it with mapping {key:?}",
+                self.root.display()
+            )
+            .into()),
+            Err(DatIssue::Missing) => write_dat(
+                &path,
+                Tag::compound([
+                    (
+                        "dimension",
+                        Tag::String(JavaString::from(dimension)),
+                    ),
+                    (
+                        "mapping",
+                        Tag::String(JavaString::from(key.as_str())),
+                    ),
+                    ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
+                ]),
+            ),
+        }
+    }
+
+    fn topology_marker_path(&self) -> PathBuf {
+        self.root
+            .join("data")
+            .join("horizon")
+            .join("topology.dat")
+    }
+
     /// This dimension's server-owned mod attachments: `data/horizon/attachments.dat`, Horizon's
     /// own namespace. A broken file is moved aside under an unused `.dat.corrupt` name before
     /// the level starts over without its attachments. If that fails, protect the original.
@@ -9118,6 +9197,9 @@ impl SaveDir {
 
 impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
     type Worker = G::Worker;
+    fn supports_topology(&self) -> bool {
+        self.inner.supports_topology()
+    }
     fn worker(&self) -> G::Worker {
         let save = self.save.clone();
         self.inner

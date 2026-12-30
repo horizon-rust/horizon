@@ -1403,6 +1403,7 @@ pub struct Viewer<'a> {
 #[derive(Clone, Copy)]
 struct Probe {
     x: f64,
+    y: f64,
     z: f64,
     id: i32,
     uuid: u128,
@@ -1747,6 +1748,7 @@ impl Entities {
             }
             let probe = Probe {
                 x: e.position[0],
+                y: e.position[1],
                 z: e.position[2],
                 id: e.id,
                 uuid: e.uuid,
@@ -2023,6 +2025,7 @@ impl Entities {
             self.chunk_members[chunk as usize].push(index as u32);
             self.probes.push(Probe {
                 x: e.position[0],
+                y: e.position[1],
                 z: e.position[2],
                 id: e.id,
                 uuid: e.uuid,
@@ -2151,8 +2154,9 @@ impl Entities {
                         let mut visit =
                             |&(cx, cz): &(i32, i32), members: &[u32], stat: &cells::Stat| {
                                 // The chunk's alias nearest the client.
-                                let (ax, az) = alias.nearest_block(
+                                let (ax, _, az) = alias.nearest_block3(
                                     cx * 16 + 8,
+                                    v.position[1].floor() as i32,
                                     cz * 16 + 8,
                                     &[[v.position[0], v.position[2]]],
                                 );

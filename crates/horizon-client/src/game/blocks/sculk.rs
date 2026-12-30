@@ -705,19 +705,27 @@ impl Game<'_> {
         if !alias.is_some() {
             return self.sculk.index.within(at, radius);
         }
-        let (sx, sz) = alias.block(at[0], at[2]);
-        let mut images = vec![[sx, at[1], sz]];
+        let (sx, sy, sz) = alias.block3(at[0], at[1], at[2]);
+        let mut images = vec![[sx, sy, sz]];
         alias.aliases_near(sx >> 4, sz >> 4, 1, |(cx, cz)| {
             images.push([
                 sx + ((cx - (sx >> 4)) << 4),
-                at[1],
+                sy,
                 sz + ((cz - (sz >> 4)) << 4),
             ]);
         });
         let mut near = Vec::new();
         for image in images {
             for key in self.sculk.index.within(image, radius) {
-                let key = (key.0 + at[0] - image[0], key.1, key.2 + at[2] - image[2]);
+                let key = if alias.has_topology() {
+                    let logical = alias.logical_entity_for(
+                        [f64::from(key.0) + 0.5, f64::from(key.1) + 0.5, f64::from(key.2) + 0.5],
+                        (at[0] >> 4, at[2] >> 4),
+                    );
+                    (logical[0].floor() as i32, logical[1].floor() as i32, logical[2].floor() as i32)
+                } else {
+                    (key.0 + at[0] - image[0], key.1, key.2 + at[2] - image[2])
+                };
                 if !near.contains(&key) {
                     near.push(key);
                 }
@@ -1351,14 +1359,16 @@ impl Game<'_> {
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
         };
         let time = self.world.game_time;
-        // Kept in the listener's stored frame, where it is received: heard through an alias, the
-        // source moves by the same whole chunks the listener does.
-        let stored = self.world.block_entities.stored(key);
-        let pos = [
-            pos[0] + f64::from(stored.0 - key.0),
-            pos[1],
-            pos[2] + f64::from(stored.2 - key.2),
-        ];
+        let pos = if self.world.chunks.alias().has_topology() {
+            self.world.chunks.alias().entity(pos)
+        } else {
+            let stored = self.world.block_entities.stored(key);
+            [
+                pos[0] + f64::from(stored.0 - key.0),
+                pos[1],
+                pos[2] + f64::from(stored.2 - key.2),
+            ]
+        };
         if let Some(entity) = self.sculk_entity(key) {
             entity.vibration.schedule(
                 Info {
@@ -2128,11 +2138,15 @@ impl Game<'_> {
                     let source_uuid = self.vibration_uuid(who);
                     // Kept in the sensor's stored frame, as `sculk_listen` keeps what it hears.
                     let stored = self.world.block_entities.stored(key);
-                    let pos = [
-                        at[0] + f64::from(stored.0 - key.0),
-                        at[1],
-                        at[2] + f64::from(stored.2 - key.2),
-                    ];
+                    let pos = if self.world.chunks.alias().has_topology() {
+                        self.world.chunks.alias().entity([at[0], at[1], at[2]])
+                    } else {
+                        [
+                            at[0] + f64::from(stored.0 - key.0),
+                            at[1],
+                            at[2] + f64::from(stored.2 - key.2),
+                        ]
+                    };
                     if let Some(e) = self.sculk_entity(key) {
                         // forceScheduleVibration: no isValidVibration, so a
                         // wool item or a dampening entity is heard too.
@@ -2616,8 +2630,8 @@ impl Game<'_> {
         let mut candidates: Vec<(f64, (i32, i32, i32), usize, (i32, i32, i32))> = Vec::new();
         for (order, key) in self.sculk.index.iter().copied().enumerate() {
             // The catalyst at its alias nearest the death: the index keeps stored positions.
-            let (nx, nz) = alias.nearest_block(key.0, key.2, &[[at[0], at[2]]]);
-            let near = (nx, key.1, nz);
+            let (nx, ny, nz) = alias.nearest_block3(key.0, key.1, key.2, &[[at[0], at[2]]]);
+            let near = (nx, ny, nz);
             if dist_sqr(source, near) > 64 {
                 continue;
             }
@@ -2638,8 +2652,16 @@ impl Game<'_> {
         };
         let xp = experience(self);
         if xp > 0 {
-            // sourcePosition.relative(UP, 0.5)
-            let start = BlockPos::new(source[0], (at[1] + 0.5).floor() as i32, source[2]);
+            let start = if alias.has_topology() {
+                let stored = alias.entity([at[0], at[1] + 0.5, at[2]]);
+                BlockPos::new(
+                    stored[0].floor() as i32,
+                    stored[1].floor() as i32,
+                    stored[2].floor() as i32,
+                )
+            } else {
+                BlockPos::new(source[0], (at[1] + 0.5).floor() as i32, source[2])
+            };
             if let Some(e) = self.sculk_entity(key) {
                 e.spreader.add_cursors(start, xp as i32);
             }

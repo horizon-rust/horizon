@@ -39,11 +39,15 @@ impl SectionMask {
     }
     #[inline]
     pub fn insert(&mut self, i: usize) {
-        self.0[i >> 6] |= 1 << (i & 63);
+        if i < Self::CAPACITY {
+            self.0[i >> 6] |= 1 << (i & 63);
+        }
     }
     #[inline]
     pub fn remove(&mut self, i: usize) {
-        self.0[i >> 6] &= !(1 << (i & 63));
+        if i < Self::CAPACITY {
+            self.0[i >> 6] &= !(1 << (i & 63));
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.0 == [0; 4]

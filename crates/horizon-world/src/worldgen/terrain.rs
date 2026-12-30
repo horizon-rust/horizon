@@ -15,7 +15,7 @@ use horizon_core::{
     noise::DensityVolume,
     position::ChunkPos,
     random::PositionalRandom,
-    ticks::ProtoChunkTicks,
+    ticks::{ProtoChunkTicks, SavedTick},
 };
 use std::{
     cell::RefCell,
@@ -635,6 +635,80 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             .store(packed | u64::from(result), Ordering::Relaxed);
         result
     }
+    /// Rebuild this terrain in the coordinate frame of `position`.
+    ///
+    /// The callback maps every stored block to its logical destination. Blocks,
+    /// postprocessing marks and generation ticks are copied only when they land
+    /// in the destination chunk. Heightmaps are deliberately dropped and
+    /// rebuilt from the transformed blocks because their columns may rotate.
+    pub fn remap(
+        &self,
+        position: ChunkPos,
+        map: &dyn Fn(horizon_core::position::BlockPos) -> horizon_core::position::BlockPos,
+        state_map: &dyn Fn(BlockStateId) -> BlockStateId,
+    ) -> Result<Self, TerrainError>
+    where
+        B: Clone,
+    {
+        let mut out = Self::new(
+            position,
+            self.min_y(),
+            self.height(),
+            self.blocks.registry,
+            self.blocks.properties.clone(),
+        )?;
+        out.stage = self.stage;
+        out.below_zero_retrogen = self.below_zero_retrogen.clone();
+        for section in 0..self.blocks.sections.len() {
+            let base = self.min_y() + section as i32 * 16;
+            for y in base..base + 16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let source = horizon_core::position::BlockPos::new(
+                            self.position.x.wrapping_shl(4) + x,
+                            y,
+                            self.position.z.wrapping_shl(4) + z,
+                        );
+                        let target = map(source);
+                        if target.chunk() != position
+                            || !(self.min_y()..self.min_y() + self.height()).contains(&target.y)
+                        {
+                            continue;
+                        }
+                        let state = state_map(self.block(source.x, source.y, source.z));
+                        out.set_block_raw(target.x, target.y, target.z, state)?;
+                    }
+                }
+            }
+        }
+        for section in 0..self.postprocessing.len() {
+            let base = self.min_y() + section as i32 * 16;
+            for &packed in &self.postprocessing[section] {
+                let source = horizon_core::position::BlockPos::new(
+                    self.position.x.wrapping_shl(4) + i32::from(packed & 15),
+                    base + i32::from((packed >> 4) & 15),
+                    self.position.z.wrapping_shl(4) + i32::from((packed >> 8) & 15),
+                );
+                let target = map(source);
+                if target.chunk() == position {
+                    out.mark_postprocessing(target.x, target.y, target.z);
+                }
+            }
+        }
+        let remap_ticks = |ticks: &ProtoChunkTicks| {
+            ProtoChunkTicks::from_saved(ticks.scheduled_ticks().into_iter().filter_map(|tick| {
+                let pos = map(tick.pos);
+                (pos.chunk() == position
+                    && (self.min_y()..self.min_y() + self.height()).contains(&pos.y))
+                    .then_some(SavedTick { pos, ..tick })
+            }))
+        };
+        out.block_ticks = remap_ticks(&self.block_ticks);
+        out.fluid_ticks = remap_ticks(&self.fluid_ticks);
+        out.prime_heightmaps(&HeightmapType::ALL)?;
+        Ok(out)
+    }
+
     /// Move this chunk `[dx, dz]` chunks with its scheduled ticks (a chunk standing in for an
     /// alias of itself); the blocks are stored by local position and stay.
     pub(crate) fn shift_chunks(&mut self, [dx, dz]: [i32; 2]) {
@@ -658,6 +732,48 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
     #[inline]
     pub fn block(&self, x: i32, y: i32, z: i32) -> BlockStateId {
         self.blocks.block(x, y, z)
+    }
+    pub fn air(&self) -> BlockStateId {
+        self.blocks.air
+    }
+    /// Rebuild the frozen generation-stage heightmaps from a block snapshot.
+    /// The live terrain may already contain decoration writes, so this uses a
+    /// separate temporary terrain and copies only the `*_WG` maps back.
+    pub fn replace_generation_heightmaps_from(
+        &mut self,
+        blocks: &[BlockStateId],
+    ) -> Result<(), TerrainError>
+    where
+        B: Clone,
+    {
+        let mut frozen = Self::new(
+            self.position,
+            self.min_y(),
+            self.height(),
+            self.blocks.registry,
+            self.blocks.properties.clone(),
+        )?;
+        let expected = self.height() as usize * 256;
+        if blocks.len() != expected {
+            return Err(TerrainError::InvalidVolume);
+        }
+        for (index, &state) in blocks.iter().enumerate() {
+            let index = index as i32;
+            let x = index & 15;
+            let z = (index >> 4) & 15;
+            let y = self.min_y() + (index >> 8);
+            frozen.set_block_raw(self.position.x * 16 + x, y, self.position.z * 16 + z, state)?;
+        }
+        frozen.prime_heightmaps(&[
+            HeightmapType::WorldSurfaceWg,
+            HeightmapType::OceanFloorWg,
+        ])?;
+        for kind in [HeightmapType::WorldSurfaceWg, HeightmapType::OceanFloorWg] {
+            if self.heightmap(kind).is_some() {
+                self.heightmaps[kind as usize] = frozen.heightmaps[kind as usize].clone();
+            }
+        }
+        Ok(())
     }
     /// The states of the 16-block section starting at block `y` (a multiple
     /// of 16 inside this chunk), in `(y << 8) | (z << 4) | x` order, read in

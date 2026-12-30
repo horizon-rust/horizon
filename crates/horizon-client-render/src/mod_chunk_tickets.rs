@@ -45,8 +45,9 @@ impl CenterLoader {
     }
     /// The same loader in the stored chunk of an aliased level.
     pub(crate) fn stored(mut self, alias: &LevelAlias) -> Self {
-        let [x, _, z] = self.block;
-        (self.block[0], self.block[2]) = alias.block(x, z);
+        let [x, y, z] = self.block;
+        let (x, y, z) = alias.block3(x, y, z);
+        self.block = [x, y, z];
         self
     }
 }

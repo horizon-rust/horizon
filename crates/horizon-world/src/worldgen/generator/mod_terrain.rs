@@ -82,10 +82,12 @@ impl ModTerrain {
         &self,
         biomes: &mut BiomeChunk<BiomeId>,
         data: &GeneratorData,
+        alias: &LevelAlias,
     ) -> Result<(), String> {
         let mut filling = FillingBiomes {
             biomes,
             data,
+            alias,
             level: &self.level,
             seed: self.seed,
             error: None,
@@ -107,6 +109,7 @@ impl ModTerrain {
         [min_y, height]: [i32; 2],
         biomes: &BiomeChunk<BiomeId>,
         data: &GeneratorData,
+        alias: &LevelAlias,
     ) -> Result<(), TerrainError> {
         self.generator.build_terrain(&mut Filling {
             chunk,
@@ -114,6 +117,7 @@ impl ModTerrain {
             biomes,
             data,
             registry,
+            alias,
             level: &self.level,
             seed: self.seed,
             min_y,
@@ -127,6 +131,7 @@ impl ModTerrain {
 struct FillingBiomes<'a> {
     biomes: &'a mut BiomeChunk<BiomeId>,
     data: &'a GeneratorData,
+    alias: &'a LevelAlias,
     level: &'a str,
     seed: i64,
     error: Option<String>,
@@ -135,6 +140,28 @@ struct FillingBiomes<'a> {
 impl ChunkBiomes for FillingBiomes<'_> {
     fn pos(&self) -> ChunkPos {
         self.biomes.position()
+    }
+    fn logical_pos(&self) -> ChunkPos {
+        self.biomes.position()
+    }
+    fn stored_pos(&self) -> ChunkPos {
+        let pos = self.biomes.position();
+        let (x, z) = self.alias.chunk(pos.x, pos.z);
+        ChunkPos::new(x, z)
+    }
+    fn stored_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let image = self.logical_pos();
+        let (x, y, z) = self
+            .alias
+            .stored_block_for3(x, y, z, (image.x, image.z));
+        [x, y, z]
+    }
+    fn logical_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let image = self.logical_pos();
+        let (x, y, z) = self
+            .alias
+            .logical_block_for3(x, y, z, (image.x, image.z));
+        [x, y, z]
     }
     fn level(&self) -> &str {
         self.level
@@ -174,6 +201,7 @@ struct Filling<'a, 'r> {
     biomes: &'a BiomeChunk<BiomeId>,
     data: &'a GeneratorData,
     registry: &'static BlockRegistry,
+    alias: &'a LevelAlias,
     level: &'a str,
     seed: i64,
     min_y: i32,
@@ -186,6 +214,28 @@ impl ChunkAccess for Filling<'_, '_> {
     }
     fn pos(&self) -> ChunkPos {
         self.chunk.position()
+    }
+    fn logical_pos(&self) -> ChunkPos {
+        self.chunk.position()
+    }
+    fn stored_pos(&self) -> ChunkPos {
+        let pos = self.chunk.position();
+        let (x, z) = self.alias.chunk(pos.x, pos.z);
+        ChunkPos::new(x, z)
+    }
+    fn stored_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let image = self.logical_pos();
+        let (x, y, z) = self
+            .alias
+            .stored_block_for3(x, y, z, (image.x, image.z));
+        [x, y, z]
+    }
+    fn logical_block(&self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        let image = self.logical_pos();
+        let (x, y, z) = self
+            .alias
+            .logical_block_for3(x, y, z, (image.x, image.z));
+        [x, y, z]
     }
     fn level(&self) -> &str {
         self.level
@@ -242,11 +292,12 @@ where
         &self,
         pos: ChunkPos,
         chunk: &mut BiomeChunk<BiomeId>,
+        alias: &LevelAlias,
     ) -> Result<(), String> {
         if let Some(terrain) = &self.mod_terrain
             && terrain.owns(pos)
         {
-            terrain.create_biomes(chunk, &self.data)?;
+            terrain.create_biomes(chunk, &self.data, alias)?;
         }
         Ok(())
     }
@@ -258,6 +309,7 @@ where
         block_entities: &mut Vec<([i32; 3], horizon_core::nbt::Compound)>,
         range: [i32; 2],
         biomes: &BiomeChunk<BiomeId>,
+        alias: &LevelAlias,
     ) -> Option<Result<(), TerrainError>> {
         let terrain = self.mod_terrain.as_ref().filter(|t| t.owns(pos))?;
         Some(terrain.fill(
@@ -267,6 +319,7 @@ where
             range,
             biomes,
             &self.data,
+            alias,
         ))
     }
     /// Keeps the inputs the level was built from, when it has no mod terrain.

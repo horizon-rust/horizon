@@ -66,7 +66,12 @@ pub(super) fn sees(
         None => {
             let range = f64::from(p.range.min(v.view_distance * 16));
             let (bx, bz) = (p.x.floor() as i32, p.z.floor() as i32);
-            let (ax, az) = alias.nearest_block(bx, bz, &[[v.position[0], v.position[2]]]);
+            let (ax, _, az) = alias.nearest_block3(
+                bx,
+                p.y.floor() as i32,
+                bz,
+                &[[v.position[0], v.position[2]]],
+            );
             let (px, pz) = (p.x + f64::from(ax - bx), p.z + f64::from(az - bz));
             let (dx, dz) = (v.position[0] - px, v.position[2] - pz);
             dx * dx + dz * dz <= range * range
@@ -84,7 +89,12 @@ pub(super) fn sees(
             // By the chunk's key, its stored chunk or its alias nearest the client: which one
             // the client was sent depends on who moves positions (a mod's packet hook).
             let (cx, cz) = chunks[idx];
-            let (ax, az) = alias.nearest_block(cx * 16, cz * 16, &[[v.position[0], v.position[2]]]);
+            let (ax, _, az) = alias.nearest_block3(
+                cx * 16,
+                v.position[1].floor() as i32,
+                cz * 16,
+                &[[v.position[0], v.position[2]]],
+            );
             let has = [(cx, cz), alias.chunk(cx, cz), (ax >> 4, az >> 4)]
                 .iter()
                 .any(|key| v.chunks.contains(key));

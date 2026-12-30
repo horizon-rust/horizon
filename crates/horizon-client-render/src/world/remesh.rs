@@ -7,6 +7,9 @@ impl World {
     /// `LevelExtractor.setSectionDirty` or `LevelExtractor.setSectionDirtyWithNeighbors`,
     /// restricted to a loaded centre and loaded neighbours. Coordinates are absolute sections.
     pub fn remesh_section(&mut self, [x, y, z]: [i32; 3], with_neighbors: bool) -> u64 {
+        if self.chunks.alias().has_topology() {
+            return 0;
+        }
         // Reject sections with no representable blocks before resolving any chunk aliases.
         const FIRST: i32 = i32::MIN >> 4;
         const LAST: i32 = i32::MAX >> 4;
@@ -28,6 +31,9 @@ impl World {
     /// Remesh exactly the loaded sections intersecting this inclusive block box. Return
     /// `None` without changing any mesh if a custom alias cannot answer a large query.
     pub fn remesh_sections(&mut self, min: [i32; 3], max: [i32; 3]) -> Option<u64> {
+        if self.chunks.alias().has_topology() {
+            return None;
+        }
         // Check before flooring. Even two blocks in the same section can be reversed.
         if min.into_iter().zip(max).any(|(lo, hi)| lo > hi) {
             return Some(0);

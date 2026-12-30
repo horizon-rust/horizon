@@ -40,7 +40,7 @@ impl BlockEntities {
             observer.unload(identity(from, &self.generations));
         }
         Some(Carried {
-            entity: self.remove(&from)?,
+            entity: self.remove_stored(&from)?,
             position_data: Default::default(),
             attachments,
         })
@@ -58,10 +58,10 @@ impl BlockEntities {
     }
     /// Install a detached holder with fresh position identity and ticker.
     pub fn install_transfer(&mut self, at: Pos, payload: Carried) {
-        self.remove(&at);
-        self.insert(at, payload.entity);
+        self.remove_stored(&at);
+        self.insert_impl(at, payload.entity, false);
         if let Some(attachments) = payload.attachments {
-            self.restore_attachments(at, attachments);
+            self.restore_attachments_stored(at, attachments);
         }
     }
     /// The block entity carried to `at`, for its moving piston's save.
@@ -123,6 +123,40 @@ mod tests {
         for at in [(0, 70, 4), (64, 70, 4), (-64, 70, 4)] {
             assert!(entities.get(&at).is_some(), "{at:?}");
         }
+    }
+
+    #[test]
+    fn topology_carry_and_land_use_each_stored_position_once() {
+        #[derive(Debug)]
+        struct FlipY;
+        impl horizon_core::chunk_topology::ChunkTopology for FlipY {
+            fn stored_chunk(&self, pos: horizon_core::position::ChunkPos) -> horizon_core::position::ChunkPos {
+                pos
+            }
+            fn compatibility_key(&self) -> String {
+                "test:flip-y".to_owned()
+            }
+            fn stored_block(&self, pos: horizon_core::position::BlockPos) -> horizon_core::position::BlockPos {
+                horizon_core::position::BlockPos::new(pos.x, 255 - pos.y, pos.z)
+            }
+            fn logical_block(&self, pos: horizon_core::position::BlockPos) -> horizon_core::position::BlockPos {
+                horizon_core::position::BlockPos::new(pos.x, 255 - pos.y, pos.z)
+            }
+        }
+        let alias = horizon_core::chunk_alias::LevelAlias::with_topology(
+            None,
+            horizon_core::chunk_topology::LevelTopology::new(Some(Arc::new(FlipY))),
+        );
+        let mut entities = BlockEntities::default();
+        entities.set_states(vec![Ticking::Yes]);
+        entities.set_alias(alias);
+        let from = (1, 64, 1);
+        let to = (2, 64, 1);
+        entities.insert(from, BlockEntity::Chest(vec![None]));
+        assert!(entities.carry(from, to));
+        assert!(entities.carried(&to).is_some());
+        assert!(entities.land(to));
+        assert!(matches!(entities.get(&to), Some(BlockEntity::Chest(items)) if items.len() == 1));
     }
 
     #[test]

@@ -1043,9 +1043,7 @@ impl Game<'_> {
             Some((generate, seed)) => (Some(generate), seed),
             None => (None, self.level.seed),
         };
-        let alias = horizon_core::chunk_alias::LevelAlias::new(
-            super::chunk_alias::level_chunk_alias_for(dim.id(), seed),
-        );
+        let alias = super::chunk_alias::level_mapping_for(dim.id(), seed);
         let biomes = Arc::clone(self.world_biomes.as_ref().unwrap_or(self.res.biomes()));
         let (streaming, save, locator, generator_type) = super::world_loading::make_streaming(
             &self.res,

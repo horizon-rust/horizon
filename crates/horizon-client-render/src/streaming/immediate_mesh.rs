@@ -69,6 +69,7 @@ impl NearbyCooldown {
 /// Whether column `(x, z)` and its eight neighbours are lit and not being relit, so a mesh
 /// built now carries final light.
 fn neighbours_lit(
+    alias: &horizon_core::chunk_alias::LevelAlias,
     lit: &FxHashSet<(i32, i32)>,
     lighting: &FxHashMap<(i32, i32), u64>,
     x: i32,
@@ -83,7 +84,7 @@ fn neighbours_lit(
     };
     (-1..=1).all(|dz| {
         (-1..=1).all(|dx| {
-            let n = (x + dx, z + dz);
+            let n = alias.stored_neighbor_from_stored(x, z, dx, dz);
             lit.contains(&n) && lighting.is_none_or(|lighting| !lighting.contains_key(&n))
         })
     })
@@ -108,6 +109,7 @@ fn region_for(
 /// from `dirty`. Returns empty when `prioritize_chunk_updates == 0` (Threaded, vanilla default).
 fn take_ready_immediate_sections(
     prioritize_chunk_updates: u8,
+    alias: &horizon_core::chunk_alias::LevelAlias,
     immediate: &mut DirtySections,
     dirty: &mut DirtySections,
     lit: &FxHashSet<(i32, i32)>,
@@ -124,7 +126,7 @@ fn take_ready_immediate_sections(
     // At most one ready column per accepted section.
     let mut ready_columns = Vec::with_capacity(total);
     for ((x, z), sections) in taken.columns() {
-        if !has_chunk(x, z) || !in_view(x, z) || !neighbours_lit(lit, lighting, x, z) {
+        if !has_chunk(x, z) || !in_view(x, z) || !neighbours_lit(alias, lit, lighting, x, z) {
             continue;
         }
         // Take the column's dirty mask in one lookup and put back whatever was
@@ -223,6 +225,7 @@ impl Streaming {
             let chunks = &world.chunks;
             take_ready_immediate_sections(
                 prioritize_chunk_updates,
+                &self.alias,
                 &mut world.immediate_sections,
                 &mut world.dirty_sections,
                 &self.lit,
@@ -267,7 +270,7 @@ impl Streaming {
                     if let Some(&(_, lit)) = lit_cache.iter().find(|&&(c, _)| c == (x, z)) {
                         return lit;
                     }
-                    let lit = neighbours_lit(&self.lit, &self.lighting, x, z);
+                    let lit = neighbours_lit(&self.alias, &self.lit, &self.lighting, x, z);
                     lit_cache.push(((x, z), lit));
                     lit
                 })
@@ -395,6 +398,7 @@ mod tests {
         // prioritizeChunkUpdates == 0 (Threaded, vanilla default): zero main-thread meshing.
         let ready = take_ready_immediate_sections(
             0,
+            &horizon_core::chunk_alias::LevelAlias::NONE,
             &mut immediate,
             &mut dirty,
             &lit,
@@ -584,6 +588,7 @@ mod tests {
 
         let ready = take_ready_immediate_sections(
             1,
+            &horizon_core::chunk_alias::LevelAlias::NONE,
             &mut immediate,
             &mut dirty,
             &lit,
@@ -617,6 +622,7 @@ mod tests {
 
         let ready = take_ready_immediate_sections(
             1,
+            &horizon_core::chunk_alias::LevelAlias::NONE,
             &mut immediate,
             &mut dirty,
             &lit,
@@ -646,6 +652,7 @@ mod tests {
 
         let ready = take_ready_immediate_sections(
             1,
+            &horizon_core::chunk_alias::LevelAlias::NONE,
             &mut immediate,
             &mut dirty,
             &lit,
@@ -674,6 +681,7 @@ mod tests {
 
         let ready = take_ready_immediate_sections(
             1,
+            &horizon_core::chunk_alias::LevelAlias::NONE,
             &mut immediate,
             &mut dirty,
             &lit,

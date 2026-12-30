@@ -234,8 +234,15 @@ impl DrawnRegion {
             .then(|| {
                 let columns = std::array::from_fn(|dz| {
                     std::array::from_fn(|dx| {
-                        let column = (x + dx as i32 - 1, z + dz as i32 - 1);
-                        let column = world.chunks.canonical(column);
+                        let column = world
+                            .chunks
+                            .alias()
+                            .stored_neighbor_from_stored(
+                                x,
+                                z,
+                                dx as i32 - 1,
+                                dz as i32 - 1,
+                            );
                         world.ghosts.columns.get(&column).cloned()
                     })
                 });
@@ -277,12 +284,19 @@ impl DrawnRegion {
         }
         for dz in 0..3 {
             for dx in 0..3 {
-                let key = (x + dx as i32 - 1, z + dz as i32 - 1);
+                let key = world
+                    .chunks
+                    .alias()
+                    .stored_neighbor_from_stored(
+                        x,
+                        z,
+                        dx as i32 - 1,
+                        dz as i32 - 1,
+                    );
                 let same_chunk = self.stored[dz][dx]
                     .as_ref()
                     .zip(world.chunks.get(&key))
                     .is_some_and(|(old, current)| Arc::ptr_eq(old, current));
-                let key = world.chunks.canonical(key);
                 let same_ghosts = match (&ghosts.columns[dz][dx], world.ghosts.columns.get(&key)) {
                     (Some(old), Some(current)) => Arc::ptr_eq(old, current),
                     (None, None) => true,
@@ -506,7 +520,7 @@ impl World {
         if self.ghosts.is_empty() {
             return None;
         }
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         self.ghosts.at([x, y, z])
     }
 
@@ -528,7 +542,7 @@ impl World {
             return true;
         }
         let through = dampening(state);
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         let ghost = Ghost {
             state,
             opened: (through < dampening(server)).then_some(through),
@@ -543,7 +557,7 @@ impl World {
         if self.ghosts.is_empty() {
             return false;
         }
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         self.put_ghost([x, y, z], None)
     }
 
@@ -553,7 +567,7 @@ impl World {
         if self.ghosts.is_empty() {
             return false;
         }
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         let Some(mut ghost) = self.ghosts.ghost([x, y, z]) else {
             return false;
         };
@@ -576,7 +590,7 @@ impl World {
         if self.ghosts.targeted == 0 {
             return None;
         }
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         let ghost = self.ghosts.ghost([x, y, z])?;
         ghost.targeted.then_some(ghost.state)
     }
@@ -642,7 +656,10 @@ impl World {
         let lowest = section_of(self.bottom_y()) as i32;
         let sections = 0..self.layout().sections() as i32;
         for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
-            let column = self.chunks.canonical((x + dx, z + dz));
+            let column = self
+                .chunks
+                .alias()
+                .stored_neighbor_from_stored(x, z, dx, dz);
             if !self.chunks.contains_key(&column) {
                 continue;
             }
@@ -669,7 +686,10 @@ impl World {
         let mut reached = Vec::new();
         for (x, sy, z) in sections {
             for [dx, dy, dz] in SIDES.into_iter().chain([[0; 3]]) {
-                let column = self.chunks.canonical((x + dx, z + dz));
+                let column = self
+                    .chunks
+                    .alias()
+                    .stored_neighbor_from_stored(x, z, dx, dz);
                 let section = (sy + lowest + dy) as usize;
                 let ghosts = self.ghosts.columns.get(&column);
                 if (ghosts.and_then(|ghosts| ghosts.section(section)))
@@ -677,7 +697,7 @@ impl World {
                 {
                     if !self.shape.sky_light {
                         // The 15-block reach is measured from the changed stored light.
-                        reached.push((self.chunks.canonical((x, z)), (sy + lowest) as usize));
+                        reached.push(((x, z), (sy + lowest) as usize));
                         break;
                     }
                     reached.push((column, section));
@@ -717,7 +737,10 @@ impl World {
                 .flat_map(|section| section.saturating_sub(1)..=(section + 1).min(255))
                 .collect();
             for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
-                let key = self.chunks.canonical((x + dx, z + dz));
+                let key = self
+                    .chunks
+                    .alias()
+                    .stored_neighbor_from_stored(x, z, dx, dz);
                 if let Some(column) = ghosts.columns.get(&key) {
                     *shown.entry(key).or_default() |= near & column.opened;
                 }

@@ -31,9 +31,10 @@ fn replace_regenerated_in_world(world: &mut World, mut chunk: Chunk) {
     chunk.entity_read = world.chunks[&key].entity_read;
     world.chunks.insert(key, Arc::new(chunk));
     world.mark_dirty(key);
+    let alias = world.chunks.alias().clone();
     for dz in -1..=1 {
         for dx in -1..=1 {
-            let n = (key.0 + dx, key.1 + dz);
+            let n = alias.stored_neighbor_from_stored(key.0, key.1, dx, dz);
             if world.chunks.contains_key(&n) {
                 world.dirty_light.insert(n);
             }

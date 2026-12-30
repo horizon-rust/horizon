@@ -332,7 +332,105 @@ impl<T: Clone> BiomeChunk<T> {
     }
 }
 
+impl<T: Clone + PartialEq> BiomeChunk<T> {
+    /// Copy quart biome cells through a logical-to-stored block transform.
+    pub(crate) fn remap(
+        &self,
+        position: ChunkPos,
+        map: &dyn Fn(BlockPos) -> BlockPos,
+    ) -> Result<Self, HeightmapError> {
+        let default = self.values[0][0].clone();
+        let mut out = Self::new(position, self.min_y, self.height, default.clone())?;
+        let mut sections: Vec<[T; 64]> = (0..out.slots.len())
+            .map(|_| std::array::from_fn(|_| default.clone()))
+            .collect();
+        for source_section in 0..self.slots.len() {
+            for qy in 0..4 {
+                for qz in 0..4 {
+                    for qx in 0..4 {
+                        let source = BlockPos::new(
+                            self.position.x.wrapping_shl(4) + qx * 4 + 2,
+                            self.min_y + source_section as i32 * 16 + qy * 4 + 2,
+                            self.position.z.wrapping_shl(4) + qz * 4 + 2,
+                        );
+                        let target = map(source);
+                        if target.chunk() != position
+                            || !(self.min_y..self.min_y + self.height).contains(&target.y)
+                        {
+                            continue;
+                        }
+                        let section = ((target.y - self.min_y) >> 4) as usize;
+                        let index = index(
+                            target.x >> 2,
+                            (target.y - self.min_y) >> 2,
+                            target.z >> 2,
+                        );
+                        sections[section][index] = self
+                            .noise_biome([source.x >> 2, source.y >> 2, source.z >> 2])
+                            .clone();
+                    }
+                }
+            }
+        }
+        for (index, values) in sections.into_iter().enumerate() {
+            out.set_section(index, values);
+        }
+        Ok(out)
+    }
+}
+
 impl<T: Clone + PartialEq> BlockBiomeChunk<T> {
+    /// Copy block-resolution biome cells through a logical-to-stored transform.
+    pub(crate) fn remap(
+        &self,
+        position: ChunkPos,
+        map: &dyn Fn(BlockPos) -> BlockPos,
+    ) -> Result<Self, HeightmapError> {
+        let default = self
+            .sections
+            .first()
+            .map(|section| section.get(0).clone())
+            .expect("a biome chunk has at least one section");
+        let section_count = self.sections.len();
+        let mut values: Vec<Box<[T; 4096]>> = (0..section_count)
+            .map(|_| Box::new(std::array::from_fn(|_| default.clone())))
+            .collect();
+        for section in 0..self.sections.len() {
+            let base = self.min_y + section as i32 * 16;
+            for y in base..base + 16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let source = BlockPos::new(
+                            self.position.x.wrapping_shl(4) + x,
+                            y,
+                            self.position.z.wrapping_shl(4) + z,
+                        );
+                        let target = map(source);
+                        if target.chunk() != position
+                            || !(self.min_y..self.min_y + self.height).contains(&target.y)
+                        {
+                            continue;
+                        }
+                        let section = ((target.y - self.min_y) >> 4) as usize;
+                        values[section][index_block(target.x, target.y, target.z)] = self
+                            .biome([source.x, source.y, source.z])
+                            .clone();
+                    }
+                }
+            }
+        }
+        let sections = values
+            .into_iter()
+            .map(BlockBiomeSection::from_dense)
+            .collect();
+        Ok(Self {
+            position,
+            min_y: self.min_y,
+            height: self.height,
+            sections,
+        })
+    }
+
     pub fn heap_bytes(&self) -> usize {
         self.sections.capacity() * std::mem::size_of::<BlockBiomeSection<T>>()
             + self

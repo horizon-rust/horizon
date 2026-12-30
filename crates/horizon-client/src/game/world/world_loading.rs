@@ -485,9 +485,7 @@ impl WorldRequest {
             &level.enabled_features,
             &pack.additional_data,
         );
-        let alias = horizon_core::chunk_alias::LevelAlias::new(
-            super::chunk_alias::level_chunk_alias_for(dim.id(), level.seed),
-        );
+        let alias = super::chunk_alias::level_mapping_for(dim.id(), level.seed);
         let (mut streaming, save, locator, generator_type) = make_streaming(
             res,
             pack,
@@ -1457,6 +1455,7 @@ fn mod_terrain(
     biomes: &horizon_client::biome::Biomes,
     dim: Dim,
     shape: horizon_client::chunk::LevelShape,
+    alias: &horizon_core::chunk_alias::LevelAlias,
     seed: i64,
     structures: bool,
     source: LevelSource<'_>,
@@ -1487,6 +1486,12 @@ fn mod_terrain(
             }
         }
     };
+    if alias.has_topology() && !selected.generator.supports_topology() {
+        return Some(Err(format!(
+            "{}: generator {} does not support coordinate topology",
+            dim.id(), selected.id
+        )));
+    }
     if selected.needs_vanilla() {
         let staged = VanillaTerrain::for_mod(
             terrain_resources,
@@ -1602,6 +1607,7 @@ pub(super) fn make_streaming(
     };
     let (seed, feature_seed_salt) = (seeds.world_seed, seeds.feature_seed_salt);
     let mut save = SaveDir::for_world(world_root, dim.id(), shape)?;
+    save.ensure_mapping_compatible(dim.id(), alias)?;
     save.enable_trusted_fluid_load();
     if let Some(tables) = same_world.and_then(|open| open.tables.get()) {
         let _ = save.tables.set(Arc::clone(tables));
@@ -1871,6 +1877,7 @@ pub(super) fn make_streaming(
         &biomes,
         dim,
         shape,
+        alias,
         seed,
         automatic_structures,
         source,
@@ -1881,6 +1888,7 @@ pub(super) fn make_streaming(
         let streaming = match level {
             ModLevel::Terrain(inner) => {
                 register_snow_start_offset(None);
+                inner.set_alias(alias.clone());
                 Streaming::new(
                     Arc::new(Persistent {
                         inner: Arc::new(inner),
@@ -2025,6 +2033,11 @@ pub(super) fn make_streaming(
     };
     // The forced chunks below are kept by stored chunk.
     streaming.set_alias(alias.clone());
+    // A topology is usable only when the selected generator explicitly consumes logical/stored
+    // callbacks; built-in flat/debug/test generators remain stored-coordinate generators.
+    if alias.has_topology() && !streaming.supports_topology() {
+        return Err("the selected chunk generator does not support coordinate topology".into());
+    }
     let slot_of = |id: &str| mod_api::TicketController::from_id(id).map(|c| c.slot());
     streaming.load_forced(
         save.load_forced_chunks(),
@@ -2064,7 +2077,6 @@ pub(super) fn make_streaming(
     Ok((streaming, save, locator, generator_type))
 }
 
-/// Level `level`'s (sky light, Nether shading), from its own dimension type, a data pack's
 /// included: `ChunkMap.<init>` gives the level a sky light engine when `DimensionType.hasSkyLight`
 /// (which `shape` holds, as the chunk encoder and the save read it), and
 /// `ClientLevel.cardinalLighting` shades by `DimensionType.cardinalLightType`.
@@ -2811,6 +2823,7 @@ mod tests {
                 &biomes,
                 dim,
                 shape,
+                &horizon_core::chunk_alias::LevelAlias::NONE,
                 0,
                 true,
                 LevelSource::Additional(None),

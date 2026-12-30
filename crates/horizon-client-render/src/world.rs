@@ -384,7 +384,7 @@ impl World {
         if let Some(extras) = &chunk.saved {
             for (pos, attachments) in &extras.block_entity_attachments {
                 self.block_entities
-                    .restore_attachments(*pos, attachments.clone());
+                    .restore_attachments_stored(*pos, attachments.clone());
             }
         }
     }
@@ -606,11 +606,15 @@ impl World {
     /// that was missing is there. Those still beside a gap wait.
     fn light_the_seams(&mut self) {
         let chunks = &self.chunks;
+        let alias = chunks.alias().clone();
         self.seam_light.retain(|c| chunks.contains_key(c));
         let mut ready = Vec::new();
         self.seam_light.retain(|&(x, z)| {
-            let whole =
-                (-1..=1).all(|dz| (-1..=1).all(|dx| chunks.contains_key(&(x + dx, z + dz))));
+            let whole = (-1..=1).all(|dz| {
+                (-1..=1).all(|dx| {
+                    chunks.contains_key(&alias.stored_neighbor_from_stored(x, z, dx, dz))
+                })
+            });
             if whole {
                 ready.push((x, z));
             }
@@ -619,7 +623,8 @@ impl World {
         for (x, z) in ready {
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    self.dirty_light.insert((x + dx, z + dz));
+                    self.dirty_light
+                        .insert(alias.stored_neighbor_from_stored(x, z, dx, dz));
                 }
             }
         }
@@ -787,12 +792,31 @@ impl World {
     #[inline]
     pub fn noise_biome(&self, x: i32, y: i32, z: i32) -> Option<u16> {
         let y = y.clamp(self.shape.min_y, self.shape.max_y() - 1);
+        let (x, y, z) = self.chunks.alias().block3(x, y, z);
         Some(self.chunks.get_chunk(x >> 4, z >> 4)?.biome(x, y, z))
     }
     /// A block in one of the eight noise cells `BiomeManager.getBiome`'s zoom picks from for
     /// this block, when all eight hold the same biome: the biome there is then the zoom's
     /// answer whichever cell it picks. `None` where they differ or a chunk isn't loaded.
     pub fn agreed_zoom_cell(&self, x: i32, y: i32, z: i32) -> Option<[i32; 3]> {
+        if self.chunks.alias().has_topology() {
+            let base = [x, y, z].map(|v| v.wrapping_sub(2) >> 2);
+            let mut first = None;
+            for dx in 0..=1 {
+                for dy in 0..=1 {
+                    for dz in 0..=1 {
+                        let qx = base[0].wrapping_add(dx);
+                        let qy = base[1].wrapping_add(dy);
+                        let qz = base[2].wrapping_add(dz);
+                        let biome = self.noise_biome(qx << 2, qy << 2, qz << 2)?;
+                        if first.get_or_insert(biome) != &biome {
+                            return None;
+                        }
+                    }
+                }
+            }
+            return Some(base.map(|q| q << 2));
+        }
         let base = [x, y, z].map(|v| v.wrapping_sub(2) >> 2);
         // Each cell's block on both sides of an axis, as `noise_biome` is asked for it.
         let [xs, ys, zs] = base.map(|q| [q << 2, q.wrapping_add(1) << 2]);
@@ -849,7 +873,7 @@ impl World {
     /// path cache follows the stored blocks through tentative writes and rollbacks. False
     /// outside the resident chunks or the world's height.
     pub fn set_stored(&mut self, x: i32, y: i32, z: i32, state: BlockStateId) -> bool {
-        let (x, z) = self.stored_column(x, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         let Some(previous) = self
             .chunks
             .mutate_chunk((x >> 4, z >> 4), |chunk| {
@@ -933,10 +957,14 @@ impl World {
         self.block_entities.set_alias(alias.clone());
         self.chunks.set_alias(alias);
     }
-    /// The stored block column block column (`x`, `z`) names: itself, without an alias.
+    pub fn stored_block(&self, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+        self.chunks.alias().block3(x, y, z)
+    }
+    /// The stored block column (`x`, `z`) names: itself, without an alias.
     #[inline(always)]
     pub fn stored_column(&self, x: i32, z: i32) -> (i32, i32) {
-        self.chunks.alias().block(x, z)
+        let (x, _, z) = self.chunks.alias().block3(x, 0, z);
+        (x, z)
     }
     /// Resident storage write; marks the touched sections (and neighbours on
     /// section borders) for remeshing and the surrounding chunks for relighting.
@@ -949,6 +977,24 @@ impl World {
     /// column at all heights, so every resident section of those columns remeshes. Nothing
     /// outside the resident columns or the world's height is marked.
     pub fn mark_block_dirty(&mut self, x: i32, y: i32, z: i32) {
+        if self.chunks.alias().has_topology() {
+            let alias = self.chunks.alias().clone();
+            let record_immediate = self.player_edit_depth > 0;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let (nx, nz) = alias.stored_neighbor(x >> 4, z >> 4, dx, dz);
+                    let Some(chunk) = self.chunks.get_chunk(nx, nz) else {
+                        continue;
+                    };
+                    let mask = SectionMask::below(chunk.sections.len());
+                    self.dirty_sections.insert_column_mask((nx, nz), mask);
+                    if record_immediate {
+                        self.immediate_sections.insert_column_mask((nx, nz), mask);
+                    }
+                }
+            }
+            return;
+        }
         let (x, z) = self.stored_column(x, z);
         let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) else {
             return;
@@ -971,14 +1017,110 @@ impl World {
             }
         }
     }
-    /// Queues the sections that draw the block at a stored position, or read it to draw theirs.
+    /// Queues the sections that draw an already stored position, without applying the level map.
     pub(crate) fn mark_drawn_dirty(&mut self, x: i32, y: i32, z: i32) {
         if let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) {
             let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
-            self.mark_sections_dirty(x, y, z, min_y, sections);
+            self.mark_sections_dirty_stored(x, y, z, min_y, sections);
+        }
+    }
+    fn mark_sections_dirty_stored(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        min_y: i32,
+        sections: i32,
+    ) {
+        if self.chunks.alias().has_topology() {
+            let alias = self.chunks.alias().clone();
+            let record_immediate = self.player_edit_depth > 0;
+            let mask = SectionMask::below(sections.max(0) as usize);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let key = alias.stored_neighbor_from_stored(x >> 4, z >> 4, dx, dz);
+                    if self.chunks.get_chunk(key.0, key.1).is_none() {
+                        continue;
+                    }
+                    self.dirty_sections.insert_column_mask(key, mask);
+                    if record_immediate {
+                        self.immediate_sections.insert_column_mask(key, mask);
+                    }
+                }
+            }
+            return;
+        }
+        let record_immediate = self.player_edit_depth > 0;
+        let below = i32::from(self.mesh_reads_two_above);
+        let mut mark = |x: i32, y: i32, z: i32| {
+            let sy = (y - min_y) >> 4;
+            let mut insert = |section| {
+                if !(0..sections).contains(&section.1) {
+                    return;
+                }
+                self.dirty_sections.insert(section);
+                if record_immediate {
+                    self.immediate_sections.insert(section);
+                }
+            };
+            insert((x >> 4, sy, z >> 4));
+            if (y & 15) <= below && sy > 0 {
+                insert((x >> 4, sy - 1, z >> 4));
+            }
+            if (y & 15) == 15 && sy + 1 < sections {
+                insert((x >> 4, sy + 1, z >> 4));
+            }
+        };
+        mark(x, y, z);
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            mark(x.wrapping_add(dx), y, z.wrapping_add(dz));
+        }
+        if (x & 15 == 0 || x & 15 == 15) && (z & 15 == 0 || z & 15 == 15) {
+            mark(
+                x.wrapping_add(if x & 15 == 0 { -1 } else { 1 }),
+                y,
+                z.wrapping_add(if z & 15 == 0 { -1 } else { 1 }),
+            );
         }
     }
     fn mark_sections_dirty(&mut self, x: i32, y: i32, z: i32, min_y: i32, sections: i32) {
+        if self.chunks.alias().has_topology() {
+            let alias = self.chunks.alias().clone();
+            let record_immediate = self.player_edit_depth > 0;
+            let below = i32::from(self.mesh_reads_two_above);
+            let mut mark = |x: i32, y: i32, z: i32| {
+                let (x, y, z) = alias.block3(x, y, z);
+                let sy = (y - min_y) >> 4;
+                let mut insert = |section| {
+                    if !(0..sections).contains(&section.1) {
+                        return;
+                    }
+                    self.dirty_sections.insert(section);
+                    if record_immediate {
+                        self.immediate_sections.insert(section);
+                    }
+                };
+                insert((x >> 4, sy, z >> 4));
+                if (y & 15) <= below && sy > 0 {
+                    insert((x >> 4, sy - 1, z >> 4));
+                }
+                if (y & 15) == 15 && sy + 1 < sections {
+                    insert((x >> 4, sy + 1, z >> 4));
+                }
+            };
+            mark(x, y, z);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                mark(x.wrapping_add(dx), y, z.wrapping_add(dz));
+            }
+            if (x & 15 == 0 || x & 15 == 15) && (z & 15 == 0 || z & 15 == 15) {
+                mark(
+                    x.wrapping_add(if x & 15 == 0 { -1 } else { 1 }),
+                    y,
+                    z.wrapping_add(if z & 15 == 0 { -1 } else { 1 }),
+                );
+            }
+            return;
+        }
         // The mesher reads a 3x3x3 neighbourhood for AO, so a write marks
         // the sections it can reach: this section, the one above/below
         // only on a section face, and a neighbour column only on a chunk
@@ -1057,7 +1199,8 @@ impl World {
         notify: bool,
     ) -> crate::Result<()> {
         // An aliased position's write lands, and is logged, at the stored one.
-        let (x, z) = self.stored_column(x, z);
+        let logical = (x, y, z);
+        let (x, y, z) = self.stored_block(x, y, z);
         let Some(write) = self.chunks.mutate_chunk((x >> 4, z >> 4), |chunk| {
             let min_y = chunk.min_y();
             let sections = chunk.sections.len() as i32;
@@ -1075,7 +1218,7 @@ impl World {
             // The composed walk type reads neighbours even for non-notifying writes.
             self.invalidate_static_path_types(horizon_core::position::BlockPos::new(x, y, z));
             self.block_entities
-                .state_changed((x, y, z), previous, state.0);
+                .state_changed_stored((x, y, z), previous, state.0);
             let watches = |id: u32| self.watched.get(id as usize).copied().unwrap_or(false);
             if watches(previous) || watches(state.0) {
                 self.watched_writes.push(((x, y, z), previous, state.0));
@@ -1096,16 +1239,22 @@ impl World {
                 writes.push(((x, y, z), previous, state.0, recorder_order()));
             }
             self.mark_dirty((x >> 4, z >> 4));
-            self.mark_sections_dirty(x, y, z, min_y, sections);
+            self.mark_sections_dirty(logical.0, logical.1, logical.2, min_y, sections);
             if lit {
                 self.light_edits.push(((x, y, z), previous, state.0));
             } else {
-                // A neighbour across an aliased edge relights at its stored chunk.
+                // A neighbour across a legacy alias uses the stored chunk offset;
+                // a topology may rotate the logical neighbourhood at a seam.
                 let alias = self.chunks.alias().clone();
+                let (cx, cz) = (logical.0 >> 4, logical.2 >> 4);
                 for dz in -1..=1 {
                     for dx in -1..=1 {
-                        self.dirty_light
-                            .insert(alias.chunk((x >> 4) + dx, (z >> 4) + dz));
+                        let key = if alias.has_topology() {
+                            alias.stored_neighbor(cx, cz, dx, dz)
+                        } else {
+                            alias.chunk((x >> 4) + dx, (z >> 4) + dz)
+                        };
+                        self.dirty_light.insert(key);
                     }
                 }
             }
@@ -1118,6 +1267,15 @@ impl World {
     #[inline]
     pub fn world_surface(&self, x: i32, z: i32, air: impl Fn(BlockStateId) -> bool) -> i32 {
         let bottom = self.layout().min_y();
+        if self.chunks.alias().has_topology() {
+            for y in (bottom..self.layout().max_y()).rev() {
+                if !air(self.block(x, y, z)) {
+                    return y + 1;
+                }
+            }
+            return bottom;
+        }
+        let (x, _, z) = self.chunks.alias().block3(x, 0, z);
         self.chunks
             .get_chunk(x >> 4, z >> 4)
             .map_or(bottom, |chunk| {
@@ -1130,6 +1288,15 @@ impl World {
     #[inline]
     pub fn motion_blocking(&self, x: i32, z: i32, blocks: impl Fn(BlockStateId) -> bool) -> i32 {
         let bottom = self.layout().min_y();
+        if self.chunks.alias().has_topology() {
+            for y in (bottom..self.layout().max_y()).rev() {
+                if blocks(self.block(x, y, z)) {
+                    return y + 1;
+                }
+            }
+            return bottom;
+        }
+        let (x, _, z) = self.chunks.alias().block3(x, 0, z);
         self.chunks
             .get_chunk(x >> 4, z >> 4)
             .map_or(bottom, |chunk| {
@@ -1138,6 +1305,7 @@ impl World {
     }
     #[inline(always)]
     pub fn block(&self, x: i32, y: i32, z: i32) -> BlockStateId {
+        let (x, y, z) = self.chunks.alias().block3(x, y, z);
         match self.chunks.get_chunk(x >> 4, z >> 4) {
             Some(chunk) => chunk.block(x & 15, y, z & 15),
             None => self.air,
@@ -1156,6 +1324,19 @@ impl World {
     /// and section lookup (and an instant uniform-section fast path).
     #[inline]
     pub fn cardinal_blocks(&self, x: i32, y: i32, z: i32) -> [BlockStateId; 6] {
+        if self.chunks.alias().has_topology() {
+            return std::array::from_fn(|i| {
+                let (dx, dy, dz) = match i {
+                    0 => (0, -1, 0),
+                    1 => (0, 1, 0),
+                    2 => (0, 0, -1),
+                    3 => (0, 0, 1),
+                    4 => (-1, 0, 0),
+                    _ => (1, 0, 0),
+                };
+                self.block(x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz))
+            });
+        }
         let lx = x & 15;
         let lz = z & 15;
         if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
@@ -1208,6 +1389,9 @@ impl World {
     /// reaches more than [`RegionStamp::MOST`] sections. Equal stamps mean the same containers
     /// with the same entries, so every read of the box answers as it did.
     pub fn region_stamp(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<RegionStamp> {
+        if self.chunks.alias().has_topology() {
+            return None;
+        }
         let mut stamp = RegionStamp {
             n: 0,
             items: [(0, 0, 0, 0, 0); RegionStamp::MOST],
@@ -1240,6 +1424,9 @@ impl World {
         hi: [i32; 3],
         mut visit: impl FnMut(Option<(u64, u32)>) -> bool,
     ) -> bool {
+        if self.chunks.alias().has_topology() {
+            return false;
+        }
         for cx in lo[0] >> 4..=hi[0] >> 4 {
             for cz in lo[2] >> 4..=hi[2] >> 4 {
                 let chunk = self.chunks.get_chunk(cx, cz);
@@ -1265,6 +1452,9 @@ impl World {
         hi: [i32; 3],
         mut matches: impl FnMut(BlockStateId) -> bool,
     ) -> bool {
+        if self.chunks.alias().has_topology() {
+            return true;
+        }
         let layout = self.layout();
         let (bottom, top) = (layout.min_y(), layout.max_y() - 1);
         // Heights outside the sections read as state 0.
@@ -1304,6 +1494,9 @@ impl World {
         mut section: impl FnMut(&horizon_core::paletted::PalettedContainer) -> u16,
         mut state: impl FnMut(BlockStateId) -> u16,
     ) -> u16 {
+        if self.chunks.alias().has_topology() {
+            return u16::MAX;
+        }
         let layout = self.layout();
         let (bottom, top) = (layout.min_y(), layout.max_y() - 1);
         let mut bits = 0;
@@ -1354,6 +1547,7 @@ impl World {
     }
     #[inline(always)]
     pub fn light(&self, x: i32, y: i32, z: i32) -> u8 {
+        let (x, y, z) = self.chunks.alias().block3(x, y, z);
         match self.chunks.get_chunk(x >> 4, z >> 4) {
             Some(chunk) => chunk.light(x & 15, y, z & 15),
             None => 0xF0,
@@ -1365,6 +1559,7 @@ impl World {
     }
     #[inline(always)]
     pub fn loaded(&self, x: i32, z: i32) -> bool {
+        let (x, _, z) = self.chunks.alias().block3(x, 0, z);
         self.chunks.contains_key(&(x >> 4, z >> 4))
     }
     /// `SectionStorage.setDirty`: mark the chunk column dirty for the next

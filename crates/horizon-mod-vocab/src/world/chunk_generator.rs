@@ -18,8 +18,24 @@ use std::{borrow::Cow, sync::Arc};
 pub trait ChunkAccess {
     /// Immutable block metadata from this worker's resource snapshot.
     fn metadata(&self) -> &dyn BlockMetadata;
-    /// `ChunkAccess.getPos`.
+    /// `ChunkAccess.getPos` in the logical frame.
     fn pos(&self) -> ChunkPos;
+    /// The logical chunk this generator is filling.
+    fn logical_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// The storage chunk that owns the logical chunk.
+    fn stored_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// Map a logical block coordinate to the storage frame.
+    fn stored_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
+    /// Map a stored block coordinate back to the logical frame.
+    fn logical_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
     /// The id of the level this chunk belongs to (`mymod:pocket`), so one stateless generator
     /// can tell the levels it serves apart.
     fn level(&self) -> &str;
@@ -63,8 +79,24 @@ pub trait ChunkAccess {
 /// The chunk's biome cells at the biome step (`ChunkGenerator.createBiomes` /
 /// `ChunkAccess.fillBiomesFromNoise`).
 pub trait ChunkBiomes {
-    /// `ChunkAccess.getPos`.
+    /// `ChunkAccess.getPos` in the logical frame.
     fn pos(&self) -> ChunkPos;
+    /// The logical chunk this biome generator is filling.
+    fn logical_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// The storage chunk that owns the logical biome chunk.
+    fn stored_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// Map a logical block coordinate to the storage frame.
+    fn stored_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
+    /// Map a stored block coordinate back to the logical frame.
+    fn logical_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
     /// The id of the level this chunk belongs to (`mymod:pocket`), so one stateless generator
     /// can tell the levels it serves apart.
     fn level(&self) -> &str;
@@ -134,6 +166,11 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     /// filled the cells; the default does nothing, keeping the source's biomes.
     fn create_biomes(&self, chunk: &mut dyn ChunkBiomes) {
         let _ = chunk;
+    }
+    /// Whether this generator consumes the logical/stored coordinate callbacks and can run in a
+    /// level with a registered coordinate topology. Old generators default to refusing such levels.
+    fn supports_topology(&self) -> bool {
+        false
     }
     /// The vanilla stages the level runs after [`build_terrain`](Self::build_terrain),
     /// read at registration and once for each generator returned by

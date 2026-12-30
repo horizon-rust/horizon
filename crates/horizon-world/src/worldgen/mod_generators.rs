@@ -21,6 +21,22 @@ pub trait ChunkAccess {
     fn registry(&self) -> &'static crate::registry::BlockRegistry;
     /// `ChunkAccess.getPos`.
     fn pos(&self) -> ChunkPos;
+    /// The logical chunk this generator is filling.
+    fn logical_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// The storage chunk that owns the logical chunk.
+    fn stored_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// Map a logical block coordinate to storage.
+    fn stored_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
+    /// Map a stored block coordinate to logical space.
+    fn logical_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
     /// The id of the level this chunk belongs to.
     fn level(&self) -> &str;
     /// The level's seed: the world's seed.
@@ -37,6 +53,10 @@ pub trait ChunkAccess {
     /// A block state by block name with properties (`oak_log` with `axis=y`);
     /// missing properties keep defaults.
     fn state_with(&self, name: &str, properties: &[(&str, &str)]) -> BlockStateId;
+    /// Transform a logical block state into the stored image's orientation.
+    fn stored_state(&self, state: BlockStateId) -> BlockStateId {
+        state
+    }
     /// `setBlockState`: write `state` at `pos`, answering whether it was
     /// written. A position outside the chunk or that range is skipped.
     fn set_block(&mut self, pos: [i32; 3], state: BlockStateId) -> bool;
@@ -54,8 +74,24 @@ pub trait ChunkAccess {
 
 /// The chunk's biome cells at the biome step: vanilla's `ChunkAccess.fillBiomesFromNoise`.
 pub trait ChunkBiomes {
-    /// `ChunkAccess.getPos`.
+    /// `ChunkAccess.getPos` in the logical frame.
     fn pos(&self) -> ChunkPos;
+    /// The logical chunk this biome generator is filling.
+    fn logical_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// The storage chunk that owns the logical biome chunk.
+    fn stored_pos(&self) -> ChunkPos {
+        self.pos()
+    }
+    /// Map a logical block coordinate to storage.
+    fn stored_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
+    /// Map a stored block coordinate to logical space.
+    fn logical_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        pos
+    }
     /// The id of the level this chunk belongs to.
     fn level(&self) -> &str;
     /// The level's seed: the world's seed.
@@ -164,6 +200,11 @@ pub trait ModChunkGenerator: Send + Sync {
     /// after the level's biome source has filled them. The default keeps the source's biomes.
     fn create_biomes(&self, chunk: &mut dyn ChunkBiomes) {
         let _ = chunk;
+    }
+    /// Whether this generator implements the logical/stored coordinate callbacks and can run in a
+    /// level with a registered coordinate topology. Old generators default to refusing such levels.
+    fn supports_topology(&self) -> bool {
+        false
     }
     /// The vanilla stages the registered or configured generator requested.
     fn vanilla_stages(&self) -> VanillaStages {

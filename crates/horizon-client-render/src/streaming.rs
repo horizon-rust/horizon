@@ -8,6 +8,7 @@ use crate::mod_chunk_tickets::{ModTicket, ModTickets};
 use crate::section_mask::SectionMask;
 use crate::{
     chunk::Chunk,
+    chunk::Light,
     chunk::block_entity::BlockEntity,
     chunk_map::ChunkMembershipDelta,
     graphics::LeafCullingMode,
@@ -72,6 +73,11 @@ impl ProtoSnapshot<'_> {
 pub trait ChunkGenerator: Send + Sync + 'static {
     type Worker: Send + 'static;
     fn worker(&self) -> Self::Worker;
+    /// Whether this generator consumes the level's logical/stored topology callbacks.
+    /// Generators that write directly in stored coordinates must opt out.
+    fn supports_topology(&self) -> bool {
+        false
+    }
     /// The persistent wrapper supplies starts from their owning chunk, in every dimension.
     fn set_saved_starts(
         &self,
@@ -372,9 +378,15 @@ enum Job {
     /// A chunk to read or generate, and the [`Tenure::since`] it is read under.
     Generate(i32, i32, Option<u64>),
     /// A region to decorate, with the final chunks in it (region index and
-    /// the chunk as it is): their slots hold nothing until the worker makes
-    /// their proto chunks.
-    Decorate(i32, i32, Box<[Proto; 9]>, Vec<(usize, Chunk)>),
+    /// the chunk as it is), their stored checkout keys, and the region slots
+    /// holding nothing until the worker makes their proto chunks.
+    Decorate(
+        i32,
+        i32,
+        Box<[Proto; 9]>,
+        Vec<(usize, Chunk)>,
+        [(i32, i32); 9],
+    ),
     /// A proto chunk to finish, its position, and the [`Tenure::since`] it is finished under.
     /// With the flag, another streamer may have finished and saved the chunk since the proto was made: a saved
     /// one is taken instead.
@@ -414,9 +426,16 @@ pub enum Done {
     Generated(Chunk, Option<u64>),
     /// A proto chunk, and whether it was decorated (loaded so from the save).
     Proto(i32, i32, Proto, bool),
-    /// A decorated region, the region indices of its final chunks and what
-    /// decoration wrote into them.
-    Decorated(i32, i32, Box<[Proto; 9]>, Vec<usize>, FinalWrites),
+    /// A decorated region, the region indices of its final chunks, their
+    /// checkout keys, and what decoration wrote into them.
+    Decorated(
+        i32,
+        i32,
+        Box<[Proto; 9]>,
+        Vec<usize>,
+        [(i32, i32); 9],
+        FinalWrites,
+    ),
     Lit(i32, i32, Vec<crate::chunk::Light>, u64),
     /// `Job::LightFour`'s columns and the light of each.
     LitFour([((i32, i32), u64); 4], Box<light_four::LitFour>),
@@ -1012,10 +1031,17 @@ impl DecorationWait<'_> {
 
     fn waits_for(&self, x: i32, z: i32) -> bool {
         let (x, z) = self.ranges.stored(x, z);
+        self.waits_for_stored(x, z)
+    }
+
+    fn waits_for_stored(&self, x: i32, z: i32) -> bool {
         self.wants(x, z)
             && (-1..=1).all(|dz| {
                 (-1..=1).all(|dx| {
-                    let n = self.ranges.stored(x + dx, z + dz);
+                    let n = self
+                        .ranges
+                        .alias
+                        .stored_neighbor_from_stored(x, z, dx, dz);
                     if self.world.chunks.contains_key(&n) {
                         self.saves_beside_final
                     } else {
@@ -1386,6 +1412,8 @@ pub struct Streaming {
     /// Re-rank any extra mesh jobs still waiting on the next update.
     restore_mesh_priority: bool,
     finishing: FxHashSet<(i32, i32)>,
+    /// Whether the installed generator understands the level's coordinate topology.
+    supports_topology: bool,
     decorates: bool,
     /// `ChunkGenerator::decorates_beside_final`.
     saves_beside_final: bool,
@@ -2041,7 +2069,7 @@ impl<G: ChunkGenerator> Jobs<G> {
                     Done::Proto(x, z, proto, decorated)
                 }
             },
-            Job::Decorate(x, z, mut region, finals) => {
+            Job::Decorate(x, z, mut region, finals, keys) => {
                 // The final chunks' proto chunks, made here: a
                 // generated proto chunk holding their blocks.
                 for (i, snapshot) in &finals {
@@ -2067,7 +2095,7 @@ impl<G: ChunkGenerator> Jobs<G> {
                     region[*i] = Box::new(());
                 }
                 let finals = finals.into_iter().map(|(i, _)| i).collect();
-                Done::Decorated(x, z, region, finals, writes)
+                Done::Decorated(x, z, region, finals, keys, writes)
             }
             Job::Finish(proto, (x, z), read, shared) => {
                 let saved = shared.then(|| generator.load(x, z)).flatten();
@@ -2323,6 +2351,7 @@ impl Streaming {
             queue_basis: Default::default(),
             restore_mesh_priority: false,
             finishing: Default::default(),
+            supports_topology: generator.supports_topology(),
             decorates: generator.decorates(),
             saves_beside_final: generator.decorates_beside_final(),
             lighting: Default::default(),
@@ -2595,9 +2624,10 @@ impl Streaming {
         self.lit.insert(key);
         self.generated_total += 1;
         let mask = SectionMask::below(world.layout().sections());
+        let alias = world.chunks.alias().clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
+                let n = alias.stored_neighbor_from_stored(key.0, key.1, dx, dz);
                 if n == key || world.chunks.contains_key(&n) {
                     world.dirty_sections.insert_column_mask(n, mask);
                 }
@@ -2632,13 +2662,15 @@ impl Streaming {
     /// biomes remesh the same way.
     pub fn light_updated(world: &mut World, x: i32, z: i32, sections: &[usize]) {
         world.light_changed_near_ghosts(sections.iter().map(|&sy| (x, sy as i32, z)));
+        let alias = world.chunks.alias().clone();
         for &sy in sections {
             for dz in -1..=1 {
                 for dy in -1..=1 {
                     for dx in -1..=1 {
                         let s = sy as i32 + dy;
                         if (0..world.layout().sections() as i32).contains(&s) {
-                            world.dirty_sections.insert((x + dx, s, z + dz));
+                            let (nx, nz) = alias.stored_neighbor_from_stored(x, z, dx, dz);
+                            world.dirty_sections.insert((nx, s, nz));
                         }
                     }
                 }
@@ -2785,6 +2817,7 @@ impl Streaming {
         z: i32,
         region: [Proto; 9],
         finals: Vec<usize>,
+        keys: [(i32, i32); 9],
         writes: FinalWrites,
         world: &mut World,
     ) {
@@ -2793,17 +2826,11 @@ impl Streaming {
         // (`abort_generation`): its late result must not take it below zero.
         self.decorating = self.decorating.saturating_sub(1);
         for i in &finals {
-            let key = self.stored(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1);
-            self.decorating_finals.remove(&key);
+            self.decorating_finals.remove(&keys[*i]);
         }
-        let (kept, failed) = keep_decorated(region, (x, z), &finals, &*self.generated);
-        // Across an aliased edge a neighbour is its stored chunk.
-        let failed: Vec<(i32, i32)> = failed
-            .into_iter()
-            .map(|(fx, fz)| self.stored(fx, fz))
-            .collect();
-        for ((kx, kz), proto) in kept {
-            let key = self.stored(kx, kz);
+        let (kept, failed) = keep_decorated(region, keys, &finals, &*self.generated);
+        let failed: Vec<(i32, i32)> = failed.into_iter().collect();
+        for (key, proto) in kept {
             self.light_views.remove(&key);
             if world.chunks.contains_key(&key) {
                 continue;
@@ -3007,9 +3034,10 @@ impl Streaming {
                 world.dirty_sections.insert((key.0, sy, key.1));
             }
         }
+        let alias = world.chunks.alias().clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
+                let n = alias.stored_neighbor_from_stored(key.0, key.1, dx, dz);
                 if !loaded || world.chunks.get(&n).is_some_and(|c| !c.light_loaded) {
                     world.dirty_light.insert(n);
                 }
@@ -3025,13 +3053,147 @@ impl Streaming {
     fn distance(&self, x: i32, z: i32) -> i64 {
         self.ranges().job_priority(x, z)
     }
-    /// The 3x3 a light job reads: the finished columns, and for a neighbour
-    /// that will not finish (past the area), its decorated proto chunk, as
-    /// vanilla lights its last FULL ring against neighbours at FEATURES.
-    /// A proto neighbour without its view yet is checked out to a worker,
-    /// which builds the view off the server thread (`Job::LightView`); the
-    /// region is asked for again once it is back.
-    /// With `N` past 3, the columns of the larger square whose second row and column (`x`, `z`) is.
+fn oriented_light_chunk(
+    alias: &LevelAlias,
+    source: &Arc<Chunk>,
+    image: (i32, i32),
+) -> Arc<Chunk> {
+    let layout = source.layout();
+    let mut target = Chunk::with_layout(image.0, image.1, layout);
+    for y in layout.min_y()..layout.max_y() {
+        for z in 0..16 {
+            for x in 0..16 {
+                let stored = (source.x * 16 + x, y, source.z * 16 + z);
+                let logical = alias.logical_block_for3(stored.0, stored.1, stored.2, image);
+                if logical.0.div_euclid(16) == image.0
+                    && logical.2.div_euclid(16) == image.1
+                    && layout.section_index(logical.1).is_some()
+                {
+                    target.set(
+                        logical.0 & 15,
+                        logical.1,
+                        logical.2 & 15,
+                        alias.logical_state_for(source.block(x, y, z).0, image),
+                    );
+                }
+            }
+        }
+    }
+    let mut light_values = (0..layout.sections())
+        .map(|_| Box::new([0u8; 4096]))
+        .collect::<Vec<_>>();
+    for sy in 0..layout.sections() {
+        let source_section = &source.sections[sy];
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let stored = (
+                        source.x * 16 + x,
+                        layout.section_y(sy) + y,
+                        source.z * 16 + z,
+                    );
+                    let logical = alias.logical_block_for3(stored.0, stored.1, stored.2, image);
+                    let Some(target_section) = layout.section_index(logical.1) else {
+                        continue;
+                    };
+                    if logical.0.div_euclid(16) != image.0
+                        || logical.2.div_euclid(16) != image.1
+                    {
+                        continue;
+                    }
+                    let target_i = crate::chunk::index(logical.0, logical.1, logical.2);
+                    light_values[target_section][target_i] =
+                        source_section.light(crate::chunk::index(x, stored.1, z));
+                }
+            }
+        }
+    }
+    for (sy, values) in light_values.into_iter().enumerate() {
+        let section = Arc::make_mut(&mut target.sections[sy]);
+        section.light = Light::packed(values);
+    }
+    target.dynamic_pending = source.dynamic_pending;
+    for (&cell, &emission) in &source.dynamic_emission {
+        let source_section = (cell >> 12) as usize;
+        let local = (cell & 4095) as i32;
+        let Some(y) = layout
+            .section_y(source_section)
+            .checked_add((local >> 8) & 15)
+        else {
+            continue;
+        };
+        let stored = (
+            source.x * 16 + (local & 15),
+            y,
+            source.z * 16 + ((local >> 4) & 15),
+        );
+        let logical = alias.logical_block_for3(stored.0, stored.1, stored.2, image);
+        if logical.0.div_euclid(16) == image.0
+            && logical.2.div_euclid(16) == image.1
+            && let Some(cell) = target.dynamic_cell(logical.0 & 15, logical.1, logical.2 & 15)
+        {
+            target.dynamic_emission.insert(cell, emission);
+        }
+    }
+    Arc::new(target)
+}
+
+    fn deoriented_light_sections(
+        alias: &LevelAlias,
+        x: i32,
+        z: i32,
+        layout: crate::chunk::ColumnLayout,
+        logical: Vec<Light>,
+    ) -> Vec<Light> {
+        let image = alias.logical_chunk(x, z);
+        let mut stored = (0..layout.sections())
+            .map(|_| Box::new([0u8; 4096]))
+            .collect::<Vec<_>>();
+        for sy in 0..layout.sections() {
+            for y in 0..16 {
+                for z_local in 0..16 {
+                    for x_local in 0..16 {
+                        let stored_pos = (
+                            x * 16 + x_local,
+                            layout.section_y(sy) + y,
+                            z * 16 + z_local,
+                        );
+                        let logical_pos = alias.logical_block_for3(
+                            stored_pos.0,
+                            stored_pos.1,
+                            stored_pos.2,
+                            image,
+                        );
+                        let Some(logical_section) = layout.section_index(logical_pos.1) else {
+                            continue;
+                        };
+                        if logical_pos.0.div_euclid(16) != image.0
+                            || logical_pos.2.div_euclid(16) != image.1
+                        {
+                            continue;
+                        }
+                        let value = logical
+                            .get(logical_section)
+                            .map_or(0, |light| light.get(crate::chunk::index(
+                                logical_pos.0,
+                                logical_pos.1,
+                                logical_pos.2,
+                            )));
+                        stored[sy][crate::chunk::index(x_local, stored_pos.1, z_local)] = value;
+                    }
+                }
+            }
+        }
+        stored.into_iter().map(Light::packed).collect()
+    }
+
+/// The 3x3 a light job reads: the finished columns, and for a neighbour
+/// that will not finish (past the area), its decorated proto chunk, as
+/// vanilla lights its last FULL ring against neighbours at FEATURES.
+/// A proto neighbour without its view yet is checked out to a worker,
+/// which builds the view off the server thread (`Job::LightView`); the
+/// region is asked for again once it is back.
+/// With `N` past 3, the columns of the larger square whose second row and column (`x`, `z`) is.
     fn light_region<const N: usize>(
         &mut self,
         world: &World,
@@ -3040,16 +3202,27 @@ impl Streaming {
     ) -> Option<Box<[[Option<Arc<Chunk>>; N]; N]>> {
         let mut region = [const { [const { None }; N] }; N];
         let mut complete = true;
+        let alias = world.chunks.alias().clone();
+        let logical_center = alias.logical_chunk(x, z);
         for dz in 0..N {
             for dx in 0..N {
-                let n = world
-                    .chunks
-                    .canonical((x + dx as i32 - 1, z + dz as i32 - 1));
-                region[dz][dx] = match world.chunks.get(&n) {
-                    Some(chunk) => Some(chunk.clone()),
+                let dx = dx as i32 - 1;
+                let dz = dz as i32 - 1;
+                let n = alias.stored_neighbor_from_stored(x, z, dx, dz);
+                let image = alias.logical_neighbor(logical_center.0, logical_center.1, dx, dz);
+                region[(dz + 1) as usize][(dx + 1) as usize] = match world.chunks.get(&n) {
+                    Some(chunk) => Some(if alias.has_topology() {
+                        oriented_light_chunk(&alias, chunk, image)
+                    } else {
+                        chunk.clone()
+                    }),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
                         if let Some(view) = self.light_views.get(&n) {
-                            Some(view.clone())
+                            Some(if alias.has_topology() {
+                                oriented_light_chunk(&alias, view, image)
+                            } else {
+                                view.clone()
+                            })
                         } else {
                             let proto = self.protos.get_mut(&n)?.take()?;
                             self.viewing.insert(n);
@@ -3102,6 +3275,7 @@ impl Streaming {
             |x, z| !self.owns(x, z),
             &self.decorated,
             &self.protos,
+            &self.alias,
             x,
             z,
         )
@@ -3109,14 +3283,16 @@ impl Streaming {
     /// What the mesh jobs of column (`x`, `z`) draw: the world's blocks with the ghosts over them.
     pub(crate) fn region(world: &World, x: i32, z: i32) -> Option<Arc<DrawnRegion>> {
         let mut region: Region = Default::default();
+        let alias = world.chunks.alias().clone();
         for dz in 0..3 {
             for dx in 0..3 {
-                region[dz][dx] = Some(
-                    world
-                        .chunks
-                        .get(&(x + dx as i32 - 1, z + dz as i32 - 1))?
-                        .clone(),
+                let n = alias.stored_neighbor_from_stored(
+                    x,
+                    z,
+                    dx as i32 - 1,
+                    dz as i32 - 1,
                 );
+                region[dz][dx] = Some(world.chunks.get(&n)?.clone());
             }
         }
         Some(Arc::new(DrawnRegion::new(world, x, z, region)))
@@ -3432,8 +3608,8 @@ impl Streaming {
                     }
                     self.column_settled((x, z), world);
                 }
-                Done::Decorated(x, z, region, finals, writes) => {
-                    self.receive_decorated(x, z, *region, finals, writes, world)
+                Done::Decorated(x, z, region, finals, keys, writes) => {
+                    self.receive_decorated(x, z, *region, finals, keys, writes, world)
                 }
                 Done::Generated(chunk, read) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -3793,7 +3969,7 @@ impl Streaming {
                     failed: &s.failed,
                     saves_beside_final: s.saves_beside_final,
                 }
-                .waits_for(x, z)
+                .waits_for_stored(x, z)
             };
             // Out for the call: ranking reads the streamer's ranges.
             let mut order = std::mem::take(&mut self.decoration_order);
@@ -3836,14 +4012,16 @@ impl Streaming {
                         break;
                     }
                     let alias = self.alias.clone();
-                    let stored = move |x: i32, z: i32| alias.chunk(x, z);
+                    let stored = move |nx: i32, nz: i32| {
+                        alias.stored_neighbor_from_stored(x, z, nx - x, nz - z)
+                    };
                     if self
                         .decoration_order
                         .blocked_stored(x, z, stored, |nx, nz| {
                             if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
                                 return known;
                             }
-                            let known = waits_for(self, nx, nz);
+                            let known = waits_for_stored(self, nx, nz);
                             waiting.borrow_mut().insert((nx, nz), known);
                             known
                         })
@@ -3853,20 +4031,27 @@ impl Streaming {
                     // On an aliased level a neighbour across the aliased edge is its stored chunk:
                     // the region's slots hold it where its alias lies.
                     let keys: [(i32, i32); 9] = std::array::from_fn(|i| {
-                        world
-                            .chunks
-                            .canonical((x + (i as i32 % 3) - 1, z + (i as i32 / 3) - 1))
+                        self.alias.stored_neighbor_from_stored(
+                            x,
+                            z,
+                            i as i32 % 3 - 1,
+                            i as i32 / 3 - 1,
+                        )
                     });
                     // A final neighbour cannot be generated again: a generator that
                     // can decorates beside it (a chunk of an older world), writing
                     // into it as vanilla's features do; the others skip decoration
                     // (worlds saved before proto chunks were saved get here: their
                     // final chunks' neighbours are generated again).
-                    if keys.iter().any(|k| self.decorating_finals.contains(k)) {
+                    if keys.iter().any(|k| self.decorating_finals.contains(k))
+                        || !ready_columns::unique_decoration_keys(&self.alias, x, z)
+                    {
                         continue;
                     }
                     let has_final = keys.iter().any(|k| world.chunks.contains_key(k));
-                    if has_final && !self.saves_beside_final {
+                    if has_final && (!self.saves_beside_final || self.alias.has_topology()) {
+                        // A topology decoration image may have a noncanonical inverse. Do not
+                        // turn a lossy finished-neighbor remap into live writes.
                         self.decorated.insert((x, z));
                         self.ready.touch((x, z), ready_columns::DECORATED);
                         waiting.borrow_mut().insert((x, z), false);
@@ -3896,7 +4081,11 @@ impl Streaming {
                     self.decorating += 1;
                     self.decorating_finals
                         .extend(finals.iter().map(|(i, _)| keys[*i]));
-                    self.submit(Some((x, z)), 1, Job::Decorate(x, z, region, finals));
+                    self.submit(
+                        Some((x, z)),
+                        1,
+                        Job::Decorate(x, z, region, finals, keys),
+                    );
                 }
             }
         }
@@ -3953,7 +4142,11 @@ impl Streaming {
                     world.dirty_light.remove(&(x, z));
                     if self.own.is_some()
                         && (-1..=1).any(|dz| {
-                            (-1..=1).any(|dx| !world.chunks.contains_key(&(x + dx, z + dz)))
+                            (-1..=1).any(|dx| {
+                                !world.chunks.contains_key(
+                                    &self.alias.stored_neighbor_from_stored(x, z, dx, dz),
+                                )
+                            })
                         })
                     {
                         world.seam_light.insert((x, z));
@@ -4081,7 +4274,7 @@ impl Streaming {
                 }
                 let ready = (-1..=1).all(|dz| {
                     (-1..=1).all(|dx| {
-                        let n = world.chunks.canonical((x + dx, z + dz));
+                        let n = self.alias.stored_neighbor_from_stored(x, z, dx, dz);
                         self.lit.contains(&n) && !self.lighting.contains_key(&n)
                     })
                 });
@@ -4256,8 +4449,13 @@ impl Streaming {
         if self.own.is_some() {
             for p in positions {
                 let (cx, cz) = (p.0 >> 4, p.2 >> 4);
-                let beside_gap = (-1..=1)
-                    .any(|dz| (-1..=1).any(|dx| !world.chunks.contains_key(&(cx + dx, cz + dz))));
+                let beside_gap = (-1..=1).any(|dz| {
+                    (-1..=1).any(|dx| {
+                        !world.chunks.contains_key(
+                            &self.alias.stored_neighbor_from_stored(cx, cz, dx, dz),
+                        )
+                    })
+                });
                 if beside_gap {
                     world.seam_light.insert((cx, cz));
                 }
@@ -4498,7 +4696,7 @@ impl Streaming {
             if self.light_tables.differs(old, new) {
                 for dz in -1..=1 {
                     for dx in -1..=1 {
-                        owed.insert(alias.chunk((x >> 4) + dx, (z >> 4) + dz));
+                        owed.insert(alias.stored_neighbor_from_stored(x >> 4, z >> 4, dx, dz));
                     }
                 }
             }
@@ -4546,8 +4744,8 @@ impl Streaming {
             let done = (self.deferred_for_save())
                 .or_else(|| self.shared.done.recv_timeout(left.min(CRASH_POLL)));
             match done {
-                Some(Done::Decorated(x, z, region, finals, writes)) => {
-                    self.receive_decorated(x, z, *region, finals, writes, world)
+                Some(Done::Decorated(x, z, region, finals, keys, writes)) => {
+                    self.receive_decorated(x, z, *region, finals, keys, writes, world)
                 }
                 Some(Done::Generated(chunk, read)) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -4605,8 +4803,8 @@ impl Streaming {
                 break;
             };
             match done {
-                Done::Decorated(x, z, region, finals, writes) => {
-                    self.receive_decorated(x, z, *region, finals, writes, world)
+                Done::Decorated(x, z, region, finals, keys, writes) => {
+                    self.receive_decorated(x, z, *region, finals, keys, writes, world)
                 }
                 Done::Generated(chunk, read) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -4908,6 +5106,10 @@ impl Streaming {
             )
     }
 
+    pub fn supports_topology(&self) -> bool {
+        self.supports_topology
+    }
+
     /// Release every `/forceload`ed chunk (`/forceload remove all`, a game-test
     /// batch's end). Chunks a mod holds a ticket for stay forced.
     pub fn clear_forced(&mut self) {
@@ -5122,7 +5324,11 @@ impl Streaming {
                 counts[2] += 1;
                 if self.light_region::<3>(world, key.0, key.1).is_some()
                     || (-1..=1).any(|dz| {
-                        (-1..=1).any(|dx| self.viewing.contains(&(key.0 + dx, key.1 + dz)))
+                        (-1..=1).any(|dx| {
+                            self.viewing.contains(
+                                &self.alias.stored_neighbor_from_stored(key.0, key.1, dx, dz),
+                            )
+                        })
                     })
                 {
                     world.dirty_light.insert(key);
@@ -5887,11 +6093,12 @@ fn take_resent_column(
         return;
     }
     if relight {
+        let alias = world.chunks.alias().clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                world
-                    .dirty_light
-                    .insert(world.chunks.canonical((key.0 + dx, key.1 + dz)));
+                world.dirty_light.insert(
+                    alias.stored_neighbor_from_stored(key.0, key.1, dx, dz),
+                );
             }
         }
     }
@@ -6045,7 +6252,7 @@ fn forget_pending_sections(
 /// centre is not marked decorated either, and the column is asked for again.
 fn keep_decorated(
     region: [Proto; 9],
-    center: (i32, i32),
+    keys: [(i32, i32); 9],
     finals: &[usize],
     generated: &dyn Fn(&Proto) -> bool,
 ) -> (Vec<((i32, i32), Proto)>, Vec<(i32, i32)>) {
@@ -6057,7 +6264,7 @@ fn keep_decorated(
         if finals.contains(&i) {
             continue;
         }
-        let key = (center.0 + (i % 3) as i32 - 1, center.1 + (i / 3) as i32 - 1);
+        let key = keys[i];
         if generated(&proto) {
             kept.push((key, proto));
         } else {
@@ -6140,9 +6347,11 @@ pub(super) fn model_data_snapshot(world: &World, x: i32, z: i32) -> Arc<ModelDat
         return Arc::from([]);
     }
     let mut out = Vec::new();
+    let alias = world.chunks.alias();
     for dz in -1..=1 {
         for dx in -1..=1 {
-            for pos in world.block_entities.mods_in((x + dx, z + dz)) {
+            let (nx, nz) = alias.stored_neighbor_from_stored(x, z, dx, dz);
+            for pos in world.block_entities.mods_in((nx, nz)) {
                 if let Some(BlockEntity::Mod(entity)) = world.block_entities.get(pos) {
                     let mut nbt = entity.nbt.clone();
                     for key in ["id", "x", "y", "z", "Items"] {
@@ -8594,6 +8803,7 @@ mod tests {
             |_, _| false,
             &none,
             &empty,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8605,6 +8815,7 @@ mod tests {
             |_, _| false,
             &none,
             &empty,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8618,6 +8829,7 @@ mod tests {
             |_, _| false,
             &decorated,
             &protos,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8629,6 +8841,7 @@ mod tests {
             |_, _| false,
             &decorated,
             &protos,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -8643,6 +8856,7 @@ mod tests {
             |_, _| false,
             &inside,
             &protos,
+            &LevelAlias::NONE,
             0,
             0
         ));
@@ -9054,7 +9268,10 @@ mod tests {
         let keys = |kept: &[((i32, i32), Proto)]| -> Vec<(i32, i32)> {
             kept.iter().map(|(key, _)| *key).collect()
         };
-        let (kept, failed) = keep_decorated(region(None), (10, -4), &[4], &generated);
+        let region_keys = std::array::from_fn(|i| {
+            (10 + i as i32 % 3 - 1, -4 + i as i32 / 3 - 1)
+        });
+        let (kept, failed) = keep_decorated(region(None), region_keys, &[4], &generated);
         assert!(failed.is_empty());
         assert_eq!(
             keys(&kept),
@@ -9071,7 +9288,7 @@ mod tests {
         );
         // The generation at (11, -3) failed: the whole region reports it, so
         // nothing is decorated, and the failed column is not kept.
-        let (kept, failed) = keep_decorated(region(Some(8)), (10, -4), &[4], &generated);
+        let (kept, failed) = keep_decorated(region(Some(8)), region_keys, &[4], &generated);
         assert_eq!(failed, [(11, -3)]);
         assert_eq!(keys(&kept).len(), 7);
         assert!(!keys(&kept).contains(&(11, -3)));

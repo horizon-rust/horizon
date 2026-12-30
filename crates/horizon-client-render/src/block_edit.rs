@@ -5,7 +5,7 @@
 //! again whole, off the game thread, rather than block by block, and each
 //! section changed is remeshed once.
 use crate::chunk::index;
-use crate::fast_hash::FxHashMap;
+use crate::fast_hash::{FxHashMap, FxHashSet};
 use crate::world::{RECORDER_WRITES_KEPT, World, recorder_order};
 
 /// A run of one column, resolved: blocks `y0..=y1` of column (x, z) set to
@@ -66,9 +66,14 @@ impl World {
     pub fn edit_runs(
         &mut self,
         runs: &[Run],
-        mut matches: impl FnMut(u16, u32) -> bool,
-        mut tracked: impl FnMut(u32) -> bool,
+        matches: impl FnMut(u16, u32) -> bool,
+        tracked: impl FnMut(u32) -> bool,
     ) -> Outcome {
+        if self.chunks.alias().has_topology() {
+            return self.edit_runs_topology(runs, matches, tracked);
+        }
+        let mut matches = matches;
+        let mut tracked = tracked;
         let mut out = Outcome::default();
         // the runs of each chunk, in order, and the chunks in the order they were first named
         let mut by_chunk: FxHashMap<(i32, i32), Vec<u32>> = FxHashMap::default();
@@ -170,6 +175,7 @@ impl World {
                 self.bulk_log.insert(key);
             }
             // remeshed once (with the neighbours whose faces and light it touches), lit again whole
+            let alias = self.chunks.alias().clone();
             for (s, _) in changed.iter().enumerate().filter(|c| *c.1) {
                 for ds in -1..=1 {
                     let sy = s as i32 + ds;
@@ -178,14 +184,91 @@ impl World {
                     }
                     for dz in -1..=1 {
                         for dx in -1..=1 {
-                            self.dirty_sections.insert((key.0 + dx, sy, key.1 + dz));
+                            let (nx, nz) = alias.stored_neighbor_from_stored(key.0, key.1, dx, dz);
+                            self.dirty_sections.insert((nx, sy, nz));
                         }
                     }
                 }
             }
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    self.dirty_light.insert((key.0 + dx, key.1 + dz));
+                    self.dirty_light
+                        .insert(alias.stored_neighbor_from_stored(key.0, key.1, dx, dz));
+                }
+            }
+        }
+        out
+    }
+
+    fn edit_runs_topology(
+        &mut self,
+        runs: &[Run],
+        mut matches: impl FnMut(u16, u32) -> bool,
+        mut tracked: impl FnMut(u32) -> bool,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        let mut changed_chunks = FxHashSet::default();
+        let mut filter_memo = Vec::new();
+        let mut tracked_memo = Memo(Vec::new());
+        for run in runs {
+            if run.y1 < run.y0 {
+                continue;
+            }
+            for y in run.y0..=run.y1 {
+                let (x, y, z) = self.stored_block(run.x, y, run.z);
+                let key = (x >> 4, z >> 4);
+                let local = index(x & 15, y, z & 15);
+                let Some(old) = self.chunks.get(&key).and_then(|chunk| {
+                    let section = chunk.section_index(y)?;
+                    Some(chunk.sections[section].get(local))
+                }) else {
+                    continue;
+                };
+                if old == run.state {
+                    continue;
+                }
+                if let Some(f) = run.only {
+                    let f = f as usize;
+                    if filter_memo.len() <= f {
+                        filter_memo.resize_with(f + 1, || Memo(Vec::new()));
+                    }
+                    if !filter_memo[f].get(old, |s| matches(f as u16, s)) {
+                        continue;
+                    }
+                }
+                if tracked_memo.get(old, &mut tracked) || tracked_memo.get(run.state, &mut tracked) {
+                    out.tracked.push(((run.x, y, run.z), old, run.state));
+                }
+                if self.set_stored(
+                    run.x,
+                    y,
+                    run.z,
+                    horizon_world::registry::BlockStateId(run.state),
+                ) {
+                    changed_chunks.insert(key);
+                    out.changed += 1;
+                }
+            }
+        }
+        out.chunks = changed_chunks.len();
+        self.revision = self
+            .revision
+            .wrapping_add(u64::try_from(changed_chunks.len()).unwrap_or(u64::MAX));
+        let alias = self.chunks.alias().clone();
+        for key in changed_chunks.iter().copied() {
+            self.mark_dirty(key);
+            if self.block_log.is_some() {
+                self.bulk_log.insert(key);
+            }
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let n = alias.stored_neighbor_from_stored(key.0, key.1, dx, dz);
+                    if self.chunks.contains_key(&n) {
+                        for sy in 0..self.layout().sections() as i32 {
+                            self.dirty_sections.insert((n.0, sy, n.1));
+                        }
+                        self.dirty_light.insert(n);
+                    }
                 }
             }
         }

@@ -1280,7 +1280,7 @@ impl StructureState {
         skip: &dyn Fn(&str, ChunkPos) -> bool,
     ) -> Option<(String, [i32; 3])> {
         let alias = context.alias();
-        if !alias.is_some() {
+        if !alias.has_legacy_alias() {
             return self.locate_in(context, names, from, radius, skip);
         }
         // With a chunk alias only stored chunks own starts: the search runs from the stored
@@ -1352,7 +1352,7 @@ impl StructureState {
         let found_at =
             |this: &Self, context: &mut C, chunk: ChunkPos, eff_seed: i64| -> Option<String> {
                 // With a chunk alias only stored chunks own starts.
-                if alias.chunk(chunk.x, chunk.z) != (chunk.x, chunk.z) {
+                if alias.has_legacy_alias() && alias.chunk(chunk.x, chunk.z) != (chunk.x, chunk.z) {
                     return None;
                 }
                 // StructureCheck.checkStart: a chunk with no starts built or saved yet is first
@@ -1551,7 +1551,9 @@ impl StructureState {
         for sx in chunk.x - 8..=chunk.x + 8 {
             for sz in chunk.z - 8..=chunk.z + 8 {
                 let at = ChunkPos::new(sx, sz);
-                if empty[idx] || alias.chunk(sx, sz) != (sx, sz) {
+                if empty[idx]
+                    || (alias.has_legacy_alias() && alias.chunk(sx, sz) != (sx, sz))
+                {
                     idx += 1;
                     continue;
                 }

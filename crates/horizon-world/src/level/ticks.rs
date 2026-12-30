@@ -291,16 +291,18 @@ impl Ticks {
         self.viewers.extend(at);
     }
     /// `pos` at its alias nearest the nearest player: itself, without an alias.
-    pub fn in_view(&self, mut pos: BlockPos) -> BlockPos {
-        (pos.x, pos.z) = self.alias.nearest_block(pos.x, pos.z, &self.viewers);
-        pos
+    pub fn in_view(&self, pos: BlockPos) -> BlockPos {
+        let (x, y, z) = self
+            .alias
+            .nearest_block3(pos.x, pos.y, pos.z, &self.viewers);
+        BlockPos::new(x, y, z)
     }
     /// The stored position `pos` names: itself, without an alias. Every alias of a position
     /// shares its ticks, block events, moving pistons and comparator output.
     #[inline(always)]
-    pub(crate) fn stored(&self, mut pos: BlockPos) -> BlockPos {
-        (pos.x, pos.z) = self.alias.block(pos.x, pos.z);
-        pos
+    pub(crate) fn stored(&self, pos: BlockPos) -> BlockPos {
+        let (x, y, z) = self.alias.block3(pos.x, pos.y, pos.z);
+        BlockPos::new(x, y, z)
     }
     /// Each region's chunks' ticks moved into a `Ticks` of its own, for the region's block ticks on a thread of
     /// its own. Each region counts sub-ticks in a range of its own, so nothing it makes

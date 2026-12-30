@@ -298,6 +298,10 @@ pub struct ProtoChunk {
     /// Unmodelled root keys retained from a saved proto chunk.
     pub saved_root: horizon_core::nbt::Compound,
     full: bool,
+    /// Pre-decoration terrain states in the current coordinate frame. Topology
+    /// remapping carries this separately so frozen `*_WG` heightmaps do not
+    /// absorb feature writes.
+    generation_blocks: Option<Vec<BlockStateId>>,
 }
 impl ProtoChunk {
     /// Its own heap bytes by part (`horizon-ctl memory`): packed blocks,
@@ -336,7 +340,164 @@ impl ProtoChunk {
             entities: self.entities.clone(),
             saved_root: self.saved_root.clone(),
             full: self.full,
+            generation_blocks: self.generation_blocks.clone(),
         }
+    }
+    /// Transform generated data from the stored frame into a logical chunk frame.
+    pub fn remap(
+        &mut self,
+        position: ChunkPos,
+        map: &dyn Fn(BlockPos) -> BlockPos,
+        entity_map: &dyn Fn([f64; 3]) -> [f64; 3],
+        rotation_map: &dyn Fn([f32; 2]) -> [f32; 2],
+        state_map: &dyn Fn(BlockStateId) -> BlockStateId,
+    ) -> Result<(), GeneratorError> {
+        let source_position = self.terrain.position();
+        let source_blocks = self.generation_blocks.clone().unwrap_or_else(|| {
+            let min_y = self.terrain.min_y();
+            (0..self.terrain.height())
+                .flat_map(|dy| {
+                    (0..16).flat_map(move |z| {
+                        (0..16).map(move |x| {
+                            self.terrain.block(
+                                source_position.x * 16 + x,
+                                min_y + dy,
+                                source_position.z * 16 + z,
+                            )
+                        })
+                    })
+                })
+                .collect()
+        });
+        self.terrain = self
+            .terrain
+            .remap(position, map, state_map)
+            .map_err(stage("topology"))?;
+        let min_y = self.terrain.min_y();
+        let height = self.terrain.height();
+        let air = self.terrain.air();
+        let mut generation_blocks = vec![air; source_blocks.len()];
+        for (index, state) in source_blocks.into_iter().enumerate() {
+            let index = index as i32;
+            let source = BlockPos::new(
+                source_position.x * 16 + (index & 15),
+                min_y + (index / 256),
+                source_position.z * 16 + ((index / 16) & 15),
+            );
+            let target = map(source);
+            if target.chunk() == position && (min_y..min_y + height).contains(&target.y) {
+                let local = ((target.y - min_y) * 256 + (target.z & 15) * 16 + (target.x & 15))
+                    as usize;
+                generation_blocks[local] = state_map(state);
+            }
+        }
+        self.generation_blocks = Some(generation_blocks.clone());
+        self.terrain
+            .replace_generation_heightmaps_from(&generation_blocks)
+            .map_err(stage("topology"))?;
+        self.biomes = Arc::new(
+            self.biomes
+                .remap(position, map)
+                .map_err(stage("topology"))?,
+        );
+        self.baked_biomes = Arc::new(
+            self.baked_biomes
+                .remap(position, map)
+                .map_err(stage("topology"))?,
+        );
+        for (pos, nbt) in &mut self.block_entities {
+            let mapped = map(BlockPos::new(pos[0], pos[1], pos[2]));
+            *pos = [mapped.x, mapped.y, mapped.z];
+            nbt.insert("x".into(), horizon_core::nbt::Tag::Int(mapped.x));
+            nbt.insert("y".into(), horizon_core::nbt::Tag::Int(mapped.y));
+            nbt.insert("z".into(), horizon_core::nbt::Tag::Int(mapped.z));
+        }
+        for entity in &mut self.entities {
+            let pos = entity.get(&"Pos".into()).and_then(|tag| match tag {
+                horizon_core::nbt::Tag::List(values) => Some([
+                    values.first().and_then(|tag| match tag {
+                        horizon_core::nbt::Tag::Double(bits) => Some(f64::from_bits(*bits)),
+                        _ => None,
+                    })?,
+                    values.get(1).and_then(|tag| match tag {
+                        horizon_core::nbt::Tag::Double(bits) => Some(f64::from_bits(*bits)),
+                        _ => None,
+                    })?,
+                    values.get(2).and_then(|tag| match tag {
+                        horizon_core::nbt::Tag::Double(bits) => Some(f64::from_bits(*bits)),
+                        _ => None,
+                    })?,
+                ]),
+                _ => None,
+            });
+            if let Some(pos) = pos {
+                let mapped = entity_map(pos);
+                if let Some(horizon_core::nbt::Tag::List(values)) = entity.get_mut(&"Pos".into()) {
+                    for (tag, value) in values.iter_mut().zip(mapped) {
+                        if let horizon_core::nbt::Tag::Double(bits) = tag {
+                            *bits = value.to_bits();
+                        }
+                    }
+                }
+            }
+            let rotation = entity.get(&"Rotation".into()).and_then(|tag| match tag {
+                horizon_core::nbt::Tag::List(values) if values.len() >= 2 => {
+                    let yaw = match values.first()? {
+                        horizon_core::nbt::Tag::Float(bits) => f32::from_bits(*bits),
+                        horizon_core::nbt::Tag::Double(bits) => f64::from_bits(*bits) as f32,
+                        _ => return None,
+                    };
+                    let pitch = match values.get(1)? {
+                        horizon_core::nbt::Tag::Float(bits) => f32::from_bits(*bits),
+                        horizon_core::nbt::Tag::Double(bits) => f64::from_bits(*bits) as f32,
+                        _ => return None,
+                    };
+                    Some([yaw, pitch])
+                }
+                _ => None,
+            });
+            if let Some(rotation) = rotation {
+                let mapped = rotation_map(rotation);
+                entity.insert(
+                    "Rotation".into(),
+                    horizon_core::nbt::Tag::List(vec![
+                        horizon_core::nbt::Tag::Float(mapped[0].to_bits()),
+                        horizon_core::nbt::Tag::Float(mapped[1].to_bits()),
+                    ]),
+                );
+            }
+            let block_pos = entity.get(&"block_pos".into()).and_then(|tag| match tag {
+                horizon_core::nbt::Tag::IntArray(values) if values.len() == 3 => {
+                    Some([values[0], values[1], values[2]])
+                }
+                _ => None,
+            });
+            if let Some([x, y, z]) = block_pos {
+                let mapped = map(BlockPos::new(x, y, z));
+                if let Some(horizon_core::nbt::Tag::IntArray(values)) =
+                    entity.get_mut(&"block_pos".into())
+                {
+                    values.copy_from_slice(&[mapped.x, mapped.y, mapped.z]);
+                }
+            }
+            let tile = ["TileX", "TileY", "TileZ"].map(|key| match entity.get(&key.into()) {
+                Some(horizon_core::nbt::Tag::Int(value)) => *value,
+                _ => 0,
+            });
+            if ["TileX", "TileY", "TileZ"]
+                .into_iter()
+                .any(|key| entity.contains_key(&key.into()))
+            {
+                let mapped = map(BlockPos::new(tile[0], tile[1], tile[2]));
+                for (key, value) in ["TileX", "TileY", "TileZ"]
+                    .into_iter()
+                    .zip([mapped.x, mapped.y, mapped.z])
+                {
+                    entity.insert(key.into(), horizon_core::nbt::Tag::Int(value));
+                }
+            }
+        }
+        Ok(())
     }
     pub fn position(&self) -> ChunkPos {
         self.terrain.position()
@@ -833,7 +994,7 @@ impl<V: Clone, const LIMIT: usize> PositionCache<V, LIMIT> {
 
 /// Zero-copy 3x3 chunk biome neighborhood backed directly by shared `Arc<BiomeChunk>`.
 pub(super) struct SurfaceBiomeRegion {
-    center: ChunkPos,
+    positions: [ChunkPos; 9],
     chunks: [Arc<BiomeChunk<BiomeId>>; 9],
     zoom: BiomeZoom,
 }
@@ -843,32 +1004,42 @@ impl SurfaceBiomeRegion {
         chunks: [Arc<BiomeChunk<BiomeId>>; 9],
         zoom: BiomeZoom,
     ) -> Result<Self, BiomeRegionError> {
+        let positions = std::array::from_fn(|i| {
+            ChunkPos::new(
+                center.x.wrapping_add(i as i32 % 3 - 1),
+                center.z.wrapping_add(i as i32 / 3 - 1),
+            )
+        });
+        Self::new_with_positions(center, positions, chunks, zoom)
+    }
+    pub(super) fn new_with_positions(
+        center: ChunkPos,
+        positions: [ChunkPos; 9],
+        chunks: [Arc<BiomeChunk<BiomeId>>; 9],
+        zoom: BiomeZoom,
+    ) -> Result<Self, BiomeRegionError> {
         let min_y = chunks[4].min_y();
         let height = chunks[4].height();
         for (i, chunk) in chunks.iter().enumerate() {
-            let expected = ChunkPos::new(
-                center.x.wrapping_add((i % 3) as i32 - 1),
-                center.z.wrapping_add((i / 3) as i32 - 1),
-            );
-            if chunk.position() != expected || chunk.min_y() != min_y || chunk.height() != height {
+            if chunk.position() != positions[i]
+                || chunk.min_y() != min_y
+                || chunk.height() != height
+            {
                 return Err(BiomeRegionError::InvalidChunks);
             }
         }
         Ok(Self {
-            center,
+            positions,
             chunks,
             zoom,
         })
     }
     #[inline]
     pub(super) fn chunk(&self, pos: ChunkPos) -> Option<&BiomeChunk<BiomeId>> {
-        let dx = pos.x.wrapping_sub(self.center.x).wrapping_add(1) as u32;
-        let dz = pos.z.wrapping_sub(self.center.z).wrapping_add(1) as u32;
-        if dx >= 3 || dz >= 3 {
-            return None;
-        }
-        let chunk = &self.chunks[(dz * 3 + dx) as usize];
-        (chunk.position() == pos).then_some(chunk.as_ref())
+        self.positions
+            .iter()
+            .position(|&candidate| candidate == pos)
+            .map(|index| self.chunks[index].as_ref())
     }
     #[inline]
     pub(super) fn noise_biome(&self, quart: [i32; 3]) -> Option<BiomeId> {
@@ -1288,7 +1459,7 @@ where
             volume.recycle(climate_buffers);
         }
         fill_result.map_err(stage("biomes"))?;
-        self.apply_mod_biomes(pos, &mut chunk)
+        self.apply_mod_biomes(pos, &mut chunk, &worker.alias)
             .map_err(stage("biomes"))?;
         let chunk = Arc::new(chunk);
         self.biome_cache.insert((pos.x, pos.z), chunk.clone());
@@ -1420,8 +1591,12 @@ where
         let mut seen_spill = Vec::new();
         // Build the neighbours no other thread is building first, then wait
         // for the rest (each is built once, by whichever thread gets it).
-        let around =
-            |i: i32| ChunkPos::new(pos.x.wrapping_add(i % 3 - 1), pos.z.wrapping_add(i / 3 - 1));
+        let around = |i: i32| {
+            let dx = i % 3 - 1;
+            let dz = i / 3 - 1;
+            let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
+            ChunkPos::new(x, z)
+        };
         let mut ready: [Option<Arc<BiomeChunk<BiomeId>>>; 9] = Default::default();
         for (i, slot) in ready.iter_mut().enumerate() {
             *slot = self.biome_chunk_or_busy(worker, around(i as i32), false)?;
@@ -1460,8 +1635,14 @@ where
         };
         let neighbors = neighbors_opt.map(Option::unwrap);
         let center = Arc::clone(&neighbors[4]);
-        let biomes = SurfaceBiomeRegion::new(pos, neighbors, self.zoom).map_err(stage("biomes"))?;
-        let baked_biomes = bake_biome_columns(
+        let biomes = SurfaceBiomeRegion::new_with_positions(
+            pos,
+            std::array::from_fn(|i| around(i as i32)),
+            neighbors,
+            self.zoom,
+        )
+        .map_err(stage("biomes"))?;
+        let baked_biomes = bake_block_biomes(
             pos,
             self.settings.level_min_y,
             self.settings.level_height,
@@ -1572,6 +1753,7 @@ where
                 entities: Vec::new(),
                 saved_root: Default::default(),
                 full: false,
+                generation_blocks: None,
             });
         }
         let volume = DensityVolume::new(
@@ -1643,10 +1825,8 @@ where
         // of this chunk and its +X/+Z neighbours, sampled for their biomes.
         let mut lattice = Vec::new();
         for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            if let Some(samples) = self
-                .lattice_cache
-                .get(&(pos.x.wrapping_add(dx), pos.z.wrapping_add(dz)))
-            {
+            let (x, z) = worker.alias.logical_neighbor(pos.x, pos.z, dx, dz);
+            if let Some(samples) = self.lattice_cache.get(&(x, z)) {
                 lattice.extend(samples.iter().cloned());
             }
         }
@@ -1729,7 +1909,14 @@ where
             worker.timings.noise += lap(&mut clock);
         } else {
             let filled = self
-                .try_fill_mod_terrain(pos, &mut chunk, &mut block_entities, [min, height], &center)
+                .try_fill_mod_terrain(
+                    pos,
+                    &mut chunk,
+                    &mut block_entities,
+                    [min, height],
+                    &center,
+                    &worker.alias,
+                )
                 .unwrap_or_else(|| {
                     fill_noise(
                         &mut chunk,
@@ -1848,6 +2035,7 @@ where
             entities: Vec::new(),
             saved_root: Default::default(),
             full: false,
+            generation_blocks: None,
         })
     }
 }
@@ -4275,7 +4463,28 @@ impl GeneratorWorker {
     /// Biomes, noise fill and aquifers, material surface and carvers: the
     /// vanilla statuses up to TERRAIN. Independent of neighbor chunks' state.
     pub fn generate_proto(&mut self, pos: ChunkPos) -> Result<ProtoChunk, GeneratorError> {
-        let result = self.pipeline.generate(&mut self.state, pos);
+        let alias = self.state.alias.clone();
+        let source = if alias.has_topology() {
+            let (x, z) = alias.logical_chunk(pos.x, pos.z);
+            ChunkPos::new(x, z)
+        } else {
+            pos
+        };
+        let result = self.pipeline.generate(&mut self.state, source);
+        let result = result.and_then(|mut chunk| {
+            if alias.has_topology() {
+                let topology = alias.topology().clone();
+                let map = |block: BlockPos| {
+                    let (x, y, z) = topology.block(block.x, block.y, block.z);
+                    BlockPos::new(x, y, z)
+                };
+                let entity_map = |entity| topology.entity(entity);
+                let rotation_map = |rotation| topology.stored_rotation(rotation);
+                let state_map = |state| BlockStateId(topology.stored_state(state.0));
+                chunk.remap(pos, &map, &entity_map, &rotation_map, &state_map)?;
+            }
+            Ok(chunk)
+        });
         self.state.timings.chunks += 1;
         result
     }
@@ -4428,7 +4637,82 @@ impl GeneratorWorker {
         &mut self,
         region: &mut [ProtoChunk; 9],
     ) -> Result<DecorateStats, GeneratorError> {
-        self.pipeline.decorate(&mut self.state, region)
+        let alias = self.state.alias.clone();
+        if !alias.has_topology() {
+            return self.pipeline.decorate(&mut self.state, region);
+        }
+        let topology = alias.topology().clone();
+        let stored_positions = std::array::from_fn(|i| region[i].position());
+        let center = stored_positions[4];
+        let (x, z) = alias.logical_chunk(center.x, center.z);
+        let logical_center = ChunkPos::new(x, z);
+        let logical_positions = std::array::from_fn(|i| {
+            let dx = i as i32 % 3 - 1;
+            let dz = i as i32 / 3 - 1;
+            let (x, z) = alias.logical_neighbor(logical_center.x, logical_center.z, dx, dz);
+            ChunkPos::new(x, z)
+        });
+        let logical_maps: [(Box<dyn Fn(BlockPos) -> BlockPos>, Box<dyn Fn([f64; 3]) -> [f64; 3]>, Box<dyn Fn([f32; 2]) -> [f32; 2]>, Box<dyn Fn(BlockStateId) -> BlockStateId>); 9] =
+            std::array::from_fn(|i| {
+                let image = (logical_positions[i].x, logical_positions[i].z);
+                let topology = topology.clone();
+                (
+                    Box::new(move |block| {
+                        let (x, y, z) = topology.logical_block_for(
+                            block.x,
+                            block.y,
+                            block.z,
+                            image,
+                        );
+                        BlockPos::new(x, y, z)
+                    }),
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |entity| topology.logical_entity_for(entity, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |rotation| topology.logical_rotation_for(rotation, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |state| BlockStateId(topology.logical_state_for(state.0, image)))
+                    },
+                )
+            });
+        for (i, chunk) in region.iter_mut().enumerate() {
+            let (block, entity, rotation, state) = &logical_maps[i];
+            chunk.remap(logical_positions[i], block, entity, rotation, state)?;
+        }
+        let result = self.pipeline.decorate(&mut self.state, region);
+        let stored_maps: [(Box<dyn Fn(BlockPos) -> BlockPos>, Box<dyn Fn([f64; 3]) -> [f64; 3]>, Box<dyn Fn([f32; 2]) -> [f32; 2]>, Box<dyn Fn(BlockStateId) -> BlockStateId>); 9] =
+            std::array::from_fn(|i| {
+                let image = (logical_positions[i].x, logical_positions[i].z);
+                let topology = topology.clone();
+                (
+                    Box::new(move |block| {
+                        let (x, y, z) = topology.block_for(block.x, block.y, block.z, image);
+                        BlockPos::new(x, y, z)
+                    }),
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |entity| topology.stored_entity_for(entity, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |rotation| topology.stored_rotation_for(rotation, image))
+                    },
+                    {
+                        let topology = topology.clone();
+                        Box::new(move |state| BlockStateId(topology.stored_state_for(state.0, image)))
+                    },
+                )
+            });
+        for (i, chunk) in region.iter_mut().enumerate() {
+            let (block, entity, rotation, state) = &stored_maps[i];
+            chunk.remap(stored_positions[i], block, entity, rotation, state)?;
+        }
+        result
     }
     /// Skip placed features when decorating and keep structure pieces only
     /// (for structure placement parity checks).

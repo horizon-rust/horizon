@@ -423,7 +423,13 @@ impl VanillaTerrain {
         let mut ring = Vec::with_capacity(9);
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let mut proto = proto_at(&mut worker, &alias, (cx + dx, cz + dz))
+                let logical = ChunkPos::new(cx.wrapping_add(dx), cz.wrapping_add(dz));
+                let stored = if alias.has_topology() {
+                    alias.stored_neighbor(cx, cz, dx, dz)
+                } else {
+                    alias.chunk(logical.x, logical.z)
+                };
+                let mut proto = proto_at(&mut worker, &alias, stored)
                     .map_err(|e| ScratchError::Failed(e.to_string()))?;
                 // As generation does: the level's shape goes on the terrain before decoration
                 // reads it, and on the centre again over what decoration wrote.
@@ -434,7 +440,7 @@ impl VanillaTerrain {
             }
         }
         let mut ring: [_; 9] = ring.try_into().unwrap_or_else(|_| unreachable!());
-        if alias.is_some() {
+        if alias.has_legacy_alias() {
             place_across_edges(&mut worker, &mut ring, &alias);
         }
         worker
@@ -445,7 +451,6 @@ impl VanillaTerrain {
         }
         let centre = &ring[4];
         let (min_y, height) = (centre.terrain.min_y(), centre.terrain.height());
-        let (x0, z0) = (cx * 16, cz * 16);
         Ok((0..height / 16)
             .map(|section| {
                 let base = min_y + section * 16;
@@ -453,7 +458,15 @@ impl VanillaTerrain {
                 for y in base..base + 16 {
                     for z in 0..16 {
                         for x in 0..16 {
-                            blocks.push(centre.block(x0 + x, y, z0 + z));
+                            let logical_x = cx * 16 + x;
+                            let logical_z = cz * 16 + z;
+                            let (stored_x, stored_y, stored_z) = alias.stored_block_for3(
+                                logical_x,
+                                y,
+                                logical_z,
+                                (cx, cz),
+                            );
+                            blocks.push(centre.block(stored_x, stored_y, stored_z));
                         }
                     }
                 }
@@ -461,11 +474,15 @@ impl VanillaTerrain {
                 for qy in 0..4 {
                     for qz in 0..4 {
                         for qx in 0..4 {
-                            biomes.push(
-                                centre
-                                    .biome_at(x0 + qx * 4, base + qy * 4, z0 + qz * 4)
-                                    .to_owned(),
+                            let logical_x = cx * 4 + qx;
+                            let logical_z = cz * 4 + qz;
+                            let (stored_x, stored_y, stored_z) = alias.stored_block_for3(
+                                logical_x * 4 + 2,
+                                base + qy * 4 + 2,
+                                logical_z * 4 + 2,
+                                (cx, cz),
                             );
+                            biomes.push(centre.biome_at(stored_x, stored_y, stored_z).to_owned());
                         }
                     }
                 }
@@ -908,28 +925,36 @@ impl VanillaTerrain {
         let mut worker = self.generator.worker();
         worker.set_alias(alias.clone());
         let found = worker.locate_skipping(names, from, radius, &|name, chunk| {
+            let stored_chunk = if alias.has_topology() {
+                let (x, z) = alias.chunk(chunk.x, chunk.z);
+                (x, z)
+            } else {
+                (chunk.x, chunk.z)
+            };
             // This session's references first: they grow as maps resolve.
             if self
                 .referenced
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(name)
-                .is_some_and(|chunks| chunks.contains(&(chunk.x, chunk.z)))
+                .is_some_and(|chunks| chunks.contains(&stored_chunk))
             {
                 return true;
             }
             let mut checked = self.saved_checked.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(count) = checked
                 .get(name)
-                .and_then(|chunks| chunks.get(&(chunk.x, chunk.z)))
+                .and_then(|chunks| chunks.get(&stored_chunk))
             {
                 return *count > 0;
             }
-            let count = saved.as_ref().map_or(0, |f| f(name, chunk.x, chunk.z));
+            let count = saved
+                .as_ref()
+                .map_or(0, |f| f(name, stored_chunk.0, stored_chunk.1));
             checked
                 .entry(name.to_owned())
                 .or_default()
-                .insert((chunk.x, chunk.z), count);
+                .insert(stored_chunk, count);
             count > 0
         })?;
         self.referenced
@@ -1216,6 +1241,9 @@ fn proto_at(
     alias: &horizon_core::chunk_alias::LevelAlias,
     (x, z): (i32, i32),
 ) -> Result<ProtoChunk, horizon_world::worldgen::generator::GeneratorError> {
+    if alias.has_topology() {
+        return worker.generate_proto(ChunkPos::new(x, z));
+    }
     let (sx, sz) = alias.chunk(x, z);
     let mut chunk = worker.generate_proto(ChunkPos::new(sx, sz))?;
     if (sx, sz) != (x, z) {
@@ -1262,6 +1290,9 @@ fn place_across_edges(
 
 impl ChunkGenerator for VanillaTerrain {
     type Worker = GeneratorWorker;
+    fn supports_topology(&self) -> bool {
+        true
+    }
     fn set_saved_starts(
         &self,
         source: Arc<horizon_world::worldgen::generator::SavedStructureStarts>,
@@ -1329,7 +1360,8 @@ impl ChunkGenerator for VanillaTerrain {
         }
     }
     fn proto(&self, worker: &mut GeneratorWorker, x: i32, z: i32) -> Proto {
-        worker.set_alias(self.alias());
+        let alias = self.alias();
+        worker.set_alias(alias.clone());
         self.last_proto.store(
             self.elapsed_ms().max(1),
             std::sync::atomic::Ordering::Relaxed,
@@ -1493,27 +1525,31 @@ impl ChunkGenerator for VanillaTerrain {
                 Ok(a) => a,
                 Err(_) => unreachable!(),
             };
-            // Across an aliased edge a neighbour is its stored chunk: it stands at its alias's
-            // position while the region decorates, then goes back with what was placed.
+            // Legacy aliases temporarily stand stored chunks at their logical image. Custom
+            // topologies perform the complete logical/storage remap inside the worldgen worker.
+            let alias = self.alias();
             let center = array[4].position();
             let shifts: [[i32; 2]; 9] = std::array::from_fn(|i| {
                 let pos = array[i].position();
                 let i = i as i32;
                 [center.x + i % 3 - 1 - pos.x, center.z + i / 3 - 1 - pos.z]
             });
-            for (chunk, &shift) in array.iter_mut().zip(&shifts) {
-                chunk.shift_chunks(shift);
+            if alias.has_legacy_alias() {
+                for (chunk, &shift) in array.iter_mut().zip(&shifts) {
+                    chunk.shift_chunks(shift);
+                }
             }
-            let alias = self.alias();
             worker.set_alias(alias.clone());
-            if alias.is_some() {
+            if alias.has_legacy_alias() {
                 place_across_edges(worker, &mut array, &alias);
             }
             if let Err(e) = worker.decorate(&mut array) {
                 log::warn!("Horizon: decorating chunk failed: {e}");
             }
-            for (chunk, &[dx, dz]) in array.iter_mut().zip(&shifts) {
-                chunk.shift_chunks([-dx, -dz]);
+            if alias.has_legacy_alias() {
+                for (chunk, &[dx, dz]) in array.iter_mut().zip(&shifts) {
+                    chunk.shift_chunks([-dx, -dz]);
+                }
             }
             for (((slot, chunk), saved_biomes), saved_noise_biomes) in region
                 .iter_mut()

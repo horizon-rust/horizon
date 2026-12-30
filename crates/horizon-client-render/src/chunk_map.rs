@@ -701,6 +701,16 @@ impl ChunkMap {
     /// is looked up at the column it names.
     #[inline]
     pub fn surrounded(&self, key: Key) -> bool {
+        if self.alias.has_topology() {
+            return (-1..=1).all(|dz| {
+                (-1..=1).all(|dx| {
+                    let neighbour = self
+                        .alias
+                        .stored_neighbor_from_stored(key.0, key.1, dx, dz);
+                    self.columns.contains_key(&neighbour)
+                })
+            });
+        }
         if !self.alias.is_some() {
             return self.near.get(&key) == Some(&9);
         }

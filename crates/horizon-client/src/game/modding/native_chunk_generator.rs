@@ -57,6 +57,9 @@ impl ModChunkGenerator for Adapter {
         self.generator
             .create_biomes(&mut ConvertingBiomes { inner: chunk });
     }
+    fn supports_topology(&self) -> bool {
+        self.generator.supports_topology()
+    }
     fn vanilla_stages(&self) -> VanillaStages {
         self.stages
     }
@@ -84,6 +87,18 @@ impl ChunkAccess for Converting<'_> {
     }
     fn pos(&self) -> ChunkPos {
         self.inner.pos()
+    }
+    fn logical_pos(&self) -> ChunkPos {
+        self.inner.logical_pos()
+    }
+    fn stored_pos(&self) -> ChunkPos {
+        self.inner.stored_pos()
+    }
+    fn stored_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        self.inner.stored_block(pos)
+    }
+    fn logical_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        self.inner.logical_block(pos)
     }
     fn level(&self) -> &str {
         self.inner.level()
@@ -124,6 +139,18 @@ struct ConvertingBiomes<'a> {
 impl ChunkBiomes for ConvertingBiomes<'_> {
     fn pos(&self) -> ChunkPos {
         self.inner.pos()
+    }
+    fn logical_pos(&self) -> ChunkPos {
+        self.inner.logical_pos()
+    }
+    fn stored_pos(&self) -> ChunkPos {
+        self.inner.stored_pos()
+    }
+    fn stored_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        self.inner.stored_block(pos)
+    }
+    fn logical_block(&self, pos: [i32; 3]) -> [i32; 3] {
+        self.inner.logical_block(pos)
     }
     fn level(&self) -> &str {
         self.inner.level()
