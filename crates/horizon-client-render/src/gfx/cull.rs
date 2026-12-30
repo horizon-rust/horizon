@@ -128,7 +128,14 @@ struct Params {
     stamp: u32,
     big: f32,
     count: u32,
-    pad: u32,
+    mark: f32,
+}
+
+/// The legs in clip space of the triangle that marks a box as seen on a target of `size`
+/// (`vs_box`): at least two pixels, so that it covers the corner pixel's centre however small
+/// a split-screen view and its resolution scale make the target.
+fn mark_legs([width, height]: [u32; 2]) -> f32 {
+    (4.0 / width.min(height).max(1) as f32).max(0.05)
 }
 
 /// One frame's results on their way back.
@@ -1365,10 +1372,8 @@ impl Cull {
     /// Metal and DirectX 12 when compute + `R32Float` storage + depth texture
     /// reads are supported; otherwise raster fallback (`Early` on Vulkan/GL with
     /// early depth tests, `InShader` on Metal/DX12/Adreno). All paths require
-    /// `INDIRECT_FIRST_INSTANCE` for phase 2's indirect draws. Compute stays the
-    /// default where it runs: `Early`'s conservative triangle can cover no pixel
-    /// centre on a tiny split-screen target, losing visible terrain there.
-    /// Only where compute loses the device is raster the better default
+    /// `INDIRECT_FIRST_INSTANCE` for phase 2's indirect draws. Compute is the
+    /// default where it runs, except where it loses the device
     /// (`compute_hiz_loses_device`).
     pub fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<DepthTest> {
         if !device
@@ -1855,7 +1860,7 @@ impl Cull {
 
     /// Stage this frame's inputs: phase 2's draws, with tested instance counts of 0,
     /// and the tests, which read the frame's camera-relative `origins` and
-    /// view projection (the start of `globals`).
+    /// view projection (the start of `globals`). `size`: the world target's.
     pub fn upload(
         &mut self,
         device: &wgpu::Device,
@@ -1864,6 +1869,7 @@ impl Cull {
         phase2: &[[u32; 5]],
         origins: &wgpu::Buffer,
         globals: &wgpu::Buffer,
+        size: [u32; 2],
     ) -> bool {
         if !self.reserve_phase2(device, phase2.len()) {
             return false;
@@ -1900,7 +1906,7 @@ impl Cull {
             stamp: self.stamp,
             big: BIG,
             count: self.test_data.len() as u32,
-            pad: 0,
+            mark: mark_legs(size),
         };
         uploads.buffer(encoder, &self.params, 0, bytemuck::bytes_of(&params));
         if !self

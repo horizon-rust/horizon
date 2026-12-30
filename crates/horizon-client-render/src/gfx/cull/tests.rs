@@ -558,7 +558,16 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
         ));
         cull.bind_depth(&device, depth);
         let mut encoder = device.create_command_encoder(&Default::default());
-        assert!(cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals));
+        let size = depth.texture().size();
+        assert!(cull.upload(
+            &device,
+            uploads,
+            &mut encoder,
+            &phase2,
+            &origins,
+            &globals,
+            [size.width, size.height],
+        ));
         cull.test_pass(&mut encoder, None);
         uploads.finish(&encoder);
         queue.submit([encoder.finish()]);
@@ -902,8 +911,7 @@ fn supported_prefers_compute_hiz_over_hardware_early_depth() {
         return;
     };
     // Compute stays the default wherever it runs, even on an adapter whose
-    // raster path would be `Early`: that path can miss every pixel centre of
-    // a tiny split-screen target and lose visible terrain.
+    // raster path would be `Early`, but where it loses the device.
     let loses_device = compute_hiz_loses_device(std::env::consts::OS, &adapter.get_info());
     if compute_hiz_supported(&adapter, &device) && !loses_device {
         assert_eq!(Cull::supported(&adapter, &device), Some(DepthTest::Compute));
@@ -977,7 +985,15 @@ fn a_world_that_left_gives_its_cull_buffers_back() {
             );
         assert_eq!(phase2.len(), count + usize::from(paired));
         let mut encoder = device.create_command_encoder(&Default::default());
-        assert!(cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals));
+        assert!(cull.upload(
+            &device,
+            uploads,
+            &mut encoder,
+            &phase2,
+            &origins,
+            &globals,
+            [64, 36],
+        ));
         uploads.finish(&encoder);
         queue.submit([encoder.finish()]);
         paired
@@ -1026,6 +1042,103 @@ fn a_world_that_left_gives_its_cull_buffers_back() {
     assert_eq!(cull.tests.size(), 2 * TEST_BYTES);
     assert_eq!(cull.results.size(), 2 * 4);
     assert!(cull.group.is_some(), "the next world binds its origins");
+}
+
+/// `Early` marks a box around the camera as seen on every target size: its triangle once had
+/// legs of one pixel at 40x30 and covered no pixel centre there. The depth is the nearest
+/// everywhere, so that only the triangle passes the depth test.
+#[test]
+fn early_sees_a_box_around_the_camera_on_tiny_targets() {
+    let _gpu = test_gpu::lock();
+    let Some((_adapter, device, queue)) = indirect_device() else {
+        return;
+    };
+    if !device
+        .features()
+        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    {
+        test_gpu::skip_or_fail("adapter lacks SHADER_EARLY_DEPTH_TEST");
+        return;
+    }
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut cull = Cull::try_new(&device, format, DepthTest::Early).expect("Cull::try_new(Early)");
+    let mut uploads = upload::Uploads::new(&device);
+    // The first box is around the camera, the second one behind the depth.
+    let boxes: [TestBox; 2] = [
+        ([0.0, 0.0, 0.0], [[-1.0; 3], [1.0; 3]]),
+        ([0.0, 0.0, -50.0], [[-2.0; 3], [2.0; 3]]),
+    ];
+    for (w, h) in [(1, 1), (3, 200), (40, 30), (67, 39), (640, 360)] {
+        assert!(cull.begin(&device, true));
+        let origins = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("early test origins"),
+            size: 32,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let data = boxes.map(|([x, y, z], _)| [x, y, z, 0.0f32]);
+        queue.write_buffer(&origins, 0, bytemuck::cast_slice(&data));
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("early test globals"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let proj = glam::Mat4::perspective_rh(70f32.to_radians(), w as f32 / h as f32, 256.0, 0.05);
+        queue.write_buffer(&globals, 0, bytemuck::bytes_of(&proj.to_cols_array()));
+        let phase2 = deferred_draws(&mut cull, &boxes);
+        let depth = test_depth(&device, "early test depth", w, h);
+        let color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("early test color"),
+            size: depth.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(cull.upload(
+            &device,
+            &mut uploads,
+            &mut encoder,
+            &phase2,
+            &origins,
+            &globals,
+            [w, h],
+        ));
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("early test"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color.create_view(&Default::default()),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.create_view(&Default::default()),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            cull.test(&mut pass);
+        }
+        uploads.finish(&encoder);
+        queue.submit([encoder.finish()]);
+        let results = read_u32_buffer(&device, &queue, &cull.results, boxes.len());
+        let seen: Vec<bool> = results.iter().map(|&r| r == cull.stamp).collect();
+        assert_eq!(seen, [true, false], "{w}x{h}");
+    }
 }
 
 #[test]
@@ -1165,6 +1278,7 @@ fn compute_hiz_spd_gpu_verdicts_exercise_multi_mip_downsample() {
             &phase2,
             &origins,
             &globals,
+            [w, h],
         ));
         cull.test_pass(&mut encoder, None);
         uploads.finish(&encoder);
