@@ -31,10 +31,6 @@ impl Game<'_> {
         } else {
             Default::default()
         };
-        // `Entity.getTeam` is `Scoreboard.getPlayersTeam(getScoreboardName())`:
-        // a player's score holder is its profile name, every other entity's
-        // its UUID text, by which `mob_teams` keys.
-        let board = &self.score.board;
         let player_team = self.player_team();
         let mut push = Vec3::ZERO;
         for m in self.mobs.iter().filter(|m| order(m.id)) {
@@ -117,8 +113,11 @@ impl Game<'_> {
             .level_players
             .get(&(mob.id as i32))
             .and_then(|uuid| r.tab_players.get(uuid));
+        // `Entity.getTeam` is `Scoreboard.getPlayersTeam(getScoreboardName())`:
+        // a player's score holder is its profile name, every other entity's
+        // its UUID text, by which `mob_teams` keys.
         let mob_team = listed.map_or_else(
-            || teams.of(horizon_client::mobs::Who::Mob(mob.id)),
+            || teams.of(Who::Mob(mob.id)),
             |t| self.score.board.players_team(&t.name),
         );
         listed.is_none_or(|t| t.game_mode != SPECTATOR)
@@ -137,11 +136,7 @@ impl Game<'_> {
     ) -> bool {
         self.riding != Some(b.id)
             && super::super::boat_passengers::boat_pushes(bb, bounds, false)
-            && horizon_client::scoreboard::pushable_by(
-                teams.of(horizon_client::mobs::Who::Mob(b.id)),
-                player_team,
-                true,
-            )
+            && horizon_client::scoreboard::pushable_by(teams.of(Who::Mob(b.id)), player_team, true)
     }
 
     /// Whether `entity` pushes the local player when their boxes touch, by the rules the
