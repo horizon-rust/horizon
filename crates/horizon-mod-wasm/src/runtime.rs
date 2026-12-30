@@ -1770,7 +1770,11 @@ impl WasmMod {
                 w.put(&handler);
             }
             args(&mut w);
-            if let Some(what) = w.take_left_out() {
+            // A call that can't be encoded never reaches the mod, so it gets no list at all.
+            let dropped = w.take_left_out();
+            if let Some(what) = dropped
+                && w.error().is_none()
+            {
                 left_out(store.data_mut(), &self.id, what);
             }
             self.invoke(&mut store, id, &w, &mut output)?;
