@@ -1306,6 +1306,7 @@ impl Game<'_> {
                 }) && !m.removed
                     && m.alive()
                     && m.species() != Species::Bat
+                    && !m.behaviour.shoves_nothing
                     && reach.is_none_or(|r| self.mob_may_meet_cart(r, m, cells, &mut near))
                     && pushable_by(teams.of(Who::Mob(m.id)), None, true)
             })

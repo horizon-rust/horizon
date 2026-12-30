@@ -1,6 +1,6 @@
 //! Per-mob behaviour switches a mod sets through the host (`entity_set_targetable`,
 //! `entity_set_leashable`, `mob_set_navigation_ticks`, `entity_set_tracking_range`,
-//! `entity_set_activation_range`). They are Horizon's own, vanilla has none of them, and they
+//! `entity_set_activation_range`, `entity_set_pushable`, `entity_set_pushes`). They are Horizon's own, vanilla has none of them, and they
 //! are transient: nothing here is saved with the mob, so a mod sets them again when the mob loads.
 
 /// What a mod switched on one mob. The default is vanilla's behaviour.
@@ -8,6 +8,10 @@
 pub struct BehaviourFlags {
     /// Other mobs' target selection skips this mob (`entity_set_targetable(false)`).
     pub untargetable: bool,
+    /// Nothing shoves this mob (`entity_set_pushable(false)`): `isPushable` answers false.
+    pub unpushable: bool,
+    /// The mob shoves nothing itself (`entity_set_pushes(false)`).
+    pub shoves_nothing: bool,
     /// A player's lead is refused for this mob (`entity_set_leashable(false)`), whatever
     /// `Mob.canBeLeashed` would say.
     pub unleashable: bool,

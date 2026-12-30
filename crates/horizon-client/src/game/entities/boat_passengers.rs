@@ -511,6 +511,7 @@ impl Game<'_> {
                 let touched = mb.intersects(area) && pushable_by(None, team, true);
                 // Bats push nothing (Bat.pushEntities).
                 let pushes = m.species() != Species::Bat
+                    && !m.behaviour.shoves_nothing
                     && mb.intersects(bb)
                     && pushable_by(team, None, true);
                 (touched || pushes).then_some((m.join, Met::Mob(m.id, touched, pushes)))
