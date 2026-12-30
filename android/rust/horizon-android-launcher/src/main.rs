@@ -4,8 +4,6 @@
 //! this file only names the pieces `main.rs` there puts together.
 //!
 //! LGPL-3.0-or-later like the launcher, and a program of its own: the game doesn't link it.
-#[path = "../../../../launcher/src/cli.rs"]
-mod cli;
 #[path = "../../../../launcher/src/cli_tools.rs"]
 mod cli_tools;
 #[path = "../../../../launcher/src/developer_play.rs"]
@@ -17,6 +15,14 @@ mod mcp;
 #[path = "../../../../launcher/src/perf.rs"]
 mod perf;
 
+/// In the launcher's own folder, so that `cli.rs` finds its parts in `cli/`.
+#[path = "../../../../launcher/src"]
+mod commands {
+    use super::*;
+    pub(super) mod cli;
+}
+
+use commands::cli;
 use horizon_launcher::i18n::tr;
 use horizon_launcher::{account, backend, instances};
 
