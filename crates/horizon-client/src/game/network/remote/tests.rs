@@ -4064,6 +4064,15 @@ fn client_player_reads_answer_from_the_local_players_copy() {
         assert_eq!(me.is_crouching(game), Some(false));
         game.player.as_mut().unwrap().local_crouching = true;
         assert_eq!(me.is_crouching(game), Some(true));
+        // It trails the pose: still set on the tick the pose stands up.
+        game.player.as_mut().unwrap().pose = horizon_client::pose::Pose::Standing;
+        assert_eq!(me.is_crouching(game), Some(true));
+        // A tick asleep drops it.
+        game.sleeping = Some([0, 64, 0]);
+        game.tick_local_player_body(Vec::new(), Vec3::ZERO, 0, None)
+            .unwrap();
+        assert_eq!(me.is_crouching(game), Some(false));
+        game.sleeping = None;
 
         // Another player: the client isn't sent their state.
         let epoch = player.entity().epoch();

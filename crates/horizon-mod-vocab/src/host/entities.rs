@@ -642,7 +642,7 @@ pub trait EntitiesBackend {
     /// Whether the entity crouches (`Entity.isCrouching`: the crouching
     /// pose). A fox answers from its own flag and keeps its pose.
     /// On a client, the local player's own `LocalPlayer.crouching`, worked out before the
-    /// movement keys are read, so it trails the pose by a tick when sneak changes; None for
+    /// movement keys are read, so it can trail the pose by a tick when sneak changes; None for
     /// any other entity there.
     #[access(WorldOnly)]
     fn entity_is_crouching(&self, entity: EntityRef) -> Option<bool>;

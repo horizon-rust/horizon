@@ -443,6 +443,9 @@ impl Game<'_> {
             }
             player.velocity = Vec3::ZERO;
             player.pitch = 0.0;
+            // LocalPlayer.aiStep still runs, and the bed's screen holds no sneak key: a
+            // sleeper doesn't crouch.
+            player.local_crouching = false;
         } else if !dead && !riding {
             player.client_side = true;
             player.velocity = player.velocity.add_vector(pushed);
