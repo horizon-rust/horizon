@@ -2062,6 +2062,11 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             continue;
         }
         let from = resources_at(&source);
+        // Don't create lock files in an empty folder: it may be the next
+        // target in this sweep. Read the actual manifest under lock below.
+        if !from.join(RESOURCES_MANIFEST).is_file() {
+            continue;
+        }
         // Copied while no install swaps `other`'s folder (`version_lock`); skipped while one does.
         let Some(_copying) = installation::try_version_lock_in(versions, &other) else {
             continue;
