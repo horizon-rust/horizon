@@ -12,6 +12,8 @@ pub trait Hooks {
     /// no entity: on the server for its bobbers, and on each client that draws one, which
     /// predicts its movement. Answer the same on both, from the position and what both
     /// sides know, or the client draws the bobber sinking until the server moves it back.
+    /// On a client rely on the values given here: a drawn bobber's `entity` may answer
+    /// no reads.
     #[hook(
         side = "both",
         contract = "replace",

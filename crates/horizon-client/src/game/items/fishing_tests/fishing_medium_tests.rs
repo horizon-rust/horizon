@@ -25,6 +25,41 @@ impl mod_api::Hooks for Lava {
     }
 }
 
+/// Answers a surface far above any hook.
+struct Deep;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for Deep {
+    fn fishing_medium(
+        &self,
+        _: &dyn Host,
+        _: &mut FishingMediumEvent<'_>,
+    ) -> Option<FishingMedium> {
+        Some(FishingMedium::new(1.0e9))
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_surface_far_above_a_hook_lifts_it_like_deep_water() {
+    let mods = vec![ModEntry::new("deep", Box::new(Deep))].into();
+    crate::game::native_entity_refs::tests::with_client_game(|game| {
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        mod_platform::testing::with_mods(mods, || {
+            let mut random = EntityRandom::own(LegacyRandom::new(0));
+            let bobbing = (
+                Vec3::new(2.5, 64.5, 2.5),
+                Vec3::ZERO,
+                State::Bobbing,
+                false,
+            );
+            let (_, velocity, ..) = game.client_hook_step(1, None, bobbing, &mut random);
+            assert!(velocity.y > 0.0 && velocity.y < 1.0, "{}", velocity.y);
+        });
+    });
+}
+
 /// One tick of a drawn bobber falling slowly from `y`: its state after.
 fn step(game: &mut Game<'_>, y: f64) -> State {
     let mut random = EntityRandom::own(LegacyRandom::new(0));

@@ -136,6 +136,11 @@ fn inside_medium(
 ) -> Option<mod_api::FishingMedium> {
     medium.filter(|m| m.surface.is_finite() && position.y < m.surface.floor() + 1.0)
 }
+/// How high a medium's surface lifts a hook in block `block_y`: the top of that block at
+/// most, as a water block does, so a hook far below rises a block at a time.
+fn lifting_surface(medium: &mod_api::FishingMedium, block_y: i32) -> f64 {
+    medium.surface.min(f64::from(block_y) + 1.0)
+}
 /// `catchingFish`'s wait for a fish: vanilla's 100 to 600 ticks, or a medium's
 /// own range, less the rod's Lure.
 fn lure_wait(random: &mut EntityRandom, range: Option<(i32, i32)>, lure: i32) -> i32 {
@@ -1342,7 +1347,12 @@ impl Game<'_> {
         let medium = if liquid > 0.0 || matches!(h.state, State::Hooked(_)) {
             None
         } else {
-            self.hook_medium(h.id, h.position, Some(owner))
+            // Back in its slot while asked, so the mod can read it through `event.entity`.
+            let (id, position) = (h.id, h.position);
+            self.hook.put_back(h);
+            let medium = self.hook_medium(id, position, Some(owner));
+            h = self.hook.extract()?;
+            medium
         };
         match &medium {
             Some(m) => {
@@ -1586,7 +1596,7 @@ impl Game<'_> {
             State::Bobbing => {
                 let v = h.velocity;
                 let mut force = match &medium {
-                    Some(m) => h.position.y + v.y - m.surface,
+                    Some(m) => h.position.y + v.y - lifting_surface(m, b[1]),
                     None => h.position.y + v.y - f64::from(b[1]) - f64::from(liquid),
                 };
                 if force.abs() < 0.01 {
@@ -2725,7 +2735,7 @@ impl Game<'_> {
             }
             State::Bobbing => {
                 let mut force = match &medium {
-                    Some(m) => position.y + velocity.y - m.surface,
+                    Some(m) => position.y + velocity.y - lifting_surface(m, b[1]),
                     None => position.y + velocity.y - f64::from(b[1]) - f64::from(liquid),
                 };
                 if force.abs() < 0.01 {
