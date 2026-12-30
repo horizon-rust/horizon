@@ -330,6 +330,7 @@ impl Game<'_> {
         let portal_proof = species == Species::SulfurCube
             && source_mob.is_some_and(|id| {
                 self.portals
+                    .level
                     .entities
                     .get(&id)
                     .is_some_and(|p| p.cooldown > 0)
