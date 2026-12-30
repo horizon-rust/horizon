@@ -8567,8 +8567,8 @@ impl Renderer {
         debug_assert_eq!(output.encoding, self.hdr.as_ref().map(|hdr| hdr.output));
         // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
         let mut laps = crate::spans::laps();
-        let mut landed = self.settle_previous_frame();
-        if self.surface_resize_pending
+        let landed = self.settle_previous_frame();
+        let surface_resize_wait = if self.surface_resize_pending
             && !self.suspended
             && !self.surface_needs_configure()
             && self.surface.is_some()
@@ -8576,9 +8576,12 @@ impl Renderer {
             // A burst of window events needs just its final swapchain size.
             let configuring = Instant::now();
             self.configure_surface();
-            landed += configuring.elapsed();
+            let elapsed = configuring.elapsed();
             self.queue.take_waited();
-        }
+            elapsed
+        } else {
+            Duration::ZERO
+        };
         self.prepare_frame_layout(frame);
         if let Err(why) = self.reserve_frame_targets(frame, checks.is_some()) {
             return self.refuse(why);
@@ -8755,7 +8758,7 @@ impl Renderer {
         } else {
             self.surface.as_ref().map(|s| s.get_current_texture())
         };
-        self.last_wait = landed + queued + acquire.elapsed();
+        self.last_wait = landed + surface_resize_wait + queued + acquire.elapsed();
         // Inside the acquire's time already.
         self.queue.take_waited();
         let (surface_frame, reconfigure) = match acquired {
@@ -8950,6 +8953,7 @@ impl Renderer {
                 checks,
                 backstop,
                 started,
+                surface_resize_wait,
                 laps,
                 world: None,
             });
@@ -14385,6 +14389,7 @@ impl Renderer {
             checks,
             backstop,
             started,
+            surface_resize_wait,
             laps,
             world: Some(DrawnWorld {
                 visible,
@@ -14412,6 +14417,7 @@ impl Renderer {
             checks,
             backstop,
             started,
+            surface_resize_wait,
             mut laps,
             world,
         } = present;
@@ -14622,7 +14628,9 @@ impl Renderer {
                     self.handed_patches.clone_from(&frame.hud.patches);
                     // The frame's waits for the previous one on the submit thread.
                     self.last_wait += self.queue.take_waited();
-                    self.last_encode = started.elapsed().saturating_sub(self.last_wait);
+                    self.last_encode = started
+                        .elapsed()
+                        .saturating_sub(self.last_wait - surface_resize_wait);
                     self.restore_drawn_world(world);
                     // no face was drawn in this frame (`has_drawn`): reads those drawn before
                     self.cube_submitted();
@@ -14793,7 +14801,9 @@ impl Renderer {
         self.last_wait += present.elapsed();
         // Inside the present's time already.
         self.queue.take_waited();
-        self.last_encode = started.elapsed().saturating_sub(self.last_wait);
+        self.last_encode = started
+            .elapsed()
+            .saturating_sub(self.last_wait - surface_resize_wait);
         let _ = self.started;
         self.restore_drawn_world(world);
         export_result.map(|()| accepted)
@@ -15508,6 +15518,8 @@ struct PresentFrame<'frame, 'data> {
     checks: Option<GpuChecks>,
     backstop: Option<GpuChecks>,
     started: Instant,
+    /// Deferred swapchain configuration precedes `started` but counts toward total wait.
+    surface_resize_wait: Duration,
     laps: crate::spans::Laps,
     world: Option<DrawnWorld>,
 }
