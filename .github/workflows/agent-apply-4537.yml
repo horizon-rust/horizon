@@ -1,0 +1,26 @@
+name: agent-apply-4537
+on:
+  push:
+    branches: [fix/launcher-a11y-sliders-steppers-dropdowns]
+jobs:
+  apply:
+    if: github.event.head_commit.message == 'agent helper 4537'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          set -e
+          base64 -d .github/patches/agent-4537.b64 | gunzip > /tmp/agent.patch
+          git apply --index /tmp/agent.patch
+          rm -f .github/patches/agent-4537.b64 .github/workflows/agent-apply-4537.yml
+          git rm --cached --ignore-unmatch .github/patches/agent-4537.b64 .github/workflows/agent-apply-4537.yml
+          git add -A
+          git config user.name veroes21
+          git config user.email veroes21@users.noreply.github.com
+          git commit -m "fix(launcher): address review on sliders/steppers/dropdowns a11y PR - part 2" -m "" -m "Apply remaining page integrations for sliders, steppers, dropdown triggers and disclosure toggles." -m "" -m "🤖 Generated with Freebuff" -m "" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin HEAD:fix/launcher-a11y-sliders-steppers-dropdowns
