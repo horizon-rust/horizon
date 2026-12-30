@@ -26,8 +26,8 @@ use horizon_core::{
 };
 use mod_api::{
     GuiEntity, GuiEntityError, GuiEntityLook, GuiEntityView, GuiPlayerProfile,
-    GuiPlayerProfileError, GuiPlayerSkinError, Identifier, PlayerEquippedPreviewError,
-    PlayerModel, PlayerPreviewEquipment,
+    GuiPlayerProfileError, GuiPlayerSkinError, Identifier, PlayerEquippedPreviewError, PlayerModel,
+    PlayerPreviewEquipment,
 };
 use std::{
     cell::RefCell,
@@ -770,7 +770,16 @@ fn draw_player_model(
                 &mut scratch.verts,
             );
         });
-        emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3, None, &[])
+        emit_gui_geometry(
+            batch,
+            scratch,
+            view,
+            centre,
+            mob.height(),
+            turned.3,
+            None,
+            &[],
+        )
     })
 }
 
@@ -785,9 +794,7 @@ struct PreviewSkin {
 /// The preview's stacks as the game keeps them: head, chest, legs, feet, main hand, off hand.
 type Worn = [Option<horizon_client::items::ItemStack>; 6];
 
-fn preview_stacks(
-    equipment: &PlayerPreviewEquipment,
-) -> Result<Worn, PlayerEquippedPreviewError> {
+fn preview_stacks(equipment: &PlayerPreviewEquipment) -> Result<Worn, PlayerEquippedPreviewError> {
     let mut worn = Worn::default();
     for (out, stack) in worn.iter_mut().zip([
         &equipment.head,
@@ -1069,6 +1076,90 @@ mod tests {
                 game.resolved_profile_sprite(malformed),
                 Err(GuiPlayerProfileError::BadTexture),
             ));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_equipped_preview_draws_what_each_slot_shows_and_touches_no_inventory() {
+        use crate::game::{api_values::TryIntoApi, host::draw::GameDrawContext};
+        use horizon_client::items::ItemStack;
+        use mod_api::DrawContext;
+
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let size = [320, 240];
+            let view = GuiEntityView::new(
+                [10.0, 10.0, 90.0, 130.0],
+                40.0,
+                0.0,
+                GuiEntityLook::At([50.0, 40.0]),
+            );
+            // The default skins lie in the HUD atlas.
+            game.hud_layers(size);
+            let stack = |id: &str| Some(ItemStack::new(id, 1).try_into_api().unwrap());
+            let drawn = |equipment: &PlayerPreviewEquipment| {
+                let mut batch = HudBatch::scratch(size);
+                GameDrawContext::new(game, &mut batch)
+                    .player_profile_equipped(&GuiPlayerProfile::Local, equipment, view)
+                    .unwrap();
+                batch.vertices.len()
+            };
+            let bare = drawn(&PlayerPreviewEquipment::new());
+            assert!(bare > 0);
+            for (slot, id) in [
+                (0, "minecraft:diamond_helmet"),
+                (0, "minecraft:carved_pumpkin"),
+                (1, "minecraft:diamond_chestplate"),
+                (1, "minecraft:elytra"),
+                (2, "minecraft:iron_leggings"),
+                (3, "minecraft:golden_boots"),
+                (4, "minecraft:diamond_sword"),
+                (5, "minecraft:shield"),
+            ] {
+                let mut equipment = PlayerPreviewEquipment::new();
+                *[
+                    &mut equipment.head,
+                    &mut equipment.chest,
+                    &mut equipment.legs,
+                    &mut equipment.feet,
+                    &mut equipment.main_hand,
+                    &mut equipment.off_hand,
+                ][slot] = stack(id);
+                assert!(drawn(&equipment) > bare, "{id}");
+            }
+            // Enchanted wings glint on both of their faces: as many glint vertices as wing ones.
+            let mut equipment = PlayerPreviewEquipment::new();
+            equipment.chest = stack("minecraft:elytra");
+            let wings = drawn(&equipment) - bare;
+            let mut enchanted = ItemStack::new("minecraft:elytra", 1);
+            enchanted.enchant("minecraft:unbreaking", 1);
+            equipment.chest = Some(enchanted.try_into_api().unwrap());
+            assert_eq!(drawn(&equipment) - bare, 2 * wings);
+            // A chest slot shows no stick.
+            let mut equipment = PlayerPreviewEquipment::new();
+            equipment.chest = stack("minecraft:stick");
+            assert_eq!(drawn(&equipment), bare);
+            assert!(game.armor.iter().all(Option::is_none) && game.offhand.is_none());
+
+            let mut batch = HudBatch::scratch(size);
+            let empty = GuiEntityView::new([0.0; 4], 40.0, 0.0, GuiEntityLook::At([0.0; 2]));
+            assert_eq!(
+                GameDrawContext::new(game, &mut batch).player_profile_equipped(
+                    &GuiPlayerProfile::Local,
+                    &PlayerPreviewEquipment::new(),
+                    empty,
+                ),
+                Err(PlayerEquippedPreviewError::BadView),
+            );
+            assert_eq!(
+                GameDrawContext::new(game, &mut batch).player_profile_equipped(
+                    &GuiPlayerProfile::ById(0),
+                    &PlayerPreviewEquipment::new(),
+                    view,
+                ),
+                Err(PlayerEquippedPreviewError::BadProfile),
+            );
+            assert!(batch.vertices.is_empty());
         });
     }
 

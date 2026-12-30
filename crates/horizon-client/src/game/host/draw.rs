@@ -311,12 +311,8 @@ impl DrawContext for GameDrawContext<'_, '_> {
         view: GuiEntityView,
     ) -> Result<(), PlayerEquippedPreviewError> {
         let view = self.translated_entity_view(view);
-        self.game.native_draw_player_profile_equipped(
-            &mut *self.surface,
-            profile,
-            equipment,
-            view,
-        )
+        self.game
+            .native_draw_player_profile_equipped(&mut *self.surface, profile, equipment, view)
     }
     fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
         let rect = self.translated_rect(rect);
