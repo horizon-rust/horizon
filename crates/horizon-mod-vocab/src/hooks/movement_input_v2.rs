@@ -11,11 +11,6 @@ pub trait Hooks {
     /// `hold_sprint_off` to stop an existing sprint and allow none this tick.
     /// Asked before `movement_input`, whose listeners still take over sprint. A
     /// mod subscribing to both hooks hears only this one.
-    #[notes = r#"## Editing movement without taking over sprint
-
-Use `movement_input_v2(host, event)` to read the movement keys or change movement while sprint keeps working as vanilla does, double tap included. `event.sprint` is the sprint key: set it true to press it, false to release it. An earlier sprint can stay latched after a release. Set `event.hold_sprint_off` to stop sprinting and allow none this tick.
-
-A mod that implements both `movement_input` and `movement_input_v2` hears only `movement_input_v2`. Listeners of the original `movement_input`, in other mods, run afterwards, see these edits and keep their sprint control: with one enabled, a final false `sprint` holds sprint off."#]
     #[hook(
         side = "client",
         contract = "listen",
