@@ -113,6 +113,56 @@ fn a_dense_replacement_burst_drains_even_with_an_oversized_mesh() {
     assert_eq!(seen, (0..17).collect::<Vec<_>>());
 }
 
+fn automatic_replacement_budget(
+    budgeted: bool,
+    replacements_only: bool,
+    bypass: bool,
+    arriving: bool,
+    auto_bytes: u64,
+) -> u64 {
+    (!budgeted && (replacements_only || (bypass && !arriving)))
+        .then_some(auto_bytes)
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_bypassed_replacement_keeps_the_older_queue_byte_capped() {
+    use horizon_client::{mesher::SectionMesh, streaming::PendingUploads};
+
+    let mut pending = PendingUploads::new();
+    let uploads = (0..8)
+        .map(|x| {
+            let mut mesh = SectionMesh::default();
+            mesh.packed.resize(65_536, [0; 6]);
+            ((x, 0, 0), mesh)
+        })
+        .collect();
+    pending.push_batch(uploads, |_| true, ((0, 0), 0), false, &mut Vec::new());
+
+    // Frame one bypasses a new small replacement while the older queue remains.
+    let budget = automatic_replacement_budget(false, false, true, false, AUTO_UPLOAD_BYTES);
+    let mut bytes = 0;
+    let mut seen = Vec::new();
+    while let Some(((x, _, _), _)) = next_upload(&mut pending, budget, &mut bytes) {
+        seen.push(x);
+    }
+    assert_eq!(bytes, 3 << 20);
+    assert_eq!(seen, [0, 1]);
+    assert_eq!(pending.len(), 6);
+
+    // Frame two is still in the replacement queue and keeps the same byte cap.
+    let budget = automatic_replacement_budget(false, true, false, false, AUTO_UPLOAD_BYTES);
+    bytes = 0;
+    seen.clear();
+    while let Some(((x, _, _), _)) = next_upload(&mut pending, budget, &mut bytes) {
+        seen.push(x);
+    }
+    assert_eq!(bytes, 3 << 20);
+    assert_eq!(seen, [2, 3]);
+    assert_eq!(pending.len(), 4);
+    assert_eq!(automatic_replacement_budget(false, false, true, true, AUTO_UPLOAD_BYTES), 0);
+}
+
 /// Meshes a streaming commit hands to the presentation phase.
 type Uploads = Vec<((i32, i32, i32), horizon_client::mesher::SectionMesh)>;
 
@@ -981,18 +1031,21 @@ impl Game<'_> {
             let budgeted = g.chunk_updates > 0 || g.upload_budget_kib > 0;
             let pending = &mut self.pending_uploads;
             let small = !budgeted && uploads.len() <= AUTO_UPLOADS_AT_ONCE;
+            let auto_bytes = super::auto_upload_bytes();
             // Keep the unqueued path for ordinary frames without probing the resident set.
             let direct = small && pending.is_empty();
             let behind_replacements = !pending.is_empty() && self.upload_pace.replacements_only;
-            let replacements_only = !budgeted
+            let replacements_only = !uploads.is_empty()
+                && !budgeted
                 && !arriving
                 && (pending.is_empty() || behind_replacements)
                 && (!direct
+                    || auto_bytes == 0
                     || uploads
                         .iter()
                         .map(|(_, mesh)| horizon_client::streaming::upload_mesh_bytes(mesh))
                         .fold(0u64, u64::saturating_add)
-                        > AUTO_UPLOAD_BYTES)
+                        > auto_bytes)
                 && uploads.iter().all(|(key, _)| renderer.has_section(*key));
             if direct && !replacements_only {
                 horizon_client::spans::time("upload", || {
@@ -1036,10 +1089,17 @@ impl Game<'_> {
                         g.chunk_updates as usize,
                         u64::from(g.upload_budget_kib) * 1024,
                     )
-                } else if replacements_only {
-                    (0, AUTO_UPLOAD_BYTES)
                 } else {
-                    (0, 0)
+                    (
+                        0,
+                        automatic_replacement_budget(
+                            budgeted,
+                            replacements_only,
+                            bypass,
+                            arriving,
+                            auto_bytes,
+                        ),
+                    )
                 };
                 let discarded = spent.len();
                 let (mut count, mut bytes) = (0, 0u64);
