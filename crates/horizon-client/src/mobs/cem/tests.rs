@@ -100,7 +100,7 @@ fn layer_names() {
 }
 
 #[test]
-fn player_cape_and_elytra_reshape_their_layers_and_babies_fall_back() {
+fn player_cape_and_elytra_reshape_their_own_layers() {
     let root = std::env::temp_dir().join(format!("horizon-cem-player-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let cem_dir = root.join("assets/minecraft/optifine/cem");
@@ -152,15 +152,14 @@ fn player_cape_and_elytra_reshape_their_layers_and_babies_fall_back() {
         Some("entity/player/cape_custom")
     );
     assert!(cape_layer.animation.is_some());
-    for key in ["elytra#main", "elytra_baby#main"] {
-        let layer = models.layer(key).unwrap_or_else(|| panic!("{key}"));
-        assert_eq!(
-            polygon_count(&layer.model),
-            6,
-            "{key}: the elytra file's box is the drawn geometry"
-        );
-        assert!(layer.animation.is_some());
-    }
+    assert!(models.layer("elytra_baby#main").is_none());
+    let layer = models.layer("elytra#main").unwrap();
+    assert_eq!(
+        polygon_count(&layer.model),
+        6,
+        "the elytra file's box is the drawn geometry"
+    );
+    assert!(layer.animation.is_some());
     assert!(
         crate::mobs::species::def(Species::Mannequin)
             .layer_prefixes()
@@ -260,7 +259,7 @@ fn random_model_rules_feed_rule_index() {
 }
 
 #[test]
-fn files_reshape_their_layers_and_babies_fall_back() {
+fn files_reshape_only_their_own_age_group() {
     let root = std::env::temp_dir().join(format!("horizon-cem-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let cem = root.join("assets/minecraft/optifine/cem");
@@ -315,9 +314,7 @@ fn files_reshape_their_layers_and_babies_fall_back() {
     let hat = get(&adult.model, "hat");
     assert_eq!(hat.polygons.len(), 1);
     assert_eq!(get(hat, "cem#1").pose[6..], [2.0, 2.0, 2.0]);
-    // The baby has no file of its own: it takes the adult's.
-    let baby = models.layer("zombie_baby#main").unwrap();
-    assert_eq!(get(&baby.model, "head").polygons.len(), 0);
+    assert!(models.layer("zombie_baby#main").is_none());
     let leg = get(&models.layer("cow#main").unwrap().model, "right_hind_leg");
     assert_eq!((leg.polygons.len(), leg.children.len()), (0, 1));
     assert!(models.layer("sheep#main").is_none());
@@ -557,6 +554,12 @@ fn layer_files_reshape_their_layer_with_the_models_part_names() {
             "right_hind_leg",
         ),
         ("warden_heart", "warden#heart", "torso", "body"),
+        (
+            "zombie_baby_leggings",
+            "zombie_baby#leggings",
+            "body",
+            "waist",
+        ),
         ("warden_tendrils", "warden#tendrils", "body", "bone"),
         ("breeze_eyes", "breeze#eyes", "head", "head"),
         ("sulfur_cube_inner", "sulfur_cube#inner", "cube", "cube"),
@@ -567,6 +570,56 @@ fn layer_files_reshape_their_layer_with_the_models_part_names() {
         let models = models(name, &[(path.as_str(), file.as_str())], &[key], &tree);
         assert_eq!(attached(&models, key, vanilla), Some(false), "{name}");
     }
+}
+
+#[test]
+fn a_chick_keeps_animation_lines_from_a_missing_head_entry() {
+    // EMFModelHandler collects every entry's animation lines, even though
+    // BabyChickenModel has no separate head, bill or chin to attach to.
+    let file = r#"{"models":[
+        {"part":"head", "animations":[{"var.size":"0.5"}]},
+        {"part":"body", "animations":[{"body.sy":"var.size", "left_leg.ty":"24 * var.size"}]}
+    ]}"#;
+    let tree = empty_part(
+        "root",
+        vec![plane("body", vec![]), plane("left_leg", vec![])],
+    );
+    let models = models(
+        "chick",
+        &[("optifine/cem/chicken_baby.jem", file)],
+        &["chicken_baby#main"],
+        &tree,
+    );
+    let layer = models.layer("chicken_baby#main").unwrap();
+    let mut poses = super::super::anim::Poses::new(&layer.model);
+    layer
+        .animation
+        .as_ref()
+        .unwrap()
+        .run_with(1, 1, |_| {}, &mut poses);
+    assert_eq!(poses.get("body")[7], 0.5);
+    assert_eq!(poses.get("left_leg")[1], 12.0);
+}
+
+#[test]
+fn baby_villager_bodywear_replaces_and_poses_the_robe() {
+    let file = r#"{"models":[{"part":"bodywear","animations":[{"bodywear.tx":"3"}]}]}"#;
+    let tree = empty_part("root", vec![plane("bb_main", vec![])]);
+    let models = models(
+        "robe",
+        &[("optifine/cem/villager_baby.jem", file)],
+        &["villager_baby#main"],
+        &tree,
+    );
+    let layer = models.layer("villager_baby#main").unwrap();
+    assert!(get(&layer.model, "bb_main").polygons.is_empty());
+    let mut poses = super::super::anim::Poses::new(&layer.model);
+    layer
+        .animation
+        .as_ref()
+        .unwrap()
+        .run_with(1, 1, |_| {}, &mut poses);
+    assert_eq!(poses.get("bb_main")[0], 3.0);
 }
 
 #[test]
@@ -588,6 +641,7 @@ fn an_armour_model_reshapes_every_layer_it_covers() {
     let files = [
         ("optifine/cem/zombie_outer_armor.jem", outer.as_str()),
         ("optifine/cem/zombie_inner_armor.jem", inner.as_str()),
+        ("optifine/cem/zombie_boots.jem", inner.as_str()),
     ];
     let tree = plane("root", vec![plane("head", vec![])]);
     let models = models(
@@ -602,13 +656,14 @@ fn an_armour_model_reshapes_every_layer_it_covers() {
         ],
         &tree,
     );
-    // One `.jem` for the outer armour reshapes the helmet, the chestplate and the boots,
-    // the inner one the leggings only, and the baby takes the adult's outer armour.
+    // The outer armour reshapes the helmet and chestplate,
+    // the inner one the leggings only, and the baby keeps its own armour.
     assert_eq!(attached(&models, "zombie#helmet", "head"), Some(false));
     assert_eq!(attached(&models, "zombie#chestplate", "head"), Some(false));
-    assert_eq!(attached(&models, "zombie#boots", "head"), Some(false));
+    // A slot-specific EMF file takes precedence.
+    assert_eq!(attached(&models, "zombie#boots", "head"), Some(true));
     assert_eq!(attached(&models, "zombie#leggings", "head"), Some(true));
-    assert_eq!(attached(&models, "zombie_baby#helmet", "head"), Some(false));
+    assert!(models.layer("zombie_baby#helmet").is_none());
 }
 
 #[test]
@@ -619,15 +674,14 @@ fn two_names_of_one_layer_give_it_the_first_by_name() {
         ("optifine/cem/llama_decor.jem", llama.as_str()),
     ];
     let tree = plane("root", vec![plane("body", vec![])]);
-    // Written trader first, `llama_decor` still shapes the layer, and the baby's (both
-    // fall back to the adult files).
+    // Written trader first, `llama_decor` still shapes the adult layer.
     let models = models("decor", &files, &["llama#decor", "llama_baby#decor"], &tree);
     assert_eq!(attached(&models, "llama#decor", "body"), Some(false));
-    assert_eq!(attached(&models, "llama_baby#decor", "body"), Some(false));
+    assert!(models.layer("llama_baby#decor").is_none());
 }
 
 #[test]
-fn other_models_fall_back_but_the_baby_nautilus_does_not() {
+fn layer_fallbacks_stay_within_the_same_age_group() {
     let (replace, attach) = (jem("body", false), jem("body", true));
     let cat = format!(
         r#"{{"texture": "textures/entity/cat/custom.png", "models": [
@@ -637,7 +691,10 @@ fn other_models_fall_back_but_the_baby_nautilus_does_not() {
         ("optifine/cem/salmon.jem", replace.as_str()),
         ("optifine/cem/salmon_large.jem", attach.as_str()),
         ("optifine/cem/nautilus.jem", replace.as_str()),
+        ("optifine/cem/chicken.jem", replace.as_str()),
+        ("optifine/cem/wolf.jem", replace.as_str()),
         ("optifine/cem/cat.jem", cat.as_str()),
+        ("optifine/cem/cat_baby.jem", attach.as_str()),
     ];
     let tree = plane("root", vec![plane("body", vec![])]);
     let models = models(
@@ -649,6 +706,8 @@ fn other_models_fall_back_but_the_baby_nautilus_does_not() {
             "salmon_large#main",
             "nautilus#main",
             "nautilus_baby#main",
+            "chicken_baby#main",
+            "wolf_baby#main",
             "cat#main",
             "cat#collar",
             "cat_baby#collar",
@@ -659,14 +718,16 @@ fn other_models_fall_back_but_the_baby_nautilus_does_not() {
     assert_eq!(attached(&models, "salmon_small#main", "body"), Some(false));
     assert_eq!(attached(&models, "salmon_large#main", "body"), Some(true));
     assert_eq!(attached(&models, "nautilus#main", "body"), Some(false));
-    assert!(models.layer("nautilus_baby#main").is_none());
+    for key in ["nautilus_baby#main", "chicken_baby#main", "wolf_baby#main"] {
+        assert!(models.layer(key).is_none(), "{key}");
+    }
     // The collar takes the cat's geometry, but its own collar texture stays.
     let texture = |key: &str| models.layer(key).unwrap().texture.clone();
     assert_eq!(texture("cat#main").as_deref(), Some("entity/cat/custom"));
     assert_eq!(attached(&models, "cat#collar", "body"), Some(false));
     assert_eq!(texture("cat#collar"), None);
-    // So does the baby's, two fallbacks down: `cat_baby_collar`, `cat_collar`, `cat`.
-    assert_eq!(attached(&models, "cat_baby#collar", "body"), Some(false));
+    // The baby's collar shares the baby's geometry.
+    assert_eq!(attached(&models, "cat_baby#collar", "body"), Some(true));
     assert_eq!(texture("cat_baby#collar"), None);
 }
 
@@ -680,7 +741,7 @@ fn a_broken_file_gives_way_to_the_next() {
         // EMF's file is broken: OptiFine's stands.
         ("emf/cem/cow.jem", "{"),
         ("optifine/cem/cow.jem", replace.as_str()),
-        // The baby's own file is broken: the adult's falls back onto it.
+        // A broken baby file leaves the vanilla baby intact.
         ("optifine/cem/zombie_baby.jem", "{"),
         ("optifine/cem/zombie.jem", attach.as_str()),
     ];
@@ -693,7 +754,7 @@ fn a_broken_file_gives_way_to_the_next() {
     );
     assert_eq!(attached(&models, "llama#decor", "body"), Some(true));
     assert_eq!(attached(&models, "cow#main", "body"), Some(false));
-    assert_eq!(attached(&models, "zombie_baby#main", "body"), Some(true));
+    assert!(models.layer("zombie_baby#main").is_none());
 }
 
 #[test]
@@ -1269,7 +1330,7 @@ fn names_reach_horizons_models() {
         let Some((model, layer)) = key.split_once('#') else {
             continue;
         };
-        // Humanoid equipment slots are internal render layers, not CEM models.
+        // Humanoid equipment slots use a model-specific suffix.
         if matches!(layer, "helmet" | "chestplate" | "leggings" | "boots") {
             continue;
         }
