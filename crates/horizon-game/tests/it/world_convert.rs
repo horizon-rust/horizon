@@ -250,6 +250,7 @@ fn populate_dimension(
             noise_biomes: None,
             retrogen: None,
             terrain_pending: false,
+            item_registry: None,
         },
         registry,
         biomes,
