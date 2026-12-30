@@ -951,8 +951,12 @@ impl FrameStats {
         }
     }
     pub fn record_input_age(&mut self, millis: impl Iterator<Item = f32>) {
-        let room = Self::LIMIT.saturating_sub(self.input_age.len());
-        self.input_age.extend(millis.take(room));
+        // Past the limit they are still taken, or they would turn up in the next measurement.
+        for age in millis {
+            if self.input_age.len() < Self::LIMIT {
+                self.input_age.push(age);
+            }
+        }
     }
     /// Block-entity cache counters for the frame just rendered.
     pub fn record_block_entities(&mut self, stats: StaticCacheFrameStats) {

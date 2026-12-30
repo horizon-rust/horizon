@@ -1074,6 +1074,8 @@ pub struct Graphics {
     pub simple_distant_mobs: u32,
     pub present_mode: PresentMode,
     pub pacing: Pacing,
+    /// Wait for the GPU before a frame reads its input, not after (`low_latency`).
+    pub low_latency: bool,
     /// Chunk worker threads; 0 uses every core but one. Applies at the next start.
     pub workers: u32,
     /// Parallel Tick (Performance graphics, beside Worker Threads): applies from the next tick,
@@ -1205,6 +1207,7 @@ impl Default for Graphics {
             simple_distant_mobs: 0,
             present_mode: PresentMode::Auto,
             pacing: Pacing::Efficient,
+            low_latency: true,
             workers: 0,
             parallel_tick: ParallelTickMode::Off,
             overlay: Overlay::Off,
@@ -1393,6 +1396,7 @@ impl Graphics {
                         Pacing::Efficient
                     }
                 }
+                "lowLatency" => g.low_latency = flag(g.low_latency),
                 "workers" => g.workers = number(g.workers).min(64),
                 "resolutionScale" => g.resolution_scale = number(g.resolution_scale).clamp(50, 200),
                 "dynamicResolution" => g.dynamic_resolution = flag(g.dynamic_resolution),
@@ -1492,7 +1496,7 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "settingsVersion:1\npreset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "settingsVersion:1\npreset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nlowLatency:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1527,6 +1531,7 @@ impl Graphics {
                 Pacing::Efficient => "efficient",
                 Pacing::Precise => "precise",
             },
+            bool_text(self.low_latency),
             self.workers,
             match self.overlay {
                 Overlay::Off => "off",
@@ -1947,6 +1952,7 @@ mod tests {
             simple_distant_mobs: 32,
             present_mode: PresentMode::Mailbox,
             pacing: Pacing::Precise,
+            low_latency: false,
             workers: 6,
             parallel_tick: ParallelTickMode::Auto,
             overlay: Overlay::Graph,

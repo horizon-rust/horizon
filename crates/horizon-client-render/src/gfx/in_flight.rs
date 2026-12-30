@@ -101,17 +101,17 @@ impl Renderer {
     }
     /// How long to wait before the next frame reads its input, after a frame that was drawn
     /// (`drawn`) or not. Frame generation, splitscreen and video export pace their frames
-    /// themselves and keep two queued.
-    pub fn hold_next_frame(&mut self, drawn: bool) -> std::time::Duration {
-        let paced = drawn && !self.paced_elsewhere && !self.frame_gen.shown();
-        self.queue_one = paced && low_latency::mode() == Mode::On;
+    /// themselves and keep two queued. `low_latency`: the setting.
+    pub fn hold_next_frame(&mut self, drawn: bool, low_latency: bool) -> std::time::Duration {
+        let mode = low_latency::mode(low_latency);
+        let paced = drawn && mode != Mode::Off && !self.paced_elsewhere && !self.frame_gen.shown();
+        self.queue_one = paced && mode == Mode::On;
+        let blocked = std::mem::take(&mut self.blocked);
         self.held = if !paced {
             self.pacer.reset();
             std::time::Duration::ZERO
-        } else if low_latency::mode() == Mode::Off {
-            std::time::Duration::ZERO
         } else {
-            self.pacer.frame(self.last_wait)
+            self.pacer.frame(blocked)
         };
         self.held
     }
@@ -124,10 +124,14 @@ impl Renderer {
         let most = if self.queue_one { 1 } else { 2 };
         while self.in_flight.len() > most {
             let index = self.in_flight.pop_front();
+            // Work for finished frames (callbacks, freeing) first, so only the wait is timed.
+            let _ = self.device.poll(wgpu::PollType::Poll);
+            let waiting = std::time::Instant::now();
             let _ = self.device.poll(wgpu::PollType::Wait {
                 submission_index: index,
                 timeout: Some(std::time::Duration::from_secs(5)),
             });
+            self.blocked += waiting.elapsed();
         }
     }
     /// Take a screenshot request: queue the frame's copy, or report why the

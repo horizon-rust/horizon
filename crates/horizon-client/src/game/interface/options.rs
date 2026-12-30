@@ -1095,8 +1095,9 @@ impl Game<'_> {
     /// Waits here for the GPU and the display, so that the next frame, which would wait for
     /// them once it has read its input, reads newer input (`horizon_client_render::low_latency`).
     pub(super) fn hold_next_frame(&mut self, drawn: bool) {
+        let on = self.settings.horizon.low_latency;
         if let Some(r) = self.renderer.as_mut() {
-            horizon_client_render::low_latency::hold(r.hold_next_frame(drawn));
+            horizon_client_render::low_latency::hold(r.hold_next_frame(drawn, on));
         }
     }
 }

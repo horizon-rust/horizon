@@ -21,25 +21,27 @@ const FOLLOW: f32 = 0.1;
 /// What is kept of the reserve for slow frames from one frame to the next.
 const KEEP: f32 = 0.99;
 
-/// What `HORIZON_LOW_LATENCY` leaves on, for A/B runs.
+/// What is on; `HORIZON_LOW_LATENCY` picks one for A/B runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// `0`: neither.
     Off,
     /// `wait`: frames are held back, and two may still be queued on the GPU.
     Wait,
-    /// Unset: frames are held back and one is queued at most.
+    /// `1`: frames are held back and one is queued at most.
     On,
 }
 
-/// Read once.
-pub fn mode() -> Mode {
-    static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("HORIZON_LOW_LATENCY").as_deref() {
-        Ok("0") => Mode::Off,
-        Ok("wait") => Mode::Wait,
-        _ => Mode::On,
-    })
+/// What the Low Latency setting (`on`) asks for, unless `HORIZON_LOW_LATENCY` says. Read once.
+pub fn mode(on: bool) -> Mode {
+    static FORCED: OnceLock<Option<Mode>> = OnceLock::new();
+    let forced = FORCED.get_or_init(|| match std::env::var("HORIZON_LOW_LATENCY").as_deref() {
+        Ok("0") => Some(Mode::Off),
+        Ok("wait") => Some(Mode::Wait),
+        Ok("1") => Some(Mode::On),
+        _ => None,
+    });
+    forced.unwrap_or(if on { Mode::On } else { Mode::Off })
 }
 
 /// How late a sleep may wake: Windows' high-resolution timer keeps to steps of half a
@@ -106,8 +108,9 @@ pub struct Pacer {
 }
 
 impl Pacer {
-    /// Takes in a drawn frame that waited `waited` for the GPU and the display after its input
-    /// was read, and returns how long to wait before the next frame's input is read.
+    /// Takes in a drawn frame that was blocked for `waited` by the GPU or the display after its
+    /// input was read (only what starting later shortens, `Renderer::blocked`), and returns how
+    /// long to wait before the next frame's input is read.
     pub fn frame(&mut self, waited: Duration) -> Duration {
         let waited = waited.as_secs_f32().min(MAX_DELAY);
         self.reserve = (self.reserve * KEEP).max(self.average - waited);

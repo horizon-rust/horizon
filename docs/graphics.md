@@ -71,7 +71,7 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | General | render distance, simulation distance, entity distance, window (vanilla's fullscreen and exclusive fullscreen) and the exclusive mode, GUI scale, brightness, max framerate, VSync | `options.txt` (vanilla keys) |
 | | preset, LOD distance | `horizon-graphics.txt` |
 | Display | inactivity framerate, menu background blur, attack indicator, autosave indicator | `options.txt` |
-| | present mode, frame pacing, frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
+| | present mode, frame pacing, low latency (`lowLatency`, on by default), frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
 | Quality | clouds, cloud distance, weather radius, smooth lighting, entity shadows, cutout leaves, biome blend, improved transparency, mipmap levels, texture filtering, max anisotropy, particles, chunk fade, vignette | `options.txt` |
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
@@ -129,9 +129,9 @@ Which settings each page shows, their descriptions and costs are in `crates/hori
 
 ## Input latency
 
-A frame used to read the mouse and then wait for the GPU or the display, so its view was old by that wait. Now the wait comes first (`low_latency.rs`): from how long the last frames waited, the next one starts that much later, with a little to spare so that the GPU never runs dry. One frame is queued on the GPU at most, where it was two. A game held back by its CPU or by a frame rate limit waits for neither and is not delayed. Frame generation, splitscreen and video export pace their frames themselves.
+A frame used to read the mouse and then wait for the GPU or the display, so its view was old by that wait. With Low Latency (on by default) the wait comes first (`low_latency.rs`): from how long the last frames waited, the next one starts that much later, with a little to spare so that the GPU never runs dry. Without VSync one frame is queued on the GPU at most, where it was two; with VSync the display still paces the frames and its queue is unchanged. A game held back by its CPU or by a frame rate limit waits for neither and is not delayed. Where the GPU is the limit its frames start a little less evenly, so the 1% lows are lower. Frame generation, splitscreen and video export pace their frames themselves.
 
-For A/B runs, `HORIZON_LOW_LATENCY=0` turns both off and `HORIZON_LOW_LATENCY=wait` keeps two frames queued. With `HORIZON_LATENCY=1`, `horizon-ctl stats` and `bench` report `input_age`: milliseconds from reading the mouse until the GPU has drawn that frame. The display's own delay comes on top.
+For A/B runs, `HORIZON_LOW_LATENCY=0` or `1` overrides the setting and `HORIZON_LOW_LATENCY=wait` keeps two frames queued. With `HORIZON_LATENCY=1`, `horizon-ctl stats` and `bench` report `input_age`: milliseconds from reading the mouse until the GPU has drawn that frame. The display's own delay comes on top.
 
 ## Player skins
 
