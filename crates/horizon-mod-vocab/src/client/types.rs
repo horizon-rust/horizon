@@ -164,8 +164,8 @@ impl ContainerClickSnapshot {
 
 /// The metadata of a server play packet observed by `Hooks::client_packet`.
 ///
-/// Fields beyond the type id are exposed only for custom payloads. This is
-/// plain mod API data, not the game's decoded protocol enum.
+/// Of a packet's contents, only a custom payload's are exposed. This is plain
+/// mod API data, not the game's decoded protocol enum.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -179,7 +179,7 @@ pub struct ClientPacket {
     /// of the game's monotonic clock from an origin of its own, so only differences mean
     /// anything. None for a packet on its way to the server (`client_packet_send`), and for
     /// one that was not read off a connection (a replay's).
-    #[wire(since = 8, absent = None)]
+    #[wire(since = 9, absent = None)]
     pub received_nanos: Option<u64>,
 }
 

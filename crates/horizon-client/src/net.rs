@@ -7592,7 +7592,7 @@ mod tests {
 
         use horizon_protocol::ids::play::clientbound::{BUNDLE_DELIMITER, KEEP_ALIVE, PING};
         let mut ids = Vec::new();
-        while let Some((id, _, answered)) = lookahead.pop_front() {
+        while let Some((id, _, answered, _)) = lookahead.pop_front() {
             ids.push((id, answered));
         }
         assert_eq!(
