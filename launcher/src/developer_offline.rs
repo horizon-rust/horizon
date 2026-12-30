@@ -45,7 +45,7 @@ pub fn require_capability(tag: &str) -> Result<(), String> {
         return Ok(());
     }
     let program = crate::backend::client_program(tag);
-    let output = Command::new(&program)
+    let output = crate::process::command(&program)
         .arg("--launch-api")
         .output()
         .map_err(|e| startup_failure(&format!("{}: {e}", program.display())))?;
