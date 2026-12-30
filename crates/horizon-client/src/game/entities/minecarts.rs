@@ -1728,7 +1728,12 @@ impl Game<'_> {
             && self.carts.store_back(index, cart)
     }
 
-    #[cfg(test)]
+    /// Standalone pass for native callers and fixtures. World ticks use the
+    /// fallible entry point to propagate errors from intervening level events.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "native mods may tick this vehicle type directly")
+    )]
     pub(super) fn tick_carts(&mut self) {
         self.tick_ordered_carts().unwrap();
     }

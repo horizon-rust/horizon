@@ -640,7 +640,12 @@ impl Game<'_> {
         }
         self.boats.store_back(index, boat)
     }
-    #[cfg(test)]
+    /// Standalone pass for native callers and fixtures. World ticks use the
+    /// fallible entry point to propagate errors from intervening level events.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "native mods may tick this vehicle type directly")
+    )]
     pub(super) fn tick_boats(&mut self) {
         self.tick_ordered_boats().unwrap();
     }
