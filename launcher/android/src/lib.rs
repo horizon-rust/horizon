@@ -6,6 +6,7 @@ mod dispatcher;
 mod field;
 mod input;
 mod java;
+pub mod pad;
 mod platform;
 mod queue;
 mod window;

@@ -2,7 +2,7 @@
 
 use android_activity::input::{
     Axis, ButtonState, InputEvent, KeyAction, KeyEvent, KeyMapChar, Keycode, MetaState,
-    MotionAction, MotionEvent, Pointer, ToolType,
+    MotionAction, MotionEvent, Pointer, Source, ToolType,
 };
 use android_activity::AndroidApp;
 use gpui::{
@@ -46,6 +46,10 @@ impl Input {
     }
 
     fn moved(&mut self, event: &MotionEvent, scale: f32, into: &mut Vec<PlatformInput>) {
+        if crate::pad::is(event.source(), Source::Joystick) {
+            crate::pad::moved(event);
+            return;
+        }
         let first = event.pointer_at_index(event.pointer_index());
         let at = self.at(&first, scale);
         if first.tool_type() == ToolType::Mouse {
@@ -81,10 +85,10 @@ impl Input {
         let modifiers = Modifiers::default();
         match event.action() {
             MotionAction::Down => {
-                let button = if event.button_state() == ButtonState(2) {
-                    MouseButton::Right
-                } else {
-                    MouseButton::Left
+                let button = match event.button_state() {
+                    ButtonState(1) => MouseButton::Left,
+                    ButtonState(2) => MouseButton::Right,
+                    _ => return,
                 };
                 self.pressed = Some(button);
                 into.push(PlatformInput::MouseDown(MouseDownEvent {
@@ -96,6 +100,12 @@ impl Input {
                 }));
             }
             MotionAction::Up | MotionAction::Cancel => {
+                // GPUI has no cancel for a mouse: a button let go outside everything clicks nothing.
+                let position = if event.action() == MotionAction::Cancel {
+                    point(px(-1.), px(-1.))
+                } else {
+                    position
+                };
                 if let Some(button) = self.pressed.take() {
                     into.push(PlatformInput::MouseUp(MouseUpEvent {
                         button,
@@ -165,6 +175,9 @@ impl Input {
     fn key(&mut self, app: &AndroidApp, event: &KeyEvent) -> Option<PlatformInput> {
         let (code, state) = (event.key_code(), event.meta_state());
         let released = event.action() == KeyAction::Up;
+        if crate::pad::pressed(event, !released) {
+            return None;
+        }
         // Android keeps Back when it isn't answered on release, and a held one asks for more.
         if code == Keycode::Back && !released {
             return None;

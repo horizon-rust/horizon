@@ -185,8 +185,18 @@ pub(super) fn relay() -> Option<String> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
         let port = listener.local_addr().ok()?.port();
         std::thread::spawn(move || {
+            // Cargo opens a few at once; any app here can knock as well.
+            let open = std::sync::Arc::new(());
             for asked in listener.incoming().flatten() {
-                std::thread::spawn(move || tunnel(asked));
+                if std::sync::Arc::strong_count(&open) > CONNECTIONS {
+                    continue;
+                }
+                let open = open.clone();
+                // One that the system has no thread for is dropped, which closes it.
+                let _ = std::thread::Builder::new().spawn(move || {
+                    let _open = open;
+                    tunnel(asked)
+                });
             }
         });
         Some(port)
@@ -194,21 +204,28 @@ pub(super) fn relay() -> Option<String> {
     Some(format!("http://127.0.0.1:{port}"))
 }
 
+/// How many connections the relay passes on at once.
+#[cfg(any(target_os = "android", test))]
+const CONNECTIONS: usize = 64;
+
 #[cfg(any(target_os = "android", test))]
 fn tunnel(mut asked: std::net::TcpStream) -> std::io::Result<()> {
-    use std::io::{copy, BufRead, BufReader, Read};
+    use std::io::{copy, BufReader, Read};
     use std::net::{Shutdown, TcpStream};
-    use std::time::Duration;
-    asked.set_read_timeout(Some(Duration::from_secs(30)))?;
+    use std::time::{Duration, Instant};
+    asked.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut from_cargo = BufReader::new(asked.try_clone()?);
-    let mut first = String::new();
-    let mut head = (&mut from_cargo).take(16 << 10);
-    head.read_line(&mut first)?;
-    let mut line = String::new();
-    while head.read_line(&mut line)? > 2 {
-        line.clear();
+    let (mut head, began) = (Vec::new(), Instant::now());
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 << 10 || began.elapsed() > Duration::from_secs(30) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let mut byte = [0];
+        from_cargo.read_exact(&mut byte)?;
+        head.extend(byte);
     }
-    let target = first
+    let head = String::from_utf8_lossy(&head);
+    let target = head
         .strip_prefix("CONNECT ")
         .and_then(|rest| rest.split(' ').next())
         .and_then(|target| target.strip_suffix(":443"))

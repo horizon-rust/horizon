@@ -110,7 +110,10 @@ impl AndroidPlatform {
                 (MainEvent::TerminateWindow { .. }, Some(window)) => window.lose_surface(),
                 (MainEvent::RedrawNeeded { .. }, Some(window)) => window.redraw(),
                 (MainEvent::GainedFocus, Some(window)) => window.activate(true),
-                (MainEvent::LostFocus, Some(window)) => window.activate(false),
+                (MainEvent::LostFocus, Some(window)) => {
+                    crate::pad::clear();
+                    window.activate(false);
+                }
                 (MainEvent::Destroy, _) => self.done.set(true),
                 _ => {}
             }
@@ -140,7 +143,13 @@ impl AndroidPlatform {
                         events.push(press("backspace", None, Modifiers::default()));
                     }
                     if !text.is_empty() {
-                        events.push(press(&text, Some(&text), Modifiers::default()));
+                        // A word such as "home" is no key.
+                        let key = if text.chars().count() == 1 {
+                            &text
+                        } else {
+                            "text"
+                        };
+                        events.push(press(key, Some(&text), Modifiers::default()));
                     }
                 }
                 Told::Enter => events.push(press("enter", None, Modifiers::default())),

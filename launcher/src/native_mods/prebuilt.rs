@@ -464,11 +464,17 @@ fn link_tree(slice: &Path, dir: &Path, into: &Path) -> Result<(), String> {
 }
 
 /// The file `from` at `to` as well: linked, or copied where a link can't be made. Android refuses
-/// apps hard links, and phones have no room for a copy of the game each time.
+/// apps hard links, and phones have no room for a copy of the game each time. A manifest is copied
+/// there: whose crate it is goes by the folder it is in.
 fn share(from: &Path, to: &Path) -> std::io::Result<()> {
     let linked = fs::hard_link(from, to);
     #[cfg(target_os = "android")]
-    let linked = linked.or_else(|_| std::os::unix::fs::symlink(from.canonicalize()?, to));
+    let linked = linked.or_else(|refused| {
+        if from.file_name().is_some_and(|name| name == "Cargo.toml") {
+            return Err(refused);
+        }
+        std::os::unix::fs::symlink(from.canonicalize()?, to)
+    });
     linked.or_else(|_| fs::copy(from, to).map(drop))
 }
 

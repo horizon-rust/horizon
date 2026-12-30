@@ -2,6 +2,7 @@
 //! activity, so the launcher keeps a version folder that stands for it: a developer's own build,
 //! which plays single-player worlds without an account. Setup and the launcher's commands are
 //! programs among the APK's libraries; an app may run no others of its own.
+use crate::i18n::{tr, trf};
 use crate::{backend, instances};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -10,6 +11,7 @@ use std::num::NonZeroUsize;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -139,14 +141,18 @@ fn kits() -> PathBuf {
     backend::data_dir().join("mod-kit")
 }
 
-/// Whether this phone can build native mods, and this APK: older Androids end the compiler.
-pub fn builds() -> bool {
+/// The phone's Android: 31 is Android 12.
+pub(crate) fn level() -> i32 {
     extern "C" {
         fn android_get_device_api_level() -> libc::c_int;
     }
     // SAFETY: a plain call that reads a system property.
-    let level = unsafe { android_get_device_api_level() };
-    level >= 31 && apk().is_ok_and(|mut apk| apk.by_name(KIT).is_ok())
+    unsafe { android_get_device_api_level() }
+}
+
+/// Whether this phone can build native mods, and this APK: older Androids end the compiler.
+pub fn builds() -> bool {
+    level() >= 31 && apk().is_ok_and(|mut apk| apk.by_name(KIT).is_ok())
 }
 
 /// The folder of the kit, unpacked once for each game.
@@ -160,7 +166,13 @@ pub(crate) fn kit() -> Result<PathBuf, String> {
         fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
         archive()?
             .and_then(|archive| unpack(archive, &partial))
-            .map_err(|e| format!("Could not unpack the mod kit: {e}"))?;
+            .map_err(|e| {
+                let error = e.to_string();
+                trf(
+                    "Could not unpack the mod kit: {error}",
+                    &[("error", &error)],
+                )
+            })?;
         fs::rename(&partial, &kit).map_err(|e| e.to_string())?;
     }
     Ok(kit)
@@ -171,12 +183,12 @@ fn archive() -> Result<io::Result<impl io::Read + 'static>, String> {
     let mut apk = apk()?;
     let entry = apk
         .by_name(KIT)
-        .map_err(|_| "This version of the app can't build native mods.")?;
+        .map_err(|_| tr("This version of the app can't build native mods."))?;
     // It is stored there as it is.
     let start = entry
         .data_start()
         .filter(|_| entry.compression() == zip::CompressionMethod::Stored);
-    let (start, size) = (start.ok_or("The mod kit is packed twice.")?, entry.size());
+    let (start, size) = (start.ok_or("the mod kit is packed twice")?, entry.size());
     Ok(fs::File::open(variable(APK)?).and_then(|mut file| {
         file.seek(io::SeekFrom::Start(start))?;
         Ok(BufReader::new(file).take(size))
@@ -195,7 +207,6 @@ fn unpack(archive: impl io::Read + 'static, into: &Path) -> io::Result<()> {
 /// The program (android/rust/horizon-android-setup). It says what it does a line at a time.
 pub(crate) fn setup() -> Result<Command, String> {
     let programs = variable(PROGRAMS)?;
-    DONE.store(1, std::sync::atomic::Ordering::Relaxed);
     let mut cmd = Command::new(Path::new(&programs).join("libhorizon_setup.so"));
     cmd.arg("--files")
         .arg(files()?)
@@ -204,14 +215,15 @@ pub(crate) fn setup() -> Result<Command, String> {
         // The Java runtime leaves the C++ library to the app; setup adds the runtime's own.
         .env("LD_LIBRARY_PATH", &programs)
         .env_remove("JAVA_HOME");
+    DONE.store(1, Ordering::Relaxed);
     Ok(cmd)
 }
 
 /// How much of setup is done, in thousandths; 0 when it doesn't run.
-static DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DONE: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn progress() -> Option<usize> {
-    let done = DONE.load(std::sync::atomic::Ordering::Relaxed);
+    let done = DONE.load(Ordering::Relaxed);
     (done > 0).then_some(done)
 }
 
@@ -221,7 +233,7 @@ pub(crate) fn said(line: &str) -> Option<String> {
     let (kind, text) = line.split_once(' ').unwrap_or((line, ""));
     let step = |step, text: &str| {
         backend::set_prepare_step(step);
-        Some(crate::i18n::tr(text).to_string())
+        Some(tr(text).to_string())
     };
     match (kind, text) {
         ("step", "minecraft") => return step(Files, "Downloading Minecraft from Mojang"),
@@ -229,7 +241,7 @@ pub(crate) fn said(line: &str) -> Option<String> {
         ("step", _) => return step(Prepare, "Preparing the game"),
         ("progress", done) => {
             let done = done.parse().unwrap_or(0).clamp(1, 1000);
-            DONE.store(done, std::sync::atomic::Ordering::Relaxed);
+            DONE.store(done, Ordering::Relaxed);
         }
         ("log" | "error", text) => return Some(text.to_owned()),
         _ => return Some(line.to_owned()),
@@ -248,7 +260,7 @@ pub(crate) fn client(tag: &str) -> Command {
 
 /// Setup has ended.
 pub(crate) fn setup_ended() {
-    DONE.store(0, std::sync::atomic::Ordering::Relaxed);
+    DONE.store(0, Ordering::Relaxed);
 }
 
 /// Opens the game's activity if `cmd` is one of [`client`]'s. Its own process then only waits.
@@ -260,7 +272,7 @@ pub(crate) fn open(cmd: &Command) -> io::Result<()> {
     let said = |e: String| io::Error::other(e);
     let (version, args) = args[at + 1..]
         .split_first()
-        .ok_or_else(|| said("The game's version is missing.".into()))?;
+        .ok_or_else(|| said("the game's version is missing".into()))?;
     let version = Path::new(version);
     let value = |name: &str| {
         let at = args.iter().rposition(|arg| *arg == name)?;
@@ -274,9 +286,13 @@ pub(crate) fn open(cmd: &Command) -> io::Result<()> {
     let game = value("--game-dir")
         .or_else(|| set("HORIZON_HOME"))
         .unwrap_or_else(|| files.join("game"));
+    let game = cmd
+        .get_current_dir()
+        .map_or(game.clone(), |at| at.join(&game));
     let folder = files.join("play");
     fs::create_dir_all(&folder)?;
     let _ = fs::remove_file(folder.join(ENDED));
+    STARTS.fetch_add(1, Ordering::Relaxed);
     let link = |to: PathBuf, name: &str| {
         let at = folder.join(name);
         let _ = fs::remove_file(&at);
@@ -307,7 +323,7 @@ pub(crate) fn open(cmd: &Command) -> io::Result<()> {
     let built = version.join("native-mods.json").is_file();
     let open = OPENS
         .get()
-        .ok_or_else(|| said("Only the app can start the game.".into()))?;
+        .ok_or_else(|| said(tr("Only the app can start the game.").into()))?;
     open(&folder, built.then_some(version)).map_err(said)
 }
 
@@ -315,7 +331,12 @@ pub(crate) fn open(cmd: &Command) -> io::Result<()> {
 pub fn play() -> Option<i32> {
     std::env::args_os().find(|arg| arg == PLAY)?;
     let began = Instant::now();
+    let ended = || files().is_ok_and(|files| files.join("play").join(ENDED).is_file());
     while running().is_none() {
+        // It can end between two looks.
+        if ended() {
+            return Some(0);
+        }
         if began.elapsed() > STARTS_WITHIN {
             eprintln!("The game did not start.");
             return Some(1);
@@ -325,7 +346,7 @@ pub fn play() -> Option<i32> {
     while running().is_some() {
         std::thread::sleep(LOOK);
     }
-    let ended = files().is_ok_and(|files| files.join("play").join(ENDED).is_file());
+    let ended = ended();
     if !ended {
         eprintln!("The game was ended while it ran.");
     }
@@ -342,13 +363,31 @@ fn running() -> Option<i32> {
         .find(|pid| of(pid).starts_with(GAME.as_bytes()))
 }
 
-/// Stops the game that runs, as the player asked.
+/// How often a game was opened.
+static STARTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Stops the game that runs, as the player asked, or the one that Android is still starting.
 pub fn stop_game() {
-    if let Some(pid) = running() {
+    fn stop() -> bool {
+        let Some(pid) = running() else { return false };
         if let Ok(files) = files() {
             let _ = fs::write(files.join("play").join(ENDED), "");
         }
         // SAFETY: a plain call; the process is this app's, or the system refuses.
         unsafe { libc::kill(pid, libc::SIGKILL) };
+        true
     }
+    if stop() {
+        return;
+    }
+    let (began, start) = (Instant::now(), STARTS.load(Ordering::Relaxed));
+    std::thread::spawn(move || {
+        // Until it comes, unless the player starts another.
+        while began.elapsed() < STARTS_WITHIN && STARTS.load(Ordering::Relaxed) == start {
+            if stop() {
+                return;
+            }
+            std::thread::sleep(LOOK / 5);
+        }
+    });
 }

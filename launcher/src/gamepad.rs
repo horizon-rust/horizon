@@ -266,10 +266,36 @@ fn stick_dir(x: f32, y: f32, past: f32) -> Option<Dir> {
     }
 }
 
-/// Android hands a pad's buttons to the window, as keys.
+/// Reads what Android told the window of the pads, on a thread of its own as elsewhere.
 #[cfg(target_os = "android")]
 pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
-    None
+    let (tx, rx) = async_channel::unbounded();
+    std::thread::Builder::new()
+        .name("controller".into())
+        .spawn(move || {
+            let (mut reader, mut seen) = (Reader::default(), 0);
+            loop {
+                let pad = horizon_gpui_android::pad::held(&mut seen, reader.busy().then_some(TICK));
+                let dirs = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
+                let held = Held {
+                    dpad: (dirs.into_iter().zip(pad.dpad()))
+                        .find_map(|(dir, on)| on.then_some(dir)),
+                    left: pad.left,
+                    a: pad.a,
+                    b: pad.b,
+                    lb: pad.lb,
+                    rb: pad.rb,
+                    right: pad.right,
+                };
+                for press in reader.read(held, Instant::now()) {
+                    if tx.send_blocking(press).is_err() {
+                        return;
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(rx)
 }
 
 /// Reads the pads on a thread of its own and hands their presses over the channel. None where
