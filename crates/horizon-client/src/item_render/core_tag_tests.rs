@@ -20,6 +20,7 @@ fn quad(entity_sprite: Option<[f32; 2]>, oit: bool) -> ItemQuad {
         translucent: false,
         oit,
         entity_sprite,
+        dynamic: None,
     }
 }
 

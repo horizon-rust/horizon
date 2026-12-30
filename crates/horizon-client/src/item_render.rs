@@ -86,6 +86,8 @@ pub struct ItemQuad {
     /// The origin in the atlas of the entity image a special model's quad samples (its
     /// render type's texture, `core/entity`'s `Sampler0`); `None` for a baked item quad.
     pub entity_sprite: Option<[f32; 2]>,
+    /// The standalone dynamic texture the quad samples whole, in place of the atlas.
+    pub dynamic: Option<u32>,
 }
 /// `TextureTransform.setupGlintTexturing`'s inputs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -811,6 +813,7 @@ fn submit_quads(
             translucent,
             oit: false,
             entity_sprite: None,
+            dynamic: None,
         });
     }
 }
@@ -2337,6 +2340,11 @@ impl ItemSink for WorldSink<'_> {
             let shade = self.lights.map_or(1.0, |l| diffuse(q.normal, l));
             tag = Some([shade, crate::gfx::CORE_ITEM_QUAD]);
         }
+        if let Some(handle) = q.dynamic {
+            // Drawn by the frame's dynamic-texture runs, bound to its own texture.
+            layer = crate::gfx::DYNAMIC_TRANSLUCENT_OVERLAY | u32::from(self.tier) << 16;
+            tag = Some(crate::gfx::encode_dynamic_texture_handle(handle));
+        }
         for (i, (p, uv)) in q.pos.iter().zip(q.uv).enumerate() {
             let glint_uv =
                 tag.unwrap_or_else(|| glint.map_or([0.0, 0.0], |glint| glint.uv(q.foil_uv[i])));
@@ -3213,6 +3221,7 @@ mod tests {
             translucent,
             oit: false,
             entity_sprite: None,
+            dynamic: None,
         };
         let mut out = Vec::new();
         let mut sink = WorldSink {

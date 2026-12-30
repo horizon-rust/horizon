@@ -3654,6 +3654,16 @@ impl BlockEntityRenderer {
                     w: 16,
                     h: 16,
                 })
+            } else if crate::hud::dynamic_textures::dynamic_skin_handle(name).is_some() {
+                // A standalone texture is sampled whole.
+                Some(Rect {
+                    u0: 0.0,
+                    v0: 0.0,
+                    u1: 1.0,
+                    v1: 1.0,
+                    w: 64,
+                    h: 64,
+                })
             } else {
                 sprite(name)
             };
@@ -3957,6 +3967,17 @@ impl BlockEntityRenderer {
                 // the player skin's `entityTranslucent` render type.
                 if has_profile {
                     mark_oit(&mut out[start..]);
+                }
+                if let Some(handle) = skin
+                    .as_deref()
+                    .filter(|_| !crumbling)
+                    .and_then(crate::hud::dynamic_textures::dynamic_skin_handle)
+                {
+                    for v in &mut out[start..] {
+                        v.layer = (v.layer & !(0xffff | crate::gfx::OIT_ENTITY))
+                            | crate::gfx::DYNAMIC_TRANSLUCENT_OVERLAY;
+                        v.glint_uv = crate::gfx::encode_dynamic_texture_handle(handle);
+                    }
                 }
             }
             Kind::Bell => {

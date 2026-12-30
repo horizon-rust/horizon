@@ -508,7 +508,7 @@ fn draw_now(
         && let Some(bounds) = bounds
         && quads
             .iter()
-            .all(|q| q.gui_glint_uv.is_some() && q.foil == Foil::None)
+            .all(|q| q.gui_glint_uv.is_some() && q.foil == Foil::None && q.dynamic.is_none())
     {
         let faces = quads.iter().map(|q| {
             let [a, r, g, b] = q.color.to_be_bytes();
@@ -593,6 +593,7 @@ fn draw_quads_with(
             cit_uv: v.cit_uv,
         }));
         let color = lit_color(q, lights);
+        let face_start = batch.vertices.len();
         for i in 1..points.len().saturating_sub(1) {
             let tri = [points[0], points[i], points[i + 1]];
             // Nearly every face is inside the slot: nothing to cut, nothing to allocate.
@@ -634,6 +635,9 @@ fn draw_quads_with(
             if apply_cit {
                 fans.push(fan.into_owned());
             }
+        }
+        if let Some(handle) = q.dynamic {
+            batch.blend_since(face_start, crate::hud::Blend::DynamicTexture(handle));
         }
     }
     if let Some(cit) = cit {
@@ -809,6 +813,7 @@ mod tests {
             translucent: false,
             oit: false,
             entity_sprite: None,
+            dynamic: None,
         }
     }
 

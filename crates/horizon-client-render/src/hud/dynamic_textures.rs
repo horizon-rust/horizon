@@ -966,6 +966,17 @@ fn owned<'a>(owner: Option<&'a str>, id: &Identifier) -> Result<&'a str, Dynamic
         .ok_or(DynamicTextureError::NotOwned)
 }
 
+/// What names dynamic texture `handle` where a player head's skin is named by its atlas sprite
+/// (`player_head_skin`). `#` is in no sprite name.
+pub fn dynamic_skin_name(handle: u32) -> String {
+    format!("#dynamic/{handle}")
+}
+
+/// The handle of a [`dynamic_skin_name`].
+pub fn dynamic_skin_handle(name: &str) -> Option<u32> {
+    name.strip_prefix("#dynamic/")?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -981,9 +981,14 @@ impl Game<'_> {
             return None;
         };
         let skin = skull.skin.as_ref()?;
+        // `player_head_skin` is asked about the profile, which says more than the skin does:
+        // two heads that draw alike on their own may not once a mod has answered.
+        let asked = mod_api::__private::listened(mod_api::HookId::PlayerHeadSkin)
+            .then_some(skull.profile.as_ref())
+            .flatten();
         Some(std::hash::BuildHasher::hash_one(
             &horizon_client::fast_hash::FxBuild::default(),
-            skin,
+            (skin, asked),
         ))
     }
     /// `SkullBlockRenderer.getPlayerSkin`: the skin sprite of the profile of
