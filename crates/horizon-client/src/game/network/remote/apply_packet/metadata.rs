@@ -276,7 +276,7 @@ impl Game<'_> {
                     (18, Value::Int(score)) => self.experience.score = *score,
                     // LivingEntity.DATA_LIVING_ENTITY_FLAGS: the server
                     // starts or stops this player's use, as an axe that
-                    // disables the raised shield does (Player.disableShield's
+                    // disables the raised shield does (BlocksAttacks.disable's
                     // stopUsingItem). LocalPlayer.onSyncedDataUpdated.
                     (8, Value::Byte(flags)) => {
                         let selected = self.selected;
