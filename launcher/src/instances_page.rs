@@ -872,7 +872,7 @@ impl Launcher {
             tiles.push(
                 tile(
                     format!("instance-icon-{hex}"),
-                    trf("Colour {hex}", &[("hex", &hex)]).into(),
+                    trf("Colour {hex}", &[("hex", hex)]).into(),
                     chosen,
                 )
                 .child(div().size(px(28.)).bg(gpui::rgb(rgb)))
