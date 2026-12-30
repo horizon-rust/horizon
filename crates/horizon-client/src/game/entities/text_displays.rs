@@ -132,6 +132,11 @@ impl RemoteTextDisplay {
             mount: None,
         }
     }
+    /// `DisplayRenderer` uses `Entity.getYRot(partial)` and `getXRot(partial)`. Only yaw wraps.
+    fn render_rotation(&self, partial: f32) -> [f32; 2] {
+        let view = self.camera_view();
+        [view.view_y_rot(partial), view.view_x_rot(partial)]
+    }
     /// Where a passenger of this display sits, this tick and the last
     /// (`Display`'s box is 0 by 0, so its passenger attachment is its feet).
     pub(super) fn seat(&self) -> (glam::DVec3, glam::DVec3) {
@@ -149,7 +154,8 @@ impl RemoteTextDisplay {
     pub(super) fn position(&self) -> glam::DVec3 {
         self.position
     }
-    pub(super) fn rotation(&self) -> [f32; 2] {
+    /// The pose of this tick, not of the frame between two.
+    pub(super) fn tick_rotation(&self) -> [f32; 2] {
         self.rotation
     }
     fn progress(&self, partial: f32) -> f32 {
@@ -275,9 +281,6 @@ impl RemoteTextDisplay {
         }
     }
 }
-fn angle(d: f32) -> f32 {
-    (d + 180.0).rem_euclid(360.0) - 180.0
-}
 
 impl Game<'_> {
     pub(super) fn move_remote_text_display(
@@ -375,11 +378,12 @@ impl Game<'_> {
         let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
         let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
         for shows in [Shows::Block, Shows::Item] {
-            let kind = if shows == Shows::Block {
-                "minecraft:block_display"
+            let (kind, span) = if shows == Shows::Block {
+                ("minecraft:block_display", "eg_block_displays")
             } else {
-                "minecraft:item_display"
+                ("minecraft:item_display", "eg_item_displays")
             };
+            let _span = horizon_client::spans::guard(span);
             self.mark_entity(out.len(), kind);
             for (id, display) in in_spawn_order(&mut displays, |d| d.shows == shows) {
                 display.last_progress = display.progress(partial as f32);
@@ -390,10 +394,7 @@ impl Game<'_> {
                 let Some(seen) = sight.filter(|s| s.camera || display.block.is_some()) else {
                     continue;
                 };
-                let rotation = std::array::from_fn(|i| {
-                    display.old_rotation[i]
-                        + angle(display.rotation[i] - display.old_rotation[i]) * partial as f32
-                });
+                let rotation = display.render_rotation(partial as f32);
                 let matrix = glam::Mat4::from_translation((position - camera).as_vec3())
                     * d.matrix(rotation, angles);
                 if !matrix.is_finite() {
@@ -425,7 +426,13 @@ impl Game<'_> {
                 let start = out.len();
                 if let Some(state) = display.block {
                     // BlockModelResolver.update: model seed 42.
-                    self.block_model_vertices(state, 42, matrix, light, true, out);
+                    if self.block_model_vertices(state, 42, matrix, light, true, out) {
+                        // `BlockModelRenderState.setupModel`: a model with a translucent face is
+                        // drawn whole from the translucent item sheet, after every opaque entity.
+                        for vertex in &mut out[start..] {
+                            vertex.layer |= horizon_client::gfx::TRANSLUCENT_ITEM_OVERLAY;
+                        }
+                    }
                     // CompositeBlockModel.update: the special model of a chest,
                     // head, banner and the like comes on top of the block model.
                     if self
@@ -530,6 +537,7 @@ impl Game<'_> {
         normal: &mut Vec<Vertex>,
         see_through: &mut Vec<Vertex>,
     ) {
+        let _span = horizon_client::spans::guard("eg_text_displays");
         self.text_display_vertices = 0;
         self.mark_translucent_entity(normal.len(), "minecraft:text_display");
         let angles = self.display_camera_angles();
@@ -556,10 +564,7 @@ impl Game<'_> {
                     continue;
                 }
             }
-            let rotation = std::array::from_fn(|i| {
-                display.old_rotation[i]
-                    + angle(display.rotation[i] - display.old_rotation[i]) * partial as f32
-            });
+            let rotation = display.render_rotation(partial as f32);
             let cached = match &mut display.lines {
                 Some(cached) => {
                     cached.refresh(&self.gui.atlas, &d, background);
@@ -811,6 +816,17 @@ mod tests {
         assert!(visible(pose(6.0, -5.0, 20.0)));
         assert!(!visible(pose(100.0, -5.0, 1.0)));
         assert!(!visible(pose(0.0, 5.0, 1.0)));
+    }
+
+    #[test]
+    fn a_display_pitches_through_level_between_ticks() {
+        let mut d = RemoteTextDisplay::new(Shows::Item, [0.0; 3], 350.0);
+        d.move_to(None, Some((350.0, -90.0)));
+        d.metadata(&[(10, 1, Value::Int(1))]);
+        d.move_to(None, Some((10.0, 90.0)));
+        d.tick();
+        assert_eq!(d.render_rotation(0.5), [360.0, 0.0]);
+        assert_eq!(d.render_rotation(1.0), [10.0, 90.0]);
     }
 
     #[test]
@@ -1076,6 +1092,30 @@ mod tests {
                 (posed.z + 4.0).abs() < 0.25 && posed.x.abs() < 0.5,
                 "display should sit 4 blocks along -Z for posed yaw 180, got {posed:?}"
             );
+        });
+    }
+
+    /// `BlockModelRenderState.setupModel`: a stained glass display is drawn with the translucent
+    /// items, after the opaque display behind it, whichever was added first.
+    #[test]
+    #[ignore = "daily"]
+    fn a_glass_block_display_does_not_hide_the_one_behind_it() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            for (id, name) in [
+                (1, "minecraft:blue_stained_glass"),
+                (2, "minecraft:gold_block"),
+            ] {
+                let state = game.pack.assets.registry.default_state(name).unwrap();
+                let mut d = RemoteTextDisplay::new(Shows::Block, [0.0, 64.0, -2.0], 0.0);
+                d.block = Some(state);
+                d.tick();
+                game.text_displays.insert(id, d);
+            }
+            let mut out = Vec::new();
+            game.block_item_display_geometry(glam::DVec3::new(0.0, 64.0, 0.0), 1.0, &mut out);
+            let overlays: Vec<u32> = out.iter().step_by(4).map(|v| v.layer & 0xffff).collect();
+            let glass = horizon_client::gfx::TRANSLUCENT_ITEM_OVERLAY;
+            assert_eq!(overlays, [[glass; 6], [0; 6]].concat());
         });
     }
 

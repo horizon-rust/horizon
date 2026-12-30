@@ -513,7 +513,12 @@ fn a_sky_can_keep_or_replace_minecrafts_clouds_sun_moon_and_stars() {
     let m = manifest("[sky]\nfile = \"s.wgsl\"\n").unwrap();
     let sky = m.sky.unwrap();
     assert_eq!((sky.clouds, sky.sun, sky.moon), (None, None, None));
-    for key in ["clouds", "sun", "moon", "stars"] {
+    assert_eq!(sky.end_sky, None);
+    for value in [true, false] {
+        let text = format!("[sky]\nfile = \"sky.wgsl\"\nend_sky = {value}\n");
+        assert_eq!(manifest(&text).unwrap().sky.unwrap().end_sky, Some(value));
+    }
+    for key in ["clouds", "sun", "moon", "stars", "end_sky"] {
         for stages in [
             format!("[material]\nfile = \"m.wgsl\"\n{key} = false\n"),
             format!("[weather]\nfile = \"w.wgsl\"\n{key} = false\n"),
@@ -1019,6 +1024,23 @@ fn reads_entity_materials_and_refuses_bad_ones() {
         sample_text()
     );
     assert!(refused(&sky).contains("give it an [entity]"));
+}
+
+#[test]
+fn held_items_do_not_require_an_entity_stage() {
+    let post = "schema = 1\nid = \"t\"\nname = \"t\"\nversion = \"1\"\napi = \"0.2\"\n\
+                [[post]]\nfile = \"post.wgsl\"\n";
+    let held = format!("{post}[[entity_materials]]\nid = 7\nitems = [\"torch\"]\n");
+    let m = Manifest::parse(&held).unwrap();
+    assert!(m.entity.is_none());
+    assert_eq!(m.entity_materials[0].items, ["torch"]);
+    for extra in [
+        "entities = [\"pig\"]",
+        "block_entities = [\"*_sign\"]",
+        "[[entity_materials]]\nid = 8\nentities = [\"pig\"]",
+    ] {
+        assert!(refused(&format!("{held}{extra}\n")).contains("give it an [entity]"));
+    }
 }
 
 #[test]

@@ -137,7 +137,9 @@ impl Game<'_> {
             self.tick_remote_entities(true);
             self.position_riders();
             let display = &self.text_displays[&DISPLAY];
-            let [yaw, pitch] = display.rotation().map(|v| format!("{:08x}", v.to_bits()));
+            let [yaw, pitch] = display
+                .tick_rotation()
+                .map(|v| format!("{:08x}", v.to_bits()));
             ticks.push(json!({
                 "yaw": yaw,
                 "pitch": pitch,
