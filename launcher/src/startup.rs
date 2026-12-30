@@ -295,14 +295,15 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
             return FocusOutcome::Focused;
         }
     }
-    let text = tr("Horizon Launcher is already open.")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+    let escape = |value: String| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let text = escape(tr("Horizon Launcher is already open."));
+    let title = escape(tr("Horizon Launcher"));
+    let ok = escape(tr("OK"));
     let _ = std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
             &format!(
-                "display dialog \"{text}\" with title \"Horizon Launcher\" buttons {{\"OK\"}} default button \"OK\""
+                "display dialog \"{text}\" with title \"{title}\" buttons {{\"{ok}\"}} default button \"{ok}\""
             ),
         ])
         .stdout(std::process::Stdio::null())
@@ -345,7 +346,7 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
                 "--warning",
                 &format!("--title={title}"),
                 &format!("--text={text}"),
-                "--ok-label=OK",
+                &format!("--ok-label={}", tr("OK")),
             ])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

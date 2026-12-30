@@ -2379,5 +2379,6 @@
   "Single window": "单个窗口",
   "Ask first": "先询问",
   "What happens when Horizon is opened again while a window is already open.": "当有窗口已打开时再次打开 Horizon 会发生什么。",
-  "Horizon Launcher is already open. Open another window anyway?": "Horizon 启动器已打开。仍要再打开一个窗口吗？"
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon 启动器已打开。仍要再打开一个窗口吗？",
+  "OK": "确定"
 }
