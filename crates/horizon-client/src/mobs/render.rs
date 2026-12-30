@@ -4776,9 +4776,9 @@ mod tests {
         );
         // All five meshes start identical. Compare the vertices actually drawn.
         assert_eq!(out.len(), 5 * 7 * 4);
-        let mut meshes = out.chunks_exact(7 * 4);
-        let body = meshes.next().unwrap();
-        for layer in meshes.by_ref().take(3) {
+        let (meshes, _) = out.as_chunks::<{ 7 * 4 }>();
+        let body = &meshes[0];
+        for layer in &meshes[1..4] {
             for (vertex, armor) in body.iter().zip(layer) {
                 // Vanilla's VIEW_OFFSET_Z_LAYERING moves equipment toward the camera.
                 let expected = glam::Vec3::from_array(vertex.pos) * (4095.0 / 4096.0);
@@ -4786,7 +4786,7 @@ mod tests {
             }
         }
         // The boots' own root translation places the torso half a block left.
-        assert!((meshes.next().unwrap()[0].pos[0] + 0.5 * (4095.0 / 4096.0)).abs() < 2e-6);
+        assert!((meshes[4][0].pos[0] + 0.5 * (4095.0 / 4096.0)).abs() < 2e-6);
     }
 
     #[test]
