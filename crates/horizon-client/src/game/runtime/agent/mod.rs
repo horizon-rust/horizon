@@ -2648,9 +2648,9 @@ impl Game<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 fn agent_reply(value: Value) -> Result<Handled> {
     Ok(Handled::Reply(value))
 }
+
+#[cfg(test)]
+mod tests;

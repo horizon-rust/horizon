@@ -2647,6 +2647,17 @@ pub(super) fn title_owns_text(screen: &Screen, title_up: bool) -> bool {
     title_up && *screen == Screen::Playing
 }
 
+fn control_arg<'a>(words: &[&'a str], i: usize) -> std::result::Result<&'a str, String> {
+    words
+        .get(i)
+        .copied()
+        .ok_or_else(|| format!("missing argument {i} for {}", words[0]))
+}
+
+fn control_ack() -> Result<Option<Value>> {
+    Ok(Some(json!({ "ok": true })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3162,15 +3173,4 @@ mod tests {
             assert!(parse(args).is_err(), "{args:?}");
         }
     }
-}
-
-fn control_arg<'a>(words: &[&'a str], i: usize) -> std::result::Result<&'a str, String> {
-    words
-        .get(i)
-        .copied()
-        .ok_or_else(|| format!("missing argument {i} for {}", words[0]))
-}
-
-fn control_ack() -> Result<Option<Value>> {
-    Ok(Some(json!({ "ok": true })))
 }
