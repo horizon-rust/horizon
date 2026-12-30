@@ -41,6 +41,15 @@ other player-facing string.
   Their name is the row's label, which call sites still have to pass with
   `a11y_name`; only some do.
 - Icon buttons in the launcher's chrome and pages.
+- Sliders (`Slider` with `aria_value`): the Glass and Blur look sliders and the
+  Java memory sliders.
+- Steppers and their increment buttons: the server settings steppers and the
+  create-server player count.
+- Dropdown and select triggers (`ComboBox` or `Button` with `aria_expanded`):
+  version, sort, language and world pickers.
+- Disclosure and expand/collapse toggles (`Button` with `aria_expanded`): version
+  groups, the Mods filters, the welcome "what's sent" detail, compiler output and
+  the screenshots "show all".
 - The friend-code and settings-search text fields (`TextInput` with the current
   value).
 
@@ -48,6 +57,9 @@ other player-facing string.
 
 - Most pages build their own inline rows, chips and menus; each needs a role and
   a name. `a11y::role` marks the control, `a11y_name` names it.
+- Popovers and context menus still need their structure and roles.
+- Sliders, steppers, dropdown triggers and disclosure toggles built by pages are
+  covered where they exist; larger inline buttons and checkboxes still need them.
 - Lists and dialogs need their structure exposed: `List`/`ListItem` parents,
   `Dialog` windows, and headings for their sections.
 - Focus order and live regions: what is announced when a page opens or a
