@@ -375,6 +375,14 @@ mod windows {
             }
         }
 
+        fn invoke(self, window: &mut Window) {
+            match self {
+                Self::Minimize => window.minimize_window(),
+                Self::Maximize => window.zoom_window(),
+                Self::Close => window.remove_window(),
+            }
+        }
+
         fn name(self) -> &'static str {
             match self {
                 Self::Minimize => "window-minimize",
@@ -474,8 +482,12 @@ mod windows {
             // Pressed: darker. Native hit tests may not report the press.
             .active(|s| s.bg(gpui::black().opacity(0.25)))
             // GPUI maps these to native non-client hit tests, retaining Snap Layouts,
-            // Alt+Space and close handling. Click callbacks would run the action twice.
+            // Alt+Space and close handling. Keep pointer handling native; accessibility
+            // activation uses its own handler.
             .window_control_area(control.area())
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, _| {
+                control.invoke(window);
+            })
             .child(layer)
             .child(control_icon(control, maximized, rest, hover).relative());
         let a11y_id = id.clone();
