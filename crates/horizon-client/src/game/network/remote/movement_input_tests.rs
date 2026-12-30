@@ -551,6 +551,25 @@ impl Hooks for Withhold {
     }
 }
 
+/// `connect`, with the server's side of the handshake done: until play, no packet leaves.
+fn connect_to_play(game: &mut Game<'_>) -> horizon_protocol::connection::Connection {
+    let mut server = horizon_protocol::connection::Connection::local(
+        crate::game::native_client_session::tests::logged_client(game),
+    );
+    server
+        .reader
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    local_rotation_tests::finish_login(&mut server);
+    let remote = game.remote.as_mut().unwrap();
+    remote.loaded_sent = true;
+    remote.level_load.finish();
+    game.screen = Screen::Playing;
+    game.streaming
+        .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(0, 0));
+    server
+}
+
 #[test]
 #[ignore = "daily"]
 fn client_sent_movement_is_what_the_server_was_told() {
@@ -563,7 +582,7 @@ fn client_sent_movement_is_what_the_server_was_told() {
     mod_platform::testing::with_mods(mods, || {
         with_client_game(|game| {
             assert_eq!(game.client_session().client_sent_movement(), None);
-            let server = connect(game);
+            let server = connect_to_play(game);
             assert_eq!(
                 game.client_session().client_sent_movement(),
                 None,
@@ -631,7 +650,7 @@ fn client_sent_movement_is_what_the_server_was_told() {
             let told = game.client_session().client_sent_movement().unwrap();
             assert_eq!(told.position, mod_api::Vec3::new(1.5, 70.0, -2.5));
             assert_eq!((told.yaw, told.pitch, told.on_ground), (12.0, -3.0, false));
-            server.shutdown();
+            drop(server);
         });
     });
 }
