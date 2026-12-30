@@ -12,10 +12,10 @@ impl Game<'_> {
     pub(super) fn remove_entities(&mut self, ids: &[i32]) {
         let removed: horizon_client::fast_hash::FxHashSet<u32> =
             ids.iter().map(|&id| id as u32).collect();
-        if let Some(camera) = self.remote.as_ref().and_then(|r| r.camera)
-            && removed.contains(&(camera as u32))
+        if let Some(camera) = self.remote_camera_id()
+            && removed.contains(&camera)
         {
-            self.keep_leaving_camera(camera);
+            self.keep_leaving_camera(camera as i32);
         }
         if let Some(remote) = &mut self.remote {
             remote.general_entities.remove_all(ids);
