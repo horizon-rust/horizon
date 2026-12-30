@@ -467,7 +467,7 @@ impl EntityMemory {
 impl EntityMemory {
     fn crystal_tag(&mut self, crystal: &super::dragon::Crystal) -> Tag {
         let raw = anon_raw(self, "minecraft:end_crystal", crystal.position);
-        let uuid = saved_uuid(self, crystal.id);
+        let uuid = self.uuids.get_or_insert_with(crystal.id, random_uuid);
         with_raw(
             crystal.to_nbt(uuid, raw.as_ref()),
             self.raw.get(&crystal.id),
@@ -475,12 +475,12 @@ impl EntityMemory {
     }
 
     fn cushion_tag(&mut self, cushion: &horizon_client::entities::Cushion) -> Tag {
-        let uuid = saved_uuid(self, cushion.id);
+        let uuid = self.uuids.get_or_insert_with(cushion.id, random_uuid);
         entity_nbt::cushion_to_nbt(cushion, uuid, self.raw.get(&cushion.id))
     }
 
     fn painting_tag(&mut self, painting: &horizon_client::entities::Painting) -> Tag {
-        let uuid = saved_uuid(self, painting.id);
+        let uuid = self.uuids.get_or_insert_with(painting.id, random_uuid);
         entity_nbt::painting_to_nbt(painting, uuid, self.raw.get(&painting.id))
     }
 
