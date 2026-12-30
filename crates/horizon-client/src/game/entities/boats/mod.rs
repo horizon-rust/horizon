@@ -602,12 +602,23 @@ impl Game<'_> {
         }
         self.boats.store_back(index, boat)
     }
-    /// Every boat but the ridden one (which ticks with its rider).
+    /// Standalone pass for native callers and fixtures. World ticks use the
+    /// fallible entry point to propagate errors from intervening level events.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "native mods may tick this vehicle type directly")
+    )]
     pub(super) fn tick_boats(&mut self) {
+        self.tick_ordered_boats().unwrap();
+    }
+
+    /// Every boat but the ridden one (which ticks with its rider).
+    pub(super) fn tick_ordered_boats(&mut self) -> horizon_client::Result<()> {
         self.native_boat_sizes();
         self.vehicles_ticking(true);
-        self.tick_boats_now();
+        let result = self.tick_boats_now();
         self.vehicles_ticking(false);
+        result
     }
     /// `Entity.rideTick`: a boat that rides something ticks from rest, then its vehicle seats it.
     fn rest_riding_boat(&mut self, i: usize) {
@@ -615,12 +626,12 @@ impl Game<'_> {
             self.boats.update(i, |b| b.velocity = Vec3::ZERO);
         }
     }
-    fn tick_boats_now(&mut self) {
+    fn tick_boats_now(&mut self) -> horizon_client::Result<()> {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
         // A server player's boat is driven by its client (lan_vehicles.rs).
-        let driven = self.guest_vehicles();
+        let mut driven = self.guest_vehicles();
         // EntityTickEvent.Post comes once AbstractBoat.tick is over, after the
         // passes of `boat_server_passes` (lava, ejection, bubbles, contacts),
         // and before the next boat ticks, as `ServerLevel.tickNonPassenger`.
@@ -629,9 +640,49 @@ impl Game<'_> {
         // after this one by its id, so none is skipped or ticked twice.
         let mut i = 0;
         while i < self.boats.len() {
-            let id = self.boats[i].id;
+            let (id, join) = (self.boats[i].id, self.boats[i].join);
+            if self.advance_items_before_vehicle(super::ordered_tick::Batch::Carts, id, join)? {
+                let Some(slot) = self.boats.locate(join) else {
+                    // If several earlier boats also disappeared, resume at
+                    // the first surviving boat after this one.
+                    i = self
+                        .boats
+                        .iter()
+                        .position(|boat| boat.join > join)
+                        .unwrap_or(self.boats.len());
+                    continue;
+                };
+                i = slot;
+            }
 
             'boat: {
+                let p = self.boats[i].position;
+                if !(Some(id) == self.riding
+                    || driven.contains(&id)
+                    || !ticking(p.x.floor() as i32, p.z.floor() as i32))
+                    && !self.boats[i].under_water()
+                    && self.seat_counts(id).0 < self.boats[i].max_passengers()
+                    && self.pre_tick_mobs_before_vehicle(
+                        id,
+                        join,
+                        self.boats[i]
+                            .bounds()
+                            .expand_towards(self.boats[i].velocity)
+                            .inflate(Vec3::new(3.0, 2.0, 3.0)),
+                        super::creatures::PickupVehicle::Boat,
+                    )?
+                {
+                    driven = self.guest_vehicles();
+                    let Some(slot) = self.boats.locate(join) else {
+                        i = self
+                            .boats
+                            .iter()
+                            .position(|boat| boat.join > join)
+                            .unwrap_or(self.boats.len());
+                        break 'boat;
+                    };
+                    i = slot;
+                }
                 let p = self.boats[i].position;
                 if Some(id) == self.riding
                     || driven.contains(&id)
@@ -722,6 +773,7 @@ impl Game<'_> {
                     .map_or(i, |k| k + 1),
             };
         }
+        Ok(())
     }
     /// The rest of `AbstractBoat.tick` on the server, for every boat, the
     /// client-driven ones too: `applyEffectsFromBlocks` (lava breaks a boat
@@ -837,7 +889,7 @@ impl Game<'_> {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
                     if let Some(column) = bubble_column_at(
                         &self.world,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         self.res.facts(),
                         self.collision,
                         BlockPos::new(x, y, z),

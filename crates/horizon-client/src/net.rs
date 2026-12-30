@@ -42,7 +42,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use {
     horizon_core::nbt::{JavaString, Tag},
@@ -1331,7 +1331,8 @@ fn older_server(
 
 /// The release a status ping states. horizon-server's proxy answers for a game that is restarting with the
 /// protocol it was asked in and its own release's name, so that name counts when it is an older release's.
-/// Other proxies name themselves (`Velocity 1.7.2-26.4.1`), which is no release.
+/// Other proxies echo the protocol too and name the releases they take (`Velocity 1.7.2-26.3`): the newest
+/// of them is one the server accepts.
 fn pinged_version(
     protocol: i32,
     name: Option<&str>,
@@ -1341,10 +1342,23 @@ fn pinged_version(
     if version != ServerVersion::Current {
         return Some(version);
     }
-    let named = ServerVersion::ALL
-        .into_iter()
-        .find(|v| Some(v.name()) == name);
+    let named = name.and_then(|name| {
+        let release = newest_in_range(name).unwrap_or(name);
+        ServerVersion::ALL.into_iter().find(|v| v.name() == release)
+    });
     Some(named.unwrap_or(version))
+}
+
+/// The upper end of the release range a status name ends with (`Velocity-CTD 1.21-26.3`: `26.3`).
+/// `None` when what stands before the last dash is no release number (`Paper-26.3`).
+fn newest_in_range(name: &str) -> Option<&str> {
+    let (rest, newest) = name.rsplit_once('-')?;
+    let oldest = rest.split_whitespace().next_back()?;
+    let is_release = oldest.contains('.')
+        && oldest
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    is_release.then(|| newest.trim())
 }
 
 /// `Connection.exceptionCaught`: a read that timed out ends with
@@ -2143,8 +2157,8 @@ impl KeepAliveLookahead {
         event: Event,
         map_refusal: impl FnOnce(ingress::Refused<Event>) -> Reason,
     ) -> Result<(), Reason> {
-        let event = match send.prepare(event) {
-            Ok(prepared) => return prepared.publish().map_err(map_refusal),
+        let event = match send.send(event) {
+            Ok(()) => return Ok(()),
             Err(refused)
                 if refused.reason == ingress::Refusal::Closed || !send.fits(&refused.value) =>
             {
@@ -2185,8 +2199,8 @@ impl KeepAliveLookahead {
         let mut last_bytes_in = reader.counters.bytes_in.load(Ordering::Relaxed);
         let mut last_byte_at = std::time::Instant::now();
         loop {
-            match send.prepare(event) {
-                Ok(prepared) => return prepared.publish().map_err(map_refusal),
+            match send.send(event) {
+                Ok(()) => return Ok(()),
                 Err(refused) if refused.reason == ingress::Refusal::Closed => {
                     return Err(map_refusal(refused));
                 }
@@ -3397,13 +3411,30 @@ pub fn ping(
     address: &str,
     timeout: Duration,
 ) -> Result<(serde_json::Value, u128), horizon_protocol::Error> {
+    let (json, pong) = ping_status(address, timeout, true)?;
+    Ok((json, pong?))
+}
+
+/// [`ping`] with the status of a server that never answered the ping itself: vanilla shows what
+/// arrived (`ServerStatusPinger`'s `handleStatusResponse` is its success). `keep_on_disk` is
+/// whether the server's version is kept for the next start of the game.
+pub fn ping_status(
+    address: &str,
+    timeout: Duration,
+    keep_on_disk: bool,
+) -> Result<(serde_json::Value, Result<u128, horizon_protocol::Error>), horizon_protocol::Error> {
     use horizon_protocol::packets::status;
     let (mut c, json) = status_exchange(address, timeout)?;
-    server_version::remember(address, &json, true);
-    let start = std::time::Instant::now();
-    c.send(&status::Serverbound::PingRequest(status::Ping { time: 1 }).encode())?;
-    let _ = c.recv()?;
-    Ok((json, start.elapsed().as_millis()))
+    server_version::remember(address, &json, keep_on_disk);
+    let start = Instant::now();
+    let mut pong = || {
+        c.reader.set_deadline(Some(start + timeout), timeout)?;
+        c.send(&status::Serverbound::PingRequest(status::Ping { time: 1 }).encode())?;
+        let _ = c.recv()?;
+        Ok(start.elapsed().as_millis())
+    };
+    let pong = pong();
+    Ok((json, pong))
 }
 
 /// The status request and its answer, on the connection it came back on.
@@ -3415,7 +3446,9 @@ fn status_exchange(
     let (host, port, query) = parse_address_with_query(address)
         .ok_or_else(|| horizon_protocol::Error::new("Invalid address"))?;
     let (mut c, _, _) = open_server_socket(&host, port, timeout, false)?;
-    c.reader.set_read_timeout(Some(timeout))?;
+    // For the whole answer: a server sending it a byte at a time is not waited for.
+    c.reader
+        .set_deadline(Some(Instant::now() + timeout), timeout)?;
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
             protocol: PROTOCOL_VERSION,
@@ -3494,10 +3527,11 @@ pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, Str
     let (host, port, query) = parse_address_with_query(address).ok_or("Invalid address")?;
     let (mut c, _, _) =
         open_server_socket(&host, port, timeout, false).map_err(|e| e.to_string())?;
-    c.reader
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
     let e = |e: horizon_protocol::Error| e.to_string();
+    // For the whole answer, as `status_exchange` gives it.
+    c.reader
+        .set_deadline(Some(Instant::now() + timeout), timeout)
+        .map_err(e)?;
     c.writer
         .write_raw(&legacy_ping_request(&format!("{host}{query}"), port))
         .map_err(e)?;
@@ -3783,10 +3817,36 @@ mod tests {
             Some(ServerVersion::V26_3)
         );
         assert_eq!(ping(777, Some("26.3")), Some(ServerVersion::V26_3));
-        for name in [Some("26.4.1"), Some("Velocity 1.7.2-26.3"), None] {
+        for name in [Some("26.4.1"), None] {
             assert_eq!(ping(PROTOCOL_VERSION, name), Some(ServerVersion::Current));
         }
         assert_eq!(ping(99999, Some("26.3")), None);
+    }
+
+    /// A proxy that echoes the client's protocol still names the releases it takes.
+    #[test]
+    fn a_proxy_naming_a_release_range_is_joined_as_its_newest_release() {
+        use horizon_protocol::adapter::ServerVersion;
+        let ping = |name| super::pinged_version(PROTOCOL_VERSION, Some(name));
+        for (name, version) in [
+            ("Velocity-CTD 1.21-26.3", ServerVersion::V26_3),
+            ("Velocity 1.7.2-26.3", ServerVersion::V26_3),
+            ("1.21 - 26.2", ServerVersion::V26_2),
+            ("1.8-1.21.11", ServerVersion::V1_21_11),
+            // Takes this release, or names none that Horizon knows.
+            ("Velocity 1.7.2-26.4.1", ServerVersion::Current),
+            ("Velocity 1.7.2-99.9", ServerVersion::Current),
+            ("Paper-26.3", ServerVersion::Current),
+            ("Velocity 1.21-", ServerVersion::Current),
+            ("-26.3", ServerVersion::Current),
+        ] {
+            assert_eq!(ping(name), Some(version), "{name}");
+        }
+        // A server that states an older protocol is believed over its name.
+        assert_eq!(
+            super::pinged_version(776, Some("Velocity 1.7.2-26.3")),
+            Some(ServerVersion::V26_2)
+        );
     }
 
     #[test]

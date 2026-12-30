@@ -332,6 +332,29 @@ impl MobWorld<'_> {
             let c = f64::from(c);
             c < area.max(axis) && c + 1.0 > area.min(axis)
         };
+        // On a whole block height, the two nearest centres in the mob's column are
+        // tied. The upper cell can't win if its shape stays above the feet. Stay
+        // clear of column boundaries (including rounded ties), and check the actual
+        // area since a movement retry tests the old footprint from the new position.
+        let p = BlockPos::containing(from);
+        if from.y == f64::from(p.y)
+            && area.max(Axis::Y) == from.y
+            && (from.x - (f64::from(p.x) + 0.5)).abs() < 0.5 - 1.0e-7
+            && (from.z - (f64::from(p.z) + 0.5)).abs() < 0.5 - 1.0e-7
+            && meets(Axis::X, p.x)
+            && meets(Axis::Z, p.z)
+            && let Some(y) = p.y.checked_sub(1)
+            && meets(Axis::Y, y)
+            && let Some(chunk) = self.world.chunks.get_chunk(p.x >> 4, p.z >> 4)
+            && self
+                .collision
+                .is_full_cube(chunk.block(p.x & 15, y, p.z & 15))
+            && !self
+                .collision
+                .reaches_out(chunk.block(p.x & 15, p.y, p.z & 15))
+        {
+            return Some([p.x, y, p.z]);
+        }
         // Where no section of the cursor holds a block reaching out of its
         // cell, only the cells meeting `area` can hold the support.
         let (rx, ry, rz) = (range(Axis::X), range(Axis::Y), range(Axis::Z));
@@ -2356,7 +2379,6 @@ impl Mob {
         if (self.horizontal_collision || self.ai.jumping) && self.on_climbable(w) {
             movement.y = 0.2;
         }
-        let mut y = movement.y;
         // LivingEntity.travelInAir: levitation lifts by its amplifier.
         if let Some(&super::StoredEffect { amplifier: amp, .. }) = self
             .extra
@@ -2364,9 +2386,16 @@ impl Mob {
             .iter()
             .find(|e| e.id == "minecraft:levitation")
         {
-            y += (0.05 * f64::from(amp + 1) - movement.y) * 0.2;
+            movement.y += (0.05 * f64::from(amp + 1) - movement.y) * 0.2;
         } else {
-            y -= self.effective_gravity_in(w);
+            movement = crate::entity_rules::velocity_with_gravity(
+                w.loop_context,
+                self.id,
+                &self.kind.id,
+                self.position,
+                movement,
+                self.effective_gravity_in(w),
+            );
         }
         // LivingEntity.shouldDiscardFriction (a breeze's, a frog's or a goat's
         // long jump).
@@ -2374,7 +2403,7 @@ impl Mob {
             || self.extra.frog.discard_friction
             || self.extra.goat.discard_friction
         {
-            self.velocity = Vec3::new(movement.x, y, movement.z);
+            self.velocity = movement;
             return;
         }
         let air_drag_modifier = self.air_drag_modifier();
@@ -2387,7 +2416,7 @@ impl Mob {
         };
         self.velocity = Vec3::new(
             movement.x * f64::from(f),
-            y * f64::from(vertical),
+            movement.y * f64::from(vertical),
             movement.z * f64::from(f),
         );
     }
@@ -3289,7 +3318,7 @@ mod tests {
         let Some(resources) = TestResources::load(&root) else {
             return;
         };
-        let registry = resources.assets.registry;
+        let registry = &resources.assets.registry;
         let types = &resources.types;
         let lid_openers = std::collections::HashMap::new();
         for (ground, bounces, health) in [
@@ -3349,7 +3378,7 @@ mod tests {
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources"),
         );
         let resources = TestResources::load(&root).expect("prepared resources");
-        let registry = resources.assets.registry;
+        let registry = &resources.assets.registry;
         let types = &resources.types;
         let lid_openers = std::collections::HashMap::new();
         for (ground, expected) in [("minecraft:slime_block", 1.0), ("minecraft:stone", 0.0)] {
@@ -3397,7 +3426,7 @@ mod tests {
         let Some(resources) = TestResources::load(&root) else {
             return;
         };
-        let registry = resources.assets.registry;
+        let registry = &resources.assets.registry;
         let types = &resources.types;
         let lid_openers = std::collections::HashMap::new();
         let air = registry.default_state("minecraft:air").unwrap();
@@ -3479,7 +3508,7 @@ mod tests {
         let Some(resources) = TestResources::load(&root) else {
             return;
         };
-        let registry = resources.assets.registry;
+        let registry = &resources.assets.registry;
         let types = &resources.types;
         let lid_openers = std::collections::HashMap::new();
         let air = registry.default_state("minecraft:air").unwrap();
