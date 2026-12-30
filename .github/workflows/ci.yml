@@ -404,6 +404,9 @@ jobs:
           cargo +stable clippy --all-targets --locked --no-default-features
           -p horizon-client -p horizon-threads -p horizon-perf-format
           -p horizon-perf-share -p horizon-server -- -D warnings
+      - name: Run Windows horizon-threads tests
+        if: runner.os == 'Windows'
+        run: cargo +stable test --locked -p horizon-threads --lib -- --test-threads=1
       - name: Limit the Windows build before the daily cache save
         if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true'
         run: python tools/ci/platform_cache.py bound
