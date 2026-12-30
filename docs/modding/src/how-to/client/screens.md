@@ -284,8 +284,12 @@ A screen that puts the pointer on what it edits, as Create's value settings boar
 host.set_pointer([row_x + 8.0, row_y + 4.0]);
 ```
 
+- A move asked for while a frame is being made, as from `screen_init_post`, shows in that frame: a
+  menu the server closes and opens again can be first drawn with the pointer where the player left
+  it. Keep the place from `screen_render_post`'s `screen.mouse`; `screen_init_post` is raised for
+  every menu the server opens, also one of the type already open.
 - `cursor()` reads the new position at once. The move itself follows the hook, before the next
-  input event or frame, as GLFW's cursor callback follows the call: until then `screen.mouse` is
+  input event or the frame after, as GLFW's cursor callback follows the call: until then `screen.mouse` is
   where the pointer was, then the next screen mouse events, a drag if a button is held, and
   `screen_render_post`'s `screen.mouse` are at `at`. A controller driving the menu keeps it: the
   move is not the mouse taking over.

@@ -862,6 +862,7 @@ impl Game<'_> {
         }
         self.set_screen(Screen::Inventory);
         self.capture(false);
+        self.screen_state.menu_opened = true;
     }
     /// `ClientPacketListener.handleMountScreenOpen`: a horse's or llama's
     /// inventory, with every chest column the packet supplied. For another
@@ -910,6 +911,7 @@ impl Game<'_> {
             r.craft_result = None;
             r.set_menu_title(None);
         }
+        self.screen_state.menu_opened = true;
     }
 }
 

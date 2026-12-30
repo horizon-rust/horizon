@@ -896,8 +896,9 @@ impl Game<'_> {
     /// and in the same order, but after the change. `screen_init_post`
     /// follows for every kind, on opening and on a resize.
     fn observe_change(&mut self, current: Option<ObservedScreen>) {
+        let reopened = std::mem::take(&mut self.screen_state.menu_opened);
         let changed = match (&self.screen_state.observed, &current) {
-            (Some(old), Some(new)) => old.id != new.id || old.menu != new.menu,
+            (Some(old), Some(new)) => reopened || old.id != new.id || old.menu != new.menu,
             (None, None) => false,
             _ => true,
         };
