@@ -209,9 +209,11 @@ pub trait ClientSession {
     /// The position, look, on-ground flag and sneak key this client last told the server,
     /// which is what the server works from until the next report. A report a mod cancelled
     /// (`client_packet_send`) isn't counted. A teleport's answer is, keeping the on-ground
-    /// flag, and so is a packet a mod sends itself. A passenger's moves carry no position,
-    /// so it keeps the one last sent. None outside a logged-in
-    /// client world and until the world's first position has been sent. Sends nothing.
+    /// flag (false on a 26.2 or older server, which is sent a move off the ground with it),
+    /// as are the look a use of an item carries and a packet a mod sends itself. A
+    /// passenger's moves carry no position, so it keeps the one last sent. None outside a
+    /// logged-in client world and until the world's first position has been sent. Sends
+    /// nothing.
     fn client_sent_movement(&self) -> Option<ClientSentMovement> {
         crate::world::phase::unprovided(
             "ClientSession::client_sent_movement",
