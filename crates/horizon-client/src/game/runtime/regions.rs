@@ -5936,7 +5936,8 @@ pub(super) mod tests {
                     super::super::trading::write_random_sequences(
                         root.path(),
                         &mut home.rand_sequences,
-                    );
+                    )
+                    .unwrap();
                     shared
                         .map
                         .reassign(born.id, home.regions.link.as_ref().unwrap().id);

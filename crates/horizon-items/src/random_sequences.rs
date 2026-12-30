@@ -31,7 +31,7 @@ struct Data {
     salt: i32,
     include_world_seed: bool,
     include_sequence_id: bool,
-    sequences: BTreeMap<String, XoroshiroRandom>,
+    sequences: BTreeMap<Arc<str>, XoroshiroRandom>,
     dirty: bool,
 }
 
@@ -61,19 +61,30 @@ fn create(id: &str, world_seed: i64, salt: i32, world: bool, with_id: bool) -> X
 }
 
 impl Data {
-    fn stream(&mut self, id: &str, seed: i64) -> &mut XoroshiroRandom {
-        if !self.sequences.contains_key(id) {
-            let random = create(
+    fn stream(&mut self, id: &Arc<str>, seed: i64) -> &mut XoroshiroRandom {
+        self.sequences.entry(id.clone()).or_insert_with(|| {
+            create(
                 id,
                 seed,
                 self.salt,
                 self.include_world_seed,
                 self.include_sequence_id,
-            );
-            self.sequences.insert(id.to_owned(), random);
-        }
-        self.sequences.get_mut(id).unwrap()
+            )
+        })
     }
+
+    fn snapshot(&self, id: &str, seed: i64) -> XoroshiroRandom {
+        self.sequences.get(id).cloned().unwrap_or_else(|| {
+            create(
+                id,
+                seed,
+                self.salt,
+                self.include_world_seed,
+                self.include_sequence_id,
+            )
+        })
+    }
+
     /// `RandomSequences.CODEC` (`random_sequences.dat`'s data).
     pub fn to_nbt(&self) -> horizon_core::nbt::Tag {
         use horizon_core::nbt::Tag;
@@ -83,7 +94,7 @@ impl Data {
             .map(|(id, r)| {
                 let (lo, hi) = r.state_words();
                 (
-                    id.as_str(),
+                    id.as_ref(),
                     Tag::compound([("source", Tag::LongArray(vec![lo as i64, hi as i64]))]),
                 )
             })
@@ -131,9 +142,9 @@ impl Data {
                     let id = full(&kept).into_owned();
                     // An older save can hold a sequence under both names: the full one stays.
                     if *id == *kept {
-                        out.sequences.insert(id, random);
+                        out.sequences.insert(id.into(), random);
                     } else {
-                        out.sequences.entry(id).or_insert(random);
+                        out.sequences.entry(id.into()).or_insert(random);
                     }
                 }
             }
@@ -150,30 +161,72 @@ pub struct Sequence {
     data: Arc<Mutex<Data>>,
     id: Arc<str>,
     seed: i64,
+    staged: Option<Box<(XoroshiroRandom, XoroshiroRandom)>>,
 }
 
 impl Sequence {
-    fn draw<T>(&self, f: impl FnOnce(&mut XoroshiroRandom) -> T) -> T {
+    fn draw<T>(&mut self, f: impl FnOnce(&mut XoroshiroRandom) -> T) -> T {
+        if let Some(pair) = &mut self.staged {
+            return f(&mut pair.1);
+        }
         let mut data = self.data.lock().unwrap();
         data.dirty = true;
         f(data.stream(&self.id, self.seed))
     }
 
     pub fn state_words(&self) -> (u64, u64) {
+        if let Some(pair) = &self.staged {
+            return pair.1.state_words();
+        }
         self.data
             .lock()
             .unwrap()
-            .stream(&self.id, self.seed)
+            .snapshot(&self.id, self.seed)
             .state_words()
+    }
+
+    /// A mod can take a merchant result, then reject the whole slot edit.
+    /// Only the cloned menu sees these draws until the edit is accepted.
+    pub fn stage(&mut self) {
+        let before = self.data.lock().unwrap().snapshot(&self.id, self.seed);
+        self.staged = Some(Box::new((before.clone(), before)));
+    }
+
+    /// Commit all the menu's changed streams together. If another region
+    /// drew from one in the meantime, refuse the stale edit as a whole.
+    pub fn commit_staged(menu: &mut BTreeMap<String, Self>) -> bool {
+        let Some(first) = menu.values().next() else {
+            return true;
+        };
+        let level = first.data.clone();
+        let mut data = level.lock().unwrap();
+        for seq in menu.values() {
+            if let Some(pair) = &seq.staged
+                && pair.0 != pair.1
+                && (!Arc::ptr_eq(&seq.data, &level) || data.snapshot(&seq.id, seq.seed) != pair.0)
+            {
+                return false;
+            }
+        }
+        for seq in menu.values_mut() {
+            if let Some(pair) = seq.staged.take()
+                && pair.0 != pair.1
+            {
+                data.sequences.insert(seq.id.clone(), pair.1);
+                data.dirty = true;
+            }
+        }
+        true
     }
 
     fn detached(random: XoroshiroRandom) -> Self {
         let mut data = Data::default();
-        data.sequences.insert(String::new(), random);
+        data.sequences.insert("".into(), random);
         Self {
             data: Arc::new(Mutex::new(data)),
             id: "".into(),
             seed: 0,
+            staged: None,
         }
     }
 }
@@ -264,6 +317,7 @@ impl RandomSequences {
             data: self.data.clone(),
             id: full(id).as_ref().into(),
             seed: world_seed,
+            staged: None,
         }
     }
 
@@ -272,6 +326,11 @@ impl RandomSequences {
             dirty: true,
             ..Data::default()
         })
+    }
+
+    /// Retry after a failed write without restoring an older snapshot over later draws.
+    pub fn mark_dirty(&mut self) {
+        self.data.lock().unwrap().dirty = true;
     }
 
     pub fn take_dirty_nbt(&mut self) -> Option<horizon_core::nbt::Tag> {
@@ -293,7 +352,7 @@ impl RandomSequences {
             .unwrap()
             .sequences
             .keys()
-            .cloned()
+            .map(ToString::to_string)
             .collect()
     }
     pub fn clear(&mut self) -> usize {
@@ -302,11 +361,19 @@ impl RandomSequences {
         data.sequences.clear();
         n
     }
-    pub fn set_defaults(&mut self, salt: i32, include_world_seed: bool, include_sequence_id: bool) {
+    pub fn reset_all(
+        &mut self,
+        salt: i32,
+        include_world_seed: bool,
+        include_sequence_id: bool,
+    ) -> usize {
         let mut data = self.data.lock().unwrap();
         data.salt = salt;
         data.include_world_seed = include_world_seed;
         data.include_sequence_id = include_sequence_id;
+        let n = data.sequences.len();
+        data.sequences.clear();
+        n
     }
     pub fn reset(&mut self, id: &str, world_seed: i64) {
         let mut data = self.data.lock().unwrap();
@@ -317,14 +384,14 @@ impl RandomSequences {
             data.include_world_seed,
             data.include_sequence_id,
         );
-        data.sequences.insert(id.to_owned(), random);
+        data.sequences.insert(id.into(), random);
     }
     pub fn reset_with(&mut self, id: &str, world_seed: i64, salt: i32, w: bool, i: bool) {
         self.data
             .lock()
             .unwrap()
             .sequences
-            .insert(id.to_owned(), create(id, world_seed, salt, w, i));
+            .insert(id.into(), create(id, world_seed, salt, w, i));
     }
 }
 
@@ -420,7 +487,7 @@ mod tests {
         assert_eq!(sequences.get(":x", 42).next_long(), first);
         let stream = sequences.data.lock().unwrap().sequences["minecraft:x"].clone();
         let mut old = Data::default();
-        old.sequences.insert("x".to_owned(), stream);
+        old.sequences.insert("x".into(), stream);
         let loaded = RandomSequences::from_nbt(&old.to_nbt());
         assert_eq!(loaded.ids(), ["minecraft:x"]);
         // A trade set's sequence, which a merchant borrows.
@@ -438,12 +505,12 @@ mod tests {
             let long = full(short).into_owned();
             let stream = |seed| create("minecraft:x", seed, 0, true, true);
             let mut old = Data::default();
-            old.sequences.insert(short.to_owned(), stream(1));
-            old.sequences.insert(long.clone(), stream(2));
+            old.sequences.insert(short.into(), stream(1));
+            old.sequences.insert(long.as_str().into(), stream(2));
             let loaded = RandomSequences::from_nbt(&old.to_nbt());
             assert_eq!(loaded.ids(), std::slice::from_ref(&long));
             assert_eq!(
-                loaded.data.lock().unwrap().sequences[&long],
+                loaded.data.lock().unwrap().sequences[long.as_str()],
                 stream(2),
                 "{short}"
             );
@@ -476,11 +543,11 @@ mod tests {
             first[0]
         );
         // Defaults change what new sequences start from.
-        a.set_defaults(7, false, false);
+        a.reset_all(7, false, false);
         a.reset("minecraft:x", 42);
         let v = a.get("minecraft:x", 1).next_long();
         let mut c = RandomSequences::default();
-        c.set_defaults(7, false, false);
+        c.reset_all(7, false, false);
         assert_eq!(c.get("minecraft:z", 999).next_long(), v);
         assert_eq!(a.clear(), 1);
     }

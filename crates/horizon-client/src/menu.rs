@@ -385,6 +385,11 @@ struct MenuSlotView<'a, 'e> {
 impl SlotView for MenuSlotView<'_, '_> {
     fn with_staged(&mut self, edit: &mut dyn FnMut(&mut dyn SlotView) -> bool) -> bool {
         let mut menu = self.menu.clone();
+        if let Some(session) = &mut menu.merchant {
+            for sequence in session.sequences.values_mut() {
+                sequence.stage();
+            }
+        }
         let mut run = |maps: Option<&dyn Maps>, maker: Option<&dyn crate::merchant::MapMaker>| {
             let trade = self.env.trade.map(|trade| crate::merchant::TradeEnv {
                 maps: maker,
@@ -399,6 +404,8 @@ impl SlotView for MenuSlotView<'_, '_> {
                 menu: &mut menu,
                 env: &env,
                 slot: self.slot,
+            }) && menu.merchant.as_mut().is_none_or(|session| {
+                crate::random_sequences::Sequence::commit_staged(&mut session.sequences)
             })
         };
         let mut with_maps = |maker: Option<&dyn crate::merchant::MapMaker>| match self.env.maps {
