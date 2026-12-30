@@ -77,6 +77,18 @@ fn fov_movement_speed(attributes: &Live, kept: f32) -> f64 {
         .unwrap_or(f64::from(kept))
 }
 
+fn build_lod_view(
+    yaw: f32,
+    pitch: f32,
+    base_fov: f32,
+    live_fov: f32,
+    zoom_detail: bool,
+    surface_size: [u32; 2],
+) -> horizon_client::lod::LodView {
+    let fov = if zoom_detail { live_fov } else { base_fov };
+    horizon_client::lod::LodView::new(yaw, pitch, fov, base_fov, surface_size)
+}
+
 impl Game<'_> {
     /// `Player.isScoping`: using a spyglass (or a stack with `spyglass_scope`).
     pub(super) fn scoping(&self) -> bool {
@@ -282,34 +294,45 @@ impl Game<'_> {
             vanilla
         }
     }
-    /// How many times the view is magnified right now: the player's field of
-    /// view over the one actually in use, and 1 when nothing is zooming.
-    ///
-    /// Reads the result rather than any one zoom, so it covers all three:
-    /// the spyglass (`AbstractClientPlayer.getFieldOfViewModifier`'s tenth
-    /// while `isScoping`), the zoom mod (`native_zoom`) and any mod that
-    /// narrows the field of view through `native_compute_fov`.
-    pub(super) fn zoom_magnification(&self, camera: [f64; 3]) -> f32 {
-        let now = self.fov_degrees(1.0, camera);
-        let base = self.settings.fov.clamp(1.0, 179.0);
-        if now.is_finite() && now > 0.5 {
-            (base / now).max(1.0)
+    /// The render pose and projection used for far-terrain planning.
+    pub(super) fn lod_view(
+        &self,
+        surface_size: [u32; 2],
+    ) -> Option<([f64; 3], horizon_client::lod::LodView)> {
+        let player = self.player.as_ref()?;
+        let (camera, yaw, pitch) = if let Some(cam) = self.control_camera {
+            (
+                [cam.position.x, cam.position.y, cam.position.z],
+                cam.yaw,
+                cam.pitch,
+            )
+        } else if let Some((camera, yaw, pitch, _)) = self.locator_camera {
+            (camera, yaw, pitch)
         } else {
-            1.0
-        }
-    }
-    /// What far terrain should plan for a zoomed view, or `None` when the
-    /// `lodZoomDetail` extra is off or nothing is zooming (`lod::ZoomAim`).
-    pub(super) fn lod_aim(&self, camera: [f64; 3]) -> Option<horizon_client::lod::ZoomAim> {
-        if !self.settings.extras.lod_zoom_detail {
-            return None;
-        }
-        horizon_client::lod::ZoomAim::new(
-            self.yaw,
-            self.pitch,
-            self.fov_degrees(1.0, camera),
-            self.zoom_magnification(camera),
-        )
+            let (yaw, pitch) = super::camera_angles(self.camera_type, self.yaw, self.pitch);
+            (
+                [player.position.x, player.position.y, player.position.z],
+                yaw,
+                pitch,
+            )
+        };
+        let base_fov = self.settings.fov;
+        let live_fov = if self.settings.extras.lod_zoom_detail {
+            self.fov_degrees(1.0, camera)
+        } else {
+            base_fov
+        };
+        Some((
+            camera,
+            build_lod_view(
+                yaw,
+                pitch,
+                base_fov,
+                live_fov,
+                self.settings.extras.lod_zoom_detail,
+                surface_size,
+            ),
+        ))
     }
     /// `Camera.calculateHudFov`: the first-person hand's field of view.
     pub(super) fn hud_fov_degrees(&self, partial: f32, camera: [f64; 3]) -> f32 {
@@ -644,5 +667,34 @@ mod tests {
         for value in [f32::NAN, f32::INFINITY, 0.0, 10.1] {
             assert_eq!(valid_fov_modifier(value, 1.0), 1.0);
         }
+    }
+
+    #[test]
+    fn lod_view_respects_zoom_detail_extra() {
+        let size = [1920, 1080];
+        let plain = super::build_lod_view(0.0, 0.0, 70.0, 7.0, false, size);
+        assert!(!plain.is_zoomed());
+        assert!((plain.focal_px() - plain.base_focal_px()).abs() < 1e-3);
+
+        let zoomed = super::build_lod_view(0.0, 0.0, 70.0, 7.0, true, size);
+        assert!(zoomed.is_zoomed());
+        assert!(zoomed.focal_px() > zoomed.base_focal_px() * 9.0);
+    }
+
+    #[test]
+    fn third_person_front_camera_angles_flip_for_lod_view() {
+        use horizon_client::camera::CameraType;
+        assert_eq!(
+            super::super::camera_angles(CameraType::FirstPerson, 30.0, 15.0),
+            (30.0, 15.0)
+        );
+        assert_eq!(
+            super::super::camera_angles(CameraType::ThirdPersonBack, 30.0, 15.0),
+            (30.0, 15.0)
+        );
+        assert_eq!(
+            super::super::camera_angles(CameraType::ThirdPersonFront, 30.0, 15.0),
+            (210.0, -15.0)
+        );
     }
 }
