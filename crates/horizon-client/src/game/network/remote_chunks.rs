@@ -939,6 +939,10 @@ impl DecodedColumn {
         }
     }
 
+    pub(super) fn submitted_with(&self, format: &Arc<ChunkFormat>) -> bool {
+        Arc::ptr_eq(&self.format, format)
+    }
+
     fn into_column(
         self,
         format: &Arc<ChunkFormat>,

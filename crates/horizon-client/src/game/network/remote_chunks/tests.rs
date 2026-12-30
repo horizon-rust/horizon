@@ -386,6 +386,8 @@ fn queued_column_is_reused_across_equivalent_level_formats() {
         let C::LevelChunkWithLight(p) = *packet else {
             panic!("not a chunk packet");
         };
+        assert!(decoded.submitted_with(&submitted));
+        assert!(!decoded.submitted_with(&equivalent));
         // These nonuniform sections do not enter the shared uniform pool.
         let worker_section = decoded.result.as_ref().unwrap().sections[0].clone();
         let generation = decoded.generation.wrapping_add(u64::from(stale_generation));

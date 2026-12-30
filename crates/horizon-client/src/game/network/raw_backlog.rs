@@ -1,8 +1,11 @@
 //! Transport-owned credit for ordered remote backlog slots.
+use super::remote_chunks::ChunkFormat;
 use horizon_client::net::Event;
+use std::sync::Arc;
 
 /// What the network thread delivered, in order: an event, or a chunk packet
-/// handed to the decoder, whose column and format come back from `ChunkDecoder::next`.
+/// handed to the decoder (with the format it decodes with), whose column
+/// comes back from `ChunkDecoder::next`.
 ///
 /// A closed bundle is one `Bundle`: its chunks are already submitted, and the
 /// group is released only once every one of them can decode. Individual items
@@ -13,7 +16,10 @@ pub(super) enum Received {
         Event,
         Option<horizon_client::net::ingress::ReceiveLease<Event>>,
     ),
-    Chunk(Option<horizon_client::net::ingress::ReceiveLease<Event>>),
+    Chunk(
+        Arc<ChunkFormat>,
+        Option<horizon_client::net::ingress::ReceiveLease<Event>>,
+    ),
     Bundle(
         Vec<BundlePart>,
         horizon_client::net::ingress::ReceiveLease<Event>,
@@ -22,7 +28,7 @@ pub(super) enum Received {
 
 pub(super) enum BundlePart {
     Event(Event),
-    Chunk,
+    Chunk(Arc<ChunkFormat>),
 }
 
 // Keep net::Event's transport-owned staging slot bound honest as the actor evolves.
