@@ -243,7 +243,8 @@ impl Game<'_> {
             "fireball" | "unattributed_fireball" => DamageKind::Fireball,
             "wither_skull" => DamageKind::WitherSkull,
             "explosion" | "player_explosion" | "bad_respawn_point" => DamageKind::Explosion,
-            "fall" | "ender_pearl" | "fly_into_wall" => DamageKind::Fall,
+            "fall" | "ender_pearl" => DamageKind::Fall,
+            "fly_into_wall" => DamageKind::FlyIntoWall,
             "on_fire" => DamageKind::OnFire,
             "in_fire" => DamageKind::InFire,
             "hot_floor" => DamageKind::HotFloor,
@@ -251,7 +252,8 @@ impl Game<'_> {
             "lava" => DamageKind::Lava,
             "drown" => DamageKind::Drown,
             "dry_out" => DamageKind::DryOut,
-            "magic" | "indirect_magic" => DamageKind::Magic,
+            "magic" => DamageKind::Magic,
+            "indirect_magic" => DamageKind::IndirectMagic,
             // `DamageCommand.damage`: keep `dragonBreath` and its `#no_knockback` tag.
             "dragon_breath" => DamageKind::Named(horizon_client::mobs::NamedDamage::new(
                 "minecraft:dragon_breath",
@@ -268,6 +270,7 @@ impl Game<'_> {
             "cramming" => DamageKind::Cramming,
             "falling_anvil" => DamageKind::FallingAnvil,
             "falling_block" => DamageKind::FallingBlock,
+            "falling_stalactite" => DamageKind::FallingStalactite,
             "fireworks" => DamageKind::Fireworks,
             "generic_kill" => DamageKind::GenericKill,
             "lightning_bolt" => DamageKind::LightningBolt,
@@ -2996,6 +2999,28 @@ mod tests {
     }
     use horizon_client::mobs::{MobEvent, Who};
     use horizon_gameplay::commands::sound::playsound_placement;
+
+    /// `DamageCommand` hands the source its own type: armor, Feather Falling
+    /// and knockback read that type's tags.
+    #[test]
+    fn damage_types_with_their_own_kind_keep_their_type() {
+        let catalog = horizon_world::damage_source::Catalog::from_json(
+            &serde_json::json!({ "data_version": horizon_world::DATA_VERSION, "types": [] }),
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        for ty in [
+            "minecraft:fall",
+            "minecraft:fly_into_wall",
+            "minecraft:magic",
+            "minecraft:indirect_magic",
+            "minecraft:falling_block",
+            "minecraft:falling_stalactite",
+        ] {
+            let kind = crate::game::Game::damage_kind(&catalog, ty);
+            assert_eq!(horizon_client::health::damage_type(kind, false), ty);
+        }
+    }
 
     #[test]
     fn command_reinforcements_leave_prior_requests_and_other_events_queued() {
