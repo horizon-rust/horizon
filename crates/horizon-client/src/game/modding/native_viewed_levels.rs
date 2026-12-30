@@ -711,7 +711,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_client_reads_a_blocks_shapes_in_the_levels_it_shows() {
         use crate::game::api_values::TryIntoApi;
-        use mod_api::{BlockShapeKind, LevelHost as _, WorldEpoch};
+        use mod_api::{BlockShapeKind, WorldEpoch};
 
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;

@@ -1,3 +1,0 @@
-ids = ["method:LevelsBackend::level_block_shape"]
-why = "`level_block_shape` answers on a client too, in the level it shows or a viewed level, so a client mod can read a block's outline and visual boxes."
-migrate = "No change needed. A client that relied on None now gets the boxes."
