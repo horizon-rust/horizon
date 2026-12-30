@@ -361,6 +361,15 @@ impl Game<'_> {
                     r.sequence = 0;
                 }
                 self.portals.respawn_attributes.respawn(p.keep & 1 != 0);
+                // The level being left, for `level_loading_screen`.
+                let left = self
+                    .remote
+                    .as_ref()
+                    .filter(|_| {
+                        dimension_changed
+                            && mod_api::__private::listened(mod_api::HookId::LevelLoadingScreen)
+                    })
+                    .map(|r| r.level.clone());
                 self.enter_respawn_level(&p, reason);
                 // handleRespawn adds the new LocalPlayer after what the kept
                 // level holds; a new level holds nothing yet.
@@ -378,6 +387,24 @@ impl Game<'_> {
                     };
                     r.level_load.set_transition_cause(cause);
                     r.ticked_before_player = before;
+                }
+                if let Some(left) = left {
+                    let cause = if died {
+                        DimensionTransitionCause::DeathRespawn
+                    } else {
+                        DimensionTransitionCause::Travel
+                    };
+                    let mut cancel = false;
+                    self.native_level_loading_screen(
+                        &left,
+                        &p.spawn.dimension,
+                        Self::dimension_transition_reason(reason),
+                        cause,
+                        &mut cancel,
+                    );
+                    if cancel && let Some(r) = self.remote.as_mut() {
+                        r.level_load.hide_screen();
+                    }
                 }
                 if dimension_changed {
                     // LevelExtractor.setLevel: a new level drops the highlights.
