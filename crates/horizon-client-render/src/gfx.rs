@@ -861,8 +861,6 @@ pub use frame_data::{
 pub(crate) use present::{copy_frame, square_downscale};
 pub(crate) use section_gpu::collect_animated_layers;
 pub use section_gpu::{SectionColumns, SectionKey, SectionLists, block_entity_in_view};
-#[allow(unused_imports)]
-pub(crate) use sprite_textures::SPRITE_SPLIT;
 pub(in crate::gfx) use sprite_textures::terrain_group;
 pub use sprite_textures::{Gpu, PreparedTextures, expect_adapter};
 pub(crate) use sprite_textures::{
