@@ -3519,6 +3519,10 @@ fn planted_links_do_not_redirect_world_writes() {
             .unwrap()
             .is_file()
     );
+    assert_eq!(
+        std::fs::read_link(world.join("level.dat_old")).unwrap(),
+        outside.join("level")
+    );
     assert_eq!(super::read_dat(&world.join("level.dat")), Some(tag.clone()));
 
     link("durable", "player.dat_new");

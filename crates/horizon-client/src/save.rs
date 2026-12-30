@@ -7729,9 +7729,21 @@ fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> R
 fn backup_dat(path: &Path) -> std::io::Result<PathBuf> {
     let staged = own_staging(path)?;
     if fs::hard_link(path, &staged).is_err() {
+        let meta = fs::symlink_metadata(path)?;
+        // Preserve the link itself under the backup name, just as a rename
+        // would. Never copy the contents of a file outside the world.
+        #[cfg(any(unix, windows))]
+        if meta.is_symlink() {
+            let target = fs::read_link(path)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, &staged)?;
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(target, &staged)?;
+            return Ok(staged);
+        }
         // Filesystems such as exFAT have no hard links. Copy to a fresh file so
         // a short write leaves both the current file and the previous backup intact.
-        if !fs::symlink_metadata(path)?.is_file() {
+        if !meta.is_file() {
             return Err(std::io::Error::other("expected a regular save file"));
         }
         let mut source = horizon_core::no_follow::open(fs::OpenOptions::new().read(true), path)?;
