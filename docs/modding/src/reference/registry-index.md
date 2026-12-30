@@ -148,11 +148,14 @@ Unknown keys are refused. Under `overrides/` you can include:
   `._-+`. No links, leading dots, trailing dots or spaces, or Windows device names.
 
 Anything else refuses the pack. Overrides may expand to 64 MiB each and 256 MiB in total.
-The game's config API reads at most 4 MiB per file.
+Config defaults also have a 4 MiB limit per file and limits of 32 MiB and 4,096 entries per
+mod in the pack. Each file and directory counts once, including the mod's directory but excluding
+the shared `config/` root. Use consistent capitalization for each directory. A path cannot be
+both a file and a directory.
 
-The launcher applies overrides only on first install. It keeps existing config files and adds
-missing defaults. Updates skip all overrides, including new files. Older launchers reject packs
-with config overrides and name the unsupported path.
+On install and update the launcher adds missing config defaults, including files the player
+deleted. It keeps all existing config files, even unchanged defaults. Other overrides apply only
+on first install. Older launchers reject packs with config overrides and name the unsupported path.
 
 ## Submitting a project
 

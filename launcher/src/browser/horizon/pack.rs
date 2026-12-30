@@ -3,7 +3,8 @@
 //! was installed) and `home/`, the profile's game folder: its saves, its options, and the pack's
 //! mods in `home/horizon-mods/`, each downloaded and checked against the index like any
 //! registry mod, turned on or off as the pack says. The pack's overrides (settings, resource
-//! packs, a mod's saved settings) are copied in once, when it is installed.
+//! packs, a mod's saved settings) are copied in once. Missing config defaults
+//! are added on every install, including updates.
 use super::{fetch, install_staged, loaded, newest, Files, Index, StagedStep};
 use crate::browser::{java, FileRef};
 use horizon_platform::mod_package::{index as idx, modpack::Modpack};
@@ -120,7 +121,15 @@ fn install_in(
         .map_err(|e| format!("{}: {e}", lock.display()))?;
     let fresh = !work.exists();
     let result = install_version_in(index, files, p, v, &work, progress);
-    if result.is_err() && fresh {
+    // An incomplete rollback keeps its stage and any files edited during install.
+    if result.is_err()
+        && fresh
+        && fs::read_dir(&work).is_ok_and(|mut entries| {
+            entries.all(|entry| {
+                entry.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with(".overrides-"))
+            })
+        })
+    {
         let _ = fs::remove_dir_all(&work);
     }
     result
@@ -154,7 +163,7 @@ fn install_version_in(
     idx::check_file(index, p, v, &path).inspect_err(|_| {
         let _ = fs::remove_file(&path);
     })?;
-    let pack = Modpack::read(&path)?;
+    let mut pack = Modpack::read(&path)?;
     let home = home(work);
     fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
     // System temp and the game home may be on different drives. Finish writing the archive
@@ -241,12 +250,15 @@ fn install_version_in(
             }
         },
     )?;
-    // Settings once: the player's own changes to the profile stay on updates.
-    let first = !work.join(RECORD).exists();
-    let mut overrides = None;
-    if first {
-        overrides = Some(Overrides::put_in(&path, &pack, work, &home)?);
+    // Updates add missing defaults, but never reapply other overrides.
+    if work.join(RECORD).exists() {
+        pack.overrides.retain(|name| name.starts_with("config/"));
     }
+    let overrides = if pack.overrides.is_empty() {
+        None
+    } else {
+        Some(Overrides::put_in(&path, &pack, work, &home)?)
+    };
     let record = Installed {
         id: p.id.clone(),
         name: p.name.clone(),
@@ -254,13 +266,7 @@ fn install_version_in(
         sha256: v.file.sha256.clone(),
         mods,
         held_off,
-        skipped_configs: if let Some(put) = &overrides {
-            put.skipped_configs
-        } else {
-            pack.overrides
-                .iter()
-                .any(|name| name.starts_with("config/"))
-        },
+        skipped_configs: overrides.as_ref().is_some_and(|put| put.skipped_configs),
         work: work.to_path_buf(),
     };
     let manifest = work.join(RECORD);
@@ -294,8 +300,8 @@ struct Overrides {
     /// Where they were unpacked (`new/`), and the player's files they replaced (`old/`, each
     /// under its own path).
     stage: PathBuf,
-    /// Each file put in, and where the player's file it replaced was kept.
-    put: Vec<(PathBuf, Option<PathBuf>)>,
+    /// Destination, optional backup, and the digest of the staged replacement.
+    put: Vec<(PathBuf, Option<PathBuf>, String)>,
     /// [`folder_lock`] on each folder they go to, held until the install is done or undone.
     _locks: Vec<fs::File>,
     skipped_configs: bool,
@@ -346,6 +352,7 @@ impl Overrides {
         }
         for name in &pack.overrides {
             let to = home.join(name);
+            let digest = idx::sha256_file(&new.join(name))?;
             let there = match fs::symlink_metadata(&to) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
                 Err(e) => return Err(at(&to, e)),
@@ -363,7 +370,7 @@ impl Overrides {
                     let kept = old.join(name);
                     fs::create_dir_all(kept.parent().unwrap_or(&old)).map_err(|e| at(&old, e))?;
                     moved(&to, &kept, &mut || {}).map_err(|e| at(&to, e))?;
-                    self.put.push((to.clone(), Some(kept)));
+                    self.put.push((to.clone(), Some(kept), digest.clone()));
                     true
                 }
             };
@@ -375,14 +382,14 @@ impl Overrides {
                 copied_beside(&new.join(name), &to)
                     .and_then(|copy| copy.persist_noclobber(&to).map_err(|e| e.error))
                     .map_err(|e| at(&to, e))?;
-                self.put.push((to, None));
+                self.put.push((to, None, digest));
                 continue;
             }
             let mut placed = false;
             let moved_in = moved(&new.join(name), &to, &mut || placed = true);
             // Recorded once it is in, even when removing its source then failed.
             if placed && !there {
-                self.put.push((to.clone(), None));
+                self.put.push((to.clone(), None, digest));
             }
             moved_in.map_err(|e| at(&to, e))?;
         }
@@ -398,7 +405,17 @@ impl Overrides {
     /// overrides' folder, which the error names.
     fn undo(self, error: String) -> String {
         let mut failed = Vec::new();
-        for (to, kept) in self.put.iter().rev() {
+        for (to, kept, digest) in self.put.iter().rev() {
+            // Only undo our own bytes. Keep the backup if a player or mod
+            // replaced them before a later step failed.
+            match fs::symlink_metadata(to) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(meta) if meta.is_file() && idx::sha256_file(to).as_ref() == Ok(digest) => {}
+                _ => {
+                    failed.push(to.display().to_string());
+                    continue;
+                }
+            }
             let undone = match kept {
                 Some(kept) => moved(kept, to, &mut || {}),
                 None => crate::build_import::retried(|| match fs::remove_file(to) {
@@ -690,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn config_defaults_fill_missing_files_only_on_first_install() {
+    fn installs_and_updates_add_only_missing_configs() {
         let dir = scratch("config-defaults");
         let packs = dir.join("horizon-packs");
         let home = home(&packs.join("cozy"));
@@ -706,15 +723,33 @@ mod tests {
         assert_eq!(fs::read_to_string(home.join(settings)).unwrap(), "mine");
         assert_eq!(fs::read_to_string(home.join(quest)).unwrap(), "first");
         fs::write(home.join(quest), "edited").unwrap();
+        fs::write(home.join("options.txt"), "mine").unwrap();
         assert!(
             install(
                 "1.1.0",
-                &[(quest, "second"), ("config/coords_hud-new.toml", "new")]
+                &[
+                    (quest, "second"),
+                    ("config/coords_hud-new.toml", "new"),
+                    OPTIONS[0]
+                ]
             )
             .skipped_configs
         );
         assert_eq!(fs::read_to_string(home.join(quest)).unwrap(), "edited");
-        assert!(!home.join("config/coords_hud-new.toml").exists());
+        assert_eq!(
+            fs::read_to_string(home.join("options.txt")).unwrap(),
+            "mine"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join("config/coords_hud-new.toml")).unwrap(),
+            "new"
+        );
+        // Even a previous default stays. A deleted file is missing again.
+        fs::remove_file(home.join(quest)).unwrap();
+        let added = "config/coords_hud-new.toml";
+        assert!(install("1.2.0", &[(quest, "third"), (added, "changed")]).skipped_configs);
+        assert_eq!(fs::read_to_string(home.join(added)).unwrap(), "new");
+        assert_eq!(fs::read_to_string(home.join(quest)).unwrap(), "third");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -929,6 +964,38 @@ mod tests {
         assert_eq!(
             fs::read_to_string(home.join("resourcepacks/Cozy Look.zip")).unwrap(),
             "the player's too"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rollback_keeps_edits_made_before_a_later_override_fails() {
+        let dir = scratch("edited-during-install");
+        let packs = dir.join("horizon-packs");
+        let home = home(&packs.join("cozy"));
+        let config = "config/coords_hud.toml";
+        let files = [
+            (config, "default"),
+            OPTIONS[0],
+            ("resourcepacks/late.zip", "zip"),
+        ];
+        let index = registry_with(&dir, "1.0.0", true, "", &files);
+        let edit = home.clone();
+        on_move(move |step, path| {
+            if step == "absent" && path.ends_with("late.zip") {
+                fs::write(edit.join(config), "my config")?;
+                fs::write(edit.join("options.txt"), "my settings")?;
+                return Err(std::io::Error::other("late failure"));
+            }
+            Ok(())
+        });
+        let result = install_in(&index, &Files::LOCAL, "cozy", &packs, &|_, _| {});
+        MOVE_STEP.with(|hook| *hook.borrow_mut() = None);
+        assert!(result.unwrap_err().contains("late failure"));
+        assert_eq!(fs::read_to_string(home.join(config)).unwrap(), "my config");
+        assert_eq!(
+            fs::read_to_string(home.join("options.txt")).unwrap(),
+            "my settings"
         );
         fs::remove_dir_all(&dir).unwrap();
     }
