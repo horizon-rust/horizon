@@ -170,6 +170,27 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         self.assertLess(len(summary.encode()), 1 << 20)
         self.assertTrue(all(row["id"] in summary for row in rows))
 
+    def test_failed_sdk_read_does_not_inherit_another_mods_compiler_error(self):
+        class FailedRead(audit.Launcher):
+            def command(self, game_home, *args):
+                log = self.home / "native" / "build.log"
+                log.parent.mkdir(parents=True)
+                log.write_text("[other] stopped the build: error[E0308]: mismatched types\n")
+                return 1, "Could not read the SDK"
+
+        with tempfile.TemporaryDirectory() as root:
+            launcher = FailedRead(None, Path(root), None, 30, float("inf"))
+            result = launcher.probe(Path(root) / "game", AFTER, "requested")
+        self.assertEqual(result, audit.Result("requested", "unavailable", "Could not read the SDK"))
+
+    def test_candidate_install_error_cannot_start_a_markdown_heading(self):
+        row = dict(id="example", status="no_fit", diagnostic="refused\n\n## diagnostic heading")
+        report = dict(baseline=BEFORE.version, candidate=AFTER.version, registry_sha256="b" * 64,
+                      total=1, results=[row])
+        summary = audit.summarize(report)
+        self.assertIn("diagnostic heading", summary)
+        self.assertNotIn("\n## diagnostic heading", summary)
+
     def test_partial_build_reports_only_the_terminal_dependency_refusal(self):
         message = "The build log says why."
         rows = [{"id": "root", "why": "needs", "with": "voice"},

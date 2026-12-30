@@ -241,18 +241,20 @@ def partial_compile_diagnostic(diagnostics, mod):
     return ""
 
 
-def build_detail(message, tail, mod, *, partial=False):
+def build_excerpt(tail, mod):
     """A successful retry may leave several different refusals in the same log."""
     end = len(tail)
     for stopped in reversed(list(STOPPED.finditer(tail))):
         if mod in stopped[1].split(", "):
-            excerpt = tail[stopped.end():end].strip()
-            return f"{message[:500]}\n{excerpt}"[:DIAGNOSTIC_LIMIT]
+            return tail[stopped.end():end].strip()
         end = stopped.start()
-    if partial or end != len(tail) or not tail:
+    # None means an unlabelled Cargo log. An unrelated refusal supplies no evidence.
+    return None if end == len(tail) else ""
+
+
+def build_detail(message, excerpt):
+    if not excerpt:
         return message
-    # A failed command can have a Cargo error without a per-mod refusal.
-    excerpt = tail[tail.index("error:"):] if "error:" in tail else tail[-2000:]
     return f"{message[:500]}\n{excerpt}"[:DIAGNOSTIC_LIMIT]
 
 
@@ -287,7 +289,8 @@ def left_out_result(mod, rows, diagnostics=None, build_log=None):
         if diagnostic := partial_compile_diagnostic(diagnostics, chain[-1]):
             detail = f"{detail}\n{diagnostic}"
     if status == "unavailable" and build_log and build_log.is_file():
-        detail = build_detail(detail, text_tail(build_log, 128 << 10), chain[-1], partial=True)
+        excerpt = build_excerpt(text_tail(build_log, 128 << 10), chain[-1])
+        detail = build_detail(detail, excerpt)
     if len(chain) > 1:
         detail = f"Required dependency chain: {' -> '.join(chain)}\n{detail}"
     return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])
@@ -353,13 +356,16 @@ class Launcher:
                                         "--version", nightly.version, "--trust-native-code")
         if code:
             log_tail = text_tail(build_log, 128 << 10) if build_log.is_file() else ""
-            evidence = diagnostic + "\n" + log_tail
+            excerpt = build_excerpt(log_tail, mod)
+            evidence = diagnostic + "\n" + (log_tail if excerpt is None else excerpt)
             status = refusal_status(evidence)
             compiler_error = compiler_failure(evidence)
             if compiler_error and status == "failed":
                 detail = evidence[compiler_error.start():]
             else:
-                detail = build_detail(diagnostic or f"native-build exited {code}", log_tail, mod)
+                if excerpt is None:
+                    excerpt = log_tail[log_tail.index("error:"):] if "error:" in log_tail else log_tail[-2000:]
+                detail = build_detail(diagnostic or f"native-build exited {code}", excerpt)
             return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])
         match = BUILD.search(diagnostic)
         if match is None:
@@ -765,6 +771,7 @@ def summarize(report):
         for id_, diagnostic in statuses[status]:
             detail = safe_text(diagnostic).encode()[:budget].decode(errors="ignore")
             if status == "no_fit":
+                detail = " ".join(detail.splitlines())
                 lines.append(f"<p><code>{id_}</code> — {detail}</p>")
                 continue
             lines.extend((f"<details><summary>{id_}</summary>", "", f"<pre>{detail}</pre>", "",

@@ -105,3 +105,15 @@ jobs:
       - run: |
           echo '## ❌ No complete published mod report' >> "$GITHUB_STEP_SUMMARY"
           echo 'Check the failed or cancelled job. Missing results do not mean the mods work.' >> "$GITHUB_STEP_SUMMARY"
+
+  native-incomplete:
+    needs: [request, mod-list, mod-compatibility]
+    if: >-
+      always() && needs.request.outputs.candidate != '' &&
+      (needs.mod-list.result != 'success' ||
+       (needs.mod-list.outputs.ready == 'true' && needs.mod-compatibility.result != 'success'))
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - run: echo '## ❌ No complete published native mod compatibility report' >> "$GITHUB_STEP_SUMMARY"
