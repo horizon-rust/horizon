@@ -1,9 +1,10 @@
 //! The phone's input queue as GPUI's events: fingers, a mouse, and the keys of a keyboard.
 
 use android_activity::input::{
-    Axis, ButtonState, InputEvent, KeyAction, KeyEvent, Keycode, MotionAction, MotionEvent,
-    Pointer, ToolType,
+    Axis, ButtonState, InputEvent, KeyAction, KeyEvent, KeyMapChar, Keycode, MetaState,
+    MotionAction, MotionEvent, Pointer, ToolType,
 };
+use android_activity::AndroidApp;
 use gpui::{
     point, px, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
@@ -18,13 +19,21 @@ pub(crate) struct Input {
     pub(crate) origin: (i32, i32),
     /// The mouse's buttons that are down.
     pressed: Option<MouseButton>,
+    /// The accent of a dead key, for the next letter.
+    accent: Option<char>,
 }
 
 impl Input {
-    pub(crate) fn read(&mut self, event: &InputEvent, scale: f32, into: &mut Vec<PlatformInput>) {
+    pub(crate) fn read(
+        &mut self,
+        app: &AndroidApp,
+        event: &InputEvent,
+        scale: f32,
+        into: &mut Vec<PlatformInput>,
+    ) {
         match event {
             InputEvent::MotionEvent(event) => self.moved(event, scale, into),
-            InputEvent::KeyEvent(event) => into.extend(key(event)),
+            InputEvent::KeyEvent(event) => into.extend(self.key(app, event)),
             _ => {}
         }
     }
@@ -130,18 +139,9 @@ pub(crate) fn press(key: &str, text: Option<&str>, modifiers: Modifiers) -> Plat
     })
 }
 
-/// A key of a keyboard or a remote. Back is Escape, which closes what is open.
-fn key(event: &KeyEvent) -> Option<PlatformInput> {
-    let state = event.meta_state();
-    let modifiers = Modifiers {
-        control: state.ctrl_on(),
-        alt: state.alt_on(),
-        shift: state.shift_on(),
-        platform: state.meta_on(),
-        ..Modifiers::default()
-    };
-    let code = event.key_code();
-    let named = match code {
+/// The key's name where it isn't what it types.
+fn name(code: Keycode) -> Option<&'static str> {
+    Some(match code {
         Keycode::Back | Keycode::Escape => "escape",
         Keycode::Enter | Keycode::NumpadEnter | Keycode::DpadCenter => "enter",
         Keycode::Del => "backspace",
@@ -156,36 +156,79 @@ fn key(event: &KeyEvent) -> Option<PlatformInput> {
         Keycode::PageUp => "pageup",
         Keycode::PageDown => "pagedown",
         Keycode::Space => "space",
-        _ => "",
-    };
-    let typed = character(code, modifiers.shift);
-    let key = if named.is_empty() {
-        character(code, false)?.to_string()
-    } else {
-        named.to_owned()
-    };
-    // Android keeps Back when it isn't answered on release, and a held one asks for more.
-    let released = event.action() == KeyAction::Up;
-    if released && code != Keycode::Back {
-        let key_char = None;
-        return Some(PlatformInput::KeyUp(KeyUpEvent {
-            keystroke: Keystroke {
-                modifiers,
-                key,
-                key_char,
-            },
-        }));
-    }
-    if code == Keycode::Back && !released {
-        return None;
-    }
-    let text = typed
-        .filter(|_| !modifiers.control && !modifiers.alt && !modifiers.platform)
-        .map(String::from);
-    Some(press(&key, text.as_deref(), modifiers))
+        _ => return None,
+    })
 }
 
-/// What a key types on a US keyboard. The phone's own keyboard sends text instead.
+impl Input {
+    /// A key of a keyboard or a remote. Back is Escape, which closes what is open.
+    fn key(&mut self, app: &AndroidApp, event: &KeyEvent) -> Option<PlatformInput> {
+        let (code, state) = (event.key_code(), event.meta_state());
+        let released = event.action() == KeyAction::Up;
+        // Android keeps Back when it isn't answered on release, and a held one asks for more.
+        if code == Keycode::Back && !released {
+            return None;
+        }
+        let mut modifiers = Modifiers {
+            control: state.ctrl_on(),
+            alt: state.alt_on(),
+            shift: state.shift_on(),
+            platform: state.meta_on(),
+            ..Modifiers::default()
+        };
+        // The right Alt is AltGr, a part of what types a character.
+        let shortcut =
+            modifiers.control || modifiers.platform || (modifiers.alt && !state.alt_right_on());
+        let types = !released && !shortcut && name(code).is_none_or(|key| key == "space");
+        let typed = types.then(|| self.typed(app, event, state)).flatten();
+        if typed.is_some() {
+            modifiers.alt = false;
+        }
+        let key = match (name(code), character(code, false), typed) {
+            (Some(name), ..) => name.to_owned(),
+            (None, Some(key), _) => key.to_string(),
+            // A key that a US keyboard doesn't have.
+            (None, None, typed) => typed?.to_lowercase().to_string(),
+        };
+        if released && code != Keycode::Back {
+            return Some(PlatformInput::KeyUp(KeyUpEvent {
+                keystroke: Keystroke {
+                    modifiers,
+                    key,
+                    key_char: None,
+                },
+            }));
+        }
+        let text = typed.map(String::from);
+        Some(press(&key, text.as_deref(), modifiers))
+    }
+
+    /// What a key types on the player's keyboard, after a dead key's accent if there was one.
+    fn typed(&mut self, app: &AndroidApp, event: &KeyEvent, state: MetaState) -> Option<char> {
+        let code = event.key_code();
+        let known = app
+            .device_key_character_map(event.device_id())
+            .and_then(|map| Ok((map.get(code, state)?, map)));
+        let Ok((typed, map)) = known else {
+            return character(code, state.shift_on());
+        };
+        match typed {
+            KeyMapChar::Unicode(typed) => {
+                let accent = self.accent.take();
+                let joined = accent.and_then(|accent| map.get_dead_char(accent, typed).ok()?);
+                Some(joined.unwrap_or(typed)).filter(|typed| !typed.is_control())
+            }
+            KeyMapChar::CombiningAccent(accent) => {
+                self.accent = Some(accent);
+                None
+            }
+            // Shift and the like, which leave the accent for the letter.
+            KeyMapChar::None => None,
+        }
+    }
+}
+
+/// What a key types on a US keyboard, and so its name for shortcuts.
 fn character(code: Keycode, shift: bool) -> Option<char> {
     let code = u32::from(code);
     let (plain, shifted) = match code {

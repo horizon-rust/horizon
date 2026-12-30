@@ -14,7 +14,7 @@ use gpui::{
     MenuItem, Modifiers, OperatingSystem, PathPromptOptions, Pixels, Platform, PlatformDisplay,
     PlatformGestures, PlatformInfo, PlatformInput, PlatformKeyboardLayout, PlatformKeyboardMapper,
     PlatformTarget, PlatformTextSystem, PlatformWindow, Point, ScrollPhysics, Task, ThermalState,
-    TouchPhase, WindowAppearance, WindowParams,
+    WindowAppearance, WindowParams,
 };
 use gpui_wgpu::{CosmicTextSystem, GpuContext};
 use std::borrow::Cow;
@@ -154,7 +154,7 @@ impl AndroidPlatform {
         }
         if let Ok(mut queue) = self.app.input_events_iter() {
             while queue.next(|event| {
-                input.read(event, window.scale(), &mut events);
+                input.read(&self.app, event, window.scale(), &mut events);
                 match event {
                     android_activity::input::InputEvent::KeyEvent(event)
                         if matches!(
@@ -171,16 +171,10 @@ impl AndroidPlatform {
         }
         for event in events {
             let back = matches!(&event, PlatformInput::KeyDown(k) if k.keystroke.key == "escape");
-            let lifted = matches!(&event, PlatformInput::Touch(t) if t.phase == TouchPhase::Ended);
-            let typing = window.typing();
             let answered = window.input(event);
             // Nothing was open that Back could close.
             if back && !answered {
                 java::leave();
-            }
-            // A tap on the field that has the focus brings back a keyboard the player put away.
-            if lifted && typing && window.typing() {
-                java::keyboard(true);
             }
         }
     }

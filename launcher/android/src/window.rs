@@ -205,11 +205,6 @@ impl State {
             .is_some_and(|did| !did.propagate || did.default_prevented)
     }
 
-    /// Whether a text field has the focus.
-    pub(crate) fn typing(&self) -> bool {
-        self.handler.borrow().is_some()
-    }
-
     fn draw(&self, scene: &Scene) {
         let mut renderer = self.renderer.borrow_mut();
         let surface = self.surface.borrow();

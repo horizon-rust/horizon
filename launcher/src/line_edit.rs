@@ -518,6 +518,8 @@ pub(super) fn mouse<T: 'static, E: InteractiveElement>(
     el.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+            // The field may have the focus already, and its keyboard put away.
+            window.request_virtual_keyboard();
             let e = get(this);
             if let Some(at) = e.index_at(window, ev.position) {
                 match ev.click_count {
