@@ -209,10 +209,9 @@ impl Setup<'_> {
         let indirect_execution = self
             .downlevel
             .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
-        // meshes put all their opaque quads first, so each pass draws its part
-        // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
-        crate::mesher::group_parts(tiled_solid_gpu(info));
+        // Where solid terrain draws in two passes (`splits_solid`), meshes put all
+        // their opaque quads first, so each pass draws its part in a run or two.
+        crate::mesher::group_parts(splits_solid(info));
         // Section draws can read the same page even without flat-list compute support.
         let mut arena = arena::Arena::new(
             device,
