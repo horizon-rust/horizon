@@ -644,21 +644,27 @@ fn validated_registry_pids(registry: &std::path::Path) -> std::collections::Hash
         .unwrap_or_default()
 }
 
-/// Whether any live registered launcher other than `except` (and this process)
-/// has a window or an unanswerable state, probing each in turn. Used before a
-/// deadline open: the lock holder may be windowless while a survivor opened
-/// by an earlier deadline launch is very much windowed, and a first-entry
-/// lookup would miss it (entries append in launch order, holder first). An
-/// entry registered after the wait began counts through a bounded grace for
-/// its window to appear: that launch already passed its own deadline check and
-/// claimed the open, but its window appears only later, so two launches
-/// waiting past one lock holder's deadline would otherwise both open. A claim
-/// whose window never appears (it closed during our wait) releases at grace
-/// end, so this launch opens instead of exiting windowless.
+/// Whether any live registered launcher other than the original holder
+/// `except` (and this process) has a window or an unanswerable state, probing
+/// each in turn. Used before a deadline open: the lock holder may be
+/// windowless while a survivor opened by an earlier deadline launch is very
+/// much windowed, and a first-entry lookup would miss it (entries append in
+/// launch order, holder first). An entry registered after the wait began
+/// counts through a bounded grace for its window to appear: that launch
+/// already passed its own deadline check and claimed the open, but its window
+/// appears only later, so two launches waiting past one lock holder's deadline
+/// would otherwise both open. A claim whose window never appears (it closed
+/// during our wait) releases at grace end, so this launch opens instead of
+/// exiting windowless. The `except` holder is skipped only when it was
+/// already registered at wait start (the holder this launch waited on, probed
+/// separately by callers); a replacement holder that registered after the
+/// snapshot counts like any other new claim, so a lock takeover and a deadline
+/// open cannot both win.
 fn any_registered_window(
     registry: &std::path::Path,
     except: Option<u32>,
     seen_at_wait_start: &std::collections::HashSet<u32>,
+    probe: &dyn Fn(u32) -> FocusOutcome,
 ) -> bool {
     let ours = std::process::id();
     let Ok(text) = std::fs::read_to_string(registry) else {
@@ -668,10 +674,11 @@ fn any_registered_window(
         .filter_map(registry_entry)
         .any(|(pid, generation)| {
             pid != ours
-                && Some(pid) != except
                 && registered_pid_is_live(pid, generation.as_deref())
-                && (probe_window(pid) != FocusOutcome::NoWindow
-                    || (!seen_at_wait_start.contains(&pid) && pending_claim_window_appears(pid)))
+                && (Some(pid) != except || !seen_at_wait_start.contains(&pid))
+                && (probe(pid) != FocusOutcome::NoWindow
+                    || (!seen_at_wait_start.contains(&pid)
+                        && pending_claim_window_appears(pid, probe)))
         })
 }
 
@@ -681,10 +688,10 @@ fn any_registered_window(
 /// (appears, claim stands) from a closed one (never appears within the grace,
 /// claim released). Probing is side-effect-free, so the polls cannot spam
 /// notifications or dialogs at the other launch.
-fn pending_claim_window_appears(pid: u32) -> bool {
+fn pending_claim_window_appears(pid: u32, probe: &dyn Fn(u32) -> FocusOutcome) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        if probe_window(pid) != FocusOutcome::NoWindow {
+        if probe(pid) != FocusOutcome::NoWindow {
             return true;
         }
         if std::time::Instant::now() >= deadline {
@@ -708,6 +715,7 @@ fn claim_deadline_open(
     registry: &std::path::Path,
     except: Option<u32>,
     seen_at_wait_start: &std::collections::HashSet<u32>,
+    probe: &dyn Fn(u32) -> FocusOutcome,
 ) -> bool {
     let claim_path = registry.with_extension("claim");
     let claim = match std::fs::OpenOptions::new()
@@ -718,7 +726,7 @@ fn claim_deadline_open(
         .open(&claim_path)
     {
         Ok(file) => file,
-        Err(_) => return !any_registered_window(registry, except, seen_at_wait_start),
+        Err(_) => return !any_registered_window(registry, except, seen_at_wait_start, probe),
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
@@ -731,11 +739,11 @@ fn claim_deadline_open(
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
             Err(std::fs::TryLockError::Error(_)) => {
-                return !any_registered_window(registry, except, seen_at_wait_start);
+                return !any_registered_window(registry, except, seen_at_wait_start, probe);
             }
         }
     }
-    let clear = !any_registered_window(registry, except, seen_at_wait_start);
+    let clear = !any_registered_window(registry, except, seen_at_wait_start, probe);
     if clear {
         register_launcher_pid(registry);
     }
@@ -1031,6 +1039,7 @@ fn run_launcher() {
                                             &registry_path,
                                             None,
                                             &seen_at_wait_start,
+                                            &probe_window,
                                         ) {
                                             eprintln!(
                                                 "{}",
@@ -1081,6 +1090,7 @@ fn run_launcher() {
                                         &registry_path,
                                         current,
                                         &seen_at_wait_start,
+                                        &probe_window,
                                     ) {
                                         eprintln!("{}", tr("Horizon Launcher is already open."));
                                         std::process::exit(0);
@@ -1389,18 +1399,22 @@ mod tests {
         }
     }
 
-    /// A registration made during another launch's wait claims the open only
-    /// while its window is pending or open. The holder child registers and
-    /// never opens a window: a claim whose snapshot predates it waits out the
-    /// pending grace, then treats the claim as released (its window closed
-    /// without ever appearing here), opens, and registers this launch. The
-    /// simultaneous case (both checks before either registration) is covered
-    /// by the claim lock serializing check-and-register, plus live two-launch
-    /// testing; this covers the release side.
+    /// Deadline claims, with the window probe controlled so the test does not
+    /// depend on desktop probe tools existing (a tool-less Linux host would
+    /// otherwise turn NoWindow into Unknown and flip the outcome): the holder
+    /// child registers a real validated entry, then scripted probes cover each
+    /// claim state — Unknown refuses, a replacement holder (in `except`, but
+    /// registered after the snapshot) whose window appears during the grace
+    /// refuses, the original holder (in the snapshot, in `except`) is skipped
+    /// at once, and a registration whose window never appears releases after
+    /// the grace. The simultaneous check-and-register case is covered by the
+    /// claim lock plus live two-launch testing.
     #[test]
     #[ignore = "daily"]
-    fn a_deadline_claim_releases_a_windowless_registration_after_a_grace() {
-        use super::{claim_deadline_open, register_launcher_pid, validated_registry_pids};
+    fn deadline_claims_track_pending_replacement_and_closed_windows() {
+        use super::{
+            claim_deadline_open, register_launcher_pid, validated_registry_pids, FocusOutcome,
+        };
         use std::collections::HashSet;
         if let Ok(path) = std::env::var("HORIZON_LAUNCHER_CLAIM_HOLDER") {
             register_launcher_pid(std::path::Path::new(&path));
@@ -1413,7 +1427,7 @@ mod tests {
             .args([
                 "--include-ignored",
                 "--exact",
-                "startup::tests::a_deadline_claim_releases_a_windowless_registration_after_a_grace",
+                "startup::tests::deadline_claims_track_pending_replacement_and_closed_windows",
                 "--nocapture",
             ])
             .env("HORIZON_LAUNCHER_CLAIM_HOLDER", &registry)
@@ -1438,16 +1452,70 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         let snapshot_before_first_claim = HashSet::new();
+        let ours = std::process::id();
+        // Unknown probe: production keeps Unknown as "window may exist", so the
+        // claim refuses without registering and without waiting out a grace.
+        let unknown = |_: u32| FocusOutcome::Unknown;
+        assert!(
+            !claim_deadline_open(&registry, None, &snapshot_before_first_claim, &unknown),
+            "an unknown window state must refuse the claim"
+        );
+        assert!(!validated_registry_pids(&registry).contains(&ours));
+        // Replacement holder: the holder sits in `except` (it now holds the main
+        // lock) but registered after the snapshot, with its window still
+        // pending when first probed and open by the third probe. The claim
+        // must count it through the grace and refuse.
+        let calls = std::cell::Cell::new(0);
+        let appearing = |pid: u32| {
+            if pid == holder {
+                let n = calls.get();
+                calls.set(n + 1);
+                if n >= 2 {
+                    FocusOutcome::ExistsUnfocused
+                } else {
+                    FocusOutcome::NoWindow
+                }
+            } else {
+                FocusOutcome::NoWindow
+            }
+        };
+        assert!(
+            !claim_deadline_open(
+                &registry,
+                Some(holder),
+                &snapshot_before_first_claim,
+                &appearing
+            ),
+            "a replacement holder whose window appears during the grace keeps the claim"
+        );
+        assert!(!validated_registry_pids(&registry).contains(&ours));
+        // Original holder: registered before the wait and passed as `except` is
+        // skipped (callers probe it separately), so the claim opens at once.
+        let mut snapshot_with_holder = HashSet::new();
+        snapshot_with_holder.insert(holder);
+        let no_window = |_: u32| FocusOutcome::NoWindow;
+        let fast_start = std::time::Instant::now();
+        assert!(
+            claim_deadline_open(&registry, Some(holder), &snapshot_with_holder, &no_window),
+            "the original holder in the snapshot does not block the claim"
+        );
+        assert!(
+            fast_start.elapsed() < std::time::Duration::from_secs(4),
+            "skipping the original holder must not wait out the grace"
+        );
+        assert!(validated_registry_pids(&registry).contains(&ours));
+        // Closed claim: a post-snapshot registration whose window never appears
+        // releases after the grace; the claim opens (we are already registered
+        // from the case above, which the claim re-check excludes as ours).
         let grace_start = std::time::Instant::now();
         assert!(
-            claim_deadline_open(&registry, None, &snapshot_before_first_claim),
+            claim_deadline_open(&registry, None, &snapshot_before_first_claim, &no_window),
             "a registration whose window never appears releases after the pending grace"
         );
         assert!(
             grace_start.elapsed() >= std::time::Duration::from_millis(4500),
             "the claim waited out the pending grace before releasing"
         );
-        assert!(validated_registry_pids(&registry).contains(&std::process::id()));
         child.kill().unwrap();
         let _ = child.wait();
     }
