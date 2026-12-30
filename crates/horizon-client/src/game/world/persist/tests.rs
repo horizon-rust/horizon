@@ -1453,3 +1453,32 @@ fn paintings_cushions_and_crystals_keep_their_first_saved_uuid() {
     }
     assert_eq!(save(&mut loaded), first);
 }
+
+#[test]
+fn crystal_rider_keeps_the_uuid_written_inside_its_vehicle() {
+    let mut memory = EntityMemory::default();
+    let crystal = crate::game::dragon::Crystal::new(4, Vec3::new(2.5, 65., 3.5), false, 0);
+    // A vehicle can write its riders before the chunk writer considers roots.
+    let mut boat = Tag::compound([("id", Tag::String("minecraft:oak_boat".into()))]);
+    add_passengers(&mut boat, vec![memory.crystal_tag(&crystal)]);
+    let first = entity_nbt::uuid(entity_nbt::riders(&boat).next().unwrap()).unwrap();
+    assert_eq!(entity_nbt::uuid(&memory.crystal_tag(&crystal)), Some(first));
+}
+
+#[test]
+fn crystal_saves_each_rider_once_even_with_a_cached_passenger_list() {
+    let mut memory = EntityMemory::default();
+    let crystal = crate::game::dragon::Crystal::new(5, Vec3::new(2.5, 65., 3.5), false, 0);
+    let rider = Tag::compound([
+        ("id", Tag::String("minecraft:pig".into())),
+        ("UUID", Tag::IntArray(vec![1, 2, 3, 4])),
+    ]);
+    let raw = Tag::compound([("Passengers", Tag::List(vec![rider.clone()]))]);
+    memory.anon.insert(
+        anon_key("minecraft:end_crystal", crystal.position),
+        (crystal.position, raw),
+    );
+    let mut tag = memory.crystal_tag(&crystal);
+    add_passengers(&mut tag, vec![rider.clone()]);
+    assert_eq!(entity_nbt::riders(&tag).collect::<Vec<_>>(), vec![&rider]);
+}

@@ -465,13 +465,19 @@ impl EntityMemory {
     }
 }
 impl EntityMemory {
-    fn crystal_tag(&mut self, crystal: &super::dragon::Crystal) -> Tag {
-        let raw = anon_raw(self, "minecraft:end_crystal", crystal.position);
+    pub(super) fn crystal_tag(&mut self, crystal: &super::dragon::Crystal) -> Tag {
         let uuid = self.uuids.get_or_insert_with(crystal.id, random_uuid);
-        with_raw(
-            crystal.to_nbt(uuid, raw.as_ref()),
+        let raw = self
+            .anon
+            .get(&anon_key("minecraft:end_crystal", crystal.position));
+        let mut tag = with_raw(
+            crystal.to_nbt(uuid, raw.map(|(_, tag)| tag)),
             self.raw.get(&crystal.id),
-        )
+        );
+        // The cached compound predates passenger loading. Both the chunk and
+        // command writers rebuild the list from the current ordered slots.
+        passenger_graph::take_passengers(&mut tag);
+        tag
     }
 
     fn cushion_tag(&mut self, cushion: &horizon_client::entities::Cushion) -> Tag {
