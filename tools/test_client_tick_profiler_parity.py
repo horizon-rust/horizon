@@ -91,6 +91,8 @@ def main():
                root / "tools/lab.py", root / "tools/oracle_harness.py",
                root / "tools/test_rust_parity.py", root / "tools/vanilla_client.py",
                root / "tools/integration_env.py", root / "tools/parity_harness_settings.py",
+               root / "crates/horizon-client-perf/src/profiler_chart.rs",
+               root / "crates/horizon-client-render/src/spans.rs",
                client / "game/network/remote/client_tick_profiler_tests.rs",
                client / "game/network/remote/tests.rs", client / "game/network/remote/tick.rs",
                client / "game/network/remote/tick_entities.rs", client / "game/network/remote/mod.rs",

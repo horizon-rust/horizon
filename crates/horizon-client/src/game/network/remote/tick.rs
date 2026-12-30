@@ -798,7 +798,10 @@ mod tests {
 
             horizon_client::spans::record_here(true);
             let _ = horizon_client::spans::take_raw();
-            game.tick_remote().unwrap();
+            {
+                let _tick = horizon_client::spans::guard("tick");
+                game.tick_remote().unwrap();
+            }
             game.joined_geometry(
                 glam::DVec3::new(0.5, 65.0, 0.5),
                 1.0,
@@ -826,8 +829,28 @@ mod tests {
                 assert!(names.contains(&name), "{name} missing: {names:?}");
             }
             // The entities' steps run inside `ct_entities`, so their times are not counted twice.
+            let mut child = spans
+                .iter()
+                .position(|s| s.name == "minecraft:pig")
+                .unwrap();
+            for parent in ["ct_mobs", "entities", "ct_entities", "tick"] {
+                let depth = spans[child].depth;
+                child = (child + 1..spans.len())
+                    .find(|&i| spans[i].depth < depth)
+                    .unwrap();
+                assert_eq!(spans[child].name, parent);
+                assert_eq!(spans[child].depth + 1, depth);
+            }
+            let mut profile = horizon_client::profiler_chart::FrameProfile::default();
+            profile.add_frame(std::time::Duration::from_secs(1), &spans);
+            assert!(
+                profile
+                    .times(&["tick", "entities"])
+                    .iter()
+                    .any(|row| row.name == "minecraft:pig")
+            );
             let depth = |name| spans.iter().find(|s| s.name == name).unwrap().depth;
-            assert_eq!(depth("ct_mobs"), depth("ct_entities") + 1);
+            assert_eq!(depth("blockEntities"), depth("ct_block_entities") + 1);
             assert_eq!(depth("tp_emitters"), depth("tp_engine") + 1);
         });
     }

@@ -126,6 +126,16 @@ impl FrameProfile {
     /// A span whose enclosing span did not end in the frame sits under `root`.
     pub fn add_frame(&mut self, frame: Duration, spans: &[Span]) {
         self.nodes[0].nanos += frame.as_nanos() as u64;
+        Self::visit_sections(spans, |up, span| {
+            let at = self.child(up, span.name);
+            self.nodes[at].nanos += (f64::from(span.ms) * 1e6) as u64;
+            at
+        });
+    }
+
+    /// Visit each visible occurrence before equal paths are combined. The visitor
+    /// receives the parent index (0 for root) and returns this section's index.
+    pub fn visit_sections(spans: &[Span], mut visit: impl FnMut(usize, &Span) -> usize) {
         // Each span's enclosing span: the next one recorded at a lower depth.
         let mut parent = vec![None; spans.len()];
         let mut open: Vec<usize> = Vec::new();
@@ -142,9 +152,14 @@ impl FrameProfile {
         let mut node_of = vec![0usize; spans.len()];
         for i in (0..spans.len()).rev() {
             let up = parent[i].map_or(0, |p| node_of[p]);
-            let at = self.child(up, spans[i].name);
-            self.nodes[at].nanos += (f64::from(spans[i].ms) * 1e6) as u64;
-            node_of[i] = at;
+            // These client tick laps wrap vanilla sections in the raw capture.
+            // Pass through their parent. Its inclusive time already covers the lap.
+            node_of[i] = match spans[i].name {
+                "ct_entities" | "ct_block_entities" | "ct_displays" | "ct_mob_blocks"
+                | "ct_mobs" | "ct_orbs" | "ct_items" | "ct_mob_events" | "ct_objects"
+                | "ct_player" | "ct_player_ride" | "ct_player_move" | "ct_player_after" => up,
+                _ => visit(up, &spans[i]),
+            };
         }
     }
     /// The node at `path` (names under `root`), if the profile has it.
@@ -516,6 +531,49 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn client_tick_laps_preserve_visible_sections_and_inclusive_time() {
+        let mut profile = FrameProfile::default();
+        profile.add_frame(
+            Duration::from_millis(40),
+            &[
+                span("minecraft:slime", 2.0, 4),
+                span("minecraft:slime", 3.0, 4),
+                span("ct_mobs", 7.0, 3),
+                span("entities", 10.0, 2),
+                span("ct_entities", 11.0, 1),
+                span("minecraft:skull", 1.0, 3),
+                span("blockEntities", 4.0, 2),
+                span("ct_block_entities", 5.0, 1),
+                span("tp_engine", 2.0, 1),
+                span("ct_hand", 1.0, 1),
+                span("tick", 20.0, 0),
+                span("eg_mobs", 3.0, 0),
+            ],
+        );
+        assert_eq!(
+            rows(&profile.times(&["tick"])),
+            [
+                ("root\u{1e}tick".into(), 100.0, 50.0),
+                ("entities".into(), 50.0, 25.0),
+                ("blockEntities".into(), 20.0, 10.0),
+                ("unspecified".into(), 15.0, 7.5),
+                ("tp_engine".into(), 10.0, 5.0),
+                ("ct_hand".into(), 5.0, 2.5),
+            ]
+        );
+        for (parent, kind, local, global) in [
+            ("entities", "minecraft:slime", 50.0, 12.5),
+            ("blockEntities", "minecraft:skull", 25.0, 2.5),
+        ] {
+            let children = rows(&profile.times(&["tick", parent]));
+            assert_eq!(children.len(), 3);
+            assert!(children.contains(&(kind.into(), local, global)));
+            assert!(children.iter().any(|row| row.0 == UNSPECIFIED));
+        }
+        assert!(profile.find(&["eg_mobs"]).is_some());
     }
 
     #[test]

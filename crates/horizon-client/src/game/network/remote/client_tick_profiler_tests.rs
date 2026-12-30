@@ -20,13 +20,14 @@ fn tracked(kind: &str, vehicle: Option<u32>) -> super::super::Tracked {
 
 fn paths(spans: &[horizon_client::spans::Span]) -> BTreeMap<String, u64> {
     let mut result = BTreeMap::new();
-    let mut stack = Vec::<String>::new();
-    for span in spans.iter().rev() {
-        stack.truncate(usize::from(span.depth.saturating_sub(1)));
-        stack.push(span.name.to_owned());
-        let path = format!("root.{}", stack.join("."));
-        *result.entry(path).or_default() += 1;
-    }
+    // Count individual visits, including repeated types that the pie sums together.
+    let mut paths = vec![String::from("root")];
+    horizon_client::profiler_chart::FrameProfile::visit_sections(spans, |parent, span| {
+        let path = format!("{}.{}", paths[parent], span.name);
+        *result.entry(path.clone()).or_default() += 1;
+        paths.push(path);
+        paths.len() - 1
+    });
     result
 }
 
@@ -177,11 +178,14 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
             remote
                 .entities
                 .insert(6, tracked("minecraft:trident", None));
+            remote
+                .entities
+                .insert(7, tracked("minecraft:item_frame", None));
         }
         let entity_counts = capture(game, true);
+        assert_eq!(entity_counts["root.tick.entities.minecraft:item_frame"], 2);
         for name in [
             "minecraft:player",
-            "minecraft:item_frame",
             "minecraft:glow_item_frame",
             "minecraft:armor_stand",
             "minecraft:painting",
