@@ -2,6 +2,50 @@
 
 use super::*;
 
+/// What the movement and input packets that left last told the server.
+#[derive(Clone, Copy, Default)]
+pub(in crate::game) struct SentPose {
+    position: Option<[f64; 3]>,
+    rotation: Option<(f32, f32)>,
+    on_ground: bool,
+    sneak: bool,
+}
+
+impl SentPose {
+    /// Takes in `packet`; false when it says nothing of the player's movement.
+    fn record(&mut self, packet: &S) -> bool {
+        let flags = match packet {
+            S::MovePlayerPosRot(p) => {
+                self.position = Some([p.x, p.y, p.z]);
+                self.rotation = Some((p.yaw, p.pitch));
+                p.flags
+            }
+            S::MovePlayerPos(p) => {
+                self.position = Some([p.x, p.y, p.z]);
+                p.flags
+            }
+            S::MovePlayerRot(p) => {
+                self.rotation = Some((p.yaw, p.pitch));
+                p.flags
+            }
+            S::MovePlayerStatus(p) => p.flags,
+            S::PlayerInput(p) => {
+                self.sneak = p.flags & SHIFT_INPUT != 0;
+                return true;
+            }
+            _ => return false,
+        };
+        self.on_ground = flags & 1 != 0;
+        true
+    }
+
+    /// `([x, y, z], (yaw, pitch), on_ground, sneak)`; none until both a position and a
+    /// rotation have left.
+    pub(in crate::game) fn read(self) -> Option<([f64; 3], (f32, f32), bool, bool)> {
+        Some((self.position?, self.rotation?, self.on_ground, self.sneak))
+    }
+}
+
 impl Game<'_> {
     /// `Hud.onDisconnected`, from `Minecraft.disconnect` and `clearClientLevel`
     /// (a proxy's reconfiguration too), but the chat: joining clears it and a
@@ -44,7 +88,13 @@ impl Game<'_> {
         if let S::ContainerClick(click) = &packet {
             self.observe_container_click(click, &remote.builtin);
         }
-        remote.session.try_send(packet)
+        let mut sent = remote.sent_movement.get();
+        let moved = sent.record(&packet);
+        let queued = remote.session.try_send(packet);
+        if queued && moved {
+            remote.sent_movement.set(sent);
+        }
+        queued
     }
     pub(super) fn send_action_body(&self, action: i32) {
         self.send(S::PlayerAction(play::PlayerAction {

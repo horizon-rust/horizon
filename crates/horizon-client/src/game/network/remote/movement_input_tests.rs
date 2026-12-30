@@ -2,7 +2,8 @@
 use super::*;
 use crate::game::native_entity_refs::tests::with_client_game;
 use horizon_client::motion::PlayerMotion;
-use mod_api::{ClientHost, Hooks, MovementInputEvent};
+use mod_api::{ClientHost, Hooks, ModEntry, MovementInputEvent};
+use std::sync::{Arc, atomic::Ordering};
 use winit::keyboard::KeyCode;
 
 #[path = "../../../../../horizon-mod-wasm/tests/fixture/src/movement.rs"]
@@ -531,3 +532,83 @@ mod player_world_edge_tests;
 
 #[path = "player_world_edge_parity_tests.rs"]
 mod player_world_edge_parity_tests;
+
+/// Cancels the movement packets while its flag is up.
+struct Withhold(Arc<std::sync::atomic::AtomicBool>);
+#[mod_api::__subscriptions]
+impl Hooks for Withhold {
+    fn client_packet_send(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut mod_api::ClientPacketSendEvent<'_>,
+    ) -> mod_api::Flow {
+        if self.0.load(Ordering::Relaxed) && event.packet.id.path().starts_with("move_player") {
+            mod_api::Flow::Cancel
+        } else {
+            mod_api::Flow::Continue
+        }
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn client_sent_movement_is_what_the_server_was_told() {
+    let withheld = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mods = vec![ModEntry::new(
+        "withhold",
+        Box::new(Withhold(withheld.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_client_game(|game| {
+            assert_eq!(game.client_session().client_sent_movement(), None);
+            let server = connect(game);
+            assert_eq!(
+                game.client_session().client_sent_movement(),
+                None,
+                "none sent"
+            );
+
+            reset_player(game, 20);
+            game.yaw = 30.0;
+            game.pitch = 10.0;
+            tick(game);
+            let player = game.player.as_ref().unwrap();
+            let at = player.position;
+            let first = game.client_session().client_sent_movement().unwrap();
+            assert_eq!(first.position, mod_api::Vec3::new(at.x, at.y, at.z));
+            assert_eq!((first.yaw, first.pitch), (30.0, 10.0));
+            assert_eq!(first.on_ground, player.ground.on_ground);
+            assert!(!first.sneak);
+
+            game.keys.insert(KeyCode::ShiftLeft);
+            tick(game);
+            assert!(game.client_session().client_sent_movement().unwrap().sneak);
+
+            // A cancelled report never reached the server.
+            let before = game.client_session().client_sent_movement().unwrap();
+            withheld.store(true, Ordering::Relaxed);
+            game.yaw = 75.0;
+            tick(game);
+            assert_eq!(
+                game.client_session().client_sent_movement().unwrap(),
+                before
+            );
+            withheld.store(false, Ordering::Relaxed);
+
+            // Every packet that leaves counts, a teleport's answer among them.
+            game.send(S::MovePlayerPosRot(play::MovePlayerPosRot {
+                x: 1.5,
+                y: 70.0,
+                z: -2.5,
+                yaw: -90.0,
+                pitch: 45.0,
+                flags: 0,
+            }));
+            let told = game.client_session().client_sent_movement().unwrap();
+            assert_eq!(told.position, mod_api::Vec3::new(1.5, 70.0, -2.5));
+            assert_eq!((told.yaw, told.pitch, told.on_ground), (-90.0, 45.0, false));
+            server.shutdown();
+        });
+    });
+}

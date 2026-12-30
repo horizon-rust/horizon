@@ -711,6 +711,9 @@ pub(super) struct Remote {
     pub(in crate::game) local_position_base: Option<Vec3>,
     last_input: u8,
     was_sprinting: bool,
+    /// The movement packets that left, for `client_sent_movement`: a cell, as `send`
+    /// records them.
+    pub(in crate::game) sent_movement: std::cell::Cell<wire::SentPose>,
     /// The slot the server last heard (`MultiPlayerGameMode.carriedIndex`): a cell, so `send` can
     /// send a new one first (`ensureHasSentCarriedItem`).
     carried: std::cell::Cell<Option<usize>>,
