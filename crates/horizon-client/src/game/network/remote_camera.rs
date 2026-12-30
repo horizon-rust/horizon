@@ -36,6 +36,13 @@ pub(super) fn camera_after_packet(
     }
 }
 
+/// `RemoteState::camera` once the level has dropped the entity the view is on. `Camera.entity` is
+/// the object itself, and neither `ClientLevel.removeEntity` nor an `AddEntity` that takes over
+/// its id calls `Minecraft.setCameraEntity`: the view stays as that entity left it until a packet
+/// names another one. No entity has this id, so the one that takes the old id is neither followed
+/// nor hidden as the camera.
+const LEFT: i32 = i32::MIN;
+
 /// `LivingEntity.isSleeping` as the mobs this client tracks keep it, with
 /// `getBedOrientation().toYRot()` (`Direction.toYRot`: south 0, west 90,
 /// north 180, east 270) as the inner value: a villager or wandering trader
@@ -663,6 +670,21 @@ impl Game<'_> {
         // Minecraft.setCameraEntity, for an entity the level holds.
         if in_level || player {
             self.check_entity_post_effect(true);
+        }
+    }
+    /// The level is about to drop `id`: a view on it stays as the entity is now ([`LEFT`]), its
+    /// post effect too.
+    // shortcut: F5 and back clears a left creeper's chain, which vanilla turns on again; keep its
+    // kind with the view if a server ever leaves a camera so.
+    pub(in crate::game) fn keep_leaving_camera(&mut self, id: i32) {
+        if self.remote.as_ref().is_none_or(|r| r.camera != Some(id)) {
+            return;
+        }
+        let view = self.spectated_camera_snapshot();
+        self.spectated_camera_last
+            .set(view.map(|v| (LEFT as u32, v)));
+        if let Some(r) = self.remote.as_mut() {
+            r.camera = view.map(|_| LEFT);
         }
     }
     /// `GameRenderer.checkEntityPostEffect` for the camera entity, or for none
