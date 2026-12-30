@@ -60,6 +60,9 @@ fn input_table(s: &Struct, shaded: bool) -> String {
         .chain(lit)
         .chain(shaded)
         .chain((s.name == "VertexInput").then_some(&crate::inputs::VERTEX_TRANSLUCENT))
+        .chain((s.name == "VertexInput").then_some(&crate::inputs::SECTION_VISIBILITY))
+        .chain((s.name == "VertexInput").then_some(&crate::inputs::VERTEX_QUAD_UV))
+        .chain((s.name == "VertexInput").then_some(&crate::inputs::VERTEX_BLOCK_EMISSION))
     {
         out += &format!("| `{}` | `{}` | {} |\n", f.name, f.ty, one_line(f.doc));
     }
@@ -842,7 +845,7 @@ pub fn markdown() -> String {
     }
     out += r#"## Terrain shadow fragments
 
-A `file` under `[shadow]` supplies one standalone WGSL function, `fn shadow(input: ShadowInput) -> vec4<f32>`.
+A `file` under `[shadow]` supplies `fn shadow(input: ShadowInput) -> vec4<f32>`.
 Use `discard` to reject the fragment. Otherwise it writes depth. For translucent terrain its return value also
 writes `shadow_color` (linear RGB and pack-defined alpha). For solid and cutout terrain the value is ignored.
 Entity shadows and which displaced grid owns a point stay with the renderer.
@@ -852,8 +855,17 @@ Entity shadows and which displaced grid owns a point stay with the renderer.
 including forced opaque leaves and solid materials), and `transmission` (the usual shadow colour).
 `sprite.rgb` and `tint` are in vanilla's gamma. The engine decodes their product with a power of 2.2
 to obtain `transmission.rgb`. Return linear RGB. Alpha needs no colour conversion.
-The function has no frame, shared files, options, globals, additional functions or resource bindings.
+The file can also declare helper functions and named WGSL overrides matching pack options.
+`input.time` is `frame.time` in seconds, wrapping every hour. Reading it disables terrain shadow caching.
+No shared files, resource bindings, module variables, numeric override IDs or extra entry points.
 Omit `file` for the engine rules. Older 0.2 builds reject the key.
+
+With `extra_outputs = 1` or `2` under `[shadow]`, return `ShadowOutput(transmission, extra_0)`
+or `ShadowOutput(transmission, extra_0, extra_1)` instead. All arguments are `vec4<f32>`.
+Raster and compute post passes after the world can read `horizon_shadow_extra_0` and, for two,
+`horizon_shadow_extra_1` (group 3, bindings 88 and 89) when `frame.has_shadow != 0u`.
+Each is an RGBA16Float texture cleared to zero, costing 32 MiB at 2048². The nearest surviving
+translucent fragment writes all colours together. Solid casters only write depth.
 
 "#;
     out += "## The frame\n\n";

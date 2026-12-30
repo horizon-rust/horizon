@@ -10,7 +10,12 @@ fn decode_saved_mob(
     prototypes: &horizon_client::item_data::ItemPrototypes,
 ) -> Option<Mob> {
     decode_disk_entity(|| {
-        let mut mob = entity_nbt::mob_from_nbt_with_random(tag, types, id, registry, random)?;
+        let decode = if loaded_pass::fresh_entity() {
+            entity_nbt::spawned_mob_from_nbt
+        } else {
+            entity_nbt::mob_from_nbt_with_random
+        };
+        let mut mob = decode(tag, types, id, registry, random)?;
         mob.clean_saved_stacks(tag, prototypes);
         Some(mob)
     })
@@ -650,6 +655,12 @@ impl Game<'_> {
             // `Shulker.finalizeSpawn` ends in yaw 0 here as on the other spawn paths.
             horizon_client::mobs::shulker::finalize_spawn(&mut m);
         }
+        let load_armor = if loaded_pass::fresh_entity() {
+            horizon_client::mobs::armor::load_live
+        } else {
+            horizon_client::mobs::armor::load
+        };
+        load_armor(&mut m, &self.motion.attributes, &mut tag);
         horizon_client::mobs::armor::prepare(&m, &self.motion.attributes);
         let id = m.id;
         // PersistentEntitySectionManager.addEntityUuid refuses residency, not

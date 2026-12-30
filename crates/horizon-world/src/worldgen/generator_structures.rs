@@ -41,7 +41,7 @@ impl StructureState {
 pub(super) struct StructureShared {
     pub(super) registry: StructureRegistry,
     pub(super) resources: Arc<StructureResources>,
-    pub(super) bindings: FeatureBlockBindings<'static>,
+    pub(super) bindings: FeatureBlockBindings,
     possible_sets: Vec<usize>,
     /// Structure indices of each decoration step, in registry order.
     pub(super) by_step: Vec<Vec<usize>>,
@@ -426,6 +426,10 @@ impl StartCache {
     fn shard(&self, key: (i32, i32)) -> &RwLock<StartShard> {
         &self.shards[shard_of(key, START_SHARDS)]
     }
+    fn contains(&self, key: (i32, i32)) -> bool {
+        let read = self.shard(key).read().unwrap();
+        read.new.contains_key(&key) || read.old.contains_key(&key)
+    }
     fn get(&self, key: (i32, i32)) -> Option<Starts> {
         let shard = self.shard(key);
         {
@@ -536,7 +540,7 @@ impl GeneratorData {
     }
     pub(in crate::worldgen) fn structure_block_bindings(
         &self,
-    ) -> Result<FeatureBlockBindings<'static>, super::DecodeError> {
+    ) -> Result<FeatureBlockBindings, super::DecodeError> {
         let mut bindings = self.feature_block_bindings()?;
         // Processors that test what a block is made of read canOcclude.
         if let Some(blocks) = self
@@ -958,7 +962,7 @@ impl StructureState {
     fn saved_pool_piece(
         piece: &horizon_core::nbt::Tag,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Option<Piece> {
         saved_piece_id(piece)?;
         PoolPiece::from_saved(&tag_json(piece), resources, bindings)
@@ -975,7 +979,7 @@ impl StructureState {
         piece: &horizon_core::nbt::Tag,
         def: &StructureDef,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Option<Piece> {
         if let Some(pool) = Self::saved_pool_piece(piece, resources, bindings) {
             return Some(pool);
@@ -999,7 +1003,7 @@ impl StructureState {
         let types = super::structure::mod_types::mod_structure_types();
         types
             .get(&*id)?
-            .load_piece(resources.registry, map)
+            .load_piece(&resources.registry, map)
             .map(Piece::Legacy)
     }
     pub(super) fn set_saved_starts(&self, source: Arc<super::generator::SavedStructureStarts>) {
@@ -1360,9 +1364,14 @@ impl StructureState {
                 // jigsaw's start piece and its biome), and only then are all its starts built,
                 // layouts included. A map's search for a camp of a rarer biome built thousands of
                 // chunks' starts on the server thread, seconds of it (#8669).
-                if this.starts.get((chunk.x, chunk.z)).is_none()
-                    && !context.is_old_chunk(chunk)
-                    && !wanted_structures.iter().any(|&s| {
+                if this.starts.get((chunk.x, chunk.z)).is_none() {
+                    if context.is_old_chunk(chunk) {
+                        // Only rule out misses. A possible hit still needs the
+                        // saved pieces and the normal reference checks below.
+                        if !context.may_have_saved_start(chunk, names) {
+                            return None;
+                        }
+                    } else if !wanted_structures.iter().any(|&s| {
                         may_start(
                             &this.registry,
                             &this.resources,
@@ -1372,9 +1381,9 @@ impl StructureState {
                             chunk,
                             eff_seed,
                         )
-                    })
-                {
-                    return None;
+                    }) {
+                        return None;
+                    }
                 }
                 this.starts_at(context, chunk)
                     .iter()
@@ -1434,34 +1443,59 @@ impl StructureState {
                 let mut found_in_ring = false;
                 for &(si, spacing) in &spaced_sets {
                     let set = &self.registry.sets[si];
-                    'ring: for dx in -r..=r {
-                        let x_edge = dx == -r || dx == r;
-                        for dz in -r..=r {
-                            if !(x_edge || dz == -r || dz == r) {
-                                continue;
-                            }
-                            let (sx, sz) = (cx + spacing * dx, cz + spacing * dz);
-                            for (c, eff_seed) in self.registry.spread_candidates(set, seed, sx, sz)
-                            {
-                                if !self.registry.candidate_allows_start(
-                                    set,
-                                    seed,
-                                    c.x,
-                                    c.z,
-                                    spread_rings,
-                                    true,
-                                ) {
-                                    continue;
+                    let mut candidates = (-r..=r)
+                        .flat_map(|dx| {
+                            (-r..=r)
+                                .filter(move |&dz| dx.abs() == r || dz.abs() == r)
+                                .flat_map(move |dz| {
+                                    self.registry.spread_candidates(
+                                        set,
+                                        seed,
+                                        cx + spacing * dx,
+                                        cz + spacing * dz,
+                                    )
+                                })
+                        })
+                        .filter(|(c, _)| {
+                            self.registry.candidate_allows_start(
+                                set,
+                                seed,
+                                c.x,
+                                c.z,
+                                spread_rings,
+                                true,
+                            )
+                        });
+                    // Only the independent storage reads run ahead, within
+                    // this ring. Starts, skip checks and ties stay in order.
+                    let batch = if !alias.is_some() && self.registry.can_batch_spread(set) {
+                        64
+                    } else {
+                        1
+                    };
+                    let mut next = Vec::with_capacity(batch);
+                    let mut cold = Vec::with_capacity(batch);
+                    'ring: loop {
+                        next.extend(candidates.by_ref().take(batch));
+                        if next.is_empty() {
+                            break;
+                        }
+                        if next.len() > 1 {
+                            cold.clear();
+                            cold.extend(next.iter().filter_map(|&(c, _)| {
+                                (!self.starts.contains((c.x, c.z))).then_some(c)
+                            }));
+                            context.prefetch_old_chunks(&mut cold);
+                        }
+                        for (c, eff_seed) in next.drain(..) {
+                            if let Some(name) = found_at(self, context, c, eff_seed) {
+                                let p = set.locate_pos(c);
+                                let d = dist(p);
+                                if best.as_ref().is_none_or(|(b, ..)| d < *b) {
+                                    best = Some((d, name, p));
                                 }
-                                if let Some(name) = found_at(self, context, c, eff_seed) {
-                                    let p = set.locate_pos(c);
-                                    let d = dist(p);
-                                    if best.as_ref().is_none_or(|(b, ..)| d < *b) {
-                                        best = Some((d, name, p));
-                                    }
-                                    found_in_ring = true;
-                                    break 'ring;
-                                }
+                                found_in_ring = true;
+                                break 'ring;
                             }
                         }
                     }
@@ -1705,7 +1739,7 @@ pub(super) fn read_saved_start(
     tag: &horizon_core::nbt::Tag,
     seed: i64,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
 ) -> Option<StructureStart> {
     read_saved_start_with_monument_offset(index, def, chunk, tag, seed, resources, bindings, None)
 }
@@ -1717,7 +1751,7 @@ fn read_saved_start_with_monument_offset(
     tag: &horizon_core::nbt::Tag,
     seed: i64,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     monument_offset: Option<i32>,
 ) -> Option<StructureStart> {
     use horizon_core::nbt::Tag;
