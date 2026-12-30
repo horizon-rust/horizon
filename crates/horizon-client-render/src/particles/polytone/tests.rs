@@ -1112,6 +1112,136 @@ fn a_particle_that_never_joins_takes_no_place_under_its_limit() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn a_pack_custom_particle_replaces_the_vanilla_type_of_its_id() {
+    let root = pack(&[(
+        "assets/minecraft/polytone/custom_particles/flame.json",
+        serde_json::json!({"has_physics": false, "initializer": {"lifetime": "33", "size": "0.75"}}),
+    )]);
+    let mut engine = engine(Registry::read(
+        &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
+        Default::default(),
+        blocks(),
+    ));
+    // The vanilla flame's sprite set (what the pack's particles/flame.json lists).
+    engine.sets.insert(ParticleType::Flame, 1);
+    engine.set_sprites.push(vec![20, 21]);
+    engine.create(
+        &ParticleOptions::simple(ParticleType::Flame),
+        [1.0, 65.0, 1.0],
+        [0.0; 3],
+    );
+    assert_eq!(engine.pending.len(), 1);
+    let p = engine.pending[0].ordinary().unwrap();
+    assert!(
+        p.controller.is_some(),
+        "the pack's particle, not vanilla's flame"
+    );
+    assert_eq!((p.lifetime, p.size), (33, 0.75));
+    assert!(matches!(p.sprite, Sprite::Index(20)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn block_and_biome_tags_pick_where_an_emitter_runs() {
+    let blocks = blocks();
+    let root = pack(&[
+        (
+            "assets/test/polytone/custom_particles/spark.json",
+            serde_json::json!({"has_physics": false}),
+        ),
+        (
+            "assets/test/polytone/block_modifiers/shiny.json",
+            serde_json::json!({
+                "targets": ["#test:shiny"],
+                "particle_emitters": [{
+                    "particle": "test:spark", "chance": "1", "biomes": "#test:warm",
+                    "spawn_location": "lower_corner", "y": "1"
+                }]
+            }),
+        ),
+        (
+            "data/test/tags/block/shiny.json",
+            serde_json::json!({"values": ["minecraft:torch"]}),
+        ),
+        (
+            "data/test/tags/worldgen/biome/warm.json",
+            serde_json::json!({"values": ["#test:hot", "minecraft:plains"]}),
+        ),
+        (
+            "data/test/tags/worldgen/biome/hot.json",
+            serde_json::json!({"values": ["minecraft:desert"]}),
+        ),
+    ]);
+    let scene = scene(blocks);
+    let level = ParticleLevel {
+        world: &scene.world,
+        facts: &scene.facts,
+        collision: &scene.collision,
+        player: None,
+        cached_chunk: std::cell::Cell::new(None),
+    };
+    let mut engine = engine(Registry::read(
+        &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
+        Default::default(),
+        blocks,
+    ));
+    // The test chunk's biome is the table's first: a cold one first, then a warm one.
+    let first = |name: &str| {
+        Arc::new(crate::biome::Biomes::from_jsons(&[(
+            name,
+            serde_json::json!({}),
+        )]))
+    };
+    let registry = engine.polytone.clone().unwrap();
+    registry.set_biomes(&first("minecraft:snowy_plains"));
+    engine.polytone_animate(&level, [1, 64, 1]);
+    assert!(engine.pending.is_empty(), "outside #test:warm");
+    // `#test:warm` holds the desert through the nested `#test:hot`.
+    registry.set_biomes(&first("minecraft:desert"));
+    engine.polytone_animate(&level, [1, 64, 1]);
+    assert_eq!(engine.pending.len(), 1);
+    assert_eq!(
+        engine.pending[0].ordinary().unwrap().position,
+        [1.0, 65.0, 1.0]
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_filtered_modifier_changes_only_the_blocks_and_items_it_names() {
+    let root = pack(&[
+        (
+            "assets/minecraft/polytone/particle_modifiers/block.json",
+            serde_json::json!({"size": "3", "filter": {"block": ["stone", "minecraft:granite"]}}),
+        ),
+        (
+            "assets/minecraft/polytone/particle_modifiers/item.json",
+            serde_json::json!({"life": "50", "filter": {"item": "minecraft:apple"}}),
+        ),
+    ]);
+    let registry = Registry::read(
+        &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
+        Default::default(),
+        blocks(),
+    );
+    let run = |id: &str, source: Option<&str>| {
+        let mut p = Particle::blank(ParticleType::Block, [0.0; 3]);
+        p.size = 0.1;
+        p.lifetime = 10;
+        modify(&registry, id, source, &mut p);
+        (p.size, p.lifetime)
+    };
+    assert_eq!(run("minecraft:block", Some("minecraft:stone")), (0.3, 10));
+    assert_eq!(run("minecraft:block", Some("minecraft:granite")), (0.3, 10));
+    assert_eq!(run("minecraft:block", Some("minecraft:dirt")), (0.1, 10));
+    // A particle that carries no block (the filter can't pass).
+    assert_eq!(run("minecraft:block", None), (0.1, 10));
+    assert_eq!(run("minecraft:item", Some("minecraft:apple")), (0.1, 50));
+    assert_eq!(run("minecraft:item", Some("minecraft:bread")), (0.1, 10));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Non-sticky custom particles with physics (`"sticky": false` or omitted, `"kill_when_still": false`)
 /// keep rolling, bouncing, and climbing ledges after ground contact instead of permanently locking
 /// on `stopped_by_collision`, while `"sticky": true` locks in place without being removed.
@@ -1297,135 +1427,5 @@ fn non_sticky_physics_particles_roll_bounce_and_climb_while_sticky_ones_stop() {
     assert_eq!(custom_order.roll, 0.0);
     engine.tick_particle(&mut custom_order, &level);
     assert_eq!(custom_order.roll, 1.0);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_pack_custom_particle_replaces_the_vanilla_type_of_its_id() {
-    let root = pack(&[(
-        "assets/minecraft/polytone/custom_particles/flame.json",
-        serde_json::json!({"has_physics": false, "initializer": {"lifetime": "33", "size": "0.75"}}),
-    )]);
-    let mut engine = engine(Registry::read(
-        &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
-        Default::default(),
-        blocks(),
-    ));
-    // The vanilla flame's sprite set (what the pack's particles/flame.json lists).
-    engine.sets.insert(ParticleType::Flame, 1);
-    engine.set_sprites.push(vec![20, 21]);
-    engine.create(
-        &ParticleOptions::simple(ParticleType::Flame),
-        [1.0, 65.0, 1.0],
-        [0.0; 3],
-    );
-    assert_eq!(engine.pending.len(), 1);
-    let p = engine.pending[0].ordinary().unwrap();
-    assert!(
-        p.controller.is_some(),
-        "the pack's particle, not vanilla's flame"
-    );
-    assert_eq!((p.lifetime, p.size), (33, 0.75));
-    assert!(matches!(p.sprite, Sprite::Index(20)));
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn block_and_biome_tags_pick_where_an_emitter_runs() {
-    let blocks = blocks();
-    let root = pack(&[
-        (
-            "assets/test/polytone/custom_particles/spark.json",
-            serde_json::json!({"has_physics": false}),
-        ),
-        (
-            "assets/test/polytone/block_modifiers/shiny.json",
-            serde_json::json!({
-                "targets": ["#test:shiny"],
-                "particle_emitters": [{
-                    "particle": "test:spark", "chance": "1", "biomes": "#test:warm",
-                    "spawn_location": "lower_corner", "y": "1"
-                }]
-            }),
-        ),
-        (
-            "data/test/tags/block/shiny.json",
-            serde_json::json!({"values": ["minecraft:torch"]}),
-        ),
-        (
-            "data/test/tags/worldgen/biome/warm.json",
-            serde_json::json!({"values": ["#test:hot", "minecraft:plains"]}),
-        ),
-        (
-            "data/test/tags/worldgen/biome/hot.json",
-            serde_json::json!({"values": ["minecraft:desert"]}),
-        ),
-    ]);
-    let scene = scene(blocks);
-    let level = ParticleLevel {
-        world: &scene.world,
-        facts: &scene.facts,
-        collision: &scene.collision,
-        player: None,
-        cached_chunk: std::cell::Cell::new(None),
-    };
-    let mut engine = engine(Registry::read(
-        &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
-        Default::default(),
-        blocks,
-    ));
-    // The test chunk's biome is the table's first: a cold one first, then a warm one.
-    let first = |name: &str| {
-        Arc::new(crate::biome::Biomes::from_jsons(&[(
-            name,
-            serde_json::json!({}),
-        )]))
-    };
-    let registry = engine.polytone.clone().unwrap();
-    registry.set_biomes(&first("minecraft:snowy_plains"));
-    engine.polytone_animate(&level, [1, 64, 1]);
-    assert!(engine.pending.is_empty(), "outside #test:warm");
-    // `#test:warm` holds the desert through the nested `#test:hot`.
-    registry.set_biomes(&first("minecraft:desert"));
-    engine.polytone_animate(&level, [1, 64, 1]);
-    assert_eq!(engine.pending.len(), 1);
-    assert_eq!(
-        engine.pending[0].ordinary().unwrap().position,
-        [1.0, 65.0, 1.0]
-    );
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_filtered_modifier_changes_only_the_blocks_and_items_it_names() {
-    let root = pack(&[
-        (
-            "assets/minecraft/polytone/particle_modifiers/block.json",
-            serde_json::json!({"size": "3", "filter": {"block": ["stone", "minecraft:granite"]}}),
-        ),
-        (
-            "assets/minecraft/polytone/particle_modifiers/item.json",
-            serde_json::json!({"life": "50", "filter": {"item": "minecraft:apple"}}),
-        ),
-    ]);
-    let registry = Registry::read(
-        &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
-        Default::default(),
-        blocks(),
-    );
-    let run = |id: &str, source: Option<&str>| {
-        let mut p = Particle::blank(ParticleType::Block, [0.0; 3]);
-        p.size = 0.1;
-        p.lifetime = 10;
-        modify(&registry, id, source, &mut p);
-        (p.size, p.lifetime)
-    };
-    assert_eq!(run("minecraft:block", Some("minecraft:stone")), (0.3, 10));
-    assert_eq!(run("minecraft:block", Some("minecraft:granite")), (0.3, 10));
-    assert_eq!(run("minecraft:block", Some("minecraft:dirt")), (0.1, 10));
-    // A particle that carries no block (the filter can't pass).
-    assert_eq!(run("minecraft:block", None), (0.1, 10));
-    assert_eq!(run("minecraft:item", Some("minecraft:apple")), (0.1, 50));
-    assert_eq!(run("minecraft:item", Some("minecraft:bread")), (0.1, 10));
     std::fs::remove_dir_all(root).unwrap();
 }
