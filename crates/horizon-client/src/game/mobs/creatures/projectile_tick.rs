@@ -1,5 +1,5 @@
-//! Projectile spawning, arrow pickup, pickable hitboxes, and per-tick projectile stepping.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Projectile spawning, arrow pickup, pickable hitboxes, and per-tick projectile stepping.
 
 impl Game<'_> {
     /// Adds a projectile, giving it an id from the entity counter
@@ -84,7 +84,7 @@ impl Game<'_> {
         let creative = self.creative;
         let mut projectiles = self.creatures.projectiles.lift();
         #[cfg(test)]
-        super::super::entity::taken_pass_tests::after_take(self);
+        super::entity::taken_pass_tests::after_take(self);
         let mut picked = Vec::new();
         projectiles.retain(|shot| {
             let Some(a) = shot.arrow.as_ref().filter(|a| !a.removed) else {
@@ -123,8 +123,8 @@ impl Game<'_> {
         );
         for shot in picked {
             self.add_pickup(
-                super::super::pickups::Taken::Arrow(Box::new(shot)),
-                super::super::pickups::Collector::Player,
+                super::pickups::Taken::Arrow(Box::new(shot)),
+                super::pickups::Collector::Player,
             );
         }
     }
@@ -379,7 +379,7 @@ impl Game<'_> {
                 let w = self.mob_world_base_without_teams(&[]);
                 let rain = self.arrow_rain();
                 let leaves = |p: &Projectile, from: Vec3| {
-                    let owner = super::super::nether_portal::pearl_owner(p);
+                    let owner = super::nether_portal::pearl_owner(p);
                     let sections = &mut portal_sections.borrow_mut();
                     if answer != Some(false) {
                         met.set(self.portal_in_flight(p, from, p.position, owner, sections));
@@ -409,7 +409,7 @@ impl Game<'_> {
                     // A player's arrows, snowballs and eggs meet every player; a
                     // guest's flies from that guest (Projectile.getOwner), not
                     // from the host, until it has left them.
-                    let pvp = !mob_shot && super::super::lan_pvp::meets_players(&p.kind);
+                    let pvp = !mob_shot && super::lan_pvp::meets_players(&p.kind);
                     let shooter = p
                         .guest
                         .filter(|_| pvp)
@@ -537,7 +537,7 @@ impl Game<'_> {
                         (p.position, event)
                     }));
                     // AbstractHurtingProjectile.tick ends with createParticleTrail.
-                    if super::super::remote_projectiles::has_smoke_trail(&p.kind) {
+                    if super::remote_projectiles::has_smoke_trail(&p.kind) {
                         trails.push(p.position);
                     }
                     collect_pearl_bubble_tops(&w, p, keep, hit, &mut bubble_tops);
@@ -567,7 +567,7 @@ impl Game<'_> {
                         // sound) nor runs `onHit`; it only turns back once.
                         let first = p.last_deflected_by != Some(id);
                         if first {
-                            super::super::wind::reverse(p);
+                            super::wind::reverse(p);
                             p.last_deflected_by = Some(id);
                         }
                         if p.arrow.is_some() {
@@ -590,10 +590,7 @@ impl Game<'_> {
                         return;
                     }
                     // AbstractWindCharge.tick: out of the world's top it bursts.
-                    if wind
-                        && keep
-                        && super::super::wind::above_the_top(self.world.shape, p.position.y)
-                    {
+                    if wind && keep && super::wind::above_the_top(self.world.shape, p.position.y) {
                         hits.push((
                             p.clone(),
                             Hit::Block {
@@ -647,7 +644,7 @@ impl Game<'_> {
                             redirectable_projectile_indices(&projectiles, &redirectable_types);
                     }
                     // One the mod moved, turned or discarded is done for this tick.
-                    let target = super::super::commands::Target::Projectile(current_id);
+                    let target = super::commands::Target::Projectile(current_id);
                     let here = projectiles.iter().position(|p| {
                         p.id == current_id
                             && (p.position, p.velocity) == flown
@@ -679,7 +676,7 @@ impl Game<'_> {
             if let Some((j, (owner, owner_uuid, guest))) = redirect {
                 let look = self.owner_look(owner, guest);
                 projectiles.update(j, |wind| {
-                    super::super::deflect::aim_deflect(wind, look, owner, owner_uuid, guest);
+                    super::deflect::aim_deflect(wind, look, owner, owner_uuid, guest);
                 });
             }
             keep_flags[i] = keep_flags[i]
@@ -1105,7 +1102,7 @@ pub(super) fn pickable_projectile_hitboxes_with_tags_into(
             .iter()
             .map(|&j| (j, &projectiles[j]))
             .filter(|(j, q)| {
-                *j != skip && alive[*j] && super::super::deflect::redirectable_in(q, redirectable)
+                *j != skip && alive[*j] && super::deflect::redirectable_in(q, redirectable)
             })
             .map(|(j, q)| (Who::Mob(PICKABLE_PROJECTILE_IDS + j as u32), q.aabb())),
     );

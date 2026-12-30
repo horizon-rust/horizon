@@ -1,5 +1,5 @@
-//! Per-guest chunk view tracking, pacing, batch encoding, biome resends, and block-change broadcasts.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Per-guest chunk view tracking, pacing, batch encoding, biome resends, and block-change broadcasts.
 
 /// User-space outbound backlog at which chunk batches pause completely.
 pub(super) const CHUNK_BACKPRESSURE_BYTES: usize = 256 << 10;
@@ -46,7 +46,7 @@ pub(super) fn chunk_excess_pings(g: &Guest) -> u64 {
 }
 
 pub(super) fn chunk_is_throttled(g: &Guest) -> bool {
-    g.address != super::super::conn::MEMORY_ADDRESS
+    g.address != super::conn::MEMORY_ADDRESS
         && (g.sender.pending.load(std::sync::atomic::Ordering::Relaxed) >= CHUNK_THROTTLE_BYTES
             || chunk_excess_pings(g) >= CHUNK_THROTTLE_PINGS)
 }
@@ -55,7 +55,7 @@ pub(super) fn chunk_is_throttled(g: &Guest) -> bool {
 /// (user-space queue depth or end-to-end unanswered ping backlog above the link's RTT floor)
 /// should pause sending another batch. Memory connections are never throttled.
 pub(in crate::lan) fn chunk_pacing_cap(g: &Guest) -> Option<usize> {
-    if g.address == super::super::conn::MEMORY_ADDRESS {
+    if g.address == super::conn::MEMORY_ADDRESS {
         return Some(usize::MAX);
     }
     let pending = g.sender.pending.load(std::sync::atomic::Ordering::Relaxed);
@@ -224,8 +224,8 @@ impl Hub {
         });
     }
     /// The distances in force here, as a player is told them.
-    pub(super) fn distances(&self) -> super::super::guest::Distances {
-        super::super::guest::Distances {
+    pub(super) fn distances(&self) -> super::guest::Distances {
+        super::guest::Distances {
             view: self.config.view_distance,
             radius: self.chunk_radius(),
             simulation: self.config.simulation_distance,
@@ -271,7 +271,7 @@ impl Hub {
     }
     /// The areas of this level the players are sent: each placed (or held) player's view, and the
     /// areas of those looking at it from another level.
-    pub(super) fn level_areas(&self) -> Vec<super::super::chunk_cache::Area> {
+    pub(super) fn level_areas(&self) -> Vec<super::chunk_cache::Area> {
         let dimension = &self.config.dimension;
         let mut areas = Vec::new();
         for (i, g) in self.guests.iter().enumerate() {
@@ -292,7 +292,7 @@ impl Hub {
     /// Tell the chunk encoder which columns two or more players are sent: what is sent there may
     /// be sent again, and nothing else is kept. Once a tick.
     pub(in crate::lan) fn update_retention(&mut self) {
-        use super::super::chunk_cache::{Gate, Policy};
+        use super::chunk_cache::{Gate, Policy};
         let policy = Policy::get();
         if policy.legacy || policy.gate != Gate::Overlap {
             self.encoder.set_retain_wire(self.guests.len() > 1);
@@ -303,7 +303,7 @@ impl Hub {
         }
         self.views_checked = self.ticks;
         let mut areas = self.level_areas();
-        let zones = super::super::chunk_cache::overlap_zones(&mut areas);
+        let zones = super::chunk_cache::overlap_zones(&mut areas);
         // The players behind the zones size the caches' budget (a crowd's overlap is every pair
         // of it, so the count is made once the zones are many, from the areas).
         let sharing = if zones.is_empty() {
@@ -311,30 +311,28 @@ impl Hub {
         } else if areas.len() > 256 {
             areas.len()
         } else {
-            super::super::chunk_cache::overlapping_players(&areas)
+            super::chunk_cache::overlapping_players(&areas)
         };
-        super::super::chunk_cache::set_overlapping(sharing);
+        super::chunk_cache::set_overlapping(sharing);
         self.encoder.set_zones(zones);
     }
     /// Once a tick: age the chunk caches, and now and then record how they and the players'
     /// views stand (`HORIZON_CHUNK_STATS`).
     pub(super) fn maintain_chunk_caches(&mut self) {
         self.encoder.maintain();
-        super::super::conn::sweep_shared_frames();
-        if super::super::chunk_cache::Policy::get().stats_every != 0
-            && self.ticks.is_multiple_of(20)
-        {
-            let stats = super::super::chunk_cache::stats();
+        super::conn::sweep_shared_frames();
+        if super::chunk_cache::Policy::get().stats_every != 0 && self.ticks.is_multiple_of(20) {
+            let stats = super::chunk_cache::stats();
             let areas = self.level_areas();
             stats.guests.store(self.guests.len(), Ordering::Relaxed);
             stats.guests_overlapping.store(
-                super::super::chunk_cache::overlapping_players(&areas),
+                super::chunk_cache::overlapping_players(&areas),
                 Ordering::Relaxed,
             );
             let queued: usize = self.guests.iter().map(|g| g.sender.queued().1).sum();
             stats.queued_bytes.store(queued, Ordering::Relaxed);
             stats.peak_queued_bytes.fetch_max(queued, Ordering::Relaxed);
-            super::super::chunk_cache::log_if_due();
+            super::chunk_cache::log_if_due();
         }
     }
     /// Where the far ring reads the level in place from: its saves, before each of its ticks.
@@ -441,7 +439,7 @@ impl Hub {
                                 },
                             )),
                             Some(rules) => match self.protected_ready(rules, world, &protos, at)? {
-                                super::super::terrain_view::Ready::Ordinary => {
+                                super::terrain_view::Ready::Ordinary => {
                                     Some((idx, Body::Level(columns.add(chunk))))
                                 }
                                 ready => self
@@ -510,7 +508,7 @@ impl Hub {
         let mut encoded = self
             .encoder
             .bodies_sending(chunks, world, &protos, shared, returning);
-        super::super::chunk_cache::stats()
+        super::chunk_cache::stats()
             .body_ns
             .fetch_add(encoding.elapsed().as_nanos() as u64, Ordering::Relaxed);
         // Before the sections' bytes are dropped: the hash lists their block entity blocks.
@@ -525,7 +523,7 @@ impl Hub {
             })
             .collect();
         self.encoder.clear_batch_wire(chunks);
-        super::super::chunk_cache::stats()
+        super::chunk_cache::stats()
             .bodies
             .fetch_add(chunks.len() as u64, Ordering::Relaxed);
         for (i, taken, far, batch) in batches {
@@ -551,37 +549,33 @@ impl Hub {
                 }
                 let size = batch.len();
                 // The single-player window shares the sections it is sent (handoff.rs).
-                let memory = g.address == super::super::conn::MEMORY_ADDRESS;
+                let memory = g.address == super::conn::MEMORY_ADDRESS;
                 if size > 0 {
                     g.batch_quota -= size as f32;
                     g.send(&C::ChunkBatchStart(horizon_protocol::packets::Empty));
                     g.sender
                         .send_many(batch.into_iter().flat_map(|(tag, body)| {
-                            tag.map(super::super::Body::Owned)
-                                .into_iter()
-                                .chain([match body {
-                                    Body::Level(j) => {
-                                        if memory && !protected {
-                                            super::super::handoff::offer(chunks[j]);
-                                        }
-                                        match &mut encoded[j] {
-                                            super::super::Body::Owned(body) => {
-                                                super::super::Body::Owned(std::mem::take(body))
-                                            }
-                                            super::super::Body::Shared(body) => {
-                                                super::super::Body::Shared(Arc::clone(body))
-                                            }
-                                            super::super::Body::FromMod(body) => {
-                                                super::super::Body::FromMod(std::mem::take(body))
-                                            }
-                                            super::super::Body::Run(run) => {
-                                                super::super::Body::Run(run.clone())
-                                            }
-                                        }
+                            tag.map(super::Body::Owned).into_iter().chain([match body {
+                                Body::Level(j) => {
+                                    if memory && !protected {
+                                        super::handoff::offer(chunks[j]);
                                     }
-                                    Body::Reference(_, _, body) => super::super::Body::Owned(body),
-                                    Body::Saved(body) => super::super::Body::Shared(body),
-                                }])
+                                    match &mut encoded[j] {
+                                        super::Body::Owned(body) => {
+                                            super::Body::Owned(std::mem::take(body))
+                                        }
+                                        super::Body::Shared(body) => {
+                                            super::Body::Shared(Arc::clone(body))
+                                        }
+                                        super::Body::FromMod(body) => {
+                                            super::Body::FromMod(std::mem::take(body))
+                                        }
+                                        super::Body::Run(run) => super::Body::Run(run.clone()),
+                                    }
+                                }
+                                Body::Reference(_, _, body) => super::Body::Owned(body),
+                                Body::Saved(body) => super::Body::Shared(body),
+                            }])
                         }));
                     g.send(&C::ChunkBatchFinished(play::ChunkBatchFinished {
                         size: size as i32,
@@ -620,10 +614,7 @@ impl Hub {
                     }
                 }
                 if self.singleplayer_owner == Some(g.uuid) {
-                    super::super::handoff::sent(
-                        g.dimension,
-                        near_keys.clone().chain(far_keys.clone()),
-                    );
+                    super::handoff::sent(g.dimension, near_keys.clone().chain(far_keys.clone()));
                 }
                 g.sent_chunks.extend(near_keys.chain(far_keys));
                 g.far_cursor -= far.partition_point(|&idx| idx < g.far_cursor);
@@ -665,7 +656,7 @@ impl Hub {
                 }
                 None => g.first_batch_sent,
             };
-            if jumped && g.address != super::super::conn::MEMORY_ADDRESS {
+            if jumped && g.address != super::conn::MEMORY_ADDRESS {
                 g.max_unacknowledged = g.max_unacknowledged.min(1);
                 g.chunks_per_tick = g.chunks_per_tick.min(CHUNK_INITIAL_PER_TICK);
                 g.batch_quota = g.batch_quota.min(CHUNK_INITIAL_PER_TICK);
@@ -687,7 +678,7 @@ impl Hub {
             for (x, z) in forget {
                 g.sent_chunks.remove(&(x, z));
                 g.far_sent_chunks.remove(&(x, z));
-                super::super::chunk_watch::unwatch(&mut self.chunk_watches, g, (x, z));
+                super::chunk_watch::unwatch(&mut self.chunk_watches, g, (x, z));
                 g.send(&C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [x, z] }));
             }
             g.referenced.retain(|key, _| g.sent_chunks.contains(key));
@@ -745,7 +736,7 @@ impl Hub {
         let budget = self.guests.update(i, |g| {
             let most = if spare {
                 HORIZON_MAX_CHUNKS_PER_TICK
-            } else if g.address == super::super::conn::MEMORY_ADDRESS {
+            } else if g.address == super::conn::MEMORY_ADDRESS {
                 MEMORY_CHUNKS_PER_TICK
             } else {
                 MAX_CHUNKS_PER_TICK
@@ -753,7 +744,7 @@ impl Hub {
             // The first ticks after a placement send no chunks, keeping the packet order a
             // vanilla client is compared against. A Horizon client over a socket needs none of
             // that; the memory connection's one full batch waits for more columns to be ready.
-            let holds = !g.is_horizon() || g.address == super::super::conn::MEMORY_ADDRESS;
+            let holds = !g.is_horizon() || g.address == super::conn::MEMORY_ADDRESS;
             if holds && self.ticks <= g.placed_at + 1 || g.unacknowledged >= g.max_unacknowledged {
                 return None;
             }
@@ -768,7 +759,7 @@ impl Hub {
         let g = &self.guests[i];
         // The integrated server's own player, still on the loading screen.
         // LAN guests and a client that has loaded keep the quota above.
-        let burst = g.address == super::super::conn::MEMORY_ADDRESS && !g.loaded;
+        let burst = g.address == super::conn::MEMORY_ADDRESS && !g.loaded;
         let near_take = if burst { g.chunk_queue.len() } else { budget };
         // ChunkStatus.LIGHT needs its neighbours at INITIALIZE_LIGHT: a
         // column whose light layers would leave one out waits for it.
@@ -784,7 +775,7 @@ impl Hub {
         };
         let rules = self.terrain_rules(g.conn);
         let protos = |x, z| streaming.and_then(|s| s.proto_sections(x, z));
-        let encode = super::super::terrain_view::EncodeContext {
+        let encode = super::terrain_view::EncodeContext {
             dimension: &self.config.dimension,
             encoder: &self.encoder,
             world,
@@ -828,7 +819,7 @@ impl Hub {
             // The columns not sent yet that the next batches need are looked for, unless the view
             // filled this one.
             let window = ring.window(if near.len() < budget { budget } else { 0 });
-            let looks = super::super::far::LOOKS.max(2 * window);
+            let looks = super::far::LOOKS.max(2 * window);
             let mut pending = 0;
             // Walk from the first waiting column, including reads that could not join
             // the full queue. Reserve half the scan for advancing past stalled reads.
@@ -881,9 +872,9 @@ impl Hub {
                     } else {
                         ring.saved(x, z)
                     } {
-                        super::super::far::Saved::Body(body) => Column::Saved(body),
-                        super::super::far::Saved::Missing => continue,
-                        super::super::far::Saved::Waiting => {
+                        super::far::Saved::Body(body) => Column::Saved(body),
+                        super::far::Saved::Missing => continue,
+                        super::far::Saved::Waiting => {
                             if len > looks || window > 0 {
                                 retry.get_or_insert(idx);
                             }
@@ -943,8 +934,7 @@ impl Hub {
             .simulation_iter()
             .filter(|g| self.watches(g))
             .collect();
-        let bodies =
-            super::super::biome_resend::bodies(watching.iter().map(|g| &g.sent_chunks), &data);
+        let bodies = super::biome_resend::bodies(watching.iter().map(|g| &g.sent_chunks), &data);
         for (g, body) in watching.into_iter().zip(bodies) {
             if let Some(body) = body {
                 g.send_chunks_biomes_body(body);

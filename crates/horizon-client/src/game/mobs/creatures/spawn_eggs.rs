@@ -1,5 +1,5 @@
-//! Spawn egg usage, offspring creation, and bucket/egg entity data application.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Spawn egg usage, offspring creation, and bucket/egg entity data application.
 
 impl Game<'_> {
     /// `Mob.checkAndHandleImportantInteractions` with a spawn egg of mob
@@ -153,7 +153,7 @@ impl Game<'_> {
         true
     }
     /// `SpawnEggItem.use`: the SOURCE_ONLY ray must hit a liquid block.
-    pub(in crate::game) fn spawn_egg_fluid_hit(&self) -> Option<super::super::Hit> {
+    pub(in crate::game) fn spawn_egg_fluid_hit(&self) -> Option<super::Hit> {
         let hit = self.bucket_hit()?;
         matches!(
             &*self.block_name(hit.pos),
@@ -170,7 +170,7 @@ impl Game<'_> {
     }
     /// `SpawnEggItem.useOn` for a block, or `use` for a fluid source.
     pub(super) fn use_spawn_egg(&mut self, stack: &ItemStack) -> Result<bool> {
-        let fluid = matches!(self.guest_use, Some(super::super::GuestUse::Item(_)));
+        let fluid = matches!(self.guest_use, Some(super::GuestUse::Item(_)));
         let Some(hit) = (if fluid {
             self.spawn_egg_fluid_hit()
         } else {
@@ -327,6 +327,6 @@ impl Game<'_> {
             None => own,
         };
         // Nothing to report: the mob's own compound always loads back.
-        let _ = self.apply_entity_nbt(super::super::commands::Target::Mob(id), tag);
+        let _ = self.apply_entity_nbt(super::commands::Target::Mob(id), tag);
     }
 }

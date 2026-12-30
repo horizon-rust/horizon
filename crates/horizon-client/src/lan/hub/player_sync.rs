@@ -1,5 +1,5 @@
-//! Entity/player tracking, metadata/equipment encoding, particles, and per-tick player state synchronization.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Entity/player tracking, metadata/equipment encoding, particles, and per-tick player state synchronization.
 
 /// `LivingEntity.DATA_ARROW_COUNT_ID` (12) and `DATA_STINGER_COUNT_ID` (13):
 /// the counts of what is stuck in a player or a mob, 0 by default. `meta`
@@ -638,7 +638,7 @@ impl Hub {
                 g.health,
             );
             if let Some(m) = g.motion.as_ref() {
-                super::super::attributes::syncable_into(&m.attributes, &mut state.attributes);
+                super::attributes::syncable_into(&m.attributes, &mut state.attributes);
             } else {
                 state.attributes.clear();
             }
@@ -748,7 +748,7 @@ impl Hub {
         const MOB_BACKPRESSURE_LOW_PINGS: u64 = 15;
         const MOB_BACKPRESSURE_HIGH_PINGS: u64 = 40;
         let any_congested = self.guests.iter().filter(|g| here(g)).any(|g| {
-            g.address != super::super::conn::MEMORY_ADDRESS
+            g.address != super::conn::MEMORY_ADDRESS
                 && (g.sender.pending.load(std::sync::atomic::Ordering::Relaxed)
                     >= MOB_BACKPRESSURE_LOW_BYTES
                     || g.record
@@ -778,7 +778,7 @@ impl Hub {
                 let lag = g.record.as_deref().map_or(0, |r| r.unanswered());
                 let severe =
                     pending >= MOB_BACKPRESSURE_HIGH_BYTES || lag >= MOB_BACKPRESSURE_HIGH_PINGS;
-                (g.address != super::super::conn::MEMORY_ADDRESS
+                (g.address != super::conn::MEMORY_ADDRESS
                     && (pending >= MOB_BACKPRESSURE_LOW_BYTES || lag >= MOB_BACKPRESSURE_LOW_PINGS))
                     .then_some((mobs, severe))
             });
@@ -790,13 +790,13 @@ impl Hub {
             }
             g.sender.send_many(out.drain(..));
             let gone = gone_rows.next().expect("one output per visible guest");
-            let slack = super::super::prediction::slack(std::array::from_fn(|i| {
+            let slack = super::prediction::slack(std::array::from_fn(|i| {
                 g.position[i] - g.previous_position[i]
             }));
             for at in gone.drain(..) {
                 let block = at.map(|v| v.floor() as i32);
                 if let Some(record) = g.record.as_deref_mut()
-                    && super::super::prediction::near(g.position, block, slack)
+                    && super::prediction::near(g.position, block, slack)
                 {
                     record.entity_gone(ticks);
                 }
@@ -925,7 +925,7 @@ impl Hub {
         // after the entity tick that created them.
         self.guests.update(i, |g| {
             if let Some(m) = g.motion.as_mut() {
-                let values = super::super::attributes::take_dirty(&mut m.attributes);
+                let values = super::attributes::take_dirty(&mut m.attributes);
                 if !values.is_empty() {
                     g.send(&C::UpdateAttributes(play::UpdateAttributes {
                         id: g.entity_id,

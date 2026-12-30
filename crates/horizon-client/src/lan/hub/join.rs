@@ -1,5 +1,5 @@
-//! Guest admission, initial placement, effects, commands, teleports, time sync, and advancement/resource reloads.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Guest admission, initial placement, effects, commands, teleports, time sync, and advancement/resource reloads.
 
 pub(super) fn initial_recipe_book_packets(
     sync: &SyncData,
@@ -46,7 +46,7 @@ impl Hub {
                 g.held
                     && !g.placed
                     && g.left_reason.is_empty()
-                    && super::super::arrivals::held_too_long(g.held_since, self.ticks, max_hold)
+                    && super::arrivals::held_too_long(g.held_since, self.ticks, max_hold)
             })
             .map(|g| g.conn)
             .collect();
@@ -71,7 +71,7 @@ impl Hub {
                     "{} died while frozen for a hand-over: the hand-over is over",
                     g.name,
                 )));
-            } else if super::super::arrivals::frozen_too_long(h.since, self.ticks, max) {
+            } else if super::arrivals::frozen_too_long(h.since, self.ticks, max) {
                 g.handover = None;
                 events.push(HostEvent::Warn(format!(
                     "{} was frozen for a hand-over for {max} ticks and nothing finished it: let go",
@@ -82,7 +82,7 @@ impl Hub {
     }
     // ---- joining -------------------------------------------------------
 
-    pub(super) fn admit(&mut self, j: super::super::Joined, ctx: &mut TickCtx) -> u32 {
+    pub(super) fn admit(&mut self, j: super::Joined, ctx: &mut TickCtx) -> u32 {
         // The game's ids are taken by incrementing first: the current value
         // is the last id in use (the host's own, right after opening to LAN).
         *ctx.next_entity += 1;
@@ -188,8 +188,8 @@ impl Hub {
         // OnDatapackSyncEvent.sendRecipes: the recipes the native mods asked
         // for, to a Horizon client only.
         if g.brand == "horizon" {
-            super::super::recipes::send_content(g);
-            super::super::recipes::advertise_viewer_channels(g);
+            super::recipes::send_content(g);
+            super::recipes::advertise_viewer_channels(g);
         }
         // PlayerList.sendPlayerPermissionLevel, then the recipe book. A deferred tree follows once
         // the player is placed: the game asks the permission nodes with the player there and
@@ -234,7 +234,7 @@ impl Hub {
             g.center_sent = Some((cx, cz));
             g.placed_at = self.ticks;
             g.level_entered = self.ticks;
-            g.loading_exempt_until = self.ticks + super::super::guest::LOADING_GRACE;
+            g.loading_exempt_until = self.ticks + super::guest::LOADING_GRACE;
             g.last_reported = (g.position, [g.yaw, g.pitch]);
         });
         self.send_active_effects(i);
@@ -322,7 +322,7 @@ impl Hub {
             g.placed = true;
             g.placed_at = self.ticks;
             g.level_entered = self.ticks;
-            g.loading_exempt_until = self.ticks + super::super::guest::LOADING_GRACE;
+            g.loading_exempt_until = self.ticks + super::guest::LOADING_GRACE;
             g.last_reported = (g.position, [g.yaw, g.pitch]);
         });
         self.publish_guest(&self.guests[i]);
@@ -367,7 +367,7 @@ impl Hub {
     /// server has it: the position to confirm again and the inventory.
     pub fn confirm_arrival(&mut self, uuid: u128, id: u128) -> Result<bool, &'static str> {
         if self.transfers.as_ref().is_some_and(|t| t.stopping) {
-            return Err(super::super::arrivals::STOPPING);
+            return Err(super::arrivals::STOPPING);
         }
         let i = self.imported_arrival(uuid, id)?;
         let announce = self.guests[i].arrival_announce;
@@ -584,16 +584,16 @@ impl Hub {
         match &self.sync.commands {
             Some(tree) => {
                 let dedicated = !self.config.integrated;
-                let mut extra = super::super::commands::with_session_tools(&self.mod_commands.0);
+                let mut extra = super::commands::with_session_tools(&self.mod_commands.0);
                 if let Some(sink) = self.provenance() {
-                    super::super::commands::with_provenance_tools(
+                    super::commands::with_provenance_tools(
                         &mut extra,
                         sink.alert_level().max(1),
                         self.quarantine_enabled(),
                     );
                 }
                 if let Some(level) = self.anticheat_command_level() {
-                    super::super::commands::with_anticheat_tools(&mut extra, level);
+                    super::commands::with_anticheat_tools(&mut extra, level);
                 }
                 tree.packet_with_features(
                     permission,
@@ -634,7 +634,7 @@ impl Hub {
             g.above_ground_ticks = 0;
             g.client_is_floating = false;
             g.hover_excused = false;
-            g.unsent_exempt_until = ticks + super::super::guest::ARRIVAL_GRACE;
+            g.unsent_exempt_until = ticks + super::guest::ARRIVAL_GRACE;
         });
     }
     /// `ServerGamePacketListenerImpl.teleport` alone (a refused or too fast
@@ -729,9 +729,7 @@ impl Hub {
                 [Holder::Level, Holder::Player(g.uuid)],
             );
         }
-        g.send(&C::InitializeBorder(super::super::border::initialize(
-            ctx.border,
-        )));
+        g.send(&C::InitializeBorder(super::border::initialize(ctx.border)));
         // A mod's time and weather for the player (`Player#setPlayerTime`, `setPlayerWeather`)
         // are theirs here too, as the level's updates leave them out.
         g.send(&self.time_packet_for(ctx.world, ctx.clock_rate, g.time_override));
@@ -972,7 +970,7 @@ impl Hub {
             }
             self.guests[i].send(&raw(ids::UPDATE_RECIPES, sync.recipes.clone()));
             if self.guests[i].brand == "horizon" {
-                super::super::recipes::send_content(&self.guests[i]);
+                super::recipes::send_content(&self.guests[i]);
             }
             if let Some(state) = owners.state(&mut self.guests, i) {
                 let packets = initial_recipe_book_packets(&sync, state.book);
@@ -1005,7 +1003,7 @@ impl Hub {
     pub fn grant_native_tick(
         &mut self,
         task: &TickGrants,
-        grant: &super::super::advancements::CriterionGrant,
+        grant: &super::advancements::CriterionGrant,
         owners: &mut AdvancementOwners<'_>,
     ) -> Option<bool> {
         let i = self.advancement_task_guest(task)?;
@@ -1018,7 +1016,7 @@ impl Hub {
     pub fn reward_native_tick(
         &mut self,
         task: &TickGrants,
-        grant: &super::super::advancements::CriterionGrant,
+        grant: &super::advancements::CriterionGrant,
         owners: &mut AdvancementOwners<'_>,
     ) {
         let Some(i) = self.advancement_task_guest(task) else {
@@ -1040,7 +1038,7 @@ impl Hub {
     pub fn finish_native_first_tick(
         &mut self,
         task: &TickGrants,
-        fresh: &[super::super::advancements::CriterionGrant],
+        fresh: &[super::advancements::CriterionGrant],
         owners: &mut AdvancementOwners<'_>,
     ) {
         if !task.first_tick {

@@ -1,5 +1,5 @@
-//! Mob and projectile rendering geometry, skinning, culling, and flame/item billboards.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Mob and projectile rendering geometry, skinning, culling, and flame/item billboards.
 
 impl Game<'_> {
     /// A beam target's centre (half its height), interpolated.
@@ -707,12 +707,12 @@ impl Game<'_> {
             ];
             self.mark_object_motion(out.len(), a.id);
             if !self.mod_entity_pre(camera, out, || {
-                super::super::native_thing_draw::Thing::new(
+                super::native_thing_draw::Thing::new(
                     a.id,
                     a.entity_type(),
                     alpha as f32,
-                    super::super::entity_culling::at(a.previous),
-                    super::super::entity_culling::at(a.position),
+                    super::entity_culling::at(a.previous),
+                    super::entity_culling::at(a.position),
                 )
                 .turned(Some([a.previous_yaw, a.previous_pitch]), [a.yaw, a.pitch])
                 .aged(a.age as f32)
@@ -737,9 +737,7 @@ impl Game<'_> {
     ) {
         // ItemPickupParticle: a picked-up arrow flying to its collector.
         let taken = self.pickups.live.iter().filter_map(|p| match &p.taken {
-            super::super::pickups::Taken::Arrow(a) => {
-                Some((&**a, super::super::pickups::position(p, alpha)))
-            }
+            super::pickups::Taken::Arrow(a) => Some((&**a, super::pickups::position(p, alpha))),
             _ => None,
         });
         let draw = self.projectile_geometry(camera, alpha);
@@ -937,7 +935,7 @@ impl Game<'_> {
                 return;
             }
             // WitherSkullRenderer: the skull model facing its flight.
-            if let Some(dangerous) = super::super::wither::skull_kind(a) {
+            if let Some(dangerous) = super::wither::skull_kind(a) {
                 let model = &self.entity_models.wither_skull;
                 let tex = if dangerous {
                     "entity/wither/wither_invulnerable"
@@ -1008,7 +1006,7 @@ impl Game<'_> {
                 .map(|stack| self.drawn_stack(stack))
                 .or(looked.map(std::borrow::Cow::Owned));
             if let Some(stack) = drawn {
-                let owner = super::super::item_draw::owner_at(at, 0.0, a.kind.id());
+                let owner = super::item_draw::owner_at(at, 0.0, a.kind.id());
                 let state = self.resolve_drawn_item(
                     &stack,
                     DisplayContext::Ground,
@@ -1126,7 +1124,7 @@ pub(super) fn thrown_item_axes(
     yaw: f32,
     pitch: f32,
 ) -> (glam::Vec3, glam::Vec3) {
-    let orientation = super::super::camera_rotation(camera_type, yaw, pitch);
+    let orientation = super::camera_rotation(camera_type, yaw, pitch);
     (orientation * glam::Vec3::X, orientation * glam::Vec3::Y)
 }
 

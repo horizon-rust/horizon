@@ -1,5 +1,5 @@
-//! Respawn, dimension changes, level landing, and network item/enchantment helpers.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Respawn, dimension changes, level landing, and network item/enchantment helpers.
 
 impl Hub {
     pub fn item_name(&self, id: i32) -> Option<std::sync::Arc<str>> {
@@ -42,7 +42,7 @@ impl Hub {
     /// the dead body, lying down, wherever the player goes.
     pub fn respawned(&mut self, id: i32) {
         self.guests
-            .update_all(|g| super::super::viewed_levels::entities::forget_entity(g, id));
+            .update_all(|g| super::viewed_levels::entities::forget_entity(g, id));
     }
     /// A respawn point whose block is gone or blocked: the respawning player
     /// is sent NO_RESPAWN_BLOCK_AVAILABLE and says
@@ -102,7 +102,7 @@ impl Hub {
         }
         let id = self.guests.update(i, |g| {
             // The old player leaves its level with its chunks (ChunkMap.removeEntity).
-            super::super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
+            super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
             // A mod's weather and time for the player were the old level's (as `change_level`);
             // a respawn in the same level keeps them.
             if g.dimension != self.config.dimension {
@@ -118,7 +118,7 @@ impl Hub {
             g.claim_blocks = ghost_blocks::ClaimBlocks::entered(&g.dimension);
             // restartClientLoadTimerAfterRespawn: the client loads a whole new level before it
             // reports it loaded. A previous landing hold does not survive respawn.
-            g.load_timeout = super::super::guest::CLIENT_LOADED_TIMEOUT;
+            g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
             g.loading = true;
             g.landing = false;
             g.tp_held = false;
@@ -139,7 +139,7 @@ impl Hub {
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
             // Nor does it spin: the replay starts anew at the teleport that places it, without
             // the old player's launch or the old ticks still unplayed. Its backlog credit goes on.
-            super::super::prediction::LagCredit::park(g, self.ticks);
+            super::prediction::LagCredit::park(g, self.ticks);
             // ServerLevel.removePlayerImmediately: the dead player's
             // Entity.setRemoved (KILLED) stops its riding; the new player rides
             // nothing.
@@ -192,7 +192,7 @@ impl Hub {
                 g.level_entered = self.ticks;
                 g.credits_pending = false;
                 g.landing = false;
-                g.load_timeout = super::super::guest::CLIENT_LOADED_TIMEOUT;
+                g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
                 g.loading = true;
                 g.sent_health = None;
                 g.reset_sent_exhaustion();
@@ -206,8 +206,8 @@ impl Hub {
             }
             // The client's loading and chunk grace start with the Respawn,
             // not with a possibly long server-side spawn search.
-            g.loading_exempt_until = self.ticks + super::super::guest::LOADING_GRACE;
-            g.unsent_exempt_until = self.ticks + super::super::guest::ARRIVAL_GRACE;
+            g.loading_exempt_until = self.ticks + super::guest::LOADING_GRACE;
+            g.unsent_exempt_until = self.ticks + super::guest::ARRIVAL_GRACE;
             // ClientPacketListener.handleRespawn: neither KEEP_ATTRIBUTES nor
             // KEEP_NONE copies entity data. Compare against a fresh player,
             // not the last values published to the previous one (#17123).
@@ -399,7 +399,7 @@ impl Hub {
         let left = self.guests[i].dimension;
         self.guests.update(i, |g| {
             // Out of the old level with its chunks (ChunkMap.removeEntity).
-            super::super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
+            super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
             g.dimension = self.config.dimension.as_str().into();
             g.level_entered = self.ticks;
             g.credits_pending = false;
@@ -423,7 +423,7 @@ impl Hub {
             // Nor does it spin: the replay starts anew at the teleport that places it, without
             // the old player's launch or the old ticks still unplayed (the recorder's keyframe in
             // the new level has none). Its backlog credit goes on.
-            super::super::prediction::LagCredit::park(g, self.ticks);
+            super::prediction::LagCredit::park(g, self.ticks);
             g.yaw = yaw;
             if let Some(pitch) = pitch {
                 g.pitch = pitch;

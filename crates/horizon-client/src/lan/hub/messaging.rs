@@ -1,12 +1,12 @@
-//! Level weather/clock broadcasts, system/overlay/chat messages, player listing, and kicks/transfers.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Level weather/clock broadcasts, system/overlay/chat messages, player listing, and kicks/transfers.
 
 impl Hub {
     /// `PlayerList.broadcastAll(packet, dimension)`: the players in the level in place.
     pub fn broadcast_level(&self, packet: &C) {
         let mut body = None;
         for g in self.guests.simulation_iter().filter(|g| self.watches(g)) {
-            let body = body.get_or_insert_with(|| super::super::Body::shared(packet.encode()));
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
             g.sender.send_many([body.clone()]);
         }
     }
@@ -19,7 +19,7 @@ impl Hub {
             .simulation_iter()
             .filter(|g| self.watches(g) && g.weather_override.is_none())
         {
-            let body = body.get_or_insert_with(|| super::super::Body::shared(packet.encode()));
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
             g.sender.send_many([body.clone()]);
         }
     }
@@ -31,8 +31,7 @@ impl Hub {
         for g in self.guests.simulation_iter().filter(|g| self.watches(g)) {
             match g.time_override {
                 None => {
-                    let body =
-                        body.get_or_insert_with(|| super::super::Body::shared(packet.encode()));
+                    let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
                     g.sender.send_many([body.clone()]);
                 }
                 Some((_, true)) => g
@@ -103,8 +102,8 @@ impl Hub {
         hears: impl Fn(u32, u128, u8) -> bool,
     ) {
         let mut body = None;
-        let mut send = |sender: &super::super::PlayerSender| {
-            let body = body.get_or_insert_with(|| super::super::Body::shared(packet.encode()));
+        let mut send = |sender: &super::PlayerSender| {
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
             sender.send_many([body.clone()]);
         };
         self.guests
@@ -124,7 +123,7 @@ impl Hub {
             .simulation_iter()
             .filter(|g| g.placed && g.conn != conn && g.participates_online())
         {
-            let body = body.get_or_insert_with(|| super::super::Body::shared(packet.encode()));
+            let body = body.get_or_insert_with(|| super::Body::shared(packet.encode()));
             g.sender.send_many([body.clone()]);
         }
     }
@@ -146,7 +145,7 @@ impl Hub {
         &self,
         content: Tag,
         to: impl FnMut(&Guest) -> bool,
-        remote: impl FnMut(&super::super::RosterEntry) -> bool,
+        remote: impl FnMut(&super::RosterEntry) -> bool,
     ) {
         self.send_system(content, to, remote);
     }
@@ -207,9 +206,9 @@ impl Hub {
         &self,
         content: Tag,
         mut to: impl FnMut(&Guest) -> bool,
-        mut remote: impl FnMut(&super::super::RosterEntry) -> bool,
+        mut remote: impl FnMut(&super::RosterEntry) -> bool,
     ) {
-        let body = super::super::Body::shared(
+        let body = super::Body::shared(
             C::SystemChat(play::SystemChat {
                 content,
                 overlay: false,

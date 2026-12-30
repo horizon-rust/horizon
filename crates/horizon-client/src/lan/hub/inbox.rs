@@ -1,5 +1,5 @@
-//! Serverbound play packet draining, movement validation, anti-fly/solid-entity checks, and block acknowledgements.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Serverbound play packet draining, movement validation, anti-fly/solid-entity checks, and block acknowledgements.
 
 /// A packet Horizon sends as raw bytes (no fields worth a type).
 /// multiplayer.disconnect.invalid_player_movement.
@@ -487,7 +487,7 @@ impl Hub {
                         // Worker decoding can put a batch's start and finish on different
                         // frames. Keep the in-process owner at its own cap so waiting
                         // for a frame cannot throttle delivery to one column per tick.
-                        if g.address == super::super::conn::MEMORY_ADDRESS {
+                        if g.address == super::conn::MEMORY_ADDRESS {
                             g.chunks_per_tick = MEMORY_CHUNKS_PER_TICK;
                             if g.unacknowledged == 0 {
                                 g.batch_quota = 1.0;
@@ -1177,7 +1177,7 @@ impl Hub {
                 return;
             }
         };
-        let super::super::hub::move_collision::MoveCheck {
+        let super::hub::move_collision::MoveCheck {
             wrongly,
             refusal,
             stands,
@@ -1213,7 +1213,7 @@ impl Hub {
         let client_on_ground = flags & 1 != 0;
         let (mut flags, mut corrected, mut again) = (flags, false, false);
         if flags & 1 != 0 && self.anticheat.is_some() {
-            use super::super::anticheat::GroundRefusal;
+            use super::anticheat::GroundRefusal;
             match self.anticheat_ground(i, to, stands, ctx, events) {
                 Some(GroundRefusal::Dropped) => (flags, corrected) = (flags & !1, true),
                 Some(GroundRefusal::Again) => (flags, again) = (flags & !1, true),

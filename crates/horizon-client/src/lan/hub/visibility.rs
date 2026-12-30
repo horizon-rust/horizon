@@ -1,5 +1,5 @@
-//! Player display/tab names, vanish/hide visibility, profile refreshes, viewer entities, and far-player lookups.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Player display/tab names, vanish/hide visibility, profile refreshes, viewer entities, and far-player lookups.
 
 pub(super) fn string(s: &str) -> Tag {
     Tag::String(JavaString::from(s))
@@ -104,7 +104,7 @@ pub(super) fn listed_properties(
     logged_in: &[horizon_protocol::packets::login::Property],
     overrides: &[horizon_protocol::packets::login::Property],
     owner: bool,
-    profile: Option<&super::super::OwnerProfile>,
+    profile: Option<&super::OwnerProfile>,
 ) -> Vec<horizon_protocol::packets::login::Property> {
     type Property = horizon_protocol::packets::login::Property;
     let base: &[Property] = match profile {
@@ -212,7 +212,7 @@ impl Hub {
             .get(&uuid)
             .is_some_and(|node| node.name == "staff-tools.vanish.see")
     }
-    /// [`super::super::Shared::mark_joined`].
+    /// [`super::Shared::mark_joined`].
     pub fn mark_joined(&self, uuid: u128) {
         self.lan.shared.mark_joined(uuid);
     }
@@ -266,7 +266,7 @@ impl Hub {
     pub fn with_viewer_tracker<R>(
         &mut self,
         viewer: u128,
-        f: impl FnOnce(&mut super::super::entity::Tracker) -> R,
+        f: impl FnOnce(&mut super::entity::Tracker) -> R,
     ) -> Option<R> {
         self.guests
             .update_by_uuid(viewer, |g| g.placed, |g| f(&mut g.tracker))
@@ -456,7 +456,7 @@ impl Hub {
         self.guests.update(i, |g| {
             // The client drops its chunk cache on a Respawn: what it was sent is sent again
             // (`PlayerList.respawn` makes a new ServerPlayer with a new chunk sender).
-            super::super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
+            super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
             g.sent_chunks.clear();
             g.far_sent_chunks.clear();
             g.chunk_queue.clear();
@@ -610,29 +610,29 @@ impl Hub {
     }
     /// A player another hub holds (a resident region's, or the server's for a region's hub), as the shared roster
     /// last had them. None for one of this hub's, and with regions off.
-    pub fn far_player(&self, uuid: u128) -> Option<super::super::FarPlayer> {
+    pub fn far_player(&self, uuid: u128) -> Option<super::FarPlayer> {
         self.lan
             .shared
             .roster_far(|c| self.guest(c).is_some(), |e| e.uuid == uuid)
     }
     /// [`Self::far_player`] by entity id.
-    pub fn far_player_by_entity(&self, entity_id: u32) -> Option<super::super::FarPlayer> {
+    pub fn far_player_by_entity(&self, entity_id: u32) -> Option<super::FarPlayer> {
         self.lan
             .shared
             .roster_far(|c| self.guest(c).is_some(), |e| e.entity_id == entity_id)
     }
     /// [`Self::far_player`] by name, in any case.
-    pub fn far_player_named(&self, name: &str) -> Option<super::super::FarPlayer> {
+    pub fn far_player_named(&self, name: &str) -> Option<super::FarPlayer> {
         self.lan.shared.roster_far(
             |c| self.guest(c).is_some(),
             |e| e.name.eq_ignore_ascii_case(name),
         )
     }
     /// Every player the other hubs hold.
-    pub fn far_players(&self) -> Vec<super::super::FarPlayer> {
+    pub fn far_players(&self) -> Vec<super::FarPlayer> {
         self.lan.shared.roster_far_all(|c| self.guest(c).is_some())
     }
-    /// Visit `(entity_id, uuid)` of every player the other hubs hold without cloning [`super::super::FarPlayer`].
+    /// Visit `(entity_id, uuid)` of every player the other hubs hold without cloning [`super::FarPlayer`].
     pub fn for_each_far_player_id(&self, visit: impl FnMut(u32, u128)) {
         self.lan
             .shared
@@ -765,9 +765,9 @@ impl Hub {
         let (changed, now): (Vec<Entry>, u64) =
             shared.names_since(self.hub_number, self.names_seen, |names, since| {
                 let mut players: Vec<u128> = match since {
-                    super::super::NamesSince::Nothing => Vec::new(),
-                    super::super::NamesSince::Players(p) => p,
-                    super::super::NamesSince::All => names
+                    super::NamesSince::Nothing => Vec::new(),
+                    super::NamesSince::Players(p) => p,
+                    super::NamesSince::All => names
                         .nicknames
                         .keys()
                         .chain(names.list_names.keys())

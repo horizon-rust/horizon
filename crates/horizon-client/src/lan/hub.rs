@@ -48,65 +48,33 @@ mod chunk_refs;
 mod disguise;
 pub mod word_list;
 pub use word_list::SharedChatGuard;
-mod chunks;
 mod fake_kicks;
 pub(super) mod ghost_blocks;
 mod heard_packet;
-mod inbox;
 mod item_particles;
-mod join;
 mod joined;
-mod messaging;
 pub(super) mod mob_flow;
 mod move_collision;
 mod moves;
 pub mod passage_cross;
 mod pending_move;
-mod player_sync;
 mod raw_inbox;
-mod regions;
-mod respawn;
 mod selector_sync;
 mod spawn_info;
 mod tab_list;
 pub(super) mod terrain;
 mod vehicle_effects;
 mod view_center;
-mod visibility;
 use advancements::AdvancementOwners;
 use chat::yellow_names;
-use chunks::{
-    Body, CHUNK_INITIAL_PER_TICK, CHUNK_MAX_RATE_GROWTH, CHUNK_THROTTLE_BATCH,
-    HORIZON_MAX_CHUNKS_PER_TICK, MAX_CHUNKS_PER_TICK, MEMORY_CHUNKS_PER_TICK, chunk_is_throttled,
-    neighbours_ready, requeue_ring,
-};
-pub(super) use chunks::{chunk_pacing_cap, tracked};
-#[cfg(test)]
-use chunks::{neighbours_scanned, remove_batch, requeue};
 use heard_packet::HeardPacket;
-pub use inbox::no_blocks_in;
-pub(crate) use inbox::{INBOX_BYTES, INBOX_LIMIT};
-use inbox::{PLAYER_GRAVITY, invalid_movement, maximum_flying_ticks, wrap_degrees};
-#[cfg(test)]
-use inbox::{
-    blatant_moved_too_quickly, solid_entity_supports_feet, vanilla_solid_entity_supports_feet,
-};
 pub use pending_move::{
     Accepted, Hearing, MOVE_PACKET_BUDGET, MOVE_PACKET_QUEUE, MovePacket, PendingMove,
 };
-#[cfg(test)]
-use player_sync::{equipment_source, shoulder_changes};
-pub use player_sync::{guest_body, stuck_meta};
 use raw_inbox::{PacketDrain, yield_raw};
-pub use regions::AwayInbox;
-use regions::event_conn;
 pub(super) use tab_list::TabState;
 pub use vehicle_effects::VehicleEffect;
 pub use view_center::ViewCenterRefusal;
-#[cfg(test)]
-use visibility::listed_properties;
-pub use visibility::{MAX_LISTED_PROPERTIES, display_name};
-use visibility::{info_batches, string};
 pub mod game_event {
     pub const NO_RESPAWN_BLOCK_AVAILABLE: u8 = 0;
     pub const START_RAINING: u8 = 1;
@@ -2017,6 +1985,14 @@ pub(crate) fn stonecutter_table(
 ) -> Option<&std::sync::Arc<[crate::stations::Stonecutting]>> {
     (owner != Some(player)).then_some(&sync.stonecutting)
 }
+include!("hub/chunks.rs");
+include!("hub/inbox.rs");
+include!("hub/join.rs");
+include!("hub/messaging.rs");
+include!("hub/player_sync.rs");
+include!("hub/regions.rs");
+include!("hub/respawn.rs");
+include!("hub/visibility.rs");
 #[cfg(test)]
 #[path = "hub/tests/blatant_moved_too_quickly_tests.rs"]
 mod blatant_moved_too_quickly_tests;

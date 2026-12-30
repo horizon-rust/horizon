@@ -1,5 +1,5 @@
-//! Mob-vs-mob and mob-vs-player combat, armor wear, effects, elder curse, and grief rules.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Mob-vs-mob and mob-vs-player combat, armor wear, effects, elder curse, and grief rules.
 
 impl Game<'_> {
     /// `Mob.burnUndead` for a mob in daylight with an item on its sun
@@ -133,20 +133,20 @@ impl Game<'_> {
                 .mobs
                 .iter()
                 .find(|m| m.id == id)
-                .map(super::super::native_hooks::mob_kind)
+                .map(super::native_hooks::mob_kind)
                 .unwrap_or_default();
             let mut entries = vec![mod_api::ArmorHurt {
                 slot: EquipmentSlot::Body,
                 stack: body_snapshot,
-                damage: super::super::durability_damage(damage),
-                new_damage: super::super::durability_damage(damage),
+                damage: super::durability_damage(damage),
+                new_damage: super::durability_damage(damage),
             }];
             let mut cancel = false;
             self.native_armor_hurt(None, id, &kind, source, &mut entries, &mut cancel);
             if cancel {
                 return;
             }
-            amount = super::super::answered_wear(&entries, EquipmentSlot::Body, amount);
+            amount = super::answered_wear(&entries, EquipmentSlot::Body, amount);
             if amount == 0 {
                 return;
             }
@@ -576,9 +576,10 @@ impl Game<'_> {
         // record_combat consumes the attacker on RecordedDamage or, for a
         // fully absorbed or blocked hit, the criterion alone. A hit ignored
         // during cooldown emits neither.
-        let recorded = self.player.as_ref().is_some_and(|p| {
-            super::super::combat::hit_recorded(p.events.get(events_before..), source_id)
-        });
+        let recorded = self
+            .player
+            .as_ref()
+            .is_some_and(|p| super::combat::hit_recorded(p.events.get(events_before..), source_id));
         self.combat.finish_hit(damage_type, !refused && recorded);
         if let Ok(o) = damage_outcome
             && let Some(player) = self.player.as_mut()
@@ -611,7 +612,7 @@ impl Game<'_> {
             // from the attacks, not `hurtServer` (a sonic boom, `/damage`, a
             // roar or Thorns' own hit answer nothing).
             let killed = self.player.as_ref().is_some_and(|p| {
-                super::super::wither::killed(true, p.health.dead_or_dying(), p.health.totem_used)
+                super::wither::killed(true, p.health.dead_or_dying(), p.health.totem_used)
             });
             if let Some(a) = attacker.or(owner)
                 && post_attack
@@ -761,9 +762,10 @@ impl Game<'_> {
         {
             let _ = self.hurt_player_equipment(id, amount, None, false, 0, false, &attack, None);
         }
-        let recorded = self.player.as_ref().is_some_and(|p| {
-            super::super::combat::hit_recorded(p.events.get(events_before..), source)
-        });
+        let recorded = self
+            .player
+            .as_ref()
+            .is_some_and(|p| super::combat::hit_recorded(p.events.get(events_before..), source));
         self.combat.finish_hit(damage_type, recorded);
     }
     /// `EventHooks.canEntityGrief(level, entity)`: the `mob_griefing` rule,

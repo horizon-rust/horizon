@@ -1,5 +1,5 @@
-//! Projectile collision handling, arrow events, pearl teleports, and block/vehicle impacts.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Projectile collision handling, arrow events, pearl teleports, and block/vehicle impacts.
 
 impl Game<'_> {
     /// `ServerPlayer.hurtServer` checks the shooter's team before projectile damage.
@@ -79,7 +79,7 @@ impl Game<'_> {
             _ => None,
         };
         self.combat.projectile_direct =
-            Some(self.target_name(super::super::commands::Target::Projectile(p.id)));
+            Some(self.target_name(super::commands::Target::Projectile(p.id)));
         // A pearl that comes back to its thrower still checks PvP and
         // friendly fire before the zero-damage contact.
         let refused = refused
@@ -134,8 +134,8 @@ impl Game<'_> {
             .as_ref()
             .and_then(|host| host.hub.guest(conn))
             .filter(|_| pearl)
-            .map(|g| super::super::Dim::from_id(&g.dimension));
-        let result = super::super::server_travel::pearl_owner::with_owner_level(level, || {
+            .map(|g| super::Dim::from_id(&g.dimension));
+        let result = super::server_travel::pearl_owner::with_owner_level(level, || {
             self.as_guest(conn, |g| g.projectile_hit(p, hit))
         });
         // The mob hit now answers to the guest (LivingEntity.lastHurtByPlayer).
@@ -221,7 +221,7 @@ impl Game<'_> {
                     amount,
                     creative,
                     false,
-                    super::super::minecarts::CartHit::projectile(p.owner, p.guest),
+                    super::minecarts::CartHit::projectile(p.owner, p.guest),
                 );
             }
         }
@@ -362,13 +362,13 @@ impl Game<'_> {
             .and_then(|u| self.online_player_mode(u))
             .map_or(
                 horizon_client::command::args::GameMode::Survival,
-                super::super::game_mode::mode_from_id,
+                super::game_mode::mode_from_id,
             )
     }
     /// The entity a projectile's saved `Owner` names, unless that is a player.
     pub(in crate::game) fn non_player_owner(&self, owner_uuid: Option<[i32; 4]>) -> Option<u32> {
         let uuid = horizon_client::lan::playerdata::ints_uuid(owner_uuid?);
-        super::super::native_entities::target_id(self.target_by_uuid(uuid)?)
+        super::native_entities::target_id(self.target_by_uuid(uuid)?)
     }
     /// [`Self::projectile_breaks_block`] for a projectile known to be one of
     /// `#impact_projectiles`; `trident_speed` is a thrown trident's.
@@ -393,7 +393,7 @@ impl Game<'_> {
             use horizon_core::nbt::Tag;
             let entry_allows = |entry: &Tag| {
                 matches!(entry, Tag::Compound(_))
-                    && super::super::game_mode::projectile_predicate_supported(entry)
+                    && super::game_mode::projectile_predicate_supported(entry)
                     && this.adventure_predicate_at(entry, pos)
             };
             match predicate {
@@ -416,8 +416,7 @@ impl Game<'_> {
                         Some(id) => self.can_entity_grief(Some(id)),
                         None => {
                             let mode = (self.lan.as_ref()).map(|h| h.hub.config.default_game_mode);
-                            mode.map(super::super::game_mode::mode_from_id)
-                                != Some(GameMode::Adventure)
+                            mode.map(super::game_mode::mode_from_id) != Some(GameMode::Adventure)
                                 || predicate_allows(self)
                         }
                     },
@@ -680,7 +679,7 @@ impl Game<'_> {
         pearl: &Projectile,
         id: u32,
         hit: Hit,
-        impact: Option<super::super::native_projectiles::PearlImpact>,
+        impact: Option<super::native_projectiles::PearlImpact>,
     ) {
         let Some(owner) = self.entity(id) else { return };
         let Some(from) = self
@@ -721,11 +720,11 @@ impl Game<'_> {
             if !target.iter().all(|v| v.is_finite()) {
                 target = [pearl.previous.x, pearl.previous.y, pearl.previous.z];
             }
-            if !super::super::native_entity_moves::in_bounds(target) {
+            if !super::native_entity_moves::in_bounds(target) {
                 return Ok(());
             }
             let _ = game.place_teleport_filed(
-                super::super::commands::Target::Mob(id),
+                super::commands::Target::Mob(id),
                 target,
                 None,
                 [false; 3],
@@ -789,18 +788,14 @@ impl Game<'_> {
             ProjectileKind::LargeFireball { .. }
                 | ProjectileKind::WitherSkull { .. }
                 | ProjectileKind::Potion(..)
-        ) || matches!(hit, Hit::Entity { who: Who::Mob(id), .. } if id >= super::super::dragon::CRYSTAL_IDS);
+        ) || matches!(hit, Hit::Entity { who: Who::Mob(id), .. } if id >= super::dragon::CRYSTAL_IDS);
         // A blast or splash can have several victims. Save only outstanding
         // counters, and restore by identity if the impact moves the rows.
         let mut pending = Vec::new();
         let direct = if area {
             for (index, mob) in self.mobs.iter_mut().enumerate() {
                 if mob.dealt_resisted != 0 || mob.dealt_absorbed != 0 {
-                    pending.push((
-                        index,
-                        mob.id,
-                        super::super::mace::swap_dealt_stats(mob, (0, 0)),
-                    ));
+                    pending.push((index, mob.id, super::mace::swap_dealt_stats(mob, (0, 0))));
                 }
             }
             None
@@ -809,7 +804,7 @@ impl Game<'_> {
         } = hit
             && let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id)
         {
-            Some((id, super::super::mace::swap_dealt_stats(mob, (0, 0))))
+            Some((id, super::mace::swap_dealt_stats(mob, (0, 0))))
         } else {
             None
         };
@@ -822,15 +817,15 @@ impl Game<'_> {
             }
             for (index, id, stats) in pending {
                 if let Some(mob) = self.mobs.get_mut(index).filter(|m| m.id == id) {
-                    super::super::mace::swap_dealt_stats(mob, stats);
+                    super::mace::swap_dealt_stats(mob, stats);
                 } else if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) {
-                    super::super::mace::swap_dealt_stats(mob, stats);
+                    super::mace::swap_dealt_stats(mob, stats);
                 }
             }
         } else if let Some((id, stats)) = direct
             && let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id)
         {
-            let dealt = super::super::mace::swap_dealt_stats(mob, stats);
+            let dealt = super::mace::swap_dealt_stats(mob, stats);
             if p.owner == Some(Who::Player) {
                 self.award_shot_stats(p.guest, dealt);
             }
@@ -844,7 +839,7 @@ impl Game<'_> {
         // far-owner path already captures its own impact before landing here.
         let pearl_impact = (p.kind == ProjectileKind::EnderPearl
             && p.owner.is_some()
-            && matches!(hit, Hit::Entity { who: Who::Mob(id), .. } if id >= super::super::dragon::CRYSTAL_IDS)
+            && matches!(hit, Hit::Entity { who: Who::Mob(id), .. } if id >= super::dragon::CRYSTAL_IDS)
             && mod_api::__private::listened(mod_api::HookId::EnderPearlTeleport))
         .then(|| self.pearl_impact(p.id, hit));
         self.resolve_projectile_contact(p, hit, pearl_impact)

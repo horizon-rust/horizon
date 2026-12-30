@@ -1,5 +1,5 @@
-//! Per-tick creature scheduling, pre-ticking before vehicles, and mob tick passes.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Per-tick creature scheduling, pre-ticking before vehicles, and mob tick passes.
 
 impl Game<'_> {
     /// Advance every mob one tick, then apply their events.
@@ -144,8 +144,8 @@ impl Game<'_> {
                         m.pushable(),
                         m.species(),
                         m.alive(),
-                    ) && super::super::boat_passengers::species_can_ride(m.species())
-                        && m.width() < super::super::boats::WIDTH as f32
+                    ) && super::boat_passengers::species_can_ride(m.species())
+                        && m.width() < super::boats::WIDTH as f32
                         && !self.entity_type_is("minecraft:cannot_be_pushed_onto_boats", &m.kind.id)
                 }
             };
@@ -311,10 +311,7 @@ impl Game<'_> {
                         i += 1;
                         continue;
                     }
-                    let (id, kind) = (
-                        m.id,
-                        super::super::native_ticks::TickKind::Mob(m.kind.clone()),
-                    );
+                    let (id, kind) = (m.id, super::native_ticks::TickKind::Mob(m.kind.clone()));
                     if self.native_tick_pre_batch(&mut round, id, kind) {
                         self.sync_sleeping_mob(i);
                     }
@@ -373,7 +370,7 @@ impl Game<'_> {
         let primable = self.sulfur_cubes_adopted_explosive();
         let mut mobs = self.mobs.lift();
         #[cfg(test)]
-        super::super::entity::taken_pass_tests::after_take(self);
+        super::entity::taken_pass_tests::after_take(self);
         // The clouds whose doses wait for their place in the mob loop, out of the level
         // while the mobs tick (`potions/cloud_tick.rs`).
         let mut doses = self.take_cloud_doses();
@@ -622,7 +619,7 @@ impl Game<'_> {
                 && let Some(holder) = m.extra.leash
             {
                 let at = [m.position.x, m.position.y, m.position.z];
-                let kind = super::super::native_hooks::mob_kind(&m);
+                let kind = super::native_hooks::mob_kind(&m);
                 self.drop_fuse_discarded_leash(m.id, holder, at, &kind);
             }
             if m.extra.fuse_discarded {
@@ -725,7 +722,7 @@ impl Game<'_> {
         // Carts held behind an earlier mob tick after it and before the
         // ordered entities that joined after them.
         self.tick_deferred_carts()?;
-        self.ordered_before(super::super::ordered_tick::Batch::Projectiles)?;
+        self.ordered_before(super::ordered_tick::Batch::Projectiles)?;
         let late_cut = self.ordered.late_stand_cut();
         self.tick_projectiles_until(horizon_client::join_seq::JoinSeq::UNJOINED, late_cut, true)?;
         self.drain_entity_inside();

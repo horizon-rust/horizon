@@ -1,5 +1,5 @@
-//! Mob creation, natural/chunk spawning, conversions, and spawn finalization.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Mob creation, natural/chunk spawning, conversions, and spawn finalization.
 
 impl Game<'_> {
     /// Biome facts at `level.getBiome(pos)` (zoomed) for finalizeSpawn and variants.
@@ -178,7 +178,7 @@ impl Game<'_> {
         let mut cancel = false;
         let from_kind = (mod_api::__private::listened(mod_api::HookId::LivingConversionPre)
             || mod_api::__private::listened(mod_api::HookId::LivingConversionPost))
-        .then(|| super::super::native_hooks::mob_kind(from));
+        .then(|| super::native_hooks::mob_kind(from));
         if !pre_checked && let Some(from_kind) = &from_kind {
             self.native_living_conversion_pre(from.id, from_kind, kind, &mut cancel);
         }
@@ -480,9 +480,9 @@ impl Game<'_> {
     ) -> (Finalized, spawning::LocalDifficulty) {
         let mut heard = mod_api::Difficulty::from(difficulty);
         let (mut spawn_cancelled, mut skip) = (false, false);
-        let given = group.as_ref().and_then(|g| {
-            super::super::native_unspawned_mob::native_spawn_group(g, self.lend_epoch())
-        });
+        let given = group
+            .as_ref()
+            .and_then(|g| super::native_unspawned_mob::native_spawn_group(g, self.lend_epoch()));
         let mut native_group = given.clone();
         self.lend_unspawned(kind, at, mob, |mob, edits| {
             self.native_finalize_spawn(mod_api::__private::FinalizeSpawnCall {
@@ -502,7 +502,7 @@ impl Game<'_> {
         if native_group != given {
             *group = native_group
                 .as_ref()
-                .and_then(super::super::native_unspawned_mob::spawn_group);
+                .and_then(super::native_unspawned_mob::spawn_group);
         }
         if spawn_cancelled {
             return (Finalized::Cancelled, difficulty);

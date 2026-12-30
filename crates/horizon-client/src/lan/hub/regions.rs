@@ -1,5 +1,5 @@
-//! Region shell hubs, guest lending/handover, tracker parking, and away-player event buffering.
-use super::*;
+// Included in lan/hub.rs to preserve its existing module scope.
+// Region shell hubs, guest lending/handover, tracker parking, and away-player event buffering.
 
 pub(super) type HeldEvent = (NetEvent, crate::net::ingress::ReceiveLease<NetEvent>);
 
@@ -140,7 +140,7 @@ impl Hub {
                 own.stopping = t.stopping;
             }
             (_, Some(t)) => {
-                self.transfers = Some(super::super::arrivals::Transfers {
+                self.transfers = Some(super::arrivals::Transfers {
                     settings: t.settings.clone(),
                     expected: Arc::clone(&t.expected),
                     stopping: t.stopping,
@@ -234,10 +234,7 @@ impl Hub {
             region.was_disguised = was_disguised;
         }
     }
-    pub(super) fn copy_region_anticheat(
-        &mut self,
-        server: Option<&super::super::anticheat::Anticheat>,
-    ) {
+    pub(super) fn copy_region_anticheat(&mut self, server: Option<&super::anticheat::Anticheat>) {
         // The region's players are checked on its thread, with the server's settings, flag log and kicks.
         if self.anticheat.is_some() != server.is_some() {
             self.anticheat = server.map(|a| Box::new(a.for_region()));

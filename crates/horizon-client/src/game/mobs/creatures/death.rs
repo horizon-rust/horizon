@@ -1,5 +1,5 @@
-//! Mob death handling, slime/magma splitting, kill credit, experience, and loot drops.
-use super::*;
+// Included in creatures/mod.rs to preserve its existing module scope.
+// Mob death handling, slime/magma splitting, kill credit, experience, and loot drops.
 
 impl Game<'_> {
     /// `LivingEntity.makePoofParticles` (entity event 60) about a mob's box.
@@ -96,12 +96,10 @@ impl Game<'_> {
         if consumed && catalyst_xp > 0 && m.ai.last_hurt_by == Some(Who::Player) {
             let who = match killer {
                 Some(Some(conn)) if self.lan_acting == Some(conn) => {
-                    Some(super::super::commands::Target::Player)
+                    Some(super::commands::Target::Player)
                 }
-                Some(Some(conn)) => Some(super::super::commands::Target::Guest(conn)),
-                Some(None) if self.lan_acting.is_none() => {
-                    Some(super::super::commands::Target::Player)
-                }
+                Some(Some(conn)) => Some(super::commands::Target::Guest(conn)),
+                Some(None) if self.lan_acting.is_none() => Some(super::commands::Target::Player),
                 _ => None,
             };
             if let Some(who) = who {
@@ -132,7 +130,7 @@ impl Game<'_> {
         // Raider.die's hero and Villager.tellWitnessesThatIWasMurdered go to
         // the causing entity, not the credited player: a tame wolf's kill is
         // neither its owner's heroism nor a murder by them, nor is a fall's.
-        let slain_by_player = by_player && super::super::combat::killed_by_player(m);
+        let slain_by_player = by_player && super::combat::killed_by_player(m);
         self.raider_died(m, slain_by_player, killer.flatten());
         self.villager_murdered(m, slain_by_player, killer.flatten());
         let pos = [m.position.x, m.position.y, m.position.z];
@@ -230,7 +228,7 @@ impl Game<'_> {
             self.award_stat("killed", &m.kind.id, 1);
         }
         self.award_custom_stat("mob_kills", 1);
-        self.score_player_killed(super::super::commands::Target::Mob(m.id));
+        self.score_player_killed(super::commands::Target::Mob(m.id));
         let view = self.mob_entity(m);
         let blow = self.last_blow(m);
         self.trigger_killed(&view, blow.as_ref());
@@ -390,7 +388,7 @@ impl Game<'_> {
                 if let Some(mint) = &dying.mint {
                     mint.report(self, &mut stack, position);
                 }
-                let mut random = super::super::spill::prepare_item_random(None);
+                let mut random = super::spill::prepare_item_random(None);
                 random.state.age = age;
                 let (motion, pickup_delay) = thrown(self, i).unwrap_or((random.velocity, 10));
                 self.add_item_entity_prepared(
@@ -405,19 +403,19 @@ impl Game<'_> {
         };
         // Vanilla builds each item entity (and draws its motion) when it
         // collects the drop, before the event sees the list.
-        let mut drops: Vec<super::super::spill::BlockItemDrop> = stacks
+        let mut drops: Vec<super::spill::BlockItemDrop> = stacks
             .into_iter()
             .enumerate()
             .map(|(i, (stack, position, age))| {
-                let random = super::super::spill::prepare_item_random(None);
+                let random = super::spill::prepare_item_random(None);
                 let (velocity, pickup_delay) = thrown(self, i).unwrap_or((random.velocity, 10));
-                super::super::spill::BlockItemDrop {
+                super::spill::BlockItemDrop {
                     random: Some(random),
                     stack,
                     position,
                     velocity,
                     pickup_delay,
-                    state: super::super::spill::DropState {
+                    state: super::spill::DropState {
                         age,
                         ..Default::default()
                     },
@@ -439,7 +437,7 @@ impl Game<'_> {
                 cancel: &mut cancel,
             });
             if let Ok(mut next) =
-                super::super::api_values::item_drops_into_engine(&snapshots, self.items())
+                super::api_values::item_drops_into_engine(&snapshots, self.items())
             {
                 for (drop, original) in next.iter_mut().zip(&drops) {
                     drop.random = original.random;
@@ -486,9 +484,7 @@ impl Game<'_> {
         match owner {
             Some(uuid) => self.last_hurt_by_player.insert(
                 victim,
-                super::super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(
-                    uuid,
-                )),
+                super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(uuid)),
             ),
             None => self.last_hurt_by_player.remove(&victim),
         };
@@ -505,9 +501,7 @@ impl Game<'_> {
             }
             self.last_hurt_by_player.insert(
                 victim,
-                super::super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(
-                    uuid,
-                )),
+                super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(uuid)),
             );
             // The hit that just landed queues its attacker as a bare
             // `Who::Player`; stamp this player's UUID onto it now, before a
@@ -527,7 +521,7 @@ impl Game<'_> {
     /// the player in place; Some is a guest connection.
     pub(in crate::game) fn resolve_player_credit(
         &self,
-        credit: super::super::combat::PlayerCredit,
+        credit: super::combat::PlayerCredit,
     ) -> Option<Option<u32>> {
         let uuid = horizon_client::lan::playerdata::uuid_ints(credit.0);
         if self.player.is_some()

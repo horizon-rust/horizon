@@ -27,16 +27,10 @@ mod projectile_impact;
 mod projectile_targets;
 mod projectile_world;
 pub(super) use projectile_world::ProjWorld;
-mod combat;
-mod death;
 #[cfg(test)]
 #[path = "elder_curse_tests.rs"]
 mod elder_curse_tests;
-mod mob_spawning;
-mod projectile_hits;
-mod projectile_tick;
 mod pufferfish_player;
-mod render;
 mod residency;
 #[cfg(test)]
 mod retained_limits_tests;
@@ -47,7 +41,6 @@ mod spawn_egg_mob_tests;
 #[cfg(test)]
 #[path = "../../creatures/spawn_egg_tests.rs"]
 mod spawn_egg_tests;
-mod spawn_eggs;
 #[cfg(test)]
 #[path = "../../creatures/spawn_eggs_tests.rs"]
 mod spawn_eggs_tests;
@@ -55,7 +48,6 @@ mod spawn_eggs_tests;
 #[path = "../../creatures/spectator_view_tests.rs"]
 mod spectator_view_tests;
 mod template_tick;
-mod tick;
 mod world_view;
 use super::api_values::TryIntoApi;
 use super::level_sounds::LevelSound;
@@ -63,11 +55,6 @@ use super::{
     Dim, Game, InteractTarget, entity_culling::EntityCullDecision, native_mob_draw::PlayerRender,
     native_projectiles::Impact, view_vector,
 };
-use breeding::dye_mix;
-#[cfg(test)]
-use breeding::{breeding_credit, dye_color_mix_in_recipes};
-#[cfg(test)]
-use combat::mob_effect_instance;
 use horizon_assets::item_model::DisplayContext;
 use horizon_client::actions::Action;
 use horizon_client::{
@@ -98,13 +85,7 @@ use horizon_core::{
     position::BlockPos,
     random::RandomSource,
 };
-pub(in crate::game) use mob_spawning::local_difficulty_in;
 use mod_api::{EquipmentSlot, LootDrops, SoundSource};
-use projectile_hits::arrow_miss;
-#[cfg(test)]
-use projectile_tick::{collect_pearl_bubble_tops, pickable_projectile_hitboxes};
-#[cfg(test)]
-use render::{is_item_billboard, thrown_item_axes, thrown_item_quad};
 use std::sync::Arc;
 pub(super) type SpawnReason = horizon_client::mobs::spawn_rules::Reason;
 /// Whether vanilla calls `finalizeSpawn` for a mob a spawn site makes, and with
@@ -1089,6 +1070,15 @@ pub(in crate::game) fn from_loot(stack: &horizon_world::loot::LootStack) -> Item
     item
 }
 include!("mob_query_hooks.rs");
+include!("breeding_exec.rs");
+include!("combat.rs");
+include!("death.rs");
+include!("mob_spawning.rs");
+include!("projectile_hits.rs");
+include!("projectile_tick.rs");
+include!("render.rs");
+include!("spawn_eggs.rs");
+include!("tick.rs");
 #[cfg(test)]
 mod armadillo_brush_tests;
 #[cfg(test)]
