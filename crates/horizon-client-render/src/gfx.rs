@@ -375,7 +375,8 @@ pub use entity_batch::{
     TERRAIN_MODEL_TRANSLUCENT_OVERLAY, TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_GLINT_ITEM_OVERLAY,
     TRANSLUCENT_ITEM_OVERLAY, TRANSLUCENT_PARTICLE_OVERLAY, WATER_MASK_OVERLAY, WORLD_TEXT_OVERLAY,
     WORLD_TEXT_POLYGON_OFFSET_OVERLAY, collect_dynamic_texture_runs, dynamic_texture_handle,
-    encode_dynamic_texture_handle, is_dynamic_overlay, is_native_terrain, mark_oit,
+    encode_dynamic_texture_handle, head_skin_overlay, is_dynamic_overlay, is_native_terrain,
+    mark_oit,
 };
 use external::{shadow_box, shadow_runs, sort_shadow_sections};
 pub use frustum::{Cull, Frusta, JoinedFrusta, ShadowCull};
@@ -8985,6 +8986,7 @@ impl Renderer {
             .buffer(&mut encoder, &self.globals, 0, bytemuck::bytes_of(&globals));
         let pack_post = !frame.title && self.pack_post.as_ref().is_some_and(|p| p.1.is_some());
         let pack_draws_hand = pack_post
+            && pack_hand::takes(frame.hand)
             && self
                 .pack_post
                 .as_ref()

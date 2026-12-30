@@ -583,7 +583,8 @@ fn draw_quads_with(
     let inside = |v: &Point| v.p.x >= left && v.p.x <= right && v.p.y >= top && v.p.y <= bottom;
     for face in depth::sort(quads) {
         let q = &quads[face.quad];
-        let apply_cit = cit.is_some() && !q.nested;
+        // The CIT layers mask with the atlas, which a standalone texture isn't in.
+        let apply_cit = cit.is_some() && !q.nested && q.dynamic.is_none();
         points.clear();
         points.extend(face.corners.iter().map(|v| Point {
             p: v.pos.truncate(),
@@ -593,7 +594,6 @@ fn draw_quads_with(
             cit_uv: v.cit_uv,
         }));
         let color = lit_color(q, lights);
-        let face_start = batch.vertices.len();
         for i in 1..points.len().saturating_sub(1) {
             let tri = [points[0], points[i], points[i + 1]];
             // Nearly every face is inside the slot: nothing to cut, nothing to allocate.
@@ -627,7 +627,11 @@ fn draw_quads_with(
                     );
                 }
             } else {
+                let base = batch.vertices.len();
                 emit(batch, &fan, |_| color, None);
+                if let Some((handle, _)) = q.dynamic {
+                    batch.blend_since(base, crate::hud::Blend::DynamicTexture(handle));
+                }
             }
             if q.foil != Foil::None {
                 emit(batch, &fan, |_| color, glint);
@@ -635,9 +639,6 @@ fn draw_quads_with(
             if apply_cit {
                 fans.push(fan.into_owned());
             }
-        }
-        if let Some(handle) = q.dynamic {
-            batch.blend_since(face_start, crate::hud::Blend::DynamicTexture(handle));
         }
     }
     if let Some(cit) = cit {

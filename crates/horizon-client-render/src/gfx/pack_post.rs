@@ -6052,7 +6052,13 @@ impl PackPost {
             size[0] as f32 / size[1].max(1) as f32,
             frame.depth_far,
         ) * unspin;
-        geometry.prepare(device, queue, frame.hand, frame.hand_items, projection);
+        // Nothing for a hand Horizon draws itself (`pack_hand::takes`): no quads, no runs.
+        let hand = if super::pack_hand::takes(frame.hand) {
+            frame.hand
+        } else {
+            &[]
+        };
+        geometry.prepare(device, queue, hand, frame.hand_items, projection);
         if geometry.quads > 0 {
             let group = self.bind(device, queue, encoder, &mut pass, size);
             {

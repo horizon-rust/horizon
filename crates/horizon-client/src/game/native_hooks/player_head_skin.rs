@@ -64,8 +64,10 @@ impl Game<'_> {
         let mut texture = None;
         self.native_player_head_skin(&game_profile(profile), &mut texture);
         let name = texture?.to_string();
-        let (handle, size) = self.dynamic_textures.lookup(&name)?;
-        (size == [64, 64]).then(|| horizon_client::hud::dynamic_textures::dynamic_skin_name(handle))
+        let (_, size) = self.dynamic_textures.lookup(&name)?;
+        let (handle, cutout) = self.dynamic_textures.player_skin(&name)?;
+        (size == [64, 64])
+            .then(|| horizon_client::hud::dynamic_textures::dynamic_skin_name(handle, cutout))
     }
 }
 
@@ -229,7 +231,7 @@ mod tests {
                 assert_eq!(
                     game.item_host()
                         .player_skin(&serde_json::json!({"name": "Notch"})),
-                    Some(dynamic_skin_name(handle))
+                    Some(dynamic_skin_name(handle, true))
                 );
 
                 place(game, "jeb_");

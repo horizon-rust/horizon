@@ -419,6 +419,24 @@ impl Renderer {
                 );
             }
         }
+        // Quads of standalone textures (avatar and head skins), each run under its own.
+        let dynamic = &self.entity_dynamic;
+        if !dynamic.opaque_runs.is_empty() || !dynamic.translucent_runs.is_empty() {
+            pass.set_pipeline(match view.clip_plane {
+                Some(_) => &self.world_views.clipped_entities,
+                None => &self.entity_pipeline,
+            });
+            pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
+            for (handle, range) in dynamic.opaque_runs.iter().chain(&dynamic.translucent_runs) {
+                pass.set_bind_group(0, dynamic.group(*handle).unwrap_or(&self.entity_group), &[]);
+                let count = range.end - range.start;
+                pass.draw_indexed(
+                    0..count * 6,
+                    ((dynamic.first_quad + range.start) * 4) as i32,
+                    0..1,
+                );
+            }
+        }
         pass.set_bind_group(0, &self.group, &[]);
         match flat {
             Some(flat) => {

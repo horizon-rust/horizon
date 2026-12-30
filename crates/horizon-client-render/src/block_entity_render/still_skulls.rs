@@ -394,7 +394,7 @@ impl BlockEntityRenderer {
         let dynamic = look
             .0
             .as_deref()
-            .and_then(crate::hud::dynamic_textures::dynamic_skin_handle);
+            .and_then(crate::hud::dynamic_textures::dynamic_skin);
         if dynamic.is_some() {
             return None;
         }

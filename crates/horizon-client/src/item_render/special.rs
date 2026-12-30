@@ -96,12 +96,12 @@ impl ItemSink for OitEntity<'_> {
 }
 
 /// Names the standalone texture, if any, the quads passed on sample.
-struct DynamicSkin<'a>(&'a mut dyn ItemSink, Option<u32>);
+struct DynamicSkin<'a>(&'a mut dyn ItemSink, Option<(u32, bool)>);
 impl ItemSink for DynamicSkin<'_> {
     fn quad(&mut self, quad: ItemQuad) {
         self.0.quad(match self.1 {
-            Some(handle) => ItemQuad {
-                dynamic: Some(handle),
+            Some(skin) => ItemQuad {
+                dynamic: Some(skin),
                 entity_sprite: None,
                 ..quad
             },
@@ -588,7 +588,7 @@ pub(super) fn submit(
                 .unwrap_or_else(|| "entity/player/slim/steve".to_owned());
             // `PlayerHeadSpecialRenderer`: the skin's `entityTranslucent` render type.
             // A mod's skin is a standalone texture, not a sprite of the atlas.
-            let dynamic = crate::hud::dynamic_textures::dynamic_skin_handle(&skin);
+            let dynamic = crate::hud::dynamic_textures::dynamic_skin(&skin);
             let rect = if dynamic.is_some() {
                 Some(Rect {
                     u0: 0.0,

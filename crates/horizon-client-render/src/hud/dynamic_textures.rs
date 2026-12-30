@@ -967,14 +967,22 @@ fn owned<'a>(owner: Option<&'a str>, id: &Identifier) -> Result<&'a str, Dynamic
 }
 
 /// What names dynamic texture `handle` where a player head's skin is named by its atlas sprite
-/// (`player_head_skin`). `#` is in no sprite name.
-pub fn dynamic_skin_name(handle: u32) -> String {
-    format!("#dynamic/{handle}")
+/// (`player_head_skin`). `#` is in no sprite name. `cutout`: the texture's pixels are all
+/// opaque or clear ([`DynamicTextureStore::player_skin`]).
+pub fn dynamic_skin_name(handle: u32, cutout: bool) -> String {
+    let kind = if cutout { 'c' } else { 't' };
+    format!("#dynamic/{kind}{handle}")
 }
 
-/// The handle of a [`dynamic_skin_name`].
-pub fn dynamic_skin_handle(name: &str) -> Option<u32> {
-    name.strip_prefix("#dynamic/")?.parse().ok()
+/// The handle and whether it is cutout, of a [`dynamic_skin_name`].
+pub fn dynamic_skin(name: &str) -> Option<(u32, bool)> {
+    let rest = name.strip_prefix("#dynamic/")?;
+    let (cutout, handle) = match rest.split_at_checked(1)? {
+        ("c", handle) => (true, handle),
+        ("t", handle) => (false, handle),
+        _ => return None,
+    };
+    Some((handle.parse().ok()?, cutout))
 }
 
 #[cfg(test)]
