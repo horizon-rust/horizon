@@ -3240,6 +3240,14 @@ impl Game<'_> {
                 entry.insert_entry(fresh).into_mut()
             }
         };
+        // A kept draw doesn't resolve its armour again: ask here so a mod's trims stay loaded.
+        if kept.key.appearance.is_some() {
+            for slot in 2..=5 {
+                if let Some(stack) = &a.equipment[slot] {
+                    let _ = horizon_client::mobs::render::drawn_armor(5 - slot, stack);
+                }
+            }
+        }
         // A model the GPU path cannot take draws into `out`, so is drawn anew each frame.
         let Some((body, armor)) = &kept.draws else {
             return self.armor_stand_vertices(a, base, packed, far, hidden, Some(skin), out);
@@ -3452,7 +3460,12 @@ impl Game<'_> {
                 .props
                 .get(&stack.item)
                 .and_then(|p| p.glint);
-            let has_trim = stack.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some();
+            let trim = assets
+                .trim_texture(&asset, kind, stack)
+                .and_then(|t| uv_of(&t.sprite()));
+            // A mod's trim no pack has leaves the glint on the armour.
+            let has_trim = stack.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some()
+                && (trim.is_some() || horizon_client::mobs::render::shown_appearance().is_none());
             let (overlay, trim_overlay) = horizon_client::mobs::render::armor_glint_overlays(
                 stack.has_foil(item_glint),
                 has_trim,
@@ -3503,10 +3516,7 @@ impl Game<'_> {
             }
             // EquipmentLayerRenderer: the trim layer over the armour, with
             // the glint when the stack has foil.
-            if let Some(trim) = assets
-                .trim_texture(&asset, kind, stack)
-                .and_then(|t| uv_of(&t.sprite()))
-            {
+            if let Some(trim) = trim {
                 put(
                     skin,
                     part,
@@ -4173,8 +4183,12 @@ impl Game<'_> {
             };
             submit(&state, pose, out);
         }
+        // A mod's appearance for the head slot (`render_worn_appearance`).
+        let head_stack = a.equipment[5]
+            .as_ref()
+            .map(|stack| horizon_client::mobs::render::drawn_armor(0, stack));
         // `CustomHeadLayer`: a worn skull draws the skull model.
-        if let Some(stack) = &a.equipment[5]
+        if let Some(stack) = head_stack.as_deref()
             && let Some(kind) = skull_kind(&stack.item)
             && let Some(head) = anchor("head")
         {
@@ -4213,7 +4227,7 @@ impl Game<'_> {
             return;
         }
         // A head item that is not worn armour.
-        if let Some(stack) = &a.equipment[5]
+        if let Some(stack) = head_stack.as_deref()
             && !horizon_client::item_sync::equippable(stack, self.res.items())
                 .is_some_and(|e| e.asset_id.is_some() && e.slot == "head")
             && let Some(head) = anchor("head")

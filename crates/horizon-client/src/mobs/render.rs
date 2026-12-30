@@ -227,10 +227,18 @@ pub fn drawn_armor(
     let mut drawn = match &look.item {
         Some(id) => {
             let mut drawn = crate::items::ItemStack::new(id, 1);
-            if let Some(data) = worn.extra.as_ref()
-                && !data.enchantments.is_empty()
-            {
-                drawn.data_mut().enchantments = data.enchantments.clone();
+            if let Some(data) = worn.extra.as_ref() {
+                if !data.enchantments.is_empty() {
+                    drawn.data_mut().enchantments = data.enchantments.clone();
+                }
+                for id in [
+                    "minecraft:enchantment_glint_override",
+                    "!minecraft:enchantment_glint_override",
+                ] {
+                    if let Some(tag) = data.other(id) {
+                        drawn.data_mut().set_other(id, Some(tag.clone()));
+                    }
+                }
             }
             drawn
         }
@@ -3795,8 +3803,14 @@ fn render_visible_with_packs(
                         && super::stock_layer_mask::armor_layer_slot(worn_slot)
                             .is_none_or(|aslot| hidden_stock.armor_visibility(aslot).1)
                 });
-                let (base, trim) =
-                    armor_glint_overlays(true, super::gear::trimmed(m, slot) && trim_visible);
+                // A mod's trim no pack has adds no trim layer: the glint stays on the armour.
+                let trimmed = super::gear::trimmed(m, slot)
+                    && (shown_appearance().is_none()
+                        || all_layers.iter().any(|l| {
+                            armor_slot(&l.model) == Some(slot)
+                                && l.texture.starts_with("horizon/trim/")
+                        }));
+                let (base, trim) = armor_glint_overlays(true, trimmed && trim_visible);
                 if layer.texture.starts_with("horizon/trim/") {
                     trim
                 } else if armor_base_seen[slot] {

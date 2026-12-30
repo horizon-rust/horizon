@@ -1718,11 +1718,17 @@ impl Game<'_> {
         }
         // CapeLayer.hasLayer: the worn stack's own `equippable` asset.
         let items = self.res.items();
-        let equippable = match m
+        // A mod's appearance for the chest slot moves or hides the cape as that item would.
+        let bare = horizon_client::mobs::render::shown_appearance()
+            .and(chest)
+            .map(|item| horizon_client::items::ItemStack::new(item, 1));
+        let worn = m
             .extra
             .slot_stack(horizon_items::equipment::CHEST)
             .filter(|s| chest == Some(&*s.item))
-        {
+            .or(bare.as_ref())
+            .map(|s| horizon_client::mobs::render::drawn_armor(1, s));
+        let equippable = match worn.as_deref() {
             Some(s) => horizon_client::item_sync::equippable(s, items),
             None => chest.and_then(|item| horizon_client::item_sync::item_equippable(item, items)),
         };
