@@ -1013,7 +1013,7 @@ pub(super) fn api_text(text: &horizon_client::text::Text) -> mod_api::Text {
         .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
 }
 
-/// One listed player as mods are told of them.
+/// One player-info entry, listed or not.
 fn player_info(
     p: &horizon_client::tab_list::TabPlayer,
     listed: bool,
@@ -1022,6 +1022,7 @@ fn player_info(
     mod_api::ClientPlayerInfo::new(tab_list_entry(p, board), listed, p.list_order, p.show_hat)
 }
 
+/// One listed player as mods are told of them.
 fn tab_list_entry(
     p: &horizon_client::tab_list::TabPlayer,
     board: &horizon_client::scoreboard::Scoreboard,
@@ -2247,6 +2248,71 @@ pub(super) mod tests {
                 "a model left without its player is not written"
             );
             assert_eq!(game.player_model.as_ref().unwrap().body_yaw, 395.5);
+        });
+    }
+
+    /// The player-info reads: every entry past the overlay's 80, unlisted ones included, and
+    /// one by UUID, following the server's updates and removals.
+    #[ignore = "daily"]
+    #[test]
+    fn player_info_reads_every_entry_listed_or_not() {
+        use horizon_protocol::packets::play;
+        use play::Clientbound as C;
+        with_client_game(|game| {
+            assert_eq!(game.client_player_infos(), None, "no client world");
+            assert_eq!(game.client_player_info(1), None, "no client world");
+            let _server = logged_client(game);
+            assert_eq!(game.client_player_infos(), Some(Vec::new()));
+            // Add 100 players and list all but the last.
+            let entries = (1..=100u128)
+                .map(|uuid| play::PlayerInfo {
+                    uuid,
+                    name: Some(format!("p{uuid:03}")),
+                    listed: Some(uuid != 100),
+                    latency: Some(5),
+                    ..Default::default()
+                })
+                .collect();
+            game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                actions: 1 | 8 | 16,
+                entries,
+            }))
+            .unwrap();
+            assert_eq!(game.client_tab_list().unwrap().entries.len(), 80);
+            let all = game.client_player_infos().unwrap();
+            assert_eq!(all.len(), 100);
+            assert_eq!(all.iter().filter(|p| p.listed).count(), 99);
+            let names: Vec<_> = all.iter().map(|p| p.player.name.clone()).collect();
+            let sorted: Vec<_> = (1..=100).map(|i| format!("p{i:03}")).collect();
+            assert_eq!(names, sorted, "the overlay's order");
+            let drawn: Vec<_> = game.client_tab_list().unwrap().entries;
+            assert!(drawn.iter().eq(all.iter().map(|p| &p.player).take(80)));
+            let hidden = game.client_player_info(100).unwrap();
+            assert!(!hidden.listed);
+            assert_eq!(hidden.player.name, "p100");
+            assert_eq!(hidden.player.latency, 5);
+            assert_eq!(game.client_player_info(101), None);
+
+            game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                actions: 64 | 128,
+                entries: vec![play::PlayerInfo {
+                    uuid: 100,
+                    list_order: Some(3),
+                    show_hat: Some(true),
+                    ..Default::default()
+                }],
+            }))
+            .unwrap();
+            let moved = game.client_player_info(100).unwrap();
+            assert_eq!((moved.list_order, moved.show_hat), (3, true));
+            assert_eq!(game.client_player_infos().unwrap()[0].player.uuid, 100);
+
+            game.handle_packet(C::PlayerInfoRemove(play::PlayerInfoRemove {
+                uuids: vec![100],
+            }))
+            .unwrap();
+            assert_eq!(game.client_player_info(100), None);
+            assert_eq!(game.client_player_infos().unwrap().len(), 99);
         });
     }
 
