@@ -381,6 +381,8 @@ impl Loading {
             return;
         }
         follow_keymap(&mut event);
+        #[cfg(target_os = "android")]
+        let event = window_handler::back_as_escape(event);
         if let Err(error) = self.menu_event(event_loop, event) {
             self.error = Some(error);
             stop_for_error(event_loop);

@@ -1,11 +1,16 @@
 //! Giving a finished file its name without ever replacing another file.
-use std::{io, path::Path};
+use std::{
+    io,
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 /// Gives the file `from` the name `to`, or fails with `AlreadyExists` when something has it.
 /// `from` may still be there afterwards: whoever made it removes it, if it is ([`remove`]).
 ///
 /// A hard link is the one portable way to take a name only if it is free. Android refuses links
-/// to every app, and there the folders are the app's own: the name is looked at, then taken.
+/// to every app, and there the folders are the app's own: the name is looked at, then taken, by one
+/// thread of the game at a time.
 pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     if cfg!(target_os = "android") {
         rename_new(from, to)
@@ -14,7 +19,11 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Held from the look at a name until it is taken.
+static TAKING: Mutex<()> = Mutex::new(());
+
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let _taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
     match to.symlink_metadata() {
         Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::rename(from, to),

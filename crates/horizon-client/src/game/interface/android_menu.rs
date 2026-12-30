@@ -228,6 +228,9 @@ impl MenuTouch {
                 self.tapped = true;
                 self.tapped_text = self.landed.map(|l| l.text);
                 vec![Intent::Press(start), Intent::Release(start)]
+            } else if clean && self.landed.is_some_and(|l| !l.button) {
+                // A drag whose last move came before a frame had said what it holds.
+                vec![Intent::Press(start), Intent::Move(at), Intent::Release(at)]
             } else {
                 Vec::new()
             };

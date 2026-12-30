@@ -782,7 +782,7 @@ impl Game<'_> {
 
 /// Android's Back button or gesture is Escape: it closes a screen or opens the pause menu.
 #[cfg(target_os = "android")]
-fn back_as_escape(mut event: WindowEvent) -> WindowEvent {
+pub(super) fn back_as_escape(mut event: WindowEvent) -> WindowEvent {
     use winit::keyboard::{Key, NamedKey};
     if let WindowEvent::KeyboardInput { event: key, .. } = &mut event
         && key.logical_key == Key::Named(NamedKey::BrowserBack)
