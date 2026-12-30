@@ -997,14 +997,19 @@ pub(super) fn content_overlay(
         .chain(types.iter().map(|t| ("block entity type", t.id.as_str())))
         .chain(fluids.iter().map(|f| ("fluid", f.id.as_str())));
     for m in packages.iter().map(|s| s.manifest) {
-        if m.side != horizon_mod_package::manifest::Side::Both
-            && mod_api::__private::subscribes_to(&m.id, mod_api::HookId::PowderSnowWalkable)
-        {
-            return Err(format!(
-                "{}: powder_snow_walkable changes predicted movement and requires side = \"both\"",
-                m.id
-            )
-            .into());
+        if m.side != horizon_mod_package::manifest::Side::Both {
+            for (hook, name) in [
+                (mod_api::HookId::PowderSnowWalkable, "powder_snow_walkable"),
+                (mod_api::HookId::EntityGravity, "entity_gravity"),
+            ] {
+                if mod_api::__private::subscribes_to(&m.id, hook) {
+                    return Err(format!(
+                        "{}: {name} changes predicted movement and requires side = \"both\"",
+                        m.id
+                    )
+                    .into());
+                }
+            }
         }
         if let Some(e) = m.server_only_declaration(declared_ids.clone()) {
             return Err(e.into());
@@ -1192,6 +1197,28 @@ mod particle_registry_reload_tests {
     }
 }
 
+/// What the mods' `without_mod` fields name, as declared: the resources' load keeps the ones
+/// whose vanilla id exists (`level_mods::Replacements::resolve`). A block's own item follows
+/// its block.
+fn declared_replacements(
+    mods: &[horizon_client::mod_content::ContentMod],
+) -> horizon_client::save::level_mods::Replacements {
+    let mut declared = horizon_client::save::level_mods::Replacements::default();
+    for content in mods.iter().map(|m| &m.content) {
+        declared.blocks.extend(content.blocks_without_mod.clone());
+        declared.items.extend(content.items_without_mod.clone());
+        declared.items.extend(
+            (content.blocks.iter())
+                .filter(|block| block.item)
+                .filter_map(|block| {
+                    let to = content.blocks_without_mod.get(&block.id)?;
+                    Some((block.id.clone(), to.clone()))
+                }),
+        );
+    }
+    declared
+}
+
 /// The content root with everything the mods declare registered against the
 /// process: block entities, mob effects, entity and menu types, fluid looks,
 /// and the protocol's local mod list, each set once.
@@ -1232,6 +1259,7 @@ fn register_content(
     // What every level.dat saved from here on records, and what a world is checked against
     // before it opens (`level_mods`).
     horizon_client::save::level_mods::set_content_mods(Some(overlay.content_mods));
+    horizon_client::save::level_mods::set_replacements(Some(declared_replacements(&overlay.mods)));
     if overlay.root.prepared() != root {
         log::info!(
             "Horizon: content from {} mod(s) in {}",
@@ -1314,7 +1342,8 @@ pub(in crate::game) fn register_iterated_registries(
     let path = Builtin::require(root)?;
     let builtin = Builtin::load(&path)?;
     if let Some(ids) = builtin.get("minecraft:entity_type") {
-        let general_ids = mod_api::__private::general_entity_type_declarations()
+        let general = mod_api::__private::general_entity_type_declarations();
+        let general_ids = general
             .iter()
             .map(|decl| decl.id.as_str())
             .filter(|id| !ids.names.iter().any(|existing| existing == id));
@@ -1517,7 +1546,7 @@ fn known_attribute_ids(
         .iter()
         .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
         .collect();
-    for declared in mod_api::__private::attribute_declarations() {
+    for declared in mod_api::__private::attribute_declarations().iter() {
         ids.insert(declared.id.clone());
     }
     Ok(ids)
@@ -2278,7 +2307,7 @@ pub(in crate::game) fn collect_poi_extensions(
     let Some(metadata) = mod_api::__private::block_definitions() else {
         return (Vec::new(), Vec::new());
     };
-    let mut extensions = mod_api::PoiTypeExtensionRegistry::new(metadata);
+    let mut extensions = mod_api::PoiTypeExtensionRegistry::new(metadata.as_ref());
     Game::native_extend_poi_types(&RegistrationContext::new(), &mut extensions);
     let mut additions = Vec::new();
     let mut refusals = Vec::new();
@@ -2294,7 +2323,7 @@ pub(in crate::game) fn collect_poi_extensions(
             }
         };
         // The predicate was built on this metadata, so its block is known.
-        let Ok(name) = mod_api::BlockMetadata::name(metadata, block) else {
+        let Ok(name) = mod_api::BlockMetadata::name(metadata.as_ref(), block) else {
             continue;
         };
         for index in 0..registry.len() {
@@ -3033,7 +3062,7 @@ mod tests {
         let modifications = mod_api::__private::entity_attribute_modifications();
         assert_eq!(modifications.len(), 1);
         let added = Arc::new(
-            super::super::resource_load::with_mod_attribute_additions(&catalog, modifications)
+            super::super::resource_load::with_mod_attribute_additions(&catalog, &modifications)
                 .unwrap(),
         );
         let mut types: std::collections::HashMap<_, _> = living_mod_types()
@@ -3043,7 +3072,7 @@ mod tests {
         super::super::resource_load::take_modified_attribute_rows(
             &mut types,
             &added,
-            modifications,
+            &modifications,
         );
 
         let zombie = Mob::new(
