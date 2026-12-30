@@ -34,3 +34,7 @@ pub const PLATFORMS: [(&str, &str, &str, &str); 5] = [
         "horizon-launcher-windows-arm64.zip",
     ),
 ];
+
+/// Systems with a launcher build but no game build: (OS, architecture, the launcher).
+pub const LAUNCHER_ONLY: [(&str, &str, &str); 1] =
+    [("linux", "aarch64", "horizon-launcher-linux-aarch64.tar.gz")];

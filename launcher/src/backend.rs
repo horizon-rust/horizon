@@ -121,8 +121,20 @@ pub const ASSET: Option<&str> = match OWN_ASSETS {
 /// The launcher build this launcher updates itself from.
 pub const LAUNCHER_ASSET: Option<&str> = match OWN_ASSETS {
     Some((_, launcher)) => Some(launcher),
-    None => None,
+    None => launcher_only_asset(std::env::consts::OS, std::env::consts::ARCH),
 };
+
+const fn launcher_only_asset(os: &str, arch: &str) -> Option<&'static str> {
+    let mut i = 0;
+    while i < release_assets::LAUNCHER_ONLY.len() {
+        let (o, a, launcher) = release_assets::LAUNCHER_ONLY[i];
+        if same(o, os) && same(a, arch) {
+            return Some(launcher);
+        }
+        i += 1;
+    }
+    None
+}
 /// The game build the ARM64 Windows launcher installs from a release that has no ARM64 one (every
 /// release before it, or a Nightly whose ARM64 job failed): the x64 build, which Windows runs under
 /// emulation.

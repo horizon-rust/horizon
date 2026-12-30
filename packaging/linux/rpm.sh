@@ -38,6 +38,7 @@ cat > "$staging/usr/bin/$name" <<'EOF'
 #!/bin/sh
 # The launcher, which a package manager updates: it never replaces itself.
 export HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+export HORIZON_LAUNCHER_DESKTOP_EXEC=/usr/bin/horizon-launcher
 exec /usr/libexec/horizon-launcher/horizon-launcher "$@"
 EOF
 chmod 755 "$staging/usr/bin/$name"
@@ -75,7 +76,7 @@ while [[ ${#todo[@]} -gt 0 ]]; do
 done
 
 command -v patchelf > /dev/null || { echo "error: patchelf is needed (apt install patchelf)" >&2; exit 1; }
-patchelf --set-rpath '$ORIGIN/../lib/horizon-launcher' "$staging/usr/libexec/$name/$name"
+patchelf --set-rpath '$ORIGIN/../../lib/horizon-launcher' "$staging/usr/libexec/$name/$name"
 for lib in "$staging/usr/lib/$name"/*.so*; do
   if [[ -e "$lib" ]]; then patchelf --set-rpath '$ORIGIN' "$lib"; fi
 done
@@ -87,17 +88,26 @@ missing=$(ldd "$staging/usr/libexec/$name/$name" | grep "not found" || true)
   exit 1
 }
 
+# What the bundled libraries provide is excluded from the requirements by soname, since the binary that
+# needs them lives outside their directory. Bracket expressions, as the spec would eat backslashes.
+bundled=
+for lib in "$staging/usr/lib/$name"/*.so*; do
+  [[ -e "$lib" ]] || continue
+  soname=$(basename "$lib" | sed 's/[.+]/[&]/g')
+  bundled+="${bundled:+|}$soname"
+done
+
 spec=$work/$name.spec
 cat > "$spec" <<EOF
 Name: $name
 Version: $version
-Release: 1%{?dist}
+Release: 1
 Summary: Launcher for Horizon, Minecraft: Java Edition rewritten in Rust
 License: LGPL-3.0-or-later
 URL: https://github.com/horizon-rust/horizon
 # The libraries beside the launcher are its own: no other package may resolve against them.
-%define __provides_exclude_from ^%{_libdir}/$name/.*$
-%define __requires_exclude_from ^%{_libdir}/$name/.*$
+%define __provides_exclude_from ^/usr/lib/$name/.*$
+${bundled:+%define __requires_exclude ^($bundled)([(].*)?\$}
 
 %description
 Horizon is Minecraft: Java Edition rewritten in Rust. The launcher installs and starts the
@@ -112,7 +122,7 @@ Microsoft account that owns Minecraft: Java Edition.
 cp -a "$staging"/. %{buildroot}
 
 %files
-%license LICENSE
+%license /usr/share/licenses/$name-$version/LICENSE
 /usr/bin/$name
 /usr/libexec/$name/$name
 /usr/lib/$name
