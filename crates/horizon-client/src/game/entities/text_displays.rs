@@ -132,6 +132,11 @@ impl RemoteTextDisplay {
             mount: None,
         }
     }
+    /// `DisplayRenderer` uses `Entity.getYRot(partial)` and `getXRot(partial)`. Only yaw wraps.
+    fn render_rotation(&self, partial: f32) -> [f32; 2] {
+        let view = self.camera_view();
+        [view.view_y_rot(partial), view.view_x_rot(partial)]
+    }
     /// Where a passenger of this display sits, this tick and the last
     /// (`Display`'s box is 0 by 0, so its passenger attachment is its feet).
     pub(super) fn seat(&self) -> (glam::DVec3, glam::DVec3) {
@@ -148,6 +153,10 @@ impl RemoteTextDisplay {
     }
     pub(super) fn position(&self) -> glam::DVec3 {
         self.position
+    }
+    /// The pose of this tick, not of the frame between two.
+    pub(super) fn tick_rotation(&self) -> [f32; 2] {
+        self.rotation
     }
     fn progress(&self, partial: f32) -> f32 {
         if self.duration <= 0 {
@@ -272,9 +281,6 @@ impl RemoteTextDisplay {
         }
     }
 }
-fn angle(d: f32) -> f32 {
-    (d + 180.0).rem_euclid(360.0) - 180.0
-}
 
 impl Game<'_> {
     pub(super) fn move_remote_text_display(
@@ -365,12 +371,17 @@ impl Game<'_> {
     ) {
         let angles = self.display_camera_angles();
         let scale = self.view_scale();
+        // Asked while the displays are still in place, for a mod that reads them.
+        let looks = if Self::item_looks_change() {
+            self.display_item_looks(camera, partial, scale)
+        } else {
+            Default::default()
+        };
         let mut displays = std::mem::take(&mut self.text_displays);
         let renderer = &self.pack.item_renderer;
         let mut items =
             horizon_client::item_render::ItemDisplayFrame::new(renderer, &self.gui.atlas.sprites);
         let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
-        let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
         for shows in [Shows::Block, Shows::Item] {
             let (kind, span) = if shows == Shows::Block {
                 ("minecraft:block_display", "eg_block_displays")
@@ -388,10 +399,7 @@ impl Game<'_> {
                 let Some(seen) = sight.filter(|s| s.camera || display.block.is_some()) else {
                     continue;
                 };
-                let rotation = std::array::from_fn(|i| {
-                    display.old_rotation[i]
-                        + angle(display.rotation[i] - display.old_rotation[i]) * partial as f32
-                });
+                let rotation = display.render_rotation(partial as f32);
                 let matrix = glam::Mat4::from_translation((position - camera).as_vec3())
                     * d.matrix(rotation, angles);
                 if !matrix.is_finite() {
@@ -468,14 +476,16 @@ impl Game<'_> {
                     let pose = matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI);
                     let item_start = out.len();
                     self.mark_material(item_start, &stack.item, EntityKind::Item);
-                    if let Some(model) = renderer.resolve_static_stack(stack, context) {
-                        let hdr = self.item_hdr(&stack.item, hdr_on);
+                    let drawn = looks
+                        .get(id)
+                        .map_or_else(|| self.drawn_stack(stack), std::borrow::Cow::Borrowed);
+                    if let Some((model, hdr)) = self.static_item_for_draw(&drawn, context) {
                         let mut sink = self.item_world_sink(hdr, light, lights, out);
                         items.submit(model, &self.item_host(), pose, &mut sink);
                     } else {
                         // updateForNonLiving: seed a dynamic model by the entity id.
-                        let state = self.resolve_item_uncached_into(
-                            stack,
+                        let state = self.resolve_drawn_into(
+                            &drawn,
                             context,
                             None,
                             *id,
@@ -526,6 +536,30 @@ impl Game<'_> {
         }
         replaced
     }
+    /// What the mods' item looks answer for the item displays on screen.
+    fn display_item_looks(
+        &self,
+        camera: glam::DVec3,
+        partial: f64,
+        scale: f64,
+    ) -> std::collections::HashMap<i32, horizon_client::items::ItemStack> {
+        let mut looks = std::collections::HashMap::new();
+        for (&id, display) in &self.text_displays {
+            let Some(stack) = display
+                .item
+                .as_ref()
+                .filter(|_| display.shows == Shows::Item)
+            else {
+                continue;
+            };
+            let position = display.previous.lerp(display.position, partial);
+            let sight = self.display_sight(camera, position, &display.data, scale);
+            if sight.is_some_and(|s| s.camera) {
+                looks.insert(id, self.drawn_stack(stack).into_owned());
+            }
+        }
+        looks
+    }
     /// `TextDisplayRenderer.submitInner` uses zero for the text outline color.
     pub(super) fn text_display_geometry(
         &mut self,
@@ -561,10 +595,7 @@ impl Game<'_> {
                     continue;
                 }
             }
-            let rotation = std::array::from_fn(|i| {
-                display.old_rotation[i]
-                    + angle(display.rotation[i] - display.old_rotation[i]) * partial as f32
-            });
+            let rotation = display.render_rotation(partial as f32);
             let cached = match &mut display.lines {
                 Some(cached) => {
                     cached.refresh(&self.gui.atlas, &d, background);
@@ -816,6 +847,17 @@ mod tests {
         assert!(visible(pose(6.0, -5.0, 20.0)));
         assert!(!visible(pose(100.0, -5.0, 1.0)));
         assert!(!visible(pose(0.0, 5.0, 1.0)));
+    }
+
+    #[test]
+    fn a_display_pitches_through_level_between_ticks() {
+        let mut d = RemoteTextDisplay::new(Shows::Item, [0.0; 3], 350.0);
+        d.move_to(None, Some((350.0, -90.0)));
+        d.metadata(&[(10, 1, Value::Int(1))]);
+        d.move_to(None, Some((10.0, 90.0)));
+        d.tick();
+        assert_eq!(d.render_rotation(0.5), [360.0, 0.0]);
+        assert_eq!(d.render_rotation(1.0), [10.0, 90.0]);
     }
 
     #[test]

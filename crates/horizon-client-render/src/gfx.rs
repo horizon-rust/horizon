@@ -376,6 +376,7 @@ mod section_fade;
 mod section_store;
 #[cfg(test)]
 mod sprite_arrays_tests;
+mod terrain_layout;
 mod terrain_model;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_gpu;
@@ -465,7 +466,7 @@ fn translucent_batchable(info: &wgpu::AdapterInfo, multi_draw: bool, gl_multi_dr
 
 /// The parts of a mesh's solid quads that its draws hold, each with its group: group 0's draws
 /// come first (`[..opaque_end]`), then group 1's (`[cutout_start..]`). Without `split`, one
-/// group of every quad. Metal's two solid passes (`tiled_solid_gpu`) put a fading mesh's quads
+/// group of every quad. The two solid passes (`splits_solid`) put a fading mesh's quads
 /// all in the cutout pass, whose shader fades them. A shader pack drawing solid and cutout
 /// terrain with programs of their own (`pack`, `PackPost::split_terrain`) picks a quad's part by
 /// its layer alone, fading or not, but a distant tile's lava by its sprite, which the mesh's
@@ -497,13 +498,23 @@ fn metal_solid_bounds(
     }
 }
 
-/// Whether the adapter is one of Apple's tiled GPUs: the only ones where a
-/// discard costs hidden-surface removal enough to split solid terrain into
-/// opaque and cutout passes. Metal is just the API on a Mac — Intel and AMD
+/// Whether the adapter is one of Apple's tiled GPUs, where a discard costs
+/// hidden-surface removal. Metal is just the API on a Mac — Intel and AMD
 /// Macs use it too, with no tiled-memory discard penalty. Metal reports no PCI
 /// vendor, so the name is what tells Apple's GPUs apart.
 fn tiled_solid_gpu(info: &wgpu::AdapterInfo) -> bool {
     info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple")
+}
+
+/// Whether solid terrain draws in two passes, opaque quads through a shader that never
+/// discards and then the cutout ones: on Apple's tiled GPUs, and on Intel's integrated GPUs
+/// under Vulkan. There the pixels, not the second pass's draws, are the dear part: on a UHD
+/// Graphics 620 a fixed scene took 15 to 25% less GPU time.
+fn splits_solid(info: &wgpu::AdapterInfo) -> bool {
+    let intel_integrated = info.backend == wgpu::Backend::Vulkan
+        && info.vendor == 0x8086
+        && info.device_type == wgpu::DeviceType::IntegratedGpu;
+    tiled_solid_gpu(info) || intel_integrated
 }
 
 /// The vertices flat draws bind for a call's page key: a page of the section arena, or of
@@ -852,6 +863,7 @@ pub(crate) mod core_lines;
 pub(crate) mod core_models;
 pub(crate) mod core_sky;
 pub(crate) mod core_text;
+mod core_uniforms;
 pub(crate) mod core_water;
 mod cull;
 mod display_watch;
@@ -860,6 +872,7 @@ mod end_sky;
 pub mod entity_skin;
 pub mod external;
 mod flat;
+mod frame_acquire;
 mod frame_export;
 mod frame_gen;
 mod frame_start;
@@ -956,6 +969,7 @@ mod rt;
 mod screenshot;
 pub use screenshot::{PendingScreenshot, ScreenshotSave};
 mod screenshot_readback;
+mod setup;
 mod shadow_lists;
 #[doc(hidden)]
 pub mod stars;
@@ -981,6 +995,7 @@ mod wgsl_prefix;
 mod world_features;
 mod world_handover;
 mod world_oit;
+mod world_passes;
 mod world_post;
 pub mod world_primitives;
 mod world_views;
@@ -2090,14 +2105,80 @@ impl AnimatedTickCache {
 }
 
 /// Whether `hand_in_world` clears the depth with a render pass of the hand's own instead of
-/// drawing over the whole screen. A desktop GPU clears a depth attachment for next to
-/// nothing, while the draw fills every pixel. A tile-based GPU (phones, Apple) loads and
-/// stores the colour for each pass, so there the draw stays.
+/// drawing in the world pass. A desktop GPU clears a depth attachment for next to nothing.
+/// A tile-based GPU (phones, Apple) loads and stores the colour for each pass, so there
+/// the draw stays.
 const HAND_DEPTH_CLEARS_IN_A_PASS: bool = cfg!(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     not(target_os = "android"),
     not(target_vendor = "apple"),
 ));
+
+/// Bounds the pixels the built-in hand vertex shader can reach. With positive clip W, a
+/// triangle (including any part clipped at the sides) stays inside its projected vertices.
+/// `None` keeps the full-target reset for uncertain or unhelpful bounds.
+fn hand_depth_scissor(hand: &[Vertex], view_proj: Mat4, size: [u32; 2]) -> Option<[u32; 4]> {
+    use glam::Vec2;
+
+    let longest = size[0].max(size[1]);
+    // Cap the per-frame CPU scan for elaborate item models, and keep viewport rounding
+    // comfortably below a pixel.
+    if hand.is_empty()
+        || hand.len() > 1024
+        || size.contains(&0)
+        || longest > u32::from(u16::MAX)
+        || !view_proj.is_finite()
+    {
+        return None;
+    }
+    let matrix_max = view_proj
+        .x_axis
+        .abs()
+        .max(view_proj.y_axis.abs())
+        .max(view_proj.z_axis.abs())
+        .max(view_proj.w_axis.abs())
+        .max_element();
+    let half_pixel = 1.0 / longest as f32;
+    let mut lo = Vec2::splat(f32::INFINITY);
+    let mut hi = Vec2::splat(f32::NEG_INFINITY);
+    for vertex in hand {
+        let pos = Vec3::from_array(vertex.pos);
+        let position_max = pos.abs().max_element().max(1.0);
+        let term = matrix_max * position_max;
+        if !pos.is_finite() || term > f32::MAX / 8.0 {
+            return None;
+        }
+        // Bound CPU/GPU differences in a four-term dot product, including different
+        // summation orders, fused operations, and flushing subnormals to zero.
+        let error = term * (32.0 * f32::EPSILON)
+            + matrix_max.max(position_max) * (32.0 * f32::MIN_POSITIVE);
+        let clip = view_proj * pos.extend(1.0);
+        if clip.z <= error || clip.w - clip.z <= 2.0 * error {
+            return None;
+        }
+        let ndc = Vec2::new(clip.x, -clip.y) / clip.w;
+        // Bound the change in X/W and Y/W if either input moves by `error`.
+        if error * (1.0 + ndc.abs().max_element()) >= half_pixel * (clip.w - error) {
+            return None;
+        }
+        lo = lo.min(ndc);
+        hi = hi.max(ndc);
+    }
+    let to_pixels = |ndc: Vec2| {
+        (ndc.clamp(Vec2::splat(-1.0), Vec2::ONE) + Vec2::ONE)
+            * Vec2::new(size[0] as f32 * 0.5, size[1] as f32 * 0.5)
+    };
+    // Round outwards and allow for transform rounding and rasterizer subpixel snapping.
+    let lo = to_pixels(lo).floor() - Vec2::splat(2.0);
+    let hi = to_pixels(hi).ceil() + Vec2::splat(2.0);
+    let [x, y] = lo.to_array().map(|value| value as u32);
+    let right = (hi.x as u32).min(size[0]);
+    let bottom = (hi.y as u32).min(size[1]);
+    if right <= x || bottom <= y || (x == 0 && y == 0 && [right, bottom] == size) {
+        return None;
+    }
+    Some([x, y, right - x, bottom - y])
+}
 
 /// Pins a clip-space projection matrix to reversed-Z `z = 0.0` (the cleared
 /// far plane) while keeping `x`, `y` and `w` bit-identical so sky geometry
@@ -2205,6 +2286,19 @@ pub struct Renderer {
     /// (acquiring, presenting, offscreen pacing, the submit thread holding the queue),
     /// excluded from CPU time.
     pub last_wait: std::time::Duration,
+    /// How long the last frame was held back before its input was read (`hold_next_frame`):
+    /// waiting for the GPU or the display too, but before the frame began.
+    pub held: std::time::Duration,
+    pacer: crate::low_latency::Pacer,
+    /// The part of the waits since `hold_next_frame` that starting later shortens: the GPU
+    /// finishing a frame, or the display handing back an image. Not what acquiring and
+    /// presenting themselves cost, which would hold frames back further and further.
+    blocked: std::time::Duration,
+    /// Keep one frame queued on the GPU, not two (`hold_next_frame`).
+    queue_one: bool,
+    /// When the frame being drawn read its input.
+    pub input_read: Option<Instant>,
+    pub latency_probe: Option<crate::low_latency::Probe>,
     /// CPU time of the last `render`, waits excluded.
     pub last_encode: std::time::Duration,
     /// What this renderer's display last reported (`DisplayWatch`), its own: another
@@ -2234,27 +2328,10 @@ pub struct Renderer {
     translucent: wgpu::RenderPipeline,
     /// Flat section draws (`flat`), where multi-draw is emulated.
     flat: Option<flat::Flat>,
-    /// Sections upload their solid quads in the compact layout (`mesher::packed`): the solid
-    /// passes read the arena themselves (`flat`) and no shader pack reads it as vertices.
-    packed_quads: bool,
-    /// Their records use the 12-byte form where it fits (`mesher::narrow`), including
-    /// the looks of a Horizon pack that reads them.
-    narrow_quads: bool,
+    /// Record formats and looks shared by resident geometry and the mesher.
+    terrain_encoding: terrain_layout::TerrainLayout,
     /// Whether the last world frame had a pack to lay sections out for.
     pack_laid_out: bool,
-    /// Translucent quads upload as records (`mesher::fluid_records`).
-    water_records: bool,
-    /// Far tiles' records are the 12-byte ones (`lod::packed::narrow`): no looks and no
-    /// visibility buffer (safe with flat shader packs, which decode `FAR_NARROW_BASE` and
-    /// never populate far `solid_sources`).
-    far_narrow_quads: bool,
-    /// The running 0.2 pack's terrain pipelines take the quads' looks (`looks::wanted`):
-    /// sections upload them (`follow_terrain_looks`).
-    terrain_looks: bool,
-    /// The running pack's rays read the terrain's looks (`NativePack::traces_looks`): sections
-    /// uploaded keep a copy of theirs for the ray scene (`SectionGpu::ray_looks`). Follows the
-    /// pack as `terrain_looks` does.
-    ray_looks: bool,
     /// Their groups, while they are on, and the layout the pack's terrain pipelines read them
     /// with (`looks`), made for the first pack that takes them.
     look_groups: Option<looks::LookGroups>,
@@ -2452,7 +2529,6 @@ pub struct Renderer {
     /// Ordinary-stream cuts for `prepared_draws`, filled once per frame.
     prepared_cuts: Vec<u32>,
     prepared_ranges: Vec<prepared_model::OrderedSpan>,
-    prepared_uploaded: Vec<PreparedModelInstance>,
     prepared_instance_buffer: wgpu::Buffer,
     prepared_instance_capacity: u64,
     /// The entity resources with the hand's projection (`hand_globals`).
@@ -3641,10 +3717,10 @@ impl Renderer {
             .map(|models| models.generation())
     }
 
-    /// This frame's prepared copies, in entity-stream order. The stored list keeps its capacity.
-    pub fn stage_prepared_draws(&mut self, draws: &[PreparedModelDraw]) {
-        self.prepared_draws.clear();
-        self.prepared_draws.extend_from_slice(draws);
+    /// Hand off this frame's draws in entity-stream order, returning the previous allocation.
+    pub fn stage_prepared_draws(&mut self, draws: &mut Vec<PreparedModelDraw>) {
+        std::mem::swap(&mut self.prepared_draws, draws);
+        draws.clear();
     }
 
     /// Still heads write world depth. Frame generation and the upscaler get their camera
@@ -3907,8 +3983,7 @@ impl Renderer {
         };
         output_caps.log_missing_hdr_frame(previous.is_none());
         let frame = output::resolve_frame(settings, request, output_caps, display, config.format);
-        let (frame_format, hud_coverage, overlay_format) =
-            (frame.format, frame.hud_layer, frame.overlay_format);
+        let frame_format = frame.format;
         let linear_light = frame.linear_light;
         if previous.is_none() {
             startup_step(format_args!("creating the pipelines"));
@@ -3938,1993 +4013,88 @@ impl Renderer {
         let without_emissive =
             info.backend == wgpu::Backend::Gl && !crate::native_emissive::wanted();
         WITHOUT_EMISSIVE.store(without_emissive, std::sync::atomic::Ordering::Relaxed);
-        let shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon terrain"),
-            source: wgpu::ShaderSource::Wgsl(terrain_shader().into()),
-        });
-        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty,
-            count: None,
-        };
-        let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
-        let sprite_arrays = layers.div_ceil(split).max(1);
-        if sprite_arrays > 1 {
-            log::info!("Horizon: {layers} block textures in {sprite_arrays} arrays");
-        }
-        let sprite_constants = [
-            ("SPRITE_ARRAYS", f64::from(sprite_arrays)),
-            ("SPRITE_SPLIT", f64::from(split)),
-        ];
-        let terrain_entries = if surface_setup::mesh_shader::on(&device) {
-            surface_setup::mesh_shader::terrain_entries()
-        } else {
-            native_material::terrain_entries()
-        };
-        let bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Horizon terrain bindings"),
-            entries: &terrain_entries,
-        });
-        let layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Horizon terrain layout"),
-            bind_group_layouts: &[Some(&bindings)],
-            ..Default::default()
-        });
-        let instance_attributes = wgpu::vertex_attr_array![5=>Float32x4];
-        let terrain_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<TerrainVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &TERRAIN_ATTRIBUTES,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 16,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &instance_attributes,
-            }),
-        ];
-        let alpha_blend = wgpu::BlendState::ALPHA_BLENDING;
-        let debug_line_attributes =
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
-        let debug_line_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 32,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &debug_line_attributes,
-        })];
-        // The solid terrain's fragment constants without HDR output's lighting, for the
-        // frames HDR is off (`SolidPipeline`).
-        let plain_constants = [
-            sprite_constants[0],
-            sprite_constants[1],
-            ("HDR_LIGHTING", 0.0),
-        ];
-        // `hud`: the debug crosshair, drawn with the HUD in the overlays' format, with its
-        // coverage or without.
-        let pipeline_with = |constants: &[(&str, f64)],
-                             layout: &wgpu::PipelineLayout,
-                             label: &str,
-                             vertex: &str,
-                             fragment: &str,
-                             buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                             topology: wgpu::PrimitiveTopology,
-                             cull: Option<wgpu::Face>,
-                             depth_write: bool,
-                             depth_test: bool,
-                             blend: Option<wgpu::BlendState>,
-                             hud: Option<bool>,
-                             samples: u32| {
-            let mut constants = constants.to_vec();
-            // The debug crosshair draws with the HUD, in gamma.
-            constants.extend(linear_blend::frame_constants(
-                frame_format,
-                linear_light && hud.is_none(),
-            ));
-            let desc = wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    cull_mode: cull,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(if depth_test {
-                        wgpu::CompareFunction::GreaterEqual
-                    } else {
-                        wgpu::CompareFunction::Always
-                    }),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: msaa::state(samples),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: if hud.is_some() {
-                            overlay_format
-                        } else {
-                            frame_format
-                        },
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            };
-            if hud == Some(true) {
-                hud_coverage::pipeline(
-                    &device,
-                    &desc,
-                    wgpu::ShaderSource::Wgsl(terrain_shader().into()),
-                )
-                .expect("the debug crosshair's coverage")
-            } else {
-                kept.create_render_pipeline(&desc)
-            }
-        };
-        let pipeline_in = |layout: &wgpu::PipelineLayout,
-                           label: &str,
-                           vertex: &str,
-                           fragment: &str,
-                           buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                           topology: wgpu::PrimitiveTopology,
-                           cull: Option<wgpu::Face>,
-                           depth_write: bool,
-                           depth_test: bool,
-                           blend: Option<wgpu::BlendState>| {
-            pipeline_with(
-                &sprite_constants,
-                layout,
-                label,
-                vertex,
-                fragment,
-                buffers,
-                topology,
-                cull,
-                depth_write,
-                depth_test,
-                blend,
-                None,
-                1,
-            )
-        };
-        // A solid terrain pipeline (`cull` faces culled, depth written, no blend) without HDR
-        // output's lighting, and with it where the display offers HDR output.
-        let solid_in = |layout: &wgpu::PipelineLayout,
-                        label: &str,
-                        vertex: &str,
-                        fragment: &str,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        cull: wgpu::Face| {
-            let build = |constants: &[(&str, f64)], fragment: &str, samples| {
-                pipeline_with(
-                    constants,
-                    layout,
-                    label,
-                    vertex,
-                    fragment,
-                    buffers,
-                    wgpu::PrimitiveTopology::TriangleList,
-                    Some(cull),
-                    true,
-                    true,
-                    None,
-                    None,
-                    samples,
-                )
-            };
-            let pair = |fragment, samples| SolidPipeline {
-                plain: build(&plain_constants, fragment, samples),
-                hdr: hdr_output
-                    .is_some()
-                    .then(|| build(&sprite_constants, fragment, samples)),
-                msaa: None,
-            };
-            // 4x MSAA draws the solid quads in one pass: the cutout pass's pipelines get none.
-            let multisampled =
-                msaa.built() && fragment == "fs_solid" && !vertex.ends_with("_cutout");
-            SolidPipeline {
-                msaa: multisampled.then(|| Box::new(pair("fs_solid_msaa", msaa::SAMPLES))),
-                ..pair(fragment, 1)
-            }
-        };
-        let pipeline = |label: &str,
-                        vertex: &str,
-                        fragment: &str,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        topology: wgpu::PrimitiveTopology,
-                        cull: Option<wgpu::Face>,
-                        depth_write: bool,
-                        depth_test: bool,
-                        blend: Option<wgpu::BlendState>| {
-            pipeline_in(
-                &layout,
-                label,
-                vertex,
-                fragment,
-                buffers,
-                topology,
-                cull,
-                depth_write,
-                depth_test,
-                blend,
-            )
-        };
-        let tri = wgpu::PrimitiveTopology::TriangleList;
-        // The water mirror's camera sees the world from the other side of the plane, and a
-        // mirrored world view's picture is flipped (`world_views::Flipped`): each turns the
-        // winding round, so their terrain culls the front.
-        let front = |label, fragment, blend| {
-            pipeline(
-                label,
-                "vs_terrain",
-                fragment,
-                &terrain_buffers,
-                tri,
-                Some(wgpu::Face::Front),
-                true,
-                true,
-                blend,
-            )
-        };
-        let alpha = Some(alpha_blend);
-        // Depth-equal (`z == 0.0` in reversed-Z) sky pipelines for drawing after
-        // solid terrain: only pixels left untouched at the cleared far plane run
-        // the sky fragment shaders.
-        let sky_depth_equal = |label: &str,
-                               vertex: &str,
-                               fragment: &str,
-                               buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                               blend: Option<wgpu::BlendState>| {
-            let mut constants = sprite_constants.to_vec();
-            constants.extend(linear_blend::frame_constants(frame_format, linear_light));
-            kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: tri,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Equal),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let sunrise_attributes = wgpu::vertex_attr_array![0=>Float32x4, 1=>Float32];
-        let sunrise_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 20,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &sunrise_attributes,
-        })];
-        let sunrise_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            // The sky's HDR alpha is the destination's; the fan only tints it.
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        // The debug crosshair with the HUD: with its coverage on the layered frame, and in the
-        // overlays' format where that isn't the frame's.
-        let crosshair = |coverage| {
-            pipeline_with(
-                &sprite_constants,
-                &layout,
-                "3d crosshair",
-                "vs_debug_line",
-                "fs_debug_line",
-                &debug_line_buffers,
-                wgpu::PrimitiveTopology::TriangleStrip,
-                None,
-                false,
-                false,
-                Some(alpha_blend),
-                Some(coverage),
-                1,
-            )
-        };
-        // Flat draws bring per-section pipelines of their own (below): these are for
-        // the backends without them, or when the flat ones can't be made.
-        let buffered_solids = || {
-            together! { parallel;
-            let solid = solid_in(
-                &layout,
-                "Terrain solid",
-                "vs_terrain",
-                "fs_solid",
-                &terrain_buffers,
-                wgpu::Face::Back,
-            );
-            // `solid` in two passes (terrain.wgsl's `opaque_quad`, `mesher::Part`), for the
-            // world pass without a shader pack: no cutout first, through a shader that never
-            // discards, then the rest.
-            let solid_opaque = solid_in(
-                &layout,
-                "Terrain solid opaque",
-                "vs_terrain_opaque",
-                "fs_opaque",
-                &terrain_buffers,
-                wgpu::Face::Back,
-            );
-            let solid_cutout = solid_in(
-                &layout,
-                "Terrain solid cutout",
-                "vs_terrain_cutout",
-                "fs_solid",
-                &terrain_buffers,
-                wgpu::Face::Back,
-            );
-            let solid_mirror = front("Terrain solid (mirrored)", "fs_solid_mirror", None);
-            let flipped = solid_in(
-                &layout,
-                "Terrain solid (flipped)",
-                "vs_terrain",
-                "fs_solid",
-                &terrain_buffers,
-                wgpu::Face::Front,
-            );
-            }
-            (solid, solid_opaque, solid_cutout, solid_mirror, flipped)
-        };
-        let flat_wanted = flat::wanted(&adapter, &device);
-        let compute = animate::SpriteAnimator::compute(&adapter, &device);
-        together! { parallel;
-        let fluid_pipeline = fluid::pipeline(
-            &device,
-            Some(&layout),
-            &shader,
-            (frame_format, linear_light),
-            &sprite_constants,
-        );
-        let terrain_model_pipelines = terrain_model::pipelines(
-            &device,
-            Some(&layout),
-            &shader,
-            (frame_format, linear_light),
-            &sprite_constants,
-        );
-        let buffered = (!flat_wanted).then(buffered_solids);
-        let translucent_flipped = front("Terrain translucent (flipped)", "fs_translucent", alpha);
-        let translucent = pipeline(
-            "Terrain translucent",
-            "vs_terrain",
-            "fs_translucent",
-            &terrain_buffers,
-            tri,
-            Some(wgpu::Face::Back),
-            true,
-            true,
-            Some(alpha_blend),
-        );
-        // Only the water mirror draws it: the colour over the clear's, the clear's alpha kept
-        // (`native_post::MIRROR_SKY_BLEND`).
-        let sky = pipeline(
-            "Sky",
-            "vs_sky",
-            "fs_sky",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            Some(native_post::MIRROR_SKY_BLEND),
-        );
-        let sky_base = pipeline(
-            "Sky base",
-            "vs_sky",
-            "fs_sky_base",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            None,
-        );
-        let sky_base_after_solid =
-            sky_depth_equal("Sky base (after solid)", "vs_sky", "fs_sky_base", &[], None);
-        let sunrise_pipeline = pipeline(
-            "Sunrise fan",
-            "vs_sunrise",
-            "fs_sunrise",
-            &sunrise_buffers,
-            tri,
-            None,
-            false,
-            false,
-            Some(sunrise_blend),
-        );
-        let sunrise_after_solid = sky_depth_equal(
-            "Sunrise fan (after solid)",
-            "vs_sunrise_depth",
-            "fs_sunrise",
-            &sunrise_buffers,
-            Some(sunrise_blend),
-        );
-        let dark_disc = pipeline(
-            "Dark disc",
-            "vs_sky",
-            "fs_dark_disc",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            Some(alpha_blend),
-        );
-        let dark_disc_after_solid = sky_depth_equal(
-            "Dark disc (after solid)",
-            "vs_sky",
-            "fs_dark_disc",
-            &[],
-            Some(alpha_blend),
-        );
-        let depth_reset = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Hand depth reset"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_sky"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_depth_reset"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &sprite_constants,
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: frame_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::empty(),
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let lines = pipeline(
-            "Block outline",
-            "vs_line",
-            "fs_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            true,
-            true,
-            Some(alpha_blend),
-        );
-        // RenderTypes.secondaryBlockOutline: the black stroke under a high contrast outline.
-        let lines_secondary = pipeline(
-            "Block outline secondary",
-            "vs_line",
-            "fs_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            false,
-            true,
-            Some(alpha_blend),
-        );
-        // RenderPipelines.LINES: DepthStencilState.DEFAULT, so an opaque hitbox or
-        // chunk border keeps the water and clouds drawn after it behind it.
-        let debug_lines_opaque = pipeline(
-            "Debug lines opaque",
-            "vs_debug_line",
-            "fs_debug_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            true,
-            true,
-            Some(alpha_blend),
-        );
-        let debug_lines = pipeline(
-            "Debug lines",
-            "vs_debug_line",
-            "fs_debug_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            false,
-            true,
-            Some(alpha_blend),
-        );
-        let debug_lines_on_top = pipeline(
-            "Debug lines on top",
-            "vs_debug_line",
-            "fs_debug_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            false,
-            false,
-            Some(alpha_blend),
-        );
-        let debug_crosshair = hud_coverage.then(|| crosshair(true));
-        let overlay_crosshair =
-            (overlay_format != frame_format || linear_light).then(|| crosshair(false));
-        let emission_stats = hdr_stats::EmissionStats::new(&device, split, sprite_arrays);
-        let entity_skin = entity_skin::EntitySkin::new(&device, compute);
-        let particle_expand = particle_expand::ParticleExpand::new(&device, compute);
-        let world_post = world_post::Post::new(&device, frame_format);
-        let stars = stars::Stars::new(&device, (frame_format, linear_light));
-        let custom_sky = custom_sky::CustomSky::new(&device, (frame_format, linear_light));
-        let panorama = panorama::Panorama::new(
-            &device,
-            frame_format,
-            panorama_faces.clone(),
-            shown_panorama,
-        );
-        let world_primitives =
-            world_primitives::WorldPrimitives::new(&device, (frame_format, linear_light));
-        }
-        drop(terrain_step);
-        let make_globals = |label| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: std::mem::size_of::<Globals>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let globals = make_globals("Horizon globals");
-        let hand_globals = make_globals("First-person hand globals");
-        let celestial_after_solid_globals = make_globals("Sky celestial globals");
-        let crosshair_globals = make_globals("Debug crosshair globals");
-        let mirror_globals = make_globals("Water mirror globals");
-        let mut prepared = match prepared {
-            Some(prepared) => prepared.resplit(layers, split),
-            None => PreparedTextures::with_split(
-                sprite_pixels,
-                sprite_size,
-                layers,
-                sprite_mips,
-                forcefield,
-                split,
-            ),
-        };
-        let gl = info.backend == wgpu::Backend::Gl;
-        let SpriteTextures {
-            sprites: sprite_textures,
-            levels: mip_levels,
-            pbr: pbr_maps,
-        } = prepared.sprite_textures(&device, &queue, gl, sprite_size, layers);
-        let mut sprite_has_opaque_alpha = prepared.sprite_has_opaque_alpha;
-        for anim in animations {
-            if let Some(slot) = sprite_has_opaque_alpha.get_mut(anim.layer as usize)
-                && !*slot
-                && anim.has_opaque_alpha()
-            {
-                *slot = true;
-            }
-        }
-        let material_animations = material_animate::MaterialAnimations::new(animations);
-        let animations = animate::SpriteAnimator::new(
-            &device,
-            animations,
-            sprite_size,
-            sprite_mips,
-            &sprite_textures,
+        let setup = setup::Setup {
+            device: &device,
+            adapter: &adapter,
+            info: &info,
+            queue: &queue,
+            kept: &kept,
+            frame: &frame,
+            parallel,
             split,
-            compute,
-        );
-        // Animated layers upload their own mip chains (whose alpha can
-        // exceed the raw frames' above); fold in what those chains hold.
-        for (layer, slot) in sprite_has_opaque_alpha.iter_mut().enumerate() {
-            if !*slot && animations.layer_has_opaque_alpha(layer as u32) {
-                *slot = true;
-            }
-        }
-        let active_layer_words = animations.active_layer_words();
-        let sprite_unused = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Block sprites (unused)"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: array_layers(1, gl),
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-            .create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            });
-        let sprite_views = sprite_views(&sprite_textures, &sprite_unused, None, bound_arrays);
-        let sprite_sampler = device.create_sampler(&sprite_sampler_descriptor(1));
-        let sprite_nearest = device.create_sampler(&SPRITE_NEAREST);
-        let lightmap = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Lightmap"),
-            size: wgpu::Extent3d {
-                width: 16,
-                height: 16,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                // A pack's core/lightmap draws the texture in place (`Lightmap.render`).
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let lightmap_view = lightmap.create_view(&Default::default());
-        let lightmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Lightmap"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let group = terrain_group(
-            &device,
-            "Horizon terrain resources",
-            &bindings,
-            &globals,
-            &sprite_views,
-            &sprite_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let fluid_sampler = device.create_sampler(&fluid::SAMPLER);
-        let fluid_group = terrain_group(
-            &device,
-            "Still fluid resources",
-            &bindings,
-            &globals,
-            &sprite_views,
-            &fluid_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let terrain_model_sampler = device.create_sampler(&terrain_model::MOVING_BLOCK_SAMPLER);
-        let terrain_model_group = terrain_group(
-            &device,
-            "Native terrain model resources",
-            &bindings,
-            &globals,
-            &sprite_views,
-            &terrain_model_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let crosshair_group = terrain_group(
-            &device,
-            "Debug crosshair resources",
-            &bindings,
-            &crosshair_globals,
-            &sprite_views,
-            &sprite_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let mirror_group = terrain_group(
-            &device,
-            "Water mirror resources",
-            &bindings,
-            &mirror_globals,
-            &sprite_views,
-            &sprite_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let index_quads = 1 << 16;
-        let indices = Self::quad_indices(&device, index_quads)
-            .ok_or("the graphics device did not take the terrain's index buffer")?;
-        let instance_capacity = 4096;
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Section origins"),
-            size: instance_capacity * 16,
-            usage: wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let prepared_instance_capacity = 64;
-        let vertex_buffer = |label, size| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let prepared_instance_buffer = vertex_buffer(
-            "Prepared model instances",
-            prepared_instance_capacity * std::mem::size_of::<PreparedModelInstance>() as u64,
-        );
-        let outline = vertex_buffer("Outline", 32 * 2 * MAX_OUTLINE_EDGES);
-        let debug_line_buffer = vertex_buffer("Debug lines", 32 * 4096);
-        let (atlas_pixels, atlas_width, atlas_height) = hud_atlas;
-        if atlas_width.max(atlas_height) > max_side {
-            return Err(format!(
-                "the shared atlas is {atlas_width}x{atlas_height}; this GPU allows {max_side}x{max_side}"
-            )
-            .into());
-        }
-        let mut atlas_usage = wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST
-            // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
-            | wgpu::TextureUsages::COPY_SRC;
-        if animate::SpriteAnimator::compute(&adapter, &device) {
-            // STORAGE_BINDING: animated HUD/item/entity sprites update on the GPU (hud/animate.wgsl).
-            atlas_usage |= wgpu::TextureUsages::STORAGE_BINDING;
-        }
-        let atlas = prepared.atlas.unwrap_or_else(|| {
-            upload::create_texture_with_data(
-                &device,
-                &queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("Shared atlas"),
-                    size: wgpu::Extent3d {
-                        width: atlas_width,
-                        height: atlas_height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: atlas_usage,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                },
-                atlas_pixels,
-            )
-        });
-        let atlas_view = atlas.create_view(&Default::default());
-        // vanilla's `GlintSampler`: enchanted_glint_item as its own texture,
-        // repeated per pixel (`clamp: false`), linear without mipmaps
-        // (`blur: true`).
-        let (glint_pixels, glint_width, glint_height) =
-            if texture_within_limit("Enchanted glint", glint.1, glint.2, max_side) {
-                glint
-            } else {
-                (FALLBACK_TEXEL, 1, 1)
-            };
-        let glint_texture = device.create_texture_with_data(
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Enchanted glint"),
-                size: wgpu::Extent3d {
-                    width: glint_width,
-                    height: glint_height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            glint_pixels,
-        );
-        let glint_view = glint_texture.create_view(&Default::default());
-        let glint_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Glint"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        // ARMOR_ENTITY_GLINT_TEXTURING's sampler is vanilla's GlintSampler: the
-        // same repeat and linear filtering as the item glint.
-        let (glint_armor_pixels, glint_armor_width, glint_armor_height) = if texture_within_limit(
-            "Enchanted armor glint",
-            glint_armor.1,
-            glint_armor.2,
+            hdr: hdr_output.is_some(),
+            msaa: msaa.built(),
             max_side,
-        ) {
-            glint_armor
-        } else {
-            (FALLBACK_TEXEL, 1, 1)
+            downlevel,
         };
-        let glint_armor_texture = device.create_texture_with_data(
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Enchanted armor glint"),
-                size: wgpu::Extent3d {
-                    width: glint_armor_width,
-                    height: glint_armor_height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            glint_armor_pixels,
-        );
-        let glint_armor_view = glint_armor_texture.create_view(&Default::default());
+        let terrain = setup::TerrainProgram::new(&setup, layers);
+        let scene = terrain.scene_pipelines(&panorama_faces, shown_panorama);
+        drop(terrain_step);
+
+        let sprites = setup::SpriteInputs {
+            sprite_pixels,
+            sprite_size,
+            layers,
+            sprite_mips,
+            animations,
+            forcefield,
+            prepared,
+        };
+        let setup::PreparedBindings {
+            bindings: world,
+            prepared_atlas,
+            forcefield_mips,
+        } = setup.world_bindings(&terrain, &scene, sprites, bound_arrays)?;
+        let atlas = setup.entity_atlas(prepared_atlas, hud_atlas, glint, glint_armor)?;
+
         let entity_step = crate::spans::startup::step("renderer.entity_pipelines");
-        let entity_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon entities"),
-            source: wgpu::ShaderSource::Wgsl(entity_shader().into()),
-        });
-        let static_entity_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon static block entities"),
-            source: wgpu::ShaderSource::Wgsl(static_entity_shader().into()),
-        });
-        let entity_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Entity bindings"),
-            entries: &entity_binding_entries(),
-        });
-        let static_entity_bindings =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Static block-entity transform"),
-                entries: &[entry(
-                    0,
-                    wgpu::ShaderStages::VERTEX,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                )],
-            });
-        let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Atlas"),
-            ..Default::default()
-        });
-        let entity_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Entity resources"),
-            layout: &entity_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&glint_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&glint_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&glint_armor_view),
-                },
-            ],
-        });
-        let static_entity_transform =
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Static block-entity camera position"),
-                contents: bytemuck::bytes_of(&StaticEntityUniform {
-                    camera_block: [0; 4],
-                    camera_fraction: [0.0; 4],
-                }),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-        let static_entity_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Static block-entity transform"),
-            layout: &static_entity_bindings,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: static_entity_transform.as_entire_binding(),
-            }],
-        });
-        let hand_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("First-person hand resources"),
-            layout: &entity_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: hand_globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&glint_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&glint_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&glint_armor_view),
-                },
-            ],
-        });
-        let celestial_after_solid_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Sky celestial resources"),
-            layout: &entity_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: celestial_after_solid_globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&glint_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&glint_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&glint_armor_view),
-                },
-            ],
-        });
-        let entity_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Entity layout"),
-            bind_group_layouts: &[Some(&entity_bindings)],
-            ..Default::default()
-        });
-        let static_entity_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Static block-entity layout"),
-            bind_group_layouts: &[Some(&entity_bindings), Some(&static_entity_bindings)],
-            ..Default::default()
-        });
-        let cloud_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Cloud bindings"),
-            entries: &[entry(
-                0,
-                wgpu::ShaderStages::VERTEX,
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            )],
-        });
-        let cloud_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud transforms and colors"),
-            size: std::mem::size_of::<crate::clouds::Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let cloud_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Cloud resources"),
-            layout: &cloud_bindings,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cloud_uniform.as_entire_binding(),
-            }],
-        });
-        let cloud_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Cloud layout"),
-            bind_group_layouts: &[Some(&entity_bindings), Some(&cloud_bindings)],
-            ..Default::default()
-        });
-        let cloud_instances = vertex_buffer("Cloud quads", 4);
-        let entity_vertex = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &ENTITY_ATTRIBUTES,
-        })];
-        let static_entity_origin_attributes = wgpu::vertex_attr_array![7=>Sint32x3];
-        let static_entity_vertex = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &ENTITY_ATTRIBUTES,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[i32; 3]>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &static_entity_origin_attributes,
-            }),
-        ];
-        let entity_pipeline_with = entity_pipeline_factory(
-            &kept,
-            &entity_layout,
-            &cloud_layout,
-            &entity_shader,
-            &entity_vertex,
-            frame_format,
-            linear_light,
-        );
-        let entity_pipeline = |label, cull_mode, depth_write, compare, bias, blend, clouds| {
-            entity_pipeline_with(EntityPipelineOptions {
-                label,
-                cull_mode,
-                depth_write,
-                compare,
-                bias,
-                blend,
-                clouds,
-                vertex: "vs_entity",
-                fragment: "fs_entity",
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        };
-        // RenderPipelines.ENTITY_SOLID: a surface of an entity that is coplanar with
-        // terrain wins the tie in vanilla (the boat's floor over the trapdoor on the
-        // ground it is stopped by, #5950). Terrain and entities are separate draw
-        // paths here, so their fp32 depths of the same plane differ by a few dozen
-        // ulps and the tie came out either way, as a jagged strip of the trapdoor
-        // through the hull's floor. The same constant as the shadows' covers that
-        // spread; a model's feet sit 0.001 above the ground, far beyond it.
-        let entity_bias = ENTITY_BIAS;
-        // RenderPipelines.ENERGY_SWIRL: BlendFunction.ADDITIVE (one, one), no culling; no depth
-        // writes either: vanilla sorts the quads far to near, so every face passes the test.
-        let one_one = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let static_entities = |blend, fragment| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Static block entities"),
-                layout: Some(&static_entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &static_entity_shader,
-                    entry_point: Some("vs_static_entity"),
-                    compilation_options: Default::default(),
-                    buffers: &static_entity_vertex,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &static_entity_shader,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &linear_blend::frame_constants(frame_format, linear_light),
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        // fs_entity's discard handles binary cutout alpha. Any
-                        // sprite with fractional alpha stays on the blended
-                        // dynamic entity path; a section with sign text blends,
-                        // as a pack's font may have partly clear pixels.
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        // Attribute 7: 6 is the entity vertex buffer's glint UV.
-        let lightning_attributes = wgpu::vertex_attr_array![7=>Float32x3];
-        let lightning_vertex = [
-            entity_vertex[0].clone(),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[f32; 3]>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &lightning_attributes,
-            }),
-        ];
-        // BlendFunction.LIGHTNING: src alpha, one; no depth writes.
-        let additive_descriptor = wgpu::RenderPipelineDescriptor {
-            label: Some("Additive entities"),
-            layout: Some(&entity_layout),
-            vertex: wgpu::VertexState {
-                module: &entity_shader,
-                entry_point: Some("vs_entity"),
-                compilation_options: Default::default(),
-                buffers: &entity_vertex,
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                // The entities' bias: the dragon's eyes lie on its head, which `entity_bias`
-                // lifts, and lost every tie to it.
-                bias: entity_bias,
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &entity_shader,
-                entry_point: Some("fs_celestial"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &linear_blend::frame_constants(frame_format, linear_light),
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: frame_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        };
+        let layouts = setup.entity_layouts(&world, &atlas);
         let previous_clouds = previous.map(|renderer| &renderer.cloud_rebuild);
-        together! { parallel;
-        let cloud_rebuild = if crate::clouds::gpu::wanted(&info) {
-            crate::clouds::Rebuild::new(&adapter, &device, previous_clouds)
-        } else {
-            crate::clouds::Rebuild::default()
-        };
-        let hud = HudRenderer::new(
-            &device,
-            overlay_format,
-            &atlas_view,
-            &glint_view,
-            &glint_armor_view,
-            &glint_sampler,
-            hud_coverage,
-        )
-        .map_err(|error| error.to_string());
-        let weather = weather::Weather::new(
-            &device,
-            (frame_format, linear_light),
-            &entity_bindings,
-            &entity_shader,
-        );
-        // RenderPipelines.WATER_MASK: the boat's water patch writes depth only.
-        let water_mask_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Water mask",
-            cull_mode: None,
-            depth_write: true,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: Default::default(),
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_water_mask",
-            write_mask: wgpu::ColorWrites::empty(),
-        });
-        let crumbling_pipeline = entity_pipeline(
-            "Breaking cracks",
-            Some(wgpu::Face::Back),
-            false,
-            wgpu::CompareFunction::GreaterEqual,
-            wgpu::DepthBiasState {
-                constant: 10,
-                slope_scale: 1.0,
-                clamp: 0.0,
-            },
-            CRUMBLING_BLEND,
-            false,
-        );
-        // RenderPipelines.ENTITY_SHADOW: translucent, back-face culled, depth
-        // test without writes. The quads lie exactly on the block tops like
-        // vanilla's, facing +Y so looking up from below culls them, but
-        // terrain and shadows are separate draw paths, so their fp32 depth
-        // interpolations disagree by a few dozen ulps of the fragment depth
-        // and the shadow's rim z-fights with the block top (speckle that
-        // re-rolls as the camera drifts a subpixel). A constant bias of 128
-        // ulps covers that spread at any resolution while staying far below
-        // the 0.001 a model's feet sit higher, so shadows never bleed onto
-        // the feet.
-        let shadow_blob_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Entity shadows",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: false,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: wgpu::DepthBiasState {
-                constant: 128,
-                slope_scale: 0.015,
-                clamp: 0.0,
-            },
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_entity_shadow",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        // RenderPipelines.ITEM_TRANSLUCENT: blended, depth tested and, like
-        // every vanilla pipeline that does not turn it off, depth writing.
-        // `LevelRenderer.executeClassicTransparency` draws the translucent
-        // features before the translucent terrain, so without the writes
-        // ice or water behind a dropped slime block or glass item would blend
-        // over it and the item would all but vanish (#7031, #7033).
-        let translucent_item_pipeline = entity_pipeline(
-            "Translucent items",
-            None,
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            Default::default(),
-            alpha_blend,
-            false,
-        );
-        let cloud_pipeline = entity_pipeline(
-            "Clouds",
-            Some(wgpu::Face::Back),
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            Default::default(),
-            alpha_blend,
-            true,
-        );
-        // RenderPipelines.TEXT_SEE_THROUGH: translucent, no depth test or
-        // writes, culled like every world text pipeline (TEXT_SNIPPET keeps
-        // RenderPipeline.Builder's default): a name tag or text display hides
-        // its back.
-        let see_through_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "See-through text",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: false,
-            compare: wgpu::CompareFunction::Always,
-            bias: Default::default(),
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_entity_unmarked",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        // The same over a Java shader pack's picture, which may already hold the hand: drawn at
-        // one depth (`pack_primitives::SEE_THROUGH_DEPTH`) that only the hand is in front of.
-        let see_through_over_pack_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "See-through text over the shader pack",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: false,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: Default::default(),
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_entity_unmarked",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        // RenderPipelines.TEXT_POLYGON_OFFSET: a text display's text and
-        // background win against the surface they lie on (bias 1, 10), from
-        // the front only.
-        let text_polygon_offset_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Polygon offset text",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: true,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: wgpu::DepthBiasState {
-                constant: 10,
-                slope_scale: 1.0,
-                clamp: 0.0,
-            },
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_world_text",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        let world_text_pipeline = world_text::pipeline(
-            &device,
-            Some(&entity_layout),
-            &entity_shader,
-            (frame_format, linear_light),
-        );
-        let entity_pipeline = entity_pipeline(
-            "Entities",
-            None,
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            entity_bias,
-            alpha_blend,
-            false,
-        );
-        // The hand as `entity_pipeline` draws it, in the overlays' format.
-        let overlay_hand = (overlay_format != frame_format || linear_light).then(|| {
-            entity_pipeline_factory(
-                &kept,
-                &entity_layout,
-                &cloud_layout,
-                &entity_shader,
-                &entity_vertex,
-                overlay_format,
-                false,
-            )(EntityPipelineOptions {
-                label: "First-person hand",
-                cull_mode: None,
-                depth_write: true,
-                compare: wgpu::CompareFunction::GreaterEqual,
-                bias: entity_bias,
-                blend: alpha_blend,
-                clouds: false,
-                vertex: "vs_entity",
-                fragment: "fs_entity",
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        });
-        let static_entity_pipeline = static_entities(None, "fs_entity_unmarked");
-        let static_text_pipeline = static_entities(Some(alpha_blend), "fs_entity");
-        let energy_swirl_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Energy swirls",
-            cull_mode: None,
-            depth_write: false,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: Default::default(),
-            blend: wgpu::BlendState {
-                color: one_one,
-                alpha: one_one,
-            },
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_energy_swirl",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        let additive_pipeline = kept.create_render_pipeline(&additive_descriptor);
-        // `RenderPipelines.DRAGON_RAYS` uses DepthStencilState.DEFAULT:
-        // unlike eyes, a ray hides the faces and rays behind it.
-        let dragon_rays_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Dragon death rays"),
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..additive_descriptor.primitive
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                depth_write_enabled: Some(true),
-                ..additive_descriptor.depth_stencil.clone().unwrap()
-            }),
-            ..additive_descriptor.clone()
-        });
-        let lightning_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Lightning"),
-            vertex: wgpu::VertexState {
-                entry_point: Some("vs_lightning"),
-                buffers: &lightning_vertex,
-                ..additive_descriptor.vertex.clone()
-            },
-            ..additive_descriptor.clone()
-        });
-        let celestial = celestial::Celestial::new(
-            &kept,
-            &entity_layout,
-            &entity_shader,
-            &entity_vertex,
-            (frame_format, linear_light),
-            wgpu::CompareFunction::Always,
-        );
-        let celestial_after_solid = celestial::Celestial::new(
-            &kept,
-            &entity_layout,
-            &entity_shader,
-            &entity_vertex,
-            (frame_format, linear_light),
-            wgpu::CompareFunction::Equal,
-        );
-        let entity_outline = entity_outline::EntityOutline::new(
-            &device,
-            (&entity_shader, &entity_layout, &entity_vertex),
-            overlay_format,
-        );
-        }
-        let mut hud = hud?;
-        hud.atlas_texture = Some(atlas.clone());
+        let mut entities = setup.entity_passes(&layouts, &atlas, previous_clouds)?;
+        entities.hud.atlas_texture = Some(atlas.atlas.clone());
         let mod_celestial =
-            mod_celestial::Layer::listened(&entity_layout, (frame_format, linear_light));
+            mod_celestial::Layer::listened(&layouts.entity_layout, (frame_format, linear_light));
         drop(entity_step);
-        // WorldBorderRenderer: misc/forcefield.png as a MipmappedTexture
-        // (repeat, linear minification with mipmaps, nearest magnification).
-        let (forcefield_mips, forcefield_levels) = prepared.forcefield;
-        let (forcefield_size, forcefield_levels, forcefield_data): (u32, u32, &[u8]) =
-            if texture_within_limit("Forcefield", forcefield.1, forcefield.1, max_side) {
-                (forcefield.1, forcefield_levels, &forcefield_mips)
-            } else {
-                (1, 1, FALLBACK_TEXEL)
-            };
-        let forcefield_texture = device.create_texture_with_data(
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Forcefield"),
-                size: wgpu::Extent3d {
-                    width: forcefield_size,
-                    height: forcefield_size,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: forcefield_levels,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            forcefield_data,
-        );
-        let forcefield_view = forcefield_texture.create_view(&Default::default());
-        let forcefield_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Forcefield"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            min_filter: wgpu::FilterMode::Linear,
-            mag_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let border_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("World border"),
-            size: std::mem::size_of::<BorderUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let border_vertices = vertex_buffer(
-            "World border vertices",
-            16 * std::mem::size_of::<crate::border_render::BorderVertex>() as u64,
-        );
-        let border_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("World border bindings"),
-            entries: &[
-                entry(
-                    0,
-                    vf,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                ),
-                entry(
-                    1,
-                    vf,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(
-                    2,
-                    vf,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-                entry(
-                    3,
-                    vf,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                ),
-            ],
-        });
-        let border_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("World border resources"),
-            layout: &border_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&forcefield_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&forcefield_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: border_uniform.as_entire_binding(),
-                },
-            ],
-        });
-        let border_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("World border layout"),
-            bind_group_layouts: &[Some(&border_bindings)],
-            ..Default::default()
-        });
-        let border_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon world border"),
-            source: wgpu::ShaderSource::Wgsl(border_shader().into()),
-        });
-        let border_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2];
-        let screen_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon screen effects"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("screen.wgsl").into()),
-        });
-        let screen_attributes =
-            wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32x4,3=>Float32x4];
-        let screen_vertex = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &screen_attributes,
-        })];
-        let screen_capacity = 64;
-        let screen_buffer = vertex_buffer(
-            "Screen effect vertices",
-            screen_capacity * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
-        );
-        let celestial_buffer = vertex_buffer(
-            "Celestial vertices",
-            2048 * 4 * std::mem::size_of::<Vertex>() as u64,
-        );
-        let sunrise_buffer = vertex_buffer(
-            "Sunrise fan vertices",
-            (sunrise_fan::VERTICES * 5 * std::mem::size_of::<f32>()) as u64,
-        );
-        let entity_capacity = 1 << 14;
-        let entity_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Entity vertices"),
-            size: entity_capacity * std::mem::size_of::<Vertex>() as u64,
-            usage: entity_skin::EntitySkin::usage(
-                entity_skin.is_some() || particle_expand.is_some(),
-            ),
-            mapped_at_creation: false,
-        });
-        let static_entity_index_quads = 1 << 14;
-        let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads)
-            .ok_or("the graphics device did not take the block entities' index buffer")?;
-        let indirect_execution = downlevel.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
-        // meshes put all their opaque quads first, so each pass draws its part
-        // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
-        crate::mesher::group_parts(tiled_solid_gpu(&info));
-        // Section draws can read the same page even without flat-list compute support.
-        let mut arena = arena::Arena::new(
-            &device,
-            std::mem::size_of::<TerrainVertex>() as u64,
-            1 << 20,
-            flat_wanted || TerrainInput::can_pull(&adapter, &device),
-        );
-        if info.device_type == wgpu::DeviceType::IntegratedGpu
-            || info.device_type == wgpu::DeviceType::Cpu
-            || info.backend == wgpu::Backend::Gl
-        {
-            arena.set_compact_min_free(arena::COMPACT_MIN_FREE_LOW_VRAM);
-        }
-        // Sections as one index list per frame where multi-draw is emulated.
-        // HORIZON_GPU_CULL=0 turns occlusion culling off, `all` culls every
-        // frame however few its draws and little it hides, `shader` tests in
-        // the fragment shader (`InShader`), `early` forces early-depth box
-        // rasterization (`Early`), `compute` forces Hi-Z compute (`Compute`).
-        let cull_env = std::env::var("HORIZON_GPU_CULL");
-        let cull_non_hiz_override = matches!(cull_env.as_deref(), Ok("shader" | "early"));
-        let page_vertices = arena.page_vertices();
-        together! { parallel;
-        // RenderPipelines.WORLD_BORDER: BlendFunction.OVERLAY, no culling,
-        // depth writes with a polygon offset of 3 towards the camera.
-        let border_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("World border"),
-            layout: Some(&border_layout),
-            vertex: wgpu::VertexState {
-                module: &border_shader,
-                entry_point: Some("vs_border"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<crate::border_render::BorderVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &border_attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 3,
-                    slope_scale: 3.0,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &border_shader,
-                entry_point: Some("fs_border"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &linear_blend::frame_constants(frame_format, linear_light),
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: frame_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::Zero,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
-        // the shader is specialised, so a pixel pays for none of the others.
-        let screen_pipelines = reuse::each(parallel, std::array::from_fn(|i| i), |i: usize| {
-            let blur = i as u32 & crate::screen_effects::SAMPLE_BLUR != 0;
-            let blend = crate::screen_effects::Blend::ALL[i / 4];
-            let entry = match (blend == crate::screen_effects::Blend::Vignette, blur) {
-                (false, false) => "fs_screen",
-                (false, true) => "fs_screen_blur",
-                (true, false) => "fs_vignette",
-                (true, true) => "fs_vignette_blur",
-            };
-            let clamp = i as u32 & crate::screen_effects::SAMPLE_CLAMP != 0;
-            let constants = [("CLAMP", f64::from(u8::from(clamp)))];
-            let compilation_options = wgpu::PipelineCompilationOptions {
-                constants: &constants,
-                ..Default::default()
-            };
-            kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Screen effects"),
-                layout: Some(&entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &screen_shader,
-                    entry_point: Some("vs_screen"),
-                    compilation_options: compilation_options.clone(),
-                    buffers: &screen_vertex,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &screen_shader,
-                    entry_point: Some(entry),
-                    compilation_options,
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: overlay_format,
-                        blend: Some(blend.state()),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-        let flat = if flat_wanted {
-            let buffers = [Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<TerrainVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &TERRAIN_ATTRIBUTES,
-            })];
-            // Metal's per-section path drops cutout leaves (the canopy above trunks vanishes),
-            // and cave culling can drop the listed count below MIN_SECTIONS on a normal view:
-            // so Metal draws vanilla terrain flat at any count.
-            let min_sections = if flat::is_broken_intel_vulkan(&info)
-                || flat::is_adreno_dx12(&info)
-                || info.backend == wgpu::Backend::Metal
-                || std::env::var("HORIZON_FLAT_DRAWS").as_deref() == Ok("1")
-            {
-                0
-            } else if flat::for_vanilla(&info) {
-                flat::MIN_SECTIONS
-            } else {
-                // Only a shader pack's terrain and shadow pass draw flat here.
-                usize::MAX
-            };
-            flat::Flat::new(
-                &device,
-                &bindings,
-                page_vertices,
-                min_sections,
-                indirect_execution,
-                |layout, label, vertex, fragment, blend, cull, pulled| {
-                    let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] =
-                        if pulled { &[] } else { &buffers };
-                    pipeline_in(
-                        layout, label, vertex, fragment, buffers, tri, cull, true, true, blend,
-                    )
-                },
-                |layout, label, vertex, fragment, cull| {
-                    solid_in(layout, label, vertex, fragment, &[], cull)
-                },
-            )
-            .map(|mut flat| {
-                flat.direct = flat::draws_direct(&info, indirect_execution);
-                flat
-            })
-        } else {
-            None
+
+        let overlays = setup.overlay_buffers(&world, &scene, forcefield.1, forcefield_mips)?;
+        let targets = setup.build_targets(&layouts, &terrain, &overlays, scene.flat_wanted);
+        let candidates = setup::TerrainCandidates {
+            flat: targets.flat,
+            cull: targets.cull,
+            buffered: scene.buffered,
+            translucent: scene.translucent,
+            translucent_flipped: scene.translucent_flipped,
         };
-        let cull = cull::Cull::supported(&adapter, &device)
-            .filter(|_| occlusion_culling_requested(&info, cull_env.as_deref().ok()))
-            .map(|depth_test| match cull_env.as_deref() {
-                Ok("shader") => cull::DepthTest::InShader,
-                Ok("compute") if cull::compute_hiz_supported(&adapter, &device) => {
-                    cull::DepthTest::Compute
-                }
-                Ok("early")
-                    if device
-                        .features()
-                        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST) =>
-                {
-                    cull::DepthTest::Early
-                }
-                _ => depth_test,
-            })
-            .and_then(|depth_test| {
-                let mut cull = cull::Cull::pick(&adapter, &device, frame_format, depth_test)?;
-                cull.always = cull_env.as_deref() == Ok("all");
-                if !cull.always && tiled_solid_gpu(&info) {
-                    cull.min_sections = cull::TILED_MIN_SECTIONS;
-                }
-                Some(cull)
-            });
-        }
-        let (mut flat, mut cull) = (flat, cull);
-        // With flat draws' page groups the per-section solid draws read their vertices from
-        // the page too (`Flat::page_group`), in either layout of the solid quads
-        // (`mesher::packed`): only the origins stay a vertex buffer, at slot 1.
-        // Quad culling's passes are made with the renderer, not by the first frame that culls:
-        // compiling them then would be a hitch.
-        let quad_hiz = cull.as_ref().and_then(cull::Cull::hiz_read_layout).zip(
-            quad_cull::wanted(&info, &device)
-                // Measured needs the GPU's times; without them nothing changes.
-                .filter(|policy| policy.mode == quad_cull::Mode::Always || gpu_timer.is_some()),
+        let setup::TerrainBackend {
+            solid,
+            solid_opaque,
+            solid_cutout,
+            solid_mirror,
+            quad_cull,
+            translucent,
+            mut flat,
+            mut cull,
+            visbuf,
+            packed_on,
+            packed_quads,
+            narrow_quads,
+            far_narrow_quads,
+            multi_draw,
+            multi_draw_limit,
+            flipped,
+            translucent_flipped,
+        } = setup.select_terrain(
+            &terrain,
+            candidates,
+            targets.indirect_execution,
+            pack_starts_wide,
+            gpu_timer.is_some(),
         );
-        let (solid, solid_opaque, solid_cutout, solid_mirror, flipped, quad_cull) = match &flat {
-            Some(f) => {
-                let pulled_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Horizon terrain layout (pulled)"),
-                    bind_group_layouts: &[Some(&bindings), Some(&f.draw_layout)],
-                    ..Default::default()
-                });
-                let origins = [None, terrain_buffers[1].clone()];
-                let section = |label: &str, vertex: &str, fragment: &str, cull| {
-                    solid_in(&pulled_layout, label, vertex, fragment, &origins, cull)
-                };
-                let (back, front) = (wgpu::Face::Back, wgpu::Face::Front);
-                together! { parallel;
-                    let solid = section("Terrain solid", "vs_section", "fs_solid", back);
-                    let solid_opaque = section(
-                        "Terrain solid opaque",
-                        "vs_section_opaque",
-                        "fs_opaque",
-                        back,
-                    );
-                    let solid_cutout = section(
-                        "Terrain solid cutout",
-                        "vs_section_cutout",
-                        "fs_solid",
-                        back,
-                    );
-                    let solid_mirror = pipeline_in(
-                        &pulled_layout,
-                        "Terrain solid (mirrored)",
-                        "vs_section",
-                        "fs_solid_mirror",
-                        &origins,
-                        tri,
-                        Some(front),
-                        true,
-                        true,
-                        None,
-                    );
-                    let flipped =
-                        section("Terrain solid (flipped)", "vs_section", "fs_solid", front);
-                    let quad_cull = quad_hiz.and_then(|(hiz, policy)| {
-                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz, policy)
-                    });
-                }
-                (
-                    solid,
-                    solid_opaque,
-                    solid_cutout,
-                    solid_mirror,
-                    flipped,
-                    quad_cull,
-                )
-            }
-            None => {
-                let (solid, solid_opaque, solid_cutout, solid_mirror, flipped) =
-                    buffered.unwrap_or_else(buffered_solids);
-                (
-                    solid,
-                    solid_opaque,
-                    solid_cutout,
-                    solid_mirror,
-                    flipped,
-                    None,
-                )
-            }
-        };
-        // The solid quads in the compact layout where every pass reads it; the first world
-        // frames settle it for the picked pack (`follow_packed_layout`).
-        let packed_on = packed_wanted(
-            info.backend,
-            cfg!(windows),
-            std::env::var("HORIZON_PACKED_QUADS").ok().as_deref(),
-        );
-        let packed_quads = flat.is_some() && !pack_starts_wide && packed_on;
-        packed::pack_quads(packed_quads);
-        // The visibility buffer's ids name 24-byte records.
-        let narrow_quads = packed_quads && !visbuffer::wanted(&device);
-        narrow::narrow_quads(narrow_quads);
-        let far_narrow_quads = narrow_quads;
-        crate::lod::packed::far_narrow_quads(far_narrow_quads);
-        let visbuf = flat
-            .as_ref()
-            .filter(|_| visbuffer::wanted(&device))
-            .map(|f| {
-                log::info!(
-                    "Horizon: solid terrain through a visibility buffer (HORIZON_VISBUFFER)"
-                );
-                visbuffer::Visbuffer::new(
-                    &device,
-                    &bindings,
-                    f,
-                    (frame_format, linear_light),
-                    &sprite_constants,
-                )
-            });
-        let multi_draw = device
-            .features()
-            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-            && indirect_execution;
-        let multi_draw_limit = native_multi_draw_limit(&adapter, multi_draw);
-        // Where flat page groups exist, translucent draws read their vertices or records
-        // from the arena page, as the solid ones do (`vs_section`; also #18478, a GL driver
-        // that read their vertex buffers wrong).
-        let (translucent, translucent_flipped) = match &flat {
-            Some(f) => {
-                let layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Horizon terrain layout (pulled)"),
-                    bind_group_layouts: &[Some(&bindings), Some(&f.draw_layout)],
-                    ..Default::default()
-                });
-                let pulled = |label, cull| {
-                    pipeline_in(
-                        &layout,
-                        label,
-                        "vs_section",
-                        "fs_translucent",
-                        &[None, terrain_buffers[1].clone()],
-                        tri,
-                        Some(cull),
-                        true,
-                        true,
-                        Some(alpha_blend),
-                    )
-                };
-                (
-                    pulled("Terrain translucent (pulled)", wgpu::Face::Back),
-                    pulled("Terrain translucent flipped (pulled)", wgpu::Face::Front),
-                )
-            }
-            None => (translucent, translucent_flipped),
-        };
+        let setup::TerrainProgram {
+            bindings,
+            sprite_constants,
+            ..
+        } = terrain;
         #[cfg(not(target_vendor = "apple"))]
         let gl_multi_draw =
             info.backend == wgpu::Backend::Gl && horizon_hdr::gl_multi_draw(&adapter);
@@ -6055,16 +4225,18 @@ impl Renderer {
                 on_off(gpu_timer.is_some()),
             ));
         }
-        let mut world_primitives = world_primitives;
+        let mut world_primitives = scene.world_primitives;
         world_primitives.reserve(
             &device,
             &mut |buffer, offset, bytes| queue.write_buffer(buffer, offset, bytes),
             world_primitives::DEFAULT_CAPACITY,
             world_primitives::DEFAULT_CAPACITY,
         );
-        let views = world_views::Kept::new(flipped, translucent_flipped, entity_pipeline_with);
+        let views =
+            world_views::Kept::new(flipped, translucent_flipped, setup.entity_factory(&layouts));
         bound.kept = true;
         let submit_thread = submit::wanted_for(info.backend);
+        let latency_probe = crate::low_latency::Probe::from_env(&device);
         on_error.0 = None;
         Ok(Self {
             world_warp: None,
@@ -6092,6 +4264,12 @@ impl Renderer {
             lightmap_pixels: [0; 16 * 16 * 4],
             section_view: None,
             last_wait: std::time::Duration::ZERO,
+            held: std::time::Duration::ZERO,
+            pacer: Default::default(),
+            blocked: std::time::Duration::ZERO,
+            queue_one: false,
+            input_read: None,
+            latency_probe,
             last_encode: std::time::Duration::ZERO,
             window,
             ray_scene: rt::scene::RayScene::forced(&device, settings.ray_tracing),
@@ -6107,13 +4285,12 @@ impl Renderer {
             solid_cutout,
             translucent,
             flat_on: flat.is_some(),
-            packed_quads,
-            narrow_quads,
+            terrain_encoding: terrain_layout::TerrainLayout::initial(
+                packed_quads,
+                narrow_quads,
+                far_narrow_quads,
+            ),
             pack_laid_out: false,
-            water_records: false,
-            far_narrow_quads,
-            terrain_looks: false,
-            ray_looks: false,
             look_groups: None,
             world_held: false,
             packed_on,
@@ -6128,22 +4305,22 @@ impl Renderer {
             #[cfg(debug_assertions)]
             gpu_checks: 0,
             cull,
-            cull_non_hiz_override,
+            cull_non_hiz_override: targets.cull_non_hiz_override,
             flat,
             visbuf,
             mesh_terrain,
             mesh_oom_fallback_frames: 0,
-            sky,
-            sky_base,
-            sky_base_after_solid,
-            sunrise_pipeline,
-            sunrise_after_solid,
-            sunrise_buffer,
-            dark_disc,
-            dark_disc_after_solid,
-            depth_reset,
-            lines,
-            lines_secondary,
+            sky: scene.sky,
+            sky_base: scene.sky_base,
+            sky_base_after_solid: scene.sky_base_after_solid,
+            sunrise_pipeline: scene.sunrise_pipeline,
+            sunrise_after_solid: scene.sunrise_after_solid,
+            sunrise_buffer: overlays.sunrise_buffer,
+            dark_disc: scene.dark_disc,
+            dark_disc_after_solid: scene.dark_disc_after_solid,
+            depth_reset: scene.depth_reset,
+            lines: scene.lines,
+            lines_secondary: scene.lines_secondary,
             core_lines: None,
             core_text: None,
             core_models: None,
@@ -6152,79 +4329,79 @@ impl Renderer {
             pack_lightmap: None,
             light_palettes: None,
             lightmap_from_cpu: false,
-            debug_lines_opaque,
-            debug_lines,
-            debug_lines_on_top,
-            debug_crosshair,
-            overlay_crosshair,
-            overlay_hand,
-            debug_line_buffer,
+            debug_lines_opaque: scene.debug_lines_opaque,
+            debug_lines: scene.debug_lines,
+            debug_lines_on_top: scene.debug_lines_on_top,
+            debug_crosshair: scene.debug_crosshair,
+            overlay_crosshair: scene.overlay_crosshair,
+            overlay_hand: entities.overlay_hand,
+            debug_line_buffer: world.debug_line_buffer,
             debug_line_capacity: 4096,
-            crosshair_group,
-            crosshair_globals,
+            crosshair_group: world.crosshair_group,
+            crosshair_globals: world.crosshair_globals,
             solid_mirror,
-            mirror_globals,
-            mirror_group,
+            mirror_globals: world.mirror_globals,
+            mirror_group: world.mirror_group,
             mirror: None,
             mirror_no_room: None,
             world_views: views,
             world_view_side: max_side,
             cube: Default::default(),
-            entity_pipeline,
-            static_entity_pipeline,
-            static_text_pipeline,
-            weather,
-            crumbling_pipeline,
-            shadow_blob_pipeline,
-            translucent_item_pipeline,
-            water_mask_pipeline,
-            cloud_pipeline,
+            entity_pipeline: entities.entity_pipeline,
+            static_entity_pipeline: entities.static_entity_pipeline,
+            static_text_pipeline: entities.static_text_pipeline,
+            weather: entities.weather,
+            crumbling_pipeline: entities.crumbling_pipeline,
+            shadow_blob_pipeline: entities.shadow_blob_pipeline,
+            translucent_item_pipeline: entities.translucent_item_pipeline,
+            water_mask_pipeline: entities.water_mask_pipeline,
+            cloud_pipeline: entities.cloud_pipeline,
             cloud_mesh: Default::default(),
-            cloud_instances,
+            cloud_instances: layouts.cloud_instances,
             cloud_vertices: None,
-            cloud_rebuild,
-            cloud_uniform,
-            cloud_group,
-            additive_pipeline,
-            dragon_rays_pipeline,
-            energy_swirl_pipeline,
-            lightning_pipeline,
+            cloud_rebuild: entities.cloud_rebuild,
+            cloud_uniform: layouts.cloud_uniform,
+            cloud_group: layouts.cloud_group,
+            additive_pipeline: entities.additive_pipeline,
+            dragon_rays_pipeline: entities.dragon_rays_pipeline,
+            energy_swirl_pipeline: entities.energy_swirl_pipeline,
+            lightning_pipeline: entities.lightning_pipeline,
             lightning: lightning::Renderer::new(),
-            see_through_pipeline,
-            see_through_over_pack_pipeline,
+            see_through_pipeline: entities.see_through_pipeline,
+            see_through_over_pack_pipeline: entities.see_through_over_pack_pipeline,
             world_primitives,
             pack_primitives: None,
-            text_polygon_offset_pipeline,
-            world_text_pipeline,
-            fluid_pipeline,
-            terrain_model_pipelines,
-            celestial,
-            celestial_after_solid,
-            celestial_after_solid_globals,
-            celestial_after_solid_group,
-            celestial_buffer,
+            text_polygon_offset_pipeline: entities.text_polygon_offset_pipeline,
+            world_text_pipeline: entities.world_text_pipeline,
+            fluid_pipeline: scene.fluid_pipeline,
+            terrain_model_pipelines: scene.terrain_model_pipelines,
+            celestial: entities.celestial,
+            celestial_after_solid: entities.celestial_after_solid,
+            celestial_after_solid_globals: world.celestial_after_solid_globals,
+            celestial_after_solid_group: layouts.celestial_after_solid_group,
+            celestial_buffer: overlays.celestial_buffer,
             celestial_scratch: Vec::new(),
             mod_celestial,
             end_sky: end_sky::EndSky::default(),
-            stars,
-            custom_sky,
+            stars: scene.stars,
+            custom_sky: scene.custom_sky,
             custom_sky_draws: Vec::new(),
-            entity_outline,
+            entity_outline: entities.entity_outline,
             hand_pipelines: Default::default(),
-            panorama,
-            border_pipeline,
-            border_group,
-            border_uniform,
-            border_vertices,
-            screen_pipelines,
-            screen_buffer,
-            screen_capacity,
-            entity_group,
-            entity_bindings,
+            panorama: scene.panorama,
+            border_pipeline: targets.border_pipeline,
+            border_group: overlays.border_group,
+            border_uniform: overlays.border_uniform,
+            border_vertices: overlays.border_vertices,
+            screen_pipelines: targets.screen_pipelines,
+            screen_buffer: overlays.screen_buffer,
+            screen_capacity: overlays.screen_capacity,
+            entity_group: layouts.entity_group,
+            entity_bindings: layouts.entity_bindings,
             entity_dynamic: entity_batch::EntityDynamicTextures::new(
-                glint_view,
-                glint_sampler,
-                glint_armor_view,
+                atlas.glint_view,
+                atlas.glint_sampler,
+                atlas.glint_armor_view,
             ),
             prepared_models: None,
             prepared_draws: Vec::new(),
@@ -6232,59 +4409,58 @@ impl Renderer {
             block_draws: std::sync::OnceLock::new(),
             prepared_cuts: Vec::new(),
             prepared_ranges: Vec::new(),
-            prepared_uploaded: Vec::new(),
-            prepared_instance_buffer,
-            prepared_instance_capacity,
-            static_entity_group,
-            static_entity_transform,
+            prepared_instance_buffer: world.prepared_instance_buffer,
+            prepared_instance_capacity: world.prepared_instance_capacity,
+            static_entity_group: layouts.static_entity_group,
+            static_entity_transform: layouts.static_entity_transform,
             static_entity_camera: None,
             static_entity_catalog_revision: 0,
             static_entity_frame_stats: Default::default(),
-            hand_group,
-            hand_globals,
-            entity_buffer,
-            entity_capacity,
+            hand_group: layouts.hand_group,
+            hand_globals: world.hand_globals,
+            entity_buffer: overlays.entity_buffer,
+            entity_capacity: overlays.entity_capacity,
             static_entity_sections: HashMap::default(),
             skull_draws: None,
             static_entity_pool: StaticEntityBufferPool::default(),
-            static_entity_indices,
-            static_entity_index_quads,
+            static_entity_indices: overlays.static_entity_indices,
+            static_entity_index_quads: overlays.static_entity_index_quads,
             entity_batch: EntityBatch::default(),
-            entity_skin,
+            entity_skin: scene.entity_skin,
             particle_quads: ParticleQuads::default(),
-            particle_expand,
+            particle_expand: scene.particle_expand,
             entity_quads: Default::default(),
             hand_materials: Vec::new(),
-            group,
-            fluid_group,
-            fluid_sampler,
-            terrain_model_group,
-            terrain_model_sampler,
-            globals,
-            pbr_maps,
+            group: world.group,
+            fluid_group: world.fluid_group,
+            fluid_sampler: world.fluid_sampler,
+            terrain_model_group: world.terrain_model_group,
+            terrain_model_sampler: world.terrain_model_sampler,
+            globals: world.globals,
+            pbr_maps: world.pbr_maps,
             native_pbr_maps: None,
-            lightmap,
-            sprite_textures,
-            sprite_unused,
+            lightmap: world.lightmap,
+            sprite_textures: world.sprite_textures,
+            sprite_unused: world.sprite_unused,
             sprite_arrays: bound_arrays,
-            sprite_views,
+            sprite_views: world.sprite_views,
             sprite_views_generation: 0,
-            mip_levels,
-            mipmaps: mip_levels - 1,
+            mip_levels: world.mip_levels,
+            mipmaps: world.mip_levels - 1,
             terrain_layout: bindings,
             terrain_sprites: sprite_constants.map(|(_, v)| v),
             sprite_split: split,
-            sprite_sampler,
-            sprite_nearest,
+            sprite_sampler: world.sprite_sampler,
+            sprite_nearest: world.sprite_nearest,
             texture_filtering: 0,
             max_anisotropy: 1,
-            lightmap_view,
-            lightmap_sampler,
-            animations,
-            sprite_has_opaque_alpha,
-            material_animations,
-            active_animated_layers: vec![0; active_layer_words],
-            animated_tick: AnimatedTickCache::new(active_layer_words),
+            lightmap_view: world.lightmap_view,
+            lightmap_sampler: world.lightmap_sampler,
+            animations: world.animations,
+            sprite_has_opaque_alpha: world.sprite_has_opaque_alpha,
+            material_animations: world.material_animations,
+            active_animated_layers: vec![0; world.active_layer_words],
+            animated_tick: AnimatedTickCache::new(world.active_layer_words),
             last_hud_animated_tick: None,
             uploads,
             section_uploads,
@@ -6301,11 +4477,11 @@ impl Renderer {
             sprite_minimum_size,
             sprite_native: sprite_mips.iter().map(|s| s.native_size).collect(),
             mipmap_option: 4,
-            indices,
-            index_quads,
-            instances,
-            instance_capacity,
-            outline,
+            indices: world.indices,
+            index_quads: world.index_quads,
+            instances: world.instances,
+            instance_capacity: world.instance_capacity,
+            outline: world.outline,
             depth: Some(depth),
             sections: resident::Resident::default(),
             lods: lod::Tiles::default(),
@@ -6319,7 +4495,7 @@ impl Renderer {
             detail_columns: Default::default(),
             detail_revision: 0,
             upload_retries: UploadRetries::default(),
-            arena,
+            arena: targets.arena,
             translucent_arena,
             translucent_batching,
             sections_dropped: false,
@@ -6361,13 +4537,13 @@ impl Renderer {
             occlusion: occlusion::Occlusion::new(crate::chunk::MIN_Y, crate::chunk::HEIGHT / 16),
             deferred_sections: Default::default(),
             layout: crate::chunk::ColumnLayout::VANILLA,
-            world_post,
+            world_post: scene.world_post,
             frame_gen: frame_gen::FrameGen::new(frame_gen_supported),
-            entity_atlas: atlas_view.clone(),
+            entity_atlas: atlas.atlas_view.clone(),
             hdr: None,
             hdr_lighting_setting: true,
             ray_tracing_mode: settings.ray_tracing,
-            emission_stats,
+            emission_stats: scene.emission_stats,
             output_caps,
             output_rejected: None,
             auto_off_since: None,
@@ -6390,7 +4566,7 @@ impl Renderer {
             keep_timed_frames: false,
             own_timing: None,
             pack_entity_rest: Vec::new(),
-            cloud_bindings,
+            cloud_bindings: layouts.cloud_bindings,
             pack_weather: None,
             pack_atlases: Default::default(),
             shared_material_maps: [None, None],
@@ -6408,7 +4584,7 @@ impl Renderer {
             shadow_translucent_scratch: Vec::new(),
             translucent_scratch: Vec::new(),
             pack_lava_layers: Vec::new(),
-            hud,
+            hud: entities.hud,
             menu_blur: None,
             region_blur: None,
             post_effects: None,
@@ -8525,283 +6701,26 @@ impl Renderer {
         output: output::EffectiveOutput,
     ) -> Result<bool> {
         debug_assert_eq!(output.encoding, self.hdr.as_ref().map(|hdr| hdr.output));
-        // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
-        let mut laps = crate::spans::laps();
-        let landed = self.settle_previous_frame();
-        self.prepare_frame_layout(frame);
-        if let Err(why) = self.reserve_frame_targets(frame, checks.is_some()) {
-            return self.refuse(why);
-        }
-        let started = Instant::now();
-        if self.first_frame == FirstFrame::Acquire {
-            // Once: a minimized window acquires nothing for a while.
-            startup_step(format_args!("acquiring the first frame"));
-            self.first_frame = FirstFrame::Submit;
-        }
-        if (self.surface_unconfigured || (cfg!(windows) && self.configure_failed))
-            && let Some(surface) = &self.surface
-        {
-            // Acquiring from it would panic: configure it again, or skip the
-            // frame. A lost device never configures it.
-            if self.device_lost.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err("the graphics device was lost".into());
-            }
-            self.frame_gen.stop_to_configure();
-            if self.frame_gen.surface_busy() {
-                return self.refuse(NotDrawn::AcquireTimeout);
-            }
-            if Self::configure(
-                &self.device,
-                surface,
-                &self.surface_config(),
-                self.hdr.as_ref(),
-                self.on_wayland(),
-                &self.device_lost,
-            )
-            .is_err()
-            {
-                if cfg!(windows) && !self.device_lost() {
-                    let previous = self.surface_retry;
-                    self.surface_retry = previous.failed(Instant::now(), self.surface_drawable());
-                    if self.surface_recovery_failed() {
-                        return Err("the replacement window surface could not be configured".into());
-                    }
-                    if matches!(previous, SurfaceRetry::Original(_))
-                        && matches!(self.surface_retry, SurfaceRetry::Replacement(_))
-                    {
-                        self.recreate_surface()
-                            .inspect_err(|_| self.surface_retry = SurfaceRetry::Failed)?;
-                    }
-                }
-                return self.refuse(NotDrawn::Unconfigured);
-            }
-            self.surface_configured();
-        }
-        laps.lap("r_prepare");
-        // Frame generation: its present thread acquires and presents, this frame draws
-        // into frames of its own. Not over menus that blur the frame, a shader pack's own post
-        // passes (an Iris-style pack's; a native pack draws inside the frame's passes, so the
-        // offscreen frames carry it and it is allowed unless HORIZON_FRAMEGEN_NATIVE_PACK=0),
-        // HDR output without the HUD's layer (or the float frame HDR was started with) or
-        // the title screen.
-        let fg = !frame.gui_only
-            && self.frame_export.is_none()
-            && !(self.frame_gen.stalled() || self.frame_gen.paused || self.frame_gen.refused)
-            // Without HDR, the frame is the surface's format, except a native pack's float
-            // frame, which draws through a readback stand-in.
-            && (self.hdr.as_ref()).map_or(
-                self.executor.is_some()
-                    || self.output.frame.format == self.config.format.remove_srgb_suffix(),
-                hdr::Hdr::layered,
-            )
-            && !frame.title
-            && frame.menu_blur.is_none()
-            && frame.hud.blur_regions(0..u32::MAX).next().is_none()
-            && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
-            && (self.executor.is_none() || frame_gen::native_pack_allowed())
-            && (self.surface.is_none()
-                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
-        // A mod's frames, whatever the player's setting is, else Horizon's own. HDR's last pass
-        // and a bent world's motion are not what a mod is told it gets.
-        let mod_can = fg && self.hdr.is_none() && frame.world_warp.is_none();
-        let by_mod = self.frame_gen.ask_mod(&self.device, &self.config, mod_can) > 0;
-        let own = self.frame_gen.on && self.frame_gen.supported && !self.frame_gen.no_room;
-        let fg = fg && (by_mod || own);
-        // Why frame generation stayed off while the player asked for it, once per
-        // condition change: a wrong-looking refusal is otherwise invisible.
-        if !fg && self.frame_gen.on && self.frame_export.is_none() && !frame.title {
-            let reason = if !self.frame_gen.supported {
-                Some("this GPU/backend does not support frame generation compute")
-            } else if self.frame_gen.stalled()
-                || self.frame_gen.paused
-                || self.frame_gen.refused
-                || self.frame_gen.no_room
-            {
-                None // Its own state; it said so when it changed.
-            } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
-                Some("HDR output without the HUD's layer")
-            } else if self.hdr.is_none()
-                && self.executor.is_none()
-                && self.output.frame.format != self.config.format.remove_srgb_suffix()
-            {
-                Some("the float frame HDR was started with")
-            } else if frame.menu_blur.is_some()
-                || frame.hud.blur_regions(0..u32::MAX).next().is_some()
-            {
-                None // Transient: the pause menu's blur, or a mod's region blur.
-            } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-                Some("a shaders/ pack's own post passes")
-            } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
-                Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
-            } else if !(self.surface.is_none()
-                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
-            {
-                Some("the surface cannot be copied to")
-            } else {
-                None
-            };
-            if let Some(reason) = reason
-                && self.frame_gen.logged_refusal.as_deref() != Some(reason)
-            {
-                log::info!("Horizon renderer: frame generation off while enabled ({reason})");
-                self.frame_gen.logged_refusal = Some(reason.to_owned());
-            }
-        }
-        if fg {
-            self.frame_gen.logged_refusal = None;
-        } else {
-            self.frame_gen.stop();
-        }
-        // Waits for the submit thread since the last frame's present (this frame's uploads).
-        let queued = self.queue.take_waited();
-        let acquire = Instant::now();
-        // Its frames and world target are made here, before the frame is drawn: without the room
-        // for them (#13624) whoever makes them is off until the surface is configured again.
-        let fg_frames = if fg {
-            let config = self.surface_config();
-            // The world target takes the frame's format: a pack's output pass draws
-            // its composed picture onto it directly, and the engine's resolve does
-            // the same without a pack.
-            let format = self.output.frame.format;
-            let (device, frame_gen) = (&self.device, &mut self.frame_gen);
-            let kind = if by_mod {
-                frame_targets::Kind::ModFrameGeneration
-            } else {
-                frame_targets::Kind::FrameGeneration
-            };
-            let made = frame_targets::made(device, kind, || {
-                let frames = frame_gen.frames(
-                    device,
-                    &self.queue,
-                    self.surface.as_ref().zip(self.window.as_ref()),
-                    self.offscreen.as_ref(),
-                    &config,
-                );
-                if frames.as_ref().is_some_and(|f| !f.by_mod) {
-                    frame_gen.world(device, &config, format, self.hdr.is_some());
-                }
-                frames
-            });
-            if made.is_none() {
-                self.frame_gen.out_of_room();
-            }
-            made.flatten()
-        } else {
-            None
+        let frame_acquire::Acquired {
+            mut laps,
+            started,
+            by_mod,
+            fg_frames,
+            surface_frame,
+            reconfigure,
+            backstop,
+            size,
+            mut target_texture,
+            copies,
+            mut encoder,
+        } = match self.acquire_frame(frame, checks.is_some())? {
+            std::ops::ControlFlow::Break(why) => return self.refuse(why),
+            std::ops::ControlFlow::Continue(acquired) => acquired,
         };
-        // A timed-out present may need the window loop to run. Never acquire
-        // concurrently with it, even on the first frame of the fallback.
-        if self.frame_gen.surface_busy() {
-            return self.refuse(NotDrawn::AcquireTimeout);
-        }
-        // The present thread failed: this frame acquires as without frame generation.
         let fg = fg_frames.is_some();
         // Horizon makes the frame between, along with this one; a mod does once it is whole.
         let fg_own = fg_frames.as_ref().is_some_and(|f| !f.by_mod);
         let mut fg_made = 0;
-        let acquired = if fg {
-            None
-        } else {
-            self.surface.as_ref().map(|s| s.get_current_texture())
-        };
-        self.last_wait = landed + queued + acquire.elapsed();
-        // Inside the acquire's time already.
-        self.queue.take_waited();
-        let (surface_frame, reconfigure) = match acquired {
-            None => (None, false),
-            Some(wgpu::CurrentSurfaceTexture::Success(f)) => (Some(f), false),
-            Some(wgpu::CurrentSurfaceTexture::Suboptimal(f)) => (Some(f), true),
-            Some(wgpu::CurrentSurfaceTexture::Timeout) => {
-                return self.refuse(NotDrawn::AcquireTimeout);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Occluded) => {
-                return self.refuse(NotDrawn::Occluded);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Outdated) => {
-                self.configure_surface();
-                return self.refuse(NotDrawn::Outdated);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Lost) => {
-                self.recreate_surface()?;
-                return self.refuse(NotDrawn::Lost);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Validation) => {
-                // Acquire caught a validation error: the swapchain cannot be
-                // used as configured (wgpu reports a configuration raced with
-                // a submission this way). Give it a fresh configuration like
-                // an Outdated one, and once that has not helped, reattach the
-                // window like a Lost one — a fullscreen loading screen then
-                // skips frames instead of failing every one of them.
-                if self.acquire_validation_failures == 0 {
-                    self.configure_surface();
-                } else {
-                    self.recreate_surface()?;
-                }
-                self.acquire_validation_failures =
-                    self.acquire_validation_failures.saturating_add(1);
-                return self.refuse(NotDrawn::Validation);
-            }
-        };
-        if surface_frame.is_some() {
-            self.acquire_validation_failures = 0;
-            self.frame_gen.paused = false;
-        }
-        // A window frame's own scopes, read before its commands are finished (`frame_lost`):
-        // where something no fallback of its own covers runs out of memory (#13624), the frame
-        // is given up rather than submitted with what failed. Native error scopes resolve at
-        // once.
-        let backstop = checks.is_none().then(|| GpuChecks::push(&self.device));
-        let size = [self.config.width, self.config.height];
-        let mut target_texture = match (&surface_frame, &mut self.hdr) {
-            (_, Some(hdr)) => hdr.frame(&self.device, size),
-            _ if let Some(frames) = &fg_frames => self
-                .readback
-                .target(
-                    &self.device,
-                    &frames.real.texture,
-                    self.output.frame.format,
-                    false,
-                )
-                .unwrap_or_else(|| frames.real.texture.clone()),
-            // A screenshot of a swapchain without COPY_SRC (OpenGL), and a float frame
-            // with HDR off, draw into a texture of their own, then onto the swapchain or
-            // the offscreen target.
-            (f, None) => {
-                let image = match f {
-                    Some(f) => f.texture.clone(),
-                    None => self.offscreen.clone().ok_or("no offscreen target")?,
-                };
-                self.readback
-                    .target(
-                        &self.device,
-                        &image,
-                        self.output.frame.format,
-                        self.screenshot.is_some(),
-                    )
-                    .unwrap_or(image)
-            }
-        };
-        // The section copies staged since the last frame, in a command buffer of their own
-        // submitted before the frame's: a frame given up (`abandon_frame`) still submits them.
-        let copies = self.take_section_copies();
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Horizon frame"),
-            });
-        // Horizon's own passes are timed like a shader pack's, from the frame's first pass.
-        if self.own_timing.is_some() != self.pass_timing {
-            self.own_timing = self
-                .pass_timing
-                .then(|| pack_timing::PassTiming::new(&self.device, &self.queue))
-                .flatten();
-        }
-        if let Some(t) = &mut self.own_timing {
-            t.gap = self.pass_timing_gap;
-            t.keep_frames(self.keep_timed_frames);
-            t.set_detail(self.pass_detail);
-            t.begin(&self.device, &self.queue);
-        }
         if self.animated_textures && !self.hud.sprite_animations.is_empty() {
             let same_tick = self.last_hud_animated_tick == Some(frame.ticks)
                 && self
@@ -8844,44 +6763,7 @@ impl Renderer {
             }
         }
         if frame.gui_only {
-            self.frame_serial += 1;
-            self.show_stats(self.frame_serial, [0; 3]);
-            self.hud.prepare(
-                &self.device,
-                &mut self.uploads,
-                &mut encoder,
-                frame.hud,
-                size,
-            );
-            if let Some(timer) = &mut self.gpu_timer {
-                timer.begin(&mut encoder);
-            }
-            let view_target = target_texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.output.frame.format),
-                ..Default::default()
-            });
-            // Clear the actual frame, including the world-light target under the layered
-            // HDR HUD. No previous world pixels can show through.
-            let color_attachments = [Some(wgpu::RenderPassColorAttachment {
-                view: &view_target,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })];
-            drop(
-                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("GUI background"),
-                    timestamp_writes: self
-                        .own_timing
-                        .as_mut()
-                        .and_then(|t| t.writes("GUI background")),
-                    color_attachments: &color_attachments,
-                    ..Default::default()
-                }),
-            );
+            let view_target = self.record_gui(frame, &mut encoder, &target_texture, size);
             return self.present_frame(PresentFrame {
                 frame,
                 overlay: Overlay {
@@ -9296,7 +7178,10 @@ impl Renderer {
             && shadow_view.is_none()
             && mirror_plane.is_none()
             && !displaced
-            && !gpu_culling::looks_lose_base_vertex(&self.info, self.terrain_looks);
+            && !gpu_culling::looks_lose_base_vertex(
+                &self.info,
+                self.terrain_encoding.looks.terrain,
+            );
         self.gpu_baseline =
             eligible && self.gpu_culling.is_none() && self.gpu_culling_offer.reason().is_none();
         let mut gpu_frame = eligible && self.gpu_culling.is_some();
@@ -9718,7 +7603,7 @@ impl Renderer {
                 msaa_on,
                 title: frame.title,
                 pack_terrain,
-                terrain_looks: self.terrain_looks,
+                terrain_looks: self.terrain_encoding.looks.terrain,
                 has_external: self.external.is_some(),
                 external_caps: self.executor,
                 has_mirror_plane: mirror_plane.is_some(),
@@ -9745,7 +7630,11 @@ impl Renderer {
             && self.external.is_none()
             && !pack_post
             && shadow_view.is_none();
-        let quads_able = (!want_flat || flat_quads)
+        // GPU culling's frames draw their solid quads in one pass.
+        let split_solid = splits_solid(&self.info) && !msaa_on && !gpu_frame;
+        // Quads are culled one by one in one pass only.
+        let quads_able = !split_solid
+            && (!want_flat || flat_quads)
             && self.visbuf.is_none()
             && mirror_plane.is_none()
             && (self.external.as_deref())
@@ -9802,13 +7691,12 @@ impl Renderer {
         self.phase2_pages.clear();
         self.solid_runs.clear();
         self.phase2_runs.clear();
-        // On Apple's tiled GPUs, phase 1 goes the opaque quads of every list,
+        // With `split_solid`, phase 1 goes the opaque quads of every list,
         // then the cutout ones (`Part`), each solid pass drawing its own:
         // `[..opaque_draws]`, then the rest; phase 2 likewise. A fading list's
         // quads all draw in the cutout pass. A split shader pack's two programs get the
         // same two groups on any GPU, each quad by its part alone, fading or not, and a
         // distant tile's quads in both (`solid_parts`).
-        let split_solid = tiled_solid_gpu(&self.info) && !msaa_on;
         let parts_split = split_solid || pack_split;
         // The pack's two lists end at phase 1 (`TerrainList::SolidOpaque`): its terrain is
         // never occlusion culled.
@@ -9818,10 +7706,6 @@ impl Renderer {
         );
         let parts = |fading: bool| solid_parts(parts_split, pack_split, fading, false);
         let (mut opaque_draws, mut phase2_opaque) = (0, 0);
-        debug_assert!(
-            !(split_solid && gpu_frame),
-            "GPU culling is never offered on Metal"
-        );
         // In a GPU frame the GPU draws the solid quads of the whole sections within the
         // render distance that have records (`SectionGpu::gpu_draws_solid`), and the walk
         // listed those among them with translucent quads. Here stay those fading in or out
@@ -10424,54 +8308,49 @@ impl Renderer {
                 self.uploads.buffer(&mut encoder, core.uniform(), 0, &data);
             }
         }
-        // A pack's core/sky and core/stars: the disc with the sky colour, the stars with their
-        // brightness, both turned with the camera only (SkyRenderer's model view).
+        let pack_draws_sky = pack_post
+            && self
+                .pack_post
+                .as_ref()
+                .and_then(|p| p.1.as_ref())
+                .is_some_and(|p| p.has_sky());
+        let pack_sky_visibility = self.pack_sky_visibility(pack_post);
+        let visible_stars = frame.stars.filter(|&(_, brightness)| {
+            !frame.title
+                && brightness > 0.0
+                && !pack_draws_sky
+                && !self.executor.is_some_and(|c| c.hides_stars)
+                && pack_sky_visibility.stars
+        });
         if let Some(core) = &self.core_sky
             && !frame.title
+            && sky_visible
+            && (frame.skybox || frame.end_sky)
+            && !pack_draws_sky
         {
-            let (block, fog) = (pack.globals, pack.fog);
             let view = views.primary();
-            // Far enough for the disc's rim, 512 out: the sky draws without a depth test.
-            let fov = (2.0 * view.tan_half_fov.atan()).to_degrees();
-            let projection = jitter * world_projection(fov, view.aspect, 2048.0) * pose;
-            let [r, g, b, ..] = frame.sky.sky_color;
-            let sky =
-                core_sky::uniforms(block, projection, view.view, [r, g, b, 1.0], fog_color, fog);
-            let stars = frame.stars.map(|(rotation, brightness)| {
-                let b = brightness.clamp(0.0, 1.0);
-                core_sky::uniforms(
-                    block,
-                    projection,
-                    view.view * rotation,
-                    [b; 4],
-                    fog_color,
-                    fog,
-                )
-            });
-            let sunrise_color = frame.sky.sunrise_color;
-            let sunrise = (core.draws_sunrise()
-                && sunrise_color[3] > 0.001
-                && !frame.celestial_visibility.hide_sunrise)
-                .then(|| {
-                    core_sky::uniforms(
-                        block,
-                        projection,
-                        core_sky::sunrise_model_view(
-                            view.view,
-                            frame.sky.sun_angle,
-                            sunrise_color[3],
-                        ),
-                        sunrise_color,
-                        fog_color,
-                        fog,
-                    )
-                });
+            let mut projection = None;
             core.prepare(
-                &mut self.uploads,
-                &mut encoder,
-                &sky,
-                stars.as_deref(),
-                sunrise.as_deref(),
+                frame,
+                pack_sky_visibility,
+                visible_stars,
+                view.view,
+                |buffer, model, color| {
+                    // Far enough for the disc's rim, 512 out: the sky draws without a depth test.
+                    let projection = *projection.get_or_insert_with(|| {
+                        let fov = (2.0 * view.tan_half_fov.atan()).to_degrees();
+                        jitter * world_projection(fov, view.aspect, 2048.0) * pose
+                    });
+                    let data = core_uniforms::uniforms(
+                        pack.globals,
+                        projection,
+                        model,
+                        color,
+                        fog_color,
+                        pack.fog,
+                    );
+                    self.uploads.buffer(&mut encoder, buffer, 0, &data);
+                },
             );
         }
         let skin = frame.skin.filter(|skin| match &mut self.entity_skin {
@@ -11015,14 +8894,19 @@ impl Renderer {
             self.prepared_instance_capacity = slots;
         }
         if prepared_count > 0 {
-            self.prepared_uploaded.clear();
-            self.prepared_uploaded
-                .extend(self.prepared_draws.iter().map(|draw| draw.instance));
-            self.uploads.buffer(
+            self.uploads.write_buffer(
                 &mut encoder,
                 &self.prepared_instance_buffer,
                 0,
-                bytemuck::cast_slice(&self.prepared_uploaded),
+                prepared_count * stride,
+                |mut view| {
+                    for (i, draw) in self.prepared_draws.iter().enumerate() {
+                        let offset = i * size_of::<PreparedModelInstance>();
+                        let bytes = bytemuck::bytes_of(&draw.instance);
+                        view.slice(offset..offset + bytes.len())
+                            .copy_from_slice(bytes);
+                    }
+                },
             );
         }
         self.prepared_ranges.clear();
@@ -11329,31 +9213,69 @@ impl Renderer {
             ],
             frame.hand,
         );
+        let gpu_occluding = gpu_frame && self.gpu_culling.as_ref().is_some_and(|g| g.occluding());
+        let camera_water = &self.draws[solid_draws as usize..section_draws];
+        let gpu_translucent = gpu_occluding
+            && self.multi_draw
+            && self.gpu_culling.as_ref().is_some_and(|gpu| {
+                gpu.uses_hiz()
+                    && gpu.hidden().is_some_and(|(_, share)| {
+                        cull::worth_translucent(share, camera_water, visible.len())
+                    })
+            });
         let mut translucent_phase2 = false;
-        if culling && let Some(cull) = &mut self.cull {
-            // Only the camera's indirect lists. Culling already excludes pack terrain
-            // (including pack water). A split solid pass uses both draw ranges.
-            translucent_phase2 = !parts_split
+        if (culling || gpu_translucent)
+            && let Some(cull) = &mut self.cull
+        {
+            // Only the camera's indirect lists. Both paths already exclude pack terrain.
+            // A split solid pass uses both draw ranges.
+            if !parts_split
                 && self.external.is_none()
                 && shadow_view.is_none()
-                && (!self.flat_on || self.flat.as_ref().is_none_or(|f| listed < f.min_sections))
-                && phase1_draws < solid_draws
+                && !want_flat
+                && (gpu_translucent || phase1_draws < solid_draws)
                 && section_translucent > 0
-                && cull.attach_translucent(
+            {
+                if gpu_translucent {
+                    cull.clear_tests();
+                }
+                translucent_phase2 = cull.attach_translucent(
                     &self.device,
                     &mut self.phase2_draws,
-                    &self.draws[solid_draws as usize..section_draws],
+                    camera_water,
                     visible.len(),
                     &mut self.translucent_scratch,
+                    |i| {
+                        let v = &visible[i];
+                        let section = self.sections.get(v.slot);
+                        // terrain.wgsl's fade_depth can pull a retiring section in front
+                        // of its box. Only add tests at the mesh's original depth.
+                        if (!gpu_translucent && section.solid != 0)
+                            || fade_code(section, &v.key, &self.lod_retiring) != 0
+                        {
+                            return None;
+                        }
+                        let bounds = self.sections.bounds(v.slot)?;
+                        Some(cull::section_box(Some(bounds)))
+                    },
                 );
-            if !cull.upload(
-                &self.device,
-                &mut self.uploads,
-                &mut encoder,
-                &self.phase2_draws,
-                &self.instances,
-                &self.globals,
-            ) {
+            }
+            let world_depth = match &scaled {
+                Some((_, depth)) => depth,
+                None => self.depth.as_ref().expect(WINDOW_DEPTH),
+            };
+            let world_size = world_depth.texture().size();
+            if (culling || translucent_phase2)
+                && !cull.upload(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &self.phase2_draws,
+                    &self.instances,
+                    &self.globals,
+                    [world_size.width, world_size.height],
+                )
+            {
                 return self.abandon_frame(frame_targets::Abandoned::grown(
                     encoder,
                     copies,
@@ -11703,13 +9625,6 @@ impl Renderer {
         );
         // The shadow camera's lists, drawn by the pack's shadow programs.
         let pack_draws_shadow = shadow_view.is_some() && matching_layout;
-        let pack_draws_sky = pack_post
-            && self
-                .pack_post
-                .as_ref()
-                .and_then(|p| p.1.as_ref())
-                .is_some_and(|p| p.has_sky());
-        let pack_sky_visibility = self.pack_sky_visibility(pack_post);
         let pack_draws_celestial = pack_post
             && self
                 .pack_post
@@ -11733,7 +9648,6 @@ impl Renderer {
             None => (&view_target, self.depth.as_ref().expect(WINDOW_DEPTH)),
         };
         // GPU culling and mesh occlusion share `cull`'s Hi-Z pyramid.
-        let gpu_occluding = gpu_frame && self.gpu_culling.as_ref().is_some_and(|g| g.occluding());
         if (culling || gpu_occluding || mesh_occluding)
             && let Some(cull) = &mut self.cull
         {
@@ -11961,10 +9875,10 @@ impl Renderer {
             let multisampled = m.msaa.filter(|_| msaa.is_some());
             multisampled.map_or(m.solid, |(solid, _)| solid)
         });
-        // Two solid passes only where a discard costs the GPU its hidden surface
-        // removal: Apple's tiled GPUs, behind Metal. Elsewhere the second pass
-        // would double the solid draw calls and vertex work for nothing.
-        let split_solid = tiled_solid_gpu(&self.info) && !msaa_on;
+        // Two solid passes only where the shader without a discard saves more than the
+        // second pass's draw calls and vertex work cost (`splits_solid`), as the lists
+        // were laid out.
+        let split_solid = splits_solid(&self.info) && !msaa_on && !self.gpu_frame;
         let translucent_pipeline = material.map_or(&self.translucent, |m| m.translucent);
         let pack_flat = material.and_then(|m| m.flat);
         let pack_flat_msaa = material
@@ -11987,11 +9901,6 @@ impl Renderer {
             && !pack_draws_terrain
             && self.world_primitives.pipelines.wants_scene_depth();
         let keep_depth = keep_depth || material.is_some() || msaa_on || scene_depth;
-        let pack_frame = |pass: &mut wgpu::RenderPass<'_>| {
-            if let Some(m) = material {
-                m.bind(pass);
-            }
-        };
         // A pack's solid terrain that calls `set_surface` also writes the surface target, in
         // passes of its own between the sky and everything else.
         let surface = material
@@ -12132,6 +10041,16 @@ impl Renderer {
                 }
             }
             let world_pixels = pixel_count(world_depth);
+            let world_passes = world_passes::Passes {
+                group: &self.group,
+                world_view,
+                world_depth,
+                world_pixels,
+                keep_depth,
+                material,
+                surface,
+                albedo,
+            };
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Horizon world"),
                 timestamp_writes: self.own_timing.as_mut().and_then(|t| t.writes("World")),
@@ -12163,8 +10082,7 @@ impl Renderer {
                 world_pixels,
                 "before translucent",
             );
-            pass.set_bind_group(0, &self.group, &[]);
-            pack_frame(&mut pass);
+            world_passes.bind(&mut pass);
             if draw_sky {
                 pass.stage(self.own_timing.as_mut(), "sky");
                 let native_sky = !frame.title
@@ -12186,7 +10104,7 @@ impl Renderer {
                 if native_sky {
                     // The sky binds the frame's own group; a material stage that traces draws
                     // with the scene's.
-                    pack_frame(&mut pass);
+                    world_passes.bind_material(&mut pass);
                 }
                 if !frame.title
                     && frame.skybox
@@ -12254,14 +10172,7 @@ impl Renderer {
                     }
                     pass.set_bind_group(0, &self.group, &[]);
                 }
-                let own_stars = self.executor.is_some_and(|c| c.hides_stars);
-                if !frame.title
-                    && let Some((rotation, brightness)) = frame.stars
-                    && brightness > 0.0
-                    && !pack_draws_sky
-                    && !own_stars
-                    && pack_sky_visibility.stars
-                {
+                if let Some((rotation, brightness)) = visible_stars {
                     let core = self.core_sky.as_ref().filter(|c| c.draws_stars());
                     if self.stars.draw_stage(
                         &self.device,
@@ -12291,42 +10202,9 @@ impl Renderer {
             if after_sky {
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 0);
-                pass.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut pass);
+                world_passes.bind(&mut pass);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
-            let terrain_pass = |encoder: &mut wgpu::CommandEncoder,
-                                surface: &wgpu::TextureView,
-                                albedo: Option<&wgpu::TextureView>,
-                                clear_surface: bool,
-                                clear_albedo: bool,
-                                timing: Option<&mut pack_timing::PassTiming>,
-                                name: &'static str| {
-                // Its lifetime forgotten: a closure cannot tie it to `encoder`'s.
-                let writes = timing.and_then(|t| t.writes(name));
-                let mut pass = surface_pass(
-                    encoder,
-                    world_view,
-                    surface,
-                    albedo,
-                    world_depth,
-                    clear_surface,
-                    clear_albedo,
-                    writes,
-                )
-                .forget_lifetime();
-                pass.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut pass);
-                pack_timing::CountedPass::plain(pass)
-            };
-            // The occlusion test's pipeline draws into the world's colour alone.
-            let plain_pass = |encoder: &mut wgpu::CommandEncoder| {
-                let mut pass = after_culling_pass(encoder, world_view, world_depth, true, None)
-                    .forget_lifetime();
-                pass.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut pass);
-                pack_timing::CountedPass::plain(pass)
-            };
             if let Some(msaa) = msaa {
                 drop(pass);
                 // With the sky blocked or absent, a clear may be all the world pass did.
@@ -12338,16 +10216,13 @@ impl Renderer {
                 } else {
                     msaa::Background::Clear(clear)
                 };
-                let mut multisampled = msaa
-                    .begin(
-                        &self.device,
-                        &mut encoder,
-                        background,
-                        self.own_timing.as_mut(),
-                    )
-                    .forget_lifetime();
-                multisampled.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut multisampled);
+                let mut multisampled = msaa.begin(
+                    &self.device,
+                    &mut encoder,
+                    background,
+                    self.own_timing.as_mut(),
+                );
+                world_passes.bind(&mut multisampled);
                 pass = pack_timing::counted(
                     self.own_timing.as_mut(),
                     multisampled,
@@ -12356,7 +10231,7 @@ impl Renderer {
                 );
             } else if let Some(surface) = &surface {
                 drop(pass);
-                pass = terrain_pass(
+                pass = world_passes.terrain_pass(
                     &mut encoder,
                     surface,
                     albedo,
@@ -12419,7 +10294,7 @@ impl Renderer {
                     } else if let Some(cull) = cull {
                         if cull.early() {
                             // The test's pipeline draws into the world's colour.
-                            let mut test = plain_pass(&mut encoder);
+                            let mut test = world_passes.plain_pass(&mut encoder);
                             cull.test(&mut test);
                         }
                         cull.test_pass(&mut encoder, self.own_timing.as_mut());
@@ -12453,17 +10328,11 @@ impl Renderer {
                             self.own_timing.as_mut(),
                         );
                     }
-                    pass = world_pass_after_culling(
+                    pass = world_passes.resume(
                         &mut encoder,
-                        world_view,
-                        world_depth,
-                        keep_depth,
                         self.own_timing.as_mut(),
                         "World after visibility buffer",
-                        world_pixels,
                     );
-                    pass.set_bind_group(0, &self.group, &[]);
-                    pack_frame(&mut pass);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 Some(flat) if mesh_frame => {
@@ -12471,7 +10340,7 @@ impl Renderer {
                     let pack_mesh = material.and_then(|m| m.mesh);
                     pass.stage(self.own_timing.as_mut(), "solid terrain");
                     if let Some(pack_mesh) = pack_mesh {
-                        pack_frame(&mut pass);
+                        world_passes.bind_material(&mut pass);
                         mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
                     } else {
                         mesh_terrain.draw_solid(&mut pass, flat, hdr);
@@ -12487,28 +10356,7 @@ impl Renderer {
                                 self.own_timing.as_mut(),
                             );
                         }
-                        pass = match &surface {
-                            Some(surface) => terrain_pass(
-                                &mut encoder,
-                                surface,
-                                albedo,
-                                false,
-                                false,
-                                self.own_timing.as_mut(),
-                                "World after culling",
-                            ),
-                            None => world_pass_after_culling(
-                                &mut encoder,
-                                world_view,
-                                world_depth,
-                                keep_depth,
-                                self.own_timing.as_mut(),
-                                "World after culling",
-                                world_pixels,
-                            ),
-                        };
-                        pass.set_bind_group(0, &self.group, &[]);
-                        pack_frame(&mut pass);
+                        pass = world_passes.after_culling(&mut encoder, self.own_timing.as_mut());
                         pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
                         if let Some(pack_mesh) = pack_mesh {
                             mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
@@ -12616,7 +10464,7 @@ impl Renderer {
                             if cull.early() {
                                 if surface.is_some() {
                                     drop(pass);
-                                    pass = plain_pass(&mut encoder);
+                                    pass = world_passes.plain_pass(&mut encoder);
                                 }
                                 pass.split(self.own_timing.as_mut(), "occlusion boxes");
                                 pass.stage(self.own_timing.as_mut(), "occlusion boxes");
@@ -12625,28 +10473,8 @@ impl Renderer {
                             drop(pass);
                             cull.test_pass(&mut encoder, self.own_timing.as_mut());
                             flat.flatten_phase2(&mut encoder, self.own_timing.as_mut());
-                            pass = match &surface {
-                                Some(surface) => terrain_pass(
-                                    &mut encoder,
-                                    surface,
-                                    albedo,
-                                    false,
-                                    false,
-                                    self.own_timing.as_mut(),
-                                    "World after culling",
-                                ),
-                                None => world_pass_after_culling(
-                                    &mut encoder,
-                                    world_view,
-                                    world_depth,
-                                    keep_depth,
-                                    self.own_timing.as_mut(),
-                                    "World after culling",
-                                    world_pixels,
-                                ),
-                            };
-                            pass.set_bind_group(0, &self.group, &[]);
-                            pack_frame(&mut pass);
+                            pass =
+                                world_passes.after_culling(&mut encoder, self.own_timing.as_mut());
                             pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
                             for (pipeline, _, calls) in passes {
                                 pass.set_pipeline(pipeline);
@@ -12739,7 +10567,7 @@ impl Renderer {
                             if cull.early() {
                                 if surface.is_some() {
                                     drop(pass);
-                                    pass = plain_pass(&mut encoder);
+                                    pass = world_passes.plain_pass(&mut encoder);
                                 }
                                 pass.split(self.own_timing.as_mut(), "occlusion boxes");
                                 pass.stage(self.own_timing.as_mut(), "occlusion boxes");
@@ -12756,28 +10584,8 @@ impl Renderer {
                                     quads.test(&mut encoder, hiz, self.own_timing.as_mut());
                                 }
                             }
-                            pass = match &surface {
-                                Some(surface) => terrain_pass(
-                                    &mut encoder,
-                                    surface,
-                                    albedo,
-                                    false,
-                                    false,
-                                    self.own_timing.as_mut(),
-                                    "World after culling",
-                                ),
-                                None => world_pass_after_culling(
-                                    &mut encoder,
-                                    world_view,
-                                    world_depth,
-                                    keep_depth,
-                                    self.own_timing.as_mut(),
-                                    "World after culling",
-                                    world_pixels,
-                                ),
-                            };
-                            pass.set_bind_group(0, &self.group, &[]);
-                            pack_frame(&mut pass);
+                            pass =
+                                world_passes.after_culling(&mut encoder, self.own_timing.as_mut());
                             pass.set_index_buffer(
                                 self.indices.slice(..),
                                 wgpu::IndexFormat::Uint32,
@@ -12846,7 +10654,13 @@ impl Renderer {
                                 if gpu.uses_hiz() {
                                     drop(pass);
                                     if let Some(cull) = self.cull.as_ref() {
-                                        cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                        // Either path builds the pyramid once. When the camera
+                                        // has translucent boxes, test them in the same pass.
+                                        if translucent_phase2 {
+                                            cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                                        } else {
+                                            cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                        }
                                         if let Some(hiz) = cull.hiz_read_group() {
                                             gpu.test_hiz(
                                                 &mut encoder,
@@ -12858,7 +10672,7 @@ impl Renderer {
                                 } else {
                                     if surface.is_some() {
                                         drop(pass);
-                                        pass = plain_pass(&mut encoder);
+                                        pass = world_passes.plain_pass(&mut encoder);
                                     }
                                     pass.split(self.own_timing.as_mut(), "occlusion boxes");
                                     pass.stage(self.own_timing.as_mut(), "occlusion boxes");
@@ -12866,28 +10680,8 @@ impl Renderer {
                                     drop(pass);
                                 }
                                 gpu.compact(&mut encoder, self.own_timing.as_mut());
-                                pass = match &surface {
-                                    Some(surface) => terrain_pass(
-                                        &mut encoder,
-                                        surface,
-                                        albedo,
-                                        false,
-                                        false,
-                                        self.own_timing.as_mut(),
-                                        "World after culling",
-                                    ),
-                                    None => world_pass_after_culling(
-                                        &mut encoder,
-                                        world_view,
-                                        world_depth,
-                                        keep_depth,
-                                        self.own_timing.as_mut(),
-                                        "World after culling",
-                                        world_pixels,
-                                    ),
-                                };
-                                pass.set_bind_group(0, &self.group, &[]);
-                                pack_frame(&mut pass);
+                                pass = world_passes
+                                    .after_culling(&mut encoder, self.own_timing.as_mut());
                                 pass.set_index_buffer(
                                     self.indices.slice(..),
                                     wgpu::IndexFormat::Uint32,
@@ -12938,10 +10732,10 @@ impl Renderer {
                     sky,
                     self.own_timing.as_mut(),
                 );
-                pass = plain_pass(&mut encoder);
+                pass = world_passes.plain_pass(&mut encoder);
             } else if surface.is_some() {
                 drop(pass);
-                pass = plain_pass(&mut encoder);
+                pass = world_passes.plain_pass(&mut encoder);
             }
             if defer_sky {
                 pass.stage(self.own_timing.as_mut(), "sky");
@@ -13008,22 +10802,15 @@ impl Renderer {
                         &mut encoder,
                         world_depth.texture(),
                     );
-                    pass = world_pass_after_culling(
+                    pass = world_passes.resume(
                         &mut encoder,
-                        world_view,
-                        world_depth,
-                        keep_depth,
                         self.own_timing.as_mut(),
                         "World after scene depth",
-                        world_pixels,
                     );
-                    pass.set_bind_group(0, &self.group, &[]);
-                    pack_frame(&mut pass);
                 }
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 1);
-                pass.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut pass);
+                world_passes.bind(&mut pass);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
             // `[entity] surface`: the stage's entities write the surface target too, over the
@@ -13034,7 +10821,7 @@ impl Renderer {
             let prepared = !self.prepared_draws.is_empty();
             if let Some(target) = entity_surface {
                 drop(pass);
-                pass = terrain_pass(
+                pass = world_passes.terrain_pass(
                     &mut encoder,
                     target,
                     entity_albedo,
@@ -13095,7 +10882,7 @@ impl Renderer {
             }
             if entity_surface.is_some() && prepared {
                 drop(pass);
-                pass = plain_pass(&mut encoder);
+                pass = world_passes.plain_pass(&mut encoder);
             }
             let model_stage = entity_stage.filter(|e| !prepared || e.surface.is_none());
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -13148,13 +10935,13 @@ impl Renderer {
             }
             if entity_surface.is_some() && !prepared {
                 drop(pass);
-                pass = plain_pass(&mut encoder);
+                pass = world_passes.plain_pass(&mut encoder);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
             if entity_stage.is_some() {
                 // The entity stage binds the frame's own group; a material stage that traces
                 // draws translucent terrain with the scene's.
-                pack_frame(&mut pass);
+                world_passes.bind_material(&mut pass);
             }
             // The methods borrow all of `self`, so take timing out for the calls.
             let mut own_timing = self.own_timing.take();
@@ -13169,7 +10956,7 @@ impl Renderer {
                 let target = model_stage.and_then(|e| e.surface);
                 if let Some(target) = target {
                     drop(pass);
-                    pass = terrain_pass(
+                    pass = world_passes.terrain_pass(
                         &mut encoder,
                         target,
                         entity_albedo,
@@ -13193,12 +10980,12 @@ impl Renderer {
                 pass.draw_indexed(0..oit_entity_quads * 6, (base_quads * 4) as i32, 0..1);
                 if target.is_some() {
                     drop(pass);
-                    pass = plain_pass(&mut encoder);
+                    pass = world_passes.plain_pass(&mut encoder);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 } else {
                     pass.set_bind_group(0, &self.group, &[]);
                     if model_stage.is_some() {
-                        pack_frame(&mut pass);
+                        world_passes.bind_material(&mut pass);
                     }
                 }
             }
@@ -13209,7 +10996,7 @@ impl Renderer {
                 &counts,
                 oit_on,
                 entity_stage,
-                &pack_frame,
+                &|pass| world_passes.bind_material(pass),
             );
             self.own_timing = own_timing;
             let additive_targets = entity_batch::AdditiveTargets {
@@ -13279,7 +11066,7 @@ impl Renderer {
                 // anything draws or not: a texel left from an earlier frame could match the
                 // depth.
                 pass = if let Some(target) = translucent_surface {
-                    terrain_pass(
+                    world_passes.terrain_pass(
                         &mut encoder,
                         target,
                         None,
@@ -13289,21 +11076,10 @@ impl Renderer {
                         "World, translucent terrain",
                     )
                 } else {
-                    let mut pass = world_pass_after_culling(
-                        &mut encoder,
-                        world_view,
-                        world_depth,
-                        keep_depth,
-                        self.own_timing.as_mut(),
-                        "World after copy",
-                        world_pixels,
-                    );
-                    pass.set_bind_group(0, &self.group, &[]);
-                    pack_frame(&mut pass);
-                    pass
+                    world_passes.resume(&mut encoder, self.own_timing.as_mut(), "World after copy")
                 };
             }
-            let (water_draws, water_base) = match cull {
+            let (water_draws, water_base) = match self.cull.as_ref() {
                 Some(cull) if translucent_phase2 => (&cull.phase2, phase1_draws),
                 _ => (&self.indirect, 0),
             };
@@ -13476,17 +11252,11 @@ impl Renderer {
             // What follows draws into the world's colour alone.
             if translucent_surface.is_some() {
                 drop(pass);
-                pass = world_pass_after_culling(
+                pass = world_passes.resume(
                     &mut encoder,
-                    world_view,
-                    world_depth,
-                    keep_depth,
                     self.own_timing.as_mut(),
                     "World after translucent",
-                    world_pixels,
                 );
-                pass.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut pass);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
             // RenderLevelStageEvent.AfterTranslucentBlocks: after translucent terrain, here or
@@ -13494,8 +11264,7 @@ impl Renderer {
             if pass_primitives && !pack_draws_water && !pack_draws_terrain {
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 2);
-                pass.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut pass);
+                world_passes.bind(&mut pass);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
             let mut own_timing = self.own_timing.take();
@@ -13506,7 +11275,7 @@ impl Renderer {
                 &counts,
                 oit_on,
                 entity_stage,
-                &pack_frame,
+                &|pass| world_passes.bind_material(pass),
                 has_additive(true).then_some(&additive_targets),
                 oit_world_text,
                 outline_edges,
@@ -13551,8 +11320,7 @@ impl Renderer {
                         partial_tick: input.partial_tick,
                         color: input.color,
                     });
-                    pass.set_bind_group(0, &self.group, &[]);
-                    pack_frame(&mut pass);
+                    world_passes.bind(&mut pass);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     // A mod can leave its own viewport or scissor set: put the pass's full
                     // ones back for the draws after it.
@@ -13602,8 +11370,7 @@ impl Renderer {
             if pass_primitives && !pack_draws_weather && !oit_on {
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 3);
-                pass.set_bind_group(0, &self.group, &[]);
-                pack_frame(&mut pass);
+                world_passes.bind(&mut pass);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
             // LevelRenderer: the world border after translucent terrain and weather.
@@ -13679,7 +11446,24 @@ impl Renderer {
                 pass.stage(self.own_timing.as_mut(), "hand");
                 pass.set_pipeline(&self.depth_reset);
                 pass.set_bind_group(0, &self.group, &[]);
+                // The built-in hand is the last draw in this pass. Its uploaded positions
+                // are Frame::hand's, and its globals use hand_view_proj with no world warp.
+                let scissor = if !keep_depth
+                    && !pack_post
+                    && self.external.is_none()
+                    && !self.hand_pipelines.has_shading()
+                {
+                    hand_depth_scissor(&frame.hand[..hand_quads as usize * 4], hand_view_proj, size)
+                } else {
+                    None
+                };
+                if let Some([x, y, width, height]) = scissor {
+                    pass.set_scissor_rect(x, y, width, height);
+                }
                 pass.draw(0..3, 0..1);
+                if scissor.is_some() {
+                    pass.set_scissor_rect(0, 0, size[0], size[1]);
+                }
                 self.draw_hand(&mut pass, hand_quads, world_quads + additive_quads);
             }
         }
@@ -14439,19 +12223,7 @@ impl Renderer {
                 .take_if(|request| !frame.gui_only || request.size.is_none())
                 .and_then(|request| self.take_readback(request, &mut encoder, shown_texture))
         });
-        let exporting = self
-            .frame_export
-            .as_ref()
-            .is_some_and(frame_export::Readbacks::armed);
-        let mut export_result = Ok(());
-        if exporting {
-            let source = self.sdr_capture_source(&mut encoder, shown_texture, false);
-            export_result = self
-                .frame_export
-                .as_mut()
-                .unwrap()
-                .copy(&mut encoder, &source);
-        }
+        let export = self.encode_export(&mut encoder, shown_texture);
         if let Some(image) = surface_frame
             .as_ref()
             .map(|f| &f.texture)
@@ -14495,6 +12267,7 @@ impl Renderer {
         if let Some(backstop) = backstop {
             let (memory, validation) = backstop.errors();
             if frame_targets::frame_lost(memory, validation) {
+                self.discard_export(export);
                 return self.abandon_frame(frame_targets::Abandoned {
                     encoder: None,
                     copies,
@@ -14522,9 +12295,14 @@ impl Renderer {
         if self.screenshot_result.is_none() {
             self.screenshot_result = self.screenshot_readbacks.poll();
         }
+        if let Some(probe) = &self.latency_probe
+            && let Some(input) = self.input_read.take()
+        {
+            probe.frame(&encoder, input);
+        }
         // What an external upscaler runs ahead of the encoder's rest.
         let mut head = self.world_post.take_head();
-        let (encoder, surface_frame, after) = if !exporting
+        let (encoder, surface_frame, after) = if export.is_none()
             && readback.is_none()
             && !self.cube.has_drawn()
             && frame.pack.frame_timing.is_none()
@@ -14593,6 +12371,7 @@ impl Renderer {
         if let Some(finishing) = finishing {
             let (memory, validation) = finishing.errors();
             if frame_targets::frame_lost(memory, validation) {
+                self.discard_export(export);
                 // The belt's chunks closed on the dropped commands are freed, not recalled.
                 // Readbacks taken for the submit thread start all the same, as there: one
                 // never started would hold its slot for good.
@@ -14617,13 +12396,14 @@ impl Renderer {
             self.queue
                 .submit(copies.into_iter().chain(head).chain([commands]))
         });
-        if exporting && export_result.is_ok() {
-            export_result = self
+        let export_result = export.transpose().and_then(|copy| match copy {
+            Some(copy) => self
                 .frame_export
-                .as_mut()
+                .as_ref()
                 .unwrap()
-                .submitted(submission.clone());
-        }
+                .submitted(copy, submission.clone()),
+            None => Ok(()),
+        });
         if let Some(read) = after.or_else(|| self.after_submit()) {
             read();
         }
@@ -14642,7 +12422,7 @@ impl Renderer {
             if let Some(read) = read {
                 read();
             }
-            if exporting && copied_depth {
+            if self.frame_export.is_some() && copied_depth {
                 post.await_export_center_depth();
             }
         }
