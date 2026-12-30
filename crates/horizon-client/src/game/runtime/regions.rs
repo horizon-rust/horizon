@@ -5900,6 +5900,49 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_cartographers_roll_survives_region_merges_and_a_save_while_away() {
+        use horizon_core::random::RandomSource;
+        const ID: &str = "minecraft:trade_set/cartographer/level_2";
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|home, spare, shared, spares| {
+                // Generate the same two villagers without a split for comparison.
+                let mut serial = spare_game(home);
+                serial.level = home.level.clone();
+                let roll = |game: &mut Game<'_>| {
+                    game.open_merchant("cartographer", "plains", 2);
+                    let merchant = game.station.take().unwrap().merchant.unwrap();
+                    assert!(merchant.session.offers.len() >= 4);
+                    merchant.session.offers
+                };
+                let expected = [roll(&mut serial), roll(&mut serial)];
+                let root = tempfile::tempdir().unwrap();
+                spares.give(spare);
+                let mut actual = Vec::new();
+                for _ in 0..2 {
+                    let mut born = home.region_topology().born.into_iter().next().unwrap();
+                    actual.push(roll(&mut born.game));
+                    super::super::trading::write_random_sequences(
+                        root.path(),
+                        &mut home.rand_sequences,
+                    );
+                    shared
+                        .map
+                        .reassign(born.id, home.regions.link.as_ref().unwrap().id);
+                    home.absorb_region(&mut born.game);
+                    spares.give(born.game);
+                }
+                let mut saved = super::super::trading::read_random_sequences(root.path());
+                let seed = home.level.seed;
+                let next = serial.rand_sequences.get(ID, seed).next_long();
+                assert_eq!(actual, expected);
+                assert_eq!(home.rand_sequences.get(ID, seed).next_long(), next);
+                assert_eq!(saved.get(ID, seed).next_long(), next);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn a_region_absorbed_by_another_hands_over_its_entities_players_chunks_and_sections() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, shared, spares| {
