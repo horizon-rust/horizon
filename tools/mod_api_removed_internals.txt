@@ -603,6 +603,9 @@ horizon_client::game::persist::save_index::SaveIndex::boats  kind=field  #24543
 horizon_client::game::persist::save_index::SaveIndex::carts  kind=field  #24543
 horizon_client::game::persist::save_index::SaveIndex::mounted  kind=field  #24543
 horizon_client::game::persist::save_index::SaveIndex::is_mounted  kind=method  #24543
+# Android saves the world in the background too, so both are there on iOS and Android now.
+horizon_client::game::saving::ClosingSave::server_stopping  kind=method  cfg=target_os = "ios"  #31112
+horizon_client::game::window_handler::Game<'_>::save_for_background  kind=method  cfg=target_os = "ios"  #31112
 # Departing chunks now collect provenance before unloading from world.chunks (#24001).
 horizon_client::game::saving::Game<'_>::collect_unloaded_chunk_provenance  kind=method  #24001
 horizon_client::game::saving::provenance_pot_in_chunk  kind=fn  #24001
@@ -1182,9 +1185,5 @@ horizon_client::game::options::recommendation::Probe::start  #29850
 horizon_client::game::options::recommendation::Probe::started  #29850
 horizon_client::game::options::recommendation::suggest  #29850
 horizon_client_render::graphics_ui::PresetSuggestion  #29850
-# Android saves the world in the background too, so both are there on iOS and Android now.
-horizon_client::game::saving::ClosingSave::server_stopping  kind=method  cfg=target_os = "ios"  #31112
-horizon_client::game::window_handler::Game<'_>::save_for_background  kind=method  cfg=target_os = "ios"  #31112
-
 # Prepared instances are written directly to the upload buffer, without a CPU mirror.
 horizon_client_render::gfx::Renderer::prepared_uploaded  kind=field  #28779
