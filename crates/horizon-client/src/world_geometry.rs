@@ -1,11 +1,12 @@
 //! Fixed-capacity output for a view's custom geometry; the GPU consumer owns drawing.
 use crate::gfx::mod_pipelines::{self, PipelineBufferWrite, PipelineRun, PipelineVertex};
-use crate::gfx::world_primitives::{Batch, DEFAULT_CAPACITY as CAPACITY, STAGES};
+use crate::gfx::world_primitives::{Batch, DEFAULT_CAPACITY as CAPACITY, LineInstance, STAGES};
 use crate::{gizmos, mesher::Vertex};
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use mod_api::{
     DrawError, InstanceError, ModelInstance, PackUniformValue, PipelineDrawError, PipelineQuad,
-    RenderLevelStage, WorldDepth, WorldDrawUsage, WorldLine, WorldQuad,
+    RenderLevelStage, WorldDepth, WorldDrawUsage, WorldGradientLine, WorldGradientQuad, WorldLine,
+    WorldQuad,
 };
 
 /// Copies of resolved models accepted for one view. Reserved once, never grown in a frame.
@@ -38,7 +39,7 @@ pub struct WorldGeometry {
     camera: [f64; 3],
     view: Mat4,
     white: [f32; 2],
-    lines: [Vec<[f32; 8]>; 2],
+    lines: [Vec<LineInstance>; 2],
     quads: [Vec<Vertex>; 2],
     /// Quads drawn by mod pipelines, 4 vertices each, and the runs that share a pipeline and
     /// a stage. They count against the quad capacity.
@@ -304,51 +305,98 @@ impl WorldGeometry {
     }
     /// Append an entire line batch or leave the output unchanged.
     pub fn lines(&mut self, lines: &[WorldLine]) -> Result<(), DrawError> {
-        if lines.len() > (CAPACITY - self.usage().lines) as usize {
-            return Err(DrawError::CapacityExceeded);
-        }
-        self.validate_positions(lines.iter().flat_map(|l| [l.from, l.to]))?;
+        self.check_lines(lines.iter().map(|l| (l.from, l.to, l.width)))?;
         for l in lines {
-            if !l.width.is_finite() {
-                return Err(DrawError::NonFinite);
-            }
-            if l.width <= 0.0 {
-                return Err(DrawError::InvalidWidth);
-            }
-        }
-        for l in lines {
-            let line = gizmos::Line {
-                start: l.from,
-                end: l.to,
-                color: l.color,
-                width: l.width,
-            };
-            let out = &mut self.lines[usize::from(l.depth == WorldDepth::ThroughWalls)];
-            gizmos::camera_relative_to(&[line], self.camera, self.view, |line| out.push(line));
+            self.push_line(l.from, l.to, [l.color; 2], l.width, l.depth);
         }
         Ok(())
     }
+    /// [`Self::lines`] with a colour at each end.
+    pub fn gradient_lines(&mut self, lines: &[WorldGradientLine]) -> Result<(), DrawError> {
+        self.check_lines(lines.iter().map(|l| (l.from, l.to, l.width)))?;
+        for l in lines {
+            let colors = [l.from_color, l.to_color];
+            self.push_line(l.from, l.to, colors, l.width, l.depth);
+        }
+        Ok(())
+    }
+    /// Whether a whole line batch, as (from, to, width), may be appended.
+    fn check_lines(
+        &self,
+        lines: impl ExactSizeIterator<Item = ([f64; 3], [f64; 3], f32)> + Clone,
+    ) -> Result<(), DrawError> {
+        if lines.len() > (CAPACITY - self.usage().lines) as usize {
+            return Err(DrawError::CapacityExceeded);
+        }
+        self.validate_positions(lines.clone().flat_map(|(from, to, _)| [from, to]))?;
+        for (.., width) in lines {
+            if !width.is_finite() {
+                return Err(DrawError::NonFinite);
+            }
+            if width <= 0.0 {
+                return Err(DrawError::InvalidWidth);
+            }
+        }
+        Ok(())
+    }
+    fn push_line(
+        &mut self,
+        start: [f64; 3],
+        end: [f64; 3],
+        colors: [u32; 2],
+        width: f32,
+        depth: WorldDepth,
+    ) {
+        let line = gizmos::Line {
+            start,
+            end,
+            color: colors[0],
+            width,
+        };
+        let out = &mut self.lines[usize::from(depth == WorldDepth::ThroughWalls)];
+        gizmos::camera_relative_gradient_to(line, colors[1], self.camera, self.view, |line| {
+            out.push(line)
+        });
+    }
     /// Append an entire quad batch or leave the output unchanged.
     pub fn quads(&mut self, quads: &[WorldQuad]) -> Result<(), DrawError> {
+        self.check_quads(quads.iter().map(|q| q.corners))?;
+        for q in quads {
+            self.push_quad(q.corners, [q.color; 4], q.depth);
+        }
+        Ok(())
+    }
+    /// [`Self::quads`] with a colour at each corner.
+    pub fn gradient_quads(&mut self, quads: &[WorldGradientQuad]) -> Result<(), DrawError> {
+        self.check_quads(quads.iter().map(|q| q.corners))?;
+        for q in quads {
+            self.push_quad(q.corners, q.colors, q.depth);
+        }
+        Ok(())
+    }
+    /// Whether a whole quad batch, as corners, may be appended.
+    fn check_quads(
+        &self,
+        quads: impl ExactSizeIterator<Item = [[f64; 3]; 4]>,
+    ) -> Result<(), DrawError> {
         if quads.len() > (CAPACITY - self.usage().quads) as usize {
             return Err(DrawError::CapacityExceeded);
         }
-        self.validate_positions(quads.iter().flat_map(|q| q.corners))?;
-        for q in quads {
-            let color = crate::world_primitives::vertex_color(q.color, 255);
-            self.quads[usize::from(q.depth == WorldDepth::ThroughWalls)].extend(q.corners.map(
-                |p| Vertex {
-                    pos: std::array::from_fn(|i| (p[i] - self.camera[i]) as f32),
-                    uv: self.white,
-                    color,
-                    layer: 0,
-                    light: 0,
-                    normal: [0; 4],
-                    glint_uv: [0.0; 2],
-                },
-            ));
-        }
-        Ok(())
+        self.validate_positions(quads.flatten())
+    }
+    fn push_quad(&mut self, corners: [[f64; 3]; 4], colors: [u32; 4], depth: WorldDepth) {
+        let (camera, uv) = (self.camera, self.white);
+        self.quads[usize::from(depth == WorldDepth::ThroughWalls)].extend((0..4).map(|corner| {
+            Vertex {
+                pos: std::array::from_fn(|i| (corners[corner][i] - camera[i]) as f32),
+                uv,
+                color: crate::world_primitives::vertex_color(colors[corner], 255),
+                layer: 0,
+                light: 0,
+                normal: [0; 4],
+                glint_uv: [0.0; 2],
+            }
+        }));
     }
     /// Append camera-relative quads from the shared atlas, 4 vertices each, whole, or leave the
     /// output unchanged: a beam's or text's, tessellated by the caller. A position that
@@ -659,6 +707,108 @@ mod tests {
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.5, 0.5]);
         draw.lines(&[line(WorldDepth::Tested)]).unwrap();
         assert_eq!(draw.batch().stage_ends, [[0, 0, 1, 0]; 4]);
+    }
+    #[test]
+    fn gradient_lines_and_quads_keep_each_colour_and_share_the_plain_ones_limits() {
+        let mut draw = WorldGeometry::default();
+        draw.reset([10.0, 0.0, 0.0], Mat4::IDENTITY, [0.25, 0.75]);
+        let line = WorldGradientLine::new(
+            [10.0, 0.0, -1.0],
+            [11.0, 0.0, -1.0],
+            0x80FF_0000,
+            0xFF00_00FF,
+            2.0,
+            WorldDepth::Tested,
+        );
+        draw.gradient_lines(&[line]).unwrap();
+        let record = draw.batch().lines[0];
+        assert_eq!(record[..6], [0.0, 0.0, -1.0, 1.0, 0.0, -1.0]);
+        assert_eq!(
+            [record[6].to_bits(), record[8].to_bits()],
+            [line.from_color, line.to_color]
+        );
+        assert_eq!(record[7], 2.0);
+        let mut bad = line;
+        bad.width = -1.0;
+        assert_eq!(
+            draw.gradient_lines(&[line, bad]),
+            Err(DrawError::InvalidWidth)
+        );
+        bad = line;
+        bad.to[1] = f64::NAN;
+        assert_eq!(draw.gradient_lines(&[line, bad]), Err(DrawError::NonFinite));
+        assert_eq!(draw.usage().lines, 1);
+        assert_eq!(
+            draw.gradient_lines(&vec![line; CAPACITY as usize]),
+            Err(DrawError::CapacityExceeded)
+        );
+        let plain = WorldLine::new(line.from, line.to, !0, 1.0, line.depth);
+        draw.lines(&vec![plain; CAPACITY as usize - 1]).unwrap();
+        assert_eq!(
+            draw.gradient_lines(&[line]),
+            Err(DrawError::CapacityExceeded)
+        );
+
+        let corners = [
+            [10.0, 1.0, -1.0],
+            [10.0, 0.0, -1.0],
+            [11.0, 0.0, -1.0],
+            [11.0, 1.0, -1.0],
+        ];
+        let colors = [0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0x8010_2030];
+        let quad = WorldGradientQuad::new(corners, colors, WorldDepth::ThroughWalls);
+        draw.gradient_quads(&[quad]).unwrap();
+        assert_eq!(
+            draw.batch()
+                .quads_through
+                .iter()
+                .map(|v| v.color.to_le_bytes())
+                .collect::<Vec<_>>(),
+            [
+                [0xFF, 0, 0, 0xFF],
+                [0, 0xFF, 0, 0xFF],
+                [0, 0, 0xFF, 0xFF],
+                [0x10, 0x20, 0x30, 0x80]
+            ]
+        );
+        let mut bad = quad;
+        bad.corners[2][0] = f64::INFINITY;
+        assert_eq!(draw.gradient_quads(&[quad, bad]), Err(DrawError::NonFinite));
+        assert_eq!(draw.usage().quads, 1);
+        assert_eq!(
+            draw.gradient_quads(&vec![quad; CAPACITY as usize]),
+            Err(DrawError::CapacityExceeded)
+        );
+    }
+
+    /// The view looks along -z, so the near plane is z = -0.05: an end behind it is cut there,
+    /// with the colour the line has at the cut.
+    #[test]
+    fn a_gradient_line_cut_at_the_near_plane_takes_the_colour_at_the_cut() {
+        let mut draw = WorldGeometry::default();
+        draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+        let line = |from_z, to_z| {
+            WorldGradientLine::new(
+                [0.0, 0.0, from_z],
+                [1.0, 0.0, to_z],
+                0xFF00_0000,
+                0xFFC8_6400,
+                1.0,
+                WorldDepth::Tested,
+            )
+        };
+        draw.gradient_lines(&[line(0.95, -1.05), line(-1.05, 0.95), line(1.0, 2.0)])
+            .unwrap();
+        let lines = draw.batch().lines;
+        assert_eq!(lines.len(), 2, "a line wholly behind the camera is dropped");
+        // Half way along each.
+        for (record, cut, kept, color) in
+            [(lines[0], 6, 8, 0xFFC8_6400), (lines[1], 8, 6, 0xFF00_0000)]
+        {
+            assert_eq!(record[cut].to_bits(), 0xFF64_3200);
+            assert_eq!(record[kept].to_bits(), color);
+        }
+        assert!((lines[0][2] + 0.05).abs() < 1.0e-6 && (lines[1][5] + 0.05).abs() < 1.0e-6);
     }
     #[test]
     fn world_geometry_batches_are_atomic_and_reset_per_view() {

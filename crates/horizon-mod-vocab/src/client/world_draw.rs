@@ -64,6 +64,70 @@ impl WorldQuad {
     }
 }
 
+/// A [`WorldLine`] with a colour at each end. The colour runs from one to the other
+/// along the line, as vanilla blends two vertex colours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct WorldGradientLine {
+    /// Starting position in blocks, before camera subtraction.
+    pub from: [f64; 3],
+    /// Ending position in blocks, before camera subtraction.
+    pub to: [f64; 3],
+    /// Packed 0xAARRGGBB color at `from`, including alpha.
+    pub from_color: u32,
+    /// Packed 0xAARRGGBB color at `to`, including alpha.
+    pub to_color: u32,
+    /// Finite, positive width in pixels.
+    pub width: f32,
+    /// Occlusion behavior.
+    pub depth: WorldDepth,
+}
+impl WorldGradientLine {
+    /// Describe a line; the draw context validates it when submitting the batch.
+    pub fn new(
+        from: [f64; 3],
+        to: [f64; 3],
+        from_color: u32,
+        to_color: u32,
+        width: f32,
+        depth: WorldDepth,
+    ) -> Self {
+        Self {
+            from,
+            to,
+            from_color,
+            to_color,
+            width,
+            depth,
+        }
+    }
+}
+
+/// A [`WorldQuad`] with a colour at each corner, blended across its two triangles (corners
+/// 0, 1, 2 and 0, 2, 3) as vanilla blends vertex colours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct WorldGradientQuad {
+    /// Four world-space corners in blocks, before camera subtraction.
+    pub corners: [[f64; 3]; 4],
+    /// Packed 0xAARRGGBB color of the corner at the same place in `corners`, including alpha.
+    pub colors: [u32; 4],
+    /// Occlusion behavior.
+    pub depth: WorldDepth,
+}
+impl WorldGradientQuad {
+    /// Describe a quad; the draw context validates it when submitting the batch.
+    pub fn new(corners: [[f64; 3]; 4], colors: [u32; 4], depth: WorldDepth) -> Self {
+        Self {
+            corners,
+            colors,
+            depth,
+        }
+    }
+}
+
 /// A beacon's beam (`BeaconRenderer.submitBeaconBeam`): its rotating core and translucent glow,
 /// scrolling as a beacon's do, `height` blocks up from `base`, the centre of its foot.
 #[derive(Clone, Copy, Debug, PartialEq)]

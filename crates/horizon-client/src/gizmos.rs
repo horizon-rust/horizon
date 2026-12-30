@@ -512,31 +512,9 @@ pub(crate) fn camera_relative_to(
     mut append: impl FnMut([f32; 8]),
 ) {
     for l in lines {
-        let rel = |p: [f64; 3]| {
-            glam::Vec3::new(
-                (p[0] - camera[0]) as f32,
-                (p[1] - camera[1]) as f32,
-                (p[2] - camera[2]) as f32,
-            )
-        };
-        let (mut start, mut end) = (rel(l.start), rel(l.end));
-        let (sv, ev) = (view.transform_point3(start), view.transform_point3(end));
-        let (start_behind, end_behind) = (sv.z > -0.05, ev.z > -0.05);
-        if start_behind && end_behind {
+        let Some([(start, _), (end, _)]) = near_clipped(l, camera, view) else {
             continue;
-        }
-        if start_behind || end_behind {
-            let denom = ev.z - sv.z;
-            if denom.abs() >= 1.0e-9 {
-                let t = ((-0.05 - sv.z) / denom).clamp(0.0, 1.0);
-                let cut = start.lerp(end, t);
-                if start_behind {
-                    start = cut;
-                } else {
-                    end = cut;
-                }
-            }
-        }
+        };
         append([
             start.x,
             start.y,
@@ -548,6 +526,68 @@ pub(crate) fn camera_relative_to(
             l.width,
         ]);
     }
+}
+
+/// [`camera_relative_to`] for one line whose colour runs from `line.color` at its start to
+/// `end_color` at its end: an end cut at the near plane takes the colour at the cut.
+pub(crate) fn camera_relative_gradient_to(
+    line: Line,
+    end_color: u32,
+    camera: [f64; 3],
+    view: glam::Mat4,
+    append: impl FnOnce([f32; 9]),
+) {
+    let Some([(start, from), (end, to)]) = near_clipped(&line, camera, view) else {
+        return;
+    };
+    let color = |t| f32::from_bits(mix_argb(line.color, end_color, t));
+    append([
+        start.x,
+        start.y,
+        start.z,
+        end.x,
+        end.y,
+        end.z,
+        color(from),
+        line.width,
+        color(to),
+    ]);
+}
+
+/// The ARGB colour `t` of the way from `a` to `b`, each channel on its own.
+fn mix_argb(a: u32, b: u32, t: f32) -> u32 {
+    let [a, b] = [a.to_le_bytes(), b.to_le_bytes()];
+    u32::from_le_bytes(std::array::from_fn(|i| {
+        let [a, b] = [f32::from(a[i]), f32::from(b[i])];
+        (a + (b - a) * t).round() as u8
+    }))
+}
+
+/// A line's ends relative to the camera, cut at the near plane, each with how far along the
+/// line it lies (0 and 1 when uncut). `None` when both are behind the plane.
+fn near_clipped(l: &Line, camera: [f64; 3], view: glam::Mat4) -> Option<[(glam::Vec3, f32); 2]> {
+    let rel = |p: [f64; 3]| {
+        glam::Vec3::new(
+            (p[0] - camera[0]) as f32,
+            (p[1] - camera[1]) as f32,
+            (p[2] - camera[2]) as f32,
+        )
+    };
+    let (start, end) = (rel(l.start), rel(l.end));
+    let (sv, ev) = (view.transform_point3(start), view.transform_point3(end));
+    let (start_behind, end_behind) = (sv.z > -0.05, ev.z > -0.05);
+    if start_behind && end_behind {
+        return None;
+    }
+    let mut ends = [(start, 0.0), (end, 1.0)];
+    if start_behind || end_behind {
+        let denom = ev.z - sv.z;
+        if denom.abs() >= 1.0e-9 {
+            let t = ((-0.05 - sv.z) / denom).clamp(0.0, 1.0);
+            ends[usize::from(end_behind)] = (start.lerp(end, t), t);
+        }
+    }
+    Some(ends)
 }
 
 #[cfg(test)]

@@ -21,16 +21,20 @@ pub(super) fn shader() -> String {
     )
 }
 
+/// One line as the line pipelines read it: its ends, its ARGB colour at the start, its width in
+/// pixels and its ARGB colour at the end.
+pub type LineInstance = [f32; 9];
+
 /// A frame's primitives, camera-relative, as the game tessellated them: quads of 4 vertices
 /// from the shared atlas (plain colours on its white texel, text on its glyphs, beams on the
-/// beacon beam sprite) and lines as `gizmos::camera_relative` gives them. `*_through` ones are
+/// beacon beam sprite) and lines as [`LineInstance`]s. `*_through` ones are
 /// seen through walls: no depth test.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Batch<'a> {
     pub quads: &'a [Vertex],
     pub quads_through: &'a [Vertex],
-    pub lines: &'a [[f32; 8]],
-    pub lines_through: &'a [[f32; 8]],
+    pub lines: &'a [LineInstance],
+    pub lines_through: &'a [LineInstance],
     /// Where each stage but the last ends, as counts of quads, quads through walls, lines and
     /// lines through walls: each slice holds its stages in frame order, and what follows the
     /// last end is the last stage's. All zero, everything draws at the last stage.
@@ -84,7 +88,7 @@ pub struct WorldPrimitives {
     group: Option<AtlasGroup>,
     pack_group: Option<AtlasGroup>,
     quad_vertices: Vec<Vertex>,
-    line_instances: Vec<[f32; 8]>,
+    line_instances: Vec<LineInstance>,
     index_data: Vec<u32>,
     /// Quads depth tested, quads through walls, lines depth tested, lines through walls.
     counts: [u32; 4],
@@ -167,15 +171,16 @@ impl WorldPrimitives {
         });
         let quad_attributes =
             wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint32];
-        let line_attributes =
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
+        let line_attributes = wgpu::vertex_attr_array![
+            0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32,4=>Unorm8x4
+        ];
         let quad_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &quad_attributes,
         })];
         let line_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 32,
+            array_stride: std::mem::size_of::<LineInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &line_attributes,
         })];
@@ -323,7 +328,10 @@ impl WorldPrimitives {
             &mut self.quads,
             quads as u64 * 4 * std::mem::size_of::<Vertex>() as u64,
         );
-        grow(&mut self.lines, lines as u64 * 32);
+        grow(
+            &mut self.lines,
+            lines as u64 * std::mem::size_of::<LineInstance>() as u64,
+        );
         self.reserve_indices(device, upload, quads);
     }
 
@@ -486,15 +494,16 @@ impl WorldPrimitives {
             self.pack_format = Some(color_format);
             let quad_attributes =
                 wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint32];
-            let line_attributes =
-                wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
+            let line_attributes = wgpu::vertex_attr_array![
+                0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32,4=>Unorm8x4
+            ];
             let quad_buffers = [Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &quad_attributes,
             })];
             let line_buffers = [Some(wgpu::VertexBufferLayout {
-                array_stride: 32,
+                array_stride: std::mem::size_of::<LineInstance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &line_attributes,
             })];
@@ -735,7 +744,7 @@ mod tests {
     }
 
     /// A horizontal line, 4 pixels wide, over the pixels `x0..x1` of row `y`, `z` blocks ahead.
-    fn line(view_proj: Mat4, [x0, x1]: [f32; 2], y: f32, z: f32, argb: u32) -> [f32; 8] {
+    fn line(view_proj: Mat4, [x0, x1]: [f32; 2], y: f32, z: f32, argb: u32) -> LineInstance {
         let q = quad(view_proj, [x0, y, x1, y], z, 0);
         let [a, b] = [q[0].pos, q[3].pos];
         [
@@ -747,6 +756,7 @@ mod tests {
             b[2],
             f32::from_bits(argb),
             4.0,
+            f32::from_bits(argb),
         ]
     }
 
@@ -1056,7 +1066,14 @@ mod tests {
                 0.0,
                 f32::from_bits(MAGENTA_ARGB),
                 4.0,
+                f32::from_bits(MAGENTA_ARGB),
             ],
+            // Over the top left, red at column 0 to blue at column 32.
+            {
+                let mut gradient = line(view_proj, [0.0, half], 8.0, 10.0, 0xFFFF_0000);
+                gradient[8] = f32::from_bits(0xFF00_00FF);
+                gradient
+            },
         ];
         let batch = Batch {
             quads: &quads,
@@ -1168,6 +1185,16 @@ mod tests {
             [texels[i], texels[i + 1], texels[i + 2], texels[i + 3]]
         };
         let black = [0, 0, 0, 255];
+        // A pixel's centre is (x + 0.5) / 32 of the way along the gradient line.
+        for x in [1, 16, 30] {
+            let blue = 255.0 * (x as f32 + 0.5) / half;
+            let [r, g, b, _] = at(x, 8);
+            assert!(
+                g == 0 && (f32::from(b) - blue).abs() <= 2.0 && r.abs_diff(255 - b) <= 2,
+                "a gradient line blends its two colours at column {x}: {:?}",
+                [r, g, b]
+            );
+        }
         assert_eq!(
             at(16, 16),
             black,

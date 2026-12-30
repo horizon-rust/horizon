@@ -1,0 +1,8 @@
+ids = [
+    "method:WorldDrawContext::gradient_lines",
+    "method:WorldDrawContext::gradient_quads",
+    "type:WorldGradientLine",
+    "type:WorldGradientQuad",
+]
+why = "A client mod can draw a world line with a colour at each end (WorldGradientLine) and a world quad with a colour at each corner (WorldGradientQuad), blended as vanilla blends vertex colours."
+migrate = "Additive. WorldLine, WorldQuad, lines and quads are unchanged."

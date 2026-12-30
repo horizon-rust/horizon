@@ -62,6 +62,7 @@
 - [Client, rendering and sound](how-to/client.md)
   - [Sky, fog and clouds](how-to/client/sky-fog-and-clouds.md)
   - [Export a video](how-to/client/video-export.md)
+  - [World lines and quads](how-to/client/world-lines-and-quads.md)
 
 # Reference
 
