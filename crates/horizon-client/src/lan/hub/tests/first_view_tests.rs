@@ -119,3 +119,63 @@ fn a_loaded_client_gets_the_rest_at_the_ticks() {
     assert!(!hub.send_first_views(&world, None));
     assert_eq!(sent(&hub), first);
 }
+
+/// The same with that packet left in the inbox by the last tick, as behind a raw payload that waits.
+#[test]
+fn a_client_whose_loaded_packet_is_still_queued_gets_the_rest_at_the_ticks() {
+    let (mut hub, world) = joining();
+    let first = sent(&hub);
+    hub.guests.update(0, |g| {
+        g.unacknowledged = 0;
+        g.batch_quota = 1.0;
+        g.inbox
+            .push_back(crate::lan::guest::InboxItem::uncredited(S::PlayerLoaded(
+                Empty,
+            )));
+    });
+    assert!(!hub.send_first_views(&world, None));
+    assert_eq!(sent(&hub), first);
+}
+
+#[test]
+fn a_leaving_player_is_sent_nothing_between_ticks() {
+    let (mut hub, world) = joining();
+    let first = sent(&hub);
+    hub.guests.update(0, |g| {
+        g.unacknowledged = 0;
+        g.batch_quota = 1.0;
+        g.left_reason = "kicked".to_owned();
+    });
+    assert!(!hub.send_first_views(&world, None));
+    assert_eq!(sent(&hub), first);
+}
+
+/// What an away player sends while another one's first view goes out stays behind what waits for
+/// their region, also when they are back before the next tick.
+#[test]
+fn an_away_players_packets_keep_their_order_past_a_first_view() {
+    const AWAY: u32 = 99;
+    let (mut hub, world) = joining();
+    hub.away.insert(AWAY);
+    let slot = |slot| {
+        let packet = S::SetCarriedItem(play::SetCarriedItem { slot });
+        NetEvent::Packet(AWAY, Box::new(packet), 0)
+    };
+    hub.lan.shared.events.send(slot(1)).unwrap();
+    pending_move_tests::with_input_context(|ctx| drop(hub.poll(ctx)));
+    hub.lan.shared.events.send(slot(2)).unwrap();
+    hub.send_first_views(&world, None);
+    hub.release_away_conns(&[AWAY]);
+    let order: Vec<_> = hub
+        .replay
+        .iter()
+        .filter_map(|(event, _)| match event {
+            NetEvent::Packet(AWAY, packet, _) => match &**packet {
+                S::SetCarriedItem(p) => Some(p.slot),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [1, 2]);
+}

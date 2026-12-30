@@ -67,6 +67,12 @@ impl Hub {
             {
                 self.guests[i].sender.undrained.taken(*bytes);
                 self.chunk_batch_received(i, p.chunks_per_tick);
+            } else if let Some(conn) = self.away_conn(&event)
+                && !waiting.conns.contains(&conn)
+            {
+                // Straight to their queue, as the poll does: a player back before the next poll finds
+                // what waits there behind `replay`.
+                self.away_inbox.push(conn, (event, credit));
             } else {
                 waiting.add(&event);
                 self.replay.push((event, credit));
@@ -78,6 +84,7 @@ impl Hub {
                 let g = &self.guests[i];
                 g.unacknowledged == 0
                     && self.sends_first_view(g)
+                    && self.nothing_queued(g)
                     && !waiting.loaded.contains(&g.conn)
             })
             .collect();
@@ -95,16 +102,25 @@ impl Hub {
     }
 
     /// Whether [`Self::send_first_views`] is for `g`. Not once its client has loaded the level: the
-    /// player can move. Not for one whose view takes long either: chunks that never come must not
-    /// keep the server awake.
+    /// player can move. Not for one who is leaving, whose input is dropped. Not for one whose view
+    /// takes long either: chunks that never come must not keep the server awake.
     fn sends_first_view(&self, g: &Guest) -> bool {
         const TICKS: u64 = 200;
         g.first_batch_sent
             && g.loading
             && !g.view_sent
+            && g.left_reason.is_empty()
+            && !g.sender.payload_transport().closed()
             && g.address != conn::MEMORY_ADDRESS
             && self.ticks < g.placed_at + TICKS
             && self.watches(g)
+    }
+
+    /// Whether the last tick handled all it had read from `g`'s client.
+    fn nothing_queued(&self, g: &Guest) -> bool {
+        g.inbox.is_empty()
+            && g.unhandled.is_empty()
+            && self.heard.as_ref().is_none_or(|held| held.conn != g.conn)
     }
 
     /// Whether the next answer of `g`'s client is for its only batch on the way, with nothing the last
@@ -112,9 +128,6 @@ impl Hub {
     /// one read right after a tick has sent would find that batch still queued and take the link for
     /// congested (`chunk_is_throttled`), which halves the rate.
     fn answers_alone(&self, g: &Guest) -> bool {
-        g.unacknowledged == 1
-            && g.inbox.is_empty()
-            && g.unhandled.is_empty()
-            && self.heard.as_ref().is_none_or(|held| held.conn != g.conn)
+        g.unacknowledged == 1 && self.nothing_queued(g)
     }
 }

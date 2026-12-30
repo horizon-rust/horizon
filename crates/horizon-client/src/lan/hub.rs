@@ -3556,19 +3556,7 @@ impl Hub {
             .into_iter()
             .chain(received.into_iter().map(|receipt| receipt.into_parts()))
         {
-            let for_away = match &event {
-                NetEvent::Packet(conn, ..)
-                | NetEvent::Left(conn, _)
-                | NetEvent::Kicked { conn, .. } => self.away.contains(conn),
-                NetEvent::RawPayload(delivery) => {
-                    delivery.conn.is_some_and(|conn| self.away.contains(&conn))
-                }
-                // A duplicate login is the server's: it kicks the player here, or asks the region that holds
-                // them (`away_duplicates`).
-                NetEvent::Duplicate(_) | NetEvent::Joined(_) => false,
-            };
-            // Only an event of a connection is for an away player.
-            if for_away && let Some(conn) = event_conn(&event) {
+            if let Some(conn) = self.away_conn(&event) {
                 self.away_inbox.push(conn, (event, credit));
                 continue;
             }
@@ -3580,6 +3568,12 @@ impl Hub {
             events.push(HostEvent::InputCredits(credits));
         }
         events
+    }
+
+    /// The away player `event` is for: it goes to their queue ([`AwayInbox`]). A join is the server's, and so is a
+    /// duplicate login: it kicks the player here, or asks the region that holds them (`away_duplicates`).
+    fn away_conn(&self, event: &NetEvent) -> Option<u32> {
+        event_conn(event).filter(|conn| self.away.contains(conn))
     }
 
     /// keepConnectionAlive's timeout: close a kicked client still unread a second later,
