@@ -2549,7 +2549,8 @@ mod tests {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
             let [zombie, skeleton] = ["minecraft:zombie", "minecraft:skeleton"]
                 .map(|kind| super::spawn_test_mob(game, kind, [2.5, 64.0, 2.5]));
-            let player = game.own_entity_id() as u32;
+            let player = 900;
+            crate::game::native_entity_refs::tests::bind_local_player(game, player, 123);
             // Whether the `source_entity` and the `direct_entity` enchantment burned the victim.
             let burned = |game: &mut super::Game<'_>, direct: u32, falls: [f64; 2]| {
                 game.player.as_mut().unwrap().fall_distance = falls[0];
