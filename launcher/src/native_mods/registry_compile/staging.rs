@@ -432,6 +432,9 @@ impl<'a> Staged<'a> {
             link_args.push("-Wl,--disable-new-dtags".into());
             link_args.push("-Wl,-rpath,$ORIGIN".into());
         }
+        if cfg!(target_os = "android") {
+            link_args.push("-Wl,-rpath,$ORIGIN".into());
+        }
         if cfg!(target_os = "macos") {
             link_args.push("-Wl,-rpath,@executable_path".into());
         }
