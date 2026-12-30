@@ -545,7 +545,8 @@ impl Game<'_> {
         if !hangs && let Some([low, high]) = self.entity_bounding_box(entity) {
             return Some((high[1] - low[1]) as f32);
         }
-        self.type_vanilla_dims(kind).map(|[_, height, _]| height)
+        self.client_type_vanilla_dims(kind)
+            .map(|[_, height, _]| height)
     }
     /// The unit vector the entity looks along (`Entity.getViewVector`, from
     /// its pitch and yaw). API 379.
