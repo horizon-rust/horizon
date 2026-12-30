@@ -512,20 +512,20 @@ impl Loading {
         let fullscreen = !fresh && old_window.fullscreen().is_some();
         #[cfg(not(windows))]
         let _ = event_loop;
-        #[cfg(windows)]
-        let mut recreate = || {
-            let options = self.options.as_ref().ok_or("loading already finished")?;
-            let size = if fresh {
-                let [w, h] = options.window_size.map(f64::from);
-                winit::dpi::LogicalSize::new(w, h).into()
-            } else {
-                old_window.inner_size().into()
-            };
-            create_window(event_loop, size, fullscreen, options.offscreen)
-        };
         let single_backend =
             fresh && picked == GraphicsApi::Auto && std::env::var_os("WGPU_BACKEND").is_none();
-        let mut checked = |api| -> Result<Renderer> {
+        let checked = |api| -> Result<Renderer> {
+            #[cfg(windows)]
+            let mut recreate = || {
+                let options = self.options.as_ref().ok_or("loading already finished")?;
+                let size = if fresh {
+                    let [w, h] = options.window_size.map(f64::from);
+                    winit::dpi::LogicalSize::new(w, h).into()
+                } else {
+                    old_window.inner_size().into()
+                };
+                create_window(event_loop, size, fullscreen, options.offscreen)
+            };
             // A lost swapchain can still own the old HWND (#25592). After
             // Exclusive, start each attempt on a clean window (#31915).
             #[cfg(windows)]

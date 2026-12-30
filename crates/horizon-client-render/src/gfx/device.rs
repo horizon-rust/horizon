@@ -459,8 +459,8 @@ pub(super) async fn open_device(
         .then(GraphicsApi::from_env)
         .flatten();
     *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = api_choice(api, env, wgpu_backend);
-    let effective_api = env.unwrap_or(api);
-    let active_api = Arc::new(std::sync::Mutex::new(effective_api));
+    let api = env.unwrap_or(api);
+    let active_api = Arc::new(std::sync::Mutex::new(api));
     let active_for_timeout = active_api.clone();
     let searched_for_timeout = searched.clone();
     let (disarm, _watchdog) = arm_search_watchdog(
@@ -468,7 +468,7 @@ pub(super) async fn open_device(
         DEVICE_OPEN_GRACE,
         searched.clone(),
         move || {
-            let hung = active_for_timeout.lock().map_or(effective_api, |g| *g);
+            let hung = active_for_timeout.lock().map_or(api, |g| *g);
             super::safe_start::mark_watchdog_hang(&searched_for_timeout, hung);
             log::error!("{}", device_search_timed_out(timeout));
             log::logger().flush();
@@ -481,15 +481,7 @@ pub(super) async fn open_device(
             panic!("{message}");
         },
     );
-    let opened = open_device_search(
-        window,
-        offscreen,
-        wgpu_backend,
-        effective_api,
-        needs,
-        &active_api,
-    )
-    .await;
+    let opened = open_device_search(window, offscreen, wgpu_backend, api, needs, &active_api).await;
     searched.store(true, std::sync::atomic::Ordering::Release);
     if opened.is_ok() {
         super::safe_start::clear_watchdog_hang();
