@@ -1979,8 +1979,9 @@ impl SkinSlots {
 
 /// A GET over HTTP or HTTPS (textures.minecraft.net serves both; vanilla
 /// uses https): the body of a 2xx answer, 16 MiB at most, after redirects.
-/// Vanilla's `HttpURLConnection` keeps its connections, and so does this: a
-/// server's hundreds of skins come from one host, `Bounds::downloads` at a time.
+/// Unlike vanilla's `downloadSkin`, which disconnects after each texture, this
+/// keeps its connections: a server's hundreds of skins come from one host,
+/// `Bounds::downloads` at a time.
 fn http_get(url: &str) -> Option<Vec<u8>> {
     use std::io::Read;
     static AGENT: crate::auth::SharedAgent = crate::auth::SharedAgent::new();
