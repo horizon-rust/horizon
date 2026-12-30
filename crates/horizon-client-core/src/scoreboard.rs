@@ -1108,8 +1108,9 @@ impl Scoreboard {
             .saturating_add(self.team_of.iter().fold(0usize, |sum, (player, team)| {
                 sum.saturating_add(player.len().saturating_add(team.len()).saturating_add(32))
             }))
-            // A hash set keeps up to two slots per entry, of 16 bytes and a tag.
-            .saturating_add(self.uuids_on_teams.len().saturating_mul(34))
+            // By what the set has room for, as it keeps its storage when members leave: 16 bytes
+            // and a tag a slot, with at least one slot in eight empty.
+            .saturating_add(self.uuids_on_teams.capacity().saturating_mul(20))
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -1864,6 +1865,17 @@ mod tests {
         assert!(sb.uuid_on_team(&pig) && !sb.uuid_on_team(&cow));
         sb.remove_from_team(PIG);
         assert!(!sb.uuid_on_team(&pig));
+    }
+
+    #[test]
+    fn uuid_members_stay_charged_while_their_storage_is_kept() {
+        let mut sb = Scoreboard::default();
+        sb.add_team("big");
+        for i in 0..1000 {
+            assert!(sb.add_to_team(&format!("{i:08x}-0000-0000-0000-000000000000"), "big"));
+        }
+        sb.remove_team("big");
+        assert!(sb.state_bytes() >= 1000 * 16, "{}", sb.state_bytes());
     }
 
     #[test]
