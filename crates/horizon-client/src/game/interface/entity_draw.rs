@@ -181,8 +181,12 @@ impl Game<'_> {
         additive: &mut Vec<Vertex>,
     ) {
         let mut scratch = std::mem::take(&mut self.entity_draw);
+        // The frames' maps, built ahead of the merge: part of `eg_item_frames`.
+        let mut map_time = None;
         if !self.item_frames.is_empty() {
+            let started = horizon_client::spans::recording_here().then(Instant::now);
             self.framed_maps(camera, &mut scratch.frames);
+            map_time = started.map(|t| t.elapsed());
         }
         {
             // Mob setup also resets the visible counter on frames with no mobs.
@@ -433,6 +437,9 @@ impl Game<'_> {
                 ],
                 out,
             );
+            if let Some(maps) = map_time {
+                *times[Family::ItemFrames as usize].get_or_insert_default() += maps;
+            }
             if let Some(players) = player_time.get() {
                 let mobs = &mut times[Family::Mobs as usize];
                 *mobs = mobs.map(|t| t.saturating_sub(players));
