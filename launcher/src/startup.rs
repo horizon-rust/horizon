@@ -416,10 +416,10 @@ fn pid_alive(_pid: u32) -> bool {
 fn process_generation(pid: u32) -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
             return None;
         }
@@ -451,7 +451,7 @@ fn process_generation(pid: u32) -> Option<String> {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn process_generation(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // After the comm in parens, fields resume at state (field 3); starttime is
@@ -463,9 +463,11 @@ fn process_generation(pid: u32) -> Option<String> {
         .map(str::to_string)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 fn process_generation(pid: u32) -> Option<String> {
     let out = std::process::Command::new("/bin/ps")
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
         .ok()?;
@@ -671,14 +673,17 @@ fn run_launcher() {
                     }
                     FocusOutcome::NoWindow => {}
                 }
+                drop(lock);
                 // No window to focus: the holder may be shutting down (its window
                 // already gone while its process holds the lock until exit; router
                 // cleanup alone can keep it alive ~30s). Wait bounded for the lock
                 // to free and open ours instead of leaving no launcher open.
-                // Focus is retried only when the holder changes, so a closing
-                // holder is not spammed with activations or notifications, and a
-                // holder with a window that would not focus still exited above
-                // without opening a duplicate.
+                // Focus is retried when the holder changes, and on Windows on
+                // every poll (a passive window lookup there, so a holder whose
+                // window appears late is still found; other platforms focus
+                // only on holder change to avoid activation/notification spam).
+                // A holder with a window that would not focus still exited
+                // above without opening a duplicate.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
                 let mut tried = focus_pid;
                 loop {
@@ -686,18 +691,18 @@ fn run_launcher() {
                     match take_launcher_lock(&lock_path) {
                         LauncherLock::Held(file) => {
                             if let Some(other) = other_live_launcher_pid(&registry_path) {
-                                if Some(other) != tried {
+                                let outcome = if cfg!(windows) || Some(other) != tried {
                                     tried = Some(other);
-                                    match focus_open_launcher(Some(other)) {
-                                        FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
-                                            eprintln!(
-                                                "{}",
-                                                tr("Horizon Launcher is already open.")
-                                            );
-                                            std::process::exit(0);
-                                        }
-                                        FocusOutcome::NoWindow => {}
+                                    focus_open_launcher(Some(other))
+                                } else {
+                                    FocusOutcome::NoWindow
+                                };
+                                match outcome {
+                                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                                        std::process::exit(0);
                                     }
+                                    FocusOutcome::NoWindow => {}
                                 }
                                 if std::time::Instant::now() >= deadline {
                                     launcher_lock = Some(file);
@@ -709,15 +714,18 @@ fn run_launcher() {
                             }
                         }
                         LauncherLock::AlreadyOpen(current) => {
-                            if current != tried {
+                            let outcome = if cfg!(windows) || current != tried {
                                 tried = current;
-                                match focus_open_launcher(current) {
-                                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
-                                        eprintln!("{}", tr("Horizon Launcher is already open."));
-                                        std::process::exit(0);
-                                    }
-                                    FocusOutcome::NoWindow => {}
+                                focus_open_launcher(current)
+                            } else {
+                                FocusOutcome::NoWindow
+                            };
+                            match outcome {
+                                FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                    eprintln!("{}", tr("Horizon Launcher is already open."));
+                                    std::process::exit(0);
                                 }
+                                FocusOutcome::NoWindow => {}
                             }
                             if std::time::Instant::now() >= deadline {
                                 // No window after a full shutdown's grace: open
@@ -749,6 +757,7 @@ fn run_launcher() {
                 // response, then wait bounded for the lock: open ours when it
                 // frees, and only a holder still holding at the deadline ends
                 // this launch as already-open.
+                drop(lock);
                 let mut tried = focus_pid;
                 let _ = focus_open_launcher(focus_pid);
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
