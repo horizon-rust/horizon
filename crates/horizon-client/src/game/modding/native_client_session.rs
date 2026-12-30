@@ -70,6 +70,20 @@ impl Game<'_> {
         ))
     }
 
+    /// The chat's retained messages as mods read them; None outside a logged-in client world.
+    pub(in crate::game) fn native_client_chat_messages(
+        &self,
+    ) -> Option<Vec<mod_api::ClientChatMessage>> {
+        self.native_session()?;
+        Some(
+            self.ui
+                .chat
+                .retained()
+                .map(|(id, added, text)| mod_api::ClientChatMessage::new(id, added, api_text(text)))
+                .collect(),
+        )
+    }
+
     /// The scoreboard sidebar as the HUD draws it ([`sidebar`]); None when no objective is in
     /// the sidebar or outside a logged-in client world.
     pub(super) fn native_client_sidebar(&self) -> Option<mod_api::ClientSidebar> {

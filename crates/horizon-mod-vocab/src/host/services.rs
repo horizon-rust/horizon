@@ -150,6 +150,17 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// The messages the chat retains, oldest first, hidden ones included: each one's id, the
+    /// tick it was added and its stored text. None outside a logged-in client world. Sends
+    /// nothing.
+    fn client_chat_messages(&self) -> Option<Vec<ClientChatMessage>> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_chat_messages",
+            "client_chat_messages",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
     /// The scoreboard sidebar as the HUD draws it: the objective's title and its lines top to
     /// bottom (at most the 15 drawn), each with its drawn name, its formatted score and its
     /// value. What this client has been sent; None when no objective is in the sidebar or

@@ -177,6 +177,7 @@ fn add(chat: &mut Chat, font: &Font, content: Text) {
             content,
             tag: None,
             message: "".into(),
+            tint: None,
         });
     }
 }
@@ -194,6 +195,7 @@ fn smooth_chat_slides_a_line_in_and_can_hide_the_indicator() {
             SYSTEM_INDICATOR,
         ))),
         message: "hi".into(),
+        tint: None,
     });
     let text_alpha = |draws: &[GuiDraw]| {
         draws.iter().find_map(|d| match d {
