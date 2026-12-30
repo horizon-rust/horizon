@@ -85,6 +85,35 @@ No declaration conversion runs per tick.
 
 ### Choosing what remains after removal
 
+A player who removes your mod loses its blocks and items, unless each block and item file
+names the vanilla one to become with `without_mod`:
+
+```json
+{ "template": "minecraft:barrel", "without_mod": "minecraft:barrel" }
+```
+
+While your mod is loaded the game records these names in the world's `level.dat`
+(`horizon.WithoutMod`). When the mod's namespace is not loaded, a saved state of the block is
+read as that vanilla block, with the property values both have, and its block entity data
+stays. A saved item stack becomes the named item, with its count and components. A block's own
+item follows its block. Use a block that keeps the same data: a barrel's contents stay in a
+`minecraft:barrel`, not in a `minecraft:stone`. A target with another kind of block entity
+keeps the data in the save but cannot use it: the game logs a warning at load, and the missing-mod
+prompt does not say your blocks keep what they hold.
+
+- The names are recorded when the world is saved with the mod, so a world not saved since you
+  added them still loses the blocks.
+- The conversion is one way: what is loaded and saved without the mod stays vanilla when the
+  mod returns. Chunks not loaded meanwhile come back as yours.
+- Blocks and items only. Your own block entity types, entities, custom components, potions and
+  other registered content are not converted, and blocks declared in code have no
+  `without_mod`.
+- The question before such a world opens (and a dedicated server's refusal, see
+  [saved-world mod mismatches](../reference/saved-world-mod-mismatch.md)) says which mods'
+  content becomes vanilla.
+
+#### When your mod removes a block in play
+
 Implement `BlockPart::remove_block` for a block that leaves a support or another
 state behind when removed. This server-only replacement receives the dimension,
 position, removed state and `moved_by_piston`. Answer `Some(state)` to choose the
@@ -146,10 +175,12 @@ From a content or native mod's project folder:
 cargo horizon-mod use-jar /path/to/original-mod.jar
 ```
 
-The command reads NeoForge or Fabric metadata and appends a `[[jar]]` table to `horizon-mod.toml` with the original
+The command reads NeoForge, Fabric or Forge metadata and appends a `[[jar]]` table to `horizon-mod.toml` with the original
 `id`, `version` and the exact file's `sha512` (128 lowercase hexadecimal characters). It does not infer identity
 from the filename, rename the Java mod to the Horizon mod's namespace, or run Java code. An unknown jar, invalid
 identity, unresolved version or file larger than the shared 512 MiB hash limit is refused without changing the manifest.
+For older Forge metadata (`META-INF/mods.toml`), `${file.jarVersion}` is resolved only from the jar manifest's main
+`Implementation-Version` attribute, retaining its full value.
 
 The original manifest text, comments and existing list order are preserved. Listing the same hash and identity again
 leaves the file byte-for-byte unchanged; a hash already listed with another ID or version is an error to correct,
@@ -203,6 +234,33 @@ its `tint`; with neither it looks like water, and a `tint` alone colours water's
 `tint` (`0xRRGGBB`) that replaces the look's.
 It is collected again before each resource bake, so a resource reload can change model identifiers as well as textures. Far terrain (LOD) omits mod fluids. LAN and dedicated server players play with them when they run the same mods: a client whose mods add different
 content is refused when it joins, with the reason.
+
+A fluid turns blocks into others through `fluid_interaction/`, one reaction per file. With this
+`data/mymod/horizon/fluid_interaction/lava_oil.json`, lava that touches oil becomes obsidian where it is a source and
+basalt where it flows, as cobblestone generators work with water:
+
+```json
+{
+  "source": "minecraft:lava",
+  "contact": "side",
+  "fluid": "mymod:oil",
+  "result": "minecraft:obsidian",
+  "flowing_result": "minecraft:basalt"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `source` | The fluid that reacts, still or flowing: `minecraft:water`, `minecraft:lava` or a mod's world fluid. |
+| `contact` | `side`: the other block is beside or above the source fluid, and the source fluid's own block changes, at once. `down`: the other block is below, and it changes when the source fluid's tick would flow down, before the fluid replaces it. |
+| `fluid` or `block` | What it touches, one of the two: a fluid, still or flowing, or a block in any state, solid ones too. A waterlogged block counts as its fluid beside `source`, but a `down` reaction with a fluid leaves it alone. |
+| `result` | The block the changed cell becomes, in its default state. It can't be a fluid. |
+| `flowing_result` | For `side`, what it becomes where the source fluid flows; `result` when absent. |
+
+A reaction hisses as lava's do, and the `fluid_place_block` hook can change or cancel its block. Vanilla's own reactions
+come first and can't be declared: between water and lava, and of either beside blue ice. The same `source`, `contact`
+and `fluid` or `block` can be declared once: a mod that repeats one of its own or of a mod loaded before it does not get
+its content loaded. A reaction that names a fluid or block the game doesn't have is left out with a warning.
 
 A model may also name `minecraft:water` or `minecraft:lava` to restyle vanilla's fluid: `still`, `flowing`,
 `overlay` and `tint`, each absent one staying vanilla's. Replaced lava is see-through when a sprite it uses has
@@ -1026,6 +1084,22 @@ rejects the package's content, so test the package against that build or newer.
 A living type can set optional `allowed_in_peaceful` to `true` or `false` (`EntityType.isAllowedInPeaceful`). Left out,
 it inherits its template's Peaceful eligibility; `null` and non-booleans are refused, and thrown types cannot set the
 key. The flag governs ordinary spawning, Peaceful despawn, spawn egg use/dispensing/prediction, `/summon`, and tooltips.
+
+A living type can change how it pushes against other entities. Each option takes a boolean.
+Omit either one to keep the template's rule. Thrown types reject both options.
+
+- `is_pushable` gives a constant answer to `Entity.isPushable`. Set it to `false` to
+  keep the mob out of other entities' push queries and prevent recoil when it shoves them.
+  Set it to `true` to let other entities push it even on a ladder.
+- `do_push` set to `false` leaves `LivingEntity.doPush` empty. The mob skips its own
+  shove but still checks for crowding damage. Other mobs can still push it if it is pushable.
+
+For a statue that neither shoves passersby nor moves when they walk into it, set both to `false`.
+Movement from AI, gravity and knockback still follows the template.
+
+```json
+{ "template": "minecraft:zombie", "is_pushable": false, "do_push": false }
+```
 
 A living type can set `sounds.ambient`, `sounds.hurt`, `sounds.death` and `sounds.step`:
 
