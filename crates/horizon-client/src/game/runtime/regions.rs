@@ -5911,8 +5911,20 @@ pub(super) mod tests {
                 let roll = |game: &mut Game<'_>| {
                     game.open_merchant("cartographer", "plains", 2);
                     let merchant = game.station.take().unwrap().merchant.unwrap();
-                    assert!(merchant.session.offers.len() >= 4);
-                    merchant.session.offers
+                    // Without terrain the explorer maps are discarded. Panes still roll.
+                    assert!(
+                        merchant
+                            .session
+                            .offers
+                            .iter()
+                            .any(|o| &*o.base_cost_a.stack.item == "minecraft:glass_pane")
+                    );
+                    merchant
+                        .session
+                        .offers
+                        .into_iter()
+                        .map(|o| o.base_cost_a.stack.item)
+                        .collect::<Vec<_>>()
                 };
                 let expected = [roll(&mut serial), roll(&mut serial)];
                 let root = tempfile::tempdir().unwrap();
