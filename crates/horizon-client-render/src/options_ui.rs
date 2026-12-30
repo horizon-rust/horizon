@@ -11,6 +11,9 @@ use std::time::Instant;
 
 pub use crate::settings::Opt;
 
+/// `CommonLinks.SYMLINK_HELP`, shared by the world and pack symlink warnings.
+pub const SYMLINK_HELP: &str = "https://aka.ms/MinecraftSymLinks";
+
 #[path = "options_ui_widgets.rs"]
 mod widgets;
 use crate::{
@@ -2739,6 +2742,12 @@ impl OptionsUi {
     /// waits for it to close, and Ctrl with the wheel steps the GUI scale.
     pub fn video_open(&self) -> bool {
         self.page() == Page::Video || Self::graphics_page(self.page()).is_some()
+    }
+    /// The preset picker stays unchanged until a player chooses a preset.
+    pub fn set_graphics_suggestion(&mut self, hint: crate::graphics_ui::PresetSuggestion) {
+        if horizon_extras() {
+            self.graphics.screen.suggestion = Some(hint);
+        }
     }
     /// Where the graphics screen opens for `page`, if it is one of its pages.
     fn graphics_page(page: Page) -> Option<crate::graphics_ui::Page> {
@@ -9197,7 +9206,7 @@ mod tests {
                     Item::Horizon(h) => format!("graphics:{h:?}"),
                     Item::Extra(e) => format!("extra:{e:?}"),
                     // Benchmark actions and measurements are not settings.
-                    Item::Benchmark(_) => continue,
+                    Item::Benchmark(_) | Item::SuggestedPreset => continue,
                 };
                 graphics_rows.insert(id.clone());
                 put(id, "Graphics");

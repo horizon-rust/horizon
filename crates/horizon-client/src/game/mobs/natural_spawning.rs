@@ -469,6 +469,16 @@ pub(super) struct LevelPlayer {
     pub(super) spectator: bool,
 }
 impl LevelPlayer {
+    pub(super) fn guest(g: &horizon_client::lan::guest::Guest) -> Self {
+        Self {
+            uuid: g.uuid,
+            position: Vec3::new(g.position[0], g.position[1], g.position[2]),
+            bounds: super::lan_mobs::guest_bounds(g),
+            alive: !g.dead,
+            creative: g.creative(),
+            spectator: g.spectator(),
+        }
+    }
     fn distance_sqr(&self, x: f64, y: f64, z: f64) -> f64 {
         (self.position.x - x).powi(2)
             + (self.position.y - y).powi(2)
@@ -1683,7 +1693,10 @@ impl<'a> Game<'a> {
         let players: LazyList<'_, LevelPlayer> =
             std::cell::LazyCell::new(Box::new(move || self.level_players()));
         let nearest: LazyList<'_, [f64; 3]> = std::cell::LazyCell::new(Box::new(move || {
+            // Natural spawning's exclusion radius follows its anchors. The general
+            // player list above is also used by trial spawners and stays real-only.
             self.level_players_iter()
+                .chain(self.fake_level_players(|p| p.natural_spawning))
                 .filter(|p| !p.spectator)
                 .map(|p| [p.position.x, p.position.y, p.position.z])
                 .collect()
@@ -1791,14 +1804,19 @@ impl<'a> Game<'a> {
     pub(super) fn level_players_iter(&self) -> impl Iterator<Item = LevelPlayer> + '_ {
         self.local_level_player()
             .into_iter()
-            .chain(self.level_guests().map(|g| LevelPlayer {
-                uuid: g.uuid,
-                position: Vec3::new(g.position[0], g.position[1], g.position[2]),
-                bounds: super::lan_mobs::guest_bounds(g),
-                alive: !g.dead,
-                creative: g.creative(),
-                spectator: g.spectator(),
-            }))
+            .chain(self.level_guests().map(LevelPlayer::guest))
+    }
+    /// A mod opts a bot into each simulation query independently. Ordinary
+    /// player lists, mob AI and network queries never see these extra positions.
+    pub(super) fn fake_level_players(
+        &self,
+        include: fn(mod_api::FakePlayerPresence) -> bool,
+    ) -> impl Iterator<Item = LevelPlayer> + '_ {
+        self.lan
+            .iter()
+            .flat_map(|h| h.present_fakes_in(&h.hub.config.dimension))
+            .filter(move |p| self.lan_acting != Some(p.conn) && include(p.presence))
+            .map(|p| p.player)
     }
     fn local_level_player(&self) -> Option<LevelPlayer> {
         if self.current_staff_vanished() {
@@ -1867,14 +1885,15 @@ impl<'a> Game<'a> {
                     && self.lan_acting != Some(g.conn)
                     && !self.staff_vanished(g.uuid)
             })
-        })
+        }) || self
+            .fake_level_players(|p| p.spawners)
+            .any(|p| p.alive_near(x, y, z, range))
     }
-    /// The players that anchor spawning: everyone in the level, but not the
-    /// fake players (mods' bots), which Horizon keeps out of it, and not
-    /// spectators while `spectatorsGenerateChunks` is off (`ChunkMap.skipPlayer`).
+    /// The players that anchor spawning, including bots opted in by a mod.
+    /// Spectators follow `spectatorsGenerateChunks` (`ChunkMap.skipPlayer`).
     pub(super) fn spawning_players(&self) -> Vec<LevelPlayer> {
         let mut players = self.level_players();
-        // Fake players (mods' bots) do not anchor natural spawning.
+        // Remove fake identities before adding the opted-in ones in this level.
         if let Some(h) = self.lan.as_ref() {
             let fake: Vec<u128> = h
                 .hub
@@ -1885,6 +1904,11 @@ impl<'a> Game<'a> {
                 .collect();
             skip_fakes(&mut players, &fake);
         }
+        // A bot on a resident region's ground is counted by that region alone.
+        players.extend(
+            self.fake_level_players(|p| p.natural_spawning)
+                .filter(|p| !self.chunk_owned_elsewhere(SpawnScratch::chunk(p))),
+        );
         skip_spectators(
             &mut players,
             self.ui
@@ -1921,7 +1945,10 @@ impl<'a> Game<'a> {
     /// then its general rows, each under its type's category. A general row is no `Mob`, so
     /// it is never persistent and adds to no player's local cap, as vanilla's own non-mob
     /// entities; a `Misc` one is skipped by the count itself.
-    pub(super) fn natural_counted(&self) -> Vec<Counted<'_>> {
+    pub(super) fn natural_counted<'pass>(
+        &'pass self,
+        catalog: &'pass crate::game::general::GeneralTypeCatalog,
+    ) -> Vec<Counted<'pass>> {
         let mobs = self.mobs.iter().map(|m| Counted {
             entity: &m.kind.id,
             category: Category::from_name(&m.kind.category),
@@ -1933,7 +1960,6 @@ impl<'a> Game<'a> {
             is_mob: true,
             persistent: m.persistent || horizon_client::mobs::ai::requires_custom_persistence(m),
         });
-        let catalog = crate::game::general::general_type_catalog();
         let general = self.resident_entities.general.rows.iter().map(|row| {
             use mod_api::MobCategory as M;
             let category = match crate::game::general::mob_category(catalog.category(row.type_slot))
@@ -2154,7 +2180,8 @@ impl<'a> Game<'a> {
                     Some(s) => s,
                     None => {
                         laps.lap("sn_level");
-                        let mut counted = self.natural_counted();
+                        let catalog = crate::game::general::general_type_catalog();
+                        let mut counted = self.natural_counted(&catalog);
                         if !self.streaming.compact_forced.is_empty() {
                             counted.retain(|e| loaders.player_counted(e));
                         }
@@ -2705,7 +2732,8 @@ mod tests {
                 game.mobs
                     .extend((0..71).map(|id| Mob::new(id, kind.clone(), at, 0.0)));
                 let level = game.natural_level();
-                let counted = game.natural_counted();
+                let catalog = crate::game::general::general_type_catalog();
+                let counted = game.natural_counted(&catalog);
                 let player = vec![SpawnPlayer {
                     position: [8.5, 64.0, 8.5],
                     spectator: false,

@@ -45,12 +45,12 @@ fn horizon_shadow_vertex(pos: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<
     return out;
 }
 // `slot`: the quad's look address; `corner` its corner index.
-fn horizon_shadow_terrain(c: HorizonCorner, origin: vec4<f32>, slot: u32, corner: u32)
+fn horizon_shadow_terrain(c: HorizonCorner, origin: vec4<f32>, slot: u32, corner: u32, center: vec3<f32>)
     -> HorizonShadowOut {
     let atlas = horizon_terrain_terrain_uv(c.uv, origin.w);
     let look = horizon_look(slot);
     let pos = horizon_material_displace(c.position + origin.xyz, atlas, c.layer, c.color, c.light,
-        look, horizon_look_ao(look, corner));
+        look, horizon_look_ao(look, corner), origin.w, center);
     return horizon_shadow_vertex(pos, atlas, c.layer, c.color);
 }
 @vertex fn horizon_shadow_vs(@builtin(vertex_index) vertex: u32,
@@ -58,7 +58,7 @@ fn horizon_shadow_terrain(c: HorizonCorner, origin: vec4<f32>, slot: u32, corner
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>,
     @location(5) origin: vec4<f32>) -> HorizonShadowOut {
     return horizon_shadow_terrain(HorizonCorner(position, uv, layer, color, light), origin, vertex,
-        vertex & 3u);
+        vertex & 3u, vec3<f32>(0.0));
 }
 @vertex fn horizon_shadow_vs_flat(
     @builtin(vertex_index) index: u32,
@@ -67,20 +67,22 @@ fn horizon_shadow_terrain(c: HorizonCorner, origin: vec4<f32>, slot: u32, corner
 ) -> HorizonShadowOut {
     let origin = horizon_terrain_slot_origins[horizon_terrain_block_slots[index >> 6u]];
     return horizon_shadow_terrain(HorizonCorner(position, uv, layer, color, light), origin, index,
-        index & 3u);
+        index & 3u, vec3<f32>(0.0));
 }
 // Solid draws reading the arena page (`SECTION_CORNER`), in either layout of the solid quads.
 @vertex fn horizon_shadow_vs_section(@builtin(vertex_index) vertex: u32,
     @location(5) origin: vec4<f32>) -> HorizonShadowOut {
     let s = horizon_terrain_section_corner(vertex);
     return horizon_shadow_terrain(horizon_terrain_corner_inputs(s.c), origin,
-        horizon_look_address(s, vertex), vertex & 3u);
+        horizon_look_address(s, vertex), vertex & 3u,
+        horizon_quad_center(vertex, origin.w, horizon_terrain_corner_inputs(s.c).uv));
 }
 @vertex fn horizon_shadow_vs_section_flat(@builtin(vertex_index) vertex: u32) -> HorizonShadowOut {
     let s = horizon_terrain_section_corner(vertex);
     let origin = horizon_corner_origin(s);
     return horizon_shadow_terrain(horizon_terrain_corner_inputs(s.c), origin,
-        horizon_look_address(s, vertex), vertex & 3u);
+        horizon_look_address(s, vertex), vertex & 3u,
+        horizon_quad_center(vertex, origin.w, horizon_terrain_corner_inputs(s.c).uv));
 }
 @fragment fn horizon_shadow_fs(in: HorizonShadowOut) {
     if horizon_shadow_taken(in.base, in.layer) { discard; }
@@ -188,9 +190,21 @@ struct HorizonStaticEntity {
         - horizon_static_entity.camera_fraction.xyz;
     return horizon_entity_shadow(camera_relative, uv, layer, color);
 }
+";
+
+const DEFAULT_ENTITY_FRAGMENT: &str = "
 @fragment fn horizon_entity_shadow_fs(in: HorizonEntityShadowOut) {
     let alpha = textureSampleLevel(horizon_atlas, horizon_atlas_sampler, in.uv, 0.0).a;
     if alpha * in.alpha < 0.5 { discard; }
+}
+";
+
+const PACK_ENTITY_FRAGMENT: &str = "
+@fragment fn horizon_entity_shadow_fs(in: HorizonEntityShadowOut) {
+    let sprite = textureSampleLevel(horizon_atlas, horizon_atlas_sampler, in.uv, 0.0);
+    let input = horizon_entity_caster_EntityShadowInput(
+        sprite, in.uv, in.alpha, sprite.a * in.alpha >= 0.5);
+    if !horizon_entity_caster_entity_shadow(input) { discard; }
 }
 ";
 
@@ -526,9 +540,13 @@ pub struct NativeShadow {
 
 /// The entity draw's shader. Like the terrain's (`shader_source`), it declares `Frame` without
 /// the field only some packs' preludes have (`moon_phase`).
-fn entity_source() -> String {
+fn entity_source(caster: Option<&str>) -> String {
+    let (source, fragment) = match caster {
+        Some(source) => (source, PACK_ENTITY_FRAGMENT),
+        None => ("", DEFAULT_ENTITY_FRAGMENT),
+    };
     format!(
-        "{}@group({GROUP}) @binding(0) var<uniform> frame: Frame;\n{}{ENTITY_ENTRIES}",
+        "{}@group({GROUP}) @binding(0) var<uniform> frame: Frame;\n{}{ENTITY_ENTRIES}{source}{fragment}",
         FrameInputs::declared_wgsl(true, true, false, false, false, false),
         horizon_shader_api::stages::SHADOW_HELPERS,
     )
@@ -666,6 +684,7 @@ fn shader_source(
             super::native_material::DISPLACE_VANILLA,
         ),
     };
+    let displace = super::native_material::quad_uv_entries(&head, displace);
     let coverage = match caster {
         Some(source) => {
             let ids = if grid.is_none() && vertex.is_none() {
@@ -694,18 +713,18 @@ impl NativeShadow {
         device: &wgpu::Device,
         shape: &TerrainShape<'_>,
         frame: &super::native_post::NativeFrame,
-        settings: (&[u32], Option<&str>),
+        (solid_materials, terrain, caster): (&[u32], Option<&str>, Option<&str>),
         vertex: Option<&horizon_shader_api::check::CheckedStage>,
         constants: &[(String, f64)],
         grid: Option<ShadowGrid<'_>>,
     ) -> Result<Self, String> {
         let text = shader_source(
-            &(shadow_solid(shape.sprite_materials, settings.0)
+            &(shadow_solid(shape.sprite_materials, solid_materials)
                 + super::looks::wgsl(shape.looks.is_some())),
             vertex.map(|s| s.source.as_str()),
             shape.sprite_materials,
             grid.as_ref().map(|g| g.material.source.as_str()),
-            settings.1,
+            terrain,
         );
         // The vertex stage's call (`DISPLACE_PACK`) passes `shaded_tint` where its input has it.
         let shaded = vertex.is_some_and(horizon_shader_api::check::CheckedStage::shaded_tint);
@@ -925,7 +944,7 @@ impl NativeShadow {
                 });
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Native shader pack entity shadow"),
-                    source: wgpu::ShaderSource::Wgsl(entity_source().into()),
+                    source: wgpu::ShaderSource::Wgsl(entity_source(caster).into()),
                 });
                 let entity = entity_pipeline(device, &module, shape.entities, None, &frame_layout);
                 let static_entity = entity_pipeline(
@@ -1254,7 +1273,7 @@ mod tests {
             format!("{:x}", Sha256::digest(&frame)),
             "88afec7c6709091383bffd26f431131ac68e2f6fd5d1079dd7febb591209211a"
         );
-        assert!(entity_source().starts_with(&frame));
+        assert!(entity_source(None).starts_with(&frame));
         let solid = shader_source(&shadow_solid(&[], &[7]), None, &[], None, None);
         assert!(solid.starts_with(&frame));
     }
@@ -1329,7 +1348,7 @@ mod tests {
 
     #[test]
     fn the_entity_shader_validates() {
-        let text = entity_source();
+        let text = entity_source(None);
         let module = naga::front::wgsl::parse_str(&text).unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
