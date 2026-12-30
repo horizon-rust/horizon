@@ -50,11 +50,17 @@ other player-facing string.
   Home version and What's new pills, the available-update chips on mod rows,
   the native route pill on Home mods, the top-bar SMP pill, and the filter
   chips on mod pages.
-- Colour swatches and icon choices, as a set of `RadioButton`s: the accent
-  swatches in both settings looks and the instance icon colours and textures
-  in both looks.
+- Preset accent colours and instance icon colours and textures are
+  `RadioButton`s. The Custom colour picker is a named `Button` whose expanded
+  state reflects whether the hue strip is open.
 - The friend-code and settings-search text fields (`TextInput` with the current
   value).
+- Home's Worlds, Multiplayer, Installed mods and Packs lists, the command
+  palette and language menu are `List`s whose rows carry their names; the
+  launcher's dialogs (new/edit instance, server creation, settings, command
+  palette, welcome, data collection, sign-in, update prompt, build import,
+  build log, screenshot viewer and the unsaved-changes prompt) are named
+  `Dialog` windows.
 
 ## What remains
 
@@ -65,8 +71,8 @@ other player-facing string.
 - Larger inline page buttons, links, selection cards and checkboxes built by
   pages still need roles and names. `a11y::role` marks the control, `a11y_name`
   names it.
-- Lists and dialogs need their structure exposed: `List`/`ListItem` parents,
-  `Dialog` windows, and headings for their sections.
+- Headings for sections and the remaining lists and popovers still need their
+  structure exposed.
 - Focus order and live regions: what is announced when a page opens or a
   download finishes, and where focus goes after a dialog closes.
 - The tree has to be checked with real screen readers (VoiceOver on macOS, NVDA

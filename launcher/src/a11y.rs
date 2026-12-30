@@ -8,8 +8,9 @@
 //! already have ids; this module gives them the rest, as each control is built:
 //!
 //! - [`control`] sets a role and an accessible name.
-//! - [`switch`], [`tab`], [`radio`], [`text_input`] and [`list_item`] add the state
-//!   a control of that kind exposes (on/off, selected, value).
+//! - [`switch`], [`tab`], [`radio`] and [`text_input`] add the state a control of that
+//!   kind exposes (on/off, selected, value).
+//! - [`list`] and [`dialog`] name containers.
 //! - [`A11yName`] names a control whose label is only known at the call site (an
 //!   icon button has no text of its own).
 //!
@@ -20,8 +21,8 @@
 //! What remains: sliders, steppers, dropdown triggers, popovers, context menus and
 //! disclosure toggles built by pages still need roles and names, larger inline
 //! buttons and checkboxes need them too, the tree should be checked with a real
-//! screen reader on each platform, and lists and dialogs still need their
-//! structure. See `docs/launcher-accessibility.md`.
+//! screen reader on each platform, and headings and remaining lists and popovers
+//! still need their structure. See `docs/launcher-accessibility.md`.
 
 use gpui::{prelude::*, Div, Role, SharedString, Stateful};
 
@@ -108,6 +109,24 @@ pub(crate) fn text_input(
     value: impl Into<SharedString>,
 ) -> Stateful<Div> {
     control(id, el, Role::TextInput, name).aria_value(value)
+}
+
+/// `el` as a list named `name`, whose rows are `ListItem`s or other choices.
+pub(crate) fn list(
+    id: impl Into<SharedString>,
+    el: Stateful<Div>,
+    name: impl Into<SharedString>,
+) -> Stateful<Div> {
+    control(id, el, Role::List, name)
+}
+
+/// `el` as a dialog window named `name`.
+pub(crate) fn dialog(
+    id: impl Into<SharedString>,
+    el: Stateful<Div>,
+    name: impl Into<SharedString>,
+) -> Stateful<Div> {
+    control(id, el, Role::Dialog, name)
 }
 
 /// Names a control whose name is set after it is built, right after [`role`].
@@ -220,12 +239,28 @@ mod tests {
                 gpui::div().id("sample-swatch"),
                 tr("Automatic"),
                 true,
+            ))
+            .child(list(
+                "sample-list",
+                gpui::div().id("sample-list"),
+                tr("Worlds"),
+            ))
+            .child(dialog(
+                "sample-dialog",
+                gpui::div().id("sample-dialog"),
+                tr("Settings"),
             ));
         let controls = recorded();
         assert!(
-            controls.len() >= 12,
+            controls.len() >= 14,
             "each sample control records one: {controls:?}"
         );
+        for (id, role) in [("sample-list", Role::List), ("sample-dialog", Role::Dialog)] {
+            assert!(
+                controls.iter().any(|c| c.id == id && c.role == role),
+                "{id} records as {role:?}: {controls:?}"
+            );
+        }
         for control in controls {
             assert!(
                 !control.name.trim().is_empty(),
