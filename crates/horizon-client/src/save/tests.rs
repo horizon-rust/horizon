@@ -770,6 +770,28 @@ fn a_failed_replacement_puts_the_saved_file_back() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
+#[test]
+fn a_rejected_replacement_preserves_both_generations() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("data.dat");
+    let old = path.with_extension("dat_old");
+    let staged = path.with_extension("dat_new");
+    fs::write(&path, b"saved").unwrap();
+    fs::write(&old, b"earlier").unwrap();
+    assert!(put_in_place(&path, &staged, || true).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(fs::read(&old).unwrap(), b"earlier");
+
+    fs::write(&staged, b"next").unwrap();
+    // The writer loses ownership as soon as the backup is staged.
+    let allowed = || fs::read_dir(root.path()).unwrap().count() == 3;
+    assert!(!put_in_place(&path, &staged, allowed).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(fs::read(&old).unwrap(), b"earlier");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+}
+
 #[cfg(unix)]
 #[test]
 fn forced_chunks_stay_readable_during_replacement() {
@@ -808,6 +830,7 @@ fn a_reader_denying_delete_leaves_the_current_save_in_place() {
     let staged = path.with_extension("dat_new");
     fs::write(&path, b"saved").unwrap();
     fs::write(&staged, b"next").unwrap();
+    fs::write(path.with_extension("dat_old"), b"earlier").unwrap();
     let reader = fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
@@ -815,6 +838,10 @@ fn a_reader_denying_delete_leaves_the_current_save_in_place() {
         .unwrap();
     assert!(put_in_place(&path, &staged, || true).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(
+        fs::read(path.with_extension("dat_old")).unwrap(),
+        b"earlier"
+    );
     drop(reader);
     assert!(put_in_place(&path, &staged, || true).unwrap());
     assert_eq!(fs::read(&path).unwrap(), b"next");
