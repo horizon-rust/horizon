@@ -1382,3 +1382,74 @@ fn a_discarded_failure_after_a_limbo_merge_does_not_skip_the_save() {
 }
 
 include!("tests/save_bytes.rs");
+
+#[test]
+fn paintings_cushions_and_crystals_keep_their_first_saved_uuid() {
+    use crate::game::dragon::Crystal;
+    use horizon_client::{
+        entities::Painting,
+        save::{LevelShape, SaveDir},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().into(), LevelShape::OVERWORLD);
+    let painting = Painting {
+        id: 1,
+        pos: [2, 64, 1],
+        variant: "minecraft:kebab".into(),
+        facing: 0,
+        width: 1,
+        height: 1,
+        join: Default::default(),
+        attachment_lifetime: Default::default(),
+        check_interval: 0,
+        size_answer: None,
+    };
+    let cushion = entity_nbt::cushion_from_nbt(
+        &Tag::compound([(
+            "Pos",
+            Tag::List(
+                [4.5_f64, 64., 6.5]
+                    .map(|v| Tag::Double(v.to_bits()))
+                    .to_vec(),
+            ),
+        )]),
+        2,
+    )
+    .unwrap();
+    let crystal = Crystal::new(3, Vec3::new(3.5, 64., 4.5), true, 0);
+    let save = |memory: &mut EntityMemory| {
+        let tags = vec![
+            memory.painting_tag(&painting),
+            memory.cushion_tag(&cushion),
+            memory.crystal_tag(&crystal),
+        ];
+        open().save_entities(vec![((0, 0), tags)]).unwrap();
+        let stored = open().try_load_entities(0, 0).unwrap();
+        assert_eq!(stored.len(), 3);
+        [
+            "minecraft:painting",
+            "minecraft:cushion",
+            "minecraft:end_crystal",
+        ]
+        .map(|kind| {
+            let tag = stored
+                .iter()
+                .find(|t| entity_nbt::kind(t).as_deref() == Some(kind))
+                .unwrap();
+            entity_nbt::uuid(tag).unwrap()
+        })
+    };
+
+    let mut memory = EntityMemory::default();
+    let first = save(&mut memory);
+    assert_eq!(HashSet::from(first).len(), 3);
+    assert_eq!(save(&mut memory), first);
+
+    // A world saved before this change already has UUIDs on disk.
+    let mut loaded = EntityMemory::default();
+    for (id, uuid) in (1..).zip(first) {
+        loaded.uuids.insert(id, uuid);
+    }
+    assert_eq!(save(&mut loaded), first);
+}
