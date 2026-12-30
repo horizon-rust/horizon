@@ -41,7 +41,8 @@
 //! screen rectangle. Boxes containing the camera or crossing the near plane
 //! count as seen conservatively.
 //!
-//! Devices without compute Hi-Z support (OpenGL, constrained adapters, or
+//! Devices without compute Hi-Z support (OpenGL, constrained adapters, Intel's
+//! Gen9 GPUs on its Windows Vulkan driver (`compute_hiz_loses_device`), or
 //! explicit `HORIZON_GPU_CULL=shader` / `early` A/B checks) fall back to box
 //! rasterization: forced early depth tests in phase 1's pass (`Early`), or a
 //! separate render pass comparing against phase 1's depth in the fragment
@@ -1176,6 +1177,43 @@ pub(crate) fn is_nouveau(info: &wgpu::AdapterInfo) -> bool {
             || info.driver.to_lowercase().contains("nouveau"))
 }
 
+/// Whether the compute Hi-Z test is known to lose the graphics device: on Intel's Gen9 and
+/// Gen9.5 GPUs (Skylake to Comet Lake) with Intel's own Vulkan driver on Windows (#28062).
+/// A UHD Graphics 620 lost it in 4 of 5 runs with the compute test and in none with `Early`;
+/// what fails in the driver is not known. The rest of the generation is taken to be the same.
+/// The driver doesn't name its version, so every version counts; Mesa's drivers do not.
+fn compute_hiz_loses_device(os: &str, info: &wgpu::AdapterInfo) -> bool {
+    os == "windows"
+        && info.backend == wgpu::Backend::Vulkan
+        && info.vendor == 0x8086
+        && !info.driver.contains("Mesa")
+        && !info.driver_info.contains("Mesa")
+        && matches!(
+            info.device,
+            0x1900..=0x193f // Skylake
+                | 0x5900..=0x593f | 0x87c0 // Kaby Lake, Amber Lake
+                | 0x3e90..=0x3ea9 | 0x87ca // Coffee Lake, Whiskey Lake, Amber Lake
+                | 0x9b21..=0x9bf6 // Comet Lake
+                | 0x0a84 | 0x1a84 | 0x1a85 | 0x5a84 | 0x5a85 // Apollo Lake
+                | 0x3184 | 0x3185 // Gemini Lake
+        )
+}
+
+/// The test an adapter runs by default, of the compute one where it is supported and the
+/// `raster` one it has.
+fn default_test(
+    os: &str,
+    info: &wgpu::AdapterInfo,
+    compute: bool,
+    raster: Option<DepthTest>,
+) -> Option<DepthTest> {
+    if compute && !compute_hiz_loses_device(os, info) {
+        Some(DepthTest::Compute)
+    } else {
+        raster
+    }
+}
+
 /// Whether the adapter and device can run the compute Hi-Z pyramid and box test.
 pub(super) fn compute_hiz_supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
     let info = adapter.get_info();
@@ -1330,6 +1368,8 @@ impl Cull {
     /// `INDIRECT_FIRST_INSTANCE` for phase 2's indirect draws. Compute stays the
     /// default where it runs: `Early`'s conservative triangle can cover no pixel
     /// centre on a tiny split-screen target, losing visible terrain there.
+    /// Only where compute loses the device is raster the better default
+    /// (`compute_hiz_loses_device`).
     pub fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<DepthTest> {
         if !device
             .features()
@@ -1337,10 +1377,12 @@ impl Cull {
         {
             return None;
         }
-        if compute_hiz_supported(adapter, device) {
-            return Some(DepthTest::Compute);
-        }
-        Self::supported_raster(adapter, device)
+        default_test(
+            std::env::consts::OS,
+            &adapter.get_info(),
+            compute_hiz_supported(adapter, device),
+            Self::supported_raster(adapter, device),
+        )
     }
     /// Builds an occlusion culler trying `primary` first, and when `primary` is
     /// [`DepthTest::Compute`] and compute or Hi-Z setup fails, falling back to
