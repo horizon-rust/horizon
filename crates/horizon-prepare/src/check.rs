@@ -10,6 +10,60 @@ use std::path::Path;
 /// The file beside `horizon-resources.json` naming the preparer's `OUTPUT_VERSION`.
 pub const STAMP: &str = "horizon-prepare.json";
 
+/// Left on interruption, so neither the launcher nor a background data file
+/// writer takes a partially replaced folder for a completed preparation.
+pub const PREPARING: &str = "horizon-data.bin.preparing";
+
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn discard_data_file(resources: &Path) -> Result<(), String> {
+    // Rename first: a Windows reader can still have the old file open, and
+    // another version can have a hard link to it. Never truncate either.
+    let path = resources.join("horizon-data.bin");
+    let retired = resources.join(format!(
+        "horizon-data.bin.{}.retired.tmp",
+        std::process::id()
+    ));
+    match std::fs::rename(&path, &retired) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(retired);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    Ok(())
+}
+
+fn begin(resources: &Path) -> Result<(), String> {
+    discard_data_file(resources)?;
+    let path = resources.join(PREPARING);
+    match std::fs::File::create_new(&path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Bracket the launcher's external preparer, which can predate invalidation.
+/// An older game can also have written its own snapshot during preparation.
+pub fn before_prepare(resources: &Path, log: crate::Log) -> Result<(), String> {
+    let _lock = crate::hold_lock(resources, log)?;
+    begin(resources)
+}
+
+pub fn after_prepare(resources: &Path, log: crate::Log) -> Result<(), String> {
+    let _lock = crate::hold_lock(resources, log)?;
+    discard_data_file(resources)?;
+    remove(&resources.join(PREPARING))
+}
+
 pub(crate) fn write_stamp(resources: &Path) -> Result<(), String> {
     write_json(
         &resources.join(STAMP),
@@ -17,17 +71,13 @@ pub(crate) fn write_stamp(resources: &Path) -> Result<(), String> {
             "output_version".into(),
             Value::Int(OUTPUT_VERSION.to_string()),
         )]),
-    )
+    )?;
+    remove(&resources.join(PREPARING))
 }
 
 pub(crate) fn remove_stamp(resources: &Path) -> Result<(), String> {
-    let path = resources.join(STAMP);
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("{}: {e}", path.display()))
-        }
-        _ => Ok(()),
-    }
+    begin(resources)?;
+    remove(&resources.join(STAMP))
 }
 
 /// What the resources at `resources` lack for `root`'s pinned version, each with what to run;
@@ -241,6 +291,23 @@ mod tests {
         assert_eq!(lacking.len(), 2, "{lacking:?}");
         assert!(lacking[0].starts_with("made by output version unknown"));
         assert!(lacking[1].ends_with("horizon-prepare fonts"));
+    }
+
+    #[test]
+    fn background_writers_skip_active_and_interrupted_preparations() {
+        use horizon_core::prepared_files;
+        let root = folder("writer");
+        file(&root.join("horizon-resources.json"), b"{}");
+        let held = crate::hold_lock(&root, &|_| {}).unwrap();
+        assert!(prepared_files::write(&root).is_err());
+        drop(held);
+        prepared_files::write(&root).unwrap();
+        before_prepare(&root, &|_| {}).unwrap();
+        assert!(!prepared_files::usable(&root));
+        assert!(prepared_files::write(&root).is_err());
+        after_prepare(&root, &|_| {}).unwrap();
+        prepared_files::write(&root).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

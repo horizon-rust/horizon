@@ -233,6 +233,9 @@ fn run(
         if stop.requested() {
             return Err(cancelled());
         }
+        let resources = super::resources_at(&super::version_dir(tag));
+        let say = |line: &str| log(line.to_string());
+        super::prepare::before_prepare(&resources, &say)?;
         if output.is_some() {
             super::sounds(tag, &minecraft, log, stop);
         } else {
@@ -246,7 +249,11 @@ fn run(
         if let Some(warning) = runtime.warning.take() {
             log(warning);
         }
-        execute(cmd, output, stop)
+        let status = execute(cmd, output, stop)?;
+        if status.success() {
+            super::prepare::after_prepare(&resources, &say)?;
+        }
+        Ok(status)
     }
 }
 

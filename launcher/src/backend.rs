@@ -1684,10 +1684,12 @@ pub fn unprepare(tag: &str) -> Result<(), String> {
 }
 
 /// Whether a game that ended with `summary` (its crash report's error) stopped because its
-/// prepared resources are missing, damaged or from another version: every such refusal of the
-/// game names the preparer, which the launcher runs itself.
+/// prepared resources are missing, damaged or from another version: the game names the preparer or
+/// fails loading a required vanilla colormap from the prepared files.
 pub fn crash_needs_prepare(summary: &str) -> bool {
     summary.contains("horizon-prepare")
+        || (summary.contains("assets/minecraft/textures/colormap/")
+            && summary.contains(".png: entity not found"))
 }
 
 /// Drops what [`is_prepared`] remembers: a preparation, install or removal changed the disk.
@@ -1700,7 +1702,15 @@ pub fn forget_prepared() {
 /// copy left empty. Such a folder used to count as prepared, so Play started
 /// the game on it and the loader crashed on the empty file.
 pub(crate) fn prepared_at(resources: &Path) -> bool {
-    if read_json(&resources.join(RESOURCES_MANIFEST)).is_none() {
+    let Some(manifest) = read_json(&resources.join(RESOURCES_MANIFEST)) else {
+        return false;
+    };
+    // A required texture is a cheap check for incomplete client extraction.
+    if manifest.get("resource_files").is_some()
+        && !resources
+            .join("assets/minecraft/textures/colormap/grass.png")
+            .is_file()
+    {
         return false;
     }
     if !REQUIRED_RUNTIME_REPORTS
@@ -1718,8 +1728,9 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     };
     entries.flatten().all(|entry| {
         let path = entry.path();
-        path.extension() != Some(std::ffi::OsStr::new("json"))
-            || fs::metadata(&path).is_ok_and(|meta| meta.len() > 0)
+        entry.file_name() != prepare::PREPARING
+            && (path.extension() != Some(std::ffi::OsStr::new("json"))
+                || fs::metadata(&path).is_ok_and(|meta| meta.len() > 0))
     })
 }
 
@@ -9159,6 +9170,13 @@ pub fn {f}("
         }
         assert!(prepared_at(&dir));
 
+        fs::write(dir.join(RESOURCES_MANIFEST), r#"{"resource_files":22000}"#).unwrap();
+        assert!(!prepared_at(&dir));
+        let grass = dir.join("assets/minecraft/textures/colormap/grass.png");
+        fs::create_dir_all(grass.parent().unwrap()).unwrap();
+        fs::write(grass, b"grass").unwrap();
+        assert!(prepared_at(&dir));
+
         // A missing command report is accepted so an older installation can be repaired from a
         // matching source, while a killed export that left an empty one needs preparation again.
         fs::write(dir.join("commands.json"), "").unwrap();
@@ -10927,6 +10945,9 @@ pub fn {f}("
         let stale = "Description: Horizon crashed\n\nresources do not match Horizon's pinned data version\nPrepare resources with the launcher, or: horizon-prepare --prepare\n\n\tat main\n";
         assert!(crash_needs_prepare(&crash_summary(stale).unwrap()));
         assert!(crash_needs_prepare("Run horizon-prepare again"));
+        assert!(crash_needs_prepare(
+            "assets/minecraft/textures/colormap/grass.png: entity not found"
+        ));
         assert!(!crash_needs_prepare("panicked at src/game.rs:10:5: boom"));
         let log = dir.join("latest.log");
         fs::write(&log, "a\nb\nc\n").unwrap();
