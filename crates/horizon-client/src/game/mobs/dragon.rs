@@ -811,6 +811,14 @@ const ADJACENCY: [u32; 24] = [
     8257536,
 ];
 impl Dragon {
+    /// `EntityType.ENDER_DRAGON`: 16 by 8.
+    pub(super) fn bounds(&self) -> Aabb {
+        let p = self.position;
+        Aabb::new(
+            Vec3::new(p.x - 8.0, p.y, p.z - 8.0),
+            Vec3::new(p.x + 8.0, p.y + 8.0, p.z + 8.0),
+        )
+    }
     /// Its entity id and its parts'.
     pub(in crate::game) fn entity_ids(&self) -> impl Iterator<Item = u32> + use<> {
         self.id..=self.id.saturating_add(8)
@@ -3703,31 +3711,27 @@ impl Game<'_> {
     }
     /// `Level.getEntity`: revenge goals must resolve a dragon too.
     pub(super) fn dragon_targets(&self) -> Vec<(u32, horizon_client::mobs::TargetInfo)> {
-        let target = |d: &Dragon| {
-            let p = d.position;
-            let bounds = Aabb::new(
-                Vec3::new(p.x - 8.0, p.y, p.z - 8.0),
-                Vec3::new(p.x + 8.0, p.y + 8.0, p.z + 8.0),
-            );
-            (
-                d.id,
-                horizon_client::mobs::TargetInfo {
-                    position: p,
-                    eye_y: p.y + 6.8,
-                    bounds,
-                    hitbox: bounds,
-                    alive: true,
-                    can_be_seen_as_enemy: true,
-                    is_player: false,
-                    creative: false,
-                    passenger: false,
-                },
-            )
-        };
         self.dragon
             .iter()
             .filter(|d| d.alive())
-            .map(target)
+            .map(|d| {
+                let bounds = d.bounds();
+                (
+                    d.id,
+                    horizon_client::mobs::TargetInfo {
+                        position: d.position,
+                        eye_y: d.position.y + 6.8,
+                        bounds,
+                        hitbox: bounds,
+                        alive: true,
+                        can_be_seen_as_enemy: true,
+                        is_player: false,
+                        creative: false,
+                        passenger: false,
+                        silent: d.silent || self.entity_silent(d.id),
+                    },
+                )
+            })
             .collect()
     }
     /// Wing knockback, head and neck damage, and breaking blocks in the way.

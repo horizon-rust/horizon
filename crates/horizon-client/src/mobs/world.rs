@@ -32,6 +32,8 @@ pub struct TargetInfo {
     pub creative: bool,
     /// `isPassenger`.
     pub passenger: bool,
+    /// `Entity.isSilent`.
+    pub silent: bool,
 }
 thread_local! {
     static NEAR_BUF_POOL: std::cell::RefCell<Vec<Vec<u32>>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -823,6 +825,7 @@ impl MobWorld<'_> {
                 is_player: true,
                 creative: p.creative,
                 passenger: p.passenger,
+                silent: false,
             }),
             Who::Mob(id) => self.seen(id).map(|s| TargetInfo {
                 position: s.position,
@@ -835,6 +838,7 @@ impl MobWorld<'_> {
                 is_player: false,
                 creative: false,
                 passenger: s.passenger,
+                silent: s.silent,
             }),
         }
     }

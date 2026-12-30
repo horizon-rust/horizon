@@ -95,7 +95,7 @@ const GIFT_PROFESSIONS: [&str; 13] = [
 /// `WorkAtComposter.COMPOSTABLE_ITEMS`.
 const COMPOSTABLES: [&str; 2] = ["minecraft:wheat_seeds", "minecraft:beetroot_seeds"];
 
-/// `SoundEvents.EMPTY`'s id: the happy ghast's silent imitation.
+/// `SoundEvents.EMPTY`'s id: a data map's sentinel for a silent imitation.
 const EMPTY_SOUND: &str = "minecraft:intentionally_empty";
 
 /// `VillagerHostilesSensor.ACCEPTABLE_DISTANCE_FROM_HOSTILES`: how far away
@@ -241,15 +241,14 @@ pub fn vanilla_layer(kind: Kind) -> BTreeMap<String, Value> {
                 ))
             })
             .collect(),
-        Kind::ParrotImitations => vanilla_species()
-            .filter_map(|(s, id)| {
-                let sound = parrot::imitation(s)?;
+        Kind::ParrotImitations => parrot::vanilla_imitations()
+            .map(|(id, sound)| {
                 let sound = if sound.is_empty() {
                     EMPTY_SOUND.to_owned()
                 } else {
                     full_id(sound)
                 };
-                Some((id, json!({ "sound": sound })))
+                (id.to_owned(), json!({ "sound": sound }))
             })
             .collect(),
         Kind::VillagerTypes => crate::mobs::finalize::BIOME_VILLAGER_TYPES
@@ -314,8 +313,8 @@ static VANILLA_DISTANCES: LazyLock<HashMap<String, f32>> = LazyLock::new(|| {
         .collect()
 });
 static VANILLA_IMITATIONS: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
-    vanilla_species()
-        .filter_map(|(species, id)| Some((local_id(&id).to_owned(), parrot::imitation(species)?)))
+    parrot::vanilla_imitations()
+        .map(|(id, sound)| (local_id(id).to_owned(), sound))
         .collect()
 });
 static VANILLA: LazyLock<Arc<NeoForgeMobMaps>> = LazyLock::new(Default::default);

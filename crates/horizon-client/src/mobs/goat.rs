@@ -1249,6 +1249,7 @@ mod ram_tests {
                     is_player: false,
                     creative: false,
                     passenger: false,
+                    silent: false,
                 },
             )];
             let mut scene = w.clone();
@@ -1289,6 +1290,7 @@ mod ram_tests {
                 is_player: false,
                 creative: false,
                 passenger: false,
+                silent: false,
             }
         };
         let ran = with_test_world(&[], |w, _| {

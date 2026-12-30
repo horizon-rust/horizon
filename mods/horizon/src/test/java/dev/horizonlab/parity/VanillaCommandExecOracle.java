@@ -169,6 +169,7 @@ public final class VanillaCommandExecOracle {
         }
 
         ServerPlayer player;
+        EmbeddedChannel playerChannel;
 
         // The fallback table has no random_sequence. Use the actual rod item,
         // so the level-random pitch draw happens at vanilla's real call site.
@@ -281,6 +282,122 @@ public final class VanillaCommandExecOracle {
             }
             level.setBlockAndUpdate(fencePos, oldBlock);
             Files.writeString(output.resolveSibling("happy-ghast-leash-reference.json"), rows.toString());
+        }
+
+        long parrotSeed(boolean gatePass, int coin, boolean rareAmbient) {
+            for (long seed = 0; ; seed++) {
+                var gate = net.minecraft.util.RandomSource.create(seed);
+                if (gatePass != (gate.nextInt(200) == 0)) continue;
+                if (gatePass) {
+                    boolean rare = gate.nextInt(1000) == 0;
+                    if (rare != rareAmbient) continue;
+                }
+                if (coin >= 0) {
+                    var coinRandom = net.minecraft.util.RandomSource.create(seed);
+                    if (coinRandom.nextInt(2) != coin) continue;
+                }
+                return seed;
+            }
+        }
+
+        void writeParrotShoulderReference() throws Exception {
+            if (!Boolean.getBoolean("horizon.parrotShoulderReference")) return;
+            var level = this.overworld();
+            this.setDifficulty(net.minecraft.world.Difficulty.NORMAL, true);
+            long gateCoin = parrotSeed(true, 0, false);
+            long gateNoCoin = parrotSeed(true, 1, false);
+            long noGate = parrotSeed(false, -1, false);
+            long rareAmbient = parrotSeed(true, -1, true);
+            JsonArray rows = new JsonArray();
+            JsonObject parrot = new JsonObject();
+            parrot.addProperty("id", "minecraft:parrot");
+            try {
+                var play = ServerPlayer.class.getDeclaredMethod("playShoulderEntityAmbientSound",
+                    net.minecraft.nbt.CompoundTag.class);
+                play.setAccessible(true);
+                String[] cases = {"none", "dragon", "silent_dragon", "happy_ghast",
+                    "silent_zombie_dragon", "silent_zombie", "far_dragon",
+                    "silent_shoulder_parrot", "silent_player"};
+                long[] seeds = {gateCoin, gateNoCoin, noGate, rareAmbient};
+                for (String name : cases) {
+                    for (long seed : seeds) {
+                        var spawned = new ArrayList<net.minecraft.world.entity.Mob>();
+                        var nearby = new JsonArray();
+                        boolean shoulderSilent = name.equals("silent_shoulder_parrot");
+                        boolean playerSilent = name.equals("silent_player");
+                        try {
+                            switch (name) {
+                                case "dragon" -> spawnParrotNearby(level, nearby, spawned, "minecraft:ender_dragon", false, 4.0);
+                                case "silent_dragon" -> spawnParrotNearby(level, nearby, spawned, "minecraft:ender_dragon", true, 4.0);
+                                case "happy_ghast" -> spawnParrotNearby(level, nearby, spawned, "minecraft:happy_ghast", false, 4.0);
+                                case "silent_zombie_dragon" -> {
+                                    spawnParrotNearby(level, nearby, spawned, "minecraft:zombie", true, 2.0);
+                                    spawnParrotNearby(level, nearby, spawned, "minecraft:ender_dragon", false, 4.0);
+                                }
+                                case "silent_zombie" -> spawnParrotNearby(level, nearby, spawned, "minecraft:zombie", true, 2.0);
+                                case "far_dragon" -> spawnParrotNearby(level, nearby, spawned, "minecraft:ender_dragon", false, 40.0);
+                                case "silent_shoulder_parrot" -> spawnParrotNearby(level, nearby, spawned, "minecraft:ender_dragon", false, 4.0);
+                                case "silent_player" -> spawnParrotNearby(level, nearby, spawned, "minecraft:ender_dragon", false, 4.0);
+                                default -> {}
+                            }
+                            player.setSilent(playerSilent);
+                            player.getRandom().setSeed(seed);
+                            level.getRandom().setSeed(seed);
+                            var tag = new net.minecraft.nbt.CompoundTag();
+                            tag.putString("id", "minecraft:parrot");
+                            if (shoulderSilent) tag.putBoolean("Silent", true);
+                            while (playerChannel.readOutbound() != null) {}
+                            play.invoke(player, tag);
+                            String event = "";
+                            long volumeBits = 0, pitchBits = 0;
+                            int sounds = 0;
+                            for (Object sent; (sent = playerChannel.readOutbound()) != null; ) {
+                                if (sent instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket packet) {
+                                    if (sounds++ != 0) throw new IllegalStateException("more than one shoulder sound");
+                                    event = packet.getSound().value().location().toString();
+                                    volumeBits = Integer.toUnsignedLong(Float.floatToRawIntBits(packet.getVolume()));
+                                    pitchBits = Integer.toUnsignedLong(Float.floatToRawIntBits(packet.getPitch()));
+                                }
+                            }
+                            JsonObject row = new JsonObject();
+                            row.addProperty("case", name);
+                            row.addProperty("seed", seed);
+                            row.addProperty("shoulder_silent", shoulderSilent);
+                            row.addProperty("player_silent", playerSilent);
+                            row.add("nearby", nearby);
+                            row.addProperty("event", event);
+                            row.addProperty("volume_bits", volumeBits);
+                            row.addProperty("pitch_bits", pitchBits);
+                            rows.add(row);
+                        } finally {
+                            player.setSilent(false);
+                            for (var mob : spawned) mob.discard();
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+            Files.writeString(output.resolveSibling("parrot-shoulder-reference.json"), rows.toString());
+        }
+
+        void spawnParrotNearby(net.minecraft.server.level.ServerLevel level, JsonArray nearby,
+                java.util.List<net.minecraft.world.entity.Mob> spawned, String kind, boolean silent,
+                double dx) {
+            var type = (net.minecraft.world.entity.EntityType<?>) net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE
+                .getValue(net.minecraft.resources.Identifier.parse(kind));
+            var entity = type.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+            if (!(entity instanceof net.minecraft.world.entity.Mob mob))
+                throw new IllegalStateException("not a mob: " + kind);
+            mob.setPos(player.getX() + dx, player.getY(), player.getZ());
+            mob.setSilent(silent);
+            if (!level.addFreshEntity(mob)) throw new IllegalStateException("add failed: " + kind);
+            spawned.add(mob);
+            JsonObject spec = new JsonObject();
+            spec.addProperty("kind", kind);
+            spec.addProperty("silent", silent);
+            spec.addProperty("dx", dx);
+            nearby.add(spec);
         }
 
         void writeMountControlReference() throws Exception {
@@ -657,6 +774,7 @@ public final class VanillaCommandExecOracle {
             if(Boolean.getBoolean("horizon.merchantCraftedFixture")) connection.setupOutboundProtocol(
                 net.minecraft.network.protocol.game.GameProtocols.CLIENTBOUND_TEMPLATE.bind(
                     net.minecraft.network.RegistryFriendlyByteBuf.decorator(this.registryAccess())));
+            this.playerChannel = channel;
             this.getPlayerList().placeNewPlayer(connection, player, cookie);
             if(Boolean.getBoolean("horizon.merchantCraftedFixture")) {channel.runPendingTasks();channel.flushOutbound();channel.checkException();if(!channel.isActive())throw new IllegalStateException("merchant channel inactive");}
             if (Boolean.getBoolean("horizon.loadedFixture")) {
@@ -670,6 +788,7 @@ public final class VanillaCommandExecOracle {
                 Files.writeString(output.resolveSibling("client_config.json"), login.toString());
             }
             writeOrbWaterReference();
+            try { writeParrotShoulderReference(); } catch (Exception e) { throw new IOException(e); }
             try { writeHappyGhastLeashReference(); } catch (Exception e) { throw new IOException(e); }
             try { writeMountControlReference(); } catch (Exception e) { throw new IOException(e); }
             try { writeFishingReference(); } catch (Exception e) { throw new IOException(e); }
