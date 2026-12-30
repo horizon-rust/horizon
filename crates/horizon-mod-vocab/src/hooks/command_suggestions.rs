@@ -13,8 +13,8 @@ pub trait Hooks {
     /// `(start, cursor)`. One that writes what an offered one writes adds nothing and gives that
     /// one its `tooltip`, shown as vanilla shows a server's, over the entry the mouse is on. A
     /// range that ends past the cursor or cuts a character is left out. The game does not filter
-    /// by what is typed, so push only what fits it. Picking one fires `chat_suggestion_applied`.
-    /// Client-side.
+    /// by what is typed, so push only what fits it. In the chat box, picking one fires
+    /// `chat_suggestion_applied`; in a command block's box it does not. Client-side.
     #[hook(
         side = "client",
         contract = "collect",
