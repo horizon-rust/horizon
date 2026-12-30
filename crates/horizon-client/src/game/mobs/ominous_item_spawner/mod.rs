@@ -70,7 +70,8 @@ fn block(p: [f64; 3]) -> [i32; 3] {
 }
 
 impl Game<'_> {
-    /// `OminousItemSpawner.create` added at `position`.
+    /// `OminousItemSpawner.create` added at `position`. `Entity.<init>` makes its UUID from
+    /// its own random.
     pub(super) fn add_ominous_item_spawner(
         &mut self,
         item: ItemStack,
@@ -111,7 +112,9 @@ impl Game<'_> {
         self.clean_stack(&mut item);
         self.next_entity += 1;
         let id = self.next_entity;
-        let saved = horizon_client::entity_nbt::uuid(&tag);
+        // Its constructor draws a UUID even when the saved one replaces it.
+        let (random, made_uuid) = horizon_client::mobs::living_random();
+        let saved = Some(horizon_client::entity_nbt::uuid(&tag).unwrap_or(made_uuid));
         // Its saved UUID and the attachments saved under it (#7398).
         if let Some(state) = transferred {
             self.adopt_transferred_entity_state(id, state);
@@ -137,7 +140,7 @@ impl Game<'_> {
             position: [at.x, at.y, at.z],
             spawn_item_after,
             tick_count: 0,
-            random: horizon_client::mobs::living_random().0,
+            random,
             uuid,
             raw: Some(Box::new(tag)),
         });

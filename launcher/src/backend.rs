@@ -807,6 +807,10 @@ pub fn releases() -> Result<Vec<Release>, String> {
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
 /// ([`crate::nightly::version_of`]). Only the newest Nightly with a build here is an update.
 pub(crate) fn game_releases(list: &horizon_release_sign::dist::Releases) -> Vec<Release> {
+    // The app brings its own game, and Android runs no other.
+    if cfg!(target_os = "android") {
+        return Vec::new();
+    }
     let settings = Settings::load();
     let assets = game_assets_for(
         std::env::consts::OS,
@@ -1428,9 +1432,7 @@ fn listed_asset<'a>(
 }
 
 mod developer_play;
-pub use developer_play::{
-    client_as, client_as_with_recheck, client_leaving_unsaved, client_with_refusal,
-};
+pub use developer_play::{client_as, client_as_with_recheck, client_leaving_unsaved};
 
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
@@ -3799,51 +3801,7 @@ pub fn read_logs(lines: usize, crash: bool) -> Result<(PathBuf, String), String>
     Ok((path, text))
 }
 
-/// Splits the player's extra game arguments (Settings' one line) into words, the way a shell
-/// would: spaces separate them, single or double quotes group a word with spaces in it, and a
-/// backslash escapes the next character (outside quotes, or inside double quotes).
-pub fn split_args(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut started = false;
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                } else if c == '\\' && q == '"' && chars.peek() == Some(&'"') {
-                    // Inside double quotes only `\"` escapes a quote so Windows and UNC paths stay intact.
-                    chars.next();
-                    word.push('"');
-                } else {
-                    word.push(c);
-                }
-            }
-            None => match c {
-                '\'' | '"' if !started || matches!(word.chars().last(), Some('=' | ':')) => {
-                    quote = Some(c);
-                    started = true;
-                }
-                c if c.is_whitespace() => {
-                    if started {
-                        words.push(std::mem::take(&mut word));
-                        started = false;
-                    }
-                }
-                _ => {
-                    word.push(c);
-                    started = true;
-                }
-            },
-        }
-    }
-    if started {
-        words.push(word);
-    }
-    words
-}
+pub use horizon_server_launch::launch::split_args;
 
 /// The extra game arguments the player set in Settings, split into words.
 pub fn game_args() -> Vec<String> {
@@ -3880,6 +3838,9 @@ pub fn client_command(tag: &str) -> Command {
 /// player's game folder for that slot.
 pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
     let _ = fs::create_dir_all(&home);
+    #[cfg(target_os = "android")]
+    let mut cmd = crate::android::client(tag);
+    #[cfg(not(target_os = "android"))]
     let mut cmd = Command::new(client_program(tag));
     if crate::developer_install::uses_developer(tag) {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
@@ -4424,28 +4385,57 @@ pub fn release_notes(tag: Option<&str>) -> Result<Release, String> {
 /// A process whose output is kept: the last `LOG_KEEP` lines, and its result once it ends.
 pub struct Logged {
     pub running: Running,
-    pub log: Arc<Mutex<std::collections::VecDeque<String>>>,
+    pub log: Arc<Mutex<KeptLog>>,
     pub exit: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
 pub const LOG_KEEP: usize = 2000;
 
+/// The last `LOG_KEEP` lines, and how many there have been.
+#[derive(Default)]
+pub struct KeptLog {
+    lines: std::collections::VecDeque<String>,
+    seen: usize,
+}
+
+impl KeptLog {
+    fn push(&mut self, line: String) {
+        self.lines.push_back(line);
+        self.seen += 1;
+        if self.lines.len() > LOG_KEEP {
+            self.lines.pop_front();
+        }
+    }
+
+    /// How many lines there have been: what [`Self::since`] takes to give the later ones.
+    pub fn seen(&self) -> usize {
+        self.seen
+    }
+
+    pub fn tail(&self, lines: usize) -> Vec<String> {
+        let skip = self.lines.len().saturating_sub(lines);
+        self.lines.iter().skip(skip).cloned().collect()
+    }
+
+    /// The lines after the `seen`th, as far as they are kept. The number of lines kept doesn't tell them
+    /// apart: it stays the same once older ones go.
+    pub fn since(&self, seen: usize) -> Vec<String> {
+        self.tail(self.seen.saturating_sub(seen))
+    }
+}
+
 impl Logged {
     pub fn start(job: Job, cmd: Command) -> Result<Self, String> {
         let (tx, rx) = std::sync::mpsc::channel();
         let running = spawn(job, cmd, tx)?;
-        let log = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let log = Arc::new(Mutex::new(KeptLog::default()));
         let exit = Arc::new(Mutex::new(None));
         let (l, e) = (log.clone(), exit.clone());
         std::thread::spawn(move || {
             for msg in rx {
                 match msg {
                     Msg::Line(_, line) => {
-                        let mut log = l.lock().unwrap_or_else(|e| e.into_inner());
-                        log.push_back(line);
-                        if log.len() > LOG_KEEP {
-                            log.pop_front();
-                        }
+                        l.lock().unwrap_or_else(|e| e.into_inner()).push(line);
                     }
                     Msg::Exit(_, result) => {
                         *e.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -4463,11 +4453,10 @@ impl Logged {
     }
 
     pub fn tail(&self, lines: usize) -> Vec<String> {
-        let log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        log.iter()
-            .skip(log.len().saturating_sub(lines))
-            .cloned()
-            .collect()
+        self.log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tail(lines)
     }
 
     pub fn wait(&self) -> Result<(), String> {
@@ -4729,6 +4718,9 @@ pub fn exe_path() -> &'static Path {
 fn started_from() -> &'static (PathBuf, Option<(u64, u64)>) {
     static EXE: std::sync::OnceLock<(PathBuf, Option<(u64, u64)>)> = std::sync::OnceLock::new();
     EXE.get_or_init(|| {
+        #[cfg(target_os = "android")]
+        let exe = crate::android::program();
+        #[cfg(not(target_os = "android"))]
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(LAUNCHER_BINARY));
         let id = file_id(&exe);
         (exe, id)
@@ -11045,6 +11037,27 @@ pub fn {f}("
     }
 
     #[test]
+    fn a_full_log_still_gives_the_lines_after_a_command() {
+        let mut log = KeptLog::default();
+        log.push("Starting".into());
+        let before = log.seen();
+        log.push("Done".into());
+        assert_eq!(log.since(before), ["Done"]);
+        for line in 0..LOG_KEEP * 2 {
+            log.push(line.to_string());
+        }
+        assert_eq!(log.tail(usize::MAX).len(), LOG_KEEP);
+        let before = log.seen();
+        assert!(log.since(before).is_empty());
+        log.push("There are 0 of a max of 20 players online:".into());
+        assert_eq!(
+            log.since(before),
+            ["There are 0 of a max of 20 players online:"]
+        );
+        assert_eq!(log.since(0).len(), LOG_KEEP);
+    }
+
+    #[test]
     fn a_poisoned_log_and_exit_slots_recover() {
         let child = Command::new(std::env::current_exe().unwrap())
             .arg("--list")
@@ -11058,9 +11071,10 @@ pub fn {f}("
                 stdin: None,
                 told: Arc::default(),
             },
-            log: Arc::new(Mutex::new(std::collections::VecDeque::from([
-                "one".to_owned()
-            ]))),
+            log: Arc::new(Mutex::new(KeptLog {
+                lines: ["one".to_owned()].into(),
+                seen: 1,
+            })),
             exit: Arc::new(Mutex::new(Some(Ok(())))),
         };
         poison_lock(&logged.log);

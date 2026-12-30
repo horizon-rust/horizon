@@ -118,6 +118,11 @@ impl WorldRequest {
         upgrade: &horizon_world::datafix::progress::UpgradeProgress,
     ) -> Result<PreparedWorld> {
         let _prepare_step = startup::step("world.prepare");
+        // Before anything saved is read: the blocks and items of mods since removed.
+        horizon_client::save::level_mods::install_replacements(
+            &self.save_root,
+            &horizon_client::save::level_mods::Loaded::now(),
+        );
         // Prepare the shared loot snapshot before spawn chunks and server gameplay start.
         // Container loading only installs pending tags; first inventory access uses this data.
         // Every world opens here: on the server thread, on a dedicated server.
@@ -731,7 +736,7 @@ pub(super) fn preload_world_data(
     on_world_screens: bool,
     resources: &std::path::Path,
     data_source: &horizon_assets::resource_source::ResourceSource,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     item_data: &Arc<ItemData>,
 ) {
     let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
@@ -741,6 +746,7 @@ pub(super) fn preload_world_data(
             let resources = resources.to_owned();
             let data_source = data_source.clone();
             let item_data = Arc::clone(item_data);
+            let registry = registry.clone();
             let spawned = horizon_guest_stack::builder()
                 .name("World data preload".into())
                 .spawn(move || {
@@ -749,7 +755,7 @@ pub(super) fn preload_world_data(
                     if let Ok(data) = horizon_client::vanillagen::shared_data_from(
                         &resources.join("worldgen"),
                         &Default::default(),
-                        registry,
+                        &registry,
                         &data_source,
                     ) {
                         // The Overworld's feature decoration, which every
@@ -801,7 +807,7 @@ pub(super) fn preload_launch_world(
     folder: &str,
     resources: &std::path::Path,
     data_source: &horizon_assets::resource_source::ResourceSource,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     biomes: Arc<horizon_client::biome::Biomes>,
     item_data: Arc<ItemData>,
     additional: &[Arc<horizon_client::datapack::DataPack>],
@@ -831,6 +837,7 @@ pub(super) fn preload_launch_world(
                     .is_ok_and(|mods| mods.is_empty())
         })
         .map(horizon_client::vanillagen::ahead::announce);
+    let registry = registry.clone();
     let spawned = horizon_guest_stack::builder()
         .name("World data preload".into())
         .spawn(move || {
@@ -859,7 +866,7 @@ pub(super) fn preload_launch_world(
             if let Ok(data) = horizon_client::vanillagen::shared_data_from(
                 &resources.join("worldgen"),
                 &overrides,
-                registry,
+                &registry,
                 &data_source,
             ) {
                 std::thread::scope(|scope| {
@@ -869,7 +876,7 @@ pub(super) fn preload_launch_world(
                             let _step = startup::step("world.live_features");
                             growth::preload_live_features(
                                 &resources,
-                                registry,
+                                &registry,
                                 &data_source,
                                 &overrides,
                             );
@@ -2047,7 +2054,10 @@ pub(super) fn make_streaming(
     streaming.better_grass_mode = settings.better_grass_mode();
     streaming.opaque_ice = settings.horizon.opaque_ice;
     streaming.distant_detail.from = settings.horizon.simple_distant_chunks;
-    horizon_client_render::mesher::set_distant_merging(settings.horizon.simple_distant_chunks > 0);
+    streaming.distant_light.from = settings.horizon.simple_distant_lighting;
+    horizon_client_render::mesher::set_distant_merging(
+        settings.horizon.simple_distant_chunks > 0 || settings.horizon.simple_distant_lighting > 0,
+    );
     horizon_client_render::mesher::set_greedy_meshing(
         settings
             .horizon

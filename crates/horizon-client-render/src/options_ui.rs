@@ -11,6 +11,9 @@ use std::time::Instant;
 
 pub use crate::settings::Opt;
 
+/// `CommonLinks.SYMLINK_HELP`, shared by the world and pack symlink warnings.
+pub const SYMLINK_HELP: &str = "https://aka.ms/MinecraftSymLinks";
+
 #[path = "options_ui_widgets.rs"]
 mod widgets;
 use crate::{
@@ -2513,10 +2516,14 @@ impl OptionsUi {
             self.native_box = Some((at, edit));
         }
     }
-    /// Puts text typed into a mod's field (`type_text`, `shortcut`, a key) into its setting,
-    /// answering with the event that has the game keep it.
+    /// Puts text typed into a mod's field or a settings page's (`type_text`, `shortcut`, a key)
+    /// into its setting, answering with the event that has the game keep it.
     pub fn take_typed(&mut self, s: &mut Settings) -> Vec<Event> {
         use crate::mod_list::NativeSettingValue as V;
+        if let Some(shell) = self.shell_mut() {
+            let outputs = shell.take_typed(s);
+            return self.shell_events(s, outputs);
+        }
         if !std::mem::take(&mut self.native_typed) {
             return Vec::new();
         }

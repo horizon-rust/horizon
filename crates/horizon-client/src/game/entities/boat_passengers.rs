@@ -500,7 +500,10 @@ impl Game<'_> {
             .into_iter()
             .filter_map(|j| {
                 let m = &self.mobs[j];
-                if !pushable(m)
+                // A type refusing pushes can still push the boat on its own turn.
+                // The boat cannot pick it up, even if its template is a shulker.
+                let refuses = m.kind.flags.is_pushable == Some(false);
+                if !(pushable(m) || refuses && !m.removed && m.alive())
                     || m.extra.mount.is_some() && self.mob_root_vehicle(j) == Some(id)
                     || carried_by(m.id)
                 {
@@ -508,10 +511,11 @@ impl Game<'_> {
                 }
                 let mb = m.bounds();
                 let team = teams.of(Who::Mob(m.id));
-                let touched = mb.intersects(area) && pushable_by(None, team, true);
+                let touched = !refuses && mb.intersects(area) && pushable_by(None, team, true);
                 // Bats push nothing (Bat.pushEntities).
                 let pushes = m.species() != Species::Bat
                     && mb.intersects(bb)
+                    && !m.kind.flags.skip_do_push
                     && pushable_by(team, None, true);
                 (touched || pushes).then_some((m.join, Met::Mob(m.id, touched, pushes)))
             })
@@ -606,6 +610,7 @@ impl Game<'_> {
                         self.break_leash(mob, true, false);
                         self.note_started_riding(id);
                         self.vehicle_picked_up();
+                        self.note_vehicle_picked_up_mob(mob, id);
                         // The unleash and advancement hooks have `&mut self` too.
                         count = self.boat_passengers(id);
                     }

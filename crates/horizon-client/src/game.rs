@@ -144,8 +144,8 @@ use horizon_client::{
     audio::Audio,
     biome::Biomes,
     block_entity_render::{
-        self, BlockEntityRenderer, CacheOptions, Scene as BlockEntityScene, SkullWorld,
-        StaticCacheFrameStats, StaticSectionSnapshot, StillSkullFrame,
+        self, BlockEntityRenderer, Scene as BlockEntityScene, SkullWorld, StaticCacheFrameStats,
+        StaticSectionSnapshot, StillSkullFrame,
     },
     blocks::{BlockFacts, Fluid},
     clock::FixedStep,
@@ -158,7 +158,7 @@ use horizon_client::{
     first_person::{Hand, SwingAnimation},
     furnace::FurnaceCooking,
     gfx::{Frame, Renderer},
-    graphics::EntityCullingMode,
+    graphics::{EntityCullingMode, GraphicsApi},
     hud::{HudAtlas, HudBatch, HudGlyphScratch, rgba},
     hud_layout, hud_overlays,
     items::{ItemStack, Items},
@@ -467,7 +467,7 @@ struct GameLevel<'w> {
     redstone_experiments: bool,
     exploits: horizon_server_files::exploits::Exploits,
     facts: &'w BlockFacts,
-    collision: &'w BlockCollisionRegistry<'w>,
+    collision: &'w BlockCollisionRegistry,
     events: &'w mut Vec<LevelEvent>,
     queued_explosions: &'w mut VecDeque<QueuedExplosion>,
     dimension: LevelDimension,
@@ -519,7 +519,7 @@ struct GameLevel<'w> {
     recipes: &'w horizon_client::crafting::Recipes,
     /// Container loot tables (`unpackLootTable`).
     loot: Option<std::sync::Arc<horizon_world::loot::LootData>>,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &'w horizon_world::registry::BlockRegistry,
     block_registries: &'w horizon_client::command::args::Registries,
     block_tables: native_block_states::BlockTables<'w>,
     rules: horizon_world::level::GameRules,
@@ -815,9 +815,9 @@ struct WorldCore {
     facts: BlockFacts,
     biomes: Arc<Biomes>,
     environment: Environment,
-    collision: Arc<BlockCollisionRegistry<'static>>,
+    collision: Arc<BlockCollisionRegistry>,
     motion: MotionResources,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
     spawn_registries: horizon_client::mobs::finalize::SpawnRegistries,
     threads: usize,
 }
@@ -857,7 +857,7 @@ struct WorldTableInputs {
     root: PathBuf,
     content: horizon_assets::resource_source::ResourceSource,
     conditions: horizon_world::conditions::LoadConditions,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: horizon_world::registry::BlockRegistry,
     recipes_use_class_tags: bool,
     /// The tables hold what a mod enabled at this load put there; one disabled since would
     /// leave it in them.
@@ -868,7 +868,7 @@ struct WorldTableInputs {
 /// `ClientboundUpdateTagsPacket` overrides, matching `world_items!`).
 struct ServerMotionTables {
     movement: horizon_world::movement_properties::BoundMovementProperties,
-    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+    climbing: horizon_world::climbing::ClimbingRegistry,
 }
 
 /// The content tables a world's data packs change, loaded when the world
@@ -880,8 +880,8 @@ struct WorldTables {
     bound: Arc<world_entry::BoundWorld>,
     conditions: horizon_world::conditions::LoadConditions,
     movement: horizon_world::movement_properties::BoundMovementProperties,
-    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    climbing: horizon_world::climbing::ClimbingRegistry,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
     /// The pack files the tables were built from (a native mod's among
     /// them), for the advancement tree reload and the loot data.
     files: Vec<(String, Vec<Vec<u8>>)>,
@@ -993,6 +993,9 @@ pub struct PackResources {
     polytone_colors: Arc<horizon_client::pack_palette::PackColors>,
     /// Whether any active local or server resource pack prevents leaf culling.
     pub(crate) packs_override_leaves: bool,
+    /// The same check with the pack and reason for the graphics screen. The mesher's
+    /// boolean above is also a field native mods can declare.
+    leaf_culling: horizon_assets::resource_source::LeafCullingSupport,
 }
 
 /// A quick craft drag as the screen draws it: each dragged slot's count and
@@ -1202,7 +1205,7 @@ struct FallingModel {
     /// The drawn faces' quads, in the vertices' order, which light each face of a landed
     /// block. None when such a block can't be an instance: blended, a tinted face (its colour
     /// depends on where it is), or more faces than a cube.
-    faces: Option<Vec<horizon_assets::bake::ModelQuad>>,
+    faces: Option<Vec<horizon_client::models::catalog::BakedQuad>>,
 }
 
 /// Falling models by state and selected-model slot list, with a running
@@ -1250,11 +1253,15 @@ struct Game<'a> {
     /// was consulted: the world or screen draws as usual and input stays
     /// live until the reload applies. Cleared when a reload starts or applies.
     reload_overlay_hidden: bool,
+    /// Policy returned by `reload_overlay_v2` on the last frame it claimed.
+    reload_overlay_v2_policy: Option<mod_api::ReloadOverlayReplacement>,
     /// The hiding mod's draw for the frame being built, merged onto its HUD
     /// in `prepare_frame_hud`; taken there, so a frame that never reaches it
     /// drops it with the next frame's clear.
     reload_overlay_draw: Option<HudBatch>,
     loading_overlay_preview: Cell<Option<LoadingOverlayPreview>>,
+    loading_overlay_preview_finished: Cell<Option<Instant>>,
+    loading_overlay_preview_policy: Cell<Option<mod_api::ReloadOverlayReplacement>>,
     loading_overlay_preview_input: LoadingOverlayPreviewInput,
     /// A server's resource packs (game/world/server_packs.rs).
     server_packs: server_packs::ServerPackState,
@@ -1277,7 +1284,7 @@ struct Game<'a> {
     /// socket's `open`; the title may show it later, or not at all, if a mod answers so.
     world_refused: Option<String>,
     world_renderer_ready: bool,
-    collision: &'a BlockCollisionRegistry<'a>,
+    collision: &'a BlockCollisionRegistry,
     motion: &'a MotionResources,
     /// This world's frozen damage definitions and reloadable tag snapshot.
     pub(super) health_resources: horizon_client::health::HealthResources,
@@ -1335,6 +1342,9 @@ struct Game<'a> {
     /// The last update that unloaded columns while `release_when_settled` is set: the release
     /// waits for a quiet spell after it (`update_world`, #19332).
     release_last_unload: Option<Instant>,
+    /// Last time the first single-player view was waiting for columns, until its workers
+    /// give back their free pages. Armed once per join, even when the view never shrinks.
+    release_after_join: Option<Instant>,
     /// When [`Game::trim_room`] last ran.
     trimmed_at: Instant,
     /// The far terrain distance `apply_settings` last applied: a smaller one
@@ -1503,6 +1513,8 @@ struct Game<'a> {
     renderer: Option<Renderer>,
     /// Avoid an endless rebuild loop if the new device is lost as well.
     last_device_recovery: Option<Instant>,
+    /// Which API Auto retried on the first loss, until it tries a different one.
+    retried_device_api: Option<GraphicsApi>,
     /// Whether this run wrote a device-loss marker, and when it may go (`gfx::safe_start`).
     safe_start_proof: horizon_client::gfx::safe_start::Proof,
     /// CPU geometry storage retained across frames, including empty/title frames.
@@ -1527,7 +1539,7 @@ struct Game<'a> {
     /// and this frame's draws.
     skin_models: std::cell::RefCell<horizon_client::mobs::skin::SkinModels>,
     skin_frame: std::cell::RefCell<horizon_client::gfx::entity_skin::SkinFrame>,
-    /// Item frames drawn without their items (Simple Distant Decorations).
+    /// Item frames drawn without their items (Simplify Decorations Past).
     distant_entities:
         std::cell::RefCell<horizon_client::distant_decorations::DistantDecorations<u32>>,
     /// Armor stands' posed draws by entity id, kept while nothing they are
@@ -1883,6 +1895,9 @@ struct Game<'a> {
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
+    /// The first-person hand's drawing of the swing while a mod has a say in its duration
+    /// (`first_person_swing_duration`): drawing only.
+    drawn_swing: horizon_client::first_person::SwingState,
     swings_started: u32,
     swings_asked: u32,
     /// The host's own swings already broadcast to the LAN guests
@@ -2054,12 +2069,17 @@ struct Game<'a> {
     /// The yaw and pitch a native mod's camera drew the last frame from (`native_camera_pose`),
     /// none when it drew from vanilla's.
     posed_rotation: Option<(f32, f32)>,
+    /// A mod asked for this frame's first-person hand under the posed view
+    /// (`set_hand_follows_camera`).
+    hand_follows_camera: std::cell::Cell<bool>,
+    /// `view` was placed in first person, whatever the camera type is by now.
+    view_first_person: bool,
     /// The roll, in degrees, a native mod's camera drew the last frame with (`native_camera_roll`),
     /// 0 when none rolled it.
     posed_roll: f32,
     /// Roll already resolved by `render_sequence_frame` for the next `render_frame` call so
     /// sequence validation and rendering share one `camera_roll` dispatch.
-    sequence_frame_roll: Option<f32>,
+    sequence_frame_roll: Option<(f32, bool)>,
     /// Set by `render_sequence_frame` for its `sequence_scene` call: the frame about to be
     /// drawn, and whether mods are asked for its roll.
     sequence_frame_asks: Option<bool>,
@@ -2230,6 +2250,7 @@ struct Game<'a> {
     /// The `[[native.loop]]` slots' state, per published loop (`published_loops.rs`).
     loop_states: published_loops::LoopStates,
     creative_screen: resource_loader::GameCreative,
+    creative_narration: creative_screen::CreativeNarration,
     creative_features: Arc<[String]>,
     /// `CreativeModeInventoryScreen.ignoreTextInput`: the chat key opened the
     /// search tab, so the letter it carries is not typed into the box.
@@ -2523,6 +2544,8 @@ struct Game<'a> {
     /// Temporary override during `pick_tick_targets`' extended entity occlusion ray.
     entity_reach_override: std::cell::Cell<Option<f64>>,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
+    /// What a mod put under the crosshair (`client_crosshair`), until the next pick.
+    crosshair_answer: std::cell::Cell<Option<crosshair_answer::CrosshairAnswer>>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     guest_use: Option<GuestUse>,
     /// The last `use_hand` that ended the click did so with `FAIL`, which
@@ -2909,8 +2932,15 @@ impl Game<'_> {
     }
     /// Where targeting starts and points: the eyes along the view. Every
     /// crosshair target (blocks, fluids, entities, mod raycasts) is found
-    /// along this ray, so a tracked controller can stand in for it.
+    /// along this ray, so a tracked controller can stand in for it. It leads
+    /// to the entity a mod aimed the crosshair at (`client_crosshair`).
     fn aim(&self) -> Option<([f64; 3], [f64; 3])> {
+        let (eye, dir) = self.view_aim()?;
+        Some((eye, self.crosshair_direction(eye).unwrap_or(dir)))
+    }
+    /// [`Self::aim`] along the view itself, whatever a mod aimed the crosshair at: the ray of
+    /// an item that traces its own (`Item.getPlayerPOVHitResult`).
+    fn view_aim(&self) -> Option<([f64; 3], [f64; 3])> {
         // Minecraft.pick: from the camera entity's eyes along its view
         // (LivingEntity.getViewYRot: the head's yaw).
         if let Some(e) = self.spectated_camera_snapshot() {
@@ -3075,6 +3105,9 @@ impl Game<'_> {
         // A guest of a hosted world acts on the block their client targeted.
         if let Some(hit) = self.forced_hit {
             return Some(hit);
+        }
+        if let Some(hit) = self.crosshair_answer_hit() {
+            return hit;
         }
         if let Some(hit) = self.tick_hit.get() {
             return hit;
@@ -4054,6 +4087,10 @@ impl Game<'_> {
                     players.extend(centers);
                 }
             }
+            for bot in host.fake_chunk_loaders(&host.hub.config.dimension, rule) {
+                any_player = true;
+                players.push(bot.at);
+            }
         }
         if let Some(p) = &self.player
             && !self.acting_view_only()
@@ -4817,9 +4854,13 @@ impl Game<'_> {
                     state,
                     kind: "shrieker_respond",
                 } => self.shrieker_block_event(pos, state),
-                LevelEvent::BlockEntityEvent { pos, a, b, .. } => {
-                    self.block_entity_event([pos.x, pos.y, pos.z], a, b)
-                }
+                LevelEvent::BlockEntityEvent {
+                    pos,
+                    a,
+                    b,
+                    run_local: true,
+                    ..
+                } => self.block_entity_event([pos.x, pos.y, pos.z], a, b),
                 // NoteBlock.triggerEvent: a NOTE particle above, coloured by
                 // the note (`note / 24.0` in the x speed).
                 LevelEvent::BlockEvent {
@@ -4877,6 +4918,9 @@ impl Game<'_> {
                 } => self.push_entities_up(pos, state),
                 LevelEvent::GrowTree { .. }
                 | LevelEvent::PlaceFeature { .. }
+                | LevelEvent::BlockEntityEvent {
+                    run_local: false, ..
+                }
                 | LevelEvent::BlockEvent { .. } => {}
             }
             if let (Some(len), Some(capture)) = (shared, self.audio.capture.as_mut()) {
@@ -5660,7 +5704,7 @@ impl Game<'_> {
         if !self.is_logical_server() {
             // Screen and other shared-host hooks can only stage payloads; publish them now.
             self.flush_shared_payloads();
-            self.tick_client_lead()?;
+            horizon_client::spans::time("ct_lead", || self.tick_client_lead())?;
             if self.remote.is_some() {
                 return self.with_residency_tick(Self::tick_remote);
             }
@@ -5751,7 +5795,6 @@ impl Game<'_> {
             horizon_client::spans::time("tick_item_frames", || self.tick_item_frames());
             self.tick_explicit_knots();
             self.tick_summoned_eyes();
-            // Each vehicle, stand, rocket, TNT and orb handles its portal as its own tick opens.
             span("vehicle_portals", || self.handle_vehicle_portals());
             self.ordered_before(ordered_tick::Batch::ArmorStands)?;
             // Stands an earlier-joined shulker can reach wait for the mobs
@@ -5766,9 +5809,9 @@ impl Game<'_> {
             })?;
             horizon_client::spans::time("tick_cushions", || self.tick_cushions());
             self.ordered_before(ordered_tick::Batch::Boats)?;
-            horizon_client::spans::time("tick_boats", || self.tick_boats());
+            horizon_client::spans::time("tick_boats", || self.tick_ordered_boats())?;
             self.ordered_before(ordered_tick::Batch::Carts)?;
-            horizon_client::spans::time("tick_carts", || self.tick_carts());
+            horizon_client::spans::time("tick_carts", || self.tick_ordered_carts())?;
             self.tick_vehicle_watch();
             horizon_client::spans::time("tick_lecterns", || self.tick_lecterns());
             horizon_client::spans::time("tick_maps", || self.tick_maps());
@@ -5788,14 +5831,7 @@ impl Game<'_> {
                 self.handle_entity_portals();
                 self.handle_end_gateway_portals();
             });
-            self.ordered_before(ordered_tick::Batch::Items)?;
-            let original_item_moves =
-                horizon_client::spans::time("tick_items", || self.tick_items());
-            if self.remote.is_none() {
-                span("hoppers_catch_items", || {
-                    self.hoppers_catch_items(&original_item_moves)
-                });
-            }
+            self.items_before_mobs()?;
             // Merged, burnt, despawned or picked up.
             span("mods_leaves_flush", || self.native_leaves_flush());
             span("mods_joins_flush", || self.native_joins_flush(false, 0));
@@ -5864,7 +5900,7 @@ impl Game<'_> {
             // general rows (arismoko/horizon#792), then the mobile kinds' remainder.
             self.ordered_before(ordered_tick::Batch::General)?;
             horizon_client::spans::time("tick_general", || self.tick_general())?;
-            // Orbs, primed TNT and falling blocks still to tick, in join order.
+            // Any remaining ordered entities, including late item turns.
             self.finish_ordered_ticks()?;
             horizon_client::spans::time("tick_experience", || self.tick_experience());
             // Merged, despawned or picked up.
@@ -6185,14 +6221,18 @@ impl Game<'_> {
         }
         laps.lap("eg_fire_stands");
         self.joined_geometry(camera, alpha, fire_view, &mut out, additive);
+        let extras = horizon_client::spans::guard("eg_mob_extras");
         self.hide_canceled_flames(item_flames, &mut out);
         self.mark_entity(out.len(), "minecraft:entity_flame");
         self.mob_flame_geometry(camera, alpha, fire_yaw, fire_view, &mut out);
         self.mark_entity(out.len(), "minecraft:leash_knot");
         self.leash_geometry(camera, alpha, &mut out);
+        drop(extras);
         self.mark_entity(out.len(), "minecraft:player");
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
-        self.players_after_geometry(camera, alpha, &mut out);
+        horizon_client::spans::time("eg_player_hooks", || {
+            self.players_after_geometry(camera, alpha, &mut out);
+        });
         self.block_item_display_geometry(camera, alpha, &mut out);
         self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");
@@ -6359,15 +6399,6 @@ impl Game<'_> {
                     .map(|draw| draw as &dyn horizon_client::block_entity_render::Submission),
                 simple_from: self.settings.horizon.simple_distant_decorations,
             };
-            let block_entity_cache = CacheOptions {
-                shulker_boxes: self.settings.horizon.cache_shulker_boxes,
-                signs: self.settings.horizon.cache_signs,
-                decorated_pots: self.settings.horizon.cache_decorated_pots,
-                bells: self.settings.horizon.cache_bells,
-                chests: self.settings.horizon.cache_chests,
-                banners: self.settings.horizon.cache_banners,
-                copper_golem_statues: self.settings.horizon.cache_copper_golem_statues,
-            };
             // Entity occlusion is for ordinary entity meshes. Block entities
             // already have section and per-block frustum culling; routing them
             // through the per-vertex occlusion callback both repeats that work
@@ -6384,41 +6415,35 @@ impl Game<'_> {
                 let section_revision = |pos| r.block_entity_section_revision(pos);
                 static_block_entity_stats = if let Some(shadow_only_at) = &shadow_only_at {
                     let visible = camera_list.into_iter().chain(shadow_only.iter().copied());
-                    self.res
-                        .block_entity_render()
-                        .render_with_cache_options_and_callbacks(
-                            &scene,
-                            visible,
-                            block_entity_cache,
-                            r.block_entity_revision(),
-                            Some(&section_revision),
-                            &mut out,
-                            |pos, state, start| {
-                                self.mark_block_entity(start, state);
-                                self.mark_motion(start, motion_block_entity(pos));
-                            },
-                            |pos, _, start, out| {
-                                if shadow_only_at.contains(&pos) {
-                                    self.hide_spans_from(start, out.len());
-                                }
-                            },
-                        )
+                    self.res.block_entity_render().render_cached_with_callbacks(
+                        &scene,
+                        visible,
+                        r.block_entity_revision(),
+                        Some(&section_revision),
+                        &mut out,
+                        |pos, state, start| {
+                            self.mark_block_entity(start, state);
+                            self.mark_motion(start, motion_block_entity(pos));
+                        },
+                        |pos, _, start, out| {
+                            if shadow_only_at.contains(&pos) {
+                                self.hide_spans_from(start, out.len());
+                            }
+                        },
+                    )
                 } else {
-                    self.res
-                        .block_entity_render()
-                        .render_with_cache_options_and_callbacks(
-                            &scene,
-                            camera_blocks(),
-                            block_entity_cache,
-                            r.block_entity_revision(),
-                            Some(&section_revision),
-                            &mut out,
-                            |pos, state, start| {
-                                self.mark_block_entity(start, state);
-                                self.mark_motion(start, motion_block_entity(pos));
-                            },
-                            |_, _, _, _| {},
-                        )
+                    self.res.block_entity_render().render_cached_with_callbacks(
+                        &scene,
+                        camera_blocks(),
+                        r.block_entity_revision(),
+                        Some(&section_revision),
+                        &mut out,
+                        |pos, state, start| {
+                            self.mark_block_entity(start, state);
+                            self.mark_motion(start, motion_block_entity(pos));
+                        },
+                        |_, _, _, _| {},
+                    )
                 };
             } else if r.instances_still_skulls() {
                 // Still skulls and heads are kept and drawn as instances; the rest goes on.
@@ -6447,11 +6472,6 @@ impl Game<'_> {
                     |sections| renderer.still_skulls(&scene, &skull_world, sections.into_iter()),
                 );
                 still_skulls = frame;
-                let candidates = if block_entity_cache.any_model_cache() {
-                    candidates
-                } else {
-                    Vec::new()
-                };
                 (
                     static_block_entities,
                     visible_static_block_entity_sections,
@@ -6462,7 +6482,6 @@ impl Game<'_> {
                         .iter()
                         .filter(|block| self.block_entity_section_reached(&reach, block)),
                     candidates.iter(),
-                    block_entity_cache,
                     r.block_entity_revision(),
                     section_revision,
                     &mut out,
@@ -6487,7 +6506,7 @@ impl Game<'_> {
                     static_block_entities,
                     visible_static_block_entity_sections,
                     static_block_entity_stats,
-                ) = if block_entity_cache.any_model_cache() {
+                ) = {
                     let (visible, candidates) = r.block_entities_for_gpu_cache(
                         self.settings.chunk_fade,
                         camera,
@@ -6495,23 +6514,12 @@ impl Game<'_> {
                         &reach,
                         |pos, state| self.live_block_entity_render(pos, state),
                     );
-                    renderer.render_with_gpu_cache_options(
+                    renderer.render_with_gpu_cache(
                         &scene,
                         visible
                             .into_iter()
                             .filter(|block| self.block_entity_section_reached(&reach, block)),
                         candidates.into_iter(),
-                        block_entity_cache,
-                        r.block_entity_revision(),
-                        section_revision,
-                        &mut out,
-                    )
-                } else {
-                    renderer.render_with_gpu_cache_options(
-                        &scene,
-                        camera_blocks(),
-                        std::iter::empty(),
-                        block_entity_cache,
                         r.block_entity_revision(),
                         section_revision,
                         &mut out,
@@ -6785,8 +6793,10 @@ impl Game<'_> {
         // passenger links once for the whole pick.
         let camera_root = self.camera_root_vehicle();
         let parents = self.vehicle_parents(camera_root);
+        // Only the mob a mod aimed the crosshair at, if it did.
+        let range = self.crosshair_mobs();
         pick_entity::pick_mob_within(
-            &self.mobs,
+            self.mobs.get(range.clone())?,
             eye,
             dir,
             reach,
@@ -6794,6 +6804,7 @@ impl Game<'_> {
             camera_root,
             &|id| parents.get(&id).copied(),
         )
+        .map(|(i, distance, at)| (range.start + i, distance, at))
     }
     /// `Player.isSweepAttack` with the player's speed as it is, then
     /// `native_sweep_attack`, on either side: whether the hit on `target` sweeps.
@@ -7013,6 +7024,8 @@ impl Game<'_> {
         self.border = self.load_border(dim);
         self.set_mode_id(level.mode());
         self.previous_mode = level.previous_game_mode.map(game_mode::mode_from_id);
+        let mut level = level;
+        level.drop_undecodable_items(&self.items().component_registry);
         let mut inventory = self.load_saved_inventory(&level);
         if self.creative && level.inventory.is_empty() && level.position.is_none() {
             for (i, name) in [
@@ -7044,8 +7057,19 @@ impl Game<'_> {
         self.world = world;
         self.inventory = inventory;
         self.save = self.with_profession_save_snapshot(save);
-        if let Some(tables) = self.save.tables.get() {
+        // Without the command export there are no tables yet: a world of its own makes them here,
+        // so that its chunks have the registry from the first read.
+        let tables =
+            if self.options.execution_role.is_client() {
+                self.save.tables.get()
+            } else {
+                Some(self.save.tables.get_or_init(|| {
+                    Arc::new(horizon_client::save::SaveTables::new(&self.pack.assets))
+                }))
+            };
+        if let Some(tables) = tables {
             tables.install_component_item_tags(&self.ui.registries.item_tags);
+            tables.install_saved_item_registry(self.items().component_registry.clone());
         }
         // MinecraftServer.prepareLevels: the saved tickets come back.
         self.tickets = if self.options.execution_role.is_client() {
@@ -7174,8 +7198,12 @@ impl Game<'_> {
     /// state's locator, which is the last live reference to the bundle after the streaming and the
     /// server thread let go. They are dropped here, before the heaps collect (#19332).
     pub(super) fn give_back_memory_after_world_close(&mut self) {
-        self.release_when_settled = false;
-        self.release_last_unload = None;
+        crate::game::world_update::set_release_pending(
+            &mut self.release_when_settled,
+            &mut self.release_last_unload,
+            false,
+        );
+        self.release_after_join = None;
         self.applied_far_distance = 0;
         // Dropped before forgetting the cache, or the bundle outlives the world.
         self.end.set_locator(None);
@@ -7192,6 +7220,7 @@ impl Game<'_> {
         horizon_threads::release_everywhere();
     }
     fn finish_close_world(&mut self) -> Result<()> {
+        self.drawn_swing = Default::default();
         self.ambience.clear(&mut self.audio);
         // updateLevelInEngines(null): every sound stops; the music manager
         // lets go of its track.
@@ -7312,7 +7341,7 @@ impl Game<'_> {
     /// Voxel traversal that also stops at fluid source blocks (bucket pick).
     fn pick_fluid(&self) -> Option<Hit> {
         use horizon_core::geometry::{Vec3, traverse_blocks};
-        let (origin, dir) = self.aim()?;
+        let (origin, dir) = self.view_aim()?;
         let reach = self.reach();
         let end: [f64; 3] = std::array::from_fn(|i| origin[i] + dir[i] * reach);
         let [start, end] = [origin, end].map(|p| Vec3::new(p[0], p[1], p[2]));
@@ -8305,14 +8334,20 @@ impl Game<'_> {
                 &mut self.safe_start_proof,
             );
         }
-        let now = Instant::now();
-        if self
-            .last_device_recovery
-            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(60))
-        {
-            return Err("the graphics device was lost again after recovery".into());
-        }
-        self.last_device_recovery = Some(now);
+        let env_api = GraphicsApi::from_env();
+        let fallback_api = self.settings.horizon.effective_api();
+        let lost = self.renderer.as_ref().and_then(Renderer::graphics_api);
+        let auto = fallback_api == GraphicsApi::Auto
+            && env_api.is_none()
+            && std::env::var_os("WGPU_BACKEND").is_none();
+        let alternate = alternate_after_loss(
+            &mut self.last_device_recovery,
+            &mut self.retried_device_api,
+            Instant::now(),
+            lost,
+            auto,
+            std::env::consts::OS,
+        )?;
         log::warn!("Horizon: rebuilding the renderer after graphics device loss");
         // Drop the old surface and device before opening another on this window.
         let mut old = self
@@ -8329,41 +8364,50 @@ impl Game<'_> {
         }
         let (screenshot, screenshot_result) = (old.screenshot.take(), old.screenshot_result.take());
         let display = old.display_reading();
-        let env_api = horizon_client::graphics::GraphicsApi::from_env()
-            .filter(|&api| api != horizon_client::graphics::GraphicsApi::Auto);
-        let previous_api = old
-            .graphics_api()
-            .filter(|&prev| env_api.is_none_or(|env| env == prev));
         drop(old);
-        let fallback_api = self.settings.horizon.effective_api();
         let texture_filtering = self.settings.file.int("textureFiltering");
         let max_anisotropy_bit = self.settings.file.int("maxAnisotropyBit");
         let picked_pack = shader_packs::picked_pack_shape(&self.settings);
-        let mut renderer = recover_renderer_with_retry(
-            previous_api,
-            fallback_api,
-            &DEVICE_RECOVERY_RETRY_DELAYS,
-            std::thread::sleep,
-            Renderer::graphics_api,
-            |api| {
-                build_renderer(
-                    self.render_target()
-                        .ok_or("no target for graphics recovery")?,
-                    self.options.offscreen,
-                    &self.pack,
-                    &self.gui,
-                    None,
-                    None,
-                    api,
-                    self.settings.horizon.translucent_batching,
-                    self.settings.vsync,
-                    &self.settings.horizon,
-                    picked_pack,
-                    display,
-                    (texture_filtering, max_anisotropy_bit),
-                )
-            },
-        )?;
+        let build = |api| {
+            build_renderer(
+                self.render_target()
+                    .ok_or("no target for graphics recovery")?,
+                self.options.offscreen,
+                &self.pack,
+                &self.gui,
+                None,
+                None,
+                api,
+                self.settings.vsync,
+                &self.settings.horizon,
+                picked_pack,
+                display,
+                (texture_filtering, max_anisotropy_bit),
+            )
+        };
+        let mut renderer = if let Some(api) = alternate {
+            log::warn!(
+                "Horizon: repeated graphics device loss on Auto, trying {}",
+                api.label()
+            );
+            let renderer = build(api)?;
+            // Without an OpenGL GPU, device search can offer Vulkan again or software.
+            if renderer.graphics_api() != Some(api) {
+                return Err(REPEATED_DEVICE_LOSS.into());
+            }
+            renderer
+        } else {
+            let env_api = env_api.filter(|&api| api != GraphicsApi::Auto);
+            let preferred = lost.filter(|&prev| env_api.is_none_or(|env| env == prev));
+            recover_renderer_with_retry(
+                preferred,
+                fallback_api,
+                &DEVICE_RECOVERY_RETRY_DELAYS,
+                std::thread::sleep,
+                Renderer::graphics_api,
+                build,
+            )?
+        };
         (renderer.screenshot, renderer.screenshot_result) = (screenshot, screenshot_result);
         self.dynamic_textures.on_device_lost();
         self.gui.atlas.dynamic_sprites.clear();
@@ -8988,6 +9032,8 @@ impl Game<'_> {
             return false;
         }
         // Client setup can request this before any frame. Start the clock when it is drawn.
+        self.loading_overlay_preview_finished.set(None);
+        self.loading_overlay_preview_policy.set(None);
         self.loading_overlay_preview
             .set(Some(LoadingOverlayPreview::Queued(Duration::from_millis(
                 u64::from(desired_ms),
@@ -8996,8 +9042,7 @@ impl Game<'_> {
     }
 
     fn loading_overlay_preview_interrupted(&self) -> bool {
-        self.pack_reload.is_some()
-            || self.pending_pack_reload
+        self.pack_reload_busy()
             || self.integrated_starting.is_some()
             || self.pending_entry.is_some()
             || self.remote_screen_up()
@@ -9014,9 +9059,24 @@ impl Game<'_> {
         // A real load takes over permanently, rather than pausing a stale preview.
         if self.loading_overlay_preview_interrupted() {
             self.loading_overlay_preview.set(None);
+            self.loading_overlay_preview_finished.set(None);
+            self.loading_overlay_preview_policy.set(None);
             return false;
         }
         true
+    }
+
+    fn loading_overlay_preview_blocks_input(&self) -> bool {
+        self.loading_overlay_preview_active()
+            && self
+                .loading_overlay_preview_policy
+                .get()
+                .is_none_or(|rep| rep.block_input)
+    }
+
+    fn finish_opaque_overlay_batch(&mut self, hud: &mut HudBatch) {
+        hud.dynamic_commands = self.dynamic_textures.take_commands();
+        hud.dynamic_store = Some(self.dynamic_textures.gpu_store());
     }
 
     fn prepare_loading_overlay_preview_input(&mut self) {
@@ -9042,8 +9102,32 @@ impl Game<'_> {
 
     fn dismiss_loading_overlay_preview(&self) {
         // Do not let the dismissal or a second input reach the screen before it is shown again.
+        self.loading_overlay_preview_finished.set(None);
+        self.loading_overlay_preview_policy.set(None);
         self.loading_overlay_preview
             .set(Some(LoadingOverlayPreview::Closing));
+    }
+
+    fn try_reload_overlay_v2(
+        &self,
+        size: [u32; 2],
+        state: mod_api::ReloadOverlayState,
+        line: &str,
+    ) -> Option<(HudBatch, mod_api::ReloadOverlayReplacement)> {
+        if !mod_api::__private::listened(mod_api::HookId::ReloadOverlayV2) {
+            return None;
+        }
+        let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        let mut replacement = None;
+        self.native_reload_overlay_v2(state, line, &mut batch, &mut replacement);
+        replacement.map(|rep| (batch, rep))
+    }
+
+    fn clear_held_inputs_for_overlay(&mut self) {
+        self.keys.clear();
+        self.physical_keys.clear();
+        self.left = false;
+        self.right = false;
     }
 
     fn loading_overlay_preview_frame(&self) -> Option<(f32, LoadingOverlayPreview)> {
@@ -9136,6 +9220,192 @@ impl Game<'_> {
         self.begin_frame_draws();
         let prepare = spans::guard("prepare");
         let mut pr = spans::laps();
+        self.prepare_frame_resources();
+        if self.integrated_starting.is_some()
+            || (self.pending_entry.is_some() && !self.graphics_api_shown())
+        {
+            return self.render_entry_progress(prepare, &mut pr);
+        }
+        let Some(size) = self
+            .renderer
+            .as_ref()
+            .map(|r| [r.config.width, r.config.height])
+        else {
+            return Ok(false);
+        };
+        self.blur_regions.begin_frame();
+        let (reload_frame, v2_opaque) = self.prepare_reload_overlay(size);
+        if let Some(mut hud) = v2_opaque {
+            self.finish_opaque_overlay_batch(&mut hud);
+            pr.lap("pr_loading");
+            drop(prepare);
+            let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+            self.hud_throttle.frame_ended(matches!(result, Ok(true)));
+            return result;
+        }
+        if let Some((frame, style, logo)) = &reload_frame
+            && frame.is_opaque(style)
+        {
+            let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
+            frame.draw(&mut hud, &self.gui.atlas, style, logo);
+            pr.lap("pr_loading");
+            drop(prepare);
+            let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+            self.hud_throttle.frame_ended(matches!(result, Ok(true)));
+            return result;
+        }
+        if let Some((progress, next)) = self.loading_overlay_preview_frame() {
+            let now = Instant::now();
+            let elapsed_ms = match self.loading_overlay_preview.get() {
+                Some(LoadingOverlayPreview::Showing { start, .. }) => {
+                    now.duration_since(start).as_secs_f32() * 1000.0
+                }
+                _ => 0.0,
+            };
+            let finishing = matches!(next, LoadingOverlayPreview::Closing);
+            if finishing {
+                if self.loading_overlay_preview_finished.get().is_none() {
+                    self.loading_overlay_preview_finished.set(Some(now));
+                }
+            } else {
+                self.loading_overlay_preview_finished.set(None);
+            }
+            let finishing_ms = self
+                .loading_overlay_preview_finished
+                .get()
+                .map(|at| now.duration_since(at).as_secs_f32() * 1000.0);
+            let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
+            let (style, _) = Self::native_loading_overlay_brand(
+                self.settings.file.bool("darkMojangStudiosBackground"),
+                gui.width,
+                gui.height,
+                mod_api::LoadingOverlayPhase::Preview,
+                progress,
+            );
+            let v2_state = mod_api::ReloadOverlayState::new(
+                mod_api::ReloadOverlayCause::Preview,
+                progress,
+                style,
+            )
+            .with_timing(progress, elapsed_ms, self.frame_ticks * 50.0, finishing_ms);
+            if let Some((mut hud, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
+                let was_blocked = self.loading_overlay_preview_blocks_input();
+                self.loading_overlay_preview_policy.set(Some(rep));
+                if !was_blocked && rep.block_input {
+                    self.clear_held_inputs_for_overlay();
+                }
+                let keep_alive = finishing_ms.is_some_and(|ms| {
+                    rep.keep_alive && ms < mod_api::MAX_RELOAD_OVERLAY_KEEP_ALIVE_MS as f32
+                });
+                let clear_finished = !keep_alive && finishing;
+                let advance = if keep_alive {
+                    self.loading_overlay_preview.get()
+                } else {
+                    Some(next)
+                };
+                if rep.opaque {
+                    self.finish_opaque_overlay_batch(&mut hud);
+                    pr.lap("pr_loading");
+                    drop(prepare);
+                    let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+                    self.frame_drawn = matches!(result, Ok(true));
+                    self.hud_throttle.frame_ended(self.frame_drawn);
+                    if self.frame_drawn {
+                        if clear_finished {
+                            self.loading_overlay_preview_finished.set(None);
+                        }
+                        self.loading_overlay_preview.set(advance);
+                    }
+                    return result;
+                }
+                if clear_finished {
+                    self.loading_overlay_preview_finished.set(None);
+                }
+                self.reload_overlay_draw = Some(hud);
+                self.loading_overlay_preview.set(advance);
+            } else {
+                self.loading_overlay_preview_finished.set(None);
+                self.loading_overlay_preview_policy.set(None);
+                let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
+                Self::draw_native_loading_overlay(
+                    &mut hud,
+                    &self.gui.atlas,
+                    "",
+                    progress,
+                    self.settings.file.bool("darkMojangStudiosBackground"),
+                    mod_api::LoadingOverlayPhase::Preview,
+                );
+                pr.lap("pr_loading");
+                drop(prepare);
+                let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+                self.frame_drawn = matches!(result, Ok(true));
+                self.hud_throttle.frame_ended(self.frame_drawn);
+                if self.frame_drawn {
+                    self.loading_overlay_preview.set(Some(next));
+                }
+                return result;
+            }
+        }
+        pr.lap("pr_setup");
+        if mod_api::__private::listened(mod_api::HookId::RenderFrame)
+            && self.title.is_none()
+            && self.player.is_some()
+            && !self.remote_screen_up()
+            && self
+                .remote
+                .as_ref()
+                .is_none_or(|remote| remote.reconfiguring.is_none())
+            && self.pending_save.is_none()
+        {
+            let mut gui_only = false;
+            self.native_render_frame(&mut gui_only);
+            if gui_only {
+                self.native_camera_frame = None;
+                self.locator_camera = None;
+                self.screen_blur_requested.set(false);
+                // The inventory preview in the HUD below draws the player model,
+                // so this frame's poses are extracted before it, as in the world pass.
+                self.extract_arm_poses();
+                let mut hud = self.prepare_frame_hud(size, reload_frame);
+                hud.dynamic_store = Some(self.dynamic_textures.gpu_store());
+                hud.dynamic_commands = self.dynamic_textures.take_commands();
+                hud.patches.append(&mut self.map_patches);
+                hud.patches.append(self.text_patches.get_mut());
+                pr.lap("pr_hud");
+                drop(prepare);
+                return self.draw_gui_only_frame(hud, consume);
+            }
+        }
+        self.render_scene_with(size, reload_frame, prepare, pr, consume)
+    }
+}
+
+type ReloadOverlayFrame = (
+    horizon_client::level_loading::ReloadFrame,
+    mod_api::LoadingOverlayStyle,
+    LoadingOverlayLogo,
+);
+
+/// The viewed entity's pose, before panorama rotation and projection effects.
+struct SceneView {
+    camera: glam::DVec3,
+    eye: Option<(glam::DVec3, [f32; 2])>,
+    underwater: bool,
+    view_yaw: f32,
+    view_pitch: f32,
+}
+
+struct SceneEnvironment {
+    sky: horizon_client::environment::Sky,
+    biome: u16,
+    water_fog: [f32; 3],
+    rain: f32,
+    thunder: f32,
+    polytone_frame: Option<horizon_client::environment::Frame>,
+}
+
+impl Game<'_> {
+    fn prepare_frame_resources(&mut self) {
         // The window's GPU holds the atlas: its copy in memory is kept
         // compressed (a no-op once it is).
         if self.renderer.is_some() {
@@ -9163,9 +9433,16 @@ impl Game<'_> {
         // `Gui.setScreen` clears the focus of the screen it leaves: a menu
         // that comes back starts with no widget highlighted.
         self.drop_left_screen_focus();
-        if self.loading_overlay_preview_active() {
+        if self.loading_overlay_preview_blocks_input() {
             self.prepare_loading_overlay_preview_input();
         }
+    }
+
+    fn render_entry_progress(
+        &mut self,
+        prepare: spans::Guard,
+        pr: &mut spans::Laps,
+    ) -> Result<bool> {
         // Minecraft.doWorldLoad: the LevelLoadingScreen while single player's
         // server starts, with the server's chunk map and progress.
         if let Some(starting) = &self.integrated_starting {
@@ -9241,35 +9518,31 @@ impl Game<'_> {
             }
             return Ok(false);
         }
-        if self.pending_entry.is_some() && !self.graphics_api_shown() {
-            if let (Some(renderer), Some(loader)) = (&mut self.renderer, &self.rest_loader) {
-                horizon_client::widgets::begin_screen(|| {
-                    screen_info::level_loading(Some(loader.progress.fraction()), &screen_info::tr)
-                });
-                let mut hud = HudBatch::new(
-                    [renderer.config.width, renderer.config.height],
-                    self.settings.gui_scale_inputs(),
-                );
-                horizon_client::level_loading::draw_progress(
-                    &mut hud,
-                    &self.gui.atlas,
-                    loader.progress.line(),
-                    loader.progress.fraction(),
-                );
-                pr.lap("pr_loading");
-                drop(prepare);
-                return renderer.render(&loading_frame(&hud));
-            }
-            return Ok(false);
+        if let (Some(renderer), Some(loader)) = (&mut self.renderer, &self.rest_loader) {
+            horizon_client::widgets::begin_screen(|| {
+                screen_info::level_loading(Some(loader.progress.fraction()), &screen_info::tr)
+            });
+            let mut hud = HudBatch::new(
+                [renderer.config.width, renderer.config.height],
+                self.settings.gui_scale_inputs(),
+            );
+            horizon_client::level_loading::draw_progress(
+                &mut hud,
+                &self.gui.atlas,
+                loader.progress.line(),
+                loader.progress.fraction(),
+            );
+            pr.lap("pr_loading");
+            drop(prepare);
+            return renderer.render(&loading_frame(&hud));
         }
-        let Some(size) = self
-            .renderer
-            .as_ref()
-            .map(|r| [r.config.width, r.config.height])
-        else {
-            return Ok(false);
-        };
-        self.blur_regions.begin_frame();
+        Ok(false)
+    }
+
+    fn prepare_reload_overlay(
+        &mut self,
+        size: [u32; 2],
+    ) -> (Option<ReloadOverlayFrame>, Option<HudBatch>) {
         // A pack reload covers the frame with its progress (`LoadingOverlay`)
         // until its fade-out finishes, unless a mod hides it in
         // `reload_overlay`: then the frame below draws the world or screen as
@@ -9279,47 +9552,75 @@ impl Game<'_> {
         // `LoadingOverlay.extractRenderState`: draw the actual screen underneath
         // during both transitions. Skip preparing the world only when fully covered.
         let reload_checkpoint = self.pack_reload.as_ref().map(packs::PackReload::checkpoint);
+        let mut v2_opaque: Option<HudBatch> = None;
         let reload_frame = if let Some((line, progress, stage)) = reload_checkpoint {
             self.shader_reload_overlay = None;
             self.shader_toggle_pending = false;
-            let mut canceled = false;
-            let mut draw = None;
-            if mod_api::__private::listened(mod_api::HookId::ReloadOverlay) {
-                let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
-                self.native_reload_overlay(progress, stage, line, &mut batch, &mut canceled);
-                draw = canceled.then_some(batch);
-            }
-            let was_hidden = self.reload_overlay_hidden;
-            self.reload_overlay_hidden = canceled;
-            self.reload_overlay_draw = draw;
-            if was_hidden && !canceled {
-                // The stock overlay takes input again: let go of what was pressed
-                // while it was hidden (`KeyMapping.releaseAll`).
-                self.keys.clear();
-                self.physical_keys.clear();
-                self.left = false;
-                self.right = false;
-            }
-            let frame = self.pack_reload.as_mut().unwrap().overlay.frame(
-                Instant::now(),
-                progress,
-                self.frame_ticks,
+            let now = Instant::now();
+            let frame =
+                self.pack_reload
+                    .as_mut()
+                    .unwrap()
+                    .overlay
+                    .frame(now, progress, self.frame_ticks);
+            let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
+            let (style, logo) = Self::native_loading_overlay_brand(
+                self.settings.file.bool("darkMojangStudiosBackground"),
+                gui.width,
+                gui.height,
+                mod_api::LoadingOverlayPhase::Reload,
+                frame.progress,
             );
-            (!canceled).then(|| {
-                let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
-                let (style, logo) = Self::native_loading_overlay_brand(
-                    self.settings.file.bool("darkMojangStudiosBackground"),
-                    gui.width,
-                    gui.height,
-                    mod_api::LoadingOverlayPhase::Reload,
-                    frame.progress,
-                );
-                (frame, style, logo)
-            })
+            let overlay = &self.pack_reload.as_ref().unwrap().overlay;
+            let v2_state = mod_api::ReloadOverlayState::new(
+                mod_api::ReloadOverlayCause::ResourceReload,
+                progress,
+                style,
+            )
+            .with_stage(Some(stage))
+            .with_timing(
+                frame.progress,
+                overlay.elapsed_ms(now),
+                self.frame_ticks * 50.0,
+                overlay.finishing_ms(now),
+            );
+            if let Some((batch, rep)) = self.try_reload_overlay_v2(size, v2_state, line) {
+                let was_blocked = self.reload_overlay_shown();
+                self.reload_overlay_v2_policy = Some(rep);
+                self.reload_overlay_hidden = !rep.opaque && !rep.block_input;
+                if !was_blocked && rep.block_input {
+                    self.clear_held_inputs_for_overlay();
+                }
+                if rep.opaque {
+                    v2_opaque = Some(batch);
+                } else {
+                    self.reload_overlay_draw = Some(batch);
+                }
+                None
+            } else {
+                let was_blocked = self.reload_overlay_shown();
+                self.reload_overlay_v2_policy = None;
+                let mut canceled = false;
+                let mut draw = None;
+                if mod_api::__private::listened(mod_api::HookId::ReloadOverlay) {
+                    let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+                    self.native_reload_overlay(progress, stage, line, &mut batch, &mut canceled);
+                    draw = canceled.then_some(batch);
+                }
+                self.reload_overlay_hidden = canceled;
+                self.reload_overlay_draw = draw;
+                if !was_blocked && !canceled {
+                    // Input blocking resumed (from v1 cancel or a non-blocking v2 replacement):
+                    // let go of what was pressed while it was live (`KeyMapping.releaseAll`).
+                    self.clear_held_inputs_for_overlay();
+                }
+                (!canceled).then_some((frame, style, logo))
+            }
         } else if self.title.is_some() || self.screen != Screen::Playing || self.player.is_none() {
             // The title and disconnect screens never run the shader build, so drop any
             // shader overlay rather than letting it stick.
             self.shader_reload_overlay = None;
+            self.reload_overlay_v2_policy = None;
             self.shader_toggle_pending = false;
             None
         } else {
@@ -9334,6 +9635,7 @@ impl Game<'_> {
                     .as_ref()
                     .is_none_or(|o| o.is_finished())
             {
+                self.reload_overlay_v2_policy = None;
                 let spec = self.reload_transition_spec().for_shader_compile();
                 self.shader_reload_overlay = Some(
                     horizon_client::level_loading::ReloadOverlay::with_spec(spec),
@@ -9342,19 +9644,32 @@ impl Game<'_> {
             let now = Instant::now();
             let mut active = None;
             if let Some(overlay) = &mut self.shader_reload_overlay {
-                if !shaders_loading && !overlay.is_finished() && overlay.ready_to_finish(now) {
+                if !shaders_loading
+                    && !overlay.is_finished()
+                    && (self.reload_overlay_v2_policy.is_some() || overlay.ready_to_finish(now))
+                {
                     overlay.finish(now);
                 }
-                if overlay.complete(now) {
+                let complete = match self.reload_overlay_v2_policy {
+                    Some(rep) => packs::v2_overlay_complete(overlay, now, rep),
+                    None => overlay.complete(now),
+                };
+                if complete {
                     self.shader_reload_overlay = None;
+                    self.reload_overlay_v2_policy = None;
                 } else {
                     let actual = if shaders_loading { 0.75 } else { 1.0 };
                     let frame = overlay.frame(now, actual, self.frame_ticks);
                     self.shader_overlay_frame = shaders_loading;
-                    active = Some(frame);
+                    active = Some((
+                        frame,
+                        actual,
+                        overlay.elapsed_ms(now),
+                        overlay.finishing_ms(now),
+                    ));
                 }
             }
-            active.map(|frame| {
+            if let Some((frame, actual, elapsed_ms, finishing_ms)) = active {
                 let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
                 let (style, logo) = Self::native_loading_overlay_brand(
                     self.settings.file.bool("darkMojangStudiosBackground"),
@@ -9363,90 +9678,68 @@ impl Game<'_> {
                     mod_api::LoadingOverlayPhase::Startup,
                     frame.progress,
                 );
-                (frame, style, logo)
-            })
+                let v2_state = mod_api::ReloadOverlayState::new(
+                    mod_api::ReloadOverlayCause::ShaderCompile,
+                    actual,
+                    style,
+                )
+                .with_timing(
+                    frame.progress,
+                    elapsed_ms,
+                    self.frame_ticks * 50.0,
+                    finishing_ms,
+                );
+                if let Some((batch, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
+                    let was_blocked = self.reload_overlay_shown();
+                    self.reload_overlay_v2_policy = Some(rep);
+                    if !was_blocked && rep.block_input {
+                        self.clear_held_inputs_for_overlay();
+                    }
+                    if rep.opaque {
+                        v2_opaque = Some(batch);
+                    } else {
+                        self.reload_overlay_draw = Some(batch);
+                    }
+                    None
+                } else {
+                    self.reload_overlay_v2_policy = None;
+                    Some((frame, style, logo))
+                }
+            } else {
+                None
+            }
         };
         if self.shader_toggle_pending
-            && let Some((frame, style, _)) = &reload_frame
-            && (frame.is_opaque(style)
-                || !matches!(
-                    frame.phase,
-                    horizon_client::level_loading::OverlayPhase::Enter { .. }
-                ))
+            && (self.reload_overlay_v2_policy.is_some_and(|rep| {
+                let elapsed = self
+                    .shader_reload_overlay
+                    .as_ref()
+                    .map_or(350.0, |o| o.elapsed_ms(Instant::now()));
+                packs::shader_toggle_v2_ready(rep, elapsed)
+            }) || matches!(
+                &reload_frame,
+                Some((frame, style, _))
+                    if frame.is_opaque(style)
+                        || !matches!(
+                            frame.phase,
+                            horizon_client::level_loading::OverlayPhase::Enter { .. }
+                        )
+            ))
         {
             self.shader_toggle_pending = false;
             if self.title.is_none() && self.player.is_some() {
                 self.tick_shader_pack_loading();
             }
         }
-        if let Some((frame, style, logo)) = &reload_frame
-            && frame.is_opaque(style)
-        {
-            let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
-            frame.draw(&mut hud, &self.gui.atlas, style, logo);
-            pr.lap("pr_loading");
-            drop(prepare);
-            let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
-            self.hud_throttle.frame_ended(matches!(result, Ok(true)));
-            return result;
-        }
-        if let Some((progress, next)) = self.loading_overlay_preview_frame() {
-            let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
-            Self::draw_native_loading_overlay(
-                &mut hud,
-                &self.gui.atlas,
-                "",
-                progress,
-                self.settings.file.bool("darkMojangStudiosBackground"),
-                mod_api::LoadingOverlayPhase::Preview,
-            );
-            pr.lap("pr_loading");
-            drop(prepare);
-            let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
-            self.frame_drawn = matches!(result, Ok(true));
-            self.hud_throttle.frame_ended(self.frame_drawn);
-            if self.frame_drawn {
-                self.loading_overlay_preview.set(Some(next));
-            }
-            return result;
-        }
-        pr.lap("pr_setup");
-        if mod_api::__private::listened(mod_api::HookId::RenderFrame)
-            && self.title.is_none()
-            && self.player.is_some()
-            && !self.remote_screen_up()
-            && self
-                .remote
-                .as_ref()
-                .is_none_or(|remote| remote.reconfiguring.is_none())
-            && self.pending_save.is_none()
-        {
-            let mut gui_only = false;
-            self.native_render_frame(&mut gui_only);
-            if gui_only {
-                self.native_camera_frame = None;
-                self.locator_camera = None;
-                self.screen_blur_requested.set(false);
-                // The inventory preview in the HUD below draws the player model,
-                // so this frame's poses are extracted before it, as in the world pass.
-                self.extract_arm_poses();
-                let mut hud = self.prepare_frame_hud(size, reload_frame);
-                hud.dynamic_store = Some(self.dynamic_textures.gpu_store());
-                hud.dynamic_commands = self.dynamic_textures.take_commands();
-                hud.patches.append(&mut self.map_patches);
-                hud.patches.append(self.text_patches.get_mut());
-                pr.lap("pr_hud");
-                drop(prepare);
-                return self.draw_gui_only_frame(hud, consume);
-            }
-        }
-        let alpha = self.frame_world_partial_tick();
-        // Camera.getCameraEntityPartialTicks: the view, the hand and the
-        // player's own model stay smooth while the level is frozen.
-        let camera_alpha = self.clock.camera_fraction();
+        (reload_frame, v2_opaque)
+    }
+
+    fn prepare_scene_view(&mut self, camera_alpha: f64) -> SceneView {
         self.apply_requested_camera_type();
         let vanilla = self.camera_view(camera_alpha as f32);
         let mod_camera = !self.shows_panorama();
+        // Asked for again each frame, in `camera_pose` or `camera_roll`.
+        self.hand_follows_camera.set(false);
         let view = vanilla.map(|view| {
             if mod_camera {
                 self.native_camera_pose_now(camera_alpha as f32, view)
@@ -9454,7 +9747,13 @@ impl Game<'_> {
                 view
             }
         });
-        let sequence_roll = self.sequence_frame_roll.take();
+        let sequence = self.sequence_frame_roll.take();
+        // A sequence's `camera_roll` was asked ahead of this frame: what it asked of the
+        // hand still holds.
+        if matches!(sequence, Some((_, true))) {
+            self.hand_follows_camera.set(true);
+        }
+        let sequence_roll = sequence.map(|(roll, _)| roll);
         self.posed_roll = if mod_camera && view.is_some() {
             self.control_camera
                 .and_then(|camera| camera.roll)
@@ -9490,24 +9789,22 @@ impl Game<'_> {
                 self.pitch,
             ),
         };
-        pr.lap("pr_camera");
-        self.update_audio_listener([camera.x, camera.y, camera.z], view_yaw, view_pitch);
-        pr.lap("pr_listener");
-        let block = [
-            camera.x.floor() as i32,
-            camera.y.floor() as i32,
-            camera.z.floor() as i32,
-        ];
-        // LevelRenderer.compileSections uses the positioned camera, including a
-        // spectator's view and third-person pullback, to identify nearby edits.
-        self.flush_immediate_meshes(Some(block));
+        SceneView {
+            camera,
+            eye,
+            underwater,
+            view_yaw,
+            view_pitch,
+        }
+    }
+
+    fn start_scene_occlusion(&mut self, camera: glam::DVec3, block: [i32; 3]) -> bool {
         // The camera inside an opaque block sees nothing through it: disable.
-        let cave_culling = self.settings.horizon.cave_culling
-            && !self
-                .res
-                .facts()
-                .get(self.world.drawn_block(block[0], block[1], block[2]))
-                .solid_render;
+        let cave_culling = !self
+            .res
+            .facts()
+            .get(self.world.drawn_block(block[0], block[1], block[2]))
+            .solid_render;
         // The cave culling search runs on its worker while the frame is prepared.
         if cave_culling
             && self.title.is_none()
@@ -9518,7 +9815,18 @@ impl Game<'_> {
             });
         }
         self.wake_hidden_meshes(camera, cave_culling);
-        pr.lap("pr_occlusion");
+        cave_culling
+    }
+
+    fn sample_scene_environment(
+        &mut self,
+        pose: &SceneView,
+        block: [i32; 3],
+        alpha: f64,
+    ) -> SceneEnvironment {
+        let SceneView {
+            camera, underwater, ..
+        } = *pose;
         let biome = self
             .world
             .chunks
@@ -9653,6 +9961,61 @@ impl Game<'_> {
             sky.sky_light_factor = 1.0;
             sky.lightning_flash = true;
         }
+
+        SceneEnvironment {
+            sky,
+            biome,
+            water_fog,
+            rain,
+            thunder,
+            polytone_frame,
+        }
+    }
+
+    fn render_scene_with(
+        &mut self,
+        size: [u32; 2],
+        reload_frame: Option<ReloadOverlayFrame>,
+        prepare: spans::Guard,
+        mut pr: spans::Laps,
+        consume: impl FnOnce(&mut Renderer, &Frame<'_>) -> Result<bool>,
+    ) -> Result<bool> {
+        let alpha = self.frame_world_partial_tick();
+        // Camera.getCameraEntityPartialTicks: the view, the hand and the
+        // player's own model stay smooth while the level is frozen.
+        let camera_alpha = self.clock.camera_fraction();
+
+        let pose = self.prepare_scene_view(camera_alpha);
+        let SceneView {
+            camera,
+            eye,
+            underwater,
+            view_yaw,
+            view_pitch,
+        } = pose;
+        pr.lap("pr_camera");
+        self.update_audio_listener([camera.x, camera.y, camera.z], view_yaw, view_pitch);
+        pr.lap("pr_listener");
+        let block = [
+            camera.x.floor() as i32,
+            camera.y.floor() as i32,
+            camera.z.floor() as i32,
+        ];
+        // LevelRenderer.compileSections uses the positioned camera, including a
+        // spectator's view and third-person pullback, to identify nearby edits.
+        self.flush_immediate_meshes(Some(block));
+
+        let cave_culling = self.start_scene_occlusion(camera, block);
+        pr.lap("pr_occlusion");
+
+        let SceneEnvironment {
+            mut sky,
+            biome,
+            water_fog,
+            rain,
+            thunder,
+            polytone_frame,
+        } = self.sample_scene_environment(&pose, block, alpha);
         pr.lap("pr_environment");
         let mut lines = Vec::new();
         let visuals = if self.title.is_none() {
@@ -9705,6 +10068,7 @@ impl Game<'_> {
         // or not Horizon opens its menu for them. An open screen does not hide it:
         // vanilla checks the HUD and the game mode, not the screen.
         let adventure = self.mode == horizon_client::command::args::GameMode::Adventure;
+        self.ask_crosshair();
         let spectator_hit = if self.spectator() { self.pick() } else { None };
         let can_build = self.may_build()
             || adventure
@@ -9988,20 +10352,54 @@ impl Game<'_> {
             // and arm the shared overlay for subsequent frames.
             self.shader_overlay_frame = true;
             let spec = self.reload_transition_spec().for_shader_compile();
-            self.shader_reload_overlay = Some(
-                horizon_client::level_loading::ReloadOverlay::with_spec(spec),
-            );
-            Self::draw_native_loading_overlay(
-                &mut hud,
-                &self.gui.atlas,
-                "",
-                0.0,
+            let mut overlay = horizon_client::level_loading::ReloadOverlay::with_spec(spec);
+            let frame = overlay.frame(Instant::now(), 0.0, self.frame_ticks);
+            let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
+            let (style, _) = Self::native_loading_overlay_brand(
                 self.settings.file.bool("darkMojangStudiosBackground"),
+                gui.width,
+                gui.height,
                 mod_api::LoadingOverlayPhase::Startup,
+                frame.progress,
             );
-            pr.lap("pr_loading");
-            drop(prepare);
-            return self.renderer.as_mut().unwrap().render(&loading_frame(&hud));
+            let v2_state = mod_api::ReloadOverlayState::new(
+                mod_api::ReloadOverlayCause::ShaderCompile,
+                0.0,
+                style,
+            )
+            .with_timing(frame.progress, 0.0, self.frame_ticks * 50.0, None);
+            self.shader_reload_overlay = Some(overlay);
+            if let Some((mut batch, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
+                let was_blocked = self.reload_overlay_shown();
+                self.reload_overlay_v2_policy = Some(rep);
+                if !was_blocked && rep.block_input {
+                    self.clear_held_inputs_for_overlay();
+                }
+                if rep.opaque {
+                    self.finish_opaque_overlay_batch(&mut batch);
+                    pr.lap("pr_loading");
+                    drop(prepare);
+                    return self
+                        .renderer
+                        .as_mut()
+                        .unwrap()
+                        .render(&loading_frame(&batch));
+                }
+                hud.append(&mut batch);
+            } else {
+                self.reload_overlay_v2_policy = None;
+                Self::draw_native_loading_overlay(
+                    &mut hud,
+                    &self.gui.atlas,
+                    "",
+                    0.0,
+                    self.settings.file.bool("darkMojangStudiosBackground"),
+                    mod_api::LoadingOverlayPhase::Startup,
+                );
+                pr.lap("pr_loading");
+                drop(prepare);
+                return self.renderer.as_mut().unwrap().render(&loading_frame(&hud));
+            }
         }
         // Building the frame inputs can install a native pack on this frame.
         if !entity_targeted
@@ -10388,6 +10786,7 @@ impl Game<'_> {
             )
         {
             self.loading_overlay_preview.set(None);
+            self.loading_overlay_preview_policy.set(None);
         }
         // Restore storage even when rendering fails (for example, a lost surface).
         self.hud_batch = hud;
@@ -10417,11 +10816,7 @@ impl Game<'_> {
     fn prepare_frame_hud(
         &mut self,
         size: [u32; 2],
-        reload: Option<(
-            horizon_client::level_loading::ReloadFrame,
-            mod_api::LoadingOverlayStyle,
-            LoadingOverlayLogo,
-        )>,
+        reload: Option<ReloadOverlayFrame>,
     ) -> HudBatch {
         let mut hud = std::mem::replace(&mut self.hud_batch, HudBatch::scratch([1, 1]));
         // A reload overlay draws this frame only, so neither reuse nor cache its batch.
@@ -10535,326 +10930,14 @@ impl Game<'_> {
         mut event: WindowEvent,
         origin: input_trace::InputOrigin,
     ) {
-        let pressed = match &event {
-            WindowEvent::KeyboardInput { event, .. } => {
-                event.state == ElementState::Pressed && !event.repeat
-            }
-            WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
-            _ => false,
-        };
-        if pressed && !self.pad.menu.synthetic {
-            self.pad_radial_cancel();
-        }
-        if let WindowEvent::Focused(false) = &event {
-            self.modifiers = winit::keyboard::ModifiersState::empty();
-            self.physical_keys.clear();
-            self.physical_buttons.clear();
-            self.raw_physical_buttons.clear();
-            self.drag_button = None;
-            if let Some(title) = &mut self.title {
-                title.release();
-            }
-        }
-        if let WindowEvent::ModifiersChanged(m) = &event {
-            self.update_modifiers(m.state());
-        }
-        if let WindowEvent::Focused(false) = &event {
-            self.update_modifiers(winit::keyboard::ModifiersState::empty());
-            self.debug_keys.reset();
-        }
-        // Pack drops on the resource-pack and Create New World screens.
-        if let WindowEvent::DroppedFile(path) = &event {
-            self.drop_pack_file(path);
-            if mod_api::__private::listened(mod_api::HookId::ScreenFilesDropped) {
-                self.pending_dropped_files.push(path.clone());
-            }
-        }
-        // GLFW never hands a field the keys an input method consumes: while a
-        // composition is open, and the Enter or Escape that ends it (winit on
-        // Windows still sends that one right after `Ime::Commit`).
-        if let WindowEvent::KeyboardInput {
-            event: key_event, ..
-        } = &event
-            && key_event.state == ElementState::Pressed
-            && self.text_field_focused()
-            && horizon_client::preedit::should_suppress_key()
+        self.observe_window_input(&event);
+        if self.window_shortcut_consumed(event_loop, &event)
+            || self.loading_consumes_window_event(&event)
         {
-            return;
-        }
-        // A character that comes with no key (Windows' Alt codes, `Alt` + digits on the numeric
-        // keypad: a `WM_CHAR` after the Alt is released) reaches winit as a key event with no
-        // physical key. GLFW's char callback types it in the focused text field (`charTyped`),
-        // and every screen's key handler here would drop it for want of a key code.
-        if let WindowEvent::KeyboardInput {
-            event: key_event, ..
-        } = &event
-            && key_event.state == ElementState::Pressed
-            && matches!(key_event.physical_key, PhysicalKey::Unidentified(_))
-            && let Some(text) = key_event.text.as_deref()
-        {
-            let text: String = text.chars().filter(|c| !c.is_control()).collect();
-            if let Some(editor) = self.active_editor_overlay() {
-                if self.types_text()
-                    && !text.is_empty()
-                    && let Some(text) = self.editor_text_pre(&text)
-                {
-                    self.editor_input(editor, None, Some(&text));
-                }
-                return;
-            }
-            if !text.is_empty() && self.text_field_focused() && self.types_text() {
-                self.screen_text_each(&text, |game, c| {
-                    // Err only says no box of the screen takes it.
-                    let _ = game.type_chars_into_screen(c);
-                });
-            }
-            return;
-        }
-        // Fullscreen is a window shortcut, before screens consume keyboard input.
-        // Not Alt or Super on their own: leaving the window isn't playing with the keyboard.
-        if let WindowEvent::KeyboardInput { event, .. } = &event
-            && event.state == ElementState::Pressed
-            && !event.repeat
-            && !matches!(
-                event.physical_key,
-                PhysicalKey::Code(
-                    KeyCode::AltLeft | KeyCode::AltRight | KeyCode::SuperLeft | KeyCode::SuperRight
-                )
-            )
-        {
-            self.pad.keyboard_took_over = true;
-        }
-        if let WindowEvent::KeyboardInput { event, .. } = &event
-            && event.state == ElementState::Pressed
-            && let PhysicalKey::Code(key) = event.physical_key
-            && horizon_client::keybinds::key_name(key)
-                == Some(self.settings.keys.get("key.fullscreen"))
-            && !(self.screen == Screen::Options && self.options_waiting_for_key())
-            // handleGlobalKeyPress returns early while the debug modifier is down: F3+F11 is a
-            // debug combination, not the window's fullscreen shortcut.
-            && !self.debug_keys.modifier_down
-        {
-            self.last_input = Instant::now();
-            if !event.repeat {
-                self.toggle_fullscreen();
-            }
-            return;
-        }
-        // A screenshot is a window shortcut too: vanilla takes it before a
-        // screen or a text box consumes the key (`handleGlobalKeyPress`), so
-        // it works with chat, a sign or a book open.
-        if let WindowEvent::KeyboardInput { event, .. } = &event
-            && event.state == ElementState::Pressed
-            && let PhysicalKey::Code(key) = event.physical_key
-        {
-            self.last_input = Instant::now();
-            if self.screenshot_shortcut(key, event.repeat) {
-                return;
-            }
-        }
-        // KeyboardHandler.keyPress: the debug keys come before the game's.
-        if let WindowEvent::KeyboardInput {
-            event: key_event, ..
-        } = &event
-            && let PhysicalKey::Code(key) = key_event.physical_key
-        {
-            use horizon_client::debug_keys::KeyAction;
-            let action = match (key_event.state, key_event.repeat) {
-                (ElementState::Released, _) => KeyAction::Release,
-                (_, false) => KeyAction::Press,
-                (_, true) => KeyAction::Repeat,
-            };
-            if self.debug_key(key, action) {
-                return;
-            }
-        }
-        // KeyboardHandler.keyPress: the narrator hotkey, on every screen and
-        // in game, before the screen takes the key.
-        if let WindowEvent::KeyboardInput { event, .. } = &event {
-            self.narrator_hotkey(event);
-        }
-        if matches!(
-            event,
-            WindowEvent::KeyboardInput { .. }
-                | WindowEvent::MouseInput { .. }
-                | WindowEvent::MouseWheel { .. }
-                | WindowEvent::CursorMoved { .. }
-        ) {
-            self.last_input = Instant::now();
-        }
-        // Android's touch screen: winit reports it as `Touch`, not as a mouse. A scripted run
-        // locks a person's input out (`window_handler::locks_out`), which does not name touch, so
-        // a touch there does not lift the AFK cap either.
-        if matches!(event, WindowEvent::Touch(_)) && !self.scripted_run() {
-            self.last_input = Instant::now();
-        }
-        if !self.pad_synthetic_input() && window_handler::should_reassert_pointer_capture(&event) {
-            self.reassert_pointer_capture();
-        }
-        // The real mouse takes the pointer back from the keyboard's focus. A pointer event that
-        // moved nothing isn't the mouse, and goes no further.
-        if self.key_focus_mouse(event_loop, &event) {
-            return;
-        }
-        // The screen's narration hears of the input before the screen takes
-        // it; the pointer events the keyboard's focus sends aren't the mouse.
-        if !self.key_focus_quiet() {
-            narrator::narrate_input(&mut self.narration, &event, self.cursor.input());
-        }
-        // MouseHandler.onButton: a mouse-bound global key (fullscreen,
-        // screenshot) is taken before the screen, the grab or any mapping
-        // sees the press, as the keyboard's are above. Vanilla sets its
-        // active button before that dispatch, so a taken press still drags.
-        // This sits above the loading and pending-save gates below for the
-        // same reason the keyboard globals sit above them: vanilla calls
-        // `handleGlobalKeyPress` from `onButton` whatever screen is up, so
-        // a mouse-bound global key fires there too. The one exception is an
-        // overlay: `onButton` only calls it when `overlay() == null`, so
-        // while the pack reload's `LoadingOverlay` is up a mouse-bound
-        // global key waits (the keyboard's still fire — `KeyboardHandler`
-        // has no such guard); the press is still tracked above, as vanilla
-        // sets its active button before that check.
-        if let WindowEvent::MouseInput { state, button, .. } = &event
-            && !self.pad_synthetic_input()
-        {
-            let pressed = *state == ElementState::Pressed;
-            if pressed {
-                self.track_drag_button(*button, true);
-                if !self.reload_overlay_shown() && self.global_mouse_press(*button) {
-                    return;
-                }
-            } else {
-                // Any release ends the drag, as vanilla clears its active
-                // button in `onButton` before the overlay guard — including
-                // a release a gate below drops before its own tracking runs.
-                self.track_drag_button(*button, false);
-            }
-            // `MouseHandler.onButton`'s `KeyMapping.set(mouseKey, pressed)`:
-            // a mouse-bound debug modifier is down while its button is held,
-            // on both edges and whatever gate below drops the press next
-            // (the keyboard's debug keys above already track theirs there),
-            // so `global_mouse_press` never reads a stale `modifier_down`
-            // for a press made while a gate was up. A taken global press
-            // returned above without registering, as before.
-            self.debug_keys.mouse_button(
-                &self.settings.keys,
-                &horizon_client::keybinds::mouse_name(*button),
-                pressed,
-            );
-        }
-        // FileFixerProgressScreen: Cancel is the only way out (`shouldCloseOnEsc`
-        // is false), so it takes the pointer and Escape does nothing.
-        if let Some(starting) = &self.integrated_starting
-            && starting.handle.upgrade().is_file_fixing()
-        {
-            let upgrade = starting.handle.upgrade();
-            match &event {
-                WindowEvent::CursorMoved { position, .. } => {
-                    if let Some(metrics) = self.pointer_metrics() {
-                        self.cursor = metrics.project(*position);
-                    }
-                }
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    button: MouseButton::Left,
-                    ..
-                } if !upgrade.is_canceled() => {
-                    let (w, h) = self.gui_size();
-                    let (x, y) = horizon_client::level_loading::file_fixer_cancel(w, h);
-                    if horizon_client::ui::hovered(self.cursor.input(), x, y, 200.0, 20.0) {
-                        self.audio.play_button_click();
-                        upgrade.set_canceled();
-                    }
-                }
-                _ => {}
-            }
-            if matches!(&event, WindowEvent::KeyboardInput { .. }) {
-                return;
-            }
-        }
-        let entering = self.pending_entry.is_some() && !self.graphics_api_shown();
-        if entering
-            && matches!(&event, WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape))
-        {
-            self.displace_pending_replay(mod_api::ReplayError::Unavailable);
-            self.pending_entry = None;
-            self.perf.cancel_world_opening();
-            return;
-        }
-        if (entering || self.integrated_starting.is_some())
-            && !matches!(
-                &event,
-                WindowEvent::CloseRequested
-                    | WindowEvent::Resized(_)
-                    | WindowEvent::RedrawRequested
-            )
-        {
-            return;
-        }
-        // The pack reload's progress overlay takes no input
-        // (`LoadingOverlay`): `spawn_pack_reload` released what was held.
-        // A mod that hid it in `reload_overlay` keeps input live instead.
-        // Movement mappings still reach `KeyMapping.set` while it is up.
-        if self.reload_overlay_shown()
-            && !matches!(
-                &event,
-                WindowEvent::CloseRequested
-                    | WindowEvent::Focused(_)
-                    | WindowEvent::Resized(_)
-                    | WindowEvent::RedrawRequested
-            )
-        {
-            if let WindowEvent::KeyboardInput { event, .. } = &event {
-                let _ = self.dispatch_window_key(event.physical_key, event.state, event.repeat);
-            }
             return;
         }
         if self.pending_save.is_some() {
-            match event {
-                WindowEvent::CloseRequested => {
-                    if !self.settings.quit_shortcuts
-                        && horizon_client::input::is_quit_shortcut_down(
-                            self.modifiers,
-                            &self.physical_keys,
-                        )
-                    {
-                        return;
-                    }
-                    self.cancel_export_on_quit();
-                    self.pending_save.as_mut().unwrap().quit = true;
-                    self.client_quit.set(ClientQuit::ShuttingDown);
-                }
-                WindowEvent::Focused(focused) => {
-                    self.focused = focused;
-                    if !focused {
-                        self.capture(false);
-                    }
-                }
-                WindowEvent::Resized(size) => {
-                    if let Some(r) = &mut self.renderer {
-                        r.resize(size.width, size.height);
-                    }
-                }
-                WindowEvent::RedrawRequested => {
-                    if let Some(timing) = &mut self.profile.perf.redraw {
-                        timing.skip("closing_save");
-                    }
-                    if let Err(error) = self.render_closing_save() {
-                        self.error = Some(error.into());
-                        self.exit_on_error(event_loop);
-                    } else {
-                        // The keyboard's and now the mouse's global keys sit
-                        // above this gate, so a screenshot accepted here is
-                        // read back on these frames; complete it as the
-                        // normal redraw does, or a quit would drop it before
-                        // `save_screenshot` ever starts its write.
-                        self.complete_screenshot_result();
-                    }
-                }
-                _ => {}
-            }
+            self.dispatch_closing_save_event(event_loop, event);
             return;
         }
         // ScreenEvent.KeyPressed.Pre: the open screen hears of the key before
@@ -11077,1159 +11160,21 @@ impl Game<'_> {
                     }
                     self.observe_fullscreen();
                 }
-                WindowEvent::Focused(focused) => {
-                    self.focused = focused;
-                    self.focus_lost = (!focused).then(Instant::now);
-                    if focused {
-                        self.regrab_on_refocus();
-                    } else {
-                        // A held pointer goes with the focus, wherever the
-                        // system keeps the grab: the window asks for it back
-                        // when the focus returns (`regrab_on_refocus`).
-                        let held = self.captured;
-                        if self.control.is_none() {
-                            self.keys.clear();
-                            // Latched sneak/sprint live in `toggles`, not in the
-                            // physical keys: put them back so a short alt-tab
-                            // (no pause screen) does not drop them. Only a mapping
-                            // whose toggle option is on is latched; a held one has
-                            // no state to keep, and an unfocused window never gets
-                            // its key release, so leaving it down would keep the
-                            // player sneaking or sprinting until the key is tapped.
-                            for (slot, needs_toggle) in [
-                                self.settings.toggle_crouch,
-                                self.settings.toggle_sprint,
-                                self.settings.toggle_attack,
-                                self.settings.toggle_use,
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                self.toggles.0[slot].set_down(false, needs_toggle);
-                            }
-                            self.sync_toggle(0);
-                            self.sync_toggle(1);
-                            self.left = false;
-                            self.right = false;
-                            self.capture(false);
-                        }
-                        self.regrab_on_refocus |= held;
-                    }
-                }
+
+                WindowEvent::Focused(focused) => self.update_window_focus(focused),
                 WindowEvent::CursorMoved { position, .. } => {
-                    if let Some(b) = self.pointer_metrics() {
-                        let previous = self.cursor;
-                        self.cursor = b.project(position);
-                        let editor_active = self.active_editor_overlay().is_some();
-                        match self.screen_mouse_dragged(previous, b) {
-                            native_hooks::ScreenMousePre::Canceled => return Ok(()),
-                            native_hooks::ScreenMousePre::Passed(post) => {
-                                if self.container_mouse_input_pre(&post) {
-                                    return Ok(());
-                                }
-                                self.screen_pointer_motion_drag(&post);
-                                mouse_post = Some(post);
-                            }
-                            native_hooks::ScreenMousePre::NotFired => {
-                                if self.screen_mouse_moved_canceled(previous, b) {
-                                    return Ok(());
-                                }
-                            }
-                        }
-                        if editor_active {
-                            return Ok(());
-                        }
-                        if self.dialog_open() {
-                            self.dialog_drag();
-                        }
-                        if self.screen == Screen::BlockEditor {
-                            self.block_editor_drag();
-                        }
-                        if self.screen == Screen::Advancements {
-                            self.advancements_drag();
-                        }
-                        if self.screen == Screen::Stats {
-                            self.stats_drag();
-                        }
-                        if self.screen == Screen::DebugOptions {
-                            self.debug_options_drag();
-                        }
-                        if self.screen == Screen::HudEditor {
-                            self.hud_editor_drag();
-                        }
-                        if self.screen == Screen::WorldOptions {
-                            self.world_options_drag();
-                        }
-                        if self.screen == Screen::Chat {
-                            self.chat_drag();
-                        }
-                        if self.screen == Screen::Creative {
-                            let mut batch = HudBatch::scratch(b.gui.size);
-                            batch.reset_with_gui_size(b.gui);
-                            let (_, oy) = Self::creative_origin(&batch);
-                            self.creative_screen
-                                .drag_scrollbar(self.cursor.input().1 - oy);
-                        }
-                        if self.screen == Screen::Inventory {
-                            self.station_drag();
-                            self.recipe_book_drag();
-                        }
-                        if matches!(self.screen, Screen::Inventory | Screen::Creative) {
-                            self.inventory_drag_move();
-                        }
-                        if self.title_input_active()
-                            && let Some(title) = &mut self.title
-                        {
-                            title.drag(self.cursor.input(), (b.width, b.height));
-                            title.drag_field(&self.gui.atlas, self.cursor.input().0);
-                        }
-                        if self.dragging && self.screen == Screen::Options {
-                            self.options_drag()?;
-                        }
-                    }
+                    self.dispatch_cursor_motion(position, &mut mouse_post)?
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    let (raw_x, raw_y) = match delta {
-                        MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
-                        MouseScrollDelta::PixelDelta(p) => (p.x / 30.0, p.y / 30.0),
-                    };
-                    // MouseHandler.onScroll: discrete scrolling and the wheel sensitivity.
-                    let discrete = self.settings.discrete_scroll;
-                    let wheel_sensitivity = f64::from(self.settings.mouse_wheel_sensitivity);
-                    let scaled = |v: f64| {
-                        (if discrete {
-                            horizon_client::mouse::java_signum(v)
-                        } else {
-                            v
-                        }) * wheel_sensitivity
-                    };
-                    let d = scaled(raw_y) as f32;
-                    // ScreenEvent.MouseScrolled.Pre: the open screen hears of
-                    // the wheel before anything scrolls, and a cancelled turn
-                    // scrolls nothing — no bundle, no list, slider or
-                    // scrollbar. The hotbar below reads the wheel only while
-                    // playing, which the gate excludes. A synthetic wheel
-                    // targets the screen hooks only on an editor overlay.
-                    if self.screen_mouse_hooks_input()
-                        && let Some(screen) = self.screen_view_now()
-                    {
-                        let mut canceled = false;
-                        self.native_screen_mouse_scrolled_pre(
-                            &screen,
-                            [scaled(raw_x), scaled(raw_y)],
-                            glfw_modifiers(self.modifiers),
-                            &mut canceled,
-                        );
-                        if canceled {
-                            return Ok(());
-                        }
-                        mouse_post = Some(native_hooks::ScreenMousePost::Scroll([
-                            scaled(raw_x),
-                            scaled(raw_y),
-                        ]));
-                    }
-                    if let Some(post) = &mouse_post
-                        && self.container_mouse_input_pre(post)
-                    {
-                        mouse_post = None;
-                        return Ok(());
-                    }
-                    // A prompt is vanilla's `Minecraft.screen`, the only one MouseHandler.onScroll
-                    // tells: the top one hears the wheel, as the click arms below pick it, and
-                    // nothing behind it does.
-                    if self.prompt_open() {
-                        if self.command_prompt.is_some() || self.link_prompt.is_some() {
-                        } else if self.code_of_conduct.is_some() {
-                            self.code_of_conduct_scroll(d);
-                        } else if self.server_packs.prompt.is_none() {
-                            self.dialog_scroll(d);
-                        }
-                        return Ok(());
-                    }
-                    if self.active_editor_overlay().is_some() {
-                        return Ok(());
-                    }
-                    let stick_scroll = self.pad_stick_scroll();
-                    let step_scroll = self.pad_step_scroll();
-                    if self.title_input_active()
-                        && self.screen != Screen::Win
-                        && let Some(title) = &mut self.title
-                    {
-                        let size = self
-                            .window
-                            .as_ref()
-                            .map(|w| w.inner_size())
-                            .unwrap_or_default();
-                        let batch = Self::gui_metrics(
-                            [size.width, size.height],
-                            self.settings.gui_scale_inputs(),
-                        );
-                        let gui = (batch.width, batch.height);
-                        if step_scroll {
-                            title.step_scroll(d, self.cursor.input(), gui);
-                        } else if stick_scroll {
-                            title.stick_scroll(d, self.cursor.input(), gui);
-                        } else {
-                            title.scroll_worlds(d, self.cursor.input(), gui);
-                        }
-                    }
-                    // MouseHandler.onScroll: the hotbar (or the spectator
-                    // menu) takes the wheel only when no screen is open; a
-                    // book, lectern, sign or prompt drawn over gameplay is one.
-                    if self.hotbar_takes_wheel() {
-                        let scroll =
-                            self.mouse
-                                .on_scroll(raw_x, raw_y, discrete, wheel_sensitivity);
-                        let (horizontal_steps, vertical_steps) =
-                            scroll.map_or((0, 0), |(_, steps)| steps);
-                        if self.hotbar_scroll_canceled(
-                            [scaled(raw_x), scaled(raw_y)],
-                            [horizontal_steps, vertical_steps],
-                        ) {
-                            return Ok(());
-                        }
-                        let Some((wheel, _)) = scroll else {
-                            return Ok(());
-                        };
-                        // MC-266429, off by default: on macOS with Shift held,
-                        // the wheel arrived horizontal and vanilla's negated
-                        // value runs the hotbar backwards.
-                        // The fix recomputes the wheel from the steps, replacing
-                        // `on_scroll`'s value.
-                        #[cfg(all(target_os = "macos", feature = "horizon-extras"))]
-                        let wheel = {
-                            let _ = wheel;
-                            macos_shift_hotbar_scroll::adjusted_wheel(
-                                horizontal_steps,
-                                vertical_steps,
-                                self.has_shift_down(),
-                                self.settings.extras.macos_shift_hotbar_scroll_fix,
-                            )
-                        };
-                        self.hotbar_wheel_step(wheel, vertical_steps);
-                    }
-                    if self.screen == Screen::Chat && d != 0.0 {
-                        self.chat_scroll(d);
-                    }
-                    if self.screen == Screen::Social && d != 0.0 {
-                        self.social_scroll(d);
-                    }
-                    if self.screen == Screen::CommandBlock && d != 0.0 {
-                        self.command_block_scroll(d);
-                    }
-                    if self.screen == Screen::Options && d != 0.0 {
-                        self.options_scroll(d)?;
-                    }
-                    // AbstractContainerScreen.mouseScrolled: a bundle under the
-                    // cursor takes the wheel before the screen's own scrolling.
-                    let bundle = bundles::takes_bundle_wheel(self.screen)
-                        && d != 0.0
-                        && self.bundle_scroll(scaled(raw_x), scaled(raw_y));
-                    if self.screen == Screen::Creative && d != 0.0 && !bundle {
-                        self.creative_screen.wheel(f64::from(d), &self.pack.names);
-                    }
-                    if self.screen == Screen::Inventory && d != 0.0 && !bundle {
-                        self.station_scroll(d);
-                    }
-                    if self.screen == Screen::Stats && d != 0.0 {
-                        self.stats_scroll(d);
-                    }
-                    if self.screen == Screen::WorldOptions && d != 0.0 {
-                        self.world_options_scroll(d);
-                    }
-                    if self.screen == Screen::ServerLinks && d != 0.0 {
-                        self.server_links_scroll(d);
-                    }
-                    if self.screen == Screen::DebugOptions && d != 0.0 {
-                        self.debug_options_scroll(d);
-                    }
-                    if self.screen == Screen::HudEditor && d != 0.0 {
-                        self.hud_editor_scroll(f64::from(d));
-                    }
-                    if self.screen == Screen::Advancements {
-                        self.advancements_scroll(scaled(raw_x) as f32, d);
-                    }
-                }
-                WindowEvent::MouseInput { state, button, .. } if self.command_prompt.is_some() => {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        self.command_prompt_click();
-                    }
-                }
-                WindowEvent::MouseInput { state, button, .. } if self.link_prompt.is_some() => {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        self.link_prompt_click();
-                    }
-                }
-                WindowEvent::MouseInput { state, button, .. } if self.code_of_conduct.is_some() => {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        self.code_of_conduct_click()?;
-                    }
-                }
-                WindowEvent::MouseInput { state, button, .. }
-                    if self.server_packs.prompt.is_some() =>
-                {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        self.pack_prompt_click()?;
-                    }
-                }
-                WindowEvent::MouseInput { state, button, .. } if self.dialog_open() => {
-                    if button == MouseButton::Left {
-                        if state == ElementState::Pressed {
-                            self.dialog_click()?;
-                        } else {
-                            self.dialog_release();
-                        }
-                    }
-                }
-                // ConnectScreen's Cancel, under the prompts and dialogs above.
-                WindowEvent::MouseInput { state, button, .. } if self.remote_loading() => {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        self.connect_screen_click()?;
-                    }
-                }
-                WindowEvent::MouseInput { .. } if self.screen == Screen::Win => {}
-                WindowEvent::MouseInput { state, button, .. } if self.screen == Screen::Options => {
-                    if self.options_waiting_for_key() && state == ElementState::Pressed {
-                        self.options_bind_mouse(button)?;
-                    } else if matches!(button, MouseButton::Left | MouseButton::Right) {
-                        self.options_mouse(
-                            state == ElementState::Pressed,
-                            button == MouseButton::Right,
-                        )?;
-                    }
-                }
-                WindowEvent::MouseInput {
-                    state: ElementState::Released,
-                    button: MouseButton::Left,
-                    ..
-                } if self.title_input_active() && self.screen != Screen::Options => {
-                    if let Some(title) = &mut self.title {
-                        let slider_released = title.release();
-                        title.release_field();
-                        if slider_released {
-                            self.audio.play_button_click();
-                        }
-                    }
-                }
-                WindowEvent::MouseInput {
-                    state,
-                    button: MouseButton::Left,
-                    ..
-                } if self.title_input_active() && state == ElementState::Pressed => {
-                    let size = self
-                        .renderer
-                        .as_ref()
-                        .map(|r| [r.config.width, r.config.height])
-                        .unwrap_or([1, 1]);
-                    let b = Self::gui_metrics(size, self.settings.gui_scale_inputs());
-                    let atlas = &self.gui.atlas;
-                    let shift = self.has_shift_down();
-                    let (action, sound) = self.title.as_mut().map_or((Action::None, false), |t| {
-                        let clicked = t.click(
-                            self.cursor.input().0,
-                            self.cursor.input().1,
-                            (b.width, b.height),
-                        );
-                        t.press_field(atlas, self.cursor.input(), (b.width, b.height), shift);
-                        let rules = t.press_rules(atlas, self.cursor.input(), (b.width, b.height));
-                        (clicked.0, clicked.1 || rules)
-                    });
-                    self.save_title_options();
-                    if sound {
-                        self.audio.play_button_click();
-                    }
-                    self.title_action(event_loop, action)?;
-                    self.reopen_data_packs(event_loop)?;
-                }
-                // AbstractSelectionList.mouseClicked: the world list takes a
-                // click of any button, so the middle one selects its row
-                // without joining (only the left click's play icon or its
-                // click on the selected row does that).
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    button: MouseButton::Middle,
-                    ..
-                } if self.title_input_active() && self.screen != Screen::Options => {
-                    let size = self
-                        .renderer
-                        .as_ref()
-                        .map(|r| [r.config.width, r.config.height])
-                        .unwrap_or([1, 1]);
-                    let b = Self::gui_metrics(size, self.settings.gui_scale_inputs());
-                    if let Some(title) = self.title.as_mut() {
-                        title.select_world_at(
-                            self.cursor.input().0,
-                            self.cursor.input().1,
-                            (b.width, b.height),
-                        );
-                    }
-                }
-                WindowEvent::MouseInput { .. } if self.title_input_active() => {}
-                WindowEvent::MouseInput { state, button, .. }
-                    if let Some(editor) = self.active_editor_overlay() =>
-                {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        let size = self
-                            .renderer
-                            .as_ref()
-                            .map(|r| [r.config.width, r.config.height])
-                            .unwrap_or([1, 1]);
-                        match editor {
-                            EditorOverlay::Book => self.book_click(size),
-                            EditorOverlay::Sign => self.sign_edit_click(size),
-                        }
-                    }
+                    self.dispatch_wheel_input(delta, &mut mouse_post)?
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
-                    let pressed = state == ElementState::Pressed;
-                    // A debug modifier on this button is let go whatever is open, so
-                    // a screen opened while it was held does not leave it down.
-                    if !pressed {
-                        let name = horizon_client::keybinds::mouse_name(button);
-                        self.debug_keys
-                            .mouse_button(&self.settings.keys, &name, false);
-                    }
-                    if self.replay_takes_click() {
-                        return Ok(());
-                    }
-                    if matches!(self.screen, Screen::Inventory | Screen::Creative)
-                        && let Some(key) = self
-                            .settings
-                            .keys
-                            .container_mouse_key(button, self.creative)
-                    {
-                        if pressed && self.carried.is_none() {
-                            self.inventory_hotkey(key);
-                        }
-                        // Neither edge of a bound button is an ordinary slot click.
-                        return Ok(());
-                    }
-                    if pressed
-                        && self.hud_editor_key_press(&horizon_client::keybinds::mouse_name(button))
-                    {
-                        return Ok(());
-                    }
-                    match self.screen {
-                        Screen::Playing => {
-                            if pressed && !self.captured {
-                                // `MouseHandler.onButton`: a press with no
-                                // screen open grabs the mouse.
-                                self.capture_vanilla_grab();
-                                return Ok(());
-                            }
-                            let input = horizon_client::keybinds::mouse_name(button);
-                            if self.key_mapping_canceled(Some(input.as_str()), pressed) {
-                                self.physical_buttons.remove(&button);
-                                return Ok(());
-                            }
-                            // MouseHandler.onButton: `KeyMapping.set(mouseKey, pressed)`
-                            // also holds a debug modifier bound to the button.
-                            if pressed {
-                                self.debug_keys
-                                    .mouse_button(&self.settings.keys, &input, true);
-                            }
-                            self.extras_mouse(button, pressed);
-                            if pressed
-                                && self.settings.keys.get("key.smoothCamera")
-                                    == horizon_client::keybinds::mouse_name(button)
-                            {
-                                self.smooth_camera_action();
-                            }
-                            // `key.fullbright` takes mouse buttons too (`bind_mouse`), and no
-                            // vanilla mapping translates it: its press is taken here as the key's
-                            // is. It is not swallowed: the mappings on this button still run below.
-                            if pressed {
-                                self.fullbright_key_press(&input);
-                            }
-                            // The Extras shader pack key on a button, likewise: it
-                            // toggles here, inside the captured path, without taking
-                            // the button's mappings below.
-                            if pressed {
-                                self.shader_pack_key_press(&input);
-                            }
-                            let source = if origin == input_trace::InputOrigin::Agent {
-                                Source::Agent
-                            } else {
-                                Source::Keyboard
-                            };
-                            for mapped in self.settings.keys.translate_mouse_all(button) {
-                                match mapped {
-                                    Err(b)
-                                        if !self.shared_default_acts(b, Some(input.as_str())) => {}
-                                    Err(b) => self.mouse_mapping(b, pressed, source)?,
-                                    Ok(k) => {
-                                        self.mapped_key(k, pressed, false, k, source)?;
-                                    }
-                                }
-                            }
-                        }
-                        Screen::Inventory | Screen::Creative
-                            if !matches!(button, MouseButton::Left | MouseButton::Right) =>
-                        {
-                            // AbstractContainerScreen: another button clicks
-                            // a slot only as the pick block key (its hotbar
-                            // keys were handled above).
-                            if self.settings.keys.get("key.pickItem")
-                                == horizon_client::keybinds::mouse_name(button)
-                            {
-                                if pressed {
-                                    self.inventory_pick_press();
-                                } else {
-                                    self.inventory_pick_release();
-                                }
-                                if let Some(key) = self.container {
-                                    self.container_changed(key);
-                                }
-                            }
-                        }
-                        Screen::Inventory if pressed => {
-                            self.inventory_press(button == MouseButton::Right);
-                            if let Some(key) = self.container {
-                                self.container_changed(key);
-                            }
-                        }
-                        Screen::Inventory => {
-                            self.inventory_mouse_release(button == MouseButton::Right);
-                            self.station_release();
-                            self.recipe_book_release();
-                        }
-                        Screen::Chat if pressed && button == MouseButton::Left => self.chat_click(),
-                        Screen::Chat if !pressed && button == MouseButton::Left => {
-                            self.chat_release()
-                        }
-                        Screen::Creative if pressed => {
-                            self.click_creative(button == MouseButton::Right);
-                        }
-                        Screen::Creative => {
-                            if button == MouseButton::Left {
-                                self.creative_screen.release();
-                            }
-                            self.inventory_mouse_release(button == MouseButton::Right);
-                        }
-                        Screen::Paused
-                            if pressed && button == MouseButton::Left && self.pause_menu =>
-                        {
-                            self.pause_click()?
-                        }
-                        Screen::WorldOptions if pressed && button == MouseButton::Left => {
-                            self.world_options_click()
-                        }
-                        Screen::ServerLinks if pressed && button == MouseButton::Left => {
-                            self.server_links_click()?
-                        }
-                        Screen::DebugOptions if pressed && button == MouseButton::Left => {
-                            self.debug_options_click()
-                        }
-                        Screen::DebugOptions if button == MouseButton::Left => {
-                            self.debug_options_release()
-                        }
-                        Screen::HudEditor
-                            if pressed
-                                && matches!(button, MouseButton::Left | MouseButton::Right) =>
-                        {
-                            self.hud_editor_press(button == MouseButton::Right)
-                        }
-                        Screen::HudEditor if button == MouseButton::Left => {
-                            self.hud_editor_release()
-                        }
-                        Screen::ConfirmLink if pressed && button == MouseButton::Left => {
-                            self.confirm_link_click()
-                        }
-                        Screen::DialogWarning if pressed && button == MouseButton::Left => {
-                            self.dialog_warning_click()?
-                        }
-                        Screen::DemoIntro if pressed && button == MouseButton::Left => {
-                            self.demo_intro_click()
-                        }
-                        Screen::WorldOptions if button == MouseButton::Left => {
-                            self.world_options_release()
-                        }
-                        Screen::Friends if pressed && button == MouseButton::Left => {
-                            self.friends_screen_click()
-                        }
-                        Screen::Social if pressed && button == MouseButton::Left => {
-                            self.social_click()
-                        }
-                        Screen::CommandBlock if pressed && button == MouseButton::Left => {
-                            self.command_block_click()
-                        }
-                        Screen::BlockEditor if pressed && button == MouseButton::Left => {
-                            self.block_editor_click()
-                        }
-                        Screen::BlockEditor if button == MouseButton::Left => {
-                            self.block_editor_release()
-                        }
-                        Screen::Dead if pressed && button == MouseButton::Left => {
-                            self.death_click()?
-                        }
-                        Screen::Advancements if button == MouseButton::Left => {
-                            let size = self
-                                .renderer
-                                .as_ref()
-                                .map_or([1, 1], |r| [r.config.width, r.config.height]);
-                            self.advancements_mouse(pressed, size);
-                        }
-                        Screen::Stats if pressed && button == MouseButton::Left => {
-                            let size = self
-                                .renderer
-                                .as_ref()
-                                .map_or([1, 1], |r| [r.config.width, r.config.height]);
-                            self.stats_click(size);
-                        }
-                        Screen::Stats if button == MouseButton::Left => self.stats_release(),
-                        Screen::GameModeSwitcher if !pressed => self.switcher_release(button),
-                        _ => {}
-                    }
-                }
-                // ConfirmScreen.keyPressed: Escape answers no, once its delay is over.
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen == Screen::Dead && self.ui.death_confirm.is_some() =>
-                {
-                    if event.state == ElementState::Pressed
-                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                        && self
-                            .ui
-                            .death_confirm
-                            .is_some_and(|t| t.elapsed().as_millis() >= 1000)
-                    {
-                        self.death_confirm_answer(false)?;
-                    }
-                }
-                // ConfirmScreen.keyPressed: Escape answers no.
-                WindowEvent::KeyboardInput { event, .. } if self.command_prompt.is_some() => {
-                    if event.state == ElementState::Pressed
-                        && let PhysicalKey::Code(key) = event.physical_key
-                    {
-                        self.command_prompt_key(key);
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. } if self.link_prompt.is_some() => {
-                    if event.state == ElementState::Pressed
-                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                    {
-                        self.answer_link_prompt(false);
-                    }
-                }
-                // CodeOfConductScreen.shouldCloseOnEsc is false: no key leaves the screen.
-                WindowEvent::KeyboardInput { .. } if self.code_of_conduct.is_some() => {}
-                WindowEvent::KeyboardInput { event, .. } if self.server_packs.prompt.is_some() => {
-                    if event.state == ElementState::Pressed
-                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                    {
-                        self.answer_pack_prompt(false)?;
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. } if self.dialog_open() => {
-                    let shortcut = self.edit_shortcut(&event);
-                    if event.state == ElementState::Pressed
-                        && let PhysicalKey::Code(key) = event.physical_key
-                    {
-                        self.dialog_key(key, shortcut, event.text.as_deref())?
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if let Some(editor) = self.active_editor_overlay() =>
-                {
-                    match editor {
-                        EditorOverlay::Book => self.book_key(&event),
-                        EditorOverlay::Sign => self.sign_edit_key(&event),
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen == Screen::Chat && self.title.is_none() =>
-                {
-                    if let PhysicalKey::Code(key) = event.physical_key {
-                        if event.state == ElementState::Pressed {
-                            self.keys.insert(key);
-                            self.chat_key(&event);
-                        } else {
-                            self.keys.remove(&key);
-                        }
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen == Screen::Creative
-                        && self.creative_screen.tab().search
-                        && !self.mod_browser_typing()
-                        && event.state == ElementState::Pressed
-                        && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
-                {
-                    if let PhysicalKey::Code(key) = event.physical_key
-                        && self.search_tab_hotbar_key(key)
-                    {
-                        // The hovered slot took the key, and its characters
-                        // go nowhere (`ignoreTextInput`).
-                        typed = None;
-                    } else if let Some(shortcut) = self.edit_shortcut(&event) {
-                        self.creative_search_shortcut(shortcut);
-                    } else if let PhysicalKey::Code(key) = event.physical_key {
-                        if !self.creative_search_key(key) {
-                            self.creative_search_edit(event.text.as_deref());
-                        }
-                    } else {
-                        self.creative_search_edit(event.text.as_deref());
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.recipe_search_focused()
-                        && event.state == ElementState::Pressed
-                        && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
-                {
-                    // The recipe book's search box takes every key but Escape.
-                    self.recipe_key(&event);
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.mod_browser_typing()
-                        && event.state == ElementState::Pressed
-                        && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
-                {
-                    // A mod's item panel's search box, as the recipe book's.
-                    self.mod_browser_key(&event);
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.station_typing()
-                        && event.state == ElementState::Pressed
-                        && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
-                {
-                    // The anvil rename box takes every key but Escape (AnvilScreen.keyPressed).
-                    if let Some(shortcut) = self.edit_shortcut(&event) {
-                        self.station_shortcut(shortcut);
-                    } else if let PhysicalKey::Code(key) = event.physical_key
-                        && self.station_key(key)
-                    {
-                    } else {
-                        let backspace = event.physical_key == PhysicalKey::Code(KeyCode::Backspace);
-                        self.station_text(event.text.as_deref(), backspace);
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen == Screen::WorldOptions
-                        && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
-                {
-                    self.world_options_key(&event)
-                }
-                WindowEvent::KeyboardInput { event, .. } if self.screen == Screen::Win => {
-                    self.win_key(&event)?
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen.takes_presses() && event.state == ElementState::Pressed =>
-                {
-                    self.screen_press(&event)
-                }
-                // Options consumes presses; releases still reach the bound
-                // gameplay mapping below, including sneak/sprint toggles.
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen == Screen::Options && event.state == ElementState::Pressed =>
-                {
-                    if let Some(shortcut) = self.edit_shortcut(&event)
-                        && self.options_shortcut(shortcut)
-                    {
-                        return Ok(());
-                    }
-                    if let PhysicalKey::Code(key) = event.physical_key {
-                        self.options_key(key, event.text.as_deref())?;
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen == Screen::Paused
-                        && event.state == ElementState::Pressed
-                        && self.pause_menu
-                        && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
-                {
-                    if let PhysicalKey::Code(key) = event.physical_key {
-                        self.native_panel_key_event(key, true, event.repeat);
-                    }
-                    if let PhysicalKey::Code(key) = event.physical_key {
-                        self.pause_key(key)?;
-                    }
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if self.screen == Screen::Dead && event.state == ElementState::Pressed =>
-                {
-                    if let PhysicalKey::Code(key) = event.physical_key {
-                        self.native_panel_key_event(key, true, event.repeat);
-                    }
-                    if let PhysicalKey::Code(key) = event.physical_key {
-                        self.death_key(key)?;
-                    }
+                    self.dispatch_screen_button(event_loop, state, button, origin)?
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
-                    let title_press =
-                        self.dispatch_window_key(event.physical_key, event.state, event.repeat)?;
-                    if title_press {
-                        if let Some(shortcut) = self.edit_shortcut(&event) {
-                            self.title_shortcut(shortcut);
-                            return Ok(());
-                        }
-                        self.dispatch_title_press(
-                            event_loop,
-                            event.physical_key,
-                            event.text.as_deref(),
-                        )?;
-                    }
+                    self.dispatch_screen_key(event_loop, event, &mut typed)?
                 }
-                WindowEvent::RedrawRequested => {
-                    if let Some(timing) = &mut self.profile.perf.redraw {
-                        timing.skip(if self.export.is_some() {
-                            "export"
-                        } else {
-                            "frame_error"
-                        });
-                    }
-                    horizon_client::spans::time("recover_device", || self.recover_device())?;
-                    self.observe_fullscreen();
-                    self.sync_ime();
-                    let now = Instant::now();
-                    let pointer =
-                        self.profile.perf.redraw.as_ref().map(|_| {
-                            (self.os_pointer_visible(), self.captured, self.pad_in_menu())
-                        });
-                    horizon_threads::work::tick_start();
-                    // The simulation delta: every pass advances `previous`, so ticking,
-                    // camera and animations see the whole wall time even when a pass
-                    // draws nothing. The counters below time presented frames instead
-                    // (`last_presented`, advanced only where a frame was drawn).
-                    let wall = now.duration_since(self.previous);
-                    self.previous = now;
-                    if self.export_held() {
-                        return Ok(());
-                    }
-                    let exporting = self.export.is_some();
-                    let step = match self.export_begin_frame() {
-                        Ok(step) => step,
-                        Err(error) => {
-                            self.abort_export(Some(error.to_string()));
-                            return Ok(());
-                        }
-                    };
-                    let elapsed = self
-                        .export
-                        .as_ref()
-                        .map_or(wall, export::Session::frame_elapsed);
-                    let advance_frame = !exporting || step.is_some();
-                    if advance_frame {
-                        self.frame_ticks = elapsed.as_secs_f32() * 20.0;
-                        self.upload_pace.frame(elapsed);
-                        // Arrow-key camera controls belong to gameplay; chat and
-                        // other screens use the same keys for their own navigation.
-                        if self.screen == Screen::Playing
-                            && self.title.is_none()
-                            && self.sign_edit.is_none()
-                            && self.book.is_none()
-                            && !self.dialog_open()
-                        {
-                            let turn = |k| f32::from(u8::from(self.keys.raw(&k)));
-                            let secs = elapsed.as_secs_f32().min(0.1);
-                            let yaw = (turn(KeyCode::ArrowRight) - turn(KeyCode::ArrowLeft)) * 90.0;
-                            let pitch = (turn(KeyCode::ArrowDown) - turn(KeyCode::ArrowUp)) * 90.0;
-                            if yaw != 0.0 || pitch != 0.0 {
-                                // 90 degrees a second, as `Entity.turn` degrees.
-                                self.turn_player(
-                                    f64::from(yaw * secs / 0.15),
-                                    f64::from(pitch * secs / 0.15),
-                                );
-                            }
-                        }
-                    }
-                    if self.title.is_none() {
-                        horizon_client::spans::time("update_world", || self.update_world());
-                        horizon_client::spans::time("spawn_player", || self.spawn_player())?;
-                    }
-                    let updated = Instant::now();
-                    self.track_toggle_screens();
-                    self.heal_hold_latches();
-                    horizon_hooks::engine::published(self.is_published());
-                    self.report_activity();
-                    // A queued world request also runs on a frame with no ticks.
-                    if !exporting {
-                        let target = self.tick_target_millis();
-                        let steps = self.clock.advance(elapsed, target);
-                        self.drain_native_world_request()?;
-                        self.client_tick_steps(steps, Some(event_loop))?;
-                    } else {
-                        let result = (|| {
-                            if let Some(step) = &step {
-                                self.export_tick_frame(step, event_loop)?;
-                            }
-                            self.export_progress_frame(event_loop)
-                        })();
-                        match result {
-                            Ok(true) => {}
-                            Ok(false) => return Ok(()),
-                            Err(error) => {
-                                self.abort_export(Some(error.to_string()));
-                                return Ok(());
-                            }
-                        }
-                    }
-                    if !exporting {
-                        self.extras_frame(elapsed);
-                    }
-                    let completed_live_frame = self.take_live_frame_update();
-                    if advance_frame || completed_live_frame {
-                        self.reconnect_when_due()?;
-                        self.apply_mouse_look();
-                        self.input_look(elapsed.as_secs_f32());
-                        self.advance_control_camera_path();
-                        self.advance_flight();
-                        self.tick_world_icon();
-                    }
-                    let ticked = Instant::now();
-                    let context = (!exporting).then(|| self.frame_context());
-                    let framerate_limit = if let Some(context) = context {
-                        self.framerate_limit_and_cap(context)
-                    } else {
-                        options::FrameLimit::UNLIMITED
-                    };
-                    self.framerate_limit_answer = Some(framerate_limit);
-                    let rendered = if exporting {
-                        self.shader_overlay_frame = false;
-                        self.export.is_some() && self.export_draw()
-                    } else if self.skips_render(framerate_limit.value) {
-                        if let Some(timing) = &mut self.profile.perf.redraw {
-                            timing.skip("mod_frame_limit");
-                        }
-                        self.slowdown.mod_skipped();
-                        false
-                    } else {
-                        let drawn = self.render_and_flip(elapsed)?;
-                        if !drawn && let Some(timing) = &mut self.profile.perf.redraw {
-                            timing.skip(match &self.renderer {
-                                None => "no_renderer",
-                                Some(r) if r.device_lost() => "device_lost",
-                                Some(r) => r.not_drawn().map_or("no_draw", |why| why.as_str()),
-                            });
-                        }
-                        drawn
-                    };
-                    // Even when the world pass was skipped, finish the player's
-                    // edits before the next update hands them to the workers.
-                    if !self.world.immediate_sections.is_empty() {
-                        self.flush_immediate_meshes(None);
-                    }
-                    if !exporting || rendered {
-                        self.native_frame_end()?;
-                    }
-                    // Time since the last presented frame, for the counters timed below:
-                    // a pass that presented nothing (`rendered == false`) leaves the
-                    // clock alone, so short swapchain refusals fold into the next shown
-                    // frame instead of resetting its interval. After a `Suspended` or
-                    // `Occluded` refusal (minimized or covered window), `on_presented`
-                    // reports `None` for the first restored frame, so the whole gap is
-                    // never recorded as one huge frame time; exported frames keep their
-                    // synthetic step.
-                    let presented_elapsed = if rendered {
-                        self.last_presented
-                            .on_presented(now, exporting.then_some(elapsed))
-                    } else {
-                        let refused = self.renderer.as_ref().and_then(|r| r.not_drawn());
-                        self.last_presented.on_skipped(refused);
-                        None
-                    };
-                    if rendered
-                        && let Some((visible, grabbed, menu)) = pointer
-                        && let Some(timing) = &mut self.profile.perf.redraw
-                    {
-                        timing.presented(
-                            now,
-                            visible,
-                            grabbed,
-                            menu,
-                            !exporting && presented_elapsed.is_some(),
-                        );
-                    }
-                    // The frame's spans, taken every frame they are recorded so they never
-                    // pile up: the slow-frame line's.
-                    let frame_spans = if horizon_client::spans::recording_here() {
-                        horizon_client::spans::take_raw()
-                    } else {
-                        Vec::new()
-                    };
-                    // The profiler's pie chart (F3+1) collects the frame from the same spans.
-                    self.debug_charts
-                        .profiler
-                        .frame(self.debug, now.elapsed(), &frame_spans);
-                    let mut perf_times = None;
-                    let (settled, playing) = frame_autotune::frame_activity(
-                        context,
-                        self.screen,
-                        || self.streaming.terrain_loading(),
-                        self.screen_over_playing()
-                            || self.remote_screen_up()
-                            || self.integrated_starting.is_some()
-                            || self.pending_entry.is_some()
-                            || self.pack_reload.is_some(),
-                    );
-                    let refresh = self.renderer.as_ref().filter(|_| playing).and_then(|r| {
-                        frame_autotune::synced_refresh(r.config.present_mode, || {
-                            self.debug_refresh_rate()
-                        })
-                    });
-                    if let Some(r) = self.renderer.as_mut() {
-                        let cpu = now.elapsed().saturating_sub(r.last_wait);
-                        horizon_threads::work::tick_end(cpu.as_nanos() as u64);
-                        if rendered {
-                            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
-                            perf_times = Some((ms(cpu), r.gpu_times.last().copied()));
-                            if let Some(presented) = presented_elapsed {
-                                self.frame_graph.record(
-                                    ms(presented),
-                                    ms(cpu),
-                                    r.gpu_times.last().copied(),
-                                    ms(r.last_wait),
-                                );
-                            }
-                            if !exporting && let Some(presented) = presented_elapsed {
-                                frame_autotune::observe(
-                                    &self.settings.horizon,
-                                    settled,
-                                    (&mut self.gpu_culling_auto, &mut self.dynamic_resolution),
-                                    &mut self.frame_graph,
-                                    r,
-                                    (ms(cpu), ms(presented)),
-                                );
-                            }
-                            if self.title.is_some() {
-                                self.slowdown.leave_world();
-                            }
-                            self.slowdown.frame(
-                                (
-                                    &self.settings.horizon,
-                                    self.settings.render_distance,
-                                    self.dim.id(),
-                                    self.settings.vsync,
-                                ),
-                                r,
-                                &self.gpu_culling_auto,
-                                framerate_limit,
-                                refresh,
-                                presented_elapsed
-                                    .filter(|_| playing)
-                                    .map(|presented| (ms(cpu), ms(presented))),
-                            );
-                            // The frame's CPU, phase and block-entity series align with its
-                            // frame time below, so they are recorded with it — all skipped
-                            // together for the first frame after a Suspended/Occluded gap.
-                            if presented_elapsed.is_some() {
-                                self.frame_stats.record_cpu(ms(cpu));
-                                let render = r.last_encode;
-                                self.frame_stats.record_phases([
-                                    ms(updated - now),
-                                    ms(ticked - updated),
-                                    ms(ticked.elapsed().saturating_sub(r.last_wait + render)),
-                                    ms(render),
-                                ]);
-                                self.frame_stats
-                                    .record_block_entities(r.static_block_entity_frame_stats());
-                            }
-                        }
-                        self.frame_stats.record_gpu(&r.gpu_times);
-                        // An export's interval is the video's step, not the time the frame took.
-                        self.gpu_utilization
-                            .frame(&r.gpu_times, presented_elapsed.filter(|_| !exporting));
-                        r.gpu_times.clear();
-                    }
-                    if !exporting {
-                        self.limit_frame(framerate_limit.value);
-                    }
-                    self.update_pause_state();
-                    self.service_integrated_lod_eviction();
-                    if let Some(server) = &self.integrated {
-                        server.set_paused(self.pause);
-                        server.set_distances(
-                            self.settings.render_distance,
-                            self.settings.simulation_distance,
-                            self.settings.entity_distance,
-                        );
-                        self.apply_pvp_legacy_rules();
-                    }
-                    self.clock.end_frame(self.pause);
-                    self.poll_panorama();
-                    self.complete_screenshot_result();
-                    if let Some(result) =
-                        self.renderer.as_mut().and_then(|r| r.capture_result.take())
-                        && let Some(reply) = self.pending_render_capture.take()
-                    {
-                        let value = result.unwrap_or_else(|e| serde_json::json!({ "error": e }));
-                        let _ = reply.send(value.to_string());
-                    }
-                    if rendered {
-                        if let Some(presented) = presented_elapsed {
-                            self.frame_stats.record(presented.as_secs_f32() * 1000.0);
-                            if let Some((cpu, gpu)) = perf_times {
-                                self.record_perf_frame(
-                                    presented.as_secs_f32() * 1000.0,
-                                    cpu,
-                                    gpu,
-                                    &frame_spans,
-                                );
-                            }
-                        }
-                        if horizon_threads::alloc_count::ON {
-                            self.record_frame_allocs();
-                        }
-                        if let Some(presented) = presented_elapsed {
-                            self.debug_charts
-                                .frame_times
-                                .log(presented.as_nanos() as i64);
-                        }
-                        if self.frames == 0 {
-                            // The launcher times Play to this line (launcher/src/perf.rs).
-                            log::info!(
-                                "Horizon: first frame after {} ms",
-                                self.started.elapsed().as_millis()
-                            );
-                        }
-                        if self.title.is_some() {
-                            self.perf.title_shown();
-                        }
-                        if self.title.is_none()
-                            && self.screen == Screen::Playing
-                            && self.player.is_some()
-                            && !self.shader_overlay_frame
-                        {
-                            if let Some(presented) = presented_elapsed {
-                                self.perf
-                                    .frame(presented.as_secs_f32() * 1000.0, &frame_spans);
-                            }
-                            if startup::filling() {
-                                let mut fill: Vec<(&'static str, usize)> =
-                                    self.streaming.stages().to_vec();
-                                fill.push(("resident", self.world.chunks.len()));
-                                fill.push(("uploads", self.pending_uploads.len()));
-                                fill.push(("backlog", self.remote_backlog()));
-                                startup::counters("world.fill", &fill);
-                            }
-                            if startup::on() {
-                                startup::view_filled(
-                                    self.world.chunks.len(),
-                                    self.streaming.pending()
-                                        + self.pending_uploads.len()
-                                        + self.remote_backlog(),
-                                    self.streaming.radius.max(0) as u32,
-                                );
-                            }
-                            self.world_frames += 1;
-                        }
-                        self.frames += 1;
-                        self.fps_frames += 1;
-                        horizon_client::crash::debug_crash_tick();
-                        if self.fps_at.elapsed() >= Duration::from_secs(1) {
-                            self.fps = self.fps_frames as f32 / self.fps_at.elapsed().as_secs_f32();
-                            self.fps_frames = 0;
-                            self.fps_at = Instant::now();
-                        }
-                        if self.options.frames.is_some_and(|f| self.frames >= f)
-                            || self
-                                .options
-                                .world_frames
-                                .is_some_and(|f| self.world_frames >= f)
-                        {
-                            self.client_quit.set(ClientQuit::ShuttingDown);
-                            event_loop.exit();
-                        }
-                    }
-                }
+                WindowEvent::RedrawRequested => self.redraw_window(event_loop)?,
                 _ => {}
             }
 
@@ -12251,6 +11196,1505 @@ impl Game<'_> {
             }
             self.error = Some(e.into());
             self.exit_on_error(event_loop);
+        }
+    }
+
+    fn observe_window_input(&mut self, event: &WindowEvent) {
+        // What is typed, clicked or scrolled in the open chat shows on the next frame. Plain mouse
+        // movement waits for the next rebuild: a 1000 Hz mouse would otherwise rebuild every frame.
+        if self.screen == Screen::Chat
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::ModifiersChanged(_)
+                    | WindowEvent::Ime(_)
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::Touch(_)
+            )
+        {
+            self.hud_throttle.invalidate();
+        }
+        let pressed = match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                event.state == ElementState::Pressed && !event.repeat
+            }
+            WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+            _ => false,
+        };
+        if pressed && !self.pad.menu.synthetic {
+            self.pad_radial_cancel();
+        }
+        if let WindowEvent::Focused(false) = event {
+            self.modifiers = winit::keyboard::ModifiersState::empty();
+            self.physical_keys.clear();
+            self.physical_buttons.clear();
+            self.raw_physical_buttons.clear();
+            self.drag_button = None;
+            if let Some(title) = &mut self.title {
+                title.release();
+            }
+        }
+        if let WindowEvent::ModifiersChanged(m) = event {
+            self.update_modifiers(m.state());
+        }
+        if let WindowEvent::Focused(false) = event {
+            self.update_modifiers(winit::keyboard::ModifiersState::empty());
+            self.debug_keys.reset();
+        }
+        // Pack drops on the resource-pack and Create New World screens.
+        if let WindowEvent::DroppedFile(path) = event {
+            self.drop_pack_file(path);
+            if mod_api::__private::listened(mod_api::HookId::ScreenFilesDropped) {
+                self.pending_dropped_files.push(path.clone());
+            }
+        }
+    }
+
+    fn window_shortcut_consumed(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        event: &WindowEvent,
+    ) -> bool {
+        // GLFW never hands a field the keys an input method consumes: while a
+        // composition is open, and the Enter or Escape that ends it (winit on
+        // Windows still sends that one right after `Ime::Commit`).
+        if let WindowEvent::KeyboardInput {
+            event: key_event, ..
+        } = event
+            && key_event.state == ElementState::Pressed
+            && self.text_field_focused()
+            && horizon_client::preedit::should_suppress_key()
+        {
+            return true;
+        }
+        // A character that comes with no key (Windows' Alt codes, `Alt` + digits on the numeric
+        // keypad: a `WM_CHAR` after the Alt is released) reaches winit as a key event with no
+        // physical key. GLFW's char callback types it in the focused text field (`charTyped`),
+        // and every screen's key handler here would drop it for want of a key code.
+        if let WindowEvent::KeyboardInput {
+            event: key_event, ..
+        } = event
+            && key_event.state == ElementState::Pressed
+            && matches!(key_event.physical_key, PhysicalKey::Unidentified(_))
+            && let Some(text) = key_event.text.as_deref()
+        {
+            let text: String = text.chars().filter(|c| !c.is_control()).collect();
+            if let Some(editor) = self.active_editor_overlay() {
+                if self.types_text()
+                    && !text.is_empty()
+                    && let Some(text) = self.editor_text_pre(&text)
+                {
+                    self.editor_input(editor, None, Some(&text));
+                }
+                return true;
+            }
+            if !text.is_empty() && self.text_field_focused() && self.types_text() {
+                self.screen_text_each(&text, |game, c| {
+                    // Err only says no box of the screen takes it.
+                    let _ = game.type_chars_into_screen(c);
+                });
+            }
+            return true;
+        }
+        // Fullscreen is a window shortcut, before screens consume keyboard input.
+        // Not Alt or Super on their own: leaving the window isn't playing with the keyboard.
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state == ElementState::Pressed
+            && !event.repeat
+            && !matches!(
+                event.physical_key,
+                PhysicalKey::Code(
+                    KeyCode::AltLeft | KeyCode::AltRight | KeyCode::SuperLeft | KeyCode::SuperRight
+                )
+            )
+        {
+            self.pad.keyboard_took_over = true;
+        }
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state == ElementState::Pressed
+            && let PhysicalKey::Code(key) = event.physical_key
+            && horizon_client::keybinds::key_name(key)
+                == Some(self.settings.keys.get("key.fullscreen"))
+            && !(self.screen == Screen::Options && self.options_waiting_for_key())
+            // handleGlobalKeyPress returns early while the debug modifier is down: F3+F11 is a
+            // debug combination, not the window's fullscreen shortcut.
+            && !self.debug_keys.modifier_down
+        {
+            self.last_input = Instant::now();
+            if !event.repeat {
+                self.toggle_fullscreen();
+            }
+            return true;
+        }
+        // A screenshot is a window shortcut too: vanilla takes it before a
+        // screen or a text box consumes the key (`handleGlobalKeyPress`), so
+        // it works with chat, a sign or a book open.
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state == ElementState::Pressed
+            && let PhysicalKey::Code(key) = event.physical_key
+        {
+            self.last_input = Instant::now();
+            if self.screenshot_shortcut(key, event.repeat) {
+                return true;
+            }
+        }
+        // KeyboardHandler.keyPress: the debug keys come before the game's.
+        if let WindowEvent::KeyboardInput {
+            event: key_event, ..
+        } = event
+            && let PhysicalKey::Code(key) = key_event.physical_key
+        {
+            use horizon_client::debug_keys::KeyAction;
+            let action = match (key_event.state, key_event.repeat) {
+                (ElementState::Released, _) => KeyAction::Release,
+                (_, false) => KeyAction::Press,
+                (_, true) => KeyAction::Repeat,
+            };
+            if self.debug_key(key, action) {
+                return true;
+            }
+        }
+        // KeyboardHandler.keyPress: the narrator hotkey, on every screen and
+        // in game, before the screen takes the key.
+        if let WindowEvent::KeyboardInput { event, .. } = event {
+            self.narrator_hotkey(event);
+        }
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+        ) {
+            self.last_input = Instant::now();
+        }
+        // Android's touch screen: winit reports it as `Touch`, not as a mouse. A scripted run
+        // locks a person's input out (`window_handler::locks_out`), which does not name touch, so
+        // a touch there does not lift the AFK cap either.
+        if matches!(event, WindowEvent::Touch(_)) && !self.scripted_run() {
+            self.last_input = Instant::now();
+        }
+        if !self.pad_synthetic_input() && window_handler::should_reassert_pointer_capture(event) {
+            self.reassert_pointer_capture();
+        }
+        // The real mouse takes the pointer back from the keyboard's focus. A pointer event that
+        // moved nothing isn't the mouse, and goes no further.
+        if self.key_focus_mouse(event_loop, event) {
+            return true;
+        }
+        // The screen's narration hears of the input before the screen takes
+        // it; the pointer events the keyboard's focus sends aren't the mouse.
+        if !self.key_focus_quiet() {
+            narrator::narrate_input(&mut self.narration, event, self.cursor.input());
+        }
+        // MouseHandler.onButton: a mouse-bound global key (fullscreen,
+        // screenshot) is taken before the screen, the grab or any mapping
+        // sees the press, as the keyboard's are above. Vanilla sets its
+        // active button before that dispatch, so a taken press still drags.
+        // This sits above the loading and pending-save gates below for the
+        // same reason the keyboard globals sit above them: vanilla calls
+        // `handleGlobalKeyPress` from `onButton` whatever screen is up, so
+        // a mouse-bound global key fires there too. The one exception is an
+        // overlay: `onButton` only calls it when `overlay() == null`, so
+        // while the pack reload's `LoadingOverlay` is up a mouse-bound
+        // global key waits (the keyboard's still fire — `KeyboardHandler`
+        // has no such guard); the press is still tracked above, as vanilla
+        // sets its active button before that check.
+        if let WindowEvent::MouseInput { state, button, .. } = event
+            && !self.pad_synthetic_input()
+        {
+            let pressed = *state == ElementState::Pressed;
+            if pressed {
+                self.track_drag_button(*button, true);
+                if !self.reload_overlay_shown() && self.global_mouse_press(*button) {
+                    return true;
+                }
+            } else {
+                // Any release ends the drag, as vanilla clears its active
+                // button in `onButton` before the overlay guard — including
+                // a release a gate below drops before its own tracking runs.
+                self.track_drag_button(*button, false);
+            }
+            // `MouseHandler.onButton`'s `KeyMapping.set(mouseKey, pressed)`:
+            // a mouse-bound debug modifier is down while its button is held,
+            // on both edges and whatever gate below drops the press next
+            // (the keyboard's debug keys above already track theirs there),
+            // so `global_mouse_press` never reads a stale `modifier_down`
+            // for a press made while a gate was up. A taken global press
+            // returned above without registering, as before.
+            self.debug_keys.mouse_button(
+                &self.settings.keys,
+                &horizon_client::keybinds::mouse_name(*button),
+                pressed,
+            );
+        }
+        false
+    }
+
+    fn loading_consumes_window_event(&mut self, event: &WindowEvent) -> bool {
+        // FileFixerProgressScreen: Cancel is the only way out (`shouldCloseOnEsc`
+        // is false), so it takes the pointer and Escape does nothing.
+        if let Some(starting) = &self.integrated_starting
+            && starting.handle.upgrade().is_file_fixing()
+        {
+            let upgrade = starting.handle.upgrade();
+            match event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    if let Some(metrics) = self.pointer_metrics() {
+                        self.cursor = metrics.project(*position);
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } if !upgrade.is_canceled() => {
+                    let (w, h) = self.gui_size();
+                    let (x, y) = horizon_client::level_loading::file_fixer_cancel(w, h);
+                    if horizon_client::ui::hovered(self.cursor.input(), x, y, 200.0, 20.0) {
+                        self.audio.play_button_click();
+                        upgrade.set_canceled();
+                    }
+                }
+                _ => {}
+            }
+            if matches!(event, WindowEvent::KeyboardInput { .. }) {
+                return true;
+            }
+        }
+        let entering = self.pending_entry.is_some() && !self.graphics_api_shown();
+        if entering
+            && matches!(event, WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape))
+        {
+            self.displace_pending_replay(mod_api::ReplayError::Unavailable);
+            self.pending_entry = None;
+            self.perf.cancel_world_opening();
+            return true;
+        }
+        if (entering || self.integrated_starting.is_some())
+            && !matches!(
+                event,
+                WindowEvent::CloseRequested
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::RedrawRequested
+            )
+        {
+            return true;
+        }
+        // The pack reload's progress overlay takes no input
+        // (`LoadingOverlay`): `spawn_pack_reload` released what was held.
+        // A mod that hid it in `reload_overlay` keeps input live instead.
+        // Movement mappings still reach `KeyMapping.set` while it is up.
+        if self.reload_overlay_shown()
+            && !matches!(
+                event,
+                WindowEvent::CloseRequested
+                    | WindowEvent::Focused(_)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::RedrawRequested
+            )
+        {
+            if let WindowEvent::KeyboardInput { event, .. } = event {
+                let _ = self.dispatch_window_key(event.physical_key, event.state, event.repeat);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn dispatch_closing_save_event(&mut self, event_loop: &dyn EventLoopCtl, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                if !self.settings.quit_shortcuts
+                    && horizon_client::input::is_quit_shortcut_down(
+                        self.modifiers,
+                        &self.physical_keys,
+                    )
+                {
+                    return;
+                }
+                self.cancel_export_on_quit();
+                self.pending_save.as_mut().unwrap().quit = true;
+                self.client_quit.set(ClientQuit::ShuttingDown);
+            }
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                if !focused {
+                    self.capture(false);
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(r) = &mut self.renderer {
+                    r.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Some(timing) = &mut self.profile.perf.redraw {
+                    timing.skip("closing_save");
+                }
+                if let Err(error) = self.render_closing_save() {
+                    self.error = Some(error.into());
+                    self.exit_on_error(event_loop);
+                } else {
+                    // The keyboard's and now the mouse's global keys sit
+                    // above this gate, so a screenshot accepted here is
+                    // read back on these frames; complete it as the
+                    // normal redraw does, or a quit would drop it before
+                    // `save_screenshot` ever starts its write.
+                    self.complete_screenshot_result();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn update_window_focus(&mut self, focused: bool) {
+        self.focused = focused;
+        self.focus_lost = (!focused).then(Instant::now);
+        if focused {
+            self.regrab_on_refocus();
+        } else {
+            // A held pointer goes with the focus, wherever the
+            // system keeps the grab: the window asks for it back
+            // when the focus returns (`regrab_on_refocus`).
+            let held = self.captured;
+            if self.control.is_none() {
+                self.keys.clear();
+                // Latched sneak/sprint live in `toggles`, not in the
+                // physical keys: put them back so a short alt-tab
+                // (no pause screen) does not drop them. Only a mapping
+                // whose toggle option is on is latched; a held one has
+                // no state to keep, and an unfocused window never gets
+                // its key release, so leaving it down would keep the
+                // player sneaking or sprinting until the key is tapped.
+                for (slot, needs_toggle) in [
+                    self.settings.toggle_crouch,
+                    self.settings.toggle_sprint,
+                    self.settings.toggle_attack,
+                    self.settings.toggle_use,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    self.toggles.0[slot].set_down(false, needs_toggle);
+                }
+                self.sync_toggle(0);
+                self.sync_toggle(1);
+                self.left = false;
+                self.right = false;
+                self.capture(false);
+            }
+            self.regrab_on_refocus |= held;
+        }
+    }
+
+    fn dispatch_cursor_motion(
+        &mut self,
+        position: winit::dpi::PhysicalPosition<f64>,
+        mouse_post: &mut Option<native_hooks::ScreenMousePost>,
+    ) -> Result<()> {
+        if let Some(b) = self.pointer_metrics() {
+            let previous = self.cursor;
+            self.cursor = b.project(position);
+            let editor_active = self.active_editor_overlay().is_some();
+            match self.screen_mouse_dragged(previous, b) {
+                native_hooks::ScreenMousePre::Canceled => return Ok(()),
+                native_hooks::ScreenMousePre::Passed(post) => {
+                    if self.container_mouse_input_pre(&post) {
+                        return Ok(());
+                    }
+                    self.screen_pointer_motion_drag(&post);
+                    *mouse_post = Some(post);
+                }
+                native_hooks::ScreenMousePre::NotFired => {
+                    if self.screen_mouse_moved_canceled(previous, b) {
+                        return Ok(());
+                    }
+                }
+            }
+            if editor_active {
+                return Ok(());
+            }
+            if self.dialog_open() {
+                self.dialog_drag();
+            }
+            if self.screen == Screen::BlockEditor {
+                self.block_editor_drag();
+            }
+            if self.screen == Screen::Advancements {
+                self.advancements_drag();
+            }
+            if self.screen == Screen::Stats {
+                self.stats_drag();
+            }
+            if self.screen == Screen::DebugOptions {
+                self.debug_options_drag();
+            }
+            if self.screen == Screen::HudEditor {
+                self.hud_editor_drag();
+            }
+            if self.screen == Screen::WorldOptions {
+                self.world_options_drag();
+            }
+            if self.screen == Screen::Chat {
+                self.chat_drag();
+            }
+            if self.screen == Screen::Creative {
+                let mut batch = HudBatch::scratch(b.gui.size);
+                batch.reset_with_gui_size(b.gui);
+                let (_, oy) = Self::creative_origin(&batch);
+                self.creative_screen
+                    .drag_scrollbar(self.cursor.input().1 - oy);
+            }
+            if self.screen == Screen::Inventory {
+                self.station_drag();
+                self.recipe_book_drag();
+            }
+            if matches!(self.screen, Screen::Inventory | Screen::Creative) {
+                self.inventory_drag_move();
+            }
+            if self.title_input_active()
+                && let Some(title) = &mut self.title
+            {
+                title.drag(self.cursor.input(), (b.width, b.height));
+                title.drag_field(&self.gui.atlas, self.cursor.input().0);
+            }
+            if self.dragging && self.screen == Screen::Options {
+                self.options_drag()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn dispatch_wheel_input(
+        &mut self,
+        delta: MouseScrollDelta,
+        mouse_post: &mut Option<native_hooks::ScreenMousePost>,
+    ) -> Result<()> {
+        let (raw_x, raw_y) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
+            MouseScrollDelta::PixelDelta(p) => (p.x / 30.0, p.y / 30.0),
+        };
+        // MouseHandler.onScroll: discrete scrolling and the wheel sensitivity.
+        let discrete = self.settings.discrete_scroll;
+        let wheel_sensitivity = f64::from(self.settings.mouse_wheel_sensitivity);
+        let scaled = |v: f64| {
+            (if discrete {
+                horizon_client::mouse::java_signum(v)
+            } else {
+                v
+            }) * wheel_sensitivity
+        };
+        let d = scaled(raw_y) as f32;
+        // ScreenEvent.MouseScrolled.Pre: the open screen hears of
+        // the wheel before anything scrolls, and a cancelled turn
+        // scrolls nothing — no bundle, no list, slider or
+        // scrollbar. The hotbar below reads the wheel only while
+        // playing, which the gate excludes. A synthetic wheel
+        // targets the screen hooks only on an editor overlay.
+        if self.screen_mouse_hooks_input()
+            && let Some(screen) = self.screen_view_now()
+        {
+            let mut canceled = false;
+            self.native_screen_mouse_scrolled_pre(
+                &screen,
+                [scaled(raw_x), scaled(raw_y)],
+                glfw_modifiers(self.modifiers),
+                &mut canceled,
+            );
+            if canceled {
+                return Ok(());
+            }
+            *mouse_post = Some(native_hooks::ScreenMousePost::Scroll([
+                scaled(raw_x),
+                scaled(raw_y),
+            ]));
+        }
+        if let Some(post) = mouse_post.as_ref()
+            && self.container_mouse_input_pre(post)
+        {
+            *mouse_post = None;
+            return Ok(());
+        }
+        // A prompt is vanilla's `Minecraft.screen`, the only one MouseHandler.onScroll
+        // tells: the top one hears the wheel, as the click arms below pick it, and
+        // nothing behind it does.
+        if self.prompt_open() {
+            if self.command_prompt.is_some() || self.link_prompt.is_some() {
+            } else if self.code_of_conduct.is_some() {
+                self.code_of_conduct_scroll(d);
+            } else if self.server_packs.prompt.is_none() {
+                self.dialog_scroll(d);
+            }
+            return Ok(());
+        }
+        if self.active_editor_overlay().is_some() {
+            return Ok(());
+        }
+        let stick_scroll = self.pad_stick_scroll();
+        let step_scroll = self.pad_step_scroll();
+        if self.title_input_active()
+            && self.screen != Screen::Win
+            && let Some(title) = &mut self.title
+        {
+            let size = self
+                .window
+                .as_ref()
+                .map(|w| w.inner_size())
+                .unwrap_or_default();
+            let batch =
+                Self::gui_metrics([size.width, size.height], self.settings.gui_scale_inputs());
+            let gui = (batch.width, batch.height);
+            if step_scroll {
+                title.step_scroll(d, self.cursor.input(), gui);
+            } else if stick_scroll {
+                title.stick_scroll(d, self.cursor.input(), gui);
+            } else {
+                title.scroll_worlds(d, self.cursor.input(), gui);
+            }
+        }
+        // MouseHandler.onScroll: the hotbar (or the spectator
+        // menu) takes the wheel only when no screen is open; a
+        // book, lectern, sign or prompt drawn over gameplay is one.
+        if self.hotbar_takes_wheel() {
+            let scroll = self
+                .mouse
+                .on_scroll(raw_x, raw_y, discrete, wheel_sensitivity);
+            let (horizontal_steps, vertical_steps) = scroll.map_or((0, 0), |(_, steps)| steps);
+            if self.hotbar_scroll_canceled(
+                [scaled(raw_x), scaled(raw_y)],
+                [horizontal_steps, vertical_steps],
+            ) {
+                return Ok(());
+            }
+            let Some((wheel, _)) = scroll else {
+                return Ok(());
+            };
+            // MC-266429, off by default: on macOS with Shift held,
+            // the wheel arrived horizontal and vanilla's negated
+            // value runs the hotbar backwards.
+            // The fix recomputes the wheel from the steps, replacing
+            // `on_scroll`'s value.
+            #[cfg(all(target_os = "macos", feature = "horizon-extras"))]
+            let wheel = {
+                let _ = wheel;
+                macos_shift_hotbar_scroll::adjusted_wheel(
+                    horizontal_steps,
+                    vertical_steps,
+                    self.has_shift_down(),
+                    self.settings.extras.macos_shift_hotbar_scroll_fix,
+                )
+            };
+            self.hotbar_wheel_step(wheel, vertical_steps);
+        }
+        if self.screen == Screen::Chat && d != 0.0 {
+            self.chat_scroll(d);
+        }
+        if self.screen == Screen::Social && d != 0.0 {
+            self.social_scroll(d);
+        }
+        if self.screen == Screen::CommandBlock && d != 0.0 {
+            self.command_block_scroll(d);
+        }
+        if self.screen == Screen::Options && d != 0.0 {
+            self.options_scroll(d)?;
+        }
+        // AbstractContainerScreen.mouseScrolled: a bundle under the
+        // cursor takes the wheel before the screen's own scrolling.
+        let bundle = bundles::takes_bundle_wheel(self.screen)
+            && d != 0.0
+            && self.bundle_scroll(scaled(raw_x), scaled(raw_y));
+        if self.screen == Screen::Creative && d != 0.0 && !bundle {
+            self.creative_screen.wheel(f64::from(d), &self.pack.names);
+        }
+        if self.screen == Screen::Inventory && d != 0.0 && !bundle {
+            self.station_scroll(d);
+        }
+        if self.screen == Screen::Stats && d != 0.0 {
+            self.stats_scroll(d);
+        }
+        if self.screen == Screen::WorldOptions && d != 0.0 {
+            self.world_options_scroll(d);
+        }
+        if self.screen == Screen::ServerLinks && d != 0.0 {
+            self.server_links_scroll(d);
+        }
+        if self.screen == Screen::DebugOptions && d != 0.0 {
+            self.debug_options_scroll(d);
+        }
+        if self.screen == Screen::HudEditor && d != 0.0 {
+            self.hud_editor_scroll(f64::from(d));
+        }
+        if self.screen == Screen::Advancements {
+            self.advancements_scroll(scaled(raw_x) as f32, d);
+        }
+        Ok(())
+    }
+
+    fn dispatch_screen_button(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        state: ElementState,
+        button: MouseButton,
+        origin: input_trace::InputOrigin,
+    ) -> Result<()> {
+        match (state, button) {
+            (state, button) if self.command_prompt.is_some() => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    self.command_prompt_click();
+                }
+            }
+            (state, button) if self.link_prompt.is_some() => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    self.link_prompt_click();
+                }
+            }
+            (state, button) if self.code_of_conduct.is_some() => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    self.code_of_conduct_click()?;
+                }
+            }
+            (state, button) if self.server_packs.prompt.is_some() => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    self.pack_prompt_click()?;
+                }
+            }
+            (state, button) if self.dialog_open() => {
+                if button == MouseButton::Left {
+                    if state == ElementState::Pressed {
+                        self.dialog_click()?;
+                    } else {
+                        self.dialog_release();
+                    }
+                }
+            }
+            // ConnectScreen's Cancel, under the prompts and dialogs above.
+            (state, button) if self.remote_loading() => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    self.connect_screen_click()?;
+                }
+            }
+            _ if self.screen == Screen::Win => {}
+            (state, button) if self.screen == Screen::Options => {
+                if self.options_waiting_for_key() && state == ElementState::Pressed {
+                    self.options_bind_mouse(button)?;
+                } else if matches!(button, MouseButton::Left | MouseButton::Right) {
+                    self.options_mouse(
+                        state == ElementState::Pressed,
+                        button == MouseButton::Right,
+                    )?;
+                }
+            }
+            (ElementState::Released, MouseButton::Left)
+                if self.title_input_active() && self.screen != Screen::Options =>
+            {
+                if let Some(title) = &mut self.title {
+                    let slider_released = title.release();
+                    title.release_field();
+                    if slider_released {
+                        self.audio.play_button_click();
+                    }
+                }
+            }
+            (state, MouseButton::Left)
+                if self.title_input_active() && state == ElementState::Pressed =>
+            {
+                let size = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| [r.config.width, r.config.height])
+                    .unwrap_or([1, 1]);
+                let b = Self::gui_metrics(size, self.settings.gui_scale_inputs());
+                let atlas = &self.gui.atlas;
+                let shift = self.has_shift_down();
+                let (action, sound) = self.title.as_mut().map_or((Action::None, false), |t| {
+                    let clicked = t.click(
+                        self.cursor.input().0,
+                        self.cursor.input().1,
+                        (b.width, b.height),
+                    );
+                    t.press_field(atlas, self.cursor.input(), (b.width, b.height), shift);
+                    let rules = t.press_rules(atlas, self.cursor.input(), (b.width, b.height));
+                    (clicked.0, clicked.1 || rules)
+                });
+                self.save_title_options();
+                if sound {
+                    self.audio.play_button_click();
+                }
+                self.title_action(event_loop, action)?;
+                self.reopen_data_packs(event_loop)?;
+            }
+            // AbstractSelectionList.mouseClicked: the world list takes a
+            // click of any button, so the middle one selects its row
+            // without joining (only the left click's play icon or its
+            // click on the selected row does that).
+            (ElementState::Pressed, MouseButton::Middle)
+                if self.title_input_active() && self.screen != Screen::Options =>
+            {
+                let size = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| [r.config.width, r.config.height])
+                    .unwrap_or([1, 1]);
+                let b = Self::gui_metrics(size, self.settings.gui_scale_inputs());
+                if let Some(title) = self.title.as_mut() {
+                    title.select_world_at(
+                        self.cursor.input().0,
+                        self.cursor.input().1,
+                        (b.width, b.height),
+                    );
+                }
+            }
+            _ if self.title_input_active() => {}
+            (state, button) if let Some(editor) = self.active_editor_overlay() => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    let size = self
+                        .renderer
+                        .as_ref()
+                        .map(|r| [r.config.width, r.config.height])
+                        .unwrap_or([1, 1]);
+                    match editor {
+                        EditorOverlay::Book => self.book_click(size),
+                        EditorOverlay::Sign => self.sign_edit_click(size),
+                    }
+                }
+            }
+            _ => self.dispatch_game_button(state, button, origin)?,
+        }
+        Ok(())
+    }
+
+    fn dispatch_game_button(
+        &mut self,
+        state: ElementState,
+        button: MouseButton,
+        origin: input_trace::InputOrigin,
+    ) -> Result<()> {
+        let pressed = state == ElementState::Pressed;
+        // A debug modifier on this button is let go whatever is open, so
+        // a screen opened while it was held does not leave it down.
+        if !pressed {
+            let name = horizon_client::keybinds::mouse_name(button);
+            self.debug_keys
+                .mouse_button(&self.settings.keys, &name, false);
+        }
+        if self.replay_takes_click() {
+            return Ok(());
+        }
+        if matches!(self.screen, Screen::Inventory | Screen::Creative)
+            && let Some(key) = self
+                .settings
+                .keys
+                .container_mouse_key(button, self.creative)
+        {
+            if pressed && self.carried.is_none() {
+                self.inventory_hotkey(key);
+            }
+            // Neither edge of a bound button is an ordinary slot click.
+            return Ok(());
+        }
+        if pressed && self.hud_editor_key_press(&horizon_client::keybinds::mouse_name(button)) {
+            return Ok(());
+        }
+        match self.screen {
+            Screen::Playing => {
+                if pressed && !self.captured {
+                    // `MouseHandler.onButton`: a press with no
+                    // screen open grabs the mouse.
+                    self.capture_vanilla_grab();
+                    return Ok(());
+                }
+                let input = horizon_client::keybinds::mouse_name(button);
+                if self.key_mapping_canceled(Some(input.as_str()), pressed) {
+                    self.physical_buttons.remove(&button);
+                    return Ok(());
+                }
+                // MouseHandler.onButton: `KeyMapping.set(mouseKey, pressed)`
+                // also holds a debug modifier bound to the button.
+                if pressed {
+                    self.debug_keys
+                        .mouse_button(&self.settings.keys, &input, true);
+                }
+                self.extras_mouse(button, pressed);
+                if pressed
+                    && self.settings.keys.get("key.smoothCamera")
+                        == horizon_client::keybinds::mouse_name(button)
+                {
+                    self.smooth_camera_action();
+                }
+                // `key.fullbright` takes mouse buttons too (`bind_mouse`), and no
+                // vanilla mapping translates it: its press is taken here as the key's
+                // is. It is not swallowed: the mappings on this button still run below.
+                if pressed {
+                    self.fullbright_key_press(&input);
+                }
+                // The Extras shader pack key on a button, likewise: it
+                // toggles here, inside the captured path, without taking
+                // the button's mappings below.
+                if pressed {
+                    self.shader_pack_key_press(&input);
+                }
+                let source = if origin == input_trace::InputOrigin::Agent {
+                    Source::Agent
+                } else {
+                    Source::Keyboard
+                };
+                for mapped in self.settings.keys.translate_mouse_all(button) {
+                    match mapped {
+                        Err(b) if !self.shared_default_acts(b, Some(input.as_str())) => {}
+                        Err(b) => self.mouse_mapping(b, pressed, source)?,
+                        Ok(k) => {
+                            self.mapped_key(k, pressed, false, k, source)?;
+                        }
+                    }
+                }
+            }
+            Screen::Inventory | Screen::Creative
+                if !matches!(button, MouseButton::Left | MouseButton::Right) =>
+            {
+                // AbstractContainerScreen: another button clicks
+                // a slot only as the pick block key (its hotbar
+                // keys were handled above).
+                if self.settings.keys.get("key.pickItem")
+                    == horizon_client::keybinds::mouse_name(button)
+                {
+                    if pressed {
+                        self.inventory_pick_press();
+                    } else {
+                        self.inventory_pick_release();
+                    }
+                    if let Some(key) = self.container {
+                        self.container_changed(key);
+                    }
+                }
+            }
+            Screen::Inventory if pressed => {
+                self.inventory_press(button == MouseButton::Right);
+                if let Some(key) = self.container {
+                    self.container_changed(key);
+                }
+            }
+            Screen::Inventory => {
+                self.inventory_mouse_release(button == MouseButton::Right);
+                self.station_release();
+                self.recipe_book_release();
+            }
+            Screen::Chat if pressed && button == MouseButton::Left => self.chat_click(),
+            Screen::Chat if !pressed && button == MouseButton::Left => self.chat_release(),
+            Screen::Creative if pressed => {
+                self.click_creative(button == MouseButton::Right);
+            }
+            Screen::Creative => {
+                if button == MouseButton::Left {
+                    self.creative_screen.release();
+                }
+                self.inventory_mouse_release(button == MouseButton::Right);
+            }
+            Screen::Paused if pressed && button == MouseButton::Left && self.pause_menu => {
+                self.pause_click()?
+            }
+            Screen::WorldOptions if pressed && button == MouseButton::Left => {
+                self.world_options_click()
+            }
+            Screen::ServerLinks if pressed && button == MouseButton::Left => {
+                self.server_links_click()?
+            }
+            Screen::DebugOptions if pressed && button == MouseButton::Left => {
+                self.debug_options_click()
+            }
+            Screen::DebugOptions if button == MouseButton::Left => self.debug_options_release(),
+            Screen::HudEditor
+                if pressed && matches!(button, MouseButton::Left | MouseButton::Right) =>
+            {
+                self.hud_editor_press(button == MouseButton::Right)
+            }
+            Screen::HudEditor if button == MouseButton::Left => self.hud_editor_release(),
+            Screen::ConfirmLink if pressed && button == MouseButton::Left => {
+                self.confirm_link_click()
+            }
+            Screen::DialogWarning if pressed && button == MouseButton::Left => {
+                self.dialog_warning_click()?
+            }
+            Screen::DemoIntro if pressed && button == MouseButton::Left => self.demo_intro_click(),
+            Screen::WorldOptions if button == MouseButton::Left => self.world_options_release(),
+            Screen::Friends if pressed && button == MouseButton::Left => {
+                self.friends_screen_click()
+            }
+            Screen::Social if pressed && button == MouseButton::Left => self.social_click(),
+            Screen::CommandBlock if pressed && button == MouseButton::Left => {
+                self.command_block_click()
+            }
+            Screen::BlockEditor if pressed && button == MouseButton::Left => {
+                self.block_editor_click()
+            }
+            Screen::BlockEditor if button == MouseButton::Left => self.block_editor_release(),
+            Screen::Dead if pressed && button == MouseButton::Left => self.death_click()?,
+            Screen::Advancements if button == MouseButton::Left => {
+                let size = self
+                    .renderer
+                    .as_ref()
+                    .map_or([1, 1], |r| [r.config.width, r.config.height]);
+                self.advancements_mouse(pressed, size);
+            }
+            Screen::Stats if pressed && button == MouseButton::Left => {
+                let size = self
+                    .renderer
+                    .as_ref()
+                    .map_or([1, 1], |r| [r.config.width, r.config.height]);
+                self.stats_click(size);
+            }
+            Screen::Stats if button == MouseButton::Left => self.stats_release(),
+            Screen::GameModeSwitcher if !pressed => self.switcher_release(button),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn dispatch_screen_key(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        event: winit::event::KeyEvent,
+        typed: &mut Option<String>,
+    ) -> Result<()> {
+        match event {
+            // ConfirmScreen.keyPressed: Escape answers no, once its delay is over.
+            event if self.screen == Screen::Dead && self.ui.death_confirm.is_some() => {
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                    && self
+                        .ui
+                        .death_confirm
+                        .is_some_and(|t| t.elapsed().as_millis() >= 1000)
+                {
+                    self.death_confirm_answer(false)?;
+                }
+            }
+            // ConfirmScreen.keyPressed: Escape answers no.
+            event if self.command_prompt.is_some() => {
+                if event.state == ElementState::Pressed
+                    && let PhysicalKey::Code(key) = event.physical_key
+                {
+                    self.command_prompt_key(key);
+                }
+            }
+            event if self.link_prompt.is_some() => {
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                {
+                    self.answer_link_prompt(false);
+                }
+            }
+            // CodeOfConductScreen.shouldCloseOnEsc is false: no key leaves the screen.
+            _ if self.code_of_conduct.is_some() => {}
+            event if self.server_packs.prompt.is_some() => {
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                {
+                    self.answer_pack_prompt(false)?;
+                }
+            }
+            event if self.dialog_open() => {
+                let shortcut = self.edit_shortcut(&event);
+                if event.state == ElementState::Pressed
+                    && let PhysicalKey::Code(key) = event.physical_key
+                {
+                    self.dialog_key(key, shortcut, event.text.as_deref())?
+                }
+            }
+            event if let Some(editor) = self.active_editor_overlay() => match editor {
+                EditorOverlay::Book => self.book_key(&event),
+                EditorOverlay::Sign => self.sign_edit_key(&event),
+            },
+            event if self.screen == Screen::Chat && self.title.is_none() => {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    if event.state == ElementState::Pressed {
+                        self.keys.insert(key);
+                        self.chat_key(&event);
+                    } else {
+                        self.keys.remove(&key);
+                    }
+                }
+            }
+            event
+                if self.screen == Screen::Creative
+                    && self.creative_screen.tab().search
+                    && !self.mod_browser_typing()
+                    && event.state == ElementState::Pressed
+                    && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
+            {
+                if let PhysicalKey::Code(key) = event.physical_key
+                    && self.search_tab_hotbar_key(key)
+                {
+                    // The hovered slot took the key, and its characters
+                    // go nowhere (`ignoreTextInput`).
+                    *typed = None;
+                } else if let Some(shortcut) = self.edit_shortcut(&event) {
+                    self.creative_search_shortcut(shortcut);
+                } else if let PhysicalKey::Code(key) = event.physical_key {
+                    if !self.creative_search_key(key) {
+                        self.creative_search_edit(event.text.as_deref());
+                    }
+                } else {
+                    self.creative_search_edit(event.text.as_deref());
+                }
+            }
+            event
+                if self.recipe_search_focused()
+                    && event.state == ElementState::Pressed
+                    && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
+            {
+                // The recipe book's search box takes every key but Escape.
+                self.recipe_key(&event);
+            }
+            event
+                if self.mod_browser_typing()
+                    && event.state == ElementState::Pressed
+                    && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
+            {
+                // A mod's item panel's search box, as the recipe book's.
+                self.mod_browser_key(&event);
+            }
+            event
+                if self.station_typing()
+                    && event.state == ElementState::Pressed
+                    && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
+            {
+                // The anvil rename box takes every key but Escape (AnvilScreen.keyPressed).
+                if let Some(shortcut) = self.edit_shortcut(&event) {
+                    self.station_shortcut(shortcut);
+                } else if let PhysicalKey::Code(key) = event.physical_key
+                    && self.station_key(key)
+                {
+                } else {
+                    let backspace = event.physical_key == PhysicalKey::Code(KeyCode::Backspace);
+                    self.station_text(event.text.as_deref(), backspace);
+                }
+            }
+            event
+                if self.screen == Screen::WorldOptions
+                    && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
+            {
+                self.world_options_key(&event)
+            }
+            event if self.screen == Screen::Win => self.win_key(&event)?,
+            event if self.screen.takes_presses() && event.state == ElementState::Pressed => {
+                self.screen_press(&event)
+            }
+            // Options consumes presses; releases still reach the bound
+            // gameplay mapping below, including sneak/sprint toggles.
+            event if self.screen == Screen::Options && event.state == ElementState::Pressed => {
+                if let Some(shortcut) = self.edit_shortcut(&event)
+                    && self.options_shortcut(shortcut)
+                {
+                    return Ok(());
+                }
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.options_key(key, event.text.as_deref())?;
+                }
+            }
+            event
+                if self.screen == Screen::Paused
+                    && event.state == ElementState::Pressed
+                    && self.pause_menu
+                    && !matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) =>
+            {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.native_panel_key_event(key, true, event.repeat);
+                }
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.pause_key(key)?;
+                }
+            }
+            event if self.screen == Screen::Dead && event.state == ElementState::Pressed => {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.native_panel_key_event(key, true, event.repeat);
+                }
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.death_key(key)?;
+                }
+            }
+            event => {
+                let title_press =
+                    self.dispatch_window_key(event.physical_key, event.state, event.repeat)?;
+                if title_press {
+                    if let Some(shortcut) = self.edit_shortcut(&event) {
+                        self.title_shortcut(shortcut);
+                        return Ok(());
+                    }
+                    self.dispatch_title_press(
+                        event_loop,
+                        event.physical_key,
+                        event.text.as_deref(),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn redraw_window(&mut self, event_loop: &dyn EventLoopCtl) -> Result<()> {
+        if let Some(timing) = &mut self.profile.perf.redraw {
+            timing.skip(if self.export.is_some() {
+                "export"
+            } else {
+                "frame_error"
+            });
+        }
+        horizon_client::spans::time("recover_device", || self.recover_device())?;
+        self.observe_fullscreen();
+        self.sync_ime();
+        let now = Instant::now();
+        let pointer = self
+            .profile
+            .perf
+            .redraw
+            .as_ref()
+            .map(|_| (self.os_pointer_visible(), self.captured, self.pad_in_menu()));
+        horizon_threads::work::tick_start();
+        // The simulation delta: every pass advances `previous`, so ticking,
+        // camera and animations see the whole wall time even when a pass
+        // draws nothing. The counters below time presented frames instead
+        // (`last_presented`, advanced only where a frame was drawn).
+        let wall = now.duration_since(self.previous);
+        self.previous = now;
+        if self.export_held() {
+            return Ok(());
+        }
+        let exporting = self.export.is_some();
+        let step = match self.export_begin_frame() {
+            Ok(step) => step,
+            Err(error) => {
+                self.abort_export(Some(error.to_string()));
+                return Ok(());
+            }
+        };
+        let elapsed = self
+            .export
+            .as_ref()
+            .map_or(wall, export::Session::frame_elapsed);
+        let advance_frame = !exporting || step.is_some();
+        if advance_frame {
+            self.advance_frame_input(elapsed);
+        }
+        if self.title.is_none() {
+            horizon_client::spans::time("update_world", || self.update_world());
+            horizon_client::spans::time("spawn_player", || self.spawn_player())?;
+        }
+        let updated = Instant::now();
+        self.track_toggle_screens();
+        self.heal_hold_latches();
+        horizon_hooks::engine::published(self.is_published());
+        self.report_activity();
+        // A queued world request also runs on a frame with no ticks.
+        if !exporting {
+            let target = self.tick_target_millis();
+            let steps = self.clock.advance(elapsed, target);
+            self.drain_native_world_request()?;
+            self.client_tick_steps(steps, Some(event_loop))?;
+        } else {
+            let result = (|| {
+                if let Some(step) = &step {
+                    self.export_tick_frame(step, event_loop)?;
+                }
+                self.export_progress_frame(event_loop)
+            })();
+            match result {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(error) => {
+                    self.abort_export(Some(error.to_string()));
+                    return Ok(());
+                }
+            }
+        }
+        if !exporting {
+            self.extras_frame(elapsed);
+        }
+        let completed_live_frame = self.take_live_frame_update();
+        if advance_frame || completed_live_frame {
+            self.reconnect_when_due()?;
+            self.apply_mouse_look();
+            self.input_look(elapsed.as_secs_f32());
+            self.advance_control_camera_path();
+            self.advance_flight();
+            self.tick_world_icon();
+        }
+        let ticked = Instant::now();
+        let context = (!exporting).then(|| self.frame_context());
+        let framerate_limit = if let Some(context) = context {
+            self.framerate_limit_and_cap(context)
+        } else {
+            options::FrameLimit::UNLIMITED
+        };
+        self.framerate_limit_answer = Some(framerate_limit);
+        let rendered = if exporting {
+            self.shader_overlay_frame = false;
+            self.export.is_some() && self.export_draw()
+        } else if self.skips_render(framerate_limit.value) {
+            if let Some(timing) = &mut self.profile.perf.redraw {
+                timing.skip("mod_frame_limit");
+            }
+            self.slowdown.mod_skipped();
+            false
+        } else {
+            let drawn = self.render_and_flip(elapsed)?;
+            if !drawn && let Some(timing) = &mut self.profile.perf.redraw {
+                timing.skip(match &self.renderer {
+                    None => "no_renderer",
+                    Some(r) if r.device_lost() => "device_lost",
+                    Some(r) => r.not_drawn().map_or("no_draw", |why| why.as_str()),
+                });
+            }
+            drawn
+        };
+        // Even when the world pass was skipped, finish the player's
+        // edits before the next update hands them to the workers.
+        if !self.world.immediate_sections.is_empty() {
+            self.flush_immediate_meshes(None);
+        }
+        if !exporting || rendered {
+            self.native_frame_end()?;
+        }
+        // Time since the last presented frame, for the counters timed below:
+        // a pass that presented nothing (`rendered == false`) leaves the
+        // clock alone, so short swapchain refusals fold into the next shown
+        // frame instead of resetting its interval. After a `Suspended` or
+        // `Occluded` refusal (minimized or covered window), `on_presented`
+        // reports `None` for the first restored frame, so the whole gap is
+        // never recorded as one huge frame time; exported frames keep their
+        // synthetic step.
+        let presented_elapsed = if rendered {
+            self.last_presented
+                .on_presented(now, exporting.then_some(elapsed))
+        } else {
+            let refused = self.renderer.as_ref().and_then(|r| r.not_drawn());
+            self.last_presented.on_skipped(refused);
+            None
+        };
+        if rendered
+            && let Some((visible, grabbed, menu)) = pointer
+            && let Some(timing) = &mut self.profile.perf.redraw
+        {
+            timing.presented(
+                now,
+                visible,
+                grabbed,
+                menu,
+                !exporting && presented_elapsed.is_some(),
+            );
+        }
+        // The frame's spans, taken every frame they are recorded so they never
+        // pile up: the slow-frame line's.
+        let frame_spans = if horizon_client::spans::recording_here() {
+            horizon_client::spans::take_raw()
+        } else {
+            Vec::new()
+        };
+        // The profiler's pie chart (F3+1) collects the frame from the same spans.
+        self.debug_charts
+            .profiler
+            .frame(self.debug, now.elapsed(), &frame_spans);
+        let mut perf_times = None;
+        let (settled, playing) = frame_autotune::frame_activity(
+            context,
+            self.screen,
+            || self.streaming.terrain_loading(),
+            self.screen_over_playing()
+                || self.remote_screen_up()
+                || self.integrated_starting.is_some()
+                || self.pending_entry.is_some()
+                || self.pack_reload.is_some(),
+        );
+        let refresh = self.renderer.as_ref().filter(|_| playing).and_then(|r| {
+            frame_autotune::synced_refresh(r.config.present_mode, || self.debug_refresh_rate())
+        });
+        if let Some(r) = self.renderer.as_mut() {
+            let cpu = now.elapsed().saturating_sub(r.last_wait);
+            horizon_threads::work::tick_end(cpu.as_nanos() as u64);
+            if rendered {
+                let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+                perf_times = Some((ms(cpu), r.gpu_times.last().copied()));
+                if let Some(presented) = presented_elapsed {
+                    self.frame_graph.record(
+                        ms(presented),
+                        ms(cpu),
+                        r.gpu_times.last().copied(),
+                        ms(r.last_wait),
+                    );
+                }
+                if !exporting && let Some(presented) = presented_elapsed {
+                    frame_autotune::observe(
+                        &self.settings.horizon,
+                        settled,
+                        (&mut self.gpu_culling_auto, &mut self.dynamic_resolution),
+                        &mut self.frame_graph,
+                        r,
+                        (ms(cpu), ms(presented)),
+                    );
+                }
+                if self.title.is_some() {
+                    self.slowdown.leave_world();
+                }
+                self.slowdown.frame(
+                    (
+                        &self.settings.horizon,
+                        self.settings.render_distance,
+                        self.dim.id(),
+                        self.settings.vsync,
+                    ),
+                    r,
+                    &self.gpu_culling_auto,
+                    framerate_limit,
+                    refresh,
+                    presented_elapsed
+                        .filter(|_| playing)
+                        .map(|presented| (ms(cpu), ms(presented))),
+                );
+                // The frame's CPU, phase and block-entity series align with its
+                // frame time below, so they are recorded with it — all skipped
+                // together for the first frame after a Suspended/Occluded gap.
+                if presented_elapsed.is_some() {
+                    self.frame_stats.record_cpu(ms(cpu));
+                    let render = r.last_encode;
+                    self.frame_stats.record_phases([
+                        ms(updated - now),
+                        ms(ticked - updated),
+                        ms(ticked.elapsed().saturating_sub(r.last_wait + render)),
+                        ms(render),
+                    ]);
+                    self.frame_stats
+                        .record_block_entities(r.static_block_entity_frame_stats());
+                }
+            }
+            self.frame_stats.record_gpu(&r.gpu_times);
+            // An export's interval is the video's step, not the time the frame took.
+            self.gpu_utilization
+                .frame(&r.gpu_times, presented_elapsed.filter(|_| !exporting));
+            r.gpu_times.clear();
+        }
+        if !exporting {
+            self.limit_frame(framerate_limit.value);
+        }
+        self.update_pause_state();
+        self.service_integrated_lod_eviction();
+        if let Some(server) = &self.integrated {
+            server.set_paused(self.pause);
+            server.set_distances(
+                self.settings.render_distance,
+                self.settings.simulation_distance,
+                self.settings.entity_distance,
+            );
+            self.apply_pvp_legacy_rules();
+        }
+        self.clock.end_frame(self.pause);
+        self.poll_panorama();
+        self.complete_screenshot_result();
+        if let Some(result) = self.renderer.as_mut().and_then(|r| r.capture_result.take())
+            && let Some(reply) = self.pending_render_capture.take()
+        {
+            let value = result.unwrap_or_else(|e| serde_json::json!({ "error": e }));
+            let _ = reply.send(value.to_string());
+        }
+        if rendered {
+            if let Some(presented) = presented_elapsed {
+                self.frame_stats.record(presented.as_secs_f32() * 1000.0);
+                if let Some((cpu, gpu)) = perf_times {
+                    self.record_perf_frame(
+                        presented.as_secs_f32() * 1000.0,
+                        cpu,
+                        gpu,
+                        &frame_spans,
+                    );
+                }
+            }
+            if horizon_threads::alloc_count::ON {
+                self.record_frame_allocs();
+            }
+            if let Some(presented) = presented_elapsed {
+                self.debug_charts
+                    .frame_times
+                    .log(presented.as_nanos() as i64);
+            }
+            if self.frames == 0 {
+                // The launcher times Play to this line (launcher/src/perf.rs).
+                log::info!(
+                    "Horizon: first frame after {} ms",
+                    self.started.elapsed().as_millis()
+                );
+            }
+            if self.title.is_some() {
+                self.perf.title_shown();
+            }
+            if self.title.is_none()
+                && self.screen == Screen::Playing
+                && self.player.is_some()
+                && !self.shader_overlay_frame
+            {
+                if let Some(presented) = presented_elapsed {
+                    self.perf
+                        .frame(presented.as_secs_f32() * 1000.0, &frame_spans);
+                }
+                if startup::filling() {
+                    let mut fill: Vec<(&'static str, usize)> = self.streaming.stages().to_vec();
+                    fill.push(("resident", self.world.chunks.len()));
+                    fill.push(("uploads", self.pending_uploads.len()));
+                    fill.push(("backlog", self.remote_backlog()));
+                    startup::counters("world.fill", &fill);
+                }
+                if startup::on() {
+                    startup::view_filled(
+                        self.world.chunks.len(),
+                        self.streaming.pending()
+                            + self.pending_uploads.len()
+                            + self.remote_backlog(),
+                        self.streaming.radius.max(0) as u32,
+                    );
+                }
+                self.world_frames += 1;
+            }
+            self.frames += 1;
+            self.fps_frames += 1;
+            horizon_client::crash::debug_crash_tick();
+            if self.fps_at.elapsed() >= Duration::from_secs(1) {
+                self.fps = self.fps_frames as f32 / self.fps_at.elapsed().as_secs_f32();
+                self.fps_frames = 0;
+                self.fps_at = Instant::now();
+            }
+            if self.options.frames.is_some_and(|f| self.frames >= f)
+                || self
+                    .options
+                    .world_frames
+                    .is_some_and(|f| self.world_frames >= f)
+            {
+                self.client_quit.set(ClientQuit::ShuttingDown);
+                event_loop.exit();
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_frame_input(&mut self, elapsed: Duration) {
+        self.frame_ticks = elapsed.as_secs_f32() * 20.0;
+        self.upload_pace.frame(elapsed);
+        // Arrow-key camera controls belong to gameplay; chat and
+        // other screens use the same keys for their own navigation.
+        if self.screen == Screen::Playing
+            && self.title.is_none()
+            && self.sign_edit.is_none()
+            && self.book.is_none()
+            && !self.dialog_open()
+        {
+            let turn = |k| f32::from(u8::from(self.keys.raw(&k)));
+            let secs = elapsed.as_secs_f32().min(0.1);
+            let yaw = (turn(KeyCode::ArrowRight) - turn(KeyCode::ArrowLeft)) * 90.0;
+            let pitch = (turn(KeyCode::ArrowDown) - turn(KeyCode::ArrowUp)) * 90.0;
+            if yaw != 0.0 || pitch != 0.0 {
+                // 90 degrees a second, as `Entity.turn` degrees.
+                self.turn_player(f64::from(yaw * secs / 0.15), f64::from(pitch * secs / 0.15));
+            }
         }
     }
 
@@ -12537,8 +12981,11 @@ impl<'a> Game<'a> {
             pack_folder: None,
             pack_reload: None,
             reload_overlay_hidden: false,
+            reload_overlay_v2_policy: None,
             reload_overlay_draw: None,
             loading_overlay_preview: Cell::new(None),
+            loading_overlay_preview_finished: Cell::new(None),
+            loading_overlay_preview_policy: Cell::new(None),
             loading_overlay_preview_input: LoadingOverlayPreviewInput::default(),
             server_packs: Default::default(),
             insecure_chat: Default::default(),
@@ -12581,6 +13028,7 @@ impl<'a> Game<'a> {
             view_arriving: false,
             release_when_settled: false,
             release_last_unload: None,
+            release_after_join: None,
             trimmed_at: Instant::now(),
             applied_far_distance: 0,
             options,
@@ -12672,6 +13120,7 @@ impl<'a> Game<'a> {
             resize_state: None,
             renderer: None,
             last_device_recovery: None,
+            retried_device_api: None,
             safe_start_proof: settings.device_loss_proof.clone(),
             entity_vertices: Vec::new(),
             entity_draw: Default::default(),
@@ -12862,6 +13311,7 @@ impl<'a> Game<'a> {
             state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
+            drawn_swing: Default::default(),
             swings_started: 0,
             swings_asked: 0,
             host_swings_sent: 0,
@@ -12951,6 +13401,8 @@ impl<'a> Game<'a> {
             native_camera_frame: None,
             local_player_skin_override: None,
             posed_rotation: None,
+            hand_follows_camera: Default::default(),
+            view_first_person: true,
             posed_roll: 0.0,
             sequence_frame_roll: None,
             sequence_frame_asks: None,
@@ -13048,6 +13500,7 @@ impl<'a> Game<'a> {
             trial_spawner_tick_positions: Vec::new(),
             loop_states: Default::default(),
             creative_screen: prepared.creative_screen,
+            creative_narration: Default::default(),
             creative_features: Arc::default(),
             creative_ignore_text: false,
             control: None,
@@ -13195,6 +13648,7 @@ impl<'a> Game<'a> {
             mod_hotbar_click: false,
             entity_reach_override: std::cell::Cell::new(None),
             client_targeting: Default::default(),
+            crosshair_answer: Default::default(),
             guest_use: None,
             use_failed: false,
             block_use_original: Vec::new(),
@@ -14182,6 +14636,36 @@ fn block_entity_reach(resources: &Resources) -> Arc<[u8]> {
         .clone()
 }
 
+const REPEATED_DEVICE_LOSS: &str = "the graphics device was lost again after recovery";
+
+/// Retry the current API on the first loss. If the replacement loses it again
+/// within a minute, let Linux Auto try the next API once, as at startup.
+fn alternate_after_loss(
+    last: &mut Option<Instant>,
+    retried: &mut Option<GraphicsApi>,
+    now: Instant,
+    lost: Option<GraphicsApi>,
+    auto: bool,
+    os: &str,
+) -> Result<Option<GraphicsApi>> {
+    use horizon_client::gfx::safe_start;
+    if last
+        .replace(now)
+        .is_none_or(|at| now.duration_since(at) >= safe_start::HEALTHY_AFTER_RECOVERY)
+    {
+        *retried = lost.filter(|_| auto);
+        return Ok(None);
+    }
+    if os == "linux"
+        && auto
+        && retried.take() == lost
+        && let Some(next) = lost.and_then(|api| safe_start::fallback_api_for_hang(api, os))
+    {
+        return Ok(Some(next));
+    }
+    Err(REPEATED_DEVICE_LOSS.into())
+}
+
 /// Backoff delays between retries on the session's previous graphics backend
 /// after a device loss (about 3.25 s total before falling back).
 const DEVICE_RECOVERY_RETRY_DELAYS: [Duration; 4] = [
@@ -14258,9 +14742,36 @@ where
 
 #[cfg(test)]
 mod device_recovery_tests {
-    use super::{DEVICE_RECOVERY_RETRY_DELAYS, recover_renderer_with_retry};
+    use super::{DEVICE_RECOVERY_RETRY_DELAYS, alternate_after_loss, recover_renderer_with_retry};
     use horizon_client::graphics::GraphicsApi;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn linux_auto_tries_opengl_once_after_losing_vulkan_again() {
+        use GraphicsApi::{OpenGl, Vulkan};
+        let start = Instant::now();
+        let again = start + Duration::from_secs(3);
+        let (mut last, mut retried) = (None, None);
+        let mut lose =
+            |at, api| alternate_after_loss(&mut last, &mut retried, at, Some(api), true, "linux");
+        assert_eq!(lose(start, Vulkan).unwrap(), None);
+        assert_eq!(lose(again, Vulkan).unwrap(), Some(OpenGl));
+        assert!(lose(again, OpenGl).is_err());
+        assert_eq!(lose(again + Duration::from_secs(60), Vulkan).unwrap(), None);
+
+        for (first, auto, os) in [
+            (Some(Vulkan), false, "linux"),
+            (Some(Vulkan), true, "windows"),
+            (Some(OpenGl), true, "linux"),
+            (None, true, "linux"),
+        ] {
+            let (mut last, mut retried) = (None, None);
+            let mut lose =
+                |at, api| alternate_after_loss(&mut last, &mut retried, at, api, auto, os);
+            lose(start, first).unwrap();
+            assert!(lose(again, Some(Vulkan)).is_err());
+        }
+    }
 
     #[test]
     fn preferred_backend_succeeds_on_retry_without_fallback() {
