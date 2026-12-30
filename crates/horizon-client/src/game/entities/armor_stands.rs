@@ -715,13 +715,22 @@ impl Game<'_> {
         );
     }
     /// An armor stand is living too: its `minecraft:scale` attribute sizes its box and its
-    /// model. False when `id` is no armor stand.
-    pub(super) fn armor_stand_attributes(&mut self, id: u32, scale: Option<f64>) -> bool {
+    /// model, and its `minecraft:camera_distance` holds a detached view off it. False when
+    /// `id` is no armor stand.
+    pub(super) fn armor_stand_attributes(
+        &mut self,
+        id: u32,
+        scale: Option<f64>,
+        camera_distance: Option<f64>,
+    ) -> bool {
         let Some(stand) = self.armor_stands.iter_mut().find(|a| a.id == id) else {
             return false;
         };
         if let Some(scale) = scale {
             stand.scale = scale as f32;
+        }
+        if let Some(distance) = camera_distance {
+            stand.camera_distance = distance;
         }
         true
     }
@@ -1376,7 +1385,6 @@ impl Game<'_> {
         // stand whose saved gravity no map holds yet builds its map before
         // any stand falls, so its first tick already reads it.
         self.build_stand_gravity_maps();
-        self.collect_stand_equipment();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
@@ -1699,6 +1707,9 @@ impl Game<'_> {
         if let Some(id) = effect_sync_id {
             self.sync_stand_effect_modifiers(id, None);
         }
+        // LivingEntity.tick: detectEquipmentUpdates runs after baseTick and before aiStep, so
+        // what a Pre hook put on counts for this move.
+        self.collect_stand_equipment(i);
         // ArmorStand.travel: a marker or a NoGravity stand does not move.
         // The pass's grid holds the boxes that stop a stand's move (a
         // living shulker, a boat, a happy ghast held still), gathered at
@@ -6049,3 +6060,7 @@ mod riding_tests;
 #[cfg(test)]
 #[path = "armor_stands/glow_tests.rs"]
 mod glow_tests;
+
+#[cfg(test)]
+#[path = "armor_stands/worn_move_tests.rs"]
+mod worn_move_tests;
