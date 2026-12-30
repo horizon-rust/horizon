@@ -48,12 +48,7 @@ fn a_surface_far_above_a_hook_lifts_it_like_deep_water() {
             .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
         mod_platform::testing::with_mods(mods, || {
             let mut random = EntityRandom::own(LegacyRandom::new(0));
-            let bobbing = (
-                Vec3::new(2.5, 64.5, 2.5),
-                Vec3::ZERO,
-                State::Bobbing,
-                false,
-            );
+            let bobbing = (Vec3::new(2.5, 64.5, 2.5), Vec3::ZERO, State::Bobbing, false);
             let (_, velocity, ..) = game.client_hook_step(1, None, bobbing, &mut random);
             assert!(velocity.y > 0.0 && velocity.y < 1.0, "{}", velocity.y);
         });
