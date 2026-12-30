@@ -550,6 +550,11 @@ The owner edits only `server.toml`. The supervisor writes `server.properties` fr
 start, so the engine stays exactly vanilla. The file is short: typed sections for what owners change, and
 a `[properties]` table that passes any other vanilla key through unchanged.
 
+If you want a new gameplay rule such as a quota on forced chunks or a different hopper cooldown,
+use an optional server mod and keep the setting with that mod. Existing options such as `[exploits]`
+don't set a precedent for adding more rules to `server.toml`. See
+[mod-first development](../CONTRIBUTING.md#mod-first-development) for how to request a missing hook.
+
 For Unix wasm compilation, add `"wasm.compile_timeout_secs" = "120"` under
 `[properties]` to allow 120 seconds per uncached module. The engine reads this
 runtime setting from the dedicated game directory's `server.properties`; edit the

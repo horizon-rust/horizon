@@ -18,9 +18,34 @@ Its API reference comes from this repository's `docs/api/`.
 - **Other ideas** go in #suggestions on [Discord](https://discord.gg/playhorizon) or in an issue labelled
   `suggestion`.
 
-**Mod-related pull requests are opened here, like every other.** That covers the mod API, native hooks and events
-for mods, native mods, content mods (`.hmod`), mixins, wasm mods, `cargo horizon-mod`, `horizon-mods`, mod builds and
-the registry, and their docs ([mods](docs/mods.md), [native mods](docs/native-mods.md)).
+**Changes to Horizon's mod support** belong here. That includes the mod API, hooks and events, mod loaders,
+mixins, `cargo horizon-mod`, mod builds, registry tooling and [documentation](docs/mods.md). To publish a
+standalone mod, follow the [publishing guide](docs/modding/src/how-to/publish.md) for
+[horizon-mods](https://github.com/horizon-rust/horizon-mods).
+
+## Mod-first development
+
+Before opening or claiming an issue, ask what changes for a player or server owner. If the proposal
+deliberately changes vanilla mechanics, balance, controls or the rules a server enforces, build it as
+an optional mod by default. This applies even when the goal is better performance.
+
+| Contribute to Horizon | Build as a mod |
+| --- | --- |
+| Skip redundant hopper scans while preserving pickup timing | Make hoppers wait after a failed transfer |
+| Tick entities more efficiently | Cap entities per chunk or remove old projectiles |
+| Speed up redstone updates while preserving timing | Throttle redstone or delay explosions |
+| Fix a crash when decoding a packet | Choose how many book edits trigger a kick |
+| Expose a reusable input hook | Change the spyglass sensitivity curve |
+
+If a mod needs a hook or call that is missing, open a `mod API: ...` issue here. Explain what the mod
+needs to observe or change. Keep the rule and its settings in the mod. Report any underlying crash or
+vanilla bug separately.
+
+For a built-in exception, explain why a mod and reusable hooks would be insufficient. Get an explicit
+[design decision](GOVERNANCE.md) recorded on the proposal before implementation. An existing built-in
+option, the `extra` label, an off-by-default setting or the `horizon-extras` feature alone doesn't establish an exception.
+This guidance covers new proposals. Existing platform and product features keep their
+[current roles](docs/layers.md#where-a-new-feature-goes).
 
 ## Build it
 
@@ -88,7 +113,9 @@ exact random calls. It has to work together with normal Minecraft:
   same result faster, Horizon does it faster. Copying a performance problem isn't parity.
 - **Say what changes.** The pull request names the vanilla behaviour it no longer reproduces exactly, why players
   won't notice it or why it's worth it, and how it was checked: numbers before and after, and the harnesses that
-  still pass. A change players could notice, such as a different tick order on a busy server, goes behind a setting.
+  still pass. If an accepted optimization has a noticeable side effect, such as a different tick order on a
+  busy server, put it behind a setting. If the speed-up comes from deliberately changing gameplay rules,
+  follow [mod-first development](#mod-first-development).
 
 ## Vendor libraries and Java mods
 

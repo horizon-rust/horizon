@@ -19,6 +19,10 @@
 
 ## Layer
 
+<!-- For a new built-in change to gameplay rules, server policy or controls, explain why a mod
+     with reusable hooks would be insufficient and link the design decision made before implementation.
+     See CONTRIBUTING.md#mod-first-development. -->
+
 <!-- engine, platform or Horizon (docs/layers.md, "Where a new feature goes"). Reviewers check:
      - the new code sits in a crate or module of that layer;
      - no new dependency its layer may not use (CI's layer check): no engine code calling platform or Horizon code,

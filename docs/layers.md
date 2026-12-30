@@ -153,7 +153,7 @@ exposes. Ports to consoles and handhelds need them, and other projects can build
   back through the client (`studio/recorder.rs`, `mcpr.rs`, `replay.rs`), with `/studio record|replay` and the mod
   API on it (`native_recording.rs`, `native_recordings.rs`, `native_replay.rs`), is platform: mods, tools and bug
   reports build on it. The editor on top of it (recordings browser, timeline, free camera, camera paths) is a
-  finished feature, so it left the game for the Replay Studio mod (rule 4), built on that API.
+  finished feature, so it left the game for the Replay Studio mod, built on that API.
 - **UI pages:** a general API for pages a mod, a port or the Horizon layer adds (the settings shell, its rows,
   search and undo, today `settings_shell.rs` and `extras_ui.rs`'s pages). The engine exposes screens: open one, draw on
   the GUI layer, take input and focus. The platform gives the page API stable types (as #1608 does for the mod
@@ -191,16 +191,19 @@ tool, is one: it fetches and checks Horizon's signed mod SDK, so it reads `horiz
 
 ## Where a new feature goes
 
-The rule, in order (duckybertduck's):
+Apply duckybertduck's layer guidance in order, with the mod-first rule for new gameplay features.
 
-1. Vanilla has it: **engine**. Hooks in the engine are fine: the platform needs them.
+1. It reproduces vanilla behaviour or speeds it up while keeping its results: **engine**.
+   The engine also provides the extension points the platform needs.
 2. It is directly about Horizon (server addresses, the website, the name or branding): **Horizon**.
 3. It helps other people build on the project (mods, ports, other clients; dev tooling excepted, see
    [Tools](#tools)): **platform**.
-4. Everything else: **Horizon**, or a native mod that players add themselves, since it can be built on what's below.
+4. It deliberately changes gameplay, controls or server rules: **optional mod** by default. Follow
+   [mod-first development](../CONTRIBUTING.md#mod-first-development) before proposing a built-in exception.
+5. Other product features belong in **Horizon** or an optional mod built on the platform.
 
-A feature often splits along this rule: the part others build on is platform, and the finished feature on top of it
-is Horizon (PvP & HUD and replays, [above](#controllers-splitscreen-replays-and-ui-pages)).
+A feature can span layers. The platform exposes reusable capabilities such as replay recording.
+A mod or Horizon feature can build on them, as the [Replay Studio mod](#controllers-splitscreen-replays-and-ui-pages) does.
 
 The mod interface follows that split too: `horizon-mod-vocab` is an engine crate, while
 `horizon-mod-api` preserves the mod-facing paths through re-exports. The build-time generator and
@@ -224,6 +227,7 @@ and Parts registration state; it is not yet a stateless or unsafe-free interface
 | A shader or resource pack format vanilla doesn't read | platform | `horizon-shaders`, `horizon-optifine`, `horizon-polytone`, `horizon-pack-formats` (the glue on the engine's extension points), or a new platform crate |
 | A dedicated server option (anticheat, the word list behind `text_allowed`) | platform | `horizon-anticheat`, `horizon-chat-filter` |
 | Moderation policy, such as mutes or a chat filter | mod | server mods: `punishments` and `chat_guard` in horizon-mods ([mutes](mutes.md)) |
+| A new gameplay rule, such as a forced chunk quota or hopper cooldown | mod | the server mod owns the rule and its settings |
 | Controller support: a device, bindings, glyphs, pad menus | platform | the pad modules, on the engine's input hooks ([Controllers](#controllers-splitscreen-replays-and-ui-pages)) |
 | Splitscreen or more players on one machine | platform | the `split` modules, on the engine's compositor |
 | A render pipeline capability vanilla's path doesn't use but a higher layer can't add without rebuilding the pipeline (the compositor) | engine | `gfx.rs` and `gfx/`, doing nothing on vanilla's path |
