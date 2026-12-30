@@ -140,6 +140,7 @@ mod creaking;
 mod falling;
 mod feature_world;
 pub mod flip;
+mod fluid_interactions;
 mod fluids;
 mod growth;
 mod hooks;
@@ -165,6 +166,7 @@ mod survive;
 mod tick;
 mod timeline;
 mod update;
+mod upgrade_data;
 mod weather;
 
 #[cfg(test)]
@@ -244,6 +246,7 @@ pub use portal::PortalShape;
 pub use states::{BlockId, PropKey, StateTable};
 pub use tick::{Precipitation, PrecipitationKind, RandomTickMask, RandomTickMaskUpdate};
 pub use ticks::Ticks;
+pub use upgrade_data::UpgradeData;
 
 /// `Block.UPDATE_*` flags accepted by [`Behaviours::set_block`].
 pub mod flags {
@@ -524,6 +527,8 @@ pub enum LevelEvent {
         state: BlockStateId,
         a: i32,
         b: i32,
+        /// A part that handled the event already replaced the local behavior.
+        run_local: bool,
     },
     /// A player-side effect of [`Behaviours::use_without_item`].
     Player {
@@ -606,6 +611,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// The default allows.
     fn allow_fluid_tick(&self, _pos: BlockPos, _fluid: &'static str) -> bool {
         true
+    }
+    /// Which neighbouring face is down for this scheduled fluid tick and its spread.
+    fn fluid_gravity(&self, _pos: BlockPos, _fluid: &'static str) -> Direction {
+        Direction::Down
     }
     fn allow_fluid_level_change(
         &self,
@@ -1711,6 +1720,8 @@ pub struct Behaviours {
     pub(crate) item_tags: HashMap<String, HashSet<String>>,
     potted_by_content: HashMap<BlockId, BlockId>,
     liquid_blocks: FluidBlockBindings,
+    /// The mods' declared fluid reactions; never part of a snapshot.
+    fluid_interactions: fluid_interactions::FluidInteractions,
     /// Uncached (position- or block-entity-dependent) collision shapes.
     dynamic: HashMap<BlockStateId, crate::dynamic_support::DynamicSupport>,
     occlusion_cache: RwLock<HashMap<(i32, i32, u8), bool>>,
@@ -1747,7 +1758,7 @@ impl Behaviours {
     pub fn load_with_shapes(
         registry: &BlockRegistry,
         resources_dir: &Path,
-        shapes: &crate::collision::CachedCollisionRegistry<'_>,
+        shapes: &crate::collision::CachedCollisionRegistry,
         read: Option<&data::snapshots::SourceStamps>,
     ) -> io::Result<Self> {
         data::load_with_shapes(registry, resources_dir, shapes, read)
@@ -1760,7 +1771,7 @@ impl Behaviours {
         resources_dir: &Path,
         behaviour: &serde_json::Value,
         gameplay: &[G],
-        shapes: &crate::collision::CachedCollisionRegistry<'_>,
+        shapes: &crate::collision::CachedCollisionRegistry,
         read: Option<&data::snapshots::SourceStamps>,
     ) -> io::Result<Self> {
         data::load_with_gameplay_and_shapes(
@@ -2485,6 +2496,8 @@ pub(crate) struct Sim<'a, L: LevelAccess + ?Sized> {
     pub(crate) companion: Option<BlockPos>,
     /// Set while a placement a caller reviews is resolved (`Behaviours::review_placement`).
     pub(crate) resolving: Option<place::Resolving>,
+    /// Local directions for the current scheduled fluid tick. Block updates stay in world space.
+    fluid_gravity: fluids::Gravity,
 }
 /// A read-only view of a level for the queries that change nothing: `SignalGetter`,
 /// and the block, shape and moving-piston reads its wire connections ask. `Sim`
@@ -2541,6 +2554,7 @@ impl Behaviours {
             scaffolding_too_high: false,
             companion: None,
             resolving: None,
+            fluid_gravity: fluids::Gravity(Direction::Down),
         }
     }
     /// [`sim`](Self::sim) for a dry run: signals are read from `live`, ticks are scheduled in

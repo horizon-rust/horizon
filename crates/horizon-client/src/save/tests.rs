@@ -771,6 +771,84 @@ fn a_failed_replacement_puts_the_saved_file_back() {
 }
 
 #[test]
+fn a_rejected_replacement_preserves_both_generations() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("data.dat");
+    let old = path.with_extension("dat_old");
+    let staged = path.with_extension("dat_new");
+    fs::write(&path, b"saved").unwrap();
+    fs::write(&old, b"earlier").unwrap();
+    assert!(put_in_place(&path, &staged, || true).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(fs::read(&old).unwrap(), b"earlier");
+
+    fs::write(&staged, b"next").unwrap();
+    // The writer loses ownership as soon as the backup is staged.
+    let allowed = || fs::read_dir(root.path()).unwrap().count() == 3;
+    assert!(!put_in_place(&path, &staged, allowed).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(fs::read(&old).unwrap(), b"earlier");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn forced_chunks_stay_readable_during_replacement() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(root.path().to_owned(), LevelShape::OVERWORLD);
+    let save = open();
+    let forced = HashSet::from([(1, 2)]);
+    save.save_chunk_tickets(&forced, &[]).unwrap();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            for x in 1..=500 {
+                save.save_chunk_tickets(&HashSet::from([(x, 2)]), &[])
+                    .unwrap();
+            }
+        });
+        let reader = open();
+        while !writer.is_finished() {
+            assert_eq!(reader.load_forced_chunks().len(), 1);
+        }
+        writer.join().unwrap();
+    });
+    assert_eq!(open().load_forced_chunks(), HashSet::from([(500, 2)]));
+    let path = saved_data_path(root.path(), "chunk_tickets");
+    fs::rename(path.with_extension("dat_old"), path).unwrap();
+    assert_eq!(open().load_forced_chunks(), HashSet::from([(499, 2)]));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reader_denying_delete_leaves_the_current_save_in_place() {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("data.dat");
+    let staged = path.with_extension("dat_new");
+    fs::write(&path, b"saved").unwrap();
+    fs::write(&staged, b"next").unwrap();
+    fs::write(path.with_extension("dat_old"), b"earlier").unwrap();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    assert!(put_in_place(&path, &staged, || true).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(
+        fs::read(path.with_extension("dat_old")).unwrap(),
+        b"earlier"
+    );
+    drop(reader);
+    assert!(put_in_place(&path, &staged, || true).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"next");
+    assert_eq!(fs::read(path.with_extension("dat_old")).unwrap(), b"saved");
+}
+
+#[test]
 fn a_failed_mod_ticket_save_leaves_the_file_and_nothing_else() {
     use super::*;
     let root = tempfile::tempdir().unwrap();
@@ -934,6 +1012,31 @@ fn a_saved_stem_wins_over_a_content_mods_file() {
     pack.set(DIMENSIONS, "litho:deep", stem.into());
     merge_saved_world_gen_dimensions_from(Some(&settings), &mut pack);
     assert_eq!(range(&pack, "litho:deep"), (0, 256));
+}
+
+/// The folder's path is long enough that `level.dat_corrupted_<time>` passes PATH_MAX while
+/// `level.dat_old` does not, so only the first of the two renames fails.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_damaged_level_dat_that_cannot_be_set_aside_is_not_overwritten() {
+    let home = tempfile::tempdir().unwrap();
+    let good = home.path().join("good.dat");
+    super::write_dat(&good, super::Tag::Compound(Default::default())).unwrap();
+    let mut world = home.path().to_owned();
+    loop {
+        let left = 4070 - world.as_os_str().len();
+        if left == 0 {
+            break;
+        }
+        world.push("w".repeat(if left > 202 { 200 } else { left - 1 }));
+    }
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::write(world.join("level.dat"), b"damaged").unwrap();
+    std::fs::copy(&good, world.join("level.dat_old")).unwrap();
+
+    assert!(super::restore_level_dat(&world).is_err());
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"damaged");
+    assert!(world.join("level.dat_old").exists());
 }
 
 #[test]
@@ -3164,6 +3267,7 @@ fn a_late_border_proto_cannot_replace_a_finished_chunk_until_deleted() {
         noise_biomes: None,
         retrogen: None,
         terrain_pending: false,
+        item_registry: None,
     };
     let full = Arc::new(Chunk::empty(-1, -33));
     save.save_later(&[full], assets.registry, &biomes).unwrap();
@@ -3440,6 +3544,10 @@ fn planted_links_do_not_redirect_world_writes() {
         std::fs::symlink_metadata(world.join("level.dat"))
             .unwrap()
             .is_file()
+    );
+    assert_eq!(
+        std::fs::read_link(world.join("level.dat_old")).unwrap(),
+        outside.join("level")
     );
     assert_eq!(super::read_dat(&world.join("level.dat")), Some(tag.clone()));
 
@@ -7299,12 +7407,65 @@ fn a_durable_metadata_file_replaces_the_old_one_and_tells_when_it_could_not() {
     let blocker = dir.path().join("arrivals.dat_new");
     std::fs::create_dir(&blocker).unwrap();
     writes.write(dat(3)).unwrap();
-    // The next file's success hides the error from the writer's own report.
+    // Only replacing this file recovers its failure, not another file's success.
     let other = LevelDat::durable(dir.path().join("level.dat"), tag(0));
     writes.write(other).unwrap();
-    writes.flush().unwrap();
+    assert!(
+        writes
+            .flush()
+            .unwrap_err()
+            .to_string()
+            .contains("arrivals.dat")
+    );
     assert!(failed.load(Ordering::Acquire));
     assert_eq!(super::read_dat(&path), Some(tag(2)));
+    std::fs::remove_dir(blocker).unwrap();
+    writes.write(dat(4)).unwrap();
+    writes.flush().unwrap();
+    assert_eq!(super::read_dat(&path), Some(tag(4)));
+}
+
+#[test]
+fn interrupted_metadata_requires_replacement_of_each_unreported_path() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level.dat");
+    let arrivals = dir.path().join("arrivals.dat");
+    let failed = Arc::new(AtomicBool::new(false));
+    let dat = |path: &Path| LevelDat::durable(path.to_owned(), Tag::compound([("n", Tag::Int(1))]));
+    let (send, receive) = mpsc::channel::<LevelDat>();
+    let (results, done) = mpsc::channel();
+    // Exit without returning the queued results, like a stopped worker.
+    let thread = std::thread::spawn(move || {
+        let _level = receive.recv().unwrap();
+        let _arrivals = receive.recv().unwrap();
+        // A retry after flush wakes must find the worker's input closed too.
+        drop(receive);
+        drop(results);
+    });
+    let mut writes = DatWrites {
+        writer: Some(DatWriter { send, done, thread }),
+        pending: Default::default(),
+        errors: Default::default(),
+    };
+    writes.write(dat(&level)).unwrap();
+    writes
+        .write(dat(&arrivals).set_on_failure(failed.clone()))
+        .unwrap();
+    assert!(writes.flush().is_err());
+    assert!(failed.load(Ordering::Acquire));
+    writes.write(dat(&level)).unwrap();
+    assert!(
+        writes
+            .flush()
+            .unwrap_err()
+            .to_string()
+            .contains("arrivals.dat")
+    );
+    assert!(read_dat(&level).is_some());
+    writes.write(dat(&arrivals)).unwrap();
+    writes.flush().unwrap();
+    assert!(read_dat(&level).is_some() && read_dat(&arrivals).is_some());
 }
 
 #[test]
@@ -7523,6 +7684,77 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
     assert_eq!(save.try_load_entities(0, 0).unwrap(), vec![cow]);
 }
 
+/// A record from before effect modifiers were saved needs the +4 of
+/// Absorption I. On a current record, the attributes alone supply the bonus.
+#[test]
+fn max_absorption_only_repairs_the_missing_modifier_in_legacy_records() {
+    use crate::{
+        entity_nbt,
+        mobs::{armor, sensor_scan_tests},
+    };
+    use horizon_world::attributes::entity::Catalog;
+
+    let bits = |v: f64| format!("{:016x}", v.to_bits());
+    let name = "minecraft:max_absorption";
+    let catalog = Arc::new(Catalog::from_json(&serde_json::json!({
+        "data_version": horizon_world::DATA_VERSION,
+        "attributes": [
+            {"id":name, "default":bits(0.0), "min":bits(0.0), "max":bits(2048.0), "syncable":true}
+        ],
+        "entities":{"minecraft:cow":{(name):bits(0.0)}}
+    })).unwrap());
+    let mut cow = sensor_scan_tests::kind();
+    let attributes = Arc::make_mut(&mut Arc::make_mut(&mut cow).attributes);
+    attributes.insert(name.to_owned(), 0.0);
+    attributes.insert("minecraft:movement_speed".to_owned(), 0.2);
+    let types = [(cow.id.clone(), cow)].into_iter().collect();
+    let read = |record: Tag| {
+        let mut tag = record_entities(&record).unwrap().remove(0);
+        let mut mob = entity_nbt::mob_from_nbt(&tag, &types, 1, None).unwrap();
+        armor::load(&mut mob, &catalog, &mut tag);
+        mob
+    };
+    for (version, explicit, expected) in [
+        (None, false, 6.0),
+        (Some(1), false, 6.0),
+        (Some(2), false, 2.0),
+        (Some(3), false, 2.0),
+        (None, true, 9.0),
+        (Some(1), true, 9.0),
+        (Some(2), true, 9.0),
+        (Some(3), true, 9.0),
+    ] {
+        let extra = if explicit {
+            r#",modifiers:[{id:"minecraft:effect.absorption",amount:7d,operation:"add_value"}]"#
+        } else {
+            ""
+        };
+        let snbt = format!(
+            r#"{{id:"minecraft:cow",Pos:[1d,80d,1d],
+            active_effects:[{{id:"minecraft:absorption",duration:600}},{{id:"minecraft:speed",duration:600}}],
+            attributes:[{{id:"minecraft:max_absorption",base:2d{extra}}}]}}"#
+        );
+        let tag = horizon_core::nbt::parse_snbt(&snbt).unwrap().0;
+        let mut record = entity_record((0, 0), vec![tag]).tag;
+        let Tag::Compound(root) = &mut record else {
+            unreachable!()
+        };
+        if let Some(version) = version {
+            root.insert(EFFECT_MODIFIERS_SAVED.into(), Tag::Byte(version));
+        } else {
+            root.remove(&EFFECT_MODIFIERS_SAVED.into()).unwrap();
+        }
+        let mob = read(record);
+        assert_eq!(mob.movement_speed() > 0.2, version.is_none());
+        assert_eq!(armor::max_absorption(&mob), expected);
+        let saved = entity_nbt::mob_to_nbt(&mob, [0; 4], None, None, |_| None);
+        let mut reopened = read(entity_record((0, 0), vec![saved]).tag);
+        assert_eq!(armor::max_absorption(&reopened), expected);
+        reopened.retain_effects(|_| false);
+        assert_eq!(armor::max_absorption(&reopened), 2.0);
+    }
+}
+
 /// Only a record that an earlier build wrote marks its mobs' effects for the load to repair.
 #[test]
 fn effects_are_marked_in_an_entity_record_an_earlier_build_wrote() {
@@ -7727,6 +7959,7 @@ fn a_fenced_write_removes_what_an_earlier_start_left_staged() {
         "house.nbt_new",
         "house.nbt_new-1",
         "house.nbt_new-1-x",
+        "player.dat_old_new-1-7",
         "house.nbt_new-x-1",
         "house.png_new-1-7",
         "other.nbt",
