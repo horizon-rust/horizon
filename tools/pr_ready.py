@@ -257,6 +257,20 @@ def git(*arguments):
     return subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, check=True).stdout.decode("utf-8")
 
 
+def worktree_source(path):
+    """Read the text Git would store for a file or symlink. Leave special files alone."""
+    source = ROOT / path
+    try:
+        mode = source.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            return os.readlink(source)
+        if stat.S_ISREG(mode):
+            return source.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError):
+        pass
+    return None
+
+
 def line_counts(base, changed):
     """Lines added and removed in each changed path since base, untracked files included: {path: (added, removed)}."""
     counts = {}
@@ -265,11 +279,8 @@ def line_counts(base, changed):
         if plus != "-":
             counts[path] = (int(plus), int(minus))
     for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
-        if path in changed:
-            try:
-                counts[path] = (len((ROOT / path).read_text(encoding="utf-8").splitlines()), 0)
-            except (UnicodeDecodeError, OSError):
-                pass
+        if path in changed and (text := worktree_source(path)) is not None:
+            counts[path] = (len(text.splitlines()), 0)
     return counts
 
 
@@ -445,20 +456,14 @@ def skipped_in_branch(base, changed):
         except subprocess.CalledProcessError:
             return None
 
-    def new_source(path):
-        try:
-            return (ROOT / path).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            return None
-
     diff = git("-c", "core.quotePath=false", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", base)
     for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
-        text = new_source(path) if path in changed else None
+        text = worktree_source(path) if path in changed else None
         if text:
             lines = text.splitlines()
             diff += f"\ndiff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n"
             diff += "\n".join("+" + line for line in lines)
-    return skipped_lines(diff, old_source, new_source)
+    return skipped_lines(diff, old_source, worktree_source)
 
 
 def packages():
