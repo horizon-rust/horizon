@@ -44,7 +44,7 @@ impl PartRegistrar {
             let generator = self
                 .dimensions
                 .iter()
-                .find(|dimension| *dimension.id == *level)
+                .find(|dimension| *dimension.id == **level)
                 .map(|dimension| dimension.settings.generator.clone())
                 .or_else(|| {
                     self.level_generators
