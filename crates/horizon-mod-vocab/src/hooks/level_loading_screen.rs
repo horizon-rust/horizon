@@ -9,8 +9,9 @@ pub trait Hooks {
     /// vanilla's three screens it would be and `cause` whether the player died or travelled.
     /// A key that opens a menu does what it does behind the drawn screen, so the menu is seen.
     /// Asked once, as the change starts; not for joining a world, for a respawn or a teleport
-    /// within one dimension, or for a travel into a viewed level, which shows no screen. A screen from `register_dimension_transition_screen` is
-    /// left undrawn too. Client-side.
+    /// within one dimension, during replay playback, or for a travel into a viewed level,
+    /// which shows no screen. A screen from `register_dimension_transition_screen` is left
+    /// undrawn too. Client-side.
     #[hook(
         side = "client",
         contract = "cancel",

@@ -361,12 +361,14 @@ impl Game<'_> {
                     r.sequence = 0;
                 }
                 self.portals.respawn_attributes.respawn(p.keep & 1 != 0);
-                // The level being left, for `level_loading_screen`.
+                // The level being left, for `level_loading_screen`. A replay draws no
+                // loading screen, so there is none to ask about.
                 let left = self
                     .remote
                     .as_ref()
                     .filter(|_| {
                         dimension_changed
+                            && !self.replay.playing()
                             && mod_api::__private::listened(mod_api::HookId::LevelLoadingScreen)
                     })
                     .map(|r| r.level.clone());
