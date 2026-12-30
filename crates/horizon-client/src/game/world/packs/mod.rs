@@ -347,6 +347,12 @@ impl Game<'_> {
         }
         self.ui.options.resource_error = Some(error.to_string());
     }
+    /// A queued selection also reserves the loader. Shader changes and overlay
+    /// previews must wait even before the worker starts.
+    pub(in crate::game) fn pack_reload_busy(&self) -> bool {
+        self.pending_pack_reload || self.pack_reload.is_some()
+    }
+
     /// Hide policy and replacement vertices belong to one reload. A skipped frame
     /// may have left the draw batch unconsumed when a recovery reload takes over.
     fn reset_reload_overlay(&mut self) {

@@ -8954,8 +8954,7 @@ impl Game<'_> {
     }
 
     fn loading_overlay_preview_interrupted(&self) -> bool {
-        self.pack_reload.is_some()
-            || self.pending_pack_reload
+        self.pack_reload_busy()
             || self.integrated_starting.is_some()
             || self.pending_entry.is_some()
             || self.remote_screen_up()
