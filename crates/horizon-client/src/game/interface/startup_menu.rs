@@ -572,7 +572,7 @@ impl Loading {
         // Once `Done` arrived the generation is over: the caller may have taken
         // its result, and the finished loader's channel is closed.
         if self.loaded.is_none() && !self.delivered {
-            loop {
+            while !self.waiting_for_surface() {
                 match self.receiver.try_recv() {
                     Ok(LoaderMsg::Ui(gui, root, source)) => self.set_ui(gui, root, source),
                     Ok(LoaderMsg::Done(mut result)) => {

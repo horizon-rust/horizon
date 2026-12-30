@@ -917,6 +917,15 @@ fn a_chosen_api_without_a_gpu_tries_the_others_before_software() {
     }
 }
 #[test]
+fn exclusive_recovery_skips_failed_backends_in_the_machines_auto_order() {
+    use GraphicsApi::{Dx12, OpenGl, Vulkan};
+    assert_eq!(remaining_windows_apis("x86_64", &[Vulkan]), [Dx12, OpenGl]);
+    assert_eq!(remaining_windows_apis("aarch64", &[Dx12]), [Vulkan, OpenGl]);
+    assert_eq!(remaining_windows_apis("aarch64", &[OpenGl]), [Dx12, Vulkan]);
+    assert_eq!(remaining_windows_apis("x86_64", &[Vulkan, Dx12]), [OpenGl]);
+}
+
+#[test]
 fn exclusive_recovery_never_reopens_a_failed_backend_inside_another_search() {
     use wgpu::Backends;
     for (api, backend) in [

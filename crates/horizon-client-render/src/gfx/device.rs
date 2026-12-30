@@ -126,6 +126,15 @@ pub(crate) fn backend_order(
         GraphicsApi::OpenGl => vec![Backends::GL],
     }
 }
+/// After normal startup recovery has exhausted its retries, keep the machine's Auto order.
+pub fn remaining_windows_apis(arch: &str, failed: &[GraphicsApi]) -> Vec<GraphicsApi> {
+    backend_order(GraphicsApi::Auto, "windows", arch, false)
+        .into_iter()
+        .map(|backend| api_for_backends(backend, GraphicsApi::Auto))
+        .filter(|api| !failed.contains(api))
+        .collect()
+}
+
 fn backends_name(backends: wgpu::Backends) -> &'static str {
     match backends {
         wgpu::Backends::VULKAN => "Vulkan",
@@ -455,11 +464,13 @@ pub(super) async fn open_device(
     // on it), and a watchdog ends the start instead of leaving the boot screen forever.
     let timeout = device_open_timeout();
     let searched = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let env = (!window.single_backend)
-        .then(GraphicsApi::from_env)
-        .flatten();
-    *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = api_choice(api, env, wgpu_backend);
-    let api = env.unwrap_or(api);
+    *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) =
+        api_choice(api, GraphicsApi::from_env(), wgpu_backend);
+    let api = if window.single_backend {
+        api
+    } else {
+        api.with_env()
+    };
     let active_api = Arc::new(std::sync::Mutex::new(api));
     let active_for_timeout = active_api.clone();
     let searched_for_timeout = searched.clone();
@@ -495,12 +506,12 @@ async fn open_device_search(
     window: &mut RendererWindow<'_>,
     offscreen: bool,
     wgpu_backend: bool,
-    api: GraphicsApi,
+    effective_api: GraphicsApi,
     needs: surface_setup::DeviceNeeds,
     active_api: &std::sync::Mutex<GraphicsApi>,
 ) -> Result<Opened> {
     let tries = device_search(
-        api,
+        effective_api,
         std::env::consts::OS,
         // The machine's: the x64 build emulated on a Windows ARM64 PC has its GPU too (#7513).
         horizon_system::machine_arch(),
@@ -513,7 +524,7 @@ async fn open_device_search(
     } else if window.single_backend {
         GraphicsApi::Auto
     } else {
-        api
+        effective_api
     };
     let mut first = None;
     for (order, allow_cpu) in tries {
