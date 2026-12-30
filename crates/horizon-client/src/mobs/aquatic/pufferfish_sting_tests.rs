@@ -497,6 +497,7 @@ fn an_armor_stand_within_two_blocks_puffs_a_pufferfish() {
                         is_player: false,
                         creative: false,
                         passenger: false,
+                        silent: false,
                     };
                     (s.id, target)
                 })

@@ -4302,6 +4302,7 @@ impl Game<'_> {
                     is_player: false,
                     creative: false,
                     passenger: a.vehicle.is_some(),
+                    silent: false,
                 };
                 (a.id, target)
             })

@@ -9,68 +9,194 @@ use horizon_core::{
     random::{LevelRandom, RandomSource},
 };
 
-/// `Parrot.MOB_SOUND_MAP` (the happy ghast's is `SoundEvents.EMPTY`: "").
-const IMITATIONS: [(Species, &str); 42] = [
-    (Species::Blaze, "entity.parrot.imitate.blaze"),
-    (Species::Bogged, "entity.parrot.imitate.bogged"),
-    (Species::Breeze, "entity.parrot.imitate.breeze"),
-    (Species::CamelHusk, "entity.parrot.imitate.camel_husk"),
-    (Species::CaveSpider, "entity.parrot.imitate.spider"),
-    (Species::Creaking, "entity.parrot.imitate.creaking"),
-    (Species::Creeper, "entity.parrot.imitate.creeper"),
-    (Species::Drowned, "entity.parrot.imitate.drowned"),
-    (Species::Frostbite, "entity.parrot.imitate.frostbite"),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Imitated {
+    Species(Species),
+    EnderDragon,
+}
+impl Imitated {
+    fn entity_id(self) -> &'static str {
+        match self {
+            Self::Species(species) => super::species::vanilla_id(species),
+            Self::EnderDragon => "minecraft:ender_dragon",
+        }
+    }
+}
+
+/// `Parrot.MOB_SOUND_MAP`, in vanilla's insertion order: the ender dragon is
+/// in it and the happy ghast is not.
+const IMITATIONS: [(Imitated, &str); 42] = [
     (
-        Species::ElderGuardian,
+        Imitated::Species(Species::Blaze),
+        "entity.parrot.imitate.blaze",
+    ),
+    (
+        Imitated::Species(Species::Bogged),
+        "entity.parrot.imitate.bogged",
+    ),
+    (
+        Imitated::Species(Species::Breeze),
+        "entity.parrot.imitate.breeze",
+    ),
+    (
+        Imitated::Species(Species::CamelHusk),
+        "entity.parrot.imitate.camel_husk",
+    ),
+    (
+        Imitated::Species(Species::CaveSpider),
+        "entity.parrot.imitate.spider",
+    ),
+    (
+        Imitated::Species(Species::Creaking),
+        "entity.parrot.imitate.creaking",
+    ),
+    (
+        Imitated::Species(Species::Creeper),
+        "entity.parrot.imitate.creeper",
+    ),
+    (
+        Imitated::Species(Species::Drowned),
+        "entity.parrot.imitate.drowned",
+    ),
+    (
+        Imitated::Species(Species::ElderGuardian),
         "entity.parrot.imitate.elder_guardian",
     ),
-    (Species::Endermite, "entity.parrot.imitate.endermite"),
-    (Species::Evoker, "entity.parrot.imitate.evoker"),
-    (Species::Ghast, "entity.parrot.imitate.ghast"),
-    (Species::HappyGhast, ""),
-    (Species::Guardian, "entity.parrot.imitate.guardian"),
-    (Species::Hoglin, "entity.parrot.imitate.hoglin"),
-    (Species::Husk, "entity.parrot.imitate.husk"),
-    (Species::Illusioner, "entity.parrot.imitate.illusioner"),
-    (Species::MagmaCube, "entity.parrot.imitate.magma_cube"),
-    (Species::Parched, "entity.parrot.imitate.parched"),
-    (Species::Phantom, "entity.parrot.imitate.phantom"),
-    (Species::Piglin, "entity.parrot.imitate.piglin"),
-    (Species::PiglinBrute, "entity.parrot.imitate.piglin_brute"),
-    (Species::Pillager, "entity.parrot.imitate.pillager"),
-    (Species::Ravager, "entity.parrot.imitate.ravager"),
-    (Species::Shulker, "entity.parrot.imitate.shulker"),
-    (Species::Silverfish, "entity.parrot.imitate.silverfish"),
-    (Species::Skeleton, "entity.parrot.imitate.skeleton"),
-    (Species::Slime, "entity.parrot.imitate.slime"),
-    (Species::Spider, "entity.parrot.imitate.spider"),
-    (Species::Stray, "entity.parrot.imitate.stray"),
-    (Species::Vex, "entity.parrot.imitate.vex"),
-    (Species::Vindicator, "entity.parrot.imitate.vindicator"),
-    (Species::Warden, "entity.parrot.imitate.warden"),
-    (Species::Witch, "entity.parrot.imitate.witch"),
-    (Species::Wither, "entity.parrot.imitate.wither"),
+    (Imitated::EnderDragon, "entity.parrot.imitate.ender_dragon"),
     (
-        Species::WitherSkeleton,
+        Imitated::Species(Species::Endermite),
+        "entity.parrot.imitate.endermite",
+    ),
+    (
+        Imitated::Species(Species::Evoker),
+        "entity.parrot.imitate.evoker",
+    ),
+    (
+        Imitated::Species(Species::Frostbite),
+        "entity.parrot.imitate.frostbite",
+    ),
+    (
+        Imitated::Species(Species::Ghast),
+        "entity.parrot.imitate.ghast",
+    ),
+    (
+        Imitated::Species(Species::Guardian),
+        "entity.parrot.imitate.guardian",
+    ),
+    (
+        Imitated::Species(Species::Hoglin),
+        "entity.parrot.imitate.hoglin",
+    ),
+    (
+        Imitated::Species(Species::Husk),
+        "entity.parrot.imitate.husk",
+    ),
+    (
+        Imitated::Species(Species::Illusioner),
+        "entity.parrot.imitate.illusioner",
+    ),
+    (
+        Imitated::Species(Species::MagmaCube),
+        "entity.parrot.imitate.magma_cube",
+    ),
+    (
+        Imitated::Species(Species::Parched),
+        "entity.parrot.imitate.parched",
+    ),
+    (
+        Imitated::Species(Species::Phantom),
+        "entity.parrot.imitate.phantom",
+    ),
+    (
+        Imitated::Species(Species::Piglin),
+        "entity.parrot.imitate.piglin",
+    ),
+    (
+        Imitated::Species(Species::PiglinBrute),
+        "entity.parrot.imitate.piglin_brute",
+    ),
+    (
+        Imitated::Species(Species::Pillager),
+        "entity.parrot.imitate.pillager",
+    ),
+    (
+        Imitated::Species(Species::Ravager),
+        "entity.parrot.imitate.ravager",
+    ),
+    (
+        Imitated::Species(Species::Shulker),
+        "entity.parrot.imitate.shulker",
+    ),
+    (
+        Imitated::Species(Species::Silverfish),
+        "entity.parrot.imitate.silverfish",
+    ),
+    (
+        Imitated::Species(Species::Skeleton),
+        "entity.parrot.imitate.skeleton",
+    ),
+    (
+        Imitated::Species(Species::Slime),
+        "entity.parrot.imitate.slime",
+    ),
+    (
+        Imitated::Species(Species::Spider),
+        "entity.parrot.imitate.spider",
+    ),
+    (
+        Imitated::Species(Species::Stray),
+        "entity.parrot.imitate.stray",
+    ),
+    (Imitated::Species(Species::Vex), "entity.parrot.imitate.vex"),
+    (
+        Imitated::Species(Species::Vindicator),
+        "entity.parrot.imitate.vindicator",
+    ),
+    (
+        Imitated::Species(Species::Warden),
+        "entity.parrot.imitate.warden",
+    ),
+    (
+        Imitated::Species(Species::Witch),
+        "entity.parrot.imitate.witch",
+    ),
+    (
+        Imitated::Species(Species::Wither),
+        "entity.parrot.imitate.wither",
+    ),
+    (
+        Imitated::Species(Species::WitherSkeleton),
         "entity.parrot.imitate.wither_skeleton",
     ),
-    (Species::Zoglin, "entity.parrot.imitate.zoglin"),
-    (Species::Zombie, "entity.parrot.imitate.zombie"),
-    (Species::ZombieHorse, "entity.parrot.imitate.zombie_horse"),
     (
-        Species::ZombieNautilus,
+        Imitated::Species(Species::Zoglin),
+        "entity.parrot.imitate.zoglin",
+    ),
+    (
+        Imitated::Species(Species::Zombie),
+        "entity.parrot.imitate.zombie",
+    ),
+    (
+        Imitated::Species(Species::ZombieHorse),
+        "entity.parrot.imitate.zombie_horse",
+    ),
+    (
+        Imitated::Species(Species::ZombieNautilus),
         "entity.parrot.imitate.zombie_nautilus",
     ),
     (
-        Species::ZombieVillager,
+        Imitated::Species(Species::ZombieVillager),
         "entity.parrot.imitate.zombie_villager",
     ),
 ];
 
-/// `Parrot.MOB_SOUND_MAP`'s sound of a species (vanilla's table: packs go
-/// through `neoforge:parrot_imitations`, [`crate::neoforge_mob_maps`]).
-pub(crate) fn imitation(species: Species) -> Option<&'static str> {
-    IMITATIONS.iter().find(|i| i.0 == species).map(|i| i.1)
+/// `Parrot.MOB_SOUND_MAP`'s `(entity type id, sound)` entries in vanilla's
+/// insertion order, including the separately simulated ender dragon; packs
+/// replace or extend it through `neoforge:parrot_imitations`.
+pub(crate) fn vanilla_imitations() -> impl Iterator<Item = (&'static str, &'static str)> {
+    IMITATIONS
+        .iter()
+        .map(|(key, sound)| (key.entity_id(), *sound))
 }
 
 /// `Parrot.getPitch`.
@@ -100,8 +226,8 @@ pub fn ai_step(
     }
 }
 
-/// `Parrot.imitateNearbyMobs`: half the time, a random imitable mob within 20
-/// blocks is heard through the parrot's own mouth.
+/// `Parrot.imitateNearbyMobs`: half the time, a random imitable non-silent
+/// mob within 20 blocks is heard through the parrot's own mouth.
 fn imitate_nearby_mobs(
     m: &Mob,
     w: &MobWorld,
@@ -114,22 +240,26 @@ fn imitate_nearby_mobs(
     let area = m.bounds().inflate(Vec3::new(20.0, 20.0, 20.0));
     let maps = w.mob_maps;
     let imitable = |id: &str| maps.parrot_imitation(id).is_some();
-    let mobs: Vec<_> = w
+    let mut mobs: Vec<_> = w
         .others
         .iter()
-        .filter(|s| s.alive && imitable(&s.kind.id) && s.bounds.intersects(area))
+        .filter(|s| s.alive && !s.silent && imitable(&s.kind.id) && s.bounds.intersects(area))
+        .map(|s| s.kind.id.as_str())
         .collect();
+    const DRAGON: &str = "minecraft:ender_dragon";
+    if imitable(DRAGON) {
+        mobs.extend(
+            w.dragons
+                .iter()
+                .filter(|(_, d)| d.alive && !d.silent && d.bounds.intersects(area))
+                .map(|_| DRAGON),
+        );
+    }
     if mobs.is_empty() {
         return;
     }
-    let mob = mobs[random.next_int_bound(mobs.len() as i32).unwrap_or(0) as usize];
-    if mob.silent {
-        return;
-    }
-    if let Some(sound) = maps
-        .parrot_imitation(&mob.kind.id)
-        .filter(|s| !s.is_empty())
-    {
+    let id = mobs[random.next_int_bound(mobs.len() as i32).unwrap_or(0) as usize];
+    if let Some(sound) = maps.parrot_imitation(id).filter(|s| !s.is_empty()) {
         let at = [m.position.x, m.position.y, m.position.z];
         events.push(MobEvent::Sound(sound, at, 0.7, pitch(random)));
     }
@@ -137,11 +267,11 @@ fn imitate_nearby_mobs(
 
 /// The sound a parrot on a player's shoulder makes (`ServerPlayer.
 /// playShoulderEntityAmbientSound` after its one-in-200 draw): the voice of a
-/// random imitable mob in `nearby` (`Parrot.imitateNearbyMobs`, half the time,
-/// those with a `silent` flag excluded after being picked), else its own
-/// ambient sound or a rare imitation (`Parrot.getAmbient`). `random` is drawn
-/// from in vanilla's order. Returns the sound, its volume and its pitch; the
-/// happy ghast's imitation is silent (`""`).
+/// random imitable non-silent mob in `nearby` (`Parrot.imitateNearbyMobs`,
+/// half the time), else its own ambient sound or a rare imitation
+/// (`Parrot.getAmbient`). `random` is drawn from in vanilla's order. Returns
+/// the sound, its volume and its pitch; a data map's silent imitation (`""`)
+/// returns `None`.
 pub fn shoulder_sound(
     maps: &crate::neoforge_mob_maps::NeoForgeMobMaps,
     random: &mut impl RandomSource,
@@ -153,15 +283,13 @@ pub fn shoulder_sound(
     if player_alive && !player_silent && random.next_int_bound(2).unwrap_or(1) == 0 {
         let candidates: Vec<_> = nearby
             .iter()
-            .filter(|(s, _)| maps.parrot_imitation(s).is_some())
+            .filter(|(s, silent)| !*silent && maps.parrot_imitation(s).is_some())
             .collect();
         if !candidates.is_empty() {
-            let (species, silent) =
+            let (species, _) =
                 *candidates[random.next_int_bound(candidates.len() as i32).unwrap_or(0) as usize];
-            if !silent {
-                let sound = maps.parrot_imitation(species).filter(|s| !s.is_empty())?;
-                return Some((sound, 0.7, pitch(random)));
-            }
+            let sound = maps.parrot_imitation(species).filter(|s| !s.is_empty())?;
+            return Some((sound, 0.7, pitch(random)));
         }
     }
     let sound = if !peaceful && random.next_int_bound(1000).unwrap_or(1) == 0 {
@@ -494,13 +622,159 @@ mod tests {
         let (sound, volume, _) =
             shoulder_sound(maps, &mut random, true, true, true, &nearby).unwrap();
         assert_eq!((sound, volume), ("entity.parrot.ambient", 1.0));
-        // The happy ghast's imitation is silent.
+        // The happy ghast is not an imitation candidate: it only chirps.
         let ghast = [("minecraft:happy_ghast", false)];
-        let silent = (0..64_i64).filter(|&n| {
+        for n in 0..64_i64 {
             let seed = n.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64);
-            let mut r = LegacyRandom::new(seed);
-            shoulder_sound(maps, &mut r, true, false, true, &ghast).is_none()
+            let mut random = LegacyRandom::new(seed);
+            let (sound, volume, _) =
+                shoulder_sound(maps, &mut random, true, false, true, &ghast).unwrap();
+            assert_eq!((sound, volume), ("entity.parrot.ambient", 1.0));
+        }
+        // A silent mob is excluded before the pick, so the dragon beside it
+        // is the candidate the parrot imitates.
+        let mixed = [
+            ("minecraft:zombie", true),
+            ("minecraft:ender_dragon", false),
+        ];
+        let mut dragons = 0;
+        for n in 0..64_i64 {
+            let seed = n.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64);
+            let mut probe = LegacyRandom::new(seed);
+            let flip = probe.next_int_bound(2).unwrap();
+            let mut random = LegacyRandom::new(seed);
+            let (sound, volume, _) =
+                shoulder_sound(maps, &mut random, true, false, true, &mixed).unwrap();
+            if flip == 0 {
+                assert_eq!((sound, volume), ("entity.parrot.imitate.ender_dragon", 0.7));
+                dragons += 1;
+            } else {
+                assert_eq!((sound, volume), ("entity.parrot.ambient", 1.0));
+            }
+        }
+        assert!(dragons > 0);
+    }
+
+    #[test]
+    fn the_imitation_table_has_the_ender_dragon_and_not_the_happy_ghast() {
+        let maps = crate::neoforge_mob_maps::NeoForgeMobMaps::vanilla();
+        assert_eq!(
+            maps.parrot_imitation("minecraft:ender_dragon"),
+            Some("entity.parrot.imitate.ender_dragon")
+        );
+        assert_eq!(maps.parrot_imitation("minecraft:happy_ghast"), None);
+        assert_eq!(
+            maps.parrot_imitation("minecraft:zombie"),
+            Some("entity.parrot.imitate.zombie")
+        );
+        assert_eq!(vanilla_imitations().count(), 42);
+        let layer = crate::neoforge_mob_maps::vanilla_layer(
+            crate::neoforge_mob_maps::Kind::ParrotImitations,
+        );
+        assert_eq!(layer.len(), 42);
+        assert!(layer.contains_key("minecraft:ender_dragon"));
+        assert!(!layer.contains_key("minecraft:happy_ghast"));
+    }
+
+    /// `Parrot.imitateNearbyMobs` imitates the separately simulated ender
+    /// dragon, ignores a silent one, and never chooses a happy ghast.
+    #[test]
+    #[ignore = "daily"]
+    fn a_parrot_near_a_dragon_roars_like_it() {
+        use crate::mobs::TargetInfo;
+        use crate::mobs::world::with_test_world;
+        use horizon_core::geometry::Aabb;
+
+        let ran = with_test_world(&[], |w, types| {
+            let kind_of = |id: &str| Arc::new(types.types[id].clone());
+            let parrot = Mob::new(
+                1,
+                kind_of("minecraft:parrot"),
+                Vec3::new(0.5, 64.0, 0.5),
+                0.0,
+            );
+            let dragon = |silent| {
+                let bounds = Aabb::new(Vec3::new(-7.5, 64.0, -7.5), Vec3::new(8.5, 72.0, 8.5));
+                (
+                    7,
+                    TargetInfo {
+                        position: Vec3::new(0.5, 64.0, 0.5),
+                        eye_y: 70.8,
+                        bounds,
+                        hitbox: bounds,
+                        alive: true,
+                        can_be_seen_as_enemy: true,
+                        is_player: false,
+                        creative: false,
+                        passenger: false,
+                        silent,
+                    },
+                )
+            };
+            let seed = (0..100_000_i64)
+                .find(|&seed| crate::mobs::world::level_random(seed).next_int_bound(2) == Ok(0))
+                .expect("a seed whose imitation coin wins");
+            let mut events = Vec::new();
+            let world = MobWorld {
+                dragons: vec![dragon(false)],
+                ..w.clone()
+            };
+            imitate_nearby_mobs(
+                &parrot,
+                &world,
+                &mut crate::mobs::world::level_random(seed),
+                &mut events,
+            );
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [MobEvent::Sound(
+                        "entity.parrot.imitate.ender_dragon",
+                        _,
+                        0.7,
+                        _
+                    )]
+                ),
+                "{events:?}"
+            );
+            let world = MobWorld {
+                dragons: vec![dragon(true)],
+                ..w.clone()
+            };
+            events.clear();
+            imitate_nearby_mobs(
+                &parrot,
+                &world,
+                &mut crate::mobs::world::level_random(seed),
+                &mut events,
+            );
+            assert!(
+                events.is_empty(),
+                "the silent dragon is no candidate: {events:?}"
+            );
+            let mut ghast_kind = (*kind()).clone();
+            ghast_kind.id = "minecraft:happy_ghast".into();
+            ghast_kind.species = Species::HappyGhast;
+            let ghast = Mob::new(2, Arc::new(ghast_kind), Vec3::new(0.5, 64.0, 0.5), 0.0)
+                .seen(None, &crate::items::Items::empty());
+            let others = [ghast];
+            let world = MobWorld {
+                others: &others,
+                dragons: Vec::new(),
+                ..w.clone()
+            };
+            events.clear();
+            imitate_nearby_mobs(
+                &parrot,
+                &world,
+                &mut crate::mobs::world::level_random(seed),
+                &mut events,
+            );
+            assert!(
+                events.is_empty(),
+                "the happy ghast is no candidate: {events:?}"
+            );
         });
-        assert!(silent.count() > 0);
+        assert!(ran, "vanilla data is missing");
     }
 }

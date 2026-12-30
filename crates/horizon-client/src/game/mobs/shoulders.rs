@@ -152,12 +152,20 @@ impl Game<'_> {
         let area = p.bounds().inflate(Vec3::new(20.0, 20.0, 20.0));
         let at = [p.position.x, p.position.y, p.position.z];
         let alive = !p.health.dead_or_dying();
-        let nearby: Vec<_> = self
+        let mut nearby: Vec<_> = self
             .mobs
             .iter()
             .filter(|m| m.alive() && !m.removed && m.bounds().intersects(area))
             .map(|m| (m.kind.id.as_str(), m.silent))
             .collect();
+        for d in self.dragon.iter().filter(|d| d.alive()) {
+            if d.bounds().intersects(area) {
+                nearby.push((
+                    "minecraft:ender_dragon",
+                    d.silent || self.entity_silent(d.id),
+                ));
+            }
+        }
         let player_silent = self.player_silent();
         let peaceful = self.ui.difficulty == 0;
         let maps = self.world_tables.as_ref().map_or_else(
@@ -497,6 +505,37 @@ mod mod_parrot_tests {
                 assert_eq!(captured.len(), 1, "silent={silent}: {captured:?}");
                 assert_eq!(captured[0].event, expected, "silent={silent}");
             }
+        });
+    }
+
+    /// A parrot on a shoulder imitates the separately simulated ender dragon
+    /// within 20 blocks, as `Parrot.imitateNearbyMobs` finds every `Mob`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_shoulder_parrot_imitates_a_nearby_dragon() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 100.0, 0.5)).unwrap());
+            game.ui.difficulty = 0;
+            let seed = (0..100_000_i64)
+                .find(|&seed| {
+                    let mut probe = horizon_core::random::LegacyRandom::new(seed);
+                    probe.next_int_bound(200) == Ok(0) && probe.next_int_bound(2) == Ok(0)
+                })
+                .expect("a winning seed");
+            let mut dragon = crate::game::dragon::Dragon::new(Vec3::new(4.5, 100.0, 0.5), 0.0, 1);
+            dragon.id = 77;
+            game.dragon.push(dragon);
+            let parrot = Tag::compound([("id", Tag::String("minecraft:parrot".into()))]);
+            game.level.player_extra = Some(Tag::compound([("ShoulderEntityLeft", parrot)]));
+            game.world.random.set_seed(seed);
+            game.audio.capture = Some(Vec::new());
+            game.handle_shoulder_entities();
+            let captured = game.audio.capture.take().unwrap();
+            assert_eq!(captured.len(), 1, "{captured:?}");
+            assert_eq!(
+                captured[0].event,
+                "minecraft:entity.parrot.imitate.ender_dragon"
+            );
         });
     }
 
