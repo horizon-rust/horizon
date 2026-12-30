@@ -452,7 +452,6 @@ impl Game<'_> {
         let s = &self.settings;
         horizon_client::gfx::capture::Settings {
             graphics_api: format!("{:?}", s.horizon.api),
-            translucent_batching: s.horizon.translucent_batching,
             texture_filtering: s.file.int("textureFiltering"),
             anisotropy_bit: s.file.int("maxAnisotropyBit"),
             mipmap_levels: s.mipmap_levels.max(0) as u32,
@@ -562,7 +561,9 @@ impl Game<'_> {
                 Instant::now(),
             );
         }
-        horizon_client::widgets::end_frame(self.frames);
+        if self.hud_throttle.ends_widgets() {
+            horizon_client::widgets::end_frame(self.frames);
+        }
         self.narrate_screen();
         self.poll_repro(event_loop);
         self.poll_profile();

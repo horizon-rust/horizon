@@ -80,6 +80,30 @@ world, its culling, the billboards facing the camera and `Camera.view` follow it
 first-person hand and the HUD stay level. It is a hook of its own rather than a field of
 `CameraPoseEvent` so that wasm mods built before it keep loading.
 
+## Easing the view
+
+A mod that eases or swaps the view in `camera_pose` has two more calls:
+
+- `camera_placement()` answers where vanilla put this frame's camera from: `eye`, the camera entity's eyes with the
+  eye height as eased as the view has it, and `distance`, how far a third-person view pulled back after the camera
+  distance and walls (0 in first person). Both are for the player's own angle. A mod that turns the view far near a
+  wall clips again itself.
+- `set_hand_follows_camera(true)` draws the first-person hand against the posed view, so it stays where vanilla shows
+  it, with its sway. Ask each frame; each starts at `false`. It changes the drawing alone.
+
+```rust,ignore
+fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent<'_>) {
+    let eased = self.ease(event.yaw, event.pitch);
+    (event.yaw, event.pitch) = eased;
+    host.set_hand_follows_camera(true);
+    if let Some(placement) = host.camera_placement()
+        && placement.distance > 0.0
+    {
+        *event.position = behind(placement.eye, eased, placement.distance);
+    }
+}
+```
+
 ## Hurt feedback
 
 Use `hurt_camera` to change vanilla's camera reaction itself. Multiply the event's `strength` to scale
@@ -257,6 +281,12 @@ These read the local player as the client sees it. None of them sends packets.
   team name, name) and stop at the 80 it draws. Header and footer are `None` when empty. It is what
   this client has been sent and changes as the server updates the list; `None` outside a world.
   There is no NeoForge call for this: it is Horizon's own read.
+- `host.client_session().should_hide_messages_from(uuid)` lets a voice chat or emote mod
+  follow Social Interactions. Skip the sender when the result is `Some(true)`. That covers
+  both hidden messages and the account's cached block list. The local player and the nil UUID
+  give `Some(false)`. Outside a logged-in client world the result is `None`. The call reads
+  one UUID, sends nothing and ignores unrelated settings such as friends-only chat. Until
+  the block list arrives, only the player's own hide choices count.
 - `ClientHost::client_session().client_waypoints()` is the locator bar's tracked waypoints:
   `ClientWaypoints { entries }`. Each `ClientWaypointEntry` has the waypoint's `id` (`Uuid` for
   a player's waypoint, `Name` for a named one), its `target` (`Block`, `Chunk`, `Azimuth` or

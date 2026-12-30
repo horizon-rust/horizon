@@ -27,6 +27,8 @@
 //! reported (the night skip's sleep counts, `/tps`' numbers, the players they hold), leaves work for their next
 //! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
 //! alone by the watchdog ([`Game::let_region_go`]).
+#[path = "regions/animations.rs"]
+mod animations;
 #[cfg(test)]
 #[path = "regions/legacy_combat_tests.rs"]
 mod legacy_combat_tests;
@@ -601,6 +603,7 @@ impl Spares {
             host.hub.wake_epoch = 0;
             host.mob_state.clear();
             host.mob_players.clear();
+            host.silent_mob_revisions.clear();
             host.states = Default::default();
             host.states_next_entity = None;
             host.idle_states = Default::default();
@@ -673,17 +676,7 @@ impl Spares {
         game.persist.leaves_full_at = None;
         game.persist.score_destroyed.clear();
         game.persist.removals.clear();
-        let a = &mut game.be_anims;
-        a.chests.clear();
-        a.books.clear();
-        a.shulkers.clear();
-        a.bells.clear();
-        a.conduits.clear();
-        a.skulls.clear();
-        a.pots.clear();
-        a.gateways.clear();
-        a.gateway_servers.clear();
-        a.conduit_servers.clear();
+        animations::clear_spare(&mut game.be_anims);
         let excess = {
             let mut games = self.lock();
             if games.len() < self.cap() {
@@ -1671,16 +1664,7 @@ impl Game<'_> {
         w.lid_openers = part.lid_openers;
         w.knot_ids = part.knot_ids;
         w.lectern_pulses = part.lectern_pulses;
-        let a = &mut w.be_anims;
-        a.chests = std::mem::take(&mut part.anims.chests);
-        a.books = std::mem::take(&mut part.anims.books);
-        a.shulkers = std::mem::take(&mut part.anims.shulkers);
-        a.bells = std::mem::take(&mut part.anims.bells);
-        a.conduits = std::mem::take(&mut part.anims.conduits);
-        a.skulls = std::mem::take(&mut part.anims.skulls);
-        a.pots = std::mem::take(&mut part.anims.pots);
-        a.gateway_servers = std::mem::take(&mut part.anims.gateway_servers);
-        a.conduit_servers = std::mem::take(&mut part.anims.conduit_servers);
+        animations::install(&mut w.be_anims, &mut part.anims);
         // The ids of the region's entities: what is remembered of each goes with them.
         let mut ids: Vec<u32> = w.mobs.iter().map(|m| m.id).collect();
         ids.extend(w.dropped.iter().map(|d| d.id));
@@ -1945,16 +1929,7 @@ impl Game<'_> {
         self.lid_openers.extend(w.lid_openers.drain());
         self.knot_ids.extend(w.knot_ids.drain());
         self.lectern_pulses.append(&mut w.lectern_pulses);
-        let (a, b) = (&mut self.be_anims, &mut w.be_anims);
-        a.chests.extend(b.chests.drain());
-        a.books.extend(b.books.drain());
-        a.shulkers.extend(b.shulkers.drain());
-        a.bells.extend(b.bells.drain());
-        a.conduits.extend(b.conduits.drain());
-        a.skulls.extend(b.skulls.drain());
-        a.pots.extend(b.pots.drain());
-        a.gateway_servers.extend(b.gateway_servers.drain());
-        a.conduit_servers.extend(b.conduit_servers.drain());
+        animations::absorb(&mut self.be_anims, &mut w.be_anims);
         self.persist.uuids.append(&mut w.persist.uuids);
         (self.persist.stored_items).absorb(&mut w.persist.stored_items);
         self.persist.raw.extend(w.persist.raw.drain());
@@ -2593,10 +2568,7 @@ impl Game<'_> {
         self.pending_spawns
             .iter()
             .filter_map(|p| p.5)
-            .flat_map(|feet| {
-                let (cx, cz) = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
-                (-3..=3).flat_map(move |dz| (-3..=3).map(move |dx| (cx + dx, cz + dz)))
-            })
+            .flat_map(super::initial_spawn::spawn_area)
             .filter(|&c| !shared.server_owns(c))
             .collect()
     }
@@ -3323,11 +3295,7 @@ impl Game<'_> {
                         horizon_client::spans::startup::quiet_time("stop.regions.region", || {
                             w.stop_region()
                         });
-                    if let Some(region_stop_players) = w.stop_players.take() {
-                        self.stop_players
-                            .get_or_insert_default()
-                            .extend(region_stop_players);
-                    }
+                    self.stop_ledger().absorb_region(w.stop_ledger());
                     if let Err(e) = stop_res {
                         log::error!("regions: stop_region failed in {}: {e}", dim.id());
                     }
@@ -3401,7 +3369,6 @@ impl Game<'_> {
         self.tick_item_frames();
         self.tick_explicit_knots();
         self.tick_summoned_eyes();
-        // Each vehicle, stand, rocket, TNT and orb handles its portal as its own tick opens, as in `tick_world`.
         self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::ArmorStands)?;
         let late_stands = self.late_armor_stand_joins();
@@ -3409,9 +3376,9 @@ impl Game<'_> {
         self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))?;
         self.tick_cushions();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
-        self.tick_boats();
+        self.tick_ordered_boats()?;
         self.ordered_before(super::ordered_tick::Batch::Carts)?;
-        self.tick_carts();
+        self.tick_ordered_carts()?;
         self.tick_vehicle_watch();
         self.tick_thunder();
         self.tick_lecterns();
@@ -3424,9 +3391,7 @@ impl Game<'_> {
         self.tick_ominous_item_spawners();
         self.handle_entity_portals();
         self.handle_end_gateway_portals();
-        self.ordered_before(super::ordered_tick::Batch::Items)?;
-        let original_item_moves = self.tick_items();
-        self.hoppers_catch_items(&original_item_moves);
+        self.items_before_mobs()?;
         self.native_leaves_flush();
         self.native_joins_flush(false, 0);
         self.touch_arrows();
@@ -4827,16 +4792,7 @@ impl Game<'_> {
                     }
                     None => true,
                 });
-            let a = &mut self.be_anims;
-            let mut chests = fx_split(&mut a.chests, regions, array_chunk);
-            let mut books = fx_split(&mut a.books, regions, array_chunk);
-            let mut shulkers = fx_split(&mut a.shulkers, regions, array_chunk);
-            let mut bells = fx_split(&mut a.bells, regions, array_chunk);
-            let mut conduits = fx_split(&mut a.conduits, regions, array_chunk);
-            let mut skulls = fx_split(&mut a.skulls, regions, array_chunk);
-            let mut pots = fx_split(&mut a.pots, regions, array_chunk);
-            let mut gateway_servers = fx_split(&mut a.gateway_servers, regions, array_chunk);
-            let mut conduit_servers = fx_split(&mut a.conduit_servers, regions, array_chunk);
+            let mut animations = animations::split(&mut self.be_anims, regions);
             let (worlds, ticks, sections) = match (worlds.join(), ticks.join(), sections.join()) {
                 (Ok(w), Ok(t), Ok(s)) => (w, t, s),
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => std::panic::resume_unwind(e),
@@ -4880,18 +4836,7 @@ impl Game<'_> {
                     knot_ids: std::mem::take(&mut knot_ids[r]),
                     lectern_pulses: std::mem::take(&mut lectern_pulses[r]),
                     scanned: std::mem::take(&mut scanned[r]),
-                    anims: horizon_client::block_entity_anim::BlockEntityAnims {
-                        chests: std::mem::take(&mut chests[r]),
-                        books: std::mem::take(&mut books[r]),
-                        shulkers: std::mem::take(&mut shulkers[r]),
-                        bells: std::mem::take(&mut bells[r]),
-                        conduits: std::mem::take(&mut conduits[r]),
-                        skulls: std::mem::take(&mut skulls[r]),
-                        pots: std::mem::take(&mut pots[r]),
-                        gateway_servers: std::mem::take(&mut gateway_servers[r]),
-                        conduit_servers: std::mem::take(&mut conduit_servers[r]),
-                        ..Default::default()
-                    },
+                    anims: animations(r),
                 });
             }
             parts
@@ -8032,6 +7977,7 @@ pub(super) mod tests {
                     .or_default()
                     .insert(501, (1, false, None));
                 shell.mob_players.insert(501, 1);
+                shell.silent_mob_revisions.insert(spare.dim, vec![1]);
                 spare.lan = Some(shell);
 
                 spare.persist.uuids.insert(501, [1, 2, 3, 4]);
@@ -8067,6 +8013,7 @@ pub(super) mod tests {
                 );
                 assert!(reused_lan.mob_state.is_empty());
                 assert!(reused_lan.mob_players.is_empty());
+                assert!(reused_lan.silent_mob_revisions.is_empty());
                 assert!(reused.persist.uuids.is_empty());
                 assert!(reused.persist.raw.is_empty());
                 assert!(reused.persist.passenger_slots.is_empty());
@@ -9258,7 +9205,7 @@ pub(super) mod tests {
                     "minecraft:ender_pearl",
                 ));
                 a.find_end_gateway_portals();
-                a.handle_end_gateway_portals();
+                a.handle_item_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
                 a.route_end_gateway_arrivals(None);
                 a.keep_gateway_destinations();
@@ -9308,7 +9255,7 @@ pub(super) mod tests {
                     "minecraft:ender_pearl",
                 ));
                 a.find_end_gateway_portals();
-                a.handle_end_gateway_portals();
+                a.handle_item_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
                 a.route_end_gateway_arrivals(None);
                 b.run_region_tasks();
@@ -9397,7 +9344,7 @@ pub(super) mod tests {
                 ));
 
                 a.find_end_gateway_portals();
-                a.handle_end_gateway_portals();
+                a.handle_item_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
                 a.route_end_gateway_arrivals(None);
                 assert!(
