@@ -27,7 +27,7 @@ impl Game<'_> {
             return Err(SendUseItemError::Claimed);
         }
         let seq = self.next_sequence();
-        let sent = self.send_play(S::UseItem(play::UseItem {
+        let sent = self.send_body(S::UseItem(play::UseItem {
             hand: hand_id(hand),
             sequence: seq,
             yaw: self.yaw,

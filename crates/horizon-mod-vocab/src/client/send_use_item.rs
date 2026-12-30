@@ -1,6 +1,6 @@
 //! Why `PlayersClientHost::send_use_item` sent nothing.
 
-/// Why [`PlayersClientHost::send_use_item`](crate::PlayersClientHost) sent nothing.
+/// Why [`PlayersClientHost::send_use_item`](crate::prelude::PlayersClientHost) sent nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum SendUseItemError {

@@ -2383,10 +2383,11 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn send_use_item_uses_the_held_item_alone() {
+        use horizon_protocol::packets::play::Serverbound as S;
         use mod_api::{InteractionResult, SendUseItemError};
         with_client_game(|game| {
             assert_eq!(game.send_use_item(false), Err(SendUseItemError::NoWorld));
-            let _server = crate::game::remote::tests::connect_menu_test(game);
+            let (mut reader, _writer) = crate::game::remote::tests::connect_menu_test(game);
             crate::game::remote::tests::spawn_menu_test(game);
             game.inventory[game.selected] = None;
             game.offhand = None;
@@ -2398,6 +2399,15 @@ pub(super) mod tests {
             game.using = None;
             assert_eq!(game.send_use_item(true), Ok(InteractionResult::Consume));
             assert!(game.using.is_some(), "the shield is raised at once");
+            // BowItem.use FAILs with no arrow, though another use is running.
+            game.selected = 3;
+            game.inventory[3] = Some(ItemStack::new("minecraft:bow", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Fail));
+            // ensureHasSentCarriedItem: the new slot goes out before the use.
+            let mut sent = std::iter::from_fn(|| reader.recv().ok())
+                .filter_map(|(id, body)| S::decode(id, &body).ok());
+            assert!(sent.any(|p| matches!(p, S::SetCarriedItem(c) if c.slot == 3)));
+            assert!(matches!(sent.next(), Some(S::UseItem(_))));
         });
     }
 

@@ -57,7 +57,6 @@ impl Game<'_> {
         &mut self,
         hand: Hand,
     ) -> std::result::Result<mod_api::InteractionResult, mod_api::SendUseItemError> {
-        self.remote_send_carried();
         self.with_interaction_swing_scope(|game| {
             game.with_use_animations(|game| {
                 let (result, sent) = game.remote_use_item_result(hand)?;
