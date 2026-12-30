@@ -257,6 +257,17 @@ across a leave and rejoin. The `player_tab_list_name_format` hook still has the 
 and chat, name tags and commands keep the real name. The call returns `false` for a stale
 handle, an unavailable server list or a player who is not online.
 
+For a private team role, call
+`viewer.set_list_name_for(host, teammate, Some(Text::literal("[Scout] Ada")))`.
+Only this viewer sees the label. It overrides the usual formatting and subsequent
+global name changes for this Tab entry. Pass `None` to show the current formatted
+name again. Removing the entry, including a hide or disconnect, ends the override.
+
+The viewer must be on this server region. The target may be on another region.
+`TabListNameRefusal::NotListed` means the viewer is missing the entry or cannot
+see the target. No entry is added. `Unavailable` covers stale handles and a
+viewer without a client here. `TooLarge` means the text cannot be sent.
+
 To show a number under one player's name on one client only, use
 `player.set_display_score(host, slot, target, Some(score))`: `PlayerScoreSlot::TabList` is next to
 the name in the Tab list and `PlayerScoreSlot::BelowName` is under the name in the world. `None`
@@ -324,6 +335,14 @@ entries of the spawn spec. With these a crowd of NPCs needs no server entity at 
 `entity.set_rotation_for(host, viewer, yaw, pitch, head_yaw)` turns a real entity for one player only
 (a rotation and a head packet to that client; nothing is stored, so everyone else sees its real
 rotation). An NPC that looks at each player on its own sends one per player and tick.
+
+A claim mod can stop an angler pulling a protected animal out of an area.
+During `player_fish` state 4, get the angler with `host.player(event.player)`.
+Use `angler.fishing_hook(host)` and then `hook.hooked_in(host)` to identify
+the entity before deciding whether to return `Flow::Cancel`. Cancellation leaves
+the bobber attached. The hook lookup returns `None` before a cast, after
+retrieval, or while the hook is unavailable. The catch lookup returns `None`
+when the hook holds nothing or the entity has gone away.
 
 `entity.launch_fishing_hook(host, velocity)` casts a fishing bobber for a living entity that is not a
 player (a mannequin holding a rod): it starts at the entity's eye, flies, floats and rests on blocks,
@@ -559,6 +578,16 @@ ends the trace. A trace does not say whether a listener cancelled its event.
 tick still holds some (`OutboundQueue`); `host.block_state_registry_size()` and `host.biome_registry_size()` return
 the lengths of the block state table and of the world's biome table.
 
+## Protecting sign text
+
+A town mod can let visitors write on a sign when they place it and reserve later
+edits for staff. In the server hook `player_open_sign_pre`, use `event.placed`,
+`event.player` and `event.sign.position(host)` to decide whether to return
+`Flow::Cancel`. The `front` field identifies the side. Refusing the editor grants
+no write permission and sends no `player_open_sign` notice. Refusing the first
+edit still leaves the placed sign in the world. Sign commands, wax and dyes keep
+their usual interaction rules.
+
 ## World mutation: chunks, blocks shown and placed as a player
 
 For mods that write blocks by other means (an editor's own section writes, a schematic) and then have to make the game and the client agree. Server only. Each method returns `Result` and names every refusal; a refusal changes nothing.
@@ -792,6 +821,15 @@ the list does not change while the process runs, and a mod the player switched o
 `(entity, stack)` pairs in the level's entity order. It returns `None` for a stale handle, a level not in
 place and on a client. An item held out while it ticks is left out. Use `level_entities_in` with a box when only
 the items near one place are needed.
+
+A claim mod can keep drops inside a protected region with `item_despawn_pre`.
+Check `event.level`, `event.pos` and `event.stack` and return `Flow::Cancel` to give
+the drop another 6000 ticks. The `event.item` handle identifies the drop, but
+the item is out of the level during its tick. Read its position from the event.
+
+A positive `item_expire` extension runs first and skips this check. Only a drop
+that still expires reaches the server's `item_despawn` notice. Pickup, merging,
+damage and falling into the void never ask for a lifetime extension.
 
 ## Entity broadcast range
 

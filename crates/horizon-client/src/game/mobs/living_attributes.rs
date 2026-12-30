@@ -33,6 +33,7 @@ pub(in crate::game) fn collect_equipment(
     enchantments: &Enchantments,
     m: &mut Mob,
 ) {
+    horizon_client::mobs::armor::restore_operations(m);
     horizon_client::mobs::armor::prepare(m, catalog);
     // A loot-equipped piece's enchantments are in the gear store only.
     let worn = finalize::worn_equipment(m);
@@ -51,8 +52,13 @@ pub(in crate::game) fn collect_equipment(
         enchantments,
         seed,
     );
-    warn_failed(m.id, &m.kind.id, changed);
     m.extra.live = live;
+    if let Ok(change) = &changed
+        && change.changed
+    {
+        horizon_client::mobs::armor::equipment_changed(m, catalog, change.absorption);
+    }
+    warn_failed(m.id, &m.kind.id, changed);
 }
 
 /// What a read of a mob's attribute with its gear needs from the level.
@@ -197,33 +203,30 @@ pub(in crate::game) fn write_unspawned_attribute(
 }
 
 impl Game<'_> {
-    /// `LivingEntity.tick`'s `detectEquipmentUpdates` for the armor stands: before their move,
-    /// which reads the attributes, and again with the other entities' pass.
-    pub(in crate::game) fn collect_stand_equipment(&mut self) {
+    /// `LivingEntity.tick`'s `detectEquipmentUpdates` for the armor stand at `index`: before its
+    /// move, which reads the attributes, and again with the other entities' pass.
+    pub(in crate::game) fn collect_stand_equipment(&mut self, index: usize) {
         if self.remote.is_some() || self.options.execution_role.is_client() {
             return;
         }
-        let catalog = self.motion.attributes.clone();
+        // Looked at without a `&mut`, which the list counts as a touch: most stands wear
+        // nothing and never did.
+        let stand = &self.armor_stands[index];
+        if stand.equipment.is_empty() && !stand.live.has_worn() {
+            return;
+        }
         let items = world_items!(self);
         let enchantments = &*world_stations!(self).enchantments;
-        for i in 0..self.armor_stands.len() {
-            // Looked at without a `&mut`, which the list counts as a touch: most stands wear
-            // nothing and never did.
-            let stand = &self.armor_stands[i];
-            if stand.equipment.is_empty() && !stand.live.has_worn() {
-                continue;
-            }
-            let a = &mut self.armor_stands[i];
-            let changed = a.live.collect_equipment_changes(
-                &catalog,
-                "minecraft:armor_stand",
-                &a.equipment,
-                items,
-                enchantments,
-                Vec::new,
-            );
-            warn_failed(a.id, "minecraft:armor_stand", changed);
-        }
+        let a = &mut self.armor_stands[index];
+        let changed = a.live.collect_equipment_changes(
+            &self.motion.attributes,
+            "minecraft:armor_stand",
+            &a.equipment,
+            items,
+            enchantments,
+            Vec::new,
+        );
+        warn_failed(a.id, "minecraft:armor_stand", changed);
     }
 
     /// `LivingEntity.tick`'s `collectEquipmentChanges` for what the server
@@ -235,7 +238,9 @@ impl Game<'_> {
         if self.remote.is_some() || self.options.execution_role.is_client() {
             return;
         }
-        self.collect_stand_equipment();
+        for index in 0..self.armor_stands.len() {
+            self.collect_stand_equipment(index);
+        }
         let catalog = self.motion.attributes.clone();
         let items = world_items!(self);
         let enchantments = &*world_stations!(self).enchantments;
@@ -244,6 +249,7 @@ impl Game<'_> {
                 continue;
             }
             collect_equipment(&catalog, items, enchantments, m);
+            finalize::refresh_dirty_absorption(m);
         }
         for d in self.dragon.iter_mut() {
             if d.equipment.is_empty() && !d.live.has_worn() {
@@ -311,7 +317,11 @@ impl Game<'_> {
 
 /// An item modifier the map refused (a bad modifier id) is logged, naming the
 /// entity, instead of being lost.
-fn warn_failed(id: u32, kind: &str, result: horizon_client::Result<()>) {
+fn warn_failed(
+    id: u32,
+    kind: &str,
+    result: horizon_client::Result<horizon_client::living_attributes::EquipmentChanges>,
+) {
     if let Err(error) = result {
         log::warn!("equipment attributes of {kind} {id}: {error}");
     }
