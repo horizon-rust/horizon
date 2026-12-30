@@ -7,6 +7,7 @@
 //! are added on every install, including updates.
 use super::{fetch, install_staged, loaded, newest, Files, Index, StagedStep};
 use crate::browser::{java, FileRef};
+use crate::i18n::trf;
 use horizon_platform::mod_package::{index as idx, modpack::Modpack};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -240,7 +241,7 @@ fn install_version_in(
             progress(&mp.name, completed.get() as f32 / total);
             Ok(Some(on && !held))
         },
-        || Ok(()),
+        || pack.check_config_destinations(&home),
         &|name, f| {
             // Reserve half of this step for validation. Jar preparation can
             // report more downloads after the last mod has been checked.
@@ -379,10 +380,17 @@ impl Overrides {
             }
             if name.starts_with("config/") {
                 // A player or running mod could create the file after the check.
-                copied_beside(&new.join(name), &to)
-                    .and_then(|copy| copy.persist_noclobber(&to).map_err(|e| e.error))
-                    .map_err(|e| at(&to, e))?;
-                self.put.push((to, None, digest));
+                let copy = copied_beside(&new.join(name), &to).map_err(|e| at(&to, e))?;
+                match copy.persist_noclobber(&to) {
+                    Ok(_) => self.put.push((to, None, digest)),
+                    Err(e)
+                        if e.error.kind() == std::io::ErrorKind::AlreadyExists
+                            && fs::symlink_metadata(&to).is_ok_and(|meta| meta.is_file()) =>
+                    {
+                        self.skipped_configs = true;
+                    }
+                    Err(e) => return Err(at(&to, e.error)),
+                }
                 continue;
             }
             let mut placed = false;
@@ -431,11 +439,22 @@ impl Overrides {
             self.done();
             return error;
         }
-        format!(
-            "{error}. The pack's settings weren't all taken back out ({}): the player's files are in {}",
-            failed.join("; "),
-            self.stage.join("old").display()
-        )
+        let mut message = trf(
+            "{error}. Could not undo changes at {paths}.",
+            &[("error", &error), ("paths", &failed.join("; "))],
+        );
+        if self
+            .put
+            .iter()
+            .any(|(_, backup, _)| backup.as_ref().is_some_and(|p| p.exists()))
+        {
+            message.push(' ');
+            message.push_str(&trf(
+                "Backups are in {path}.",
+                &[("path", &self.stage.join("old").display().to_string())],
+            ));
+        }
+        message
     }
 }
 
@@ -753,6 +772,56 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn blocked_config_stops_an_update_before_mod_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let packs = dir.path().join("horizon-packs");
+        let first = registry(dir.path(), true, "");
+        let pack = install_in(&first, &Files::LOCAL, "cozy", &packs, &|_, _| {}).unwrap();
+        let home = home(&pack.work);
+        let module = home.join("horizon-mods/coords_hud.hmod");
+        fs::remove_file(&module).unwrap();
+        let blocked = "config/coords_hud.toml";
+        fs::create_dir_all(home.join(blocked)).unwrap();
+        let update = registry_with(
+            dir.path(),
+            "1.1.0",
+            true,
+            "",
+            &[
+                ("config/coords_hud/quests/new.json", "new"),
+                (blocked, "settings"),
+            ],
+        );
+        let error = install_in(&update, &Files::LOCAL, "cozy", &packs, &|_, _| {}).unwrap_err();
+        assert!(error.contains("expected a regular config file"), "{error}");
+        assert_eq!(read_record(&pack.work).unwrap(), pack);
+        assert!(!module.exists());
+        assert!(!home.join("config/coords_hud").exists());
+    }
+
+    #[test]
+    fn a_config_created_during_publication_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let packs = dir.path().join("horizon-packs");
+        let config = "config/coords_hud.toml";
+        let index = registry_with(dir.path(), "1.0.0", true, "", &[(config, "default")]);
+        on_move(move |step, path| {
+            if step == "absent" && path.ends_with(config) {
+                fs::write(path, "mine")?;
+            }
+            Ok(())
+        });
+        let result = install_in(&index, &Files::LOCAL, "cozy", &packs, &|_, _| {});
+        MOVE_STEP.with(|hook| *hook.borrow_mut() = None);
+        let pack = result.unwrap();
+        assert!(pack.skipped_configs);
+        assert_eq!(
+            fs::read_to_string(home(&pack.work).join(config)).unwrap(),
+            "mine"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn staged_configs_never_follow_links_in_the_profile() {
@@ -768,7 +837,12 @@ mod tests {
             "",
             &[("config/coords_hud/a", "default")],
         );
-        assert!(install_in(&index, &Files::LOCAL, "cozy", &packs, &|_, _| {}).is_err());
+        let error = install_in(&index, &Files::LOCAL, "cozy", &packs, &|_, _| {}).unwrap_err();
+        assert_eq!(
+            error,
+            format!("{}: expected a directory", home.join("config").display())
+        );
+        assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
         assert!(!dir.join("coords_hud").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -991,7 +1065,13 @@ mod tests {
         });
         let result = install_in(&index, &Files::LOCAL, "cozy", &packs, &|_, _| {});
         MOVE_STEP.with(|hook| *hook.borrow_mut() = None);
-        assert!(result.unwrap_err().contains("late failure"));
+        let error = result.unwrap_err();
+        assert!(error.contains("late failure"), "{error}");
+        assert!(
+            error.contains(&home.join(config).display().to_string()),
+            "{error}"
+        );
+        assert!(!error.contains(".overrides-"), "{error}");
         assert_eq!(fs::read_to_string(home.join(config)).unwrap(), "my config");
         assert_eq!(
             fs::read_to_string(home.join("options.txt")).unwrap(),

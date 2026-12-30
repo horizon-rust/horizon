@@ -2045,7 +2045,9 @@ impl Launcher {
                             trf("Installed in {instance}", &[("instance", &instance)]).to_string();
                         if pack.skipped_configs {
                             text.push(' ');
-                            text.push_str(tr("Kept existing mod configs. Only missing configs are installed."));
+                            text.push_str(tr(
+                                "Kept existing mod configs. Only missing configs are installed.",
+                            ));
                         }
                         if !pack.held_off.is_empty() {
                             text.push_str(&format!(

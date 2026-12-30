@@ -264,30 +264,63 @@ impl Modpack {
         Ok(written)
     }
 
+    /// Before publishing mods, reject blocked config destinations without
+    /// creating any directories. Check again at extraction time.
+    pub fn check_config_destinations(&self, home: &Path) -> Result<(), String> {
+        for name in &self.overrides {
+            if let Some(relative) = name.strip_prefix("config/") {
+                Self::config_destination(home, relative, false)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Create config directories one component at a time, refusing links both
     /// when extracting and when the launcher publishes staged files.
     pub fn prepare_config_parent(home: &Path, relative: &str) -> Result<(), String> {
+        Self::config_destination(home, relative, true)
+    }
+
+    fn config_destination(home: &Path, relative: &str, create: bool) -> Result<(), String> {
         let path =
             ConfigPath::new(relative).map_err(|_| format!("invalid config path: {relative}"))?;
-        std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+        if create {
+            std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+        }
         let mut dir = home.to_owned();
-        let mut parts = path.as_str().split('/');
-        parts.next_back();
-        for part in std::iter::once("config").chain(parts) {
+        let mut parts = std::iter::once("config")
+            .chain(path.as_str().split('/'))
+            .peekable();
+        while let Some(part) = parts.next() {
             dir.push(part);
-            match std::fs::create_dir(&dir) {
-                Ok(()) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("{}: {e}", dir.display())),
+            let leaf = parts.peek().is_none();
+            if create && !leaf {
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(format!("{}: {e}", dir.display())),
+                }
             }
-            let meta =
-                std::fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let meta = match std::fs::symlink_metadata(&dir) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && (!create || leaf) => {
+                    return Ok(());
+                }
+                Err(e) => return Err(format!("{}: {e}", dir.display())),
+            };
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
                 if meta.file_attributes() & 0x400 != 0 {
                     return Err(format!("{}: reparse point", dir.display()));
                 }
+            }
+            if leaf {
+                return if meta.is_file() {
+                    Ok(())
+                } else {
+                    Err(format!("{}: expected a regular config file", dir.display()))
+                };
             }
             if !meta.is_dir() {
                 return Err(format!("{}: expected a directory", dir.display()));
