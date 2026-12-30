@@ -103,7 +103,8 @@ def main():
     work = lab.LOCAL / 'display-motion-parity'
     work.mkdir(parents=True, exist_ok=True)
     report = work / 'report.json'
-    report.unlink(missing_ok=True)
+    for output in (report, work / 'vanilla.json', work / 'rust.json'):
+        output.unlink(missing_ok=True)
     hashes = {name: lab.digest(lab.ROOT / name, 'sha256') for name in SOURCES}
     inputs = cases()
     lab.write_json(work / 'inputs.json', inputs)
