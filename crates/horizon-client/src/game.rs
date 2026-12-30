@@ -9189,6 +9189,8 @@ impl Game<'_> {
         let prepare = spans::guard("prepare");
         let mut pr = spans::laps();
         self.prepare_frame_resources();
+        // What the screen's hooks just asked of the pointer shows in this frame.
+        *pointer = self.pointer_for_frame();
         if self.integrated_starting.is_some()
             || (self.pending_entry.is_some() && !self.graphics_api_shown())
         {
@@ -9398,8 +9400,6 @@ impl Game<'_> {
             self.tick_shader_pack_loading();
         }
         self.observe_screen();
-        // What the screen's hooks just asked of the pointer shows in this frame.
-        *pointer = self.pointer_for_frame();
         // `Gui.setScreen` clears the focus of the screen it leaves: a menu
         // that comes back starts with no widget highlighted.
         self.drop_left_screen_focus();
