@@ -200,8 +200,14 @@ fn a_predicate_reads_the_fire_an_entity_keeps_itself() {
         (1, "falling_block", "BlockState:{Name:\"minecraft:sand\"}"),
         (2, "ominous_item_spawner", "item:{id:\"minecraft:stone\"}"),
     ] {
-        for (n, fire, expected) in [(0, 200, true), (10, 0, false), (20, -1, false)] {
-            let data = format!("{data},Fire:{fire}s");
+        for (n, fire, expected) in [
+            (0, "200s", true),
+            (10, "0s", false),
+            (20, "-1s", false),
+            // An int past a short wraps to -32768.
+            (30, "32768", false),
+        ] {
+            let data = format!("{data},Fire:{fire}");
             let target = summon(&mut game, id + n, kind, &data);
             assert_eq!(holds(&game, target, &burning), expected, "{kind} {fire}");
         }

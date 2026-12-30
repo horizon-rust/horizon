@@ -157,7 +157,11 @@ fn base_from_tag(tag: Option<&Tag>) -> EntityBaseState {
     let flag =
         |key: &JavaString| horizon_client::save::number(map.get(key)).is_some_and(|v| v as i8 != 0);
     EntityBaseState {
-        fire_ticks: horizon_client::save::number(map.get(fire)).unwrap_or(0) as i32,
+        // `getShortOr`: a wider number wraps as `/data` and the save write it.
+        fire_ticks: map
+            .get(fire)
+            .and_then(horizon_client::nbt_path::short_value)
+            .map_or(0, i32::from),
         silent: flag(silent),
         glowing: flag(glowing),
         no_gravity: flag(no_gravity),
