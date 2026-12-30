@@ -9843,6 +9843,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         );
         self.save.keep_far_summaries(&self.registry, &self.biomes);
         Box::new(SavedLodSampler {
+            stop: Arc::default(),
             seen: self.save.far_changes().end(),
             generator: self,
             inner,
