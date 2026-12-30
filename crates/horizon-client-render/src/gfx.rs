@@ -2629,6 +2629,8 @@ pub struct Renderer {
     /// The last frame went to the submit thread, and whether it was given up there is not
     /// looked at yet.
     handed_off: bool,
+    /// A frame returned a submission index from the submit thread, pending its error check.
+    hud_submission_landed: bool,
     /// That frame's atlas patches, uploaded again where the submit thread gave it up.
     handed_patches: Vec<crate::font::Patch>,
     /// The world border's vertices go up on the next frame that draws it, rebuilt or not.
@@ -6375,6 +6377,7 @@ impl Renderer {
             frame_lost: false,
             given_up: 0,
             handed_off: false,
+            hud_submission_landed: false,
             handed_patches: Vec::new(),
             border_stale: false,
             sprite_minimum_size,
@@ -6889,6 +6892,7 @@ impl Renderer {
         self.animated_tick.forget();
         self.last_hud_animated_tick = None;
         self.hud.forget_pictures();
+        self.hud.forget_vertex_upload();
         // The given-up frame's commands never reached the GPU, so TAA history from it is
         // stale (including an external-upscaler handoff recorded into its encoder): the
         // next frame resets instead of sampling it.
@@ -11083,7 +11087,7 @@ impl Renderer {
                 );
             }
         }
-        self.hud.prepare(
+        self.hud.prepare_frame(
             &self.device,
             &mut self.uploads,
             &mut encoder,
@@ -14334,6 +14338,9 @@ impl Renderer {
             post.screenshot_checked(failed.is_some());
         }
         let accepted = failed.is_none();
+        if accepted && submission.is_some() {
+            self.hud.vertices_submitted();
+        }
         if !accepted {
             self.refusal = Some(NotDrawn::ScreenshotNoMemory);
             // A scaled screenshot's encoder hit a GPU error and may have been rejected:

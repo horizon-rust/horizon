@@ -358,7 +358,7 @@ impl Renderer {
         self.frame_serial += 1;
         self.show_stats(self.frame_serial, [0; 3]);
         self.hud
-            .prepare(&self.device, &mut self.uploads, encoder, frame.hud, size);
+            .prepare_frame(&self.device, &mut self.uploads, encoder, frame.hud, size);
         if let Some(timer) = &mut self.gpu_timer {
             timer.begin(encoder);
         }

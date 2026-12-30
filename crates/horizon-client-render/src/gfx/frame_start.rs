@@ -20,6 +20,9 @@ impl Renderer {
         if std::mem::take(&mut self.handed_off) && !lost_there {
             self.given_up = 0;
         }
+        if std::mem::take(&mut self.hud_submission_landed) && !lost_there {
+            self.hud.vertices_submitted();
+        }
         if lost_there {
             self.upload_handed_patches();
             self.frame_lost = true;
