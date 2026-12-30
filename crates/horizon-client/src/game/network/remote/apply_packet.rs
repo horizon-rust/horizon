@@ -388,7 +388,10 @@ impl Game<'_> {
                     r.level_load.set_transition_cause(cause);
                     r.ticked_before_player = before;
                 }
-                if let Some(left) = left {
+                // A travel into a viewed level swaps worlds with no screen to ask about.
+                if let Some(left) = left
+                    && self.remote.as_ref().is_some_and(|r| r.level_load.is_active())
+                {
                     let cause = if died {
                         DimensionTransitionCause::DeathRespawn
                     } else {

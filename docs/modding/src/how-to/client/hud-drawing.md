@@ -351,10 +351,12 @@ fn level_loading_screen(
 }
 ```
 
-Only the drawing changes. Input stays held until the level is ready, the load waits for the same
-things and times out the same way, and the server is sent the same packets. So the player sees the
-level before it can be played in: chunks still arriving, from where the player stands. It is not
-asked for joining a world, or for a respawn or teleport within one dimension.
+Only the drawing changes. The player is held still until the level is ready, the load waits for the
+same things and times out the same way, and the server is sent the same packets. So the player sees
+the level before it can be played in: chunks still arriving, from where the player stands. A key that
+opens a menu does what it does behind the drawn screen, so the menu is seen. It is not asked for
+joining a world, for a respawn or teleport within one dimension, or for a travel into a viewed level,
+which shows no screen.
 
 ## World loading screen (native client)
 
