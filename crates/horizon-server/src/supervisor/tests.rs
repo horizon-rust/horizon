@@ -1135,6 +1135,7 @@ fn launching(name: &str, lines: &str) -> (Arc<Shared>, PathBuf, Config) {
 }
 
 #[test]
+#[ignore = "daily"]
 fn the_game_starts_only_after_its_before_command_succeeds() {
     let (_console, lines) = mpsc::channel();
     let go = AtomicBool::new(false);
@@ -1156,6 +1157,7 @@ fn the_game_starts_only_after_its_before_command_succeeds() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_stop_during_the_after_command_lets_it_finish_and_starts_no_other_game() {
     let line = if cfg!(windows) {
         "ping -n 2 127.0.0.1 >nul & echo %HORIZON_SERVER_EXIT%> how.txt"

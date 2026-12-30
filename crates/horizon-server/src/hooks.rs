@@ -149,6 +149,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_command_gets_the_variables_and_its_exit_decides() {
         let launch = Launch {
             env: "CODE=3".into(),
@@ -164,6 +165,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_stop_ends_a_command_that_hangs() {
         let line = if cfg!(windows) {
             "ping -n 60 127.0.0.1"
