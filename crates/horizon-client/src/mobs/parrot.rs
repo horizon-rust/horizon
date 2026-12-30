@@ -268,36 +268,38 @@ fn imitate_nearby_mobs(
 /// The sound a parrot on a player's shoulder makes (`ServerPlayer.
 /// playShoulderEntityAmbientSound` after its one-in-200 draw): the voice of a
 /// random imitable non-silent mob in `nearby` (`Parrot.imitateNearbyMobs`,
-/// half the time), else its own ambient sound or a rare imitation
-/// (`Parrot.getAmbient`). `random` is drawn from in vanilla's order. Returns
-/// the sound, its volume and its pitch; a data map's silent imitation (`""`)
-/// returns `None`.
+/// half the time, drawing from `level_random`), else its own ambient sound or
+/// a rare imitation (`Parrot.getAmbient`, drawing from `player_random`).
+/// Returns the sound, its volume and its pitch; a data map's silent imitation
+/// (`""`) returns `None`.
 pub fn shoulder_sound(
     maps: &crate::neoforge_mob_maps::NeoForgeMobMaps,
-    random: &mut impl RandomSource,
+    level_random: &mut impl RandomSource,
+    player_random: &mut impl RandomSource,
     player_alive: bool,
     player_silent: bool,
     peaceful: bool,
     nearby: &[(&str, bool)],
 ) -> Option<(&'static str, f32, f32)> {
-    if player_alive && !player_silent && random.next_int_bound(2).unwrap_or(1) == 0 {
+    if player_alive && !player_silent && level_random.next_int_bound(2).unwrap_or(1) == 0 {
         let candidates: Vec<_> = nearby
             .iter()
             .filter(|(s, silent)| !*silent && maps.parrot_imitation(s).is_some())
             .collect();
         if !candidates.is_empty() {
-            let (species, _) =
-                *candidates[random.next_int_bound(candidates.len() as i32).unwrap_or(0) as usize];
+            let (species, _) = *candidates[level_random
+                .next_int_bound(candidates.len() as i32)
+                .unwrap_or(0) as usize];
             let sound = maps.parrot_imitation(species).filter(|s| !s.is_empty())?;
-            return Some((sound, 0.7, pitch(random)));
+            return Some((sound, 0.7, pitch(level_random)));
         }
     }
-    let sound = if !peaceful && random.next_int_bound(1000).unwrap_or(1) == 0 {
-        random_imitation(maps, random)
+    let sound = if !peaceful && player_random.next_int_bound(1000).unwrap_or(1) == 0 {
+        random_imitation(maps, player_random)
     } else {
         "entity.parrot.ambient"
     };
-    Some((sound, 1.0, pitch(random))).filter(|s| !s.0.is_empty())
+    Some((sound, 1.0, pitch(player_random))).filter(|s| !s.0.is_empty())
 }
 
 /// `Parrot.getAmbient`: now and then (outside peaceful) the voice of a random
@@ -561,10 +563,12 @@ mod tests {
         // Java Random's specified 48-bit LCG, seed 4096: coin, candidate,
         // two nextFloat calls for Parrot.getPitch, then nextInt(1_000_000).
         // Literal checkpoint, independent of this helper's implementation.
-        let mut random = LegacyRandom::new(4096);
+        let mut level_random = LegacyRandom::new(4096);
+        let mut player_random = LegacyRandom::new(4096);
         let (sound, volume, pitch) = shoulder_sound(
             crate::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
-            &mut random,
+            &mut level_random,
+            &mut player_random,
             true,
             false,
             true,
@@ -573,15 +577,17 @@ mod tests {
         .unwrap();
         assert_eq!((sound, volume), ("entity.parrot.imitate.zombie", 0.7));
         assert_eq!(pitch.to_bits(), 0x3f8b_df3a);
-        assert_eq!(random.next_int_bound(1_000_000), Ok(475_581));
+        assert_eq!(level_random.next_int_bound(1_000_000), Ok(475_581));
         // A silent owner: `imitateNearbyMobs` returns before its coin, so
         // neither the coin nor the candidate pick is drawn — the pitch
         // comes from the first two floats and the tail follows directly
         // (the same Java Random checkpoint arithmetic as above).
-        let mut random = LegacyRandom::new(4096);
+        let mut level_random = LegacyRandom::new(4096);
+        let mut player_random = LegacyRandom::new(4096);
         let (sound, volume, pitch) = shoulder_sound(
             crate::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
-            &mut random,
+            &mut level_random,
+            &mut player_random,
             true,
             true,
             true,
@@ -590,7 +596,7 @@ mod tests {
         .unwrap();
         assert_eq!((sound, volume), ("entity.parrot.ambient", 1.0));
         assert_eq!(pitch.to_bits(), 0x3f58_300a);
-        assert_eq!(random.next_int_bound(1_000_000), Ok(402_339));
+        assert_eq!(player_random.next_int_bound(1_000_000), Ok(402_339));
     }
 
     /// `ServerPlayer.playShoulderEntityAmbientSound`: with a mob to imitate
@@ -605,9 +611,18 @@ mod tests {
             let seed = n.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64);
             let mut probe = LegacyRandom::new(seed);
             let flip = probe.next_int_bound(2).unwrap();
-            let mut random = LegacyRandom::new(seed);
-            let (sound, volume, _) =
-                shoulder_sound(maps, &mut random, true, false, true, &nearby).unwrap();
+            let mut level_random = LegacyRandom::new(seed);
+            let mut player_random = LegacyRandom::new(seed);
+            let (sound, volume, _) = shoulder_sound(
+                maps,
+                &mut level_random,
+                &mut player_random,
+                true,
+                false,
+                true,
+                &nearby,
+            )
+            .unwrap();
             if flip == 0 {
                 assert_eq!((sound, volume), ("entity.parrot.imitate.zombie", 0.7));
                 imitated += 1;
@@ -618,17 +633,35 @@ mod tests {
         }
         assert!(imitated > 0 && chirped > 0);
         // A silent player (or a dead one) imitates nothing and only chirps.
-        let mut random = LegacyRandom::new(1);
-        let (sound, volume, _) =
-            shoulder_sound(maps, &mut random, true, true, true, &nearby).unwrap();
+        let mut level_random = LegacyRandom::new(1);
+        let mut player_random = LegacyRandom::new(1);
+        let (sound, volume, _) = shoulder_sound(
+            maps,
+            &mut level_random,
+            &mut player_random,
+            true,
+            true,
+            true,
+            &nearby,
+        )
+        .unwrap();
         assert_eq!((sound, volume), ("entity.parrot.ambient", 1.0));
         // The happy ghast is not an imitation candidate: it only chirps.
         let ghast = [("minecraft:happy_ghast", false)];
         for n in 0..64_i64 {
             let seed = n.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64);
-            let mut random = LegacyRandom::new(seed);
-            let (sound, volume, _) =
-                shoulder_sound(maps, &mut random, true, false, true, &ghast).unwrap();
+            let mut level_random = LegacyRandom::new(seed);
+            let mut player_random = LegacyRandom::new(seed);
+            let (sound, volume, _) = shoulder_sound(
+                maps,
+                &mut level_random,
+                &mut player_random,
+                true,
+                false,
+                true,
+                &ghast,
+            )
+            .unwrap();
             assert_eq!((sound, volume), ("entity.parrot.ambient", 1.0));
         }
         // A silent mob is excluded before the pick, so the dragon beside it
@@ -642,9 +675,18 @@ mod tests {
             let seed = n.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64);
             let mut probe = LegacyRandom::new(seed);
             let flip = probe.next_int_bound(2).unwrap();
-            let mut random = LegacyRandom::new(seed);
-            let (sound, volume, _) =
-                shoulder_sound(maps, &mut random, true, false, true, &mixed).unwrap();
+            let mut level_random = LegacyRandom::new(seed);
+            let mut player_random = LegacyRandom::new(seed);
+            let (sound, volume, _) = shoulder_sound(
+                maps,
+                &mut level_random,
+                &mut player_random,
+                true,
+                false,
+                true,
+                &mixed,
+            )
+            .unwrap();
             if flip == 0 {
                 assert_eq!((sound, volume), ("entity.parrot.imitate.ender_dragon", 0.7));
                 dragons += 1;

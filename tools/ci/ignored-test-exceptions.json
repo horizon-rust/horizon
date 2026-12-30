@@ -608,6 +608,14 @@
     "rationale": "Existing parity-harness step in tools/ci/ignored-tests/parity-harness.txt; tools/test_dragon_contacts_parity.py supplies its independent oracle/private fixture and drives it separately, not as a prepared-resource daily test."
   },
   {
+    "package": "horizon-client",
+    "target": "lib",
+    "test": "game::shoulders::mod_parrot_tests::shoulder_parrot_imitation_matches_vanilla",
+    "path": "crates/horizon-client/src/game/mobs/shoulders.rs",
+    "reason": "requires HORIZON_TEST_RESOURCES and the vanilla parrot shoulder reference",
+    "rationale": "Existing parity-harness step in tools/ci/ignored-tests/parity-harness.txt; tools/test_parrot_shoulder_parity.py supplies its independent oracle/private fixture and drives it separately, not as a prepared-resource daily test."
+  },
+  {
     "package": "horizon-client-lib",
     "target": "lib",
     "test": "mobs::leash::tests::happy_ghast_leash_dispatch_matches_vanilla",

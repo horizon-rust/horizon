@@ -129,7 +129,8 @@ impl Game<'_> {
 
     /// `ServerPlayer.playShoulderEntityAmbientSound`: a parrot that is not
     /// `Silent` chirps or imitates a mob within 20 blocks, one tick in 200
-    /// (drawn from the level's random; the player's own is not kept).
+    /// (drawn from the player's own random, as is the fallback ambient sound;
+    /// the imitation rolls draw from the level's random).
     fn play_shoulder_entity_ambient_sound(&mut self, key: &str) {
         let Some(Tag::Compound(tag)) = self.level.player_extra.as_ref().and_then(|e| e.get(key))
         else {
@@ -140,18 +141,21 @@ impl Game<'_> {
             tag.get(&"id".into()),
             Some(Tag::String(id)) if id.to_string_lossy() == "minecraft:parrot"
         );
-        if tag.is_empty() || silent || self.world.random.next_int_bound(200).unwrap_or(1) != 0 {
+        if tag.is_empty() || silent {
             return;
         }
-        let Some(p) = self.player.as_ref() else {
+        let Some(p) = self.player.as_mut() else {
             return;
         };
-        if !parrot {
+        if p.random.next_int_bound(200).unwrap_or(1) != 0 {
             return;
         }
         let area = p.bounds().inflate(Vec3::new(20.0, 20.0, 20.0));
         let at = [p.position.x, p.position.y, p.position.z];
         let alive = !p.health.dead_or_dying();
+        if !parrot {
+            return;
+        }
         let mut nearby: Vec<_> = self
             .mobs
             .iter()
@@ -172,9 +176,15 @@ impl Game<'_> {
             || horizon_client::neoforge_mob_maps::NeoForgeMobMaps::vanilla().as_ref(),
             |tables| tables.data_maps.mob_maps.as_ref(),
         );
+        let player_random = &mut self
+            .player
+            .as_mut()
+            .expect("shoulder parrot: player checked above")
+            .random;
         if let Some((sound, volume, pitch)) = horizon_client::mobs::parrot::shoulder_sound(
             maps,
             &mut self.world.random,
+            player_random,
             alive,
             player_silent,
             peaceful,
@@ -473,11 +483,12 @@ mod mod_parrot_tests {
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 100.0, 0.5)).unwrap());
             game.ui.difficulty = 0;
-            // A seed whose one-in-200 gate and imitation coin both win.
-            let seed = (0..100_000_i64)
+            // A seed whose one-in-200 player gate and level imitation coin both win.
+            let seed = (0..1_000_000_i64)
                 .find(|&seed| {
-                    let mut probe = horizon_core::random::LegacyRandom::new(seed);
-                    probe.next_int_bound(200) == Ok(0) && probe.next_int_bound(2) == Ok(0)
+                    let mut gate = horizon_core::random::LegacyRandom::new(seed);
+                    let mut coin = horizon_core::random::LegacyRandom::new(seed);
+                    gate.next_int_bound(200) == Ok(0) && coin.next_int_bound(2) == Ok(0)
                 })
                 .expect("a winning seed");
             let zombie = game
@@ -499,6 +510,7 @@ mod mod_parrot_tests {
                 }
                 game.level.player_extra = Some(extra);
                 game.world.random.set_seed(seed);
+                game.player.as_mut().unwrap().random.set_seed(seed);
                 game.audio.capture = Some(Vec::new());
                 game.handle_shoulder_entities();
                 let captured = game.audio.capture.take().unwrap();
@@ -516,10 +528,11 @@ mod mod_parrot_tests {
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 100.0, 0.5)).unwrap());
             game.ui.difficulty = 0;
-            let seed = (0..100_000_i64)
+            let seed = (0..1_000_000_i64)
                 .find(|&seed| {
-                    let mut probe = horizon_core::random::LegacyRandom::new(seed);
-                    probe.next_int_bound(200) == Ok(0) && probe.next_int_bound(2) == Ok(0)
+                    let mut gate = horizon_core::random::LegacyRandom::new(seed);
+                    let mut coin = horizon_core::random::LegacyRandom::new(seed);
+                    gate.next_int_bound(200) == Ok(0) && coin.next_int_bound(2) == Ok(0)
                 })
                 .expect("a winning seed");
             let mut dragon = crate::game::dragon::Dragon::new(Vec3::new(4.5, 100.0, 0.5), 0.0, 1);
@@ -528,6 +541,7 @@ mod mod_parrot_tests {
             let parrot = Tag::compound([("id", Tag::String("minecraft:parrot".into()))]);
             game.level.player_extra = Some(Tag::compound([("ShoulderEntityLeft", parrot)]));
             game.world.random.set_seed(seed);
+            game.player.as_mut().unwrap().random.set_seed(seed);
             game.audio.capture = Some(Vec::new());
             game.handle_shoulder_entities();
             let captured = game.audio.capture.take().unwrap();
@@ -536,6 +550,83 @@ mod mod_parrot_tests {
                 captured[0].event,
                 "minecraft:entity.parrot.imitate.ender_dragon"
             );
+        });
+    }
+
+    /// `ServerPlayer.playShoulderEntityAmbientSound` over the pinned vanilla
+    /// 26.4.1 oracle rows: a nearby ender dragon is imitated, a far or silent
+    /// dragon is not, and the player and level random streams stay separate.
+    #[test]
+    #[ignore = "requires HORIZON_TEST_RESOURCES and the vanilla parrot shoulder reference"]
+    fn shoulder_parrot_imitation_matches_vanilla() {
+        let reference = std::env::var_os("HORIZON_PARROT_SHOULDER_REFERENCE").unwrap();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(reference).unwrap()).unwrap();
+        assert_eq!(rows.len(), 36, "missing parrot shoulder cases");
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            for row in rows {
+                game.mobs.clear();
+                game.dragon.clear();
+                game.player =
+                    Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 100.0, 0.5)).unwrap());
+                game.ui.difficulty = 1;
+                for (i, spec) in row["nearby"].as_array().unwrap().iter().enumerate() {
+                    let kind = spec["kind"].as_str().unwrap();
+                    let silent = spec["silent"].as_bool().unwrap();
+                    let dx = spec["dx"].as_f64().unwrap();
+                    let at = Vec3::new(0.5 + dx, 100.0, 0.5);
+                    if kind == "minecraft:ender_dragon" {
+                        let mut dragon = crate::game::dragon::Dragon::new(at, 0.0, 1);
+                        dragon.id = 77;
+                        dragon.silent = silent;
+                        game.dragon.push(dragon);
+                    } else {
+                        let kind = game
+                            .res
+                            .mob_types()
+                            .get(kind)
+                            .cloned()
+                            .unwrap_or_else(|| panic!("missing mob type {kind}: {row}"));
+                        let mut mob = Mob::new(100 + i as u32, kind, at, 0.0);
+                        mob.silent = silent;
+                        game.mobs.push(mob);
+                    }
+                }
+                let shoulder_silent = row["shoulder_silent"].as_bool().unwrap();
+                let player_silent = row["player_silent"].as_bool().unwrap();
+                let mut parrot = Tag::compound([("id", Tag::String("minecraft:parrot".into()))]);
+                if shoulder_silent && let Tag::Compound(map) = &mut parrot {
+                    map.insert("Silent".into(), Tag::Byte(1));
+                }
+                let mut extra = Tag::compound([("ShoulderEntityLeft", parrot)]);
+                if player_silent && let Tag::Compound(map) = &mut extra {
+                    map.insert("Silent".into(), Tag::Byte(1));
+                }
+                game.level.player_extra = Some(extra);
+                let seed = row["seed"].as_i64().unwrap();
+                game.world.random.set_seed(seed);
+                game.player.as_mut().unwrap().random.set_seed(seed);
+                game.audio.capture = Some(Vec::new());
+                game.handle_shoulder_entities();
+                let captured = game.audio.capture.take().unwrap();
+                let event = row["event"].as_str().unwrap();
+                if event.is_empty() {
+                    assert!(captured.is_empty(), "{row}: {captured:?}");
+                    continue;
+                }
+                assert_eq!(captured.len(), 1, "{row}: {captured:?}");
+                assert_eq!(captured[0].event, event, "{row}");
+                assert_eq!(
+                    u64::from(captured[0].volume.to_bits()),
+                    row["volume_bits"].as_u64().unwrap(),
+                    "{row}"
+                );
+                assert_eq!(
+                    u64::from(captured[0].pitch.to_bits()),
+                    row["pitch_bits"].as_u64().unwrap(),
+                    "{row}"
+                );
+            }
         });
     }
 
