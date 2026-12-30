@@ -288,10 +288,11 @@ impl Game<'_> {
         match self.level_entity(vehicle as i32)? {
             Target::General(id) => {
                 let row = self.general_row(id)?;
-                Some(
-                    row.position
-                        .add_vector(Vec3::new(0.0, row.effective_dimensions().1, 0.0)),
-                )
+                let at = row
+                    .position
+                    .add_vector(Vec3::new(0.0, row.effective_dimensions().1, 0.0));
+                let rider = self.resident_entities.general.rows[index].id;
+                Some(self.rider_position(vehicle, rider, at))
             }
             Target::Cart(_) => self.general_passenger_seat(vehicle, 0, 1),
             Target::Boat(_) | Target::Mob(_) => {

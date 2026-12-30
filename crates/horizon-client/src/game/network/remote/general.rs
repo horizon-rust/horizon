@@ -246,12 +246,13 @@ impl Game<'_> {
     fn remote_general_rider_position(
         &self,
         vehicle: u32,
+        passenger: u32,
         index: usize,
         count: usize,
     ) -> Option<[f64; 3]> {
-        if let Some((mut position, height)) = self.remote_general_pose(vehicle) {
-            position[1] += height;
-            return Some(position);
+        if let Some((position, height)) = self.remote_general_pose(vehicle) {
+            let at = Vec3::new(position[0], position[1] + height, position[2]);
+            return Some(self.rider_position(vehicle, passenger, at).components());
         }
         Some(
             self.general_passenger_seat(vehicle, index, count)?
@@ -300,7 +301,7 @@ impl Game<'_> {
                 if let Some(&j) = mobs.get(&id) {
                     self.position_mob_rider(j, mobs);
                 } else if self.remote_general_pose(id).is_some()
-                    && let Some(at) = self.remote_general_rider_position(vehicle, index, count)
+                    && let Some(at) = self.remote_general_rider_position(vehicle, id, index, count)
                 {
                     self.place_remote_general_rider(id, at);
                 }
@@ -418,10 +419,21 @@ mod tests {
     }
 
     fn with_declared_type<R>(path: &'static str, f: impl FnOnce() -> R) -> R {
+        with_declared_type_beside(path, None, f)
+    }
+
+    /// `with_declared_type` with another mod in the same list.
+    fn with_declared_type_beside<R>(
+        path: &'static str,
+        other: Option<ModEntry>,
+        f: impl FnOnce() -> R,
+    ) -> R {
         mod_platform::__private::initialize().expect("test registration requires mod API runtime");
         let _phase =
             mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::Registration);
-        let mods: Mods = vec![ModEntry::new("testmod", Box::new(DeclareTypes(path)))].into();
+        let mut mods = vec![ModEntry::new("testmod", Box::new(DeclareTypes(path)))];
+        mods.extend(other);
+        let mods: Mods = mods.into();
         mod_platform::testing::with_mods(mods, || {
             let schema = mod_api::__private::RuleSchema {
                 category: &|_| false,
@@ -483,8 +495,12 @@ mod tests {
     }
 
     fn with_boat_and_widgets(test: impl FnOnce(&mut Game<'_>)) {
+        with_boat_and_widgets_beside(None, test);
+    }
+
+    fn with_boat_and_widgets_beside(other: Option<ModEntry>, test: impl FnOnce(&mut Game<'_>)) {
         use horizon_protocol::packets::play::{self, Clientbound as C};
-        with_declared_type("widget", || {
+        with_declared_type_beside("widget", other, || {
             crate::game::native_entity_refs::tests::with_client_game(|game| {
                 let (client, _server) = horizon_protocol::connection::Pipe::pair();
                 game.connect_local(client, "Seats").unwrap();
@@ -623,6 +639,68 @@ mod tests {
                     assert!((at[2] - z).abs() < 1e-6, "rider {id}: {at:?}");
                 }
             }
+        });
+    }
+
+    struct RaiseSeat;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for RaiseSeat {
+        fn rider_position(
+            &self,
+            _: &dyn mod_api::LoopContext,
+            event: &mut mod_api::RiderPositionEvent<'_>,
+        ) {
+            if event.vehicle == 7 && event.kind == "testmod:widget" {
+                event.position[1] += 1.0;
+            }
+        }
+    }
+
+    /// A mod's `rider_position` moves a mod entity, an animal and the player riding a mod entity.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_moves_the_riders_of_its_own_entity() {
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+        crate::entry::install_client_hooks();
+        let raise = ModEntry::new("raise_seat", Box::new(RaiseSeat));
+        with_boat_and_widgets_beside(Some(raise), |game| {
+            let kind = game
+                .remote
+                .as_ref()
+                .unwrap()
+                .builtin
+                .get("minecraft:entity_type")
+                .unwrap()
+                .id("minecraft:pig")
+                .unwrap();
+            game.handle_packet(C::AddEntity(play::AddEntity {
+                id: 37,
+                uuid: 37,
+                kind,
+                position: [1.0, 62.0, 1.0],
+                velocity: [0.0; 3],
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: 0,
+            }))
+            .unwrap();
+            game.handle_packet(C::SetPassengers(play::SetPassengers {
+                vehicle: 7,
+                passengers: vec![8, 37],
+            }))
+            .unwrap();
+            game.position_riders();
+            let rows = &game.remote.as_ref().unwrap().general_entities;
+            // The widget's box is 1.2 high, and the mod adds 1.
+            let widget = rows.shown(8).unwrap().position;
+            assert!((widget[1] - 2.2).abs() < 1e-6, "{widget:?}");
+            let pig = game.mob_object(37).unwrap().position;
+            assert!((pig.y - 2.2).abs() < 1e-6, "{pig:?}");
+            // The player sits 0.6 below the vehicle's passenger point.
+            game.riding = Some(7);
+            let player = game.tick_seat_riding(Default::default()).unwrap();
+            assert!((player.y - 1.6).abs() < 1e-6, "{player:?}");
         });
     }
 

@@ -107,9 +107,43 @@ impl Game<'_> {
         })
     }
 
+    /// `rider_position`: where `passenger` sits on `vehicle`, `at` unless a mod moves it. Asked
+    /// for a mod's own entities only.
+    pub(in crate::game) fn rider_position(&self, vehicle: u32, passenger: u32, at: Vec3) -> Vec3 {
+        let shown = || {
+            let rows = &self.remote.as_ref()?.general_entities;
+            Some(rows.shown(vehicle as i32)?.type_slot)
+        };
+        let row = self.general_row(vehicle).map(|row| row.type_slot);
+        let Some(slot) = row.or_else(shown) else {
+            return at;
+        };
+        let kind = super::general::general_type_catalog().key(slot);
+        let mut position = [at.x, at.y, at.z];
+        horizon_client::motion::native_rider_position(
+            &self.loop_context,
+            vehicle,
+            kind,
+            passenger,
+            &mut position,
+        );
+        if position.iter().all(|v| v.is_finite()) {
+            Vec3::new(position[0], position[1], position[2])
+        } else {
+            at
+        }
+    }
+
+    /// The acting player's entity id, on either side.
+    fn acting_rider(&self) -> u32 {
+        self.remote
+            .as_ref()
+            .map_or_else(|| self.native_acting_entity(), |r| r.entity_id as u32)
+    }
+
     /// Seats the player in place on such a vehicle (`ServerPlayer.startRiding`: at once, as a teleport).
     pub(super) fn board_seat(&mut self, id: u32, seat: Seat) {
-        let at = seat.player_seat();
+        let at = self.rider_position(id, self.acting_rider(), seat.player_seat());
         if let Some(player) = self.player.as_mut() {
             player.position = at;
             player.velocity = Vec3::ZERO;
@@ -145,12 +179,13 @@ impl Game<'_> {
     /// `Player.rideTick` on such a vehicle: keep the seat (the vehicle may have been moved), get off on
     /// sneak. The seat, or None once off.
     pub(super) fn tick_seat_riding(&mut self, keys: Keys) -> Option<Vec3> {
-        let seat = self.seat(self.riding?)?;
+        let vehicle = self.riding?;
+        let seat = self.seat(vehicle)?;
         if keys.shift {
             self.get_off_seat();
             return None;
         }
-        let at = seat.player_seat();
+        let at = self.rider_position(vehicle, self.acting_rider(), seat.player_seat());
         if let Some(p) = self.player.as_mut() {
             self.previous_position = p.position;
             p.position = at;
@@ -169,13 +204,15 @@ impl Game<'_> {
                 continue;
             };
             for &j in js {
-                let m = &mut self.mobs[j];
-                let offset = horizon_client::mobs::riders::vehicle_attachment(m, seat.width);
+                let rider = &self.mobs[j];
+                let offset = horizon_client::mobs::riders::vehicle_attachment(rider, seat.width);
                 let at = Vec3::new(
                     seat.position.x,
                     seat.position.y + seat.height - offset,
                     seat.position.z,
                 );
+                let at = self.rider_position(vehicle, rider.id, at);
+                let m = &mut self.mobs[j];
                 m.position = at;
                 m.previous = at;
                 m.velocity = Vec3::ZERO;

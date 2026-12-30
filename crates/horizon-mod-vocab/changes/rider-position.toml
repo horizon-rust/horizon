@@ -1,0 +1,7 @@
+ids = [
+    "hook:rider_position",
+    "type:RiderPositionEvent",
+    "method:Hooks::rider_position",
+]
+why = "Mods can move where a rider sits on their own entities."
+migrate = "Nothing to change. A new hook."
