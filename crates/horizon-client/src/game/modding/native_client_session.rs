@@ -1484,6 +1484,82 @@ pub(super) mod tests {
         assert_eq!(read.lines[0].value, 100);
     }
 
+    /// What pushes the local player, as a client mod asks it: a mob and a level boat do,
+    /// an arrow doesn't, and a `never` team rule or spectating ends it all.
+    #[test]
+    #[ignore = "daily"]
+    fn entity_pushes_local_player_follows_the_clients_push_rules() {
+        use horizon_protocol::packets::play::Clientbound as C;
+
+        with_client_game(|game| {
+            let _server = logged_client(game);
+            let mut player = horizon_client::motion::PlayerMotion::new(
+                game.motion,
+                horizon_core::geometry::Vec3::new(0.0, 64.0, 0.0),
+            )
+            .unwrap();
+            player.spectator = false;
+            game.player = Some(player);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            for (id, kind) in [
+                (11, "minecraft:pig"),
+                (12, "minecraft:oak_boat"),
+                (13, "minecraft:arrow"),
+            ] {
+                let kind = game
+                    .remote
+                    .as_ref()
+                    .unwrap()
+                    .builtin
+                    .get("minecraft:entity_type")
+                    .and_then(|ids| ids.id(kind))
+                    .unwrap();
+                game.handle_packet(C::AddEntity(play::AddEntity {
+                    id,
+                    uuid: id as u128,
+                    kind,
+                    position: [4.0, 64.0, 6.0],
+                    velocity: [0.0; 3],
+                    pitch: 0,
+                    yaw: 0,
+                    head_yaw: 0,
+                    data: 0,
+                }))
+                .unwrap();
+            }
+            let pushes = |game: &Game<'_>, id: u32| {
+                let entity = game.entity(id)?;
+                game.entity_pushes_local_player(entity)
+            };
+            assert_eq!(pushes(game, 11), Some(true), "a pig");
+            assert_eq!(
+                pushes(game, 12),
+                Some(true),
+                "a boat at the player's height"
+            );
+            assert_eq!(pushes(game, 13), Some(false), "an arrow");
+            assert_eq!(pushes(game, 99), None);
+
+            game.player.as_mut().unwrap().spectator = true;
+            assert_eq!(
+                pushes(game, 11),
+                Some(false),
+                "a spectator is pushed by nothing"
+            );
+            game.player.as_mut().unwrap().spectator = false;
+
+            let name = game.remote.as_ref().unwrap().profile_name.clone();
+            game.score.board.add_team("still").collision_rule =
+                horizon_client::scoreboard::CollisionRule::Never;
+            assert!(game.score.board.add_to_team(&name, "still"));
+            assert_eq!(pushes(game, 11), Some(false), "the team's rule");
+            assert_eq!(pushes(game, 12), Some(false), "the team's rule");
+        });
+    }
+
     /// The fishing hook a client reads is the local player's own, and its bite follows
     /// what the server sent.
     #[test]

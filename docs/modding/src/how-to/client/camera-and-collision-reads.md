@@ -378,3 +378,10 @@ attackability, reach, held-item range and the occlusion control. Clearing an ent
 does not mine the block behind it; an empty list on a block or miss keeps the ordinary
 path. Each accepted hit uses normal attack packets and prediction. Server validation
 and cooldowns apply. Native and wasm mods use the same typed API.
+
+## Whether an entity pushes the local player
+
+`entity.pushes_local_player(host)` answers for any client entity by the rules the client's own
+pushing applies: the player's state (spectator, ladder), the kind and state of the entity, and the
+teams' collision rules. It says whether the entity would push when their boxes touch, not whether
+they touch now.
