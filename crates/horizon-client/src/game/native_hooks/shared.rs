@@ -102,6 +102,7 @@ pub(in crate::game) fn client_command_withheld_in(
 impl Game<'_> {
     fn modal_screen_id(&self) -> Option<&'static str> {
         observed_overlay_id(&[
+            (self.session_joins.asking(), "session_join_prompt"),
             (self.command_prompt.is_some(), "command_prompt"),
             (self.link_prompt.is_some(), "link_prompt"),
             (self.code_of_conduct.is_some(), "code_of_conduct"),
@@ -430,11 +431,16 @@ impl Game<'_> {
             .observed_now()
             .unwrap_or_else(|| self.observe_view(self.screen_change_view(self.screen)));
         self.run_screen_init_post(&observed.view());
+        self.screen_state.inventory_redirected = target == ScreenTarget::Inventory;
         true
     }
     /// What `set_screen` does once the hooks have answered: `screen` opens,
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
+        // Another screen takes the world's place: the question comes back after it.
+        if screen != self.screen {
+            self.cover_session_join();
+        }
         self.screen_state.build.clear_drawn_widgets();
         self.screen_state.build.presentations.get_mut().close();
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
@@ -610,6 +616,7 @@ impl Game<'_> {
         open: impl FnOnce(&mut Self),
     ) -> bool {
         if !self.screen_hooks_heard() {
+            self.cover_session_join();
             open(self);
             self.end_chat_drag();
             self.screen_state.build.reopened();
@@ -650,6 +657,7 @@ impl Game<'_> {
             }
             ScreenDecision::Open => {}
         }
+        self.cover_session_join();
         open(self);
         self.end_chat_drag();
         self.screen_state.build.reopened();
@@ -899,8 +907,12 @@ impl Game<'_> {
     /// and in the same order, but after the change. `screen_init_post`
     /// follows for every kind, on opening and on a resize.
     fn observe_change(&mut self, current: Option<ObservedScreen>) {
+        let reopened = std::mem::take(&mut self.screen_state.menu_opened);
+        self.screen_state.inventory_redirected = false;
         let changed = match (&self.screen_state.observed, &current) {
-            (Some(old), Some(new)) => old.id != new.id || old.menu != new.menu,
+            (Some(old), Some(new)) => {
+                (reopened && !new.overlay) || old.id != new.id || old.menu != new.menu
+            }
             (None, None) => false,
             _ => true,
         };
@@ -3232,7 +3244,7 @@ impl Game<'_> {
     }
     /// A line in chat from the client.
     pub(super) fn native_chat(&mut self, text: &str) {
-        let focused = self.screen == Screen::Chat;
+        let focused = self.chat_focused();
         let line = Text::literal(text);
         let ticks = self.visual_ticks();
         let atlas = &self.gui.atlas;
@@ -3831,7 +3843,7 @@ impl Game<'_> {
     pub(super) fn new_block_entity(&mut self, name: &str) -> Option<BlockEntity> {
         if horizon_client::block_entity_types::type_for(name).is_none() {
             return block_entity_for_block(
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 self.res.facts(),
                 name,
                 Compound::default(),
@@ -3844,7 +3856,7 @@ impl Game<'_> {
         if self.world.block_entities.has_stateful_entity_table() {
             return;
         }
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         use horizon_client::block_entity_types::{WATER_CAULDRON, type_for};
         let water_cauldron = type_for(WATER_CAULDRON).is_some();
         let mut blocks = FxHashMap::default();
@@ -3879,8 +3891,13 @@ impl Game<'_> {
         }
         // Only a mod's block entity needs the level. Its view lists every player,
         // cart, arrow and open menu, and this runs for every block a packet writes.
-        let info = self.pack.assets.registry.state(state)?;
-        let mut entity = self.new_block_entity(&info.name)?;
+        let registry = &self.pack.assets.registry;
+        let info = registry.state(state)?;
+        if horizon_client::block_entity_types::type_for(&info.name).is_some() {
+            return self.with_level(|_, level, _| level.new_block_entity_for_state(state));
+        }
+        let mut entity =
+            block_entity_for_block(registry, self.res.facts(), &info.name, Compound::default())?;
         entity.apply_state_mode(info.properties.get("mode").map(String::as_str));
         Some(entity)
     }
@@ -3897,7 +3914,7 @@ impl Game<'_> {
         turn: impl Fn(&T, Direction) -> T,
     ) -> FxHashMap<u32, Arc<T>> {
         use crate::game::machines::dir_from_name;
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let mut states: FxHashMap<&str, Vec<(u32, &horizon_world::chunk::BlockProperties)>> =
             FxHashMap::default();
         for i in 0..registry.len() as u32 {

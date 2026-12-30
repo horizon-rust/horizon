@@ -60,6 +60,20 @@ pub trait NetworkClientHost {
     #[access(WorldOnly)]
     fn open_chat(&mut self, text: &str) -> Result<(), String>;
     /// Side: client.
+    /// Scrolls the chat to `lines` wrapped lines above the newest, as the wheel does: more
+    /// than the chat holds stops at its oldest page, and 0 is the bottom. It stays until
+    /// the chat screen closes or something else scrolls.
+    #[access(WorldOnly)]
+    fn set_chat_scroll(&mut self, lines: u32) -> Result<(), ChatViewError>;
+    /// Side: client.
+    /// Lays the chat out as the open chat screen does, full height and unfaded, while the
+    /// player keeps playing, for as long as `peek` stays on. Off to start with. Each mod
+    /// has its own switch and the chat is peeked while any is on; a disabled mod's doesn't
+    /// count, and leaving the world turns them all off. Turning the last one off returns
+    /// the chat to the bottom.
+    #[access(WorldOnly)]
+    fn set_chat_peek(&mut self, peek: bool) -> Result<(), ChatViewError>;
+    /// Side: client.
     /// Replaces the text of the open chat box with `text`, the cursor at its end, for the
     /// player to finish: nothing is sent, unlike a key press. Characters that can't be typed
     /// into chat (control characters and `§`) are left out, and the box keeps its limit of

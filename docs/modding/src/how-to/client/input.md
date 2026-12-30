@@ -122,6 +122,14 @@ flags the stick selects there. External movement still uses full-speed digital d
 ordinary input packets; a stick override cannot enable analog movement or skip square shaping on
 an external server.
 
+## Scrolling and peeking the chat
+
+`ClientSession::client_chat_scroll()` reads how far the chat is scrolled and whether a message came
+since while the chat was focused (its screen open, or peeked); `ClientHost::set_chat_scroll(lines)`
+sets it. `ClientHost::set_chat_peek(true)` lays the chat
+out as the open chat screen does while the player keeps playing, for a hold-to-peek key: turn it
+off again when the key is released.
+
 ## Reading the chat under the cursor and filling the chat box
 
 `ClientSession::client_chat_at(x, y)` answers what the open chat screen has at a GUI position: the
