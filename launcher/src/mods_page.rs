@@ -2349,8 +2349,7 @@ impl Launcher {
             .gap(px(if t.glass { 10. } else { 8. }))
             .cursor_pointer()
             .child(
-                widgets::switch_face("mods-everything-switch", active, &t)
-                    .a11y_name(caption.clone()),
+                widgets::switch_face("mods-everything-switch", active, &t).a11y_name(caption),
             )
             .child(label.child(caption))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
