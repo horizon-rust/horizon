@@ -42,7 +42,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use {
     horizon_core::nbt::{JavaString, Tag},
@@ -2060,10 +2060,19 @@ fn run(
 /// One still-open bundle packet: wire id, raw frame bytes and the decoded value.
 type BundleEntry = (i32, Vec<u8>, play::Clientbound, Option<u64>);
 
+/// One packet read ahead: wire id, raw frame bytes, whether it is already answered and the
+/// time it was read.
+type DeferredEntry = (i32, Vec<u8>, bool, Option<u64>);
+
 /// Tests' stand-in for a listener in [`arrival_time`]: their mods are installed for one thread,
 /// which the network thread is not.
 #[cfg(feature = "test-arrival-listener")]
 pub static TEST_LISTENER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How many times [`arrival_time`] was taken for [`TEST_LISTENER`], so that a test can tell a
+/// packet was read before it sends the next one.
+#[cfg(feature = "test-arrival-listener")]
+pub static TEST_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The time now on the clock `ClientPacket::received_nanos` reads (nanoseconds of this
 /// process's monotonic clock from an origin of its own), or None, reading no clock, while no
@@ -2075,11 +2084,16 @@ fn arrival_time() -> Option<u64> {
         || mod_api::__private::listened(mod_api::HookId::ClientPacketBody);
     #[cfg(feature = "test-arrival-listener")]
     let heard = heard || TEST_LISTENER.load(Ordering::Relaxed);
-    heard.then(|| {
+    let time = heard.then(|| {
         // The origin first, so that no time is before it.
         let origin = *ORIGIN;
         u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
-    })
+    });
+    #[cfg(feature = "test-arrival-listener")]
+    if time.is_some() {
+        TEST_READS.fetch_add(1, Ordering::Relaxed);
+    }
+    time
 }
 
 /// Bytes an open bundle retains per packet: the raw frame, the decoded packet,
@@ -2131,7 +2145,7 @@ const KEEPALIVE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// `KeepAlive` packets behind them are still answered immediately without
 /// reordering gameplay packets or relaxing the channel's byte budget.
 struct KeepAliveLookahead {
-    deferred: VecDeque<(i32, Vec<u8>, bool, Option<u64>)>,
+    deferred: VecDeque<DeferredEntry>,
     deferred_bytes: usize,
     pending_error: Option<Reason>,
     bundle_open: bool,
@@ -2151,7 +2165,7 @@ impl KeepAliveLookahead {
         self.pending_error.take()
     }
 
-    fn pop_front(&mut self) -> Option<(i32, Vec<u8>, bool, Option<u64>)> {
+    fn pop_front(&mut self) -> Option<DeferredEntry> {
         let entry = self.deferred.pop_front()?;
         self.deferred_bytes = self
             .deferred_bytes
@@ -2177,7 +2191,7 @@ impl KeepAliveLookahead {
     }
 
     fn entry_bytes(payload: &[u8]) -> usize {
-        std::mem::size_of::<(i32, Vec<u8>, bool)>().saturating_add(payload.len())
+        std::mem::size_of::<DeferredEntry>().saturating_add(payload.len())
     }
 
     fn wait_for_room(
@@ -3472,13 +3486,30 @@ pub fn ping(
     address: &str,
     timeout: Duration,
 ) -> Result<(serde_json::Value, u128), horizon_protocol::Error> {
+    let (json, pong) = ping_status(address, timeout, true)?;
+    Ok((json, pong?))
+}
+
+/// [`ping`] with the status of a server that never answered the ping itself: vanilla shows what
+/// arrived (`ServerStatusPinger`'s `handleStatusResponse` is its success). `keep_on_disk` is
+/// whether the server's version is kept for the next start of the game.
+pub fn ping_status(
+    address: &str,
+    timeout: Duration,
+    keep_on_disk: bool,
+) -> Result<(serde_json::Value, Result<u128, horizon_protocol::Error>), horizon_protocol::Error> {
     use horizon_protocol::packets::status;
     let (mut c, json) = status_exchange(address, timeout)?;
-    server_version::remember(address, &json, true);
-    let start = std::time::Instant::now();
-    c.send(&status::Serverbound::PingRequest(status::Ping { time: 1 }).encode())?;
-    let _ = c.recv()?;
-    Ok((json, start.elapsed().as_millis()))
+    server_version::remember(address, &json, keep_on_disk);
+    let start = Instant::now();
+    let mut pong = || {
+        c.reader.set_deadline(Some(start + timeout), timeout)?;
+        c.send(&status::Serverbound::PingRequest(status::Ping { time: 1 }).encode())?;
+        let _ = c.recv()?;
+        Ok(start.elapsed().as_millis())
+    };
+    let pong = pong();
+    Ok((json, pong))
 }
 
 /// The status request and its answer, on the connection it came back on.
@@ -3490,7 +3521,9 @@ fn status_exchange(
     let (host, port, query) = parse_address_with_query(address)
         .ok_or_else(|| horizon_protocol::Error::new("Invalid address"))?;
     let (mut c, _, _) = open_server_socket(&host, port, timeout, false)?;
-    c.reader.set_read_timeout(Some(timeout))?;
+    // For the whole answer: a server sending it a byte at a time is not waited for.
+    c.reader
+        .set_deadline(Some(Instant::now() + timeout), timeout)?;
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
             protocol: PROTOCOL_VERSION,
@@ -3569,10 +3602,11 @@ pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, Str
     let (host, port, query) = parse_address_with_query(address).ok_or("Invalid address")?;
     let (mut c, _, _) =
         open_server_socket(&host, port, timeout, false).map_err(|e| e.to_string())?;
-    c.reader
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
     let e = |e: horizon_protocol::Error| e.to_string();
+    // For the whole answer, as `status_exchange` gives it.
+    c.reader
+        .set_deadline(Some(Instant::now() + timeout), timeout)
+        .map_err(e)?;
     c.writer
         .write_raw(&legacy_ping_request(&format!("{host}{query}"), port))
         .map_err(e)?;

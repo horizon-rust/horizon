@@ -6932,7 +6932,7 @@ impl Game<'_> {
     pub(super) fn arrow_scene<'s>(
         &'s self,
         rain: &'s dyn Fn(BlockPos) -> bool,
-    ) -> horizon_client::arrows::ArrowScene<'s, 's> {
+    ) -> horizon_client::arrows::ArrowScene<'s> {
         horizon_client::arrows::ArrowScene {
             world: &self.world,
             registry: self.pack.assets.registry,
@@ -10511,17 +10511,7 @@ impl Game<'_> {
                     }
                 }
             });
-            // HDR output: mobs that are light shine by their kind, as blocks do (entity.wgsl
-            // hdr_entity_mark); a tier's window lifts only their bright texels.
-            if let Some(tier) = match mob.species() {
-                Species::Blaze => Some(horizon_client::mesher::BRIGHT),
-                Species::MagmaCube | Species::GlowSquid => Some(horizon_client::mesher::LOW),
-                _ => None,
-            } {
-                for v in &mut out[body..] {
-                    v.layer |= u32::from(tier) << 16;
-                }
-            }
+            horizon_client::mobs::render::mark_glow(mob, &mut out[body..]);
             // AvatarRenderer.shouldRenderLayers: a spectator draws no layers.
             let layers = horizon_client::mobs::render::layers_shown(mob);
             if is_player && layers {
@@ -11021,16 +11011,12 @@ fn thrown_item_quad(
     [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|k| centre + right * k.0 * s + up * k.1 * s)
 }
-/// Whether vanilla draws the kind as `ThrownItemRenderer`'s item billboard, the
-/// only ones that take that lift. Llama spit shares this quad but
-/// `LlamaSpitRenderer` is a model, with its own offset, and a fireball's item
-/// is drawn as the item model that carries the lift itself.
+/// Whether vanilla draws the kind as `ThrownItemRenderer`'s item billboard; the
+/// kinds are those of `ProjectileKind::is_item_billboard`.
 fn is_item_billboard(kind: &ProjectileKind) -> bool {
-    matches!(
-        kind,
-        ProjectileKind::Snowball | ProjectileKind::Egg | ProjectileKind::EnderPearl
-    )
+    kind.is_item_billboard()
 }
+
 /// `Bucketable.getBucketItemStack` and `getPickupSound` of a mob that a water
 /// bucket picks up.
 fn bucketable(species: Species) -> Option<(&'static str, &'static str)> {
@@ -12099,6 +12085,23 @@ mod tests {
         let (lo, hi) = bounds(&thrown_item_quad(at, right, up, 1.0, lifted));
         assert_eq!((lo.x, hi.x), (-0.125, 0.375));
         assert_eq!((lo.y, hi.y), (100.0, 100.0));
+    }
+
+    /// `EntityRenderers` registers an ice ball as a snowball's `ThrownItemRenderer`,
+    /// so `item/generated`'s ground transform lifts it 0.125 blocks too.
+    #[test]
+    fn a_flying_ice_ball_is_drawn_as_high_as_a_snowball() {
+        let lifted = is_item_billboard(&ProjectileKind::IceBall);
+        assert!(lifted, "an ice ball takes the thrown item billboard's lift");
+        let at = glam::Vec3::Y * 100.0;
+        let (lo, hi) = bounds(&thrown_item_quad(
+            at,
+            glam::Vec3::X,
+            glam::Vec3::Y,
+            1.0,
+            lifted,
+        ));
+        assert_eq!((lo.y, hi.y), (99.875, 100.375));
     }
 
     #[test]
