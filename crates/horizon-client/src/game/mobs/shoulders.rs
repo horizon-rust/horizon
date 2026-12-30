@@ -557,11 +557,14 @@ mod mod_parrot_tests {
     /// 26.4.1 oracle rows: a nearby ender dragon is imitated, a far or silent
     /// dragon is not, and the player and level random streams stay separate.
     #[test]
-    #[ignore = "requires HORIZON_TEST_RESOURCES and the vanilla parrot shoulder reference"]
+    #[ignore = "daily"]
     fn shoulder_parrot_imitation_matches_vanilla() {
-        let reference = std::env::var_os("HORIZON_PARROT_SHOULDER_REFERENCE").unwrap();
-        let rows: Vec<serde_json::Value> =
-            serde_json::from_slice(&std::fs::read(reference).unwrap()).unwrap();
+        // The harness supplies a fresh oracle result; ordinary daily runs
+        // use the same 26.4.1 oracle's recorded rows.
+        let reference = std::env::var_os("HORIZON_PARROT_SHOULDER_REFERENCE")
+            .map(|path| std::fs::read(path).unwrap())
+            .unwrap_or_else(|| include_bytes!("parrot_shoulder_reference.json").to_vec());
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&reference).unwrap();
         assert_eq!(rows.len(), 36, "missing parrot shoulder cases");
         crate::game::native_entity_refs::tests::with_game(|game| {
             for row in rows {

@@ -5,7 +5,6 @@ horizon-client-lib arrows::client_tests::client_arrow_parity_fixture tools/test_
 horizon-client-lib mobs::shulker::space_tests::shulker_space_parity_fixture tools/test_shulker_space_parity.py harness
 horizon-client-lib save::loot_tests::opened_loot_parity_fixture tools/test_opened_loot_parity.py harness
 horizon-client-lib mobs::leash::tests::happy_ghast_leash_dispatch_matches_vanilla tools/test_happy_ghast_leash_parity.py harness
-horizon-client game::shoulders::mod_parrot_tests::shoulder_parrot_imitation_matches_vanilla tools/test_parrot_shoulder_parity.py harness
 horizon-client game::dragon::tests::dragon_render_parity_fixture tools/test_dragon_render_parity.py harness
 horizon-client game::entity_model_loading_tests::entity_model_document_benchmark ENTITY_MODEL_BENCH_DOCUMENT harness
 horizon-client-lib entity_nbt::equipment_tests::write_fixtures HORIZON_WRITE_FIXTURES harness
