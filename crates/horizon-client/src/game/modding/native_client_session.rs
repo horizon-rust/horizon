@@ -140,7 +140,12 @@ impl Game<'_> {
             && self.command_prompt.is_none()
             && self.server_packs.prompt.is_none()
             && self.book.is_none()
-            && !self.loading_overlay_preview_blocks_input()
+            // A loading preview that replaces the frame, or takes input, covers it.
+            && !(self.loading_overlay_preview_active()
+                && self
+                    .loading_overlay_preview_policy
+                    .get()
+                    .is_none_or(|policy| policy.opaque || policy.block_input))
     }
 
     /// The open chat's line under a GUI position, for a client mod. None while the chat
@@ -1614,6 +1619,14 @@ pub(super) mod tests {
                     game.set_chat_input("hidden"),
                     Err(mod_api::ChatInputError::NotOpen)
                 );
+                // With input left live, only a preview that replaces the frame covers it.
+                let mut policy = mod_api::ReloadOverlayReplacement::passthrough();
+                for opaque in [true, false] {
+                    policy.opaque = opaque;
+                    game.loading_overlay_preview_policy.set(Some(policy));
+                    let hit = game.client_session().client_chat_at(at.0, at.1);
+                    assert_eq!(hit.is_none(), opaque);
+                }
                 game.loading_overlay_preview.set(None);
 
                 assert_eq!(game.set_chat_input("draft"), Ok(()));
