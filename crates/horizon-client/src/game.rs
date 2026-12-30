@@ -11089,7 +11089,7 @@ impl Game<'_> {
                 }
                 WindowEvent::Resized(size) => {
                     if let Some(r) = &mut self.renderer {
-                        r.resize(size.width, size.height);
+                        r.resize_before_redraw(size.width, size.height);
                     }
                     self.observe_fullscreen();
                 }

@@ -8,6 +8,8 @@ use std::ops::ControlFlow;
 pub(super) struct Acquired {
     pub(super) laps: crate::spans::Laps,
     pub(super) started: Instant,
+    /// Deferred swapchain configuration precedes `started` but counts toward total wait.
+    pub(super) surface_resize_wait: Duration,
     /// Keep the mod's request for the motion input, even if the present thread falls back.
     pub(super) by_mod: bool,
     pub(super) fg_frames: Option<frame_gen::Frames>,
@@ -34,6 +36,20 @@ impl Renderer {
         // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
         let mut laps = crate::spans::laps();
         let landed = self.settle_previous_frame();
+        let surface_resize_wait = if self.surface_resize_pending
+            && !self.suspended
+            && !self.surface_needs_configure()
+            && self.surface.is_some()
+        {
+            // A burst of window events needs just its final swapchain size.
+            let configuring = Instant::now();
+            self.configure_surface();
+            let elapsed = configuring.elapsed();
+            self.queue.take_waited();
+            elapsed
+        } else {
+            Duration::ZERO
+        };
         self.prepare_frame_layout(frame);
         if let Err(why) = self.reserve_frame_targets(frame, screenshot) {
             return Ok(ControlFlow::Break(why));
@@ -113,7 +129,7 @@ impl Renderer {
             }
             acquired
         };
-        self.last_wait = landed + queued + acquire.elapsed();
+        self.last_wait = landed + surface_resize_wait + queued + acquire.elapsed();
         // Inside the acquire's time already.
         self.queue.take_waited();
         let (surface_frame, reconfigure) = match acquired {
@@ -186,6 +202,7 @@ impl Renderer {
         Ok(ControlFlow::Continue(Acquired {
             laps,
             started,
+            surface_resize_wait,
             by_mod: generation.by_mod,
             fg_frames,
             surface_frame,
