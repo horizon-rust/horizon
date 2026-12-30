@@ -4005,6 +4005,9 @@ fn is_damaged(error: &(dyn std::error::Error + 'static)) -> bool {
 /// `SerializableChunkData.read`: a chunk saved in another chunk's slot (a copied region file, or a
 /// header left stale by a power cut) belongs to the slot it was read from. Under its own position
 /// the streamer would wait for the slot's chunk for ever.
+///
+/// Its scheduled ticks go: `parse` has kept only those in the chunk it names, and none of them is
+/// in this one.
 fn relocate_chunk(record: &mut NamedTag, x: i32, z: i32) {
     let (Some(&Tag::Int(saved_x)), Some(&Tag::Int(saved_z))) =
         (record.tag.get("xPos"), record.tag.get("zPos"))
@@ -4020,6 +4023,9 @@ fn relocate_chunk(record: &mut NamedTag, x: i32, z: i32) {
     if let Tag::Compound(fields) = &mut record.tag {
         fields.insert("xPos".into(), Tag::Int(x));
         fields.insert("zPos".into(), Tag::Int(z));
+        for ticks in ["block_ticks", "fluid_ticks"] {
+            fields.remove(&ticks.into());
+        }
     }
 }
 fn read_entity_record(
