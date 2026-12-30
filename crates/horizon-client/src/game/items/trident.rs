@@ -735,11 +735,11 @@ impl Game<'_> {
         from: Vec3,
         to: Vec3,
     ) -> Option<ThrownTrident> {
-        let mut sections = std::mem::take(&mut self.portals.sections);
+        let mut sections = std::mem::take(&mut self.portals.level.sections);
         let way = (self.remote.is_none() && self.level_may_hold_portal(&mut sections))
             .then(|| self.portal_in_flight(&t, from, to, None, &mut sections))
             .flatten();
-        self.portals.sections = sections;
+        self.portals.level.sections = sections;
         let Some(way) = way else {
             return Some(t);
         };
@@ -2007,7 +2007,7 @@ mod tests {
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let empty = horizon_client::chunk::Chunk::empty(0, 0);
             game.world.chunks.insert((0, 0), Arc::new(empty));
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let dripstone = registry.default_state("minecraft:pointed_dripstone");
             let dripstone = dripstone.unwrap();
             // The forced chunk ticks entities once its ticket is applied.
