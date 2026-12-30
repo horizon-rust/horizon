@@ -129,6 +129,35 @@ impl Game<'_> {
     ) -> horizon_world::loot::LootPlace {
         self.loot_place_with_block(origin, block_entity, None)
     }
+
+    /// `EnvironmentAttributeSystem.BiomeLayer`: all numeric attributes
+    /// use the noise biome, at the floored origin, without interpolation.
+    pub(super) fn loot_biome(
+        &self,
+        [x, y, z]: [i32; 3],
+    ) -> Option<&horizon_client::biome::BiomeInfo> {
+        let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
+        Some(world_biomes!(self).get(chunk.biome(x, y, z)))
+    }
+
+    pub(super) fn loot_level(
+        &self,
+        biome: Option<&horizon_client::biome::BiomeInfo>,
+    ) -> horizon_world::loot::LootLevel {
+        let (environment, weather, _) = self.level_environment_in(&self.world, self.dim);
+        let providers = world_providers!(self);
+        horizon_world::loot::LootLevel {
+            dimension: self.dim.id().to_owned(),
+            game_time: self.world.game_time,
+            day_time: self.world.day_time,
+            raining: weather.0 > 0.2,
+            thundering: weather.1 > 0.9,
+            clocks: self.loot_clocks(),
+            int_providers: providers.shared_ints(),
+            float_providers: providers.shared_floats(),
+            environment: Some(environment.loot_environment(weather, biome)),
+        }
+    }
     /// `loot_place_at` for the roll of a block that is gone from the world
     /// (broken, blown up): `at_state` is the state it had, which the origin's
     /// block facts report in place of what the level holds there now.
@@ -138,15 +167,12 @@ impl Game<'_> {
         block_entity: Option<horizon_core::nbt::Tag>,
         at_state: Option<BlockStateId>,
     ) -> horizon_world::loot::LootPlace {
-        let (rain, thunder) = self.world.weather.levels(1.0);
-        // Level.canHaveWeather: sky light, no ceiling and not the End.
-        let weather =
-            self.world.shape.sky_light && !self.world.shape.has_ceiling && self.dim != Dim::End;
         // `BlockEntity.collectComponents` for a block predicate's `components`.
         let block_entity_components = block_entity.as_ref().map(|tag| {
             horizon_core::nbt::Tag::Compound(crate::block_entity_item::collected_components(tag))
         });
         let pos = origin.map(|v| v.floor() as i32);
+        let biome = self.loot_biome(pos);
         // `Level.isLoaded`: outside the build height or in an unloaded chunk
         // there is no block, light or fluid to read; those facts stay unset
         // so a predicate asking for them fails instead of reading the air and
@@ -172,26 +198,10 @@ impl Game<'_> {
             origin: Some(origin),
             block_entity,
             block_entity_components,
-            level: Some(horizon_world::loot::LootLevel {
-                dimension: self.dim.id().to_owned(),
-                game_time: self.world.game_time,
-                day_time: self.world.day_time,
-                raining: weather && rain > 0.2,
-                thundering: weather && thunder > 0.9,
-                clocks: self.loot_clocks(),
-                int_providers: world_providers!(self).shared_ints(),
-            }),
+            level: Some(self.loot_level(biome)),
             // `Level.getBiome` at ORIGIN: the chunk holds the biome even
             // outside the build height, so only a missing chunk has none.
-            biome: self
-                .world
-                .chunks
-                .get(&(pos[0] >> 4, pos[2] >> 4))
-                .map(|chunk| {
-                    world_biomes!(self)
-                        .name(chunk.biome(pos[0], pos[1], pos[2]))
-                        .to_owned()
-                }),
+            biome: biome.map(|b| b.name.clone()),
             block: state.map(|state| horizon_world::loot::LootBlockState {
                 name: self.res.facts().get(state).name.to_string(),
                 properties: self
@@ -284,12 +294,16 @@ impl Game<'_> {
         stack: ItemStack,
         thrown_from_hand: bool,
     ) -> Option<u32> {
+        let eye = self.drop_origin(&stack)?;
+        self.throw_from_eyes(stack, eye, false, thrown_from_hand)
+    }
+
+    pub(super) fn drop_origin(&mut self, stack: &ItemStack) -> Option<[f64; 3]> {
         if stack.count == 0 || &*stack.item == "minecraft:air" {
             return None;
         }
         self.swing_hand(Hand::Main, SwingAnimation::DEFAULT);
-        let eye = self.eye_position()?;
-        self.throw_from_eyes(stack, eye, false, thrown_from_hand)
+        self.eye_position()
     }
     /// The UUID of the player acting: the guest whose turn it is, else the host.
     pub(crate) fn acting_player_uuid(&mut self) -> [i32; 4] {
@@ -628,6 +642,7 @@ impl Game<'_> {
         }
         let other_entities = entity::entity_lists_of!(self, without_carts);
         let state_transforms = self.state_transforms();
+        let providers = world_providers!(self);
         let mut level = GameLevel {
             provenance_mint: provenance_mint::MintHost::new(self.lan.as_ref(), self.dim),
             cake_probe: false,
@@ -665,7 +680,9 @@ impl Game<'_> {
             darken,
             environment,
             clock_times,
-            int_providers: world_providers!(self).shared_ints(),
+            int_providers: providers.shared_ints(),
+            float_providers: providers.shared_floats(),
+            weather_levels: (rain, thunder),
             raining: rain > 0.2,
             thundering: thunder > 0.9,
             enabled_features: self

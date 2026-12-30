@@ -420,7 +420,9 @@ impl Game<'_> {
                             .map(|e| std::array::from_fn(|i| p[i % 3] + o[i % 3] + e[i]))
                             .collect();
                     }
-                    if let Some(b) = self.context_outline(h.pos, state, true, &self.be_anims) {
+                    if let Some(b) =
+                        self.context_outline(&self.world, h.pos, state, true, &self.be_anims)
+                    {
                         return horizon_client::blocks::cube_edges()
                             .iter()
                             .map(|e| {
@@ -638,55 +640,10 @@ impl Game<'_> {
             // Show the covered opaque fallback immediately so no unshaded frame flashes,
             // and arm the shared overlay for subsequent frames.
             self.shader_overlay_frame = true;
-            let spec = self.reload_transition_spec().for_shader_compile();
-            let mut overlay = horizon_client::level_loading::ReloadOverlay::with_spec(spec);
-            let frame = overlay.frame(Instant::now(), 0.0, self.frame_ticks);
-            let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
-            let (style, _) = Self::native_loading_overlay_brand(
-                self.settings.file.bool("darkMojangStudiosBackground"),
-                gui.width,
-                gui.height,
-                mod_api::LoadingOverlayPhase::Startup,
-                frame.progress,
-            );
-            let v2_state = mod_api::ReloadOverlayState::new(
-                mod_api::ReloadOverlayCause::ShaderCompile,
-                0.0,
-                style,
-            )
-            .with_timing(frame.progress, 0.0, self.frame_ticks * 50.0, None);
-            self.shader_reload_overlay = Some(overlay);
-            if let Some((mut batch, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
-                let was_blocked = self.reload_overlay_shown();
-                self.reload_overlay_v2_policy = Some(rep);
-                if !was_blocked && rep.block_input {
-                    self.clear_held_inputs_for_overlay();
-                }
-                if rep.opaque {
-                    self.finish_opaque_overlay_batch(&mut batch);
-                    pr.lap("pr_loading");
-                    drop(prepare);
-                    return self
-                        .renderer
-                        .as_mut()
-                        .unwrap()
-                        .render(&loading_frame(&batch));
-                }
-                hud.append(&mut batch);
-            } else {
-                self.reload_overlay_v2_policy = None;
-                Self::draw_native_loading_overlay(
-                    &mut hud,
-                    &self.gui.atlas,
-                    "",
-                    0.0,
-                    self.settings.file.bool("darkMojangStudiosBackground"),
-                    mod_api::LoadingOverlayPhase::Startup,
-                );
-                pr.lap("pr_loading");
-                drop(prepare);
-                return self.renderer.as_mut().unwrap().render(&loading_frame(&hud));
-            }
+            self.cover_with_shader_loading(size, &mut hud);
+            pr.lap("pr_loading");
+            drop(prepare);
+            return self.renderer.as_mut().unwrap().render(&loading_frame(&hud));
         }
         // Building the frame inputs can install a native pack on this frame.
         if !entity_targeted
@@ -1097,5 +1054,52 @@ impl Game<'_> {
         *self.skin_frame.get_mut() = skin;
         self.see_through_vertices = see_through;
         result
+    }
+
+    /// Turns `hud` into the loading overlay over a frame whose shader pack turned out to be
+    /// still compiling: a mod's opaque replacement takes its place, anything else goes over it.
+    pub(super) fn cover_with_shader_loading(&mut self, size: [u32; 2], hud: &mut HudBatch) {
+        let spec = self.reload_transition_spec().for_shader_compile();
+        let mut overlay = horizon_client::level_loading::ReloadOverlay::with_spec(spec);
+        let frame = overlay.frame(Instant::now(), 0.0, self.frame_ticks);
+        let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
+        let (style, _) = Self::native_loading_overlay_brand(
+            self.settings.file.bool("darkMojangStudiosBackground"),
+            gui.width,
+            gui.height,
+            mod_api::LoadingOverlayPhase::Startup,
+            frame.progress,
+        );
+        let v2_state = mod_api::ReloadOverlayState::new(
+            mod_api::ReloadOverlayCause::ShaderCompile,
+            0.0,
+            style,
+        )
+        .with_timing(frame.progress, 0.0, self.frame_ticks * 50.0, None);
+        self.shader_reload_overlay = Some(overlay);
+        if let Some((mut batch, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
+            let was_blocked = self.reload_overlay_shown();
+            self.reload_overlay_v2_policy = Some(rep);
+            if !was_blocked && rep.block_input {
+                self.clear_held_inputs_for_overlay();
+            }
+            if rep.opaque {
+                self.finish_opaque_overlay_batch(&mut batch);
+                *hud = batch;
+            } else {
+                hud.append(&mut batch);
+            }
+        } else {
+            self.reload_overlay_v2_policy = None;
+            Self::draw_native_loading_overlay(
+                hud,
+                &self.gui.atlas,
+                "",
+                0.0,
+                self.settings.file.bool("darkMojangStudiosBackground"),
+                mod_api::LoadingOverlayPhase::Startup,
+            );
+        }
+        self.session_joins.hidden();
     }
 }

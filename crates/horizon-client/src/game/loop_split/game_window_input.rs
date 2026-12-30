@@ -162,7 +162,10 @@ impl Game<'_> {
         // tells: the top one hears the wheel, as the click arms below pick it, and
         // nothing behind it does.
         if self.prompt_open() {
-            if self.command_prompt.is_some() || self.link_prompt.is_some() {
+            if self.command_prompt.is_some()
+                || self.link_prompt.is_some()
+                || self.session_joins.asking()
+            {
             } else if self.code_of_conduct.is_some() {
                 self.code_of_conduct_scroll(d);
             } else if self.server_packs.prompt.is_none() {
@@ -281,6 +284,11 @@ impl Game<'_> {
         origin: input_trace::InputOrigin,
     ) -> Result<()> {
         match (state, button) {
+            (state, button) if self.session_joins.asking() => {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    self.session_join_prompt_click();
+                }
+            }
             (state, button) if self.command_prompt.is_some() => {
                 if state == ElementState::Pressed && button == MouseButton::Left {
                     self.command_prompt_click();
@@ -612,6 +620,13 @@ impl Game<'_> {
                 }
             }
             // ConfirmScreen.keyPressed: Escape answers no.
+            event if self.session_joins.asking() => {
+                if event.state == ElementState::Pressed
+                    && let PhysicalKey::Code(key) = event.physical_key
+                {
+                    self.session_join_prompt_key(key);
+                }
+            }
             event if self.command_prompt.is_some() => {
                 if event.state == ElementState::Pressed
                     && let PhysicalKey::Code(key) = event.physical_key

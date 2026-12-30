@@ -220,14 +220,27 @@ impl Game<'_> {
         &mut self,
         consume: impl FnOnce(&mut Renderer, &Frame<'_>) -> Result<bool>,
     ) -> Result<bool> {
+        let mut pointer = None;
+        let drawn = self.render_frame_with(&mut pointer, consume);
+        self.end_pointer_for_frame(pointer);
+        drawn
+    }
+    fn render_frame_with(
+        &mut self,
+        pointer: &mut Option<[GuiPointer; 2]>,
+        consume: impl FnOnce(&mut Renderer, &Frame<'_>) -> Result<bool>,
+    ) -> Result<bool> {
         self.shader_overlay_frame = false;
         self.reload_overlay_draw = None;
+        self.session_joins.frame_start();
         // Every read of `hud_layer_bounds` in this frame sees the last HUD pass's boxes.
         self.hud_layers_drawn.frame_start();
         self.begin_frame_draws();
         let prepare = spans::guard("prepare");
         let mut pr = spans::laps();
         self.prepare_frame_resources();
+        // What the screen's hooks just asked of the pointer shows in this frame.
+        *pointer = self.pointer_for_frame();
         if self.integrated_starting.is_some()
             || (self.pending_entry.is_some() && !self.graphics_api_shown())
         {
@@ -740,6 +753,14 @@ impl Game<'_> {
         // `reload_overlay`; its vertices ride on top of the HUD and screen.
         if let Some(mut draw) = self.reload_overlay_draw.take() {
             hud.append(&mut draw);
+        }
+        // Last, so no mod draws over the question or relabels its buttons.
+        self.draw_session_join_prompt(&mut hud);
+        // A loading overlay drawn below goes over it.
+        self.session_join_shown(reload.is_some());
+        if self.session_joins.asking() {
+            // A controller's pointer belongs over it.
+            self.draw_pad_over_hud(&mut hud);
         }
         self.resolve_inline_profiles(&hud.inline_profiles);
         if let Some((frame, style, logo)) = reload {

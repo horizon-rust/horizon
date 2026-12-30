@@ -379,6 +379,18 @@ impl Mining {
         (self.progress > 0.0).then(|| ((self.progress * 10.0) as u8).min(9))
     }
 }
+pub(crate) type BlockTransform = (
+    BlockStateId,
+    String,
+    Option<String>,
+    u32,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+);
+
 #[derive(Clone, Copy)]
 struct TransformContext<'a> {
     world: &'a World,
@@ -465,8 +477,11 @@ struct GameLevel<'w> {
     /// The named clocks' total ticks this tick (`ClockManager.getTotalTicks`),
     /// for the level's timeline environment attributes.
     clock_times: Vec<(&'w str, i64)>,
-    /// The int providers a loot roll's `time_check` may name.
+    /// The number providers a loot roll may name.
     int_providers: Arc<HashMap<String, serde_json::Value>>,
+    float_providers: Arc<HashMap<String, serde_json::Value>>,
+    /// Level weather at the current tick, including partial transitions.
+    weather_levels: (f32, f32),
     raining: bool,
     thundering: bool,
     /// The world's enabled feature flags as this side knows them (`LevelReader.enabledFeatures`).
@@ -815,7 +830,9 @@ struct WorldRest {
     items: Arc<Items>,
     recipes: Arc<Recipes>,
     transformers: horizon_client::block_transform::Transformers,
+    dispense_behaviors: horizon_client::dispense_behavior::Behaviors,
     mob_types: HashMap<String, Arc<MobType>>,
+    raid_waves: [Arc<[(String, u8)]>; 8],
     spawn_mob_types: horizon_client::fast_hash::FxHashMap<
         String,
         horizon_client::mobs::spawn_selection::MobType,
@@ -1256,6 +1273,8 @@ struct Game<'a> {
     insecure_chat: insecure_chat::InsecureChatWarning,
     /// The link a chat click or client mod asks to open (`ConfirmLinkScreen`).
     link_prompt: Option<String>,
+    /// A client mod's `session_join` and its question (game/modding/native_session_join.rs).
+    session_joins: native_session_join::SessionJoins,
     /// A link queued by `ClientHost::open_url` from a read-only hook, opened as
     /// `link_prompt` as soon as `&mut self` is available.
     pending_mod_link: std::cell::RefCell<Option<String>>,

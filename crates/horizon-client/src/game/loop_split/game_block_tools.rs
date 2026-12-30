@@ -25,21 +25,7 @@ impl Game<'_> {
     /// sound, loot table, the durability it costs, its particle, its
     /// transform type, the loot's drop strategy, whether using it consumes
     /// it, and whether the new state is adjusted to its neighbours.
-    pub(crate) fn block_transform(
-        &self,
-        stack: &ItemStack,
-        hit: &Hit,
-    ) -> Option<(
-        BlockStateId,
-        String,
-        Option<String>,
-        u32,
-        String,
-        String,
-        String,
-        bool,
-        bool,
-    )> {
+    pub(crate) fn block_transform(&self, stack: &ItemStack, hit: &Hit) -> Option<BlockTransform> {
         let blocking = self
             .offhand
             .as_ref()
@@ -55,6 +41,7 @@ impl Game<'_> {
                 blocking,
                 simulated: false,
             },
+            None,
         )
     }
 
@@ -63,17 +50,8 @@ impl Game<'_> {
         stack: &ItemStack,
         hit: &Hit,
         context: TransformContext<'_>,
-    ) -> Option<(
-        BlockStateId,
-        String,
-        Option<String>,
-        u32,
-        String,
-        String,
-        String,
-        bool,
-        bool,
-    )> {
+        dispenser: Option<(&str, &mut horizon_core::random::LevelRandom)>,
+    ) -> Option<BlockTransform> {
         use horizon_client::block_transform::Around;
         let TransformContext {
             world,
@@ -190,9 +168,9 @@ impl Game<'_> {
         }
         let id = self
             .items()
-            .get(&stack.item)?
-            .block_transformer
-            .as_deref()?;
+            .get(&stack.item)
+            .and_then(|item| item.block_transformer.as_deref());
+        let id = dispenser.as_ref().map(|(id, _)| *id).or(id)?;
         // playerHasBlockingItemUseIntent: a shield in the off hand is raised
         // instead, unless sneaking.
         if blocking {
@@ -214,27 +192,37 @@ impl Game<'_> {
             registry,
             pos,
         };
-        let vanilla = self
-            .transformers()
-            .apply(self.items(), registry, id, face_name, &around)
-            .map(|(_, t, state)| (t, state))
-            .or_else(|| {
-                // `DataMapHooks.appendDatamapTransformers`: appenders after the
-                // transformer's own list, then transformables.
-                self.block_transform_appenders()?.apply(
-                    self.items(),
-                    registry,
-                    id,
-                    face_name,
-                    &around,
-                )
-            })
-            .or_else(|| {
-                // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
-                self.transformables()?
-                    .apply(self.items(), registry, id, face_name, &around)
-            })
-            .and_then(|(t, state)| Some((registry.resolve(&state).ok()?, t)));
+        let transforms = self.transformers();
+        let mut random = dispenser.map(|(_, random)| random);
+        let vanilla = match random.as_deref_mut() {
+            Some(random) => {
+                transforms.apply_with_random(self.items(), registry, id, face_name, &around, random)
+            }
+            None => transforms.apply(self.items(), registry, id, face_name, &around),
+        }
+        .map(|(_, t, state)| (t, state))
+        .or_else(|| {
+            // `DataMapHooks.appendDatamapTransformers`: appenders after the
+            // transformer's own list, then transformables.
+            let map = self.block_transform_appenders()?;
+            match random.as_deref_mut() {
+                Some(random) => {
+                    map.apply_with_random(self.items(), registry, id, face_name, &around, random)
+                }
+                None => map.apply(self.items(), registry, id, face_name, &around),
+            }
+        })
+        .or_else(|| {
+            // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
+            let map = self.transformables()?;
+            match random {
+                Some(random) => {
+                    map.apply_with_random(self.items(), registry, id, face_name, &around, random)
+                }
+                None => map.apply(self.items(), registry, id, face_name, &around),
+            }
+        })
+        .and_then(|(t, state)| Some((registry.resolve(&state).ok()?, t)));
         let result = |new, t: &horizon_client::block_transform::Transform| {
             (
                 new,
@@ -297,9 +285,25 @@ impl Game<'_> {
     }
     /// `BlockTransformer.transformBlock` for a held axe, hoe or shovel.
     pub(super) fn use_block_transformer(&mut self, stack: &ItemStack, hit: &Hit) -> Result<bool> {
+        let Some(transform) = self.block_transform(stack, hit) else {
+            return Ok(false);
+        };
+        self.apply_block_transform(stack, hit, transform, false)?;
+        Ok(true)
+    }
+
+    /// `BlockTransformer.transformBlock`: a dispenser supplies the item in its
+    /// own slot and receives the remainder. Only players use the acting hand.
+    pub(super) fn apply_block_transform(
+        &mut self,
+        stack: &ItemStack,
+        hit: &Hit,
+        transform: BlockTransform,
+        dispenser: bool,
+    ) -> Result<Option<ItemStack>> {
         let pos = hit.pos;
         let face = hit.face;
-        let Some((
+        let (
             new,
             sound,
             loot,
@@ -309,14 +313,13 @@ impl Game<'_> {
             drop_strategy,
             consume_on_use,
             update_from_neighbors,
-        )) = self.block_transform(stack, hit)
-        else {
-            return Ok(false);
-        };
+        ) = transform;
         // BlockTransformer.transformBlock: ITEM_USED_ON_BLOCK before the swap,
         // the provided state adjusted to its neighbours when asked, then the
         // loot table's drops, all before the block changes.
-        self.trigger_block("minecraft:item_used_on_block", pos, stack);
+        if !dispenser {
+            self.trigger_block("minecraft:item_used_on_block", pos, stack);
+        }
         let new = if update_from_neighbors {
             self.with_level(|b, level, ticks| {
                 b.update_from_neighbour_shapes(
@@ -333,7 +336,7 @@ impl Game<'_> {
             let state = self.world.block(pos[0], pos[1], pos[2]);
             let mut drops = self.sequence_loot_block(table, table, Some(stack), state);
             let origin = pos.map(|c| f64::from(c) + 0.5);
-            let player = Some(self.native_acting_id());
+            let player = (!dispenser).then(|| self.native_acting_id());
             self.native_use_drops(
                 table,
                 origin,
@@ -352,40 +355,55 @@ impl Game<'_> {
             }
         }
         let old = self.world.block(pos[0], pos[1], pos[2]);
-        self.level_set(pos, new)?;
-        // BlockTransformer.TransformParticle.send.
-        self.transform_particle(&particle, pos);
-        // `Level.playSound(player, pos, sound, SoundSource.BLOCKS, 1, 1)`: the
-        // actor's client already played the strip/scrape/till sound in
-        // `predict_item_on_block` (#4681); the others hear it on Blocks.
-        let at = [
-            f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]) + 0.5,
-            f64::from(pos[2]) + 0.5,
-        ];
-        self.play_block_use_sound(&sound, at, 1.0);
-        // ItemStack.useOn: a use that acted counts as one of the item.
-        self.award_stat("used", &stack.item, 1);
-        // BlockTransformer.transformBlock: a stackable held stack is consumed
-        // (one, or none when the transform is not consumed on use) instead of
-        // hurt; any other stack takes the transform's damage in the acting
-        // hand.
         let items = self.items();
         let info = items.get(&stack.item);
         let stackable = stack.max_stack_size(items) > 1
             && !(items.stack_max_damage(stack) > 0 && stack.effective_damage(info) > 0);
-        if stackable {
-            if consume_on_use {
+        let mut left = None;
+        if dispenser {
+            left = if stackable {
+                let count = stack.count - u32::from(consume_on_use);
+                (count > 0).then(|| ItemStack {
+                    count,
+                    ..stack.clone()
+                })
+            } else {
+                self.damage_stack(stack, damage.min(i32::MAX as u32) as i32, false)
+                    .0
+            };
+            self.level_set_with_flags(pos, new, level_flags::UPDATE_ALL_IMMEDIATE)?;
+        } else {
+            self.level_set(pos, new)?;
+        }
+        let at = pos.map(|v| f64::from(v) + 0.5);
+        if dispenser {
+            if sound != "minecraft:empty" {
+                self.audio.play_on(
+                    horizon_client::sound_engine::BLOCKS,
+                    &sound,
+                    Some(at),
+                    1.0,
+                    1.0,
+                );
+            }
+            self.transform_particle(&particle, pos);
+        } else {
+            self.transform_particle(&particle, pos);
+            // The player's client already predicted its sound.
+            self.play_block_use_sound(&sound, at, 1.0);
+            self.award_stat("used", &stack.item, 1);
+            if !stackable {
+                self.damage_held_in_slot(damage, self.acting_hand_slot());
+            } else if consume_on_use {
                 self.consume_held();
             }
-        } else {
-            self.damage_held_in_slot(damage, self.acting_hand_slot());
         }
-        self.post_block_game_event("minecraft:block_change", pos, self.sculk_actor(), Some(new));
+        let actor = if dispenser { None } else { self.sculk_actor() };
+        self.post_block_game_event("minecraft:block_change", pos, actor, Some(new));
         if transform_type == "copper_chest" {
-            self.transform_copper_chest_neighbour(pos, old, &particle);
+            self.transform_copper_chest_neighbour(pos, old, &particle, dispenser);
         }
-        Ok(true)
+        Ok(left)
     }
     /// `HoneycombItem.useOn`'s `Level.playSound(player, ...)`: the actor's client
     /// already played it in `predict_item_on_block`.
@@ -399,6 +417,7 @@ impl Game<'_> {
         pos: [i32; 3],
         old: BlockStateId,
         particle: &str,
+        dispenser: bool,
     ) {
         let id = old;
         let old = self.pack.assets.registry.state(id).cloned();
@@ -438,7 +457,7 @@ impl Game<'_> {
         self.post_block_game_event(
             "minecraft:block_change",
             neighbour,
-            self.sculk_actor(),
+            if dispenser { None } else { self.sculk_actor() },
             Some(state),
         );
         self.transform_particle(particle, neighbour);
