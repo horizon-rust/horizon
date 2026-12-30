@@ -186,6 +186,10 @@ fn restart_command(target: &Path, args: Vec<OsString>, for_minimum: bool) -> Com
     handoff_env(&mut cmd, for_minimum)
         .args(args)
         .stdin(Stdio::null());
+    // Marked like `backend::restart_command`'s: the window this replaces may not be
+    // the lock holder (another survivor can hold it), and a marked launch opens its
+    // window instead of focusing the survivor and leaving the update unopened.
+    cmd.env("HORIZON_LAUNCHER_RESTARTED", "1");
     cmd
 }
 

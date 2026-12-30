@@ -302,11 +302,17 @@ fn warn_open_another() -> bool {
     false
 }
 
-/// A launch `restart_with` spawned: it must open its window even though the process
-/// it replaces still holds the lock (that process exits right after spawning it), or
-/// a restart in Single window mode could leave no launcher open at all.
+/// A launch `restart_with` (or the update installer's replacement start) spawned: it
+/// must open its window even though the process it replaces still holds the lock (that
+/// process exits right after spawning it), or a restart in Single window mode could
+/// leave no launcher open at all. Read once and scrubbed from the environment, so
+/// programs this launch starts later (the game, post-exit commands) do not pose as
+/// the restart and bypass the choice.
 fn restarted_launch() -> bool {
-    std::env::var_os("HORIZON_LAUNCHER_RESTARTED").is_some_and(|value| value == "1")
+    let restarted =
+        std::env::var_os("HORIZON_LAUNCHER_RESTARTED").is_some_and(|value| value == "1");
+    std::env::remove_var("HORIZON_LAUNCHER_RESTARTED");
+    restarted
 }
 
 /// Keeps a window that opened without the lock (Allow, or an accepted Ask first)
@@ -410,9 +416,42 @@ fn run_launcher() {
                     LauncherLock::AlreadyOpen(pid) => pid,
                     _ => None,
                 };
-                let _ = focus_open_launcher(pid);
-                eprintln!("{}", tr("Horizon Launcher is already open."));
-                std::process::exit(0);
+                if focus_open_launcher(pid) {
+                    eprintln!("{}", tr("Horizon Launcher is already open."));
+                    std::process::exit(0);
+                }
+                // The holder did not come forward: it may be shutting down (its window
+                // is already gone while its process still holds the lock until exit).
+                // Wait a bounded time for the lock to free and open ours instead of
+                // leaving no launcher open; a holder that stays and stays unfocusable
+                // keeps the Single promise and this launch exits as it did. Focus is
+                // retried only when the holder changes, so a closing holder is not
+                // spammed with activations or notifications.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let mut tried = pid;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    match take_launcher_lock(&lock_path) {
+                        LauncherLock::Held(file) => {
+                            launcher_lock = Some(file);
+                            break;
+                        }
+                        LauncherLock::AlreadyOpen(current) => {
+                            if current != tried {
+                                tried = current;
+                                if focus_open_launcher(current) {
+                                    eprintln!("{}", tr("Horizon Launcher is already open."));
+                                    std::process::exit(0);
+                                }
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                eprintln!("{}", tr("Horizon Launcher is already open."));
+                                std::process::exit(0);
+                            }
+                        }
+                        LauncherLock::Free => break,
+                    }
+                }
             }
             SecondLaunch::AskFirst => {
                 let pid = match &lock {
