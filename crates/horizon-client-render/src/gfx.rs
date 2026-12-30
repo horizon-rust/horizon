@@ -2809,6 +2809,8 @@ pub struct Renderer {
     surface_unconfigured: bool,
     /// The last `configure_surface` failed, so a resize to the same size configures it again.
     configure_failed: bool,
+    /// The window extent changed since the last swapchain configuration.
+    surface_resize_pending: bool,
     surface_retry: SurfaceRetry,
     /// The last frame's statistics, all of one frame (`show_stats`): its sections drawn
     /// (F3's `C:`, the world icon's check), section draws (face ranges and translucent
@@ -6420,6 +6422,7 @@ impl Renderer {
             acquire_validation_failures: 0,
             surface_unconfigured: false,
             configure_failed: false,
+            surface_resize_pending: false,
             surface_retry: SurfaceRetry::Idle,
             drawn_sections: 0,
             section_draws: 0,
@@ -6908,6 +6911,7 @@ impl Renderer {
     }
 
     fn finish_surface_work(&mut self) {
+        self.surface_resize_pending = false;
         self.frame_gen.stop();
         self.stop_display_reader();
         self.queue.wait();
@@ -7085,6 +7089,16 @@ impl Renderer {
     /// Follows the window to `width` x `height`. A size the swapchain can't take
     /// ([`drawable_size`]) keeps the last one and draws nothing until the next.
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.resize_inner(width, height, false);
+    }
+
+    /// Follows a gameplay window resize immediately, with swapchain configuration
+    /// deferred to redraw when the surface is healthy.
+    pub fn resize_before_redraw(&mut self, width: u32, height: u32) {
+        self.resize_inner(width, height, true);
+    }
+
+    fn resize_inner(&mut self, width: u32, height: u32, defer_surface: bool) {
         if self.frame_export.is_some() {
             return;
         }
@@ -7099,16 +7113,40 @@ impl Renderer {
         if !resize_needs_reconfigure(
             [self.config.width, self.config.height],
             [width, height],
-            self.surface_unconfigured || self.configure_failed,
+            self.surface_needs_configure(),
             // A depth target that failed to allocate is retried too (frame export relies on it).
             (self.surface.is_some() || self.offscreen.is_some()) && self.depth.is_some(),
         ) {
+            if !defer_surface && self.surface_resize_pending {
+                self.configure_surface();
+            }
             return;
         }
         self.config.width = width;
         self.config.height = height;
         if self.surface.is_some() {
-            self.configure_surface();
+            // HDR may fall back during configuration. External pipelines also
+            // expect their resize callback after the configuration attempt.
+            if defer_surface
+                && !self.surface_needs_configure()
+                && self.hdr.is_none()
+                && self.external.is_none()
+                && self.depth.is_some()
+                && !self.device_lost()
+            {
+                if !self.surface_resize_pending {
+                    // The present thread must release the old swapchain even if
+                    // the window loop keeps delivering resize events before redraw.
+                    self.frame_gen.stop_to_configure();
+                    if self.frame_gen.surface_busy() {
+                        self.surface_unconfigured = true;
+                    } else {
+                        self.surface_resize_pending = true;
+                    }
+                }
+            } else {
+                self.configure_surface();
+            }
         } else {
             self.offscreen = Some(Self::offscreen_target(&self.device, &self.config));
         }
@@ -7464,6 +7502,7 @@ impl Renderer {
     }
 
     fn surface_configured(&mut self) {
+        self.surface_resize_pending = false;
         self.surface_unconfigured = false;
         if cfg!(windows) {
             self.configure_failed = false;
@@ -7478,6 +7517,7 @@ impl Renderer {
     /// Reconfigure the existing window surface. DXGI can lose the swapchain
     /// on failure, so Windows must retry before acquiring another frame.
     fn configure_surface(&mut self) {
+        self.surface_resize_pending = false;
         self.frame_gen.stop_to_configure();
         if self.frame_gen.surface_busy() {
             self.surface_unconfigured = true;
@@ -8527,7 +8567,18 @@ impl Renderer {
         debug_assert_eq!(output.encoding, self.hdr.as_ref().map(|hdr| hdr.output));
         // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
         let mut laps = crate::spans::laps();
-        let landed = self.settle_previous_frame();
+        let mut landed = self.settle_previous_frame();
+        if self.surface_resize_pending
+            && !self.suspended
+            && !self.surface_needs_configure()
+            && self.surface.is_some()
+        {
+            // A burst of window events needs just its final swapchain size.
+            let configuring = Instant::now();
+            self.configure_surface();
+            landed += configuring.elapsed();
+            self.queue.take_waited();
+        }
         self.prepare_frame_layout(frame);
         if let Err(why) = self.reserve_frame_targets(frame, checks.is_some()) {
             return self.refuse(why);
