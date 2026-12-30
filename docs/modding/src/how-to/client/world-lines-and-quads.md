@@ -16,7 +16,7 @@ fn submit_custom_geometry(&self, _: &dyn ClientHost, event: &mut SubmitCustomGeo
         3.0,
         WorldDepth::Tested,
     )]);
-    // A wall of light, opaque at the floor and gone at the top. Corners run top left,
+    // A wall of light, half transparent at the floor and gone at the top. Corners run top left,
     // bottom left, bottom right, top right, and each colour is for the corner at its place.
     let _ = event.draw.gradient_quads(&[WorldGradientQuad::new(
         [
@@ -36,6 +36,8 @@ screen pixels. A quad is two triangles, corners 0, 1, 2 and 0, 2, 3, so four unr
 colours show the seam between them, as they do in vanilla.
 
 Plain and gradient batches share the view's capacity (4,096 lines and 4,096 quads by
-default, reported by `usage()`) and draw in the order submitted within a stage. A batch
-with a coordinate or width that is not finite, a width of zero or less, or more items than
-there is room for is refused whole with a `DrawError`.
+default, reported by `usage()`). Within a stage, lines of one depth mode draw in the order
+submitted, and so do quads of one depth mode. A line and a quad, or two items of different
+depth modes, do not keep their submission order. A batch with a coordinate or width that is
+not finite, a width of zero or less, or more items than there is room for is refused whole
+with a `DrawError`.

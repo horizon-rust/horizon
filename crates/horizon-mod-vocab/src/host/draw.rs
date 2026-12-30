@@ -1086,14 +1086,14 @@ pub trait WorldDrawContext {
         unimplemented!("WorldDrawContext::world_draw_quads")
     }
     /// Submit world lines with a colour at each end, atomically. Validation, depth modes and the
-    /// per-view line capacity are those of [`lines`](Self::lines), which these share, and within
-    /// a stage both draw in the order submitted.
+    /// per-view line capacity are those of [`lines`](Self::lines), which these share. Within a
+    /// stage, plain and gradient lines of one depth mode draw in the order submitted.
     fn gradient_lines(&mut self, lines: &[WorldGradientLine]) -> Result<(), DrawError> {
         unimplemented!("WorldDrawContext::gradient_lines")
     }
     /// Submit world quads with a colour at each corner, atomically. Validation, depth modes and
-    /// the per-view quad capacity are those of [`quads`](Self::quads), which these share, and
-    /// within a stage both draw in the order submitted.
+    /// the per-view quad capacity are those of [`quads`](Self::quads), which these share. Within
+    /// a stage, plain and gradient quads of one depth mode draw in the order submitted.
     fn gradient_quads(&mut self, quads: &[WorldGradientQuad]) -> Result<(), DrawError> {
         unimplemented!("WorldDrawContext::gradient_quads")
     }
