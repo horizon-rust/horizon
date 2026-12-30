@@ -45,6 +45,8 @@ pub(super) struct HandInput {
     pub(super) use_item: ClickQueue,
     /// A mod clicked over the chat (`click_mapping_over_chat`); the next tick takes it.
     pub(super) chat_click: bool,
+    /// A click over the chat started a use: the next tick lets it go.
+    pub(super) chat_release: bool,
 }
 
 impl Default for HandInput {
@@ -55,6 +57,7 @@ impl Default for HandInput {
             attack: click_queue(Button::Attack),
             use_item: click_queue(Button::Use),
             chat_click: false,
+            chat_release: false,
         }
     }
 }
@@ -760,6 +763,9 @@ impl Game<'_> {
             let error = world.error.take();
             if over_chat {
                 clicks.miss_time = 10000;
+                // Clicks past this tick's bound still act over the chat on the next.
+                self.hand_input.chat_click |=
+                    self.hand_input.attack.count() > 0 || self.hand_input.use_item.count() > 0;
             }
             self.hand_input.clicks = clicks;
             if let Some(e) = error {

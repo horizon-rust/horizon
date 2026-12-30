@@ -168,7 +168,8 @@ pub trait ClientInputClientHost {
     /// Side: client.
     /// [`Self::click_mapping`] that also acts while the chat is open: `key.attack`, `key.use`
     /// and `key.pickItem` are then taken on the next client tick, with nothing held, and the
-    /// chat stays open. The other mappings are dropped over the chat
+    /// chat stays open. A use it starts (a shield, a bow, food) is let go on the tick after,
+    /// as a tapped key lets it go. The other mappings are dropped over the chat
     /// (`select_hotbar_slot` chooses a slot there). Behind any other screen or overlay the
     /// click is dropped, and with no screen it is `click_mapping`. Refusals are its.
     #[access(WorldOnly)]

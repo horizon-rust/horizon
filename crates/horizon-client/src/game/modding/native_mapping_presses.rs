@@ -68,7 +68,11 @@ impl Game<'_> {
         } {
             self.toggles.0[slot].click();
         }
-        self.queue_mapping_click(button);
+        // Once `click_mapping_over_chat` has clicked, the queue is its own: a plain click is
+        // dropped over the chat, as ever.
+        if !(self.hand_input.chat_click && self.only_chat_open()) {
+            self.queue_mapping_click(button);
+        }
     }
     /// The click itself of [`Self::mouse_mapping_click`], without its toggle.
     fn queue_mapping_click(&mut self, button: MouseButton) {
@@ -238,7 +242,14 @@ impl Game<'_> {
             return self.click_mapping(key);
         }
         if let Err(button) = self.pressable_mapping(key)? {
-            self.hand_input.chat_click = true;
+            if !std::mem::replace(&mut self.hand_input.chat_click, true) {
+                // Clicks queued before the chat opened stay dropped.
+                if let Some(remote) = self.remote.as_mut() {
+                    remote.input.take_queued();
+                }
+                self.hand_input.attack.clear();
+                self.hand_input.use_item.clear();
+            }
             self.queue_mapping_click(button);
         }
         Ok(())
@@ -328,6 +339,20 @@ mod tests {
             assert_eq!(tick(game), (0, 0));
             game.click_mapping_over_chat("key.attack").unwrap();
             assert_eq!(tick(game), (0, 1), "an attack in the air swings");
+            // Clicks queued by `click_mapping` stay dropped, from before the chat or with it open.
+            game.screen = Screen::Playing;
+            game.click_mapping("key.use").unwrap();
+            game.screen = Screen::Chat;
+            game.click_mapping_over_chat("key.attack").unwrap();
+            game.click_mapping("key.use").unwrap();
+            assert_eq!(tick(game), (0, 1), "only the click over the chat");
+            // A use the click started is let go on the next tick, the chat still open.
+            game.inventory[0] = Some(ItemStack::new("minecraft:shield", 1));
+            game.click_mapping_over_chat("key.use").unwrap();
+            tick(game);
+            assert!(game.using.is_some(), "the shield is raised");
+            tick(game);
+            assert!(game.using.is_none(), "and lowered");
             game.screen = Screen::Paused;
             game.click_mapping_over_chat("key.use").unwrap();
             game.click_mapping_over_chat("key.attack").unwrap();

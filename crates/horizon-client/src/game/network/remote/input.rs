@@ -34,9 +34,12 @@ impl Game<'_> {
         // vanilla `Screen`). The loading screen rides over `Playing` with
         // none of these, as on the local path; its close grabs through
         // `capture_vanilla_grab` instead.
-        // A mod's click over the chat (`click_mapping_over_chat`) is this tick's alone.
-        let over_chat =
-            std::mem::take(&mut self.hand_input.chat_click) && loaded && self.only_chat_open();
+        // A mod's click over the chat (`click_mapping_over_chat`) is this tick's alone, and a
+        // use it started is let go on the next, as the key that was never held lets it go.
+        let using = self.using.is_some();
+        let release = std::mem::take(&mut self.hand_input.chat_release) && using;
+        let clicked = std::mem::take(&mut self.hand_input.chat_click);
+        let over_chat = (clicked || release) && loaded && self.only_chat_open();
         let screen_open = self.screen != Screen::Playing
             || self.title.is_some()
             || self.sleeping.is_some()
@@ -71,7 +74,12 @@ impl Game<'_> {
         // (`self.left` / `self.right`, which include agent and pad holds)
         // rather than raw `mouse_held()`, so rebound mouse buttons do not
         // trigger `attack_down` or `use_down`.
-        let (attack, use_item) = (self.left && !over_chat, self.right && !over_chat);
+        // Over the chat nothing is held, but a use that no click of ours started goes on.
+        let (attack, use_item) = if over_chat {
+            (false, using && !release)
+        } else {
+            (self.left, self.right)
+        };
         let [attack_clicks, use_clicks, _] = input.queued();
         let adjusted =
             self.apply_remote_click_input(false, [attack_clicks, use_clicks], attack, use_item);
@@ -100,6 +108,9 @@ impl Game<'_> {
         }
         if over_chat {
             self.hand_input.clicks.miss_time = 10000;
+            self.hand_input.chat_release = !using && self.using.is_some();
+            // Clicks past this tick's bound still act over the chat on the next.
+            self.hand_input.chat_click |= input.queued().iter().any(|&clicks| clicks > 0);
         }
         if let Some(r) = self.remote.as_mut() {
             input.merge_queued(std::mem::take(&mut r.input));
