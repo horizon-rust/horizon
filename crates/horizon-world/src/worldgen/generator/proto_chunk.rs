@@ -1,15 +1,6 @@
 //! Generated chunk state and block-heightmap metadata, moved out of `generator.rs` unchanged.
 use super::*;
 
-/// Heightmap-relevant block behavior, one entry per registry state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GenBlockState {
-    pub air: bool,
-    pub air_block: bool,
-    pub fluid: bool,
-    pub motion: bool,
-    pub no_leaves: bool,
-}
 impl HeightmapState for GenBlockState {
     fn is_air(self) -> bool {
         self.air
@@ -27,9 +18,6 @@ impl HeightmapState for GenBlockState {
         self.no_leaves
     }
 }
-/// Shared, cheaply cloned state table bound into every generated chunk.
-#[derive(Clone, Debug)]
-pub struct GenBlockStates(pub(super) Arc<[GenBlockState]>);
 impl GenBlockStates {
     pub fn get(&self, id: BlockStateId) -> GenBlockState {
         self.0.get(id.0 as usize).copied().unwrap_or_default()
@@ -42,36 +30,6 @@ impl TerrainBlockStates for GenBlockStates {
     }
 }
 
-/// A generated chunk with its quart biomes. Blocks and heightmaps live in
-/// `terrain`; after `generate_proto` it is at the TERRAIN status with the
-/// WORLD_SURFACE(_WG), OCEAN_FLOOR(_WG) and MOTION_BLOCKING(_NO_LEAVES)
-/// heightmaps primed. Fluid positions scheduled for postprocessing are kept in
-/// `terrain.postprocessing()`.
-pub struct ProtoChunk {
-    pub terrain: TerrainChunk<GenBlockStates>,
-    pub(super) biomes: Arc<BiomeChunk<BiomeId>>,
-    pub(super) baked_biomes: Arc<BlockBiomeChunk<BiomeId>>,
-    /// Whether `biomes` changed after `baked_biomes` was worked out from them.
-    pub(super) biomes_replaced: bool,
-    pub(super) data: Arc<GeneratorData>,
-    pub(super) decorated: bool,
-    /// Block-entity data placed by structures and template features, in
-    /// placement order (positions are absolute block coordinates).
-    pub block_entities: Vec<([i32; 3], horizon_core::nbt::Compound)>,
-    /// Structure starts referencing this chunk (STRUCTURE_REFERENCES).
-    pub(in super::super) structure_starts: Vec<Arc<super::super::structure::start::StructureStart>>,
-    /// The starts made in this chunk (STRUCTURE_STARTS), also those none of
-    /// whose pieces reach it (a giant ruined portal next door).
-    pub(super) own_starts: Starts,
-    /// Starts across an aliased edge that reach this chunk ([`Self::add_across_references`]).
-    pub(super) across_references: Vec<Arc<super::super::structure::start::StructureStart>>,
-    /// Entities placed by structures (`ProtoChunk.addEntity`), as NBT with
-    /// absolute `Pos`.
-    pub entities: Vec<horizon_core::nbt::Compound>,
-    /// Unmodelled root keys retained from a saved proto chunk.
-    pub saved_root: horizon_core::nbt::Compound,
-    pub(super) full: bool,
-}
 impl ProtoChunk {
     /// Its own heap bytes by part (`horizon-ctl memory`): packed blocks,
     /// section palettes and lists, heightmaps, other terrain data, biomes,

@@ -8,7 +8,9 @@
 //! maps are kept as found (structure search is not run); conditions that
 //! need an entity, tool or damage source fail when the context has none, as
 //! they do for containers.
+mod environment;
 mod fill;
+pub use environment::LootEnvironment;
 pub mod query;
 #[path = "loot_query.rs"]
 mod query_context;
@@ -294,8 +296,11 @@ pub struct LootLevel {
     /// `ClockManager.getTotalTicks` of the clocks the world has met, by id
     /// (`TimeCheck` names one).
     pub clocks: Vec<(String, i64)>,
-    /// `Registries.CONTEXT_INT_PROVIDER`: the providers a `time_check` may name.
+    /// `Registries.CONTEXT_INT_PROVIDER` and `CONTEXT_FLOAT_PROVIDER`.
     pub int_providers: Arc<HashMap<String, Value>>,
+    pub float_providers: Arc<HashMap<String, Value>>,
+    /// The level's layers and the origin's biome, sampled on demand.
+    pub environment: Option<LootEnvironment>,
 }
 
 thread_local! {

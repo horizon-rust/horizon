@@ -55,21 +55,6 @@ pub(super) fn memo_biome(
     memo.biomes.insert(key, id);
     Ok(id)
 }
-// Per quart cell of a block-biome lookup: a lazy equality proof for its
-// eight corners, or (when they differ) their jitter and biomes, so the blocks
-// of the cell only redo the distance comparison.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum SurfaceCell {
-    Unknown,
-    /// A corner lookup failed: only the original lookup may report errors.
-    Lookup,
-    Uniform(BiomeId),
-    Mixed(u32),
-}
-pub(super) struct MixedCell {
-    jitter: [[f64; 3]; 8],
-    biomes: [BiomeId; 8],
-}
 pub(super) trait BiomeGrid {
     fn noise_biome_opt(&self, quart: [i32; 3]) -> Option<BiomeId>;
     fn zoom(&self) -> BiomeZoom;
@@ -94,14 +79,6 @@ impl BiomeGrid for super::super::biome_chunk::BiomeRegion<BiomeId> {
     }
 }
 
-pub(super) struct UniformSurfaceBiomes {
-    origin: [i32; 3],
-    height: i32,
-    pub(super) cells: Vec<SurfaceCell>,
-    mixed: Vec<MixedCell>,
-    /// The cell of the previous lookup (columns are walked down in y).
-    last: ([i32; 3], SurfaceCell),
-}
 impl UniformSurfaceBiomes {
     pub(super) fn empty() -> Self {
         Self {

@@ -163,7 +163,50 @@ fn resource(message: impl Into<String>) -> GeneratorError {
 }
 
 mod proto_chunk;
-pub use proto_chunk::{GenBlockState, GenBlockStates, ProtoChunk};
+
+/// Heightmap-relevant block behavior, one entry per registry state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GenBlockState {
+    pub air: bool,
+    pub air_block: bool,
+    pub fluid: bool,
+    pub motion: bool,
+    pub no_leaves: bool,
+}
+/// Shared, cheaply cloned state table bound into every generated chunk.
+#[derive(Clone, Debug)]
+pub struct GenBlockStates(Arc<[GenBlockState]>);
+
+/// A generated chunk with its quart biomes. Blocks and heightmaps live in
+/// `terrain`; after `generate_proto` it is at the TERRAIN status with the
+/// WORLD_SURFACE(_WG), OCEAN_FLOOR(_WG) and MOTION_BLOCKING(_NO_LEAVES)
+/// heightmaps primed. Fluid positions scheduled for postprocessing are kept in
+/// `terrain.postprocessing()`.
+pub struct ProtoChunk {
+    pub terrain: TerrainChunk<GenBlockStates>,
+    biomes: Arc<BiomeChunk<BiomeId>>,
+    baked_biomes: Arc<BlockBiomeChunk<BiomeId>>,
+    /// Whether `biomes` changed after `baked_biomes` was worked out from them.
+    biomes_replaced: bool,
+    data: Arc<GeneratorData>,
+    decorated: bool,
+    /// Block-entity data placed by structures and template features, in
+    /// placement order (positions are absolute block coordinates).
+    pub block_entities: Vec<([i32; 3], horizon_core::nbt::Compound)>,
+    /// Structure starts referencing this chunk (STRUCTURE_REFERENCES).
+    pub(super) structure_starts: Vec<Arc<super::structure::start::StructureStart>>,
+    /// The starts made in this chunk (STRUCTURE_STARTS), also those none of
+    /// whose pieces reach it (a giant ruined portal next door).
+    own_starts: Starts,
+    /// Starts across an aliased edge that reach this chunk ([`Self::add_across_references`]).
+    across_references: Vec<Arc<super::structure::start::StructureStart>>,
+    /// Entities placed by structures (`ProtoChunk.addEntity`), as NBT with
+    /// absolute `Pos`.
+    pub entities: Vec<horizon_core::nbt::Compound>,
+    /// Unmodelled root keys retained from a saved proto chunk.
+    pub saved_root: horizon_core::nbt::Compound,
+    full: bool,
+}
 
 /// The seed-independent resources, at the path the internals list names.
 pub mod data;
@@ -264,6 +307,7 @@ struct PipelineCore<R: RandomSource> {
     root: R::Positional,
     router: RouterSamplers,
     climate: ClimateSampler,
+    external_density: bool,
     aquifer: Option<[Arc<dyn DensitySampler>; 6]>,
     rule: MaterialRule,
     preliminary: Arc<dyn DensitySampler>,
@@ -340,11 +384,37 @@ struct Recipe {
     dimension: Option<String>,
 }
 mod caches;
-pub use caches::CacheCensus;
-use caches::{BiomeCache, CarverCache, LatticeCache, OriginPaths, WORKER_CARVER_LIMIT};
+use caches::{BiomeCache, CarverCache, LatticeCache, WORKER_CARVER_LIMIT};
 #[cfg(test)]
 use caches::{CACHE_SHARDS, CARVER_CACHE_LIMIT, LATTICE_CACHE_LIMIT};
-pub(super) use caches::{CachePadded, ChunkWork, SurfaceBiomeRegion, shard_of};
+pub(super) use caches::{SurfaceBiomeRegion, shard_of};
+
+/// What a generator's shared caches hold ([`OverworldGenerator::cache_census`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CacheCensus {
+    /// Chunks in the biome cache, and their bytes.
+    pub biome_chunks: usize,
+    pub biome_bytes: usize,
+    /// Carver origins whose biome is cached.
+    pub carver_entries: usize,
+    /// Chunks in the structure start cache, and how many of them hold starts.
+    pub start_chunks: usize,
+    pub start_lists: usize,
+}
+/// One shard on a cache line of its own so adjacent shards do not false-share
+/// a 64-byte line when workers lock distinct neighbourhoods concurrently.
+#[repr(align(64))]
+pub(super) struct CachePadded<T>(pub(super) T);
+
+/// Coordinates only equal missing neighbour keys. Weak entries retain no
+/// computed values across eviction or explicit invalidation. Only one work
+/// lock may be held at a time; finish shared prerequisites before acquiring it.
+/// Sharded by key: every worker asks for the locks of the same neighbourhoods.
+pub(super) struct ChunkWork(
+    Box<[CachePadded<Mutex<FxHashMap<(i32, i32), std::sync::Weak<Mutex<()>>>>>]>,
+);
+/// The carver walks from an origin chunk, None when no carver starts there.
+type OriginPaths = Option<Arc<CarverPaths>>;
 
 /// What [`GeneratorWorker::upgrade_proto`] keeps of the old chunk while it generates.
 pub(super) struct Upgrade {
@@ -356,7 +426,31 @@ use pipeline::state;
 mod structure_queries;
 pub(super) use structure_queries::StructureQueries;
 mod surface;
-use surface::{Biomes, SurfaceQueries, UniformSurfaceBiomes};
+use surface::{Biomes, SurfaceQueries};
+
+// Per quart cell of a block-biome lookup: a lazy equality proof for its
+// eight corners, or (when they differ) their jitter and biomes, so the blocks
+// of the cell only redo the distance comparison.
+#[derive(Clone, Copy, PartialEq)]
+enum SurfaceCell {
+    Unknown,
+    /// A corner lookup failed: only the original lookup may report errors.
+    Lookup,
+    Uniform(BiomeId),
+    Mixed(u32),
+}
+struct MixedCell {
+    jitter: [[f64; 3]; 8],
+    biomes: [BiomeId; 8],
+}
+struct UniformSurfaceBiomes {
+    origin: [i32; 3],
+    height: i32,
+    cells: Vec<SurfaceCell>,
+    mixed: Vec<MixedCell>,
+    /// The cell of the previous lookup (columns are walked down in y).
+    last: ([i32; 3], SurfaceCell),
+}
 
 /// Cumulative wall time spent by one worker in each proto-chunk stage.
 #[derive(Clone, Copy, Debug, Default)]
@@ -431,7 +525,157 @@ pub type SavedStructureStarts =
     dyn Fn(ChunkPos) -> Option<horizon_core::nbt::Compound> + Send + Sync;
 
 mod seeded;
-use seeded::SeededPipeline;
+
+trait SeededPipeline: Send + Sync {
+    fn set_saved_starts(&self, source: Arc<SavedStructureStarts>);
+    /// Trims the structure starts built from now on to the pieces `shaper` keeps.
+    fn set_piece_filter(&self, shaper: Arc<dyn horizon_core::chunk_shape::ChunkShaper>);
+    /// Install optional random-spread seed selection before workers run.
+    fn set_spread_seed(&self, selector: std::sync::Arc<dyn super::structure::start::SpreadSeed>);
+    fn generate(
+        &self,
+        worker: &mut WorkerState,
+        pos: ChunkPos,
+    ) -> Result<ProtoChunk, GeneratorError>;
+    fn decorate(
+        &self,
+        worker: &mut WorkerState,
+        region: &mut [ProtoChunk; 9],
+    ) -> Result<DecorateStats, GeneratorError>;
+    /// Whether a mod's code makes some of the terrain.
+    fn has_mod_terrain(&self) -> bool;
+    fn data(&self) -> &Arc<GeneratorData>;
+    /// What the shared caches hold, for `horizon-ctl memory`.
+    fn cache_census(&self) -> CacheCensus {
+        CacheCensus::default()
+    }
+    /// Empty the caches that only spare work ([`OverworldGenerator::release_caches`]).
+    fn release_caches(&self) {}
+    /// The exact `end_island_decorated` origins in a chunk, without terrain.
+    fn end_island_origins(&self, chunk: ChunkPos) -> Vec<[i32; 3]>;
+    fn sea_level(&self) -> i32;
+    /// The level built again under `seed`, when it has a recipe.
+    fn reseeded(&self, seed: i64) -> Option<Result<OverworldGenerator, GeneratorError>>;
+    /// [`OverworldGenerator::sibling`].
+    fn sibling(&self) -> Arc<dyn SeededPipeline>;
+    /// A mod's terrain's answer for the chunk at `pos`: whether it gets vanilla's creature packs.
+    fn mod_mobs_at(&self, pos: ChunkPos) -> Option<bool>;
+    /// `NoiseGeneratorSettings.disableMobGeneration`, which
+    /// `NoiseBasedChunkGenerator.spawnOriginalMobs` reads.
+    fn disable_mob_generation(&self) -> bool;
+    /// Whether the level is superflat (`FlatLevelSource`), whose `spawnOriginalMobs` places
+    /// nothing.
+    fn flat(&self) -> bool;
+    /// Whether the level is superflat with `features` off: its biome's own features, trees
+    /// among them, never decorate it.
+    fn flat_without_features(&self) -> bool;
+    /// The level's build range (minimum Y, height).
+    fn level(&self) -> (i32, i32);
+    fn surface_sample(
+        &self,
+        worker: &mut WorkerState,
+        x: i32,
+        z: i32,
+        spans: Option<&mut Vec<(i32, i32, BlockStateId)>>,
+    ) -> Option<SurfaceSample>;
+    fn lod_grid(
+        &self,
+        worker: &mut WorkerState,
+        x: i32,
+        z: i32,
+        width: i32,
+        side: usize,
+        approximate: bool,
+    ) -> Result<Vec<LodColumn>, GeneratorError>;
+    fn structure_starts(
+        &self,
+        worker: &mut WorkerState,
+        pos: ChunkPos,
+    ) -> Vec<Arc<super::structure::start::StructureStart>>;
+    /// The starts whose pieces reach chunk `pos` (STRUCTURE_REFERENCES).
+    fn structure_references(
+        &self,
+        worker: &mut WorkerState,
+        pos: ChunkPos,
+    ) -> Vec<Arc<super::structure::start::StructureStart>>;
+    /// `structure_starts` from the cache alone: None when they aren't cached.
+    fn cached_structure_starts(
+        &self,
+        pos: ChunkPos,
+    ) -> Option<Vec<Arc<super::structure::start::StructureStart>>>;
+    /// `Structure.generate` for one structure in one chunk (`/place
+    /// structure`), outside any structure set's placement.
+    fn structure_start(
+        &self,
+        worker: &mut WorkerState,
+        structure: &str,
+        chunk: ChunkPos,
+    ) -> Option<Arc<super::structure::start::StructureStart>>;
+    fn unsupported_features(&self) -> Vec<(String, String)>;
+    fn use_saved_start(
+        &self,
+        worker: &mut WorkerState,
+        chunk: ChunkPos,
+        structure: &str,
+        pieces: &[serde_json::Value],
+    ) -> Result<(), String>;
+    fn forget_structure_starts(&self);
+    fn forget_structure_starts_of(&self, which: &dyn Fn(i32, i32) -> bool);
+    fn forget_samples_of(&self, which: &dyn Fn(i32, i32) -> bool);
+    fn ring_positions(
+        &self,
+        worker: &mut WorkerState,
+        set: &str,
+        keep_searching: &dyn Fn() -> bool,
+    ) -> Option<Vec<ChunkPos>>;
+    fn nearest_ring_position(
+        &self,
+        worker: &mut WorkerState,
+        set: &str,
+        at: [i32; 2],
+    ) -> Option<ChunkPos>;
+    /// The structures whose random-spread set may start in `chunk`, each with whether a
+    /// search's start check lets it start there.
+    #[cfg(test)]
+    fn may_start_answers(
+        &self,
+        _worker: &mut WorkerState,
+        _chunk: ChunkPos,
+    ) -> Vec<(String, bool)> {
+        Vec::new()
+    }
+    fn spawn_position(&self) -> Result<[i32; 2], GeneratorError>;
+    fn region_random(&self, center: ChunkPos) -> Box<dyn super::structure::legacy::PieceRandom>;
+    fn locate(
+        &self,
+        worker: &mut WorkerState,
+        names: &[String],
+        from: [i32; 3],
+        radius: i32,
+        skip: &dyn Fn(&str, ChunkPos) -> bool,
+    ) -> Option<(String, [i32; 3])>;
+    /// The chunks an older version generated, for `Blender.of`.
+    fn set_old_world(&self, world: Arc<dyn super::blending::OldWorld>);
+    /// Optional server salt mixed into placed-feature decoration seeding (`0` = vanilla).
+    fn set_feature_seed_salt(&self, salt: i64);
+    fn feature_seed_salt(&self) -> i64;
+    /// `NoiseBasedChunkGenerator.addDebugScreenInfo`.
+    fn debug_density_facts(&self, feet: [i32; 3]) -> Vec<(String, String)>;
+    /// `BiomeSource.addDebugInfo`.
+    fn debug_climate_facts(&self, feet: [i32; 3]) -> Vec<(String, String)>;
+    fn find_closest_biome(
+        &self,
+        worker: &mut WorkerState,
+        search: &BiomeSearch<'_>,
+    ) -> Option<(String, [i32; 3])>;
+    /// `BiomeSource.getNoiseBiome` at each quart position (unloaded chunks).
+    fn noise_biomes(&self, worker: &mut WorkerState, quarts: &[[i32; 3]]) -> Vec<Option<String>>;
+    fn jigsaw_pieces(
+        &self,
+        worker: &mut WorkerState,
+        query: &JigsawQuery<'_>,
+    ) -> Option<JigsawPieces>;
+}
 
 mod flat;
 mod mod_terrain;

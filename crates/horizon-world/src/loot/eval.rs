@@ -197,6 +197,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
     /// (a data pack's typo yields nothing rather than a full roll).
     pub(super) fn int(&mut self, v: &Value) -> i32 {
         match v {
+            Value::String(id) => number_math::named(id, true, |v| self.int(v)).unwrap_or(0),
             Value::Number(_) => int_value(v).unwrap_or(0) as i32,
             Value::Object(_) => match &*full(v["type"].as_str().unwrap_or("")) {
                 "minecraft:conditional"
@@ -267,6 +268,7 @@ impl<'a, R: RandomSource> Context<'a, '_, R> {
     }
     pub(super) fn float(&mut self, v: &Value) -> f32 {
         match v {
+            Value::String(id) => number_math::named(id, false, |v| self.float(v)).unwrap_or(0.0),
             Value::Number(n) => n.as_f64().unwrap_or(0.) as f32,
             Value::Object(_) => match &*full(v["type"].as_str().unwrap_or("")) {
                 "minecraft:conditional"

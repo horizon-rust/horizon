@@ -530,7 +530,7 @@ pub fn value_in_range<T: PartialOrd>(
     value: &Value,
     mut draw: impl FnMut(&Value) -> T,
 ) -> bool {
-    if range.is_number() || range.get("type").is_some() {
+    if range.is_number() || range.is_string() || range.get("type").is_some() {
         return draw(value) == draw(range);
     }
     if range["min"].is_null() && range["max"].is_null() {

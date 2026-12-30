@@ -4,23 +4,6 @@ use super::*;
 /// Carver origins whose biome is kept.
 /// Origin chunks. A chunk reads 289, its neighbours almost the same ones.
 pub(super) const CARVER_CACHE_LIMIT: usize = 4096;
-/// What a generator's shared caches hold ([`OverworldGenerator::cache_census`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CacheCensus {
-    /// Chunks in the biome cache, and their bytes.
-    pub biome_chunks: usize,
-    pub biome_bytes: usize,
-    /// Carver origins whose biome is cached.
-    pub carver_entries: usize,
-    /// Chunks in the structure start cache, and how many of them hold starts.
-    pub start_chunks: usize,
-    pub start_lists: usize,
-}
-/// One shard on a cache line of its own so adjacent shards do not false-share
-/// a 64-byte line when workers lock distinct neighbourhoods concurrently.
-#[repr(align(64))]
-pub(in super::super) struct CachePadded<T>(pub(in super::super) T);
-
 impl<T: Default> Default for CachePadded<T> {
     fn default() -> Self {
         Self(T::default())
@@ -34,13 +17,6 @@ impl<T> std::ops::Deref for CachePadded<T> {
     }
 }
 
-/// Coordinates only equal missing neighbour keys. Weak entries retain no
-/// computed values across eviction or explicit invalidation. Only one work
-/// lock may be held at a time; finish shared prerequisites before acquiring it.
-/// Sharded by key: every worker asks for the locks of the same neighbourhoods.
-pub(in super::super) struct ChunkWork(
-    pub(super) Box<[CachePadded<Mutex<FxHashMap<(i32, i32), std::sync::Weak<Mutex<()>>>>>]>,
-);
 pub(super) const WORK_SHARDS: usize = 64;
 /// The shard of `key` among `shards` (a power of two).
 pub(in super::super) fn shard_of(key: (i32, i32), shards: usize) -> usize {
@@ -143,8 +119,6 @@ impl BiomeCache {
 }
 
 pub(super) type LatticeCache = PositionCache<Arc<Vec<LatticeSamples>>, LATTICE_CACHE_LIMIT>;
-/// The carver walks from an origin chunk, None when no carver starts there.
-pub(super) type OriginPaths = Option<Arc<CarverPaths>>;
 pub(super) type CarverCache = PositionCache<OriginPaths, CARVER_CACHE_LIMIT>;
 
 pub(super) struct PositionCache<V, const LIMIT: usize>(
