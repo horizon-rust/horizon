@@ -114,7 +114,7 @@ and [Parts](../../modding/src/concepts/parts.md).
 | Block, block entity, item, entity and menu Parts | `Registrar::attach_block_part`, `attach_block_entity_part`, `attach_item_part`, `attach_entity_part`, `attach_menu_part` | Startup on the sides that load the mod | After resolution against the game's registries. Each Part method runs on the side declared for that hook. |
 | Capability providers | `provide_block_entity_capability`, `provide_block_capability`, `provide_item_capability`, `provide_entity_capability` on the registrar | Startup registration, server provider calls | After the game resolves the registrations. A capability query supplies the holder and a server host. |
 | Block entity types, default entity attributes and entity spawn placements | `declare_block_entity_type`, `declare_entity_attributes`, `modify_entity_attributes`, `declare_spawn_placement` | Startup declarations on the sides that load the mod | When the registered types, defaults and spawn rules are resolved against the content tables. |
-| Biome modifiers | `declare_biome_modifier` | Startup declarations on the sides that load the mod | When the world's biome tables build, with the data-file biome modifiers. Not applied by the game yet. |
+| Biome modifiers | `declare_biome_modifier` | Startup declarations on the sides that load the mod | When worldgen data and the world's biome table load, alongside data-file biome modifiers (and over the world's data packs) before chunks generate. |
 | Biome regions | `declare_biome_region` | Startup declarations on the sides that load the mod | Sorted by mod id, then region id. A new world records them; from then on its saved layout, not the mods, decides the Overworld's and Nether's regions ([the design](mod-biome-regions.md)). |
 | [Mod hooks](../../modding/src/concepts/mod-hooks.md) | `declare_hook`, `listen` on a `ModHook` | During registration | When a mod posts the event on its declared side. |
 | Server-side mod code registries | `declare_registry`, `register`, `read_registry` on the registrar | At startup in server or both-side mods | When registration seals, each native or wasm reader decodes the complete registry. [Read it on the server](../../modding/src/concepts/registry-keys.md#server-side-code-registries). |
@@ -157,7 +157,6 @@ item icon decorations in slots, the hotbar and other views that use the shared i
 
 Most of the original registration builders are now in place on `Registrar` and the client/server registration hooks above. The main remaining registration gaps are:
 
-- **Biome modifier application:** `declare_biome_modifier` is registered at startup, while full application during world biome table construction is still being completed.
 - **Entity renderer coverage for non-living families:** extending the renderer and layer tables across remaining entity families (boats, displays, TNT, armour stands, and the ender dragon).
 - **Picture-in-picture GUI renderers:** binding client render-state types to renderer factories for custom GUI picture-in-picture elements.
 

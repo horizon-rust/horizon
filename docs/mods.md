@@ -1,6 +1,6 @@
 # Horizon mods
 
-Horizon has its own mod system built around one package format (`.hmod`) and one Rust API (`horizon-mod-api`). A single `.hmod` zip holds a `horizon-mod.toml` manifest, `assets/` and `data/` folders, and optionally Rust code or a compiled WebAssembly module.
+Horizon has its own mod system built around one package format (`.hmod`) and one Rust API (`horizon-mod-api`). A single `.hmod` zip holds a `horizon-mod.toml` manifest, optional `assets/` and `data/` folders (either or both may be omitted), and optionally Rust code or a compiled WebAssembly module.
 
 ## Three kinds of mod
 

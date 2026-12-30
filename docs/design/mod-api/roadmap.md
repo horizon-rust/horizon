@@ -17,10 +17,11 @@ Horizon already supports end-to-end modding across content, gameplay, world gene
 - **Core gameplay & inter-mod architecture:**
   - **Parts** (`BlockPart`, `BlockEntityPart`, `ItemPart`, `EntityPart`, `MenuPart`, plus library-defined Part kinds) attached by registry key or tag.
   - **Capabilities & transactional transfer** (`ITEMS`, `FLUIDS`, `ENERGY`) backed by a single game-owned transaction journal.
-  - **Attachments** for persistent, synced data on worlds, chunks, block entities, entities, and stacks.
+  - **Attachments** for persistent, synced data on worlds, chunks, block entities, and entities.
   - **ModHooks & Server Services** for typed cross-mod events, shared server services, and server-side code registries.
+  - **Data-pack registries & data maps** (`declare_datapack_registry`, `data_map_types`) with server world-load and reload lifecycle support.
   - **Configs & settings** (`Client`, `Common`, `Server`) with automatic per-world loading and UI integration.
-- **World generation & dimensions:** custom dimensions, chunk generators, biome sources, density function types, biome regions, feature/placement types, structure types, and ticket controllers.
+- **World generation & dimensions:** custom dimensions, chunk generators, biome sources, density function types, biome regions, code-declared and data-file biome modifiers, feature/placement types, structure types, and ticket controllers.
 - **Client rendering & UI:** custom screens and widgets, HUD layers, F3 debug entries, world-space debug renderers, entity renderers and layers, block-entity and special item model renderers, particle providers, and custom tint/colour resolvers.
 - **Discovery & installation:** built-in launcher Mod Browser searching Horizon's registry ([horizon-mods](https://github.com/horizon-rust/horizon-mods)) and Modrinth with SHA-512 verification, plus the official starter repository ([horizon-mod-template](https://github.com/horizon-rust/horizon-mod-template)).
 
@@ -48,8 +49,6 @@ The next wave of mod API and engine work is organized around the concrete capabi
 ### Worldgen, Structures & Content Completeness
 - **Jigsaw assembly in registered structure types:** first-class jigsaw pool assembly hooks for mod-registered structures.
 - **Custom raiders & projectile templates:** raid participant registration and data-driven arrow/projectile content templates.
-- **Biome modifier application:** applying declared startup and data-file biome modifiers during world biome table construction.
-- **Data-pack registries:** full server data-load and reload lifecycle for mod-declared data-pack registries.
 
 ### Physics, Contraptions & "Create-class" Mods
 - **Compound oriented entity colliders & rotational sweep CCD:** accurate collision and continuous collision detection for rotating and moving multi-block contraptions ([moving structures design](moving-structures.md)).
