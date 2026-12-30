@@ -496,7 +496,7 @@ impl Game<'_> {
         let cached = self
             .pack
             .item_renderer
-            .resolve_static_stack(stack, display)?;
+            .resolve_static_stack(&self.drawn_stack(stack), display)?;
         let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
         Some((cached, self.item_hdr(&stack.item, hdr_on)))
     }
@@ -618,6 +618,19 @@ impl Game<'_> {
         hand: CitHand,
         layers: Vec<item_render::LayerRender>,
     ) -> ItemRenderState {
+        let stack = &self.drawn_stack(stack);
+        self.resolve_drawn_into(stack, display, owner, seed, hand, layers)
+    }
+    /// [`Self::resolve_item_uncached_into`] of a stack [`Self::drawn_stack`] has answered.
+    fn resolve_drawn_into(
+        &self,
+        stack: &ItemStack,
+        display: DisplayContext,
+        owner: Option<&OwnerState>,
+        seed: i32,
+        hand: CitHand,
+        layers: Vec<item_render::LayerRender>,
+    ) -> ItemRenderState {
         let renderer = &self.pack.item_renderer;
         let (rule, glint) = renderer.cit.as_ref().map_or((None, None), |cit| {
             let item_max = self
@@ -681,6 +694,7 @@ impl Game<'_> {
         // draws: a panic's report (read by the crash hook at panic time)
         // names the item being rendered.
         let _crash = horizon_client::crash::DrawnItem::enter(stack, self.item_glint(stack));
+        let stack = &*self.drawn_stack(stack);
         let renderer = &self.pack.item_renderer;
         if let Some(cached) = renderer.resolve_static_stack(stack, DisplayContext::Gui) {
             item_render::gui::draw(
@@ -698,7 +712,7 @@ impl Game<'_> {
             return;
         }
         let owner = self.player_owner(Some(stack));
-        let state = self.resolve_item_uncached_into(
+        let state = self.resolve_drawn_into(
             stack,
             DisplayContext::Gui,
             Some(&owner),
@@ -1260,8 +1274,10 @@ impl Game<'_> {
             }
             // Fast path: plain stack with a statically classified item model — avoids `owner_at`,
             // `LevelState`, `StackView`, `Vec<LayerRender>`, per-item locks, and `bounding_box()`.
-            let plain =
-                item.stack.count > 0 && item.stack.damage == 0 && item.stack.data().is_none();
+            let plain = item.stack.count > 0
+                && item.stack.damage == 0
+                && item.stack.data().is_none()
+                && !Self::item_looks_change();
             let mut dynamic_state: Option<ItemRenderState> = None;
             let mut plain_item = plain
                 .then(|| {

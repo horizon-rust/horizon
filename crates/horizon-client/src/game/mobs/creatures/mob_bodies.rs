@@ -257,6 +257,7 @@ impl Game<'_> {
                     light,
                     worn,
                     held: !distant
+                        && !Self::item_looks_change()
                         && held::only_hands(mob)
                         && horizon_client::mobs::render::layers_shown(mob),
                 });

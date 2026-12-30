@@ -590,6 +590,24 @@ fn render_worn_equipment(&self, _: &dyn ClientHost, event: &mut RenderWornEquipm
 It is a hook of its own rather than a field of `RenderLivingPreEvent` so that wasm mods built
 before it keep loading.
 
+## The look of one item stack
+
+`item_look` draws one stack with another item model or dye colour, wherever the item is drawn: slots, hands,
+dropped, thrown and framed. It is given the stack, so a mod can choose by name, components or count:
+
+```rust,ignore
+fn item_look(&self, host: &dyn ClientHost, event: &mut ItemLookEvent<'_>) {
+    if event.stack.display_name_plain(host).as_deref() == Some("Ruby Blade") {
+        *event.model = Some(Identifier::parse("example:ruby_sword").unwrap());
+        *event.dye = Some(0xC0_1030);
+    }
+}
+```
+
+`model` is the value `minecraft:item_model` takes; one that isn't loaded keeps the stack's own. `dye` shows on
+a model with a dye tint. Only the picture changes. Worn armour layers aren't drawn from an item model, so they
+are not covered.
+
 ## Unlit drawing
 
 `BlockEntityDrawContext::unlit(true)` makes what is drawn next full bright with no directional

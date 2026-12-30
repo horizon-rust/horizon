@@ -344,7 +344,6 @@ impl Game<'_> {
         let mut items =
             horizon_client::item_render::ItemDisplayFrame::new(renderer, &self.gui.atlas.sprites);
         let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
-        let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
         for shows in [Shows::Block, Shows::Item] {
             let kind = if shows == Shows::Block {
                 "minecraft:block_display"
@@ -435,8 +434,7 @@ impl Game<'_> {
                     let pose = matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI);
                     let item_start = out.len();
                     self.mark_material(item_start, &stack.item, EntityKind::Item);
-                    if let Some(model) = renderer.resolve_static_stack(stack, context) {
-                        let hdr = self.item_hdr(&stack.item, hdr_on);
+                    if let Some((model, hdr)) = self.static_item_for_draw(stack, context) {
                         let mut sink = self.item_world_sink(hdr, light, lights, out);
                         items.submit(model, &self.item_host(), pose, &mut sink);
                     } else {
