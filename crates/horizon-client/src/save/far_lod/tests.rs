@@ -758,11 +758,10 @@ impl ChunkGenerator for StubGen {
 #[test]
 fn coarse_saved_strides_32_and_64_preserve_builds_invalidate_and_respect_caps() {
     let (registry, properties, biomes) = lod_test_registry_and_props();
-    let leaked: &'static BlockRegistry = Box::leak(Box::new(registry));
-    let stone = leaked.default_state("minecraft:stone").unwrap();
+    let stone = registry.default_state("minecraft:stone").unwrap();
     let marker = BlockStateId(7); // minecraft:poppy, used only by Marker
     let assets = Arc::new(crate::assets::Assets {
-        registry: leaked,
+        registry,
         properties,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),
@@ -789,7 +788,13 @@ fn coarse_saved_strides_32_and_64_preserve_builds_invalidate_and_respect_caps() 
             }
         }
         chunk.lit = true;
-        encode_with(&chunk, leaked, &biomes, None, LevelShape::OVERWORLD)
+        encode_with(
+            &chunk,
+            &assets.registry,
+            &biomes,
+            None,
+            LevelShape::OVERWORLD,
+        )
     };
 
     // Write a full 4x4 chunk block (0..4, 0..4) covering one stride-64 cell
@@ -945,11 +950,10 @@ fn coarse_saved_strides_work_on_native_backend_saves() {
     }
 
     let (registry, properties, biomes) = lod_test_registry_and_props();
-    let leaked: &'static BlockRegistry = Box::leak(Box::new(registry));
-    let stone = leaked.default_state("minecraft:stone").unwrap();
+    let stone = registry.default_state("minecraft:stone").unwrap();
     let marker = BlockStateId(7);
     let assets = Arc::new(crate::assets::Assets {
-        registry: leaked,
+        registry,
         properties,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),
@@ -975,7 +979,7 @@ fn coarse_saved_strides_work_on_native_backend_saves() {
                 (cx, cz),
                 Arc::new(encode_with(
                     &chunk,
-                    leaked,
+                    &assets.registry,
                     &biomes,
                     None,
                     LevelShape::OVERWORLD,
