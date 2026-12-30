@@ -588,6 +588,26 @@ fn registered_pid_is_live(pid: u32, generation: Option<&str>) -> bool {
     }
 }
 
+/// Whether any live registered launcher other than `except` (and this process)
+/// has a window or an unanswerable state, probing each in turn. Used before a
+/// deadline open: the lock holder may be windowless while a survivor opened
+/// by an earlier deadline launch is very much windowed, and a first-entry
+/// lookup would miss it (entries append in launch order, holder first).
+fn any_registered_window(registry: &std::path::Path, except: Option<u32>) -> bool {
+    let ours = std::process::id();
+    let Ok(text) = std::fs::read_to_string(registry) else {
+        return false;
+    };
+    text.lines()
+        .filter_map(registry_entry)
+        .any(|(pid, generation)| {
+            pid != ours
+                && Some(pid) != except
+                && registered_pid_is_live(pid, generation.as_deref())
+                && focus_open_launcher(Some(pid)) != FocusOutcome::NoWindow
+        })
+}
+
 /// The first other live launcher window a previous launch registered in
 /// `registry` (oldest first), if any. Registration closes the watcher's poll
 /// gap: a launch between the holder exiting and a survivor's next poll still
@@ -869,6 +889,13 @@ fn run_launcher() {
                                             }
                                             FocusOutcome::NoWindow => {}
                                         }
+                                        if any_registered_window(&registry_path, None) {
+                                            eprintln!(
+                                                "{}",
+                                                tr("Horizon Launcher is already open.")
+                                            );
+                                            std::process::exit(0);
+                                        }
                                         launcher_lock = Some(file);
                                         break;
                                     }
@@ -907,6 +934,10 @@ fn run_launcher() {
                                             std::process::exit(0);
                                         }
                                         FocusOutcome::NoWindow => {}
+                                    }
+                                    if any_registered_window(&registry_path, current) {
+                                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                                        std::process::exit(0);
                                     }
                                     // No window after a full shutdown's grace: open
                                     // ours rather than leave none; the watcher
