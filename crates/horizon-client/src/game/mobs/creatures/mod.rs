@@ -10944,10 +10944,19 @@ impl Game<'_> {
             // server sent (`ThrowableItemProjectile.getItem`: a blue egg,
             // another `item_model`) is drawn as that stack's model the same
             // way; without one, as its kind's sprite below.
-            if let Some(stack) = a.item.as_ref().filter(|_| {
+            // With no stack sent, a mod's look still applies to the kind's own item.
+            let looked = a
+                .item
+                .is_none()
+                .then(|| a.kind_item())
+                .flatten()
+                .map(|item| horizon_client::items::ItemStack::new(item, 1))
+                .filter(|stack| matches!(self.drawn_stack(stack), std::borrow::Cow::Owned(_)));
+            let carried = a.item.as_ref().filter(|_| {
                 a.kind.is_item_fireball()
                     || matches!(a.kind, ProjectileKind::Snowball | ProjectileKind::Egg)
-            }) {
+            });
+            if let Some(stack) = carried.or(looked.as_ref()) {
                 let owner = super::item_draw::owner_at(at, 0.0, a.kind.id());
                 let state = self.resolve_item(stack, DisplayContext::Ground, Some(&owner), 0);
                 let pose = glam::Mat4::from_translation(c)

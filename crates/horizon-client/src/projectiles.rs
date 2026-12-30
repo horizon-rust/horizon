@@ -2615,6 +2615,18 @@ impl Projectile {
             _ => None,
         }
     }
+    /// The item of a thrown kind drawn as its sprite while it carries no stack.
+    pub fn kind_item(&self) -> Option<&'static str> {
+        Some(match &self.kind {
+            ProjectileKind::Snowball => "minecraft:snowball",
+            ProjectileKind::Egg => "minecraft:egg",
+            ProjectileKind::EnderPearl => "minecraft:ender_pearl",
+            ProjectileKind::SmallFireball | ProjectileKind::LargeFireball { .. } => {
+                "minecraft:fire_charge"
+            }
+            _ => return None,
+        })
+    }
     /// The item sprite drawn for thrown projectiles (ThrownItemRenderer).
     pub fn item_sprite(&self) -> Option<&'static str> {
         Some(match &self.kind {

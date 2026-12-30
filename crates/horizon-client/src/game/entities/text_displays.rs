@@ -467,13 +467,14 @@ impl Game<'_> {
                     let pose = matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI);
                     let item_start = out.len();
                     self.mark_material(item_start, &stack.item, EntityKind::Item);
-                    if let Some((model, hdr)) = self.static_item_for_draw(stack, context) {
+                    let drawn = self.drawn_stack(stack);
+                    if let Some((model, hdr)) = self.static_item_for_draw(&drawn, context) {
                         let mut sink = self.item_world_sink(hdr, light, lights, out);
                         items.submit(model, &self.item_host(), pose, &mut sink);
                     } else {
                         // updateForNonLiving: seed a dynamic model by the entity id.
-                        let state = self.resolve_item_uncached_into(
-                            stack,
+                        let state = self.resolve_drawn_into(
+                            &drawn,
                             context,
                             None,
                             *id,
