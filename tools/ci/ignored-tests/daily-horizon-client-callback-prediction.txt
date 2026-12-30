@@ -1,0 +1,10 @@
+horizon-client game::remote::callback_prediction_tests::a_block_swapped_away_and_back_does_not_bring_its_old_entity lib daily child-process
+horizon-client game::remote::callback_prediction_tests::a_call_that_cannot_be_predicted_is_refused_by_name lib daily child-process
+horizon-client game::remote::callback_prediction_tests::a_column_sent_again_a_new_level_and_a_disconnect_end_predictions lib daily child-process
+horizon-client game::remote::callback_prediction_tests::a_drop_from_a_predicted_slot_is_taken_from_both_stacks lib daily child-process
+horizon-client game::remote::callback_prediction_tests::a_later_clicks_guess_stands_until_its_own_answer lib daily child-process
+horizon-client game::remote::callback_prediction_tests::a_refused_click_puts_the_block_its_data_and_the_slot_back lib daily child-process
+horizon-client game::remote::callback_prediction_tests::a_use_over_time_predicts_slots_and_settles_without_an_answer lib daily child-process
+horizon-client game::remote::callback_prediction_tests::an_entity_keeps_its_identity_its_attachments_and_every_update lib daily child-process
+horizon-client game::remote::callback_prediction_tests::every_slot_is_numbered_as_the_servers_and_creative_sends_none lib daily child-process
+horizon-client game::remote::callback_prediction_tests::the_servers_own_change_replaces_the_guess_at_its_answer lib daily child-process

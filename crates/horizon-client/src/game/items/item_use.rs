@@ -158,7 +158,9 @@ impl Game<'_> {
         let own = self.use_duration(&stack);
         let (mut duration, mut canceled) = (own, false);
         let hand = self.hand;
-        self.native_living_entity_use_item_start(&stack, None, hand, &mut duration, &mut canceled);
+        self.predicting(None, |g| {
+            g.native_living_entity_use_item_start(&stack, None, hand, &mut duration, &mut canceled);
+        });
         let Some(ticks_set) = start_of(own, duration, canceled) else {
             return false;
         };
@@ -323,7 +325,9 @@ impl Game<'_> {
         self.apply_use_cooldown(stack);
         let mut result = self.finish_result(stack, info);
         let hand = hand_of(Some((slot, 0))).unwrap_or(self.hand);
-        self.native_living_entity_use_item_finish(stack, None, hand, 0, &mut result);
+        self.predicting(None, |g| {
+            g.native_living_entity_use_item_finish(stack, None, hand, 0, &mut result);
+        });
         let before = self.creative_stacks();
         *self.stack_in_mut(slot) = result.filter(|s| s.count > 0);
         self.remote_synced_since(&before);
@@ -352,7 +356,9 @@ impl Game<'_> {
         let before = ticks_left(self.use_duration, ticks);
         let (mut remaining, mut canceled) = (before, false);
         let hand = self.used_hand().unwrap_or(self.hand);
-        self.native_living_entity_use_item_tick(stack, None, hand, &mut remaining, &mut canceled);
+        self.predicting(None, |g| {
+            g.native_living_entity_use_item_tick(stack, None, hand, &mut remaining, &mut canceled);
+        });
         let (left, set) = tick_left(before, remaining, canceled, self.use_start.ticks_set);
         self.use_start.ticks_set = set;
         self.use_duration = duration_leaving(ticks, left);
@@ -364,7 +370,7 @@ impl Game<'_> {
         let using = self.using;
         let remaining = ticks_left(self.use_duration, ticks);
         if remaining > 0 {
-            self.native_on_use_tick(stack, None, remaining);
+            self.predicting(None, |g| g.native_on_use_tick(stack, None, remaining));
         }
         self.using == using
     }
@@ -384,7 +390,9 @@ impl Game<'_> {
         let mut canceled = false;
         let remaining = ticks_left(self.use_duration, ticks);
         let hand = self.hand;
-        self.native_living_entity_use_item_stop(stack, None, hand, remaining, &mut canceled);
+        self.predicting(None, |g| {
+            g.native_living_entity_use_item_stop(stack, None, hand, remaining, &mut canceled);
+        });
         !canceled
     }
     /// A mod's `Item.releaseUsing` of `stack` used `ticks`: when it says it
@@ -392,7 +400,9 @@ impl Game<'_> {
     pub(super) fn mod_release_using(&mut self, stack: &ItemStack, ticks: u32) {
         let mut used = false;
         let remaining = ticks_left(self.use_duration, ticks);
-        self.native_release_using(stack, None, remaining, &mut used);
+        self.predicting(None, |g| {
+            g.native_release_using(stack, None, remaining, &mut used);
+        });
         if used {
             self.apply_use_cooldown(stack);
         }

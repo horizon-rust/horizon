@@ -305,6 +305,7 @@ impl Game<'_> {
         r.local_position_base = None;
         r.predictions.clear();
         r.cake_prediction = None;
+        self.drop_callback_predictions();
         self.set_mode_id(spawn.game_type);
         // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
         // previousGameType.orElse(null))` takes the server's previous mode as it is,
@@ -524,6 +525,8 @@ impl Game<'_> {
             for &pos in &freed_at {
                 r.chunk_slots.remove(view_distance, pos);
             }
+            r.callback_predictions
+                .forget_columns(|column| gone.contains(&column));
             r.attachments.retain(|holder, _| match *holder {
                 Holder::Chunk([x, z]) => !gone.contains(&(x, z)),
                 Holder::BlockEntity([x, _, z]) => !gone.contains(&(x >> 4, z >> 4)),

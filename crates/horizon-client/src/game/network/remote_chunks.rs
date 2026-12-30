@@ -1339,6 +1339,9 @@ impl Game<'_> {
         }
         // A column sent again while it is resident (a bulk edit): only what changed is lit and meshed again.
         let resident = self.world.chunks.contains_key(&(x, z));
+        // What callbacks predicted in it ends first, so no update held meanwhile is lost.
+        let predicted =
+            self.settle_callback_blocks(|[bx, _, bz]| resident && (bx >> 4, bz >> 4) == (x, z));
         if resident {
             horizon_client::spans::time("replace_remote", || {
                 self.streaming.replace_remote(&mut self.world, chunk)
@@ -1364,6 +1367,7 @@ impl Game<'_> {
                 _ => true,
             });
         }
+        self.predictions_follow_column(&predicted);
         // Asked once the packet's block entities and attachments are in, so a part reading them
         // sees this column's data.
         self.ask_chunk_light_emission((x, z));

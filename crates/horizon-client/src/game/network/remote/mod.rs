@@ -10,6 +10,7 @@ mod selector_metadata;
 use selector_metadata::hurt_sound_for;
 mod attack_target;
 mod break_prediction;
+mod callback_prediction;
 mod fall_sound;
 pub(super) mod general;
 mod interaction_actions;
@@ -745,6 +746,8 @@ pub(super) struct Remote {
     /// sequence its block updates only replace the remembered state; then the block
     /// takes it.
     predictions: HashMap<[i32; 3], Prediction>,
+    /// What client mods' interaction callbacks predicted beyond the blocks.
+    pub(super) callback_predictions: callback_prediction::CallbackPredictions,
     /// Meals waiting on the same acknowledgement as the predicted cake blocks.
     cake_prediction: Option<CakePrediction>,
     /// The entities the level held when its `LocalPlayer` was added
@@ -2991,6 +2994,8 @@ mod level_sound_tests;
 mod attachment_query_tests;
 #[cfg(test)]
 mod border_use_tests;
+#[cfg(test)]
+mod callback_prediction_tests;
 #[cfg(test)]
 mod cooldown_use_tests;
 #[cfg(test)]

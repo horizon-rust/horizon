@@ -3931,7 +3931,6 @@ impl Hub {
             self.broadcast_light_changes(ctx.world);
             self.broadcast_block_changes(ctx.world);
         });
-        self.send_acknowledgements(ctx.world);
         crate::spans::time("lan_containers", || self.sync_containers(ctx.world));
         self.node_sight_dirty |= self.sync_shared_names();
         self.sync_tab_lists();
@@ -3944,6 +3943,9 @@ impl Hub {
                 }
             }
         });
+        // Vanilla ticks its connections after its levels: a menu's slots go out before the
+        // acknowledgement, so a client that predicted one settles it on the server's stack.
+        self.send_acknowledgements(ctx.world);
         events
     }
 

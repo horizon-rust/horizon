@@ -492,6 +492,7 @@ impl Game<'_> {
     pub(super) fn remote_drop_body(&mut self, all: bool) {
         // ensureHasSentCarriedItem: the server drops from the slot just chosen.
         self.remote_send_carried();
+        self.drop_from_predicted_slot(self.selected, all);
         let dropped =
             horizon_client::items::take_held_drop(&mut self.inventory[self.selected], all, false);
         if dropped.is_some()

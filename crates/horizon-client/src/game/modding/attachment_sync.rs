@@ -519,6 +519,7 @@ impl Game<'_> {
             Ok(message) => message,
             Err(e) => return log::debug!("Horizon: a bad attachment sync: {e}"),
         };
+        self.keep_attachment_sync(&message);
         let Some(remote) = self.remote.as_mut() else {
             return;
         };

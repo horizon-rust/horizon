@@ -129,6 +129,9 @@ impl Game<'_> {
         &mut self,
         p: horizon_protocol::packets::play::BlockEntityData,
     ) {
+        let Some(p) = self.hold_block_entity_data(p) else {
+            return;
+        };
         self.remote_block_entity_data(p.pos, p.kind, BlockEntityDataSource::UpdatePacket, &p.tag);
     }
 }

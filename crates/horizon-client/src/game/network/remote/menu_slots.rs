@@ -168,6 +168,11 @@ impl Game<'_> {
             }
             return;
         }
+        if let Some(slot) = callback_prediction::player_slot(internal)
+            && self.hold_slot(slot, &item)
+        {
+            return;
+        }
         let slot = self.slot_mut(internal);
         let changed = !super::super::hand::matches_for_swap(slot.as_ref(), item.as_ref());
         *slot = item;

@@ -72,6 +72,7 @@ impl Game<'_> {
     /// predicted state until the server acknowledges the action; the server's state is
     /// remembered for then.
     pub(super) fn server_block_body(&mut self, pos: [i32; 3], state: i32) {
+        self.server_replaced_block_entity(pos, BlockStateId(state as u32));
         if let Some(p) = self
             .remote
             .as_mut()
@@ -135,6 +136,7 @@ impl Game<'_> {
                 self.snap_player_to(at);
             }
         }
+        self.end_callback_predictions(sequence);
     }
     /// The player's position, for `retainKnownServerState`'s `player.position()`.
     pub(super) fn player_position_body(&self) -> [f64; 3] {
