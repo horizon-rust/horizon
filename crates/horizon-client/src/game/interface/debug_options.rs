@@ -97,6 +97,16 @@ const BUTTONS: [(Status, &str, u32); 3] = [
     (Status::AlwaysOn, "debug.entry.always", WARNING),
 ];
 
+/// The path of the entry `id` names, if there is one: a vanilla id with or without
+/// `minecraft:`, or a mod's own id, which that prefix never goes in front of.
+fn entry_path(id: &str) -> Option<&str> {
+    let path = id
+        .strip_prefix("minecraft:")
+        .filter(|path| !path.contains(':'))
+        .unwrap_or(id);
+    horizon_client::debug_entries::entry(path).map(|_| path)
+}
+
 impl Game<'_> {
     /// `DebugScreenOverlay.showDebugScreen`: whether the debug overlay will draw this frame,
     /// accounting for enabled debug entries (including always-on entries while F3 is off) and
@@ -108,7 +118,11 @@ impl Game<'_> {
     }
     /// `DebugScreenEntryList.getStatus`, for a mod.
     pub(in crate::game) fn debug_entry_status(&self, id: &str) -> DebugEntryStatus {
-        match self.debug_entries.status(id) {
+        // The profile keeps the status of a removed mod's entry, which no longer exists.
+        let Some(path) = entry_path(id) else {
+            return DebugEntryStatus::Never;
+        };
+        match self.debug_entries.status(path) {
             Status::AlwaysOn => DebugEntryStatus::AlwaysOn,
             Status::InOverlay => DebugEntryStatus::InOverlay,
             Status::Never => DebugEntryStatus::Never,
@@ -120,10 +134,9 @@ impl Game<'_> {
         id: &str,
         status: DebugEntryStatus,
     ) -> bool {
-        let path = id.strip_prefix("minecraft:").unwrap_or(id);
-        if horizon_client::debug_entries::entry(path).is_none() {
+        let Some(path) = entry_path(id) else {
             return false;
-        }
+        };
         let status = match status {
             DebugEntryStatus::AlwaysOn => Status::AlwaysOn,
             DebugEntryStatus::InOverlay => Status::InOverlay,
@@ -797,6 +810,17 @@ mod tests {
             game.debug_entry_status("no_such_entry"),
             DebugEntryStatus::Never
         );
+        // A removed mod's entry is still in the profile and reads as `Never`.
+        game.debug_entries.set_status(
+            "gone:stats",
+            horizon_client::debug_entries::Status::AlwaysOn,
+        );
+        assert_eq!(
+            game.debug_entry_status("gone:stats"),
+            DebugEntryStatus::Never
+        );
+        assert_eq!(super::entry_path("minecraft:fps"), Some("fps"));
+        assert_eq!(super::entry_path("minecraft:gone:stats"), None);
         assert!(!game.debug_chart_visible(DebugChart::Fps));
         game.set_debug_chart_visible(DebugChart::Fps, true);
         assert!(game.debug && game.debug_chart_visible(DebugChart::Fps));
