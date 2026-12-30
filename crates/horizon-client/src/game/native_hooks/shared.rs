@@ -1788,7 +1788,8 @@ impl Game<'_> {
         if !heard && !body {
             return;
         }
-        let view = client_packet_view(packet);
+        let mut view = client_packet_view(packet);
+        view.received_nanos = self.remote.as_mut().and_then(|r| r.arrived.take());
         if heard {
             self.native_client_packet(&view);
         }

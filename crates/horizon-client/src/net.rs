@@ -134,6 +134,9 @@ pub const EXPORT_FENCE: i32 = -1;
 
 /// What the network thread reports to the game.
 pub enum Event {
+    /// When the next [`Event::Packet`] was read off the connection ([`arrival_time`]): sent
+    /// only while a mod listens to `client_packet`.
+    Arrived(u64),
     /// Progress text for the connecting screen.
     Status(String),
     /// The server's `minecraft:brand` custom payload.
@@ -235,7 +238,8 @@ impl Event {
             Self::Status(s) | Self::Brand(s) | Self::DecodeError(s) | Self::CodeOfConduct(s) => {
                 s.capacity()
             }
-            Self::QuietCommands
+            Self::Arrived(_)
+            | Self::QuietCommands
             | Self::CustomBooks
             | Self::Reconfiguring
             | Self::ResetChat
@@ -2040,7 +2044,22 @@ fn run(
 }
 
 /// One still-open bundle packet: wire id, raw frame bytes and the decoded value.
-type BundleEntry = (i32, Vec<u8>, play::Clientbound);
+type BundleEntry = (i32, Vec<u8>, play::Clientbound, Option<u64>);
+
+/// The time now on the clock `ClientPacket::received_nanos` reads (nanoseconds of this
+/// process's monotonic clock from an origin of its own), or None, reading no clock, while no
+/// mod listens to a play packet.
+fn arrival_time() -> Option<u64> {
+    use std::sync::LazyLock;
+    static ORIGIN: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    let heard = mod_api::__private::listened(mod_api::HookId::ClientPacket)
+        || mod_api::__private::listened(mod_api::HookId::ClientPacketBody);
+    heard.then(|| {
+        // The origin first, so that no time is before it.
+        let origin = *ORIGIN;
+        u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    })
+}
 
 /// Bytes an open bundle retains per packet: the raw frame, the decoded packet,
 /// the entry slot and the event the packet will become. The final `Event::Bundle`
@@ -2091,7 +2110,7 @@ const KEEPALIVE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// `KeepAlive` packets behind them are still answered immediately without
 /// reordering gameplay packets or relaxing the channel's byte budget.
 struct KeepAliveLookahead {
-    deferred: VecDeque<(i32, Vec<u8>, bool)>,
+    deferred: VecDeque<(i32, Vec<u8>, bool, Option<u64>)>,
     deferred_bytes: usize,
     pending_error: Option<Reason>,
     bundle_open: bool,
@@ -2111,7 +2130,7 @@ impl KeepAliveLookahead {
         self.pending_error.take()
     }
 
-    fn pop_front(&mut self) -> Option<(i32, Vec<u8>, bool)> {
+    fn pop_front(&mut self) -> Option<(i32, Vec<u8>, bool, Option<u64>)> {
         let entry = self.deferred.pop_front()?;
         self.deferred_bytes = self
             .deferred_bytes
@@ -2122,11 +2141,18 @@ impl KeepAliveLookahead {
         Some(entry)
     }
 
-    fn push_back(&mut self, id: i32, payload: Vec<u8>, already_answered: bool) {
+    fn push_back(
+        &mut self,
+        id: i32,
+        payload: Vec<u8>,
+        already_answered: bool,
+        arrived: Option<u64>,
+    ) {
         self.deferred_bytes = self
             .deferred_bytes
             .saturating_add(Self::entry_bytes(&payload));
-        self.deferred.push_back((id, payload, already_answered));
+        self.deferred
+            .push_back((id, payload, already_answered, arrived));
     }
 
     fn entry_bytes(payload: &[u8]) -> usize {
@@ -2207,9 +2233,10 @@ impl KeepAliveLookahead {
             }
             match read {
                 Ok((id, payload)) => {
+                    let arrived = arrival_time();
                     if id == horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER {
                         self.bundle_open = !self.bundle_open;
-                        self.push_back(id, payload, false);
+                        self.push_back(id, payload, false, arrived);
                         continue;
                     }
                     if !self.bundle_open
@@ -2230,11 +2257,11 @@ impl KeepAliveLookahead {
                             }
                         } else {
                             // Keep recorder stream order intact when earlier packets are already deferred.
-                            self.push_back(id, payload, true);
+                            self.push_back(id, payload, true, arrived);
                         }
                         continue;
                     }
-                    self.push_back(id, payload, false);
+                    self.push_back(id, payload, false, arrived);
                 }
                 Err(err) if err.is_timed_out() => {
                     if let Some(limit) = previous
@@ -2361,19 +2388,20 @@ fn receive_play(
     let mut batch_left = 0usize;
     loop {
         let mut already_answered = false;
-        let (id, payload, packet) = if let Some(packet) = pending.pop_front() {
+        let (id, payload, packet, arrived) = if let Some(packet) = pending.pop_front() {
             packet
         } else {
-            let (id, payload) = match lookahead.pop_front() {
-                Some((id, payload, answered)) => {
+            let (id, payload, arrived) = match lookahead.pop_front() {
+                Some((id, payload, answered, arrived)) => {
                     already_answered = answered;
-                    (id, payload)
+                    (id, payload, arrived)
                 }
                 None => {
                     if let Some(err) = lookahead.take_error() {
                         return Err(err);
                     }
-                    reader.recv().map_err(|e| connection_lost(e, lang))?
+                    let (id, payload) = reader.recv().map_err(|e| connection_lost(e, lang))?;
+                    (id, payload, arrival_time())
                 }
             };
             if id == EXPORT_FENCE && reader.is_memory() && payload.len() == size_of::<u64>() {
@@ -2469,10 +2497,10 @@ fn receive_play(
                     ));
                 }
                 bundle_bytes = bundle_bytes.saturating_add(entry);
-                bundle.push((id, payload, packet));
+                bundle.push((id, payload, packet, arrived));
                 continue;
             }
-            (id, payload, packet)
+            (id, payload, packet, arrived)
         };
         // A reference becomes its chunk here, before anything records or applies it.
         let (id, payload, packet) = match crate::chunk_ref_net::ingress(&payload, &packet) {
@@ -2734,6 +2762,18 @@ fn receive_play(
                 if let Some(payload) = delivered.map(|payload| {
                     Event::Packet(Box::new(play::Clientbound::CustomPayload(payload)))
                 }) {
+                    if let Some(arrived) = arrived {
+                        emit_waiting(
+                            &mut lookahead,
+                            reader,
+                            shared_writer,
+                            recorder,
+                            send,
+                            lang,
+                            &mut batch,
+                            Event::Arrived(arrived),
+                        )?;
+                    }
                     emit_waiting(
                         &mut lookahead,
                         reader,
@@ -2746,16 +2786,30 @@ fn receive_play(
                     )?;
                 }
             }
-            other => emit_waiting(
-                &mut lookahead,
-                reader,
-                shared_writer,
-                recorder,
-                send,
-                lang,
-                &mut batch,
-                Event::Packet(Box::new(other)),
-            )?,
+            other => {
+                if let Some(arrived) = arrived {
+                    emit_waiting(
+                        &mut lookahead,
+                        reader,
+                        shared_writer,
+                        recorder,
+                        send,
+                        lang,
+                        &mut batch,
+                        Event::Arrived(arrived),
+                    )?;
+                }
+                emit_waiting(
+                    &mut lookahead,
+                    reader,
+                    shared_writer,
+                    recorder,
+                    send,
+                    lang,
+                    &mut batch,
+                    Event::Packet(Box::new(other)),
+                )?;
+            }
         }
         if batch_left > 0 {
             batch_left -= 1;

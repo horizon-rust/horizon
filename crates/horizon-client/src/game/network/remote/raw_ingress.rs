@@ -228,6 +228,14 @@ impl Game<'_> {
             if in_bundle {
                 group_left -= 1;
             }
+            // The read time of the packet behind it, for `client_packet`: before anything
+            // below, which it must not end a run of.
+            if let Received::Event(Event::Arrived(at), _) = item {
+                if let Some(r) = self.remote.as_mut() {
+                    r.arrived = Some(at);
+                }
+                continue;
+            }
             if let Received::Event(Event::Packet(packet), _) = &item
                 && let C::ForgetLevelChunk(p) = &**packet
             {
@@ -292,6 +300,8 @@ impl Game<'_> {
                 }
             };
             match event {
+                // Taken above.
+                Event::Arrived(_) => {}
                 Event::Status(s) => {
                     if let Some(r) = self.remote.as_mut() {
                         r.status = s;

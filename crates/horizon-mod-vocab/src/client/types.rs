@@ -175,12 +175,22 @@ pub struct ClientPacket {
     pub id: Identifier,
     /// The channel and bytes of a custom payload; `None` for other packet types.
     pub custom_payload: Option<ClientPayload>,
+    /// When the packet was read off the connection, before it waited for the game: nanoseconds
+    /// of the game's monotonic clock from an origin of its own, so only differences mean
+    /// anything. None for a packet on its way to the server (`client_packet_send`), and for
+    /// one that was not read off a connection (a replay's).
+    #[wire(since = 8, absent = None)]
+    pub received_nanos: Option<u64>,
 }
 
 impl ClientPacket {
     /// Construct packet metadata with an optional custom payload.
     pub fn new(id: Identifier, custom_payload: Option<ClientPayload>) -> Self {
-        Self { id, custom_payload }
+        Self {
+            id,
+            custom_payload,
+            received_nanos: None,
+        }
     }
 }
 
