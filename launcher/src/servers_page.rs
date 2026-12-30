@@ -2369,7 +2369,11 @@ impl Launcher {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(text(theme::UI).text_color(t.ink).child(name.to_string()))
+                    .child(
+                        text(theme::UI)
+                            .text_color(t.ink)
+                            .child(tr(name).to_string()),
+                    )
                     .child(match error {
                         Some(e) => text(theme::CAPTION).text_color(t.danger).child(e),
                         None => text(theme::CAPTION).text_color(t.muted).child(about),
@@ -2680,7 +2684,10 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(self.field(field, placeholder, 260., cx))
+                    .child(
+                        self.field(field, placeholder, 260., cx)
+                            .font_family(theme::MONO),
+                    )
                     .child(save)
                     .into_any_element();
                 let key = format!("launch.{key}");

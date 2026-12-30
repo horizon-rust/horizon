@@ -48,9 +48,9 @@ pub fn run(
     let mut command = shell(line);
     command
         .current_dir(&dir)
+        .envs(env)
         .env("HORIZON_SERVER_DIR", &dir)
         .envs(vars.iter().copied())
-        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

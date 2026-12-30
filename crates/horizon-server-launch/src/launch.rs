@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    path::Path,
     process::{Command, Stdio},
 };
 
@@ -42,16 +41,15 @@ impl Launch {
     }
 
     /// `game` as `wrapper` runs it, or `game` itself without one.
-    pub fn wrap(&self, game: Command, dir: &Path) -> Command {
+    pub fn wrap(&self, game: Command) -> Command {
         let words = split_args(&self.wrapper);
         let Some((program, args)) = words.split_first() else {
             return game;
         };
-        // `./wrap.sh` is in the server folder; a bare name is looked up on the PATH.
-        let mut command = if program.contains(['/', '\\']) {
-            Command::new(dir.join(program))
-        } else {
-            Command::new(program)
+        // `./wrap.sh` is in the game's folder, which is absolute; a bare name is looked up on the PATH.
+        let mut command = match game.get_current_dir() {
+            Some(folder) if program.contains(['/', '\\']) => Command::new(folder.join(program)),
+            _ => Command::new(program),
         };
         command
             .args(args)
@@ -96,16 +94,17 @@ fn valid_key(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `KEY=value KEY2="two words"` (one line, or one per line) as variables.
+/// `KEY=value KEY2="two words"` (one line, or one per line) as variables. An error names the entry by
+/// its place: its text can be part of a password, and the control API passes errors on.
 pub fn parse_env(text: &str) -> Result<BTreeMap<String, String>, String> {
     let mut env = BTreeMap::new();
-    for word in split_args(text) {
+    for (at, word) in (1..).zip(split_args(text)) {
         let (key, value) = word
             .split_once('=')
-            .ok_or_else(|| format!("{word}: write it as NAME=value"))?;
+            .ok_or_else(|| format!("entry {at}: write it as NAME=value"))?;
         if !valid_key(key) {
             return Err(format!(
-                "{key}: a variable's name is letters, digits and _, not starting with a digit"
+                "entry {at}: a variable's name is letters, digits and _, not starting with a digit"
             ));
         }
         env.insert(key.to_string(), value.to_string());
@@ -162,6 +161,7 @@ pub fn split_args(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_wrapper_runs_the_game_with_its_own_words_folder_and_variables() {
@@ -175,7 +175,7 @@ mod tests {
             wrapper: "nice -n 5".into(),
             ..Launch::default()
         };
-        let command = launch.wrap(game, dir);
+        let command = launch.wrap(game);
         assert_eq!(command.get_program(), "nice");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
@@ -185,5 +185,28 @@ mod tests {
         let env: BTreeMap<_, _> = command.get_envs().collect();
         assert_eq!(env[std::ffi::OsStr::new("KEPT")], Some("1".as_ref()));
         assert_eq!(env[std::ffi::OsStr::new("DROPPED")], None);
+    }
+
+    #[test]
+    fn a_wrapper_with_a_path_is_in_the_games_folder() {
+        let dir = std::env::temp_dir();
+        let mut game = Command::new("horizon-engine");
+        game.current_dir(&dir);
+        let launch = Launch {
+            wrapper: "./wrap.sh".into(),
+            ..Launch::default()
+        };
+        assert_eq!(launch.wrap(game).get_program(), dir.join("./wrap.sh"));
+    }
+
+    #[test]
+    fn an_error_does_not_repeat_the_entry() {
+        for text in ["A=1 hunter2", "A=1 hunter-2=x"] {
+            let error = parse_env(text).unwrap_err();
+            assert!(
+                error.starts_with("entry 2:") && !error.contains("hunter"),
+                "{error}"
+            );
+        }
     }
 }

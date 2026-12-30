@@ -1107,6 +1107,9 @@ the server's log, and they get `HORIZON_SERVER_DIR` and the variables in `env`.
   server lets it finish; a second stop ends it, and a forced stop skips it. A service manager ends the server 3 minutes
   after it asked it to stop, this command included.
 
+Backups hold `server.toml` as it is, so anyone who can download one from the panel can read these settings: keep
+passwords in a file the command reads, not here.
+
 Whoever can edit `server.toml` can run programs as the server's account, so check it in a server folder you got
 from someone else. The control API and the web panel can't change these settings, and show them as `(set)`.
 

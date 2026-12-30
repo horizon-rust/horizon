@@ -605,8 +605,9 @@ impl Shared {
     /// process exits, as vanilla's does. Only a `stop` that reaches the game some other way leaves the supervisor
     /// in [`Phase::Stopped`].
     pub fn shut_down(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        // `stop` first: whoever sees `shutdown` without it knows the request was already taken.
         self.stop.store(true, Ordering::SeqCst);
+        self.shutdown.store(true, Ordering::SeqCst);
         self.wake();
     }
 

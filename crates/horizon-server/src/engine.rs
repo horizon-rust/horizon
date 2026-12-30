@@ -276,7 +276,7 @@ pub fn spawn(
     if let Some(reader) = &reader {
         reader.confirm().map_err(|e| e.to_string())?;
     }
-    let mut command = config.launch.wrap(command, dir);
+    let mut command = config.launch.wrap(command);
     let child = command
         .spawn()
         .map_err(|e| format!("{}: {e}", command.get_program().display()))?;

@@ -65,7 +65,12 @@ fn a_queued_restore_is_done_before_the_next_start() {
         dimension: None,
         backups,
     });
+    shared.restart.store(true, Ordering::SeqCst);
     assert!(apply_queued(&shared, &dir, &config).is_none());
+    assert!(
+        !shared.restart.load(Ordering::SeqCst),
+        "this start serves it"
+    );
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
     assert!(shared.restore.lock().unwrap().is_none(), "no longer queued");
     // Nothing queued: nothing done.
@@ -1164,9 +1169,13 @@ fn a_stop_during_the_after_command_lets_it_finish_and_starts_no_other_game() {
     } else {
         "sleep 1; echo $HORIZON_SERVER_EXIT > how.txt"
     };
-    let (shared, dir, config) = launching("after", &format!("after = '{line}'"));
-    let (console, lines) = mpsc::channel();
-    console.send("stop".to_owned()).unwrap();
+    let (shared, dir, config) = launching(
+        "after",
+        &format!("after = '{line}'\nenv = 'HORIZON_SERVER_EXIT=mine'"),
+    );
+    let (_console, lines) = mpsc::channel();
+    // One request, though it sets two flags.
+    shared.shut_down();
     let go = AtomicBool::new(false);
     assert!(run_after(
         &shared,

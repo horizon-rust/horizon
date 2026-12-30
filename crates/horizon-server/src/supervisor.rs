@@ -653,7 +653,9 @@ fn run_after(
         Exit::Restart => "restarted",
         Exit::Crashed(_) | Exit::NotUp => "crashed",
     };
-    let mut stopping = shared.shutdown.load(Ordering::SeqCst);
+    // A request still in `stop` is the first one, taken below, not a second.
+    let mut stopping =
+        shared.shutdown.load(Ordering::SeqCst) && !shared.stop.load(Ordering::SeqCst);
     let mut asked = false;
     // No game runs any more: `running` would tell a waiting `restart` that the new one is up.
     shared.set_phase(if matches!(exit, Exit::Stopped) {
@@ -699,7 +701,13 @@ fn run_after(
 /// The restore and the release switch asked for since the last start, done now: the world is
 /// replaced and `current` moved before the next game starts. The switch's [`Watch`], if any.
 fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Option<Watch> {
-    let restore = shared.restore.lock().unwrap().take();
+    let (restore, pending) = {
+        let mut restore = shared.restore.lock().unwrap();
+        let mut update = shared.update.lock().unwrap();
+        // The start this comes before serves the request; left set, it would stop the new game.
+        shared.restart.store(false, Ordering::SeqCst);
+        (restore.take(), update.pending.take())
+    };
     if let Some(crate::api::PendingRestore {
         name,
         dimension,
@@ -727,7 +735,6 @@ fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Option<Watch> {
             Err(e) => note(shared, "ERROR", &format!("Could not restore {name}: {e}")),
         }
     }
-    let pending = shared.update.lock().unwrap().pending.take();
     pending.and_then(|(to, timeout)| switch(shared, dir, config, &to, timeout))
 }
 
