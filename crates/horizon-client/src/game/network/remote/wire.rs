@@ -104,8 +104,7 @@ impl Game<'_> {
         self.debug_charts.reset();
         self.titles.clear();
         self.titles.reset_times();
-        self.ui.chat_peek.clear();
-        self.ui.chat.reset_scroll();
+        self.end_chat_peek();
     }
 
     /// Whether this action was queued, including the carried-slot check before the action.

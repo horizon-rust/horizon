@@ -1624,7 +1624,13 @@ pub(super) mod tests {
             assert!(!game.chat_focused());
             assert_eq!(scroll(game), (0, false));
 
+            // Clearing the chat forgets the unread line too.
             assert_eq!(NetworkClientHost::set_chat_peek(game, true), Ok(()));
+            assert_eq!(NetworkClientHost::set_chat_scroll(game, 5), Ok(()));
+            game.chat_line(horizon_client::text::Text::literal("newer"));
+            assert!(scroll(game).1);
+            game.ui.chat.clear();
+            assert_eq!(scroll(game), (0, false));
             game.leave_server(None).unwrap();
             assert!(!game.chat_focused(), "leaving the world ends the peek");
         });

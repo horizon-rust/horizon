@@ -2093,6 +2093,11 @@ impl Game<'_> {
         self.ui.chat.set_scroll(lines);
         Ok(())
     }
+    /// Leaving a world: every peek switch goes off.
+    pub(super) fn end_chat_peek(&mut self) {
+        self.ui.chat_peek.clear();
+        self.ui.chat.reset_scroll();
+    }
     /// The calling mod's peek switch.
     pub(super) fn set_chat_peek(&mut self, peek: bool) -> Result<(), mod_api::ChatViewError> {
         if self.player.is_none() {
@@ -2140,7 +2145,7 @@ impl Game<'_> {
         self.ui.chat.set_search(&self.gui.atlas, query);
         self.ui.chat.search_prompt = focused && self.pvp.chat_search;
         // What mods' `client_chat_display` makes of the messages.
-        self.apply_chat_display(focused);
+        self.apply_chat_display(focused || peek);
         // `ChatComponent`'s queue row: the messages Chat Delay holds back.
         self.ui.chat.queue = self.chat_queue_len();
         if self.ui.hide_gui && !focused {

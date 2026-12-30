@@ -8,7 +8,8 @@ pub struct ClientChatScroll {
     /// Wrapped lines scrolled up from the newest; 0 at the bottom
     /// (`ChatComponent.chatScrollbarPos`).
     pub lines: u32,
-    /// A message came while scrolled up (`ChatComponent.newMessageSinceScroll`).
+    /// A message came while scrolled up with the chat focused
+    /// (`ChatComponent.newMessageSinceScroll`).
     pub new_lines: bool,
 }
 

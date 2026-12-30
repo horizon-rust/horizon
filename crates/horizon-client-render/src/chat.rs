@@ -1062,6 +1062,7 @@ impl Chat {
         self.deletions.clear();
         self.next_key = None;
         self.scroll = 0;
+        self.new_since_scroll = false;
         self.undecided = false;
         self.has_displays = false;
     }

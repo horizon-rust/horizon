@@ -125,6 +125,7 @@ an external server.
 ## Scrolling and peeking the chat
 
 `ClientSession::client_chat_scroll()` reads how far the chat is scrolled and whether a message came
-since; `ClientHost::set_chat_scroll(lines)` sets it. `ClientHost::set_chat_peek(true)` lays the chat
+since while the chat was focused (its screen open, or peeked); `ClientHost::set_chat_scroll(lines)`
+sets it. `ClientHost::set_chat_peek(true)` lays the chat
 out as the open chat screen does while the player keeps playing, for a hold-to-peek key: turn it
 off again when the key is released.

@@ -252,8 +252,9 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
-    /// How far the chat is scrolled up, and whether a message came since. None outside a
-    /// logged-in client world. Sends nothing.
+    /// How far the chat is scrolled up, and whether a message came since while the chat was
+    /// focused (its screen open, or peeked), as `ChatComponent.newMessageSinceScroll`. None
+    /// outside a logged-in client world. Sends nothing.
     fn client_chat_scroll(&self) -> Option<ClientChatScroll> {
         crate::world::phase::unprovided(
             "ClientSession::client_chat_scroll",
