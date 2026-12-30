@@ -58,7 +58,7 @@ use crate::{
     streaming::ChunkGenerator,
 };
 use horizon_core::{
-    paletted::{PalettedContainer, SavedPaletteBudget},
+    paletted::{PalettedContainer, SavedPaletteBudget, ceil_log2, storage_len},
     position::{BlockPos, ChunkPos},
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
@@ -2395,7 +2395,7 @@ fn decode_column(
                 _ => None,
             };
             if let Ok(blocks) =
-                PalettedContainer::from_packed(block_strategy(), palette, data.as_deref())
+                PalettedContainer::from_packed_owned(block_strategy(), palette, data)
             {
                 target.blocks = blocks;
             }
@@ -2431,14 +2431,19 @@ fn biome_palette(b: &Tag, biomes: &Biomes, per_block: bool) -> Option<PalettedCo
         Some(Tag::LongArray(data)) => Some(data.iter().map(|&w| w as u64).collect::<Vec<_>>()),
         _ => None,
     };
-    if per_block
-        && let Ok(container) =
-            PalettedContainer::from_packed(BLOCK_BIOME_STRATEGY, palette.clone(), data.as_deref())
-    {
-        return Some(container);
-    }
-    // Early Horizon 26.4 builds stamped quart palettes as 5136.
-    PalettedContainer::from_packed(BIOME_STRATEGY, palette, data.as_deref()).ok()
+    // Early Horizon 26.4 builds stamped quart palettes as 5136. Both layouts
+    // use the same saved width, so only one can match a non-singleton's length.
+    // Singletons ignore data and keep the version's layout.
+    let quart = palette.len() > 1
+        && data.as_ref().is_some_and(|words| {
+            words.len() == storage_len(ceil_log2(palette.len()), BIOME_STRATEGY.entries())
+        });
+    let strategy = if per_block && !quart {
+        BLOCK_BIOME_STRATEGY
+    } else {
+        BIOME_STRATEGY
+    };
+    PalettedContainer::from_packed_owned(strategy, palette, data).ok()
 }
 
 fn decode_structure_refs(tag: &Tag, chunk: &mut Chunk) {
@@ -4006,6 +4011,32 @@ fn is_damaged(error: &(dyn std::error::Error + 'static)) -> bool {
             && !e.to_string().ends_with("limit exceeded")
     })
 }
+/// `SerializableChunkData.read`: a chunk saved in another chunk's slot (a copied region file, or a
+/// header left stale by a power cut) belongs to the slot it was read from. Under its own position
+/// the streamer would wait for the slot's chunk for ever.
+///
+/// Its scheduled ticks go: `parse` has kept only those in the chunk it names, and none of them is
+/// in this one.
+fn relocate_chunk(record: &mut NamedTag, x: i32, z: i32) {
+    let (Some(&Tag::Int(saved_x)), Some(&Tag::Int(saved_z))) =
+        (record.tag.get("xPos"), record.tag.get("zPos"))
+    else {
+        return;
+    };
+    if (saved_x, saved_z) == (x, z) {
+        return;
+    }
+    log::error!(
+        "Chunk file at [{x}, {z}] is in the wrong location; relocating. (Expected [{x}, {z}], got [{saved_x}, {saved_z}])"
+    );
+    if let Tag::Compound(fields) = &mut record.tag {
+        fields.insert("xPos".into(), Tag::Int(x));
+        fields.insert("zPos".into(), Tag::Int(z));
+        for ticks in ["block_ticks", "fluid_ticks"] {
+            fields.remove(&ticks.into());
+        }
+    }
+}
 fn read_entity_record(
     root: &Path,
     cache: &RegionCache,
@@ -5326,7 +5357,13 @@ impl SaveDir {
             return Ok(None);
         };
         match self.upgrade_record(Folder::of(folder), &mut record) {
-            Ok(()) => Ok(Some(record)),
+            Ok(()) => {
+                // A native backend refuses such a record instead (`try_load`).
+                if self.backend.is_none() && folder == "region" {
+                    relocate_chunk(&mut record, x, z);
+                }
+                Ok(Some(record))
+            }
             Err(e) => {
                 self.report_read_failure(folder, x, z, &e);
                 Err(Unread { whole: true })
@@ -9555,7 +9592,19 @@ fn decode_lod_surfaces_with(
             let palette: Vec<_> = palette
                 .iter()
                 .map(|entry| {
-                    let descriptor = BlockState::from_nbt(entry).ok()?;
+                    let mut descriptor = BlockState::from_nbt(entry).ok()?;
+                    let replaced = (registry.default_state(&descriptor.name).is_none())
+                        .then(|| horizon_world::replaced_ids::block(&descriptor.name))
+                        .flatten();
+                    // As the chunk reads it: the property values both blocks have.
+                    if let Some(name) = replaced {
+                        descriptor.name = name;
+                        let state = registry.tolerant_state_id_from_nbt(entry);
+                        layers.push(descriptor.name == "minecraft:snow");
+                        return Some(state.map(|state| {
+                            classify_lod_state(state, &descriptor.name, properties, water_state)
+                        }));
+                    }
                     layers.push(descriptor.name == "minecraft:snow");
                     let state = *states.entry(descriptor.clone()).or_insert_with(|| {
                         registry
