@@ -619,7 +619,7 @@ mod tests {
             let blocked = root.join("data/minecraft/random_sequences.dat_new");
             std::fs::create_dir_all(&blocked).unwrap();
             game.rand_sequences.get("minecraft:test", 42).next_long();
-            assert!(game.save_game().is_err());
+            game.save_game().unwrap();
             assert!(root.join("level.dat").is_file());
             assert!(horizon_client::lan::playerdata::path(root, 12).is_file());
 
@@ -627,6 +627,55 @@ mod tests {
             game.save_game().unwrap();
             let saved = trading::read_random_sequences(root);
             assert_eq!(saved.to_nbt(), game.rand_sequences.to_nbt());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_blocked_sequence_file_still_closes_the_world() {
+        use horizon_core::random::RandomSource;
+
+        struct CloseProbe(Arc<std::sync::atomic::AtomicBool>);
+        #[mod_api::__subscriptions]
+        impl Hooks for CloseProbe {
+            fn world_lifecycle(
+                &self,
+                _: &mut dyn ServerHost,
+                event: &mut mod_api::WorldLifecycleEvent<'_>,
+            ) {
+                if event.phase == mod_api::WorldPhase::WorldCloseFinal {
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        visibility_unwind_tests::with_save_game(root, |game| {
+            game.world_adopted = true;
+            game.session_lock = Some(horizon_client::save::SessionLock::acquire(root).unwrap());
+            game.native_lifecycle_open_started();
+            game.native_lifecycle_world_ready();
+            game.rand_sequences.get("minecraft:test", 42).next_long();
+            std::fs::create_dir_all(root.join("data/minecraft/random_sequences.dat_new")).unwrap();
+            let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mods: Mods = vec![ModEntry::new(
+                "close-probe",
+                Box::new(CloseProbe(closed.clone())),
+            )]
+            .into();
+            mod_platform::testing::with_mods(mods, || {
+                mod_api::__private::mark_game_thread();
+                let result = game.run_server_lifecycle(true, |_, started| {
+                    *started = true;
+                    Ok(())
+                });
+                assert!(
+                    closed.load(std::sync::atomic::Ordering::Relaxed),
+                    "{result:?}"
+                );
+                result.unwrap();
+            });
         });
     }
 
