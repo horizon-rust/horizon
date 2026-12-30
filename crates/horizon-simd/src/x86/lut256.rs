@@ -4,7 +4,8 @@
 //! - All `unsafe` functions require `avx512f,avx512bw,avx512vbmi` verified via `is_supported()`.
 //! - Every slice load/store is preceded by explicit bounds assertions.
 //! - Arithmetic uses strictly separate `mul` / `add` / `sub` (no FMA) for bit-exact parity.
-#![allow(unsafe_code)]
+//!
+//! Inherits `#![allow(unsafe_code)]` from the parent `x86` module.
 
 #[cfg(target_arch = "x86")]
 use core::arch::x86::*;
@@ -28,7 +29,10 @@ pub(crate) fn is_supported() -> bool {
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Perlin kernel inputs stay flat on the hot path"
+)]
 unsafe fn compute_chunk_16(
     t0: __m512i,
     t1: __m512i,
@@ -120,7 +124,10 @@ unsafe fn compute_chunk_16(
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Perlin kernel inputs stay flat on the hot path"
+)]
 unsafe fn add_full_volume_16_inner(
     perm_grad_pair: &[u8; 256],
     y_grads: &[f32; 16],
@@ -250,7 +257,10 @@ unsafe fn add_full_volume_16_inner(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Perlin kernel inputs stay flat on the hot path"
+)]
 #[inline]
 pub(crate) fn add_full_volume_16(
     perm_grad_pair: &[u8; 256],
@@ -292,7 +302,10 @@ pub(crate) fn add_full_volume_16(
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Perlin kernel inputs stay flat on the hot path"
+)]
 unsafe fn add_masked_x_slice_16_inner(
     perm_grad_pair: &[u8; 256],
     y_grads: &[f32; 16],
@@ -314,7 +327,9 @@ unsafe fn add_masked_x_slice_16_inner(
     assert!((16..=64).contains(&size_y));
     assert!(offsets.len() >= size_y && fades.len() >= size_y && xy_perm.len() >= size_y);
     assert!(z_cell.len() >= size_z && z_dz.len() >= size_z && z_fade.len() >= size_z);
-    let buf_len = size_z.checked_mul(size_y).expect("masked buffer length overflow");
+    let buf_len = size_z
+        .checked_mul(size_y)
+        .expect("masked buffer length overflow");
     assert!(needed_x.len() >= size_z && buffer.len() >= buf_len);
 
     let tail_start = size_y - 16;
@@ -388,7 +403,10 @@ unsafe fn add_masked_x_slice_16_inner(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Perlin kernel inputs stay flat on the hot path"
+)]
 #[inline]
 pub(crate) fn add_masked_x_slice_16(
     perm_grad_pair: &[u8; 256],
@@ -432,7 +450,10 @@ pub(crate) fn add_masked_x_slice_16(
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Perlin kernel inputs stay flat on the hot path"
+)]
 unsafe fn add_surface_2d_16_inner(
     perm_grad_pair: &[u8; 256],
     y_grads: &[f32; 16],
@@ -452,7 +473,9 @@ unsafe fn add_surface_2d_16_inner(
 ) -> usize {
     assert!(x_dx.len() >= size_x && x_fade.len() >= size_x && xy_rows.len() >= size_x);
     assert!(z_cell.len() >= size_z && z_dz.len() >= size_z && z_fade.len() >= size_z);
-    let buf_len = size_x.checked_mul(size_z).expect("surface buffer length overflow");
+    let buf_len = size_x
+        .checked_mul(size_z)
+        .expect("surface buffer length overflow");
     assert!(buffer.len() >= buf_len);
     let x_vec_end = (size_x / 16) * 16;
     if x_vec_end == 0 {
@@ -544,7 +567,10 @@ unsafe fn add_surface_2d_16_inner(
     x_vec_end
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Perlin kernel inputs stay flat on the hot path"
+)]
 #[inline]
 pub(crate) fn add_surface_2d_16(
     perm_grad_pair: &[u8; 256],

@@ -37,7 +37,10 @@ impl PerlinVbmiDispatch {
     /// samples via a masked ZMM pass) using `perm_grad_pair[z] = perm_grad[z] | (perm_grad[z + 1] << 4)`,
     /// keeping the 256-byte permutation table and `y_grads` resident in ZMM registers across the
     /// entire volume. Requires `size_y >= 16`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Perlin kernel inputs stay flat on the hot path"
+    )]
     #[inline]
     pub fn add_full_volume_16(
         self,
@@ -102,7 +105,10 @@ impl PerlinVbmiDispatch {
     /// Evaluates one `x` slice's masked columns (`z in 0..size_z`) inside a single
     /// AVX-512VBMI thunk using masked ZMM stores so every unset bit in `needed` stays
     /// bit-for-bit untouched. Requires `16 <= size_y <= 64`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Perlin kernel inputs stay flat on the hot path"
+    )]
     #[inline]
     pub fn add_masked_x_slice_16(
         self,
@@ -172,7 +178,10 @@ impl PerlinVbmiDispatch {
     ///
     /// Processes `x = 0, 16, ...` up to `(size_x / 16) * 16` per Z row and returns the aligned
     /// prefix length processed.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Perlin kernel inputs stay flat on the hot path"
+    )]
     #[inline]
     pub fn add_surface_2d_16(
         self,
