@@ -2290,6 +2290,9 @@
   "Reset touch controls": "Reset touch controls",
   "Android could not open the game.": "Android could not open the game.",
   "Get the game ready": "Get the game ready",
+  "I own it: download": "I own it: download",
+  "Horizon needs Minecraft: Java Edition's own files. They are downloaded from Mojang (about 550 MB) and prepared on this phone once. Use Wi-Fi and have about 3 GB free.": "Horizon needs Minecraft: Java Edition's own files. They are downloaded from Mojang (about 550 MB) and prepared on this phone once. Use Wi-Fi and have about 3 GB free.",
+  "Only continue if you own Minecraft: Java Edition.": "Only continue if you own Minecraft: Java Edition.",
   "Getting the game ready": "Getting the game ready",
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "Reports are being sent right now, so nothing was deleted. Try again in a moment.",
   "Nothing was deleted, as the uploads could not be paused: {error}": "Nothing was deleted, as the uploads could not be paused: {error}"

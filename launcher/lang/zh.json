@@ -2405,6 +2405,9 @@
   "Reset touch controls": "重置触屏控制",
   "Android could not open the game.": "Android 无法打开游戏。",
   "Get the game ready": "准备游戏",
+  "I own it: download": "我已拥有游戏：下载",
+  "Horizon needs Minecraft: Java Edition's own files. They are downloaded from Mojang (about 550 MB) and prepared on this phone once. Use Wi-Fi and have about 3 GB free.": "Horizon 需要 Minecraft: Java 版自身的文件。这些文件会从 Mojang 下载（约 550 MB），并在这部手机上准备一次。请使用 Wi-Fi，并留出约 3 GB 可用空间。",
+  "Only continue if you own Minecraft: Java Edition.": "仅在你拥有 Minecraft: Java 版时才继续。",
   "Getting the game ready": "正在准备游戏",
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "正在发送报告，因此未删除任何内容。请稍后重试。",
   "Nothing was deleted, as the uploads could not be paused: {error}": "无法暂停上传，因此未删除任何内容：{error}"
