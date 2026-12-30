@@ -234,7 +234,41 @@ fn focus_open_launcher(holder: Option<u32>) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+/// Brings the open window forward where the platform lets another process do it
+/// (macOS activation by pid); elsewhere shows a desktop notification so the launch
+/// still visibly does something. False when neither was available.
+#[cfg(target_os = "macos")]
+fn focus_open_launcher(holder: Option<u32>) -> bool {
+    let Some(pid) = holder else {
+        return false;
+    };
+    std::process::Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            &format!(
+                "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
+            ),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn focus_open_launcher(_holder: Option<u32>) -> bool {
+    std::process::Command::new("notify-send")
+        .arg(tr("Horizon Launcher"))
+        .arg(tr("Horizon Launcher is already open."))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn focus_open_launcher(_holder: Option<u32>) -> bool {
     false
 }
@@ -266,6 +300,34 @@ fn warn_open_another() -> bool {
 #[cfg(not(windows))]
 fn warn_open_another() -> bool {
     false
+}
+
+/// A launch `restart_with` spawned: it must open its window even though the process
+/// it replaces still holds the lock (that process exits right after spawning it), or
+/// a restart in Single window mode could leave no launcher open at all.
+fn restarted_launch() -> bool {
+    std::env::var_os("HORIZON_LAUNCHER_RESTARTED").is_some_and(|value| value == "1")
+}
+
+/// Keeps a window that opened without the lock (Allow, or an accepted Ask first)
+/// registered for later launches: when the holder exits, this window takes the lock
+/// and records its pid, so the next launch finds and focuses a survivor instead of
+/// opening another window. Losing survivors keep watching, so the handoff chains.
+fn watch_for_launcher_lock(path: std::path::PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("launcher-lock-handoff".into())
+        .spawn(move || loop {
+            match take_launcher_lock(&path) {
+                LauncherLock::Held(file) => {
+                    // Kept for the rest of this process's life.
+                    Box::leak(Box::new(file));
+                    break;
+                }
+                LauncherLock::AlreadyOpen(_) | LauncherLock::Free => {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            }
+        });
 }
 
 fn run_launcher() {
@@ -332,15 +394,17 @@ fn run_launcher() {
         }
         // The multiple-windows choice, counted at this launch: the lock is taken either
         // way, so changing it in the open window applies to the next launch, which reads
-        // the setting afresh. CLI commands ran above and are never gated.
-        let lock = take_launcher_lock(&backend::data_dir().join("launcher.lock"));
-        let already_open = matches!(lock, LauncherLock::AlreadyOpen(_));
+        // the setting afresh. CLI commands ran above and are never gated. A restarted
+        // launch always opens (its predecessor still holds the lock until it exits).
+        let lock_path = backend::data_dir().join("launcher.lock");
+        let lock = take_launcher_lock(&lock_path);
+        let already_open = matches!(lock, LauncherLock::AlreadyOpen(_)) && !restarted_launch();
         match second_launch(settings.multiple_launchers(), already_open) {
-            SecondLaunch::Open => {
-                if let LauncherLock::Held(file) = lock {
-                    launcher_lock = Some(file);
-                }
-            }
+            SecondLaunch::Open => match lock {
+                LauncherLock::Held(file) => launcher_lock = Some(file),
+                LauncherLock::AlreadyOpen(_) => watch_for_launcher_lock(lock_path),
+                LauncherLock::Free => {}
+            },
             SecondLaunch::FocusOpenWindow => {
                 let pid = match lock {
                     LauncherLock::AlreadyOpen(pid) => pid,
@@ -351,8 +415,8 @@ fn run_launcher() {
                 std::process::exit(0);
             }
             SecondLaunch::AskFirst => {
-                let pid = match lock {
-                    LauncherLock::AlreadyOpen(pid) => pid,
+                let pid = match &lock {
+                    LauncherLock::AlreadyOpen(pid) => *pid,
                     _ => None,
                 };
                 if !warn_open_another() {
@@ -360,6 +424,7 @@ fn run_launcher() {
                     eprintln!("{}", tr("Horizon Launcher is already open."));
                     std::process::exit(0);
                 }
+                watch_for_launcher_lock(lock_path);
             }
         }
         // No subcommand, even with global flags: this is a desktop launch. CLI operations

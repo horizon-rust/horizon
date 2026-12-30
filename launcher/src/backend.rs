@@ -5701,6 +5701,9 @@ fn restart_command(
 ) -> Command {
     let mut cmd = Command::new(target);
     crate::update_handoff::handoff_env(&mut cmd, for_minimum).args(args);
+    // Marked so the new launch opens its window even though this process still holds
+    // `launcher.lock` at the check (it exits as soon as the spawn returns).
+    cmd.env("HORIZON_LAUNCHER_RESTARTED", "1");
     cmd
 }
 
