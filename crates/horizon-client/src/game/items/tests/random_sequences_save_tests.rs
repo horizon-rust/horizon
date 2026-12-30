@@ -62,7 +62,7 @@ fn a_reset_with_no_draw_since_the_save_is_not_written() {
     // Handing a sequence out (a trade screen borrowing it, a `get` nothing draws from)
     // is no draw.
     let lent = data.lend(TEST, SEED);
-    data.give_back(TEST.to_owned(), lent);
+    drop(lent);
     data.get(TEST, SEED);
     data.set_defaults(42, true, true);
     data.clear();
@@ -82,7 +82,7 @@ fn a_lent_sequence_stays_in_the_file() {
     let lent = data.lend(TEST, SEED);
     write_random_sequences(&root, &mut data);
     assert_eq!(read_random_sequences(&root).ids(), [TEST]);
-    data.give_back(TEST.to_owned(), lent);
+    drop(lent);
     let _ = std::fs::remove_dir_all(&root);
 }
 

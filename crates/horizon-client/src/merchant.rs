@@ -219,9 +219,8 @@ pub struct Session {
     /// The trading player's reputation and Hero of the Village amplifier.
     pub reputation: i32,
     pub hero: Option<i32>,
-    /// Trade set sequences the session may draw from (the next levels'), lent
-    /// by the world's `RandomSequences` and given back when it closes.
-    pub sequences: std::collections::BTreeMap<String, XoroshiroRandom>,
+    /// Handles to the level's trade sets. Only levelling up draws from them.
+    pub sequences: std::collections::BTreeMap<String, crate::random_sequences::Sequence>,
     pub selection_hint: usize,
     pub active: Option<usize>,
     pub future_xp: i32,
@@ -1277,11 +1276,6 @@ mod tests {
             }
             session
         };
-        let close = |region: &mut RandomSequences, session: Session| {
-            for (id, random) in session.sequences {
-                region.give_back(id, random);
-            }
-        };
         let mut world = RandomSequences::default();
         let mut actual = Vec::new();
         let mut expected = Vec::new();
@@ -1301,9 +1295,9 @@ mod tests {
             );
             let mut pool = choices.to_vec();
             expected.push([3, 2].map(|n| pool.remove(vanilla.next_int_bound(n).unwrap() as usize)));
-            close(&mut region, trader);
-            close(&mut region, idle);
-            world.absorb(region);
+            drop(trader);
+            drop(idle);
+            drop(region);
             if round == 1 {
                 world = RandomSequences::from_nbt(&world.take_dirty_nbt().unwrap());
             }

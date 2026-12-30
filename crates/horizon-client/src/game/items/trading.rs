@@ -255,7 +255,6 @@ impl Game<'_> {
             .trades
             .offers_from_set(&ctx, set, &mut random);
         let made = maps.made.into_inner();
-        self.rand_sequences.give_back(sequence, random);
         self.register_exploration_maps(made);
         offers
     }
@@ -567,13 +566,10 @@ impl Game<'_> {
         });
     }
     /// `Villager.setTradingPlayer(null)`: retain the current special prices;
-    /// the next opening recalculates them. Return borrowed sequences to the world.
+    /// the next opening recalculates them.
     pub(super) fn merchant_closed(&mut self, state: &mut MerchantState) {
         self.merchant_sync_in(&mut state.session, state.mob);
         let session = &mut state.session;
-        for (id, r) in std::mem::take(&mut session.sequences) {
-            self.rand_sequences.give_back(id, r);
-        }
         let Some(id) = state.mob else { return };
         let professions = self.stations().professions.clone();
         let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) else {

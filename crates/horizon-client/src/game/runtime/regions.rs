@@ -1834,11 +1834,7 @@ impl Game<'_> {
 
     /// Region game `w`'s part of the level back in place (after the level's own data, in region order), with
     /// what its tick left for the server: level events, spills, sounds and particles for the network.
-    pub(super) fn take_region_back(
-        &mut self,
-        w: &mut Game<'_>,
-        chunks: &[ChunkPos],
-    ) -> horizon_client::random_sequences::RandomSequences {
+    pub(super) fn take_region_back(&mut self, w: &mut Game<'_>, chunks: &[ChunkPos]) {
         // Complete a deferred routine save while the region still owns all of its chunks,
         // entities, players, and pending portal arrivals (before landing resets its save state).
         if !self.regions.worker {
@@ -2030,7 +2026,7 @@ impl Game<'_> {
         self.server_trips.append(&mut w.server_trips);
         // The region's running game tests move with its chunks and its test block.
         self.take_game_tests_back(w);
-        std::mem::take(&mut w.rand_sequences)
+        w.rand_sequences = Default::default();
     }
 }
 
@@ -2925,8 +2921,7 @@ impl Game<'_> {
                 continue;
             };
             let chunks = chunks_of(&w);
-            let drawn = self.take_region_back(&mut w, &chunks);
-            self.rand_sequences.absorb(drawn);
+            self.take_region_back(&mut w, &chunks);
             if let (Some(host), Some(shell)) = (self.lan.as_mut(), w.lan.as_mut()) {
                 host.hub.park_tracker(&mut shell.hub);
                 host.take_region_back(shell);
@@ -4231,8 +4226,7 @@ impl Game<'_> {
     /// game as the one that takes: nothing passes through the server's game.
     pub(super) fn absorb_region(&mut self, b: &mut Game<'_>) {
         let chunks = chunks_of(b);
-        let drawn = self.take_region_back(b, &chunks);
-        self.rand_sequences.absorb(drawn);
+        self.take_region_back(b, &chunks);
         if let (Some(host), Some(shell)) = (self.lan.as_mut(), b.lan.as_mut()) {
             host.hub.park_tracker(&mut shell.hub);
             host.take_peer_region(shell);
