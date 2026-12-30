@@ -5,16 +5,8 @@
 # One line per path: the path as internals.json writes it, then the issue, as `path  #issue`. A line for some of a
 # path's entries names their kind, their cfg or both: `path  kind=field  #issue`, `path  kind=fn  cfg=unix  #issue`
 # (`cfg=` alone: the unconditional ones). Lines starting with # are comments.
-# Crafted maps now carry a reservation until the hand-out commits.
-horizon_client::game::cartography::LevelMaps::made  kind=field  #30296
-horizon_client::game::cartography::LevelMaps::next_id  kind=field  #30296
-horizon_client::game::cartography::LevelMaps::pool  kind=field  #30296
-horizon_client::game::cartography::LevelMaps::states  kind=field  #30296
-horizon_client::game::maps::Game<'_>::loaded_last_id  kind=method  #30296
-horizon_client::game::maps::Game<'_>::peek_map_id  kind=method  #30296
-horizon_client::game::maps::Maps::lent_base  kind=field  #30296
-horizon_client::game::trading::GameMaps<'_>::next_id  kind=field  #30296
-horizon_client::game::trading::GameMaps<'_>::pool  kind=field  #30296
+# Display frames now use the entity view angles so only yaw wraps.
+horizon_client::game::text_displays::angle  kind=fn  #31633
 # Runtime layout combinations are now owned snapshots, not permanently leaked tables.
 horizon_client::game::runtime_levels::Leaked::tables  kind=field  #30298
 horizon_client::game::runtime_levels::leaked_table  kind=fn  #30298
@@ -34,6 +26,16 @@ horizon_client::game::native_book_scope::MenuSnapshot::block  #22884
 horizon_client_render::audio::ModAudioChunk  #18600
 horizon_client_render::audio::ModAudioSource  #18600
 horizon_client::game::permission_service::PermissionService::query  #17822
+# Crafted maps now carry a reservation until the hand-out commits.
+horizon_client::game::cartography::LevelMaps::made  kind=field  #30296
+horizon_client::game::cartography::LevelMaps::next_id  kind=field  #30296
+horizon_client::game::cartography::LevelMaps::pool  kind=field  #30296
+horizon_client::game::cartography::LevelMaps::states  kind=field  #30296
+horizon_client::game::maps::Game<'_>::loaded_last_id  kind=method  #30296
+horizon_client::game::maps::Game<'_>::peek_map_id  kind=method  #30296
+horizon_client::game::maps::Maps::lent_base  kind=field  #30296
+horizon_client::game::trading::GameMaps<'_>::next_id  kind=field  #30296
+horizon_client::game::trading::GameMaps<'_>::pool  kind=field  #30296
 # Searches the maps of any roll now, held ones too (`search_loot_maps`).
 horizon_client::game::maps::Game<'_>::resolve_pending_map  #27684
 # Maps and compasses use `add_or_drop`, which throws what doesn't fit along the view.
