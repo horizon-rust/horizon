@@ -2190,6 +2190,11 @@ impl ChatScreen {
             .as_ref()
             .map(|(_, list)| list.clone())
             .unwrap_or_default();
+        // The cursor moved back before the answer came: the list is for the text up to
+        // where it was.
+        if offered.iter().any(|s| s.range.1 > cursor) {
+            return None;
+        }
         let start = offered.first().map_or_else(
             || {
                 let word = last_word_index(&input[..cursor]);
@@ -2215,7 +2220,7 @@ impl ChatScreen {
     /// `Suggestions.merge` joins two. A range that is not inside the text up to
     /// the cursor, on character boundaries, is left out, and so is one that
     /// writes nothing new. Nothing changes unless the box still holds that
-    /// text and cursor.
+    /// text and cursor, and the listed ones end inside the text up to it.
     pub fn add_command_suggestions(
         &mut self,
         m: &Measure,
@@ -2227,6 +2232,10 @@ impl ChatScreen {
         if self.awaiting.is_some()
             || self.input.value != input
             || byte_at(input, self.input.cursor) != cursor
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, list)| list.iter().any(|s| s.range.1 > cursor))
         {
             return;
         }
