@@ -125,9 +125,11 @@ impl Game<'_> {
         })
     }
     /// Whether the entity crouches (`Entity.isCrouching`: the crouching
-    /// pose, or a fox's own flag).
+    /// pose, a fox's own flag, or on a client the local player's
+    /// `LocalPlayer.crouching`).
     pub(super) fn entity_is_crouching(&self, entity: EntityRef) -> Option<bool> {
         Some(match self.native_own_state_body(entity)? {
+            Body::Player(p) if !self.is_logical_server() => p.local_crouching,
             Body::Player(p) => player_pose(p.pose) == "crouching",
             Body::Mob(m) => m.is_crouching(),
             Body::Other => false,

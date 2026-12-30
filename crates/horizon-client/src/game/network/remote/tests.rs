@@ -4060,6 +4060,9 @@ fn client_player_reads_answer_from_the_local_players_copy() {
         assert_eq!(me.is_sprinting(game), Some(true));
         assert_eq!(me.is_in_water(game), Some(true));
         assert_eq!(me.is_in_lava(game), Some(false));
+        // `LocalPlayer.isCrouching` answers its own flag, not the pose.
+        assert_eq!(me.is_crouching(game), Some(false));
+        game.player.as_mut().unwrap().local_crouching = true;
         assert_eq!(me.is_crouching(game), Some(true));
 
         // Another player: the client isn't sent their state.
