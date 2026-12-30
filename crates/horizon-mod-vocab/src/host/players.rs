@@ -627,6 +627,22 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn send_use_item_on(&mut self, pos: [i32; 3], face: u8, offhand: bool) -> bool;
     /// Side: client.
+    /// Uses the item the local player holds in one hand (`offhand` for the off hand) by
+    /// itself, as vanilla does when no block or entity takes the click
+    /// (`MultiPlayerGameMode.useItem`): the server gets `ServerboundUseItemPacket` with the
+    /// next sequence number and the player's rotation now, and this client predicts the use
+    /// at once (the arm swing, eating, drawing, a bucket, armour swapped on), before this
+    /// call returns. The crosshair is not looked at, so a chest or button under it is left
+    /// alone. No key is pressed: the use key's `interaction_key_mapping_triggered` is not
+    /// asked, while the item-use hooks are.
+    ///
+    /// The answer is this client's result: `Success` (used, the hand swung), `Consume` (used,
+    /// no swing, as a bow starting to draw), `Fail` or `Pass` (nothing used here; the server
+    /// still has the packet and may answer otherwise). A bucket or spawn egg that does nothing
+    /// answers `Pass`. An error means nothing was sent.
+    #[access(WorldOnly)]
+    fn send_use_item(&mut self, offhand: bool) -> Result<InteractionResult, SendUseItemError>;
+    /// Side: client.
     /// Asks the server to move the camera to the player `uuid` names, as the high and low
     /// halves of its UUID (`ServerboundTeleportToEntityPacket`), the way the spectator menu's
     /// Teleport to Player does: a spectator's request, which the server answers by attaching

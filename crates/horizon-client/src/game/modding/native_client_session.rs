@@ -950,6 +950,22 @@ impl Game<'_> {
         }))
     }
 
+    /// Uses the held item by itself, as `MultiPlayerGameMode.useItem`.
+    pub(super) fn send_use_item(
+        &mut self,
+        offhand: bool,
+    ) -> Result<mod_api::InteractionResult, mod_api::SendUseItemError> {
+        if self.native_session().is_none() {
+            return Err(mod_api::SendUseItemError::NoWorld);
+        }
+        let hand = if offhand {
+            crate::game::Hand::Off
+        } else {
+            crate::game::Hand::Main
+        };
+        self.remote_mod_use_item(hand)
+    }
+
     /// Asks the server to move the camera to the player `uuid` names, as the spectator menu's
     /// Teleport to Player does (`ServerboundTeleportToEntityPacket`): the halves are the
     /// UUID's most and least significant 64 bits. Refused, sending nothing, with no logged-in
@@ -2359,6 +2375,29 @@ pub(super) mod tests {
             .unwrap();
             assert_eq!(game.client_player_info(100), None);
             assert_eq!(game.client_player_infos().unwrap().len(), 99);
+        });
+    }
+
+    /// `send_use_item`: nothing for no world, a spectator's or an empty hand, else vanilla's
+    /// `useItem` predicted before the call returns, whatever the crosshair is on.
+    #[ignore = "daily"]
+    #[test]
+    fn send_use_item_uses_the_held_item_alone() {
+        use mod_api::{InteractionResult, SendUseItemError};
+        with_client_game(|game| {
+            assert_eq!(game.send_use_item(false), Err(SendUseItemError::NoWorld));
+            let _server = crate::game::remote::tests::connect_menu_test(game);
+            crate::game::remote::tests::spawn_menu_test(game);
+            game.inventory[game.selected] = None;
+            game.offhand = None;
+            assert_eq!(game.send_use_item(false), Err(SendUseItemError::EmptyHand));
+            assert_eq!(game.send_use_item(true), Err(SendUseItemError::EmptyHand));
+            game.inventory[game.selected] = Some(ItemStack::new("minecraft:stick", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
+            game.offhand = Some(ItemStack::new("minecraft:shield", 1));
+            game.using = None;
+            assert_eq!(game.send_use_item(true), Ok(InteractionResult::Consume));
+            assert!(game.using.is_some(), "the shield is raised at once");
         });
     }
 

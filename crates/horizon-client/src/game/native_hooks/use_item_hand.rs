@@ -82,18 +82,25 @@ impl Game<'_> {
         &mut self,
         hand: Hand,
         stack: &ItemStack,
-    ) -> Option<bool> {
+    ) -> Option<mod_api::InteractionResult> {
         if let Some(answer) = self.right_click_item(hand, stack) {
             if answer == mod_api::InteractionResult::Success {
                 self.with_hand(hand, Game::swing_arm);
             }
-            return Some(answer.consumes_action());
+            return Some(answer);
         }
-        self.with_hand(hand, |g| g.use_item_in_hand(stack))
+        self.with_hand(hand, |g| g.item_part_result(stack))
     }
 
-    /// Dispatch the item Part and apply the result on this logical side.
+    /// Dispatch the item Part and apply the result on this logical side: whether the use is
+    /// consumed, or None to go on to the item's own.
     pub(in crate::game) fn use_item_in_hand(&mut self, stack: &ItemStack) -> Option<bool> {
+        self.item_part_result(stack)
+            .map(mod_api::InteractionResult::consumes_action)
+    }
+
+    /// [`Self::use_item_in_hand`] with the Part's answer.
+    fn item_part_result(&mut self, stack: &ItemStack) -> Option<mod_api::InteractionResult> {
         use mod_api::InteractionResult as Result;
         let mut result = None;
         if mod_api::__private::has_part_hook(mod_api::HookId::UseItem)
@@ -108,22 +115,22 @@ impl Game<'_> {
                 result: &mut result,
             });
         }
-        match result? {
+        let answer = result?;
+        match answer {
             Result::Pass | Result::TryWithEmptyHand => None,
             Result::Success => {
                 if self.remote.is_some() {
                     self.swing_arm();
                 }
-                Some(true)
+                Some(answer)
             }
             Result::SuccessServer => {
                 if self.remote.is_none() {
                     self.swing_arm();
                 }
-                Some(true)
+                Some(answer)
             }
-            Result::Consume => Some(true),
-            Result::Fail => Some(false),
+            Result::Consume | Result::Fail => Some(answer),
             _ => None,
         }
     }
