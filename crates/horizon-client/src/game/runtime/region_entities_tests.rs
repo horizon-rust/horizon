@@ -228,6 +228,11 @@ fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
             a.hand_off_strays(None);
             b.run_region_tasks();
             assert_eq!(mob_ids(a), [101, 611, 612, 613]);
+            // The owner is in this level all the same, so the pets do not sit
+            // down as they do for one who is offline.
+            use horizon_client::mobs::WhoLookup;
+            assert!(a.player_in_level([0, 0, 0, 13]));
+            assert!(!a.player_in_level([0, 0, 0, 99]));
 
             let stone = b
                 .pack

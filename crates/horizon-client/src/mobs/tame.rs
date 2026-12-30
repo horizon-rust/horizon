@@ -399,6 +399,19 @@ impl PetTeleport {
 fn owner_distance_sqr(m: &Mob, w: &MobWorld) -> Option<f64> {
     owner(m, w).map(|(at, _, _)| m.distance_sqr(at))
 }
+/// `getOwner() == null || owner.level() != level()`: no saved owner, or one
+/// who is offline, in another level or dead (`tickDeath` removes the body).
+/// An owner the tick has no view of can still be here, loading in or held by
+/// another region.
+fn owner_away(m: &Mob, w: &MobWorld) -> bool {
+    match owner_view(m, w) {
+        Some(p) => !p.alive,
+        None => !m.extra.owner.is_some_and(|owner| {
+            w.who_lookup
+                .is_some_and(|lookup| lookup.player_in_level(owner))
+        }),
+    }
+}
 
 /// `TamableAnimal.TamableAnimalPanicGoal`: the wrapped `PanicGoal` is built
 /// with the damage tag its species fears (`#panic_environmental_causes` for a
@@ -441,11 +454,15 @@ impl Goal for SitWhenOrdered {
         JUMP | MOVE
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !m.extra.tame {
+        if !m.extra.tame && !m.extra.sitting {
             return false;
         }
         if m.fluids.in_water || !m.on_ground {
             return false;
+        }
+        // A pet left behind waits where it is, ordered to sit or not.
+        if owner_away(m, cx.w) {
+            return true;
         }
         match owner_distance_sqr(m, cx.w) {
             None => m.extra.sitting,
@@ -3444,6 +3461,10 @@ mod non_tame_tests {
 #[cfg(test)]
 #[path = "pet_pose_tests.rs"]
 mod pet_pose_tests;
+
+#[cfg(test)]
+#[path = "pet_owner_away_tests.rs"]
+mod pet_owner_away_tests;
 
 #[cfg(test)]
 mod goal_timing_tests {
