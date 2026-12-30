@@ -140,7 +140,8 @@ impl RemoteTextDisplay {
     /// `Entity.positionRider` through `setPos`: where its vehicle seats it this
     /// tick. The previous position stays the last tick's, so it moves smoothly
     /// with the vehicle; a teleport's position no longer applies. Its turn does:
-    /// `Entity.rideTick` ticks the rider's `InterpolationHandler` like any other's.
+    /// `ClientLevel.tickPassenger` runs the rider's `InterpolationHandler` as any
+    /// other entity's (`Entity.commonTick`), before `rideTick` seats it.
     pub(super) fn ride(&mut self, at: glam::DVec3) {
         self.position = at;
         self.target = at;
