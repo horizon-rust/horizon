@@ -342,9 +342,8 @@ pub(super) struct Crystal {
     pub invulnerable: bool,
     /// `Entity.remainingFireTicks`, saved as `Fire` (`Tag::Short`).
     pub fire_ticks: i32,
-    /// `onGround` and `fallDistance`: a crystal never moves itself, so they stay
-    /// as loaded until `/tp` grounds it or a cobweb or powder snow resets the
-    /// fall (`crystal.rs`).
+    /// `onGround` and `fallDistance`: a crystal never moves itself. Its block
+    /// effects can still reset its fall on landing or inside a block.
     pub fall: (bool, f64),
     /// `Motion` and `Rotation`, as loaded: `EndCrystal.tick` never moves or turns it.
     pub motion: Vec3,
@@ -3560,7 +3559,7 @@ impl Game<'_> {
             if horizontal > 0.0 {
                 yd = (yd / horizontal).clamp(-max, max);
             }
-            d.velocity.y += yd * 0.01;
+            d.velocity.y += yd * 0.1;
             d.yaw = wrap(d.yaw);
             // Mth.sin / Mth.cos (the table) and Mth.atan2, as vanilla computes them: a hovering
             // dragon's target is a hair away, where the exact functions turn it another way.

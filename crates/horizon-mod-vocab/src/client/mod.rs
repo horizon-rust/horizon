@@ -86,6 +86,7 @@ pub(crate) mod screen;
 pub(crate) mod screen_action;
 pub(crate) mod screen_slot_refusal;
 pub(crate) mod screenshot;
+pub(crate) mod server_pack;
 pub(crate) mod skull_models;
 pub(crate) mod sound_effects;
 pub(crate) mod special_model_renderers;
@@ -103,4 +104,5 @@ pub(crate) mod spectator_shader;
 
 pub(crate) mod arm_pose;
 pub(crate) mod audio_stream;
+pub(crate) mod saved_servers;
 pub(crate) mod udp_socket;

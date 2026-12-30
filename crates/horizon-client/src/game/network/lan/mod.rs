@@ -102,6 +102,8 @@ pub(super) struct LanHost {
     /// whose respawn replaces their waypoint.
     pub waypoints: std::collections::HashMap<String, lan::waypoints::Waypoints>,
     pub waypoint_dead: std::collections::HashSet<u128>,
+    /// Per level, live attribute revisions of mobs with no waypoint range.
+    pub silent_mob_revisions: HashMap<super::Dim, Vec<u64>>,
     /// The world border as the guests were last told of it (lan/border.rs).
     pub border_sent: Option<lan::border::Sent>,
     /// Guests' commands waiting for the hub to be back in `self.lan`, where
@@ -165,6 +167,7 @@ impl LanHost {
             owner: None,
             waypoints: Default::default(),
             waypoint_dead: Default::default(),
+            silent_mob_revisions: Default::default(),
             border_sent: None,
             commands: Vec::new(),
             deferred_commands: Vec::new(),
@@ -406,6 +409,18 @@ pub(super) enum StopSave {
     /// Their file could not be written: tried once more in the stop (`retried` once it was), and
     /// the stop fails if it still cannot be.
     Failed { retried: bool },
+}
+
+impl StopSave {
+    /// Only a failed first attempt is eligible for the retry pass, even
+    /// when the server has to re-enter shutdown after a panic.
+    fn needs_write(self, retry: bool) -> bool {
+        match self {
+            Self::Unsaved => !retry,
+            Self::Saved => false,
+            Self::Failed { retried } => retry && !retried,
+        }
+    }
 }
 
 /// A stable UUID for an entity that has none.
@@ -1675,6 +1690,7 @@ impl Game<'_> {
             owner: None,
             waypoints: Default::default(),
             waypoint_dead: Default::default(),
+            silent_mob_revisions: Default::default(),
             border_sent: None,
             commands: Vec::new(),
             deferred_commands: Vec::new(),
@@ -1851,12 +1867,7 @@ impl Game<'_> {
                 break;
             };
             let (uuid, simulated) = (guest.uuid, guest.participates_in_player_simulation());
-            let wanted = match self.stop_save(uuid) {
-                StopSave::Saved => false,
-                StopSave::Unsaved => !retry,
-                StopSave::Failed { retried } => retry && !retried,
-            };
-            if !simulated || !wanted {
+            if !simulated || !self.stop_save(uuid).needs_write(retry) {
                 continue;
             }
             let Some(host) = self.lan.as_mut() else {
@@ -1868,11 +1879,9 @@ impl Game<'_> {
                 // PlayerList.remove: their ender pearls go into their file and leave the world,
                 // once a stop: a retry or the fallback writes the ones taken, which are no longer
                 // in the world for another take to find.
-                if !self.stop_pearls_taken.contains(&uuid) {
+                if self.stop_ledger().needs_pearls(uuid) {
                     self.take_ender_pearls(&mut g);
-                    if self.stop_players.is_some() {
-                        self.stop_pearls_taken.insert(uuid);
-                    }
+                    self.stop_ledger().record_pearls(uuid);
                 }
                 crate::game::dedicated::crash_fixture("pearls_taken", || true);
                 self.take_parent_vehicle(&mut g);
@@ -1965,15 +1974,7 @@ impl Game<'_> {
                 }
                 host.hub.record_player_logout_save(guest.uuid, saved);
             }
-            if let Some(players) = self.stop_players.as_mut() {
-                let retried = matches!(players.get(&guest.uuid), Some(StopSave::Failed { .. }));
-                let state = if saved {
-                    StopSave::Saved
-                } else {
-                    StopSave::Failed { retried }
-                };
-                players.insert(guest.uuid, state);
-            }
+            self.stop_ledger().record_write(guest.uuid, saved);
             if saved {
                 let directory = playerdata::directory(&self.world_root);
                 self.native_player_save_to_file(guest.uuid, &guest.name, &directory);
@@ -3817,84 +3818,28 @@ impl Game<'_> {
         {
             return;
         }
-        if !known {
-            // ServerPlayer.adjustSpawnLocation: a player new to the world
-            // stands where PlayerSpawnFinder puts them, not all on one spot
-            // (it reads the loaded level, which holds the spawn when it is
-            // the overworld). Vanilla waits for each candidate's chunk
-            // (`managedBlock`); the join waits with it, resuming from
-            // `resume_pending_spawns` once the chunk is in.
-            let feet = if self.dim == super::Dim::Overworld {
-                let mut state = None;
-                match self.server_player_spawn(spawn, &mut state) {
-                    Ok(feet) => {
-                        // `PrepareSpawnTask` after the candidate: the 7x7
-                        // around the spawn chunk loads and its entities are
-                        // waited for before the placement.
-                        let area = self.spawn_area_to_load(feet);
-                        if !area.is_empty() {
-                            self.spawn_wait.extend(
-                                area.into_iter().map(|chunk| (super::Dim::Overworld, chunk)),
-                            );
-                            self.pending_spawns.push((
-                                conn,
-                                state,
-                                entities.to_vec(),
-                                spawn,
-                                None,
-                                Some(feet),
-                                false,
-                            ));
-                            return;
-                        }
-                        feet
-                    }
-                    Err(chunk) => {
-                        self.spawn_wait.push((super::Dim::Overworld, chunk));
-                        self.pending_spawns.push((
-                            conn,
-                            state,
-                            entities.to_vec(),
-                            spawn,
-                            None,
-                            None,
-                            false,
-                        ));
-                        return;
-                    }
-                }
+        if self.dim == super::Dim::Overworld {
+            // ServerPlayer.adjustSpawnLocation searches only for new players.
+            // A returning player waits around their saved Overworld position.
+            let placement = if known {
+                host.hub
+                    .guest(conn)
+                    .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
+                    .map(|g| super::initial_spawn::JoinSpawn::Returning(g.position))
             } else {
-                spawn
+                Some(super::initial_spawn::JoinSpawn::Searching(None))
             };
-            if !self.place_new_guest_at(conn, feet) {
-                return;
+            if let Some(mut placement) = placement {
+                let Some(feet) = placement.ready(self, spawn) else {
+                    placement.defer(self, conn, entities.to_vec(), spawn, None);
+                    return;
+                };
+                if !known && !self.place_new_guest_at(conn, feet) {
+                    return;
+                }
             }
-        } else if self.dim == super::Dim::Overworld {
-            // A returning login takes the same post-selection wait in
-            // `PrepareSpawnTask.Ready.spawn`, around its saved place.
-            let saved = self
-                .lan
-                .as_ref()
-                .and_then(|host| host.hub.guest(conn))
-                .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
-                .map(|g| g.position);
-            if let Some(feet) = saved
-                && let area = self.spawn_area_to_load(feet)
-                && !area.is_empty()
-            {
-                self.spawn_wait
-                    .extend(area.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
-                self.pending_spawns.push((
-                    conn,
-                    None,
-                    entities.to_vec(),
-                    spawn,
-                    None,
-                    Some(feet),
-                    true,
-                ));
-                return;
-            }
+        } else if !known && !self.place_new_guest_at(conn, spawn) {
+            return;
         }
         self.finish_guest_joined(conn, entities);
     }
@@ -3999,7 +3944,7 @@ impl Game<'_> {
             return;
         }
         let pending = std::mem::take(&mut self.pending_spawns);
-        for (conn, mut state, entities, spawn, renamed, chosen, returning) in pending {
+        for (conn, state, entities, spawn, renamed, chosen, returning) in pending {
             let waiting = self
                 .lan
                 .as_ref()
@@ -4008,41 +3953,11 @@ impl Game<'_> {
             if !waiting {
                 continue;
             }
-            if self.dim != super::Dim::Overworld {
-                self.pending_spawns
-                    .push((conn, state, entities, spawn, renamed, chosen, returning));
+            let mut placement = super::initial_spawn::JoinSpawn::resume(state, chosen, returning);
+            let Some(feet) = placement.ready(self, spawn) else {
+                placement.defer(self, conn, entities, spawn, renamed);
                 continue;
-            }
-            // A chosen place (a finished search, or a returning player's
-            // saved one) is held until its 7x7 is lit; only an unchosen
-            // search runs here.
-            let feet = match chosen {
-                Some(feet) => feet,
-                None => match self.server_player_spawn(spawn, &mut state) {
-                    Ok(feet) => feet,
-                    Err(chunk) => {
-                        self.spawn_wait.push((super::Dim::Overworld, chunk));
-                        self.pending_spawns
-                            .push((conn, state, entities, spawn, renamed, None, false));
-                        continue;
-                    }
-                },
             };
-            let area = self.spawn_area_to_load(feet);
-            if !area.is_empty() {
-                self.spawn_wait
-                    .extend(area.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
-                self.pending_spawns.push((
-                    conn,
-                    state,
-                    entities,
-                    spawn,
-                    renamed,
-                    Some(feet),
-                    returning,
-                ));
-                continue;
-            }
             if returning || self.place_new_guest_at(conn, feet) {
                 self.finish_guest_joined(conn, &entities);
                 // The join announcements the Joined arm held back
@@ -5002,6 +4917,7 @@ mod tests {
             owner: None,
             waypoints: Default::default(),
             waypoint_dead: Default::default(),
+            silent_mob_revisions: Default::default(),
             border_sent: None,
             commands: Default::default(),
             deferred_commands: Default::default(),
@@ -8130,6 +8046,7 @@ mod merchant_packet_tests {
                 owner: None,
                 waypoints: Default::default(),
                 waypoint_dead: Default::default(),
+                silent_mob_revisions: Default::default(),
                 border_sent: None,
                 commands: Default::default(),
                 deferred_commands: Default::default(),

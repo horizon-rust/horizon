@@ -24,7 +24,7 @@ impl Game<'_> {
     }
 
     fn loading_overlay_preview_blocks_key(&self, event: &winit::event::KeyEvent) -> bool {
-        if self.loading_overlay_preview_active() {
+        if self.loading_overlay_preview_blocks_input() {
             return true;
         }
         let keys = &self.loading_overlay_preview_input.keys;
@@ -38,7 +38,7 @@ impl Game<'_> {
 
     /// Takes input before the raw mod hooks or the screen beneath the overlay can see it.
     fn loading_overlay_preview_takes(&mut self, event: &WindowEvent) -> bool {
-        let active = self.loading_overlay_preview_active();
+        let active = self.loading_overlay_preview_blocks_input();
         if active {
             self.prepare_loading_overlay_preview_input();
         }
@@ -264,6 +264,14 @@ impl Game<'_> {
         event: WindowEvent,
         origin: input_trace::InputOrigin,
     ) {
+        // Both winit and `idle` can start a frame. Measure the handler once
+        // at their common entry, including resizes before the second frame.
+        let _startup = match (self.frames, &event) {
+            (0, WindowEvent::RedrawRequested) => startup::quiet_step("window.first_redraw"),
+            (1, WindowEvent::RedrawRequested) => startup::quiet_step("window.second_redraw"),
+            (0 | 1, WindowEvent::Resized(_)) => startup::quiet_step("window.resize"),
+            _ => None,
+        };
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         if redraw && let Some(timing) = &mut self.profile.perf.redraw {
             timing.redraw(Instant::now(), origin == input_trace::InputOrigin::User);
@@ -591,6 +599,11 @@ impl Game<'_> {
     /// winit's `about_to_wait`: what happens between frames (stop requests, the closing
     /// save, world entry, the control socket, pads), then the next frame.
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
+        let _startup = if self.frames < 2 {
+            startup::quiet_step("window.idle")
+        } else {
+            None
+        };
         // A pointer a mod's screen moved (`set_pointer`) moves before the next frame.
         self.apply_pointer_request(event_loop);
         // This frame's draw has not answered yet; pacing falls back to asking (see
@@ -728,6 +741,14 @@ impl Game<'_> {
             } else {
                 if let Some(timing) = &mut self.profile.perf.redraw {
                     timing.request(Instant::now());
+                }
+                #[cfg(windows)]
+                if !self.captured
+                    && self.pad_in_menu()
+                    && !self.scripted_run()
+                    && let Some(hwnd) = hwnd(w)
+                {
+                    horizon_threads::system_menu::menu_redraw(hwnd, Instant::now());
                 }
                 w.request_redraw();
             }
@@ -991,7 +1012,7 @@ impl Game<'_> {
         };
         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
         if let Some((event, modifiers)) = key
-            && !self.loading_overlay_preview_active()
+            && !self.loading_overlay_preview_blocks_input()
         {
             let name = match event.physical_key {
                 PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
@@ -1041,7 +1062,7 @@ impl Game<'_> {
         // A composited view renders offscreen but its keyboard/mouse owner still
         // controls a visible native window. A headless offscreen run never does.
         if self.pending_save.is_none()
-            && !self.loading_overlay_preview_active()
+            && !self.loading_overlay_preview_blocks_input()
             && !self.scripted_run()
             && !self.unclaimed_window
             && self.captured

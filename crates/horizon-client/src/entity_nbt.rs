@@ -327,24 +327,27 @@ pub fn flag_or(tag: &Tag, key: &str, default: bool) -> bool {
 /// from `Entity.load` as booleans. Only OnGround and Invulnerable write false.
 pub fn write_saved_flags(tag: &mut Tag, on_ground: bool, no_gravity: bool) {
     let invulnerable = flag(tag, "Invulnerable");
-    let optional = [
-        ("NoGravity", no_gravity),
-        ("CustomNameVisible", flag(tag, "CustomNameVisible")),
-        ("Silent", flag(tag, "Silent")),
-        ("Glowing", flag(tag, "Glowing")),
-        ("HasVisualFire", flag(tag, "HasVisualFire")),
-    ];
     let Tag::Compound(map) = tag else {
         return;
     };
     put_map(map, "OnGround", Tag::Byte(i8::from(on_ground)));
     put_map(map, "Invulnerable", Tag::Byte(i8::from(invulnerable)));
-    for (key, value) in optional {
-        if value {
-            put_map(map, key, Tag::Byte(1));
-        } else {
-            remove_map(map, key);
-        }
+    if no_gravity {
+        put_map(map, "NoGravity", Tag::Byte(1));
+    } else {
+        remove_map(map, "NoGravity");
+    }
+    for name in ["CustomNameVisible", "Silent", "Glowing", "HasVisualFire"] {
+        with_key_scratch(name, |key| {
+            let Some(value) = map.get_mut(key) else {
+                return;
+            };
+            if byte_value(value).is_some_and(|n| n != 0) {
+                *value = Tag::Byte(1);
+            } else {
+                map.remove(key);
+            }
+        });
     }
 }
 
@@ -428,25 +431,10 @@ struct Base<'a> {
     on_ground: bool,
     fall_distance: f64,
 }
-fn numeric_i64(t: &Tag) -> Option<i64> {
-    match t {
-        Tag::Byte(v) => Some(i64::from(*v)),
-        Tag::Short(v) => Some(i64::from(*v)),
-        Tag::Int(v) => Some(i64::from(*v)),
-        Tag::Long(v) => Some(*v),
-        // `FloatTag`/`DoubleTag` intValue floors before narrowing.
-        Tag::Float(v) => Some(i64::from(f32::from_bits(*v).floor() as i32)),
-        Tag::Double(v) => Some(i64::from(f64::from_bits(*v).floor() as i32)),
-        _ => None,
-    }
-}
+
 impl Base<'_> {
     fn tag(&self, raw: Option<&Tag>) -> Tag {
-        let mut tag = match raw {
-            Some(t @ Tag::Compound(_)) => t.clone(),
-            _ => Tag::Compound(Compound::new()),
-        };
-        for (key, value) in [
+        let fields = [
             ("id", string(self.id)),
             ("UUID", Tag::IntArray(self.uuid.to_vec())),
             (
@@ -458,41 +446,50 @@ impl Base<'_> {
                 doubles(&[self.motion.x, self.motion.y, self.motion.z]),
             ),
             ("Rotation", floats(&self.rotation)),
-            ("OnGround", Tag::Byte(i8::from(self.on_ground))),
             ("fall_distance", Tag::Double(self.fall_distance.to_bits())),
-        ] {
-            put_tag(&mut tag, key, value);
+        ];
+        let defaults = [
+            ("Fire", Tag::Short(0)),
+            ("Air", Tag::Short(300)),
+            ("PortalCooldown", Tag::Int(0)),
+        ];
+        let mut map = match raw {
+            Some(Tag::Compound(map)) if !map.is_empty() => map.clone(),
+            // A fresh Entity.saveWithoutId has no optional flags or old keys to clean up.
+            _ => {
+                return Tag::compound(fields.into_iter().chain(defaults).chain([
+                    ("OnGround", Tag::Byte(i8::from(self.on_ground))),
+                    ("Invulnerable", Tag::Byte(0)),
+                ]));
+            }
+        };
+        for (key, value) in fields {
+            put_map(&mut map, key, value);
         }
-        if let Tag::Compound(map) = &mut tag {
-            // Entity.saveWithoutId writes Tags only for a nonempty live set.
-            if matches!(get_map(map, "Tags"), Some(Tag::List(tags)) if tags.is_empty()) {
-                remove_map(map, "Tags");
-            }
-            for (key, value) in [
-                // Entity.remainingFireTicks starts at 0 (-1 was the old default).
-                ("Fire", Tag::Short(0)),
-                ("Air", Tag::Short(300)),
-                ("Invulnerable", Tag::Byte(0)),
-                ("PortalCooldown", Tag::Int(0)),
-            ] {
-                or_insert_map(map, key, value);
-            }
-            // Vanilla saves these from typed fields (getShortOr/getIntOr on
-            // load): a raw value of another numeric type is rewritten in
-            // the field's own type, wrapping on narrowing.
-            for key in ["Fire", "Air"] {
-                if let Some(v) = map.get_mut(&horizon_core::nbt::JavaString::from(key))
-                    && let Some(n) = numeric_i64(v)
+        // Entity.saveWithoutId writes Tags only for a nonempty live set.
+        if matches!(get_map(&map, "Tags"), Some(Tag::List(tags)) if tags.is_empty()) {
+            remove_map(&mut map, "Tags");
+        }
+        // Entity.load reads typed fields. Leave already-typed and nonnumeric
+        // tags alone. int_value floors floats before the narrowing cast.
+        for (name, default) in defaults {
+            with_key_scratch(name, |key| {
+                let Some(value) = map.get_mut(key) else {
+                    map.insert(key.clone(), default);
+                    return;
+                };
+                if value.id() != default.id()
+                    && let Some(n) = int_value(value)
                 {
-                    *v = Tag::Short(n as i16);
+                    *value = if matches!(default, Tag::Short(_)) {
+                        Tag::Short(n as i16)
+                    } else {
+                        Tag::Int(n)
+                    };
                 }
-            }
-            if let Some(v) = map.get_mut(&horizon_core::nbt::JavaString::from("PortalCooldown"))
-                && let Some(n) = numeric_i64(v)
-            {
-                *v = Tag::Int(n as i32);
-            }
+            });
         }
+        let mut tag = Tag::Compound(map);
         let no_gravity = flag(&tag, "NoGravity");
         write_saved_flags(&mut tag, self.on_ground, no_gravity);
         strip_legacy_entity_keys(&mut tag);
@@ -2189,7 +2186,10 @@ fn home_block_pos(tag: Option<&Tag>) -> Option<[i32; 3]> {
     }
 }
 mod mob_load;
-pub use mob_load::{mob_from_nbt, mob_from_nbt_remote, mob_from_nbt_with_random};
+pub use mob_load::{
+    mob_from_nbt, mob_from_nbt_remote, mob_from_nbt_with_random, reload_mob_from_nbt,
+    spawned_mob_from_nbt,
+};
 
 fn mob_from_nbt_at(
     tag: &Tag,
@@ -2198,14 +2198,14 @@ fn mob_from_nbt_at(
     registry: Option<&BlockRegistry>,
     random: horizon_core::random::EntityRandom,
     position: Vec3,
-    authoritative: bool,
+    load: mob_load::Load<'_>,
 ) -> Option<Mob> {
     let kind = types.get(&self::kind(tag)?)?.clone();
     let [yaw, pitch] = loaded_rotation(tag);
-    let mut m = if authoritative {
-        Mob::with_random(id, kind, position, yaw, random)
-    } else {
+    let mut m = if matches!(load, mob_load::Load::Remote) {
         Mob::remote_with_random(id, kind, position, yaw, random)
+    } else {
+        Mob::with_random(id, kind, position, yaw, random)
     };
     // `Entity.load` runs after the constructor, so the saved yaw wins over
     // what a type's register does to it (a shulker's register zeroes it).
@@ -2217,6 +2217,9 @@ fn mob_from_nbt_at(
     read_mob_home(&mut m, tag);
     m.on_ground = flag(tag, "OnGround");
     m.fall_distance = float(tag.get("fall_distance")).unwrap_or(0.0);
+    if let mob_load::Load::Reload(resident) = load {
+        crate::mobs::finalize::resume_attributes(&mut m, resident);
+    }
     let cube = matches!(
         m.species(),
         crate::mobs::Species::Slime | crate::mobs::Species::MagmaCube
@@ -2234,7 +2237,7 @@ fn mob_from_nbt_at(
             let (Some(id), Some(v)) = (text(a.get("id")), float(a.get("base"))) else {
                 continue;
             };
-            let v = m.kind.attribute_bounds.loaded_base(&id, v);
+            let v = load.base(&m, &id, v);
             // A mount's rolled health and speed stay attribute bases, which the server syncs.
             let equine = crate::mobs::equine::is_equine(m.species());
             match id.as_str() {
@@ -2453,11 +2456,16 @@ fn mob_from_nbt_at(
         // a sulfur cube's, whose own map keeps it in the live list).
         let sulfur_cube = m.species() == crate::mobs::Species::SulfurCube;
         let kind = m.kind.clone();
-        m.extra.live.load(tag.get("attributes"), |id| {
-            kind.attributes.contains_key(id)
-                && ((sulfur_cube && id == "minecraft:armor")
-                    || !Attr::ALL.iter().any(|a| a.id() == id))
-        });
+        m.extra
+            .live
+            .load_from(tag.get("attributes"), load.bases(), |id| {
+                kind.attributes.contains_key(id)
+                    && ((sulfur_cube && id == "minecraft:armor")
+                        || !Attr::ALL.iter().any(|a| a.id() == id))
+            });
+    }
+    if matches!(load, mob_load::Load::Reload(_)) {
+        crate::mobs::finalize::refresh_resident_modifiers(&mut m);
     }
     // Before Health: an earlier build saved the hearts of a Health Boost with it.
     saved_attributes::restore_effect_modifiers(&mut m, tag);
@@ -2758,7 +2766,7 @@ fn mob_from_nbt_at(
                     continue;
                 };
                 if id == "minecraft:jump_strength" {
-                    let v = m.kind.attribute_bounds.loaded_base(&id, v);
+                    let v = load.base(&m, &id, v);
                     crate::mobs::equine::set_jump_strength(&mut m, v);
                     loaded_jump_strength = true;
                 }
