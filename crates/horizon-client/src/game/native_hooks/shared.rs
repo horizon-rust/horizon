@@ -901,7 +901,9 @@ impl Game<'_> {
     fn observe_change(&mut self, current: Option<ObservedScreen>) {
         let reopened = std::mem::take(&mut self.screen_state.menu_opened);
         let changed = match (&self.screen_state.observed, &current) {
-            (Some(old), Some(new)) => reopened || old.id != new.id || old.menu != new.menu,
+            (Some(old), Some(new)) => {
+                (reopened && !new.overlay) || old.id != new.id || old.menu != new.menu
+            }
             (None, None) => false,
             _ => true,
         };

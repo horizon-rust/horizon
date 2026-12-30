@@ -636,6 +636,11 @@ impl Game<'_> {
         let mut session = horizon_client::merchant::Session::new(Vec::new(), true);
         session.client_side = true;
         self.open_remote_merchant(session, (!title.is_empty()).then_some(text));
+        self.note_server_menu();
+    }
+    /// The server opened a menu: a new screen, unless a mod kept or opened another instead.
+    pub(in crate::game) fn note_server_menu(&mut self) {
+        self.screen_state.menu_opened |= self.screen == Screen::Inventory;
     }
     /// ClientboundMerchantOffersPacket.
     pub(super) fn remote_merchant_offers_body(&mut self, p: play::MerchantOffers) {
@@ -862,7 +867,7 @@ impl Game<'_> {
         }
         self.set_screen(Screen::Inventory);
         self.capture(false);
-        self.screen_state.menu_opened = true;
+        self.note_server_menu();
     }
     /// `ClientPacketListener.handleMountScreenOpen`: a horse's or llama's
     /// inventory, with every chest column the packet supplied. For another
@@ -911,7 +916,7 @@ impl Game<'_> {
             r.craft_result = None;
             r.set_menu_title(None);
         }
-        self.screen_state.menu_opened = true;
+        self.note_server_menu();
     }
 }
 

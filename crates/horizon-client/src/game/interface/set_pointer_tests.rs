@@ -323,6 +323,19 @@ fn a_reopened_menu_is_first_drawn_with_the_pointer_where_a_mod_put_it() {
                 .unwrap();
             open(game, 3);
             assert_eq!(frame(game), first);
+            // A workstation's menu takes another path through the packet's handler.
+            let anvil = menu_type("minecraft:anvil");
+            for container in [4, 5] {
+                centre_away(game);
+                seen.lock().unwrap().clear();
+                game.handle_packet(C::OpenScreen(play::OpenScreen {
+                    container,
+                    menu: anvil,
+                    title: horizon_core::nbt::Tag::String("Anvil".into()),
+                }))
+                .unwrap();
+                assert_eq!(frame(game), first);
+            }
             // The move itself has not been made yet; the next event makes it.
             centre_away(game);
             assert_eq!(game.screen_mouse()[0].round(), 2.0);
