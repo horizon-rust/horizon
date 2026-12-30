@@ -29,6 +29,22 @@ impl Taken {
         };
         [p.x, p.y, p.z]
     }
+    /// `ClientboundTakeItemEntityPacket`'s taken entity.
+    fn entity_id(&self) -> u32 {
+        match self {
+            Taken::Item(i) => i.id,
+            Taken::Orb(o) => o.id,
+            Taken::Arrow(a) => a.id,
+            Taken::Trident(t) => t.id,
+        }
+    }
+    /// The default amount for a whole pickup.
+    fn amount(&self) -> i32 {
+        match self {
+            Taken::Item(i) => i.stack.count as i32,
+            Taken::Orb(_) | Taken::Arrow(_) | Taken::Trident(_) => 1,
+        }
+    }
 }
 
 /// Whoever took it: the particle's `target`.
@@ -96,6 +112,22 @@ impl Game<'_> {
     /// `handleTakeItemEntity`: `particleEngine.add(new ItemPickupParticle(...))` when the
     /// collector is known; it joins the group at the end of the next particle tick.
     pub(in crate::game) fn add_pickup(&mut self, taken: Taken, collector: Collector) {
+        let amount = taken.amount();
+        self.add_pickup_amount(taken, collector, amount);
+    }
+
+    /// The particle uses the original entity, but clients shrink the drop by the amount taken.
+    pub(super) fn add_pickup_amount(&mut self, taken: Taken, collector: Collector, amount: i32) {
+        // The clients add the particle from ClientboundTakeItemEntityPacket;
+        // the server's own is never drawn, so a mob's take has to be sent (#12493).
+        if let (Collector::Mob(id), Some(host), None) = (collector, &self.lan, &self.remote) {
+            host.hub.take_item(
+                taken.entity_id() as i32,
+                id as i32,
+                amount,
+                taken.position(),
+            );
+        }
         if let Some(target) = self.collector_target(collector) {
             self.add_pickup_toward(taken, collector, target);
         }

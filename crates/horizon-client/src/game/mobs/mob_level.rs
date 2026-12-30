@@ -142,19 +142,11 @@ impl MobLevel for Game<'_> {
         self.mob_item_pickup_trigger(mob, item);
     }
     fn take(&mut self, collector: u32, amount: u32, item: ItemEntity) {
-        // The particle uses the original entity, but clients shrink the drop by the amount taken.
-        if let Some(host) = &self.lan
-            && self.remote.is_none()
-        {
-            let p = item.position;
-            host.hub.take_item(
-                item.id as i32,
-                collector as i32,
-                amount as i32,
-                [p.x, p.y, p.z],
-            );
-        }
-        self.add_pickup(Taken::Item(Box::new(item)), Collector::Mob(collector));
+        self.add_pickup_amount(
+            Taken::Item(Box::new(item)),
+            Collector::Mob(collector),
+            amount as i32,
+        );
     }
     fn discard_item(&mut self, index: usize) -> ItemEntity {
         self.remove_dropped(index)
