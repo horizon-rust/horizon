@@ -26,8 +26,8 @@ impl Game<'_> {
     pub(in crate::game) fn camera_placement(&self) -> Option<mod_api::CameraPlacement> {
         self.player.as_ref()?;
         let view = &self.view;
-        // `self.camera_type`, not `view.detached`, which a mod may report as it likes.
-        let distance = if self.camera_type.is_first_person() {
+        // Not `view.detached`, which a mod may report as it likes.
+        let distance = if self.view_first_person {
             0.0
         } else {
             glam::DVec3::from_array(view.position).distance(glam::DVec3::from_array(view.eye))
@@ -195,6 +195,10 @@ mod tests {
                 assert!((placement.eye[1] - 65.62).abs() < 1e-4, "{placement:?}");
                 assert!((placement.eye[2] - 2.0).abs() < 1e-9, "{placement:?}");
             }
+            // The type changes before the next view: the last one's distance stands.
+            game.apply_camera_type(CameraType::FirstPerson);
+            let placement = game.camera_placement().unwrap();
+            assert!((placement.distance - 4.0).abs() < 1e-4, "{placement:?}");
         });
     }
 }
