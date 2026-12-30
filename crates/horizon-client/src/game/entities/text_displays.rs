@@ -149,6 +149,9 @@ impl RemoteTextDisplay {
     pub(super) fn position(&self) -> glam::DVec3 {
         self.position
     }
+    pub(super) fn rotation(&self) -> [f32; 2] {
+        self.rotation
+    }
     fn progress(&self, partial: f32) -> f32 {
         if self.duration <= 0 {
             1.0
