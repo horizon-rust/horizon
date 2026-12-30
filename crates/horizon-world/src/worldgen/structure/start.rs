@@ -392,10 +392,13 @@ pub struct StructureRegistry {
 fn warn_unprovided(what: &str, name: &str, kind: &str, ty: &str) {
     static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let line = format!("{what} {name} won't generate: nothing provides its {kind} {ty}");
-    let mut warned = WARNED.lock().unwrap();
-    if !warned.contains(&line) {
+    // Record the warning and release the lock before a logger can re-enter or panic.
+    let first = WARNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(line.clone());
+    if first {
         log::warn!("Horizon: {line}");
-        warned.insert(line);
     }
 }
 impl StructureRegistry {
@@ -823,6 +826,12 @@ impl StructureRegistry {
             return selector.alternate(world_seed);
         }
         world_seed
+    }
+
+    /// With custom placement callbacks, the next cell cannot be asked
+    /// for until the previous one has been checked.
+    pub(in crate::worldgen) fn can_batch_spread(&self, set: &StructureSet) -> bool {
+        self.candidate_selectors.is_none() && set.avoid.is_none() && set.exclusion.is_none()
     }
 
     pub(in crate::worldgen) fn spread_candidates(
@@ -1300,6 +1309,12 @@ pub trait StartContext: JigsawContext {
     fn is_old_chunk(&self, _chunk: ChunkPos) -> bool {
         false
     }
+    /// See `OldWorld::prefetch_old_chunks`.
+    fn prefetch_old_chunks(&self, _chunks: &mut [ChunkPos]) {}
+    /// See `OldWorld::may_have_saved_start`.
+    fn may_have_saved_start(&self, _chunk: ChunkPos, _names: &[String]) -> bool {
+        true
+    }
     /// The starts that old chunk saved: see `OldWorld::saved_starts`.
     fn saved_starts(&self, _chunk: ChunkPos) -> Vec<crate::worldgen::blending::SavedStart> {
         Vec::new()
@@ -1363,7 +1378,7 @@ pub trait StartContext: JigsawContext {
 pub fn create_starts(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     possible_sets: &[usize],
     rings: &Rings,
@@ -1388,7 +1403,7 @@ pub fn create_starts(
 pub(crate) fn create_starts_with_saved(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     possible_sets: &[usize],
     rings: &Rings,
@@ -1525,7 +1540,7 @@ fn pick_structure(options: &[(usize, i32)], random: &mut impl RandomSource) -> O
 pub(crate) fn try_generate(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
@@ -1553,7 +1568,7 @@ pub(crate) fn try_generate(
 pub(crate) fn may_start(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
@@ -1579,7 +1594,7 @@ enum Generated {
 fn generate(
     registry: &StructureRegistry,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
@@ -2431,6 +2446,23 @@ mod tests {
                  nothing provides its placement type t:nowhere",
             ]
         );
+    }
+
+    #[test]
+    fn registry_builds_resume_after_a_logger_panics() {
+        let build = |name| registry(&[(name, json!({"type": "t:missing", "biomes": []}))], &[]);
+        crate::test_log::capture();
+        // Hold the capture buffer borrowed so the logger panics when it tries to append.
+        let first =
+            std::panic::catch_unwind(|| crate::test_log::with_records(|_| build("t:interrupted")));
+        assert!(first.is_err());
+
+        build("t:interrupted");
+        build("t:later");
+        crate::test_log::with_records(|records| {
+            assert_eq!(records.len(), 1);
+            assert!(records[0].1.contains("t:later"));
+        });
     }
 
     fn try_registry(placement: Value) -> Result<StructureRegistry, DecodeError> {

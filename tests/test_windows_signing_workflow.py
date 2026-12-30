@@ -1,5 +1,6 @@
 """windows-signing.yml: SignPath's rules for the run, who holds its token, and that it builds what launcher.yml does."""
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -84,10 +85,42 @@ class WindowsSigning(unittest.TestCase):
         self.assertEqual([step["uses"].split("@")[0] for step in holders],
                          ["SignPath/github-action-submit-signing-request"])
 
+    def test_the_package_zip_holds_the_launcher_at_its_root(self):
+        # Release ZIPs hold a bare horizon-launcher.exe (launcher.yml archives from inside dist/);
+        # archiving "./$EXE" from the root would store the nested signed/<arch>/ path instead.
+        step = next(step for step in self.workflow["jobs"]["package"]["steps"] if "ZIP" in step.get("name", ""))
+        script = step["run"]
+        self.assertRegex(
+            script,
+            r'\(cd "signed/\$\{\{ matrix\.pe_arch \}\}" && 7z a "[^"]*\$\{\{ matrix\.asset \}\}" horizon-launcher\.exe\)')
+        archive = next(line for line in script.splitlines() if "7z a" in line)
+        self.assertNotIn("$EXE", archive)
+        # The check must preserve paths (7z x), not flat-extract (7z e), which would mask a nested entry.
+        self.assertNotRegex(script, r"\b7z e\b")
+        self.assertRegex(script, r"\b7z x\b[^\n]*\$\{\{ matrix\.asset \}\}")
+        self.assertIn("cmp check/horizon-launcher.exe", script)
+
     def test_it_only_signs_with_the_test_certificate_by_hand(self):
         self.assertEqual(set(self.workflow.get("on", self.workflow.get(True))), {"workflow_dispatch"})
         request = next(step for step in self.workflow["jobs"]["sign"]["steps"] if step.get("id") == "signpath")
         self.assertEqual(request["with"]["signing-policy-slug"], "test-signing")
+
+    def test_package_compares_each_signed_launcher_to_its_build_before_running_it(self):
+        job = self.workflow["jobs"]["package"]
+        for leg in job["strategy"]["matrix"]["include"]:
+            ex = Expressions({"matrix": leg})
+            arch = leg["pe_arch"]
+            steps = [step for step in job["steps"] if ex.condition(step.get("if"))]
+            execute = next(i for i, step in enumerate(steps) if "check_windows_launcher.ps1" in step.get("run", ""))
+            before = steps[:execute]
+            compare = next(i for i, step in enumerate(before) if "--signed-from" in step.get("run", ""))
+            downloads = {ex.template(step["with"]["name"]): step["with"]["path"] for step in before[:compare]
+                         if step.get("uses", "").startswith("actions/download-artifact@")}
+            original = f'{downloads[f"unsigned-{arch}"]}/{arch}/horizon-launcher.exe'
+            signed = f'{downloads["windows-signed"]}/{arch}/horizon-launcher.exe'
+            self.assertEqual(ex.template(job["env"]["EXE"]), signed)
+            command = shlex.split(ex.template(before[compare]["run"]))
+            self.assertEqual(command, ["python", "tools/check_pe_arch.py", arch, "$EXE", "--signed-from", original])
 
 
 if __name__ == "__main__":
