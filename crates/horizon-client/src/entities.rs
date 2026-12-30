@@ -551,10 +551,11 @@ pub struct ItemStep {
     movement: Option<Vec3>,
     pub vertical_contact: Option<BlockPos>,
     /// `Entity.move` with physics: where it started, what it moved, and
-    /// whether the move was applied. `None` while idle or without physics,
-    /// where `checkFallDamage` does not run.
+    /// whether the move was applied. `None` while idle or without physics.
     pub fall_move: Option<(Vec3, Vec3, bool)>,
     prior_fall: f64,
+    /// The movement touched water before the final immersion sample.
+    touched_water: bool,
 }
 impl ItemStep {
     /// The landing position and accumulated fall distance, before block contact.
@@ -2364,9 +2365,9 @@ pub struct ArmorStand {
     pub stuck: Vec3,
     /// Last equipment seen by `collectEquipmentChanges`; not saved to NBT.
     pub enchantment_equipment: horizon_items::equipment::Equipment,
-    /// What its boots' Soul Speed adds to its `movement_efficiency` while it is active
+    /// What Soul Speed in each slot adds to its `movement_efficiency` while it is active there
     /// (`LivingEntity.activeLocationDependentEnchantments`); not saved to NBT.
-    pub soul_speed: Option<f64>,
+    pub soul_speed: [Option<f64>; 8],
     /// The live attribute map (`AttributeMap`), built when an item with
     /// attribute modifiers is worn or it is read.
     pub live: crate::living_attributes::LivingAttributes,
@@ -2865,7 +2866,7 @@ impl ArmorStand {
             enchantment_fall_distance: 0.0,
             stuck: Vec3::ZERO,
             enchantment_equipment: Default::default(),
-            soul_speed: None,
+            soul_speed: [None; 8],
             live: Default::default(),
             first_tick: true,
             support: Default::default(),
@@ -5042,6 +5043,7 @@ mod slime_bounce_tests {
                 landed: None,
                 prior_fall: item.fall_distance,
                 fall_move: None,
+                touched_water: false,
             },
             None,
             crate::test_resources::server_loop_context(),

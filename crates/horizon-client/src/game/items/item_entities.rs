@@ -367,6 +367,18 @@ impl Game<'_> {
             self.item_damage_event(at, None);
         }
     }
+    /// `Entity.doWaterSplashEffect` posts SPLASH once per entry. Only the
+    /// sound is played on the server, alongside the game event.
+    fn dropped_item_splash(
+        &mut self,
+        item: &ItemEntity,
+        splash: horizon_client::entities::ItemSplash,
+    ) {
+        self.apply_item_splash(splash);
+        if let horizon_client::entities::ItemSplash::Sound { at, .. } = splash {
+            self.post_non_living_move_event(item.id, Some(item), "minecraft:splash", at, None);
+        }
+    }
     /// Whether `id` was allocated by this game during the current entity pass, so it
     /// must wait until the next tick (`EntityTickList`).
     ///
@@ -610,13 +622,15 @@ impl Game<'_> {
             let before_landing = landed.map_or(entered.len(), |l| l.3);
             let mut entered = entered.into_iter();
             for splash in entered.by_ref().take(before_landing) {
-                self.apply_item_splash(splash);
+                self.dropped_item_splash(item, splash);
             }
             if let Some((fall, at, bounds, _)) = landed {
-                self.non_living_fall_on(item.id, at, bounds, item.support.supporting_block, fall);
+                let support = item.support.supporting_block;
+                self.non_living_fall_on(item.id, at, bounds, support, fall);
+                self.post_non_living_landing(item.id, at, support, Some(item));
             }
             for splash in entered {
-                self.apply_item_splash(splash);
+                self.dropped_item_splash(item, splash);
             }
             if discarded && item.health <= 0 {
                 // Step damage destroyed the moving item before its inside walk.
@@ -675,7 +689,6 @@ impl Game<'_> {
                 continue;
             }
             if merging && !no_physics {
-                self.item_landing_event(item);
                 self.entity_powder_snow_particles(
                     item.previous,
                     item.position,
@@ -836,6 +849,18 @@ impl Game<'_> {
             if merging && !removed[i] && item.age >= 6000 && item.position.y >= void {
                 let mut extra_life = 0;
                 self.native_item_expire(item.id, &item.stack, &mut extra_life);
+                let pos = [item.position.x, item.position.y, item.position.z];
+                if extra_life <= 0
+                    && mod_api::__private::listened(mod_api::HookId::ItemDespawnPre)
+                    && let Some(handle) = self.native_item_handle(item.id)
+                    && let Some(level) = self.level(self.dim.id())
+                {
+                    let mut canceled = false;
+                    self.native_item_despawn_pre(handle, level, pos, &item.stack, &mut canceled);
+                    if canceled {
+                        extra_life = 6000;
+                    }
+                }
                 if extra_life > 0 {
                     item.age = 6000 - extra_life.min(32766);
                     alive = true;
@@ -844,7 +869,7 @@ impl Game<'_> {
                         item.id,
                         &item.stack.item,
                         item.stack.count as i32,
-                        [item.position.x, item.position.y, item.position.z],
+                        pos,
                     );
                 }
             }
@@ -1953,6 +1978,9 @@ mod give_fake_item_tests;
 #[cfg(test)]
 #[path = "tests/item_cactus_damage_tests.rs"]
 mod item_cactus_damage_tests;
+#[cfg(test)]
+#[path = "tests/item_despawn_tests.rs"]
+mod item_despawn_tests;
 #[cfg(test)]
 #[path = "tests/item_rain_fire_tests.rs"]
 mod item_rain_fire_tests;
