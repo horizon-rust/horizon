@@ -951,7 +951,8 @@ impl Launcher {
         .max_w(px(600.))
         .child(body)
         .child(foot);
-        Some(crate::pad_nav::viewport_scope(
+        Some(crate::pad_nav::viewport_scope(crate::a11y::dialog(
+            "instance-dialog",
             div()
                 .id("instance-dialog")
                 .absolute()
@@ -969,7 +970,12 @@ impl Launcher {
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .occlude()
                 .child(card),
-        ))
+            if editing {
+                tr("Edit instance")
+            } else {
+                tr("New instance")
+            },
+        )))
     }
 
     /// The Play page's row for the selected instance: its folder, and changing, copying or
@@ -1043,10 +1049,6 @@ impl Launcher {
                 ),
             )
             .children(self.delete_button(&instance, cx));
-        #[cfg(target_os = "linux")]
-        let actions = div()
-            .child(actions)
-            .child(self.steam_shortcuts(&instance, cx));
         Some(index_row(
             n,
             tr("Instance"),
