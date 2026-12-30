@@ -2877,6 +2877,9 @@ impl Goal for BruteStrollHome {
 #[derive(Clone, Debug, Default)]
 struct BabyFollowAdult {
     adult: Option<u32>,
+    /// The block the current walk targets (the adult's, refreshed in `tick`
+    /// when it moves more than 2 blocks, as `MoveToTargetSink` does).
+    target_block: Option<[i32; 3]>,
 }
 /// `HoglinAi.ADULT_FOLLOW_RANGE = UniformInt.of(5, 16)` and
 /// `SPEED_MULTIPLIER_WHEN_FOLLOWING_ADULT`.
@@ -2927,18 +2930,35 @@ impl Goal for BabyFollowAdult {
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         if let Some((at, _)) = self.target(m, cx) {
             m.nav_move_to_entity(cx.w, at, ADULT_FOLLOW_MIN as i32 - 1, ADULT_FOLLOW_SPEED);
+            self.target_block = Some(WalkToLookTarget::block_of(Vec3::new(at[0], at[1], at[2])));
         }
     }
     fn stop(&mut self, m: &mut Mob, _cx: &mut Cx) {
         m.nav_stop();
         self.adult = None;
+        self.target_block = None;
     }
     fn every_tick(&self) -> bool {
         true
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if let Some(s) = self.adult.and_then(|a| cx.w.seen(a)) {
-            m.look_at([s.position.x, s.eye_y, s.position.z]);
+        let Some(s) = self.adult.and_then(|a| cx.w.seen(a)) else {
+            return;
+        };
+        let at = [s.position.x, s.position.y, s.position.z];
+        m.look_at([at[0], s.eye_y, at[2]]);
+        let block = WalkToLookTarget::block_of(s.position);
+        // `MoveToTargetSink` re-paths when the walk target moved more than
+        // 2 blocks (squared block distance > 4) from the one last followed.
+        if self.target_block.is_some_and(|from| {
+            from.into_iter()
+                .zip(block)
+                .map(|(a, b)| (f64::from(a) - f64::from(b)).powi(2))
+                .sum::<f64>()
+                > 4.0
+        }) && m.nav_move_to_entity(cx.w, at, ADULT_FOLLOW_MIN as i32 - 1, ADULT_FOLLOW_SPEED)
+        {
+            self.target_block = Some(block);
         }
     }
 }
@@ -7190,7 +7210,8 @@ mod hoglin_follow_tests {
     }
 
     /// `BabyFollowAdult.create(5..16, 0.6F)` in the idle activity: the baby
-    /// walks at 0.6 and stops once within 4 blocks of the adult.
+    /// walks at 0.6, refreshes the path when the adult moves more than 2
+    /// blocks (`MoveToTargetSink`) and stops once within 4 blocks of the adult.
     #[test]
     #[ignore = "daily"]
     fn a_baby_hoglin_follows_at_speed_0_6_and_stops_within_four_blocks() {
@@ -7204,10 +7225,24 @@ mod hoglin_follow_tests {
             assert_eq!(baby.ai.nav.speed_modifier, 0.6);
             assert!(baby.ai.nav.is_in_progress(), "walks towards the adult");
 
-            baby.position = Vec3::new(4.4, 64.0, 0.5);
-            assert!(follows(&mut baby, w), "4.1 blocks away: still follows");
-            baby.position = Vec3::new(4.5, 64.0, 0.5);
-            assert!(!follows(&mut baby, w), "within 4 blocks: stops");
+            // The adult moves 5 blocks sideways while the walk is active: the
+            // path is recomputed to its new block at the same speed.
+            let moved = hoglin(2, Vec3::new(8.5, 64.0, 5.5), 0);
+            let moved_others = [seen(&moved)];
+            let mut w2 = w.clone();
+            w2.others = &moved_others;
+            assert!(follows(&mut baby, &w2), "still follows the moved adult");
+            assert_eq!(baby.ai.nav.speed_modifier, 0.6);
+            assert_eq!(
+                baby.ai.nav.path.as_ref().map(|path| path.target),
+                Some([8, 64, 5]),
+                "the walk is recomputed to the adult's new block"
+            );
+
+            baby.position = Vec3::new(4.4, 64.0, 5.5);
+            assert!(follows(&mut baby, &w2), "4.1 blocks away: still follows");
+            baby.position = Vec3::new(4.5, 64.0, 5.5);
+            assert!(!follows(&mut baby, &w2), "within 4 blocks: stops");
         });
         assert!(ran, "vanilla data is missing");
     }
