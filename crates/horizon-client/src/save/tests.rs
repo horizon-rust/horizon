@@ -770,6 +770,57 @@ fn a_failed_replacement_puts_the_saved_file_back() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn forced_chunks_stay_readable_during_replacement() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(root.path().to_owned(), LevelShape::OVERWORLD);
+    let save = open();
+    let forced = HashSet::from([(1, 2)]);
+    save.save_chunk_tickets(&forced, &[]).unwrap();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            for x in 1..=500 {
+                save.save_chunk_tickets(&HashSet::from([(x, 2)]), &[])
+                    .unwrap();
+            }
+        });
+        let reader = open();
+        while !writer.is_finished() {
+            assert_eq!(reader.load_forced_chunks().len(), 1);
+        }
+        writer.join().unwrap();
+    });
+    assert_eq!(open().load_forced_chunks(), HashSet::from([(500, 2)]));
+    let path = saved_data_path(root.path(), "chunk_tickets");
+    fs::rename(path.with_extension("dat_old"), path).unwrap();
+    assert_eq!(open().load_forced_chunks(), HashSet::from([(499, 2)]));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reader_denying_delete_leaves_the_current_save_in_place() {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("data.dat");
+    let staged = path.with_extension("dat_new");
+    fs::write(&path, b"saved").unwrap();
+    fs::write(&staged, b"next").unwrap();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    assert!(put_in_place(&path, &staged, || true).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    drop(reader);
+    assert!(put_in_place(&path, &staged, || true).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"next");
+    assert_eq!(fs::read(path.with_extension("dat_old")).unwrap(), b"saved");
+}
+
 #[test]
 fn a_failed_mod_ticket_save_leaves_the_file_and_nothing_else() {
     use super::*;
