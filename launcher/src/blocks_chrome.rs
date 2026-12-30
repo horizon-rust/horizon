@@ -394,7 +394,7 @@ impl Launcher {
                                 .child(
                                     button("dismiss-launcher-update", "Dismiss", Kind::Ghost, &t)
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            self.self_update_hidden = true;
+                                            this.self_update_hidden = true;
                                             cx.notify();
                                         })),
                                 ),
@@ -473,6 +473,12 @@ impl Launcher {
                 .child(list)
                 .child(foot),
         )
+    }
+
+    /// Whether `event` is the press that just closed a menu from outside it (on the menu's
+    /// own button): the button then leaves the menu closed instead of opening it again.
+    pub(crate) fn closed_by_this_press(&mut self, event: &ClickEvent) -> bool {
+        closed_by_press(self.menu_closed_at.take(), event)
     }
 
     pub(crate) fn picker(&self, cx: &mut Context<Self>) -> Div {

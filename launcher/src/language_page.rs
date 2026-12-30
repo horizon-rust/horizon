@@ -78,7 +78,7 @@ impl Launcher {
         .with_priority(1)
     }
 
-    pub(super) fn language_row(&self, sx: &mut Context<Self>) -> Div {
+    pub(super) fn language_row(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let name = choice_name(self.settings.language);
         let picker = if t.glass {
@@ -135,7 +135,7 @@ impl Launcher {
                 .p(px(6.))
                 .bg(t.surface)
                 .flex()
-                .flex_rol()
+                .flex_col()
                 .occlude();
             for choice in std::iter::once(None).chain(Language::ALL.map(Some)) {
                 let chosen = choice == self.settings.language;

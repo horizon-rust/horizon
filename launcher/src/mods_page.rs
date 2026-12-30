@@ -9,6 +9,7 @@
 mod installed_cull;
 use super::line_edit::{self, Key, LineEdit};
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::browser::{
     self, horizon, installed, java, java_instance, Kind as PackKind, Project, Query, SourceId,
     Support,
@@ -2528,6 +2529,8 @@ impl Launcher {
                 this.mods.world_picker_open = !this.mods.world_picker_open;
                 cx.notify();
             }));
+        let trigger =
+            crate::a11y::disclosure("mods-world-picker", trigger, open).a11y_name(tr("World"));
         let mut picker = div()
             .id("mods-world-picker-wrap")
             .flex()

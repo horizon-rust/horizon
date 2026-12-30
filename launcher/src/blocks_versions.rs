@@ -1,5 +1,6 @@
 //! Quick play, joining a friend, and the blocky look's Versions page.
 use super::*;
+use crate::a11y::A11yName;
 
 impl Launcher {
     /// Join a friend: a code field and Join, which starts the game straight
@@ -486,6 +487,12 @@ impl Launcher {
                             ),
                         &t,
                     );
+                    let head = crate::a11y::disclosure(
+                        SharedString::from(format!("blocks-minecraft-{minecraft}")),
+                        head,
+                        open,
+                    )
+                    .a11y_name(trf("Minecraft {version}", &[("version", minecraft)]));
                     let banner = (*outdated && open).then(|| {
                         div()
                             .flex()
