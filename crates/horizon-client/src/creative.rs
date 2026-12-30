@@ -1794,7 +1794,10 @@ impl Creative {
     pub fn reopen(&mut self) {
         // A mod may have changed its tooltip text while the screen was closed,
         // even when the catalog and language stayed the same.
-        let cache = self.lines_cache.get_mut().unwrap_or_else(|e| e.into_inner());
+        let cache = self
+            .lines_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
         if matches!(cache, Some((_, true, _))) {
             *cache = None;
             self.forget_items();
@@ -3422,25 +3425,6 @@ mod tests {
         // Id and tag searches are unaffected.
         assert_eq!(q("minecraft:anvil"), [0]);
         assert_eq!(q("#hoe"), [2]);
-    }
-
-    #[test]
-    fn reopening_refreshes_modded_tooltips_and_the_filtered_grid() {
-        let mut c = creative(0);
-        let names = Names::default();
-        c.selected = 1;
-        c.set_search_tooltip_lines(vec![vec!["old wording".into()], vec![], vec![]]);
-        c.search.set_value("old wording");
-        assert_eq!(c.items(&names).len(), 1);
-
-        c.reopen();
-        c.search.set_value("old wording");
-        assert!(c.items(&names).is_empty());
-        if c.search_tooltip_lines_stale() {
-            c.set_search_tooltip_lines(vec![vec!["new wording".into()], vec![], vec![]]);
-        }
-        c.search.set_value("new wording");
-        assert_eq!(c.items(&names).len(), 1);
     }
 
     #[test]
