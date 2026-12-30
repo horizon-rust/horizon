@@ -2069,15 +2069,16 @@ type DeferredEntry = (i32, Vec<u8>, bool, Option<u64>);
 #[cfg(feature = "test-arrival-listener")]
 pub static TEST_LISTENER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// How many times [`arrival_time`] was taken for [`TEST_LISTENER`], so that a test can tell a
-/// packet was read before it sends the next one.
+/// The frames (wire id and body) [`arrival_time`] timed, so that a test can tell its own
+/// packet was read before it sends the next one. Every connection of the process adds here.
 #[cfg(feature = "test-arrival-listener")]
-pub static TEST_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static TEST_READS: std::sync::Mutex<Vec<(i32, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
 
 /// The time now on the clock `ClientPacket::received_nanos` reads (nanoseconds of this
 /// process's monotonic clock from an origin of its own), or None, reading no clock, while no
 /// mod listens to a play packet.
-fn arrival_time() -> Option<u64> {
+#[cfg_attr(not(feature = "test-arrival-listener"), allow(unused_variables))]
+fn arrival_time(id: i32, body: &[u8]) -> Option<u64> {
     use std::sync::LazyLock;
     static ORIGIN: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
     let heard = mod_api::__private::listened(mod_api::HookId::ClientPacket)
@@ -2091,7 +2092,10 @@ fn arrival_time() -> Option<u64> {
     });
     #[cfg(feature = "test-arrival-listener")]
     if time.is_some() {
-        TEST_READS.fetch_add(1, Ordering::Relaxed);
+        TEST_READS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((id, body.to_vec()));
     }
     time
 }
@@ -2268,7 +2272,7 @@ impl KeepAliveLookahead {
             }
             match read {
                 Ok((id, payload)) => {
-                    let arrived = arrival_time();
+                    let arrived = arrival_time(id, &payload);
                     if id == horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER {
                         self.bundle_open = !self.bundle_open;
                         self.push_back(id, payload, false, arrived);
@@ -2436,7 +2440,8 @@ fn receive_play(
                         return Err(err);
                     }
                     let (id, payload) = reader.recv().map_err(|e| connection_lost(e, lang))?;
-                    (id, payload, arrival_time())
+                    let arrived = arrival_time(id, &payload);
+                    (id, payload, arrived)
                 }
             };
             if id == EXPORT_FENCE && reader.is_memory() && payload.len() == size_of::<u64>() {

@@ -102,18 +102,24 @@ mod client_packet_tests {
                 };
                 // Read by the network thread long before the game asks for them. The chunk
                 // goes through the decoder, which may hold it over a frame.
-                let reads = || horizon_client::net::TEST_READS.load(Ordering::Relaxed);
-                // What the login sent is read first, so that only these move the count.
-                std::thread::sleep(Duration::from_millis(300));
+                // The frame is the wire id and then the body. The ping ids are this test's
+                // own, as other tests' connections add to the same record.
+                let was_read = |frame: &[u8]| {
+                    horizon_client::net::TEST_READS
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(_, body)| frame.len() <= body.len() + 2 && frame.ends_with(body))
+                };
                 for packet in [
-                    Clientbound::Ping(Ping { id: 1 }),
+                    Clientbound::Ping(Ping { id: 0x3192_9001 }),
                     chunk,
-                    Clientbound::Ping(Ping { id: 2 }),
+                    Clientbound::Ping(Ping { id: 0x3192_9002 }),
                 ] {
-                    let before = reads();
-                    writer.send(&packet.encode()).unwrap();
+                    let frame = packet.encode();
+                    writer.send(&frame).unwrap();
                     let deadline = Instant::now() + Duration::from_secs(10);
-                    while reads() == before {
+                    while !was_read(&frame) {
                         assert!(Instant::now() < deadline, "the packet was not read");
                         std::thread::yield_now();
                     }
