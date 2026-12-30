@@ -265,10 +265,15 @@ def worktree_source(path):
         if stat.S_ISLNK(mode):
             return os.readlink(source)
         if stat.S_ISREG(mode):
-            return source.read_text(encoding="utf-8")
+            return source.read_bytes().decode("utf-8")
     except (UnicodeDecodeError, OSError):
         pass
     return None
+
+
+def diff_lines(text):
+    """Git splits on LF only, including in a symlink's target name."""
+    return text.removesuffix("\n").split("\n") if text else []
 
 
 def line_counts(base, changed):
@@ -280,7 +285,7 @@ def line_counts(base, changed):
             counts[path] = (int(plus), int(minus))
     for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         if path in changed and (text := worktree_source(path)) is not None:
-            counts[path] = (len(text.splitlines()), 0)
+            counts[path] = (len(diff_lines(text)), 0)
     return counts
 
 
@@ -460,7 +465,7 @@ def skipped_in_branch(base, changed):
     for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         text = worktree_source(path) if path in changed else None
         if text:
-            lines = text.splitlines()
+            lines = diff_lines(text)
             diff += f"\ndiff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n"
             diff += "\n".join("+" + line for line in lines)
     return skipped_lines(diff, old_source, worktree_source)

@@ -123,7 +123,8 @@ class GitChangedPathsTests(unittest.TestCase):
         self.commit()
         try:
             (self.root / "alias.rs").symlink_to("source.rs")
-            (self.root / "dangling").symlink_to("missing")
+            # A Unicode line separator is part of the name, not an LF in Git's diff.
+            (self.root / "dangling").symlink_to("missing\u2028target")
         except OSError as error:
             self.skipTest(f"cannot create symlinks: {error}")
         changed = {"alias.rs", "dangling"}
