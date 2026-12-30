@@ -1473,7 +1473,7 @@ impl Game<'_> {
         let decisions = pending
             .into_iter()
             .map(|(id, added, text)| {
-                let stored = (&text)
+                let stored = text
                     .try_into_api()
                     .unwrap_or_else(|_| mod_api::Text::literal(text.plain()));
                 let mut display = mod_api::ChatDisplay::new();
