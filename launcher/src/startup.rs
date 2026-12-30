@@ -295,7 +295,7 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
             return FocusOutcome::Focused;
         }
     }
-    let escape = |value: String| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let escape = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
     let text = escape(tr("Horizon Launcher is already open."));
     let title = escape(tr("Horizon Launcher"));
     let ok = escape(tr("OK"));
@@ -589,12 +589,35 @@ fn registered_pid_is_live(pid: u32, generation: Option<&str>) -> bool {
     }
 }
 
+/// The validated pids registered when a wait began. A launcher that registers
+/// after that snapshot claimed its window at its own deadline during our wait:
+/// its window may not exist yet when we probe, so presence alone must count.
+fn validated_registry_pids(registry: &std::path::Path) -> std::collections::HashSet<u32> {
+    std::fs::read_to_string(registry)
+        .map(|text| {
+            text.lines()
+                .filter_map(registry_entry)
+                .filter(|(pid, generation)| registered_pid_is_live(*pid, generation.as_deref()))
+                .map(|(pid, _)| pid)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Whether any live registered launcher other than `except` (and this process)
 /// has a window or an unanswerable state, probing each in turn. Used before a
 /// deadline open: the lock holder may be windowless while a survivor opened
 /// by an earlier deadline launch is very much windowed, and a first-entry
-/// lookup would miss it (entries append in launch order, holder first).
-fn any_registered_window(registry: &std::path::Path, except: Option<u32>) -> bool {
+/// lookup would miss it (entries append in launch order, holder first). An
+/// entry registered after the wait began counts without a probe: that launch
+/// already passed its own deadline check and claimed the open, but its window
+/// appears only later, so two launches waiting past one lock holder's deadline
+/// would otherwise both open.
+fn any_registered_window(
+    registry: &std::path::Path,
+    except: Option<u32>,
+    seen_at_wait_start: &std::collections::HashSet<u32>,
+) -> bool {
     let ours = std::process::id();
     let Ok(text) = std::fs::read_to_string(registry) else {
         return false;
@@ -605,7 +628,8 @@ fn any_registered_window(registry: &std::path::Path, except: Option<u32>) -> boo
             pid != ours
                 && Some(pid) != except
                 && registered_pid_is_live(pid, generation.as_deref())
-                && focus_open_launcher(Some(pid)) != FocusOutcome::NoWindow
+                && (!seen_at_wait_start.contains(&pid)
+                    || focus_open_launcher(Some(pid)) != FocusOutcome::NoWindow)
         })
 }
 
@@ -742,6 +766,9 @@ fn run_launcher() {
         if let Some(code) = cli::run() {
             std::process::exit(code);
         }
+        // The gate below prints in the player's language, not the English default the
+        // desktop setup would otherwise select only after creating its window.
+        horizon_launcher::i18n::set(settings.language());
         // The multiple-windows choice, counted at this launch: the lock is taken either
         // way, so changing it in the open window applies to the next launch, which reads
         // the setting afresh. CLI commands ran above and are never gated. A restarted
@@ -767,6 +794,7 @@ fn run_launcher() {
             },
             SecondLaunch::FocusOpenWindow => {
                 drop(lock);
+                let seen_at_wait_start = validated_registry_pids(&registry_path);
                 let initial = focus_open_launcher(focus_pid);
                 match initial {
                     FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
@@ -890,7 +918,11 @@ fn run_launcher() {
                                             }
                                             FocusOutcome::NoWindow => {}
                                         }
-                                        if any_registered_window(&registry_path, None) {
+                                        if any_registered_window(
+                                            &registry_path,
+                                            None,
+                                            &seen_at_wait_start,
+                                        ) {
                                             eprintln!(
                                                 "{}",
                                                 tr("Horizon Launcher is already open.")
@@ -936,7 +968,11 @@ fn run_launcher() {
                                         }
                                         FocusOutcome::NoWindow => {}
                                     }
-                                    if any_registered_window(&registry_path, current) {
+                                    if any_registered_window(
+                                        &registry_path,
+                                        current,
+                                        &seen_at_wait_start,
+                                    ) {
                                         eprintln!("{}", tr("Horizon Launcher is already open."));
                                         std::process::exit(0);
                                     }
@@ -972,7 +1008,13 @@ fn run_launcher() {
                 // this launch as already-open.
                 drop(lock);
                 let mut tried = focus_pid;
-                let _ = focus_open_launcher(focus_pid);
+                match focus_open_launcher(focus_pid) {
+                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                        std::process::exit(0);
+                    }
+                    FocusOutcome::NoWindow | FocusOutcome::Unknown => {}
+                }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
                 let mut opened = false;
                 loop {
@@ -982,7 +1024,16 @@ fn run_launcher() {
                             if let Some(other) = other_live_launcher_pid(&registry_path) {
                                 if Some(other) != tried {
                                     tried = Some(other);
-                                    let _ = focus_open_launcher(Some(other));
+                                    match focus_open_launcher(Some(other)) {
+                                        FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                            eprintln!(
+                                                "{}",
+                                                tr("Horizon Launcher is already open.")
+                                            );
+                                            std::process::exit(0);
+                                        }
+                                        FocusOutcome::NoWindow | FocusOutcome::Unknown => {}
+                                    }
                                 }
                                 if std::time::Instant::now() >= deadline {
                                     eprintln!("{}", tr("Horizon Launcher is already open."));
@@ -997,7 +1048,13 @@ fn run_launcher() {
                         LauncherLock::AlreadyOpen(current) => {
                             if current != tried {
                                 tried = current;
-                                let _ = focus_open_launcher(current);
+                                match focus_open_launcher(current) {
+                                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                                        std::process::exit(0);
+                                    }
+                                    FocusOutcome::NoWindow | FocusOutcome::Unknown => {}
+                                }
                             }
                             if std::time::Instant::now() >= deadline {
                                 eprintln!("{}", tr("Horizon Launcher is already open."));
