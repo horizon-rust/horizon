@@ -163,7 +163,11 @@ impl Game<'_> {
         // The writer reports failures as it collects them. A retry can still replace the file.
         let _ = self.world_writes.flush();
         self.save_maps();
-        self.save_random_sequences()?;
+        // Keep saving the level and players if only this file failed. The
+        // dirty data is retried before we report the save as complete.
+        if let Err(error) = self.save_random_sequences() {
+            log::warn!("could not save random sequences, will retry: {error}");
+        }
         self.save_fight();
         self.save_wandering_trader();
         self.save_portal_arrivals(wait);
