@@ -35,7 +35,7 @@ pub(super) const SIDEBAR_OBJECTIVE: &str = "horizon native sidebar";
 /// personal one so the two calls never remove or recreate each other's.
 pub(super) const SENT_SIDEBAR_OBJECTIVE: &str = "horizon native sent sidebar";
 
-#[expect(dead_code, reason = "native mod API host helpers")]
+#[allow(dead_code)]
 impl Game<'_> {
     /// A system line in that player's chat, also inside a player's hook for
     /// the acting player; false when they aren't on.
