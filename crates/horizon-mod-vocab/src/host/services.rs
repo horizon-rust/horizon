@@ -241,6 +241,16 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// How far the chat is scrolled up, and whether a message came since. None outside a
+    /// logged-in client world. Sends nothing.
+    fn client_chat_scroll(&self) -> Option<ClientChatScroll> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_chat_scroll",
+            "client_chat_scroll",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
     /// The local player's fishing hook: its position and whether a fish is biting. What
     /// this client tracks; None outside a logged-in client world or when no hook is out.
     /// Sends nothing.

@@ -298,6 +298,8 @@ pub struct UiState {
     pub chat_draft: Option<ChatDraft>,
     /// `ChatScreen.isDraft`: the box opened with the draft and is unchanged since.
     pub chat_draft_shown: bool,
+    /// The mods that peek the chat (`set_chat_peek`); "" for a call outside a mod's.
+    pub chat_peek: std::collections::BTreeSet<&'static str>,
     /// When the chat screen opened (its input took the focus: the cursor blink).
     pub chat_opened: Option<std::time::Instant>,
     /// The chat screen is `InBedChatScreen`: the sleeper's, with a Leave Bed button.
@@ -1422,7 +1424,7 @@ impl Game<'_> {
             self.chat_line(text);
             return;
         };
-        let focused = self.screen == Screen::Chat;
+        let focused = self.chat_focused();
         let plain = self.remote.is_some().then(|| text.plain());
         if self.ui.chat.replace_keyed(
             &self.gui.atlas,
@@ -1447,7 +1449,7 @@ impl Game<'_> {
         let Some(owner) = mod_api::content::crash::current_native_mod() else {
             return 0;
         };
-        let focused = self.screen == Screen::Chat;
+        let focused = self.chat_focused();
         self.ui
             .chat
             .remove_keyed(&self.gui.atlas, owner, tag, focused)
@@ -1504,7 +1506,7 @@ impl Game<'_> {
         if !self.ui.chat.shows(source) {
             return;
         }
-        let focused = self.screen == Screen::Chat;
+        let focused = self.chat_focused();
         self.ui.chat.add(
             &self.gui.atlas,
             text,
@@ -1739,7 +1741,7 @@ impl Game<'_> {
                     Text::untrusted(message.as_str()),
                 ],
             );
-            let focused = self.screen == Screen::Chat;
+            let focused = self.chat_focused();
             self.ui.chat.add(
                 &self.gui.atlas,
                 line,
@@ -2026,9 +2028,46 @@ impl Game<'_> {
             screen.suggest_command(&m, &c, &next);
         }
     }
+    /// Whether a mod peeks the chat (`set_chat_peek`).
+    pub(super) fn chat_peeked(&self) -> bool {
+        self.ui
+            .chat_peek
+            .iter()
+            .any(|owner| owner.is_empty() || mod_api::__private::mod_enabled(owner))
+    }
+    /// The chat laid out as focused: its screen is open, or a mod peeks it.
+    pub(super) fn chat_focused(&self) -> bool {
+        self.screen == Screen::Chat || self.chat_peeked()
+    }
+    /// The chat's scroll, for a client mod's write.
+    pub(super) fn set_chat_scroll(&mut self, lines: u32) -> Result<(), mod_api::ChatViewError> {
+        if self.player.is_none() {
+            return Err(mod_api::ChatViewError::NotInWorld);
+        }
+        self.ui.chat.set_scroll(lines);
+        Ok(())
+    }
+    /// The calling mod's peek switch.
+    pub(super) fn set_chat_peek(&mut self, peek: bool) -> Result<(), mod_api::ChatViewError> {
+        if self.player.is_none() {
+            return Err(mod_api::ChatViewError::NotInWorld);
+        }
+        let owner = mod_api::content::crash::current_native_mod().unwrap_or("");
+        let was = self.chat_peeked();
+        if peek {
+            self.ui.chat_peek.insert(owner);
+        } else {
+            self.ui.chat_peek.remove(owner);
+        }
+        if was && !self.chat_focused() {
+            self.ui.chat.reset_scroll();
+        }
+        Ok(())
+    }
     /// Chat lines over the HUD (focused while the chat screen is open).
     pub(super) fn draw_chat(&mut self, batch: &mut HudBatch) {
         let focused = self.screen == Screen::Chat;
+        let peek = self.chat_peeked();
         let options = self.pvp_chat();
         // Through `pvp_chat()` (a mod point), so a replacement's timestamps/compact apply too.
         self.ui.chat.set_qol(
@@ -2073,7 +2112,7 @@ impl Game<'_> {
         let offset = [(x - home_x) as f32, (y - home_y) as f32];
         self.ui
             .chat
-            .draw_at(batch, &self.gui.atlas, now, focused, offset);
+            .draw_at(batch, &self.gui.atlas, now, focused || peek, offset);
     }
     /// `HoverEvent.EntityTooltipInfo.getTooltipLines`: the name when the
     /// event has one, the entity type and the UUID.
@@ -2871,7 +2910,7 @@ impl Game<'_> {
     }
 
     fn post_screenshot_chat(&mut self, message: Text) {
-        let focused = self.screen == Screen::Chat;
+        let focused = self.chat_focused();
         self.ui.chat.add(
             &self.gui.atlas,
             message,

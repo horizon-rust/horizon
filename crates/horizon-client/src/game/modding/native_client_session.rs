@@ -149,6 +149,16 @@ impl Game<'_> {
         self.native_session()?;
         Some(waypoints(&self.waypoints))
     }
+    /// How far the chat is scrolled. None outside a logged-in client world.
+    pub(super) fn native_client_chat_scroll(&self) -> Option<mod_api::ClientChatScroll> {
+        self.native_session()?;
+        let (lines, new_lines) = self.ui.chat.scroll_position();
+        Some(mod_api::ClientChatScroll::new(
+            u32::try_from(lines).unwrap_or(u32::MAX),
+            new_lines,
+        ))
+    }
+
     /// The local player's fishing hook: its position, whether a fish is biting, and whether
     /// it floats in open water. None when no hook is out or outside a logged-in client world.
     pub(super) fn native_client_fishing_hook(&self) -> Option<mod_api::ClientFishingHook> {
@@ -1482,6 +1492,59 @@ pub(super) mod tests {
             "a blank format draws no score"
         );
         assert_eq!(read.lines[0].value, 100);
+    }
+
+    /// The chat's scroll and a mod's peek at it, as a client mod reaches them.
+    #[test]
+    #[ignore = "daily"]
+    fn chat_scroll_and_peek_reads_and_writes() {
+        use mod_api::prelude::ServicesClientHost as _;
+        use mod_api::{ChatViewError, prelude::NetworkClientHost};
+
+        with_client_game(|game| {
+            assert_eq!(game.client_session().client_chat_scroll(), None);
+            assert_eq!(
+                NetworkClientHost::set_chat_peek(game, true),
+                Err(ChatViewError::NotInWorld)
+            );
+            let _server = logged_client(game);
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::ZERO,
+                )
+                .unwrap(),
+            );
+            game.screen = Screen::Playing;
+            for n in 0..40 {
+                game.chat_line(horizon_client::text::Text::literal(format!("line {n}")));
+            }
+            let scroll = |game: &Game<'_>| {
+                let read = game.ui.chat.scroll_position();
+                (read.0, read.1)
+            };
+            assert_eq!(NetworkClientHost::set_chat_scroll(game, 5), Ok(()));
+            let read = game.client_session().client_chat_scroll().unwrap();
+            assert_eq!((read.lines, read.new_lines), (5, false));
+            // Past the oldest page it stops there.
+            assert_eq!(NetworkClientHost::set_chat_scroll(game, u32::MAX), Ok(()));
+            assert_eq!(scroll(game).0, 40 - game.ui.chat.lines_per_page(true));
+            assert_eq!(NetworkClientHost::set_chat_scroll(game, 5), Ok(()));
+
+            assert!(!game.chat_focused());
+            assert_eq!(NetworkClientHost::set_chat_peek(game, true), Ok(()));
+            assert!(game.chat_focused());
+            // A line arriving while peeked keeps the reader's place.
+            game.chat_line(horizon_client::text::Text::literal("new"));
+            assert_eq!(scroll(game), (6, true));
+            assert_eq!(NetworkClientHost::set_chat_peek(game, false), Ok(()));
+            assert!(!game.chat_focused());
+            assert_eq!(scroll(game), (0, false));
+
+            assert_eq!(NetworkClientHost::set_chat_peek(game, true), Ok(()));
+            game.leave_server(None).unwrap();
+            assert!(!game.chat_focused(), "leaving the world ends the peek");
+        });
     }
 
     /// The fishing hook a client reads is the local player's own, and its bite follows

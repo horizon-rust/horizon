@@ -26,7 +26,7 @@ impl Game<'_> {
             return false;
         }
         let text = content.plain();
-        let focused = self.screen == Screen::Chat;
+        let focused = self.chat_focused();
         if source == horizon_client::chat::ChatSource::Player {
             self.ui.chat.add_signed(
                 &self.gui.atlas,

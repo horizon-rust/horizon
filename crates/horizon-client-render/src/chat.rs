@@ -1038,6 +1038,16 @@ impl Chat {
         self.scroll = 0;
         self.new_since_scroll = false;
     }
+    /// The lines scrolled up from the newest, and whether a message came since.
+    pub fn scroll_position(&self) -> (usize, bool) {
+        (self.scroll, self.new_since_scroll)
+    }
+    /// Scrolls to `lines` above the newest, within the focused chat's pages.
+    pub fn set_scroll(&mut self, lines: u32) {
+        let target = i32::try_from(lines).unwrap_or(i32::MAX);
+        let current = i32::try_from(self.scroll).unwrap_or(i32::MAX);
+        self.scroll_by(target.saturating_sub(current), true);
+    }
     pub fn scroll_by(&mut self, dir: i32, focused: bool) {
         self.scroll_by_len(dir, self.lines.len(), focused);
     }
