@@ -2234,6 +2234,11 @@
   "The other {count} will be tried.": "The other {count} will be tried.",
   "1 native mod will be tried.": "1 native mod will be tried.",
   "{count} native mods will be tried.": "{count} native mods will be tried.",
+  "Add a button": "Add a button",
+  "Button layout": "Button layout",
+  "Could not save the touch controls: {error}": "Could not save the touch controls: {error}",
+  "How you play": "How you play",
+  "Reset touch controls": "Reset touch controls",
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "Reports are being sent right now, so nothing was deleted. Try again in a moment.",
   "Nothing was deleted, as the uploads could not be paused: {error}": "Nothing was deleted, as the uploads could not be paused: {error}"
 }

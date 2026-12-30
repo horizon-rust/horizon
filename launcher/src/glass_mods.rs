@@ -106,9 +106,13 @@ impl Launcher {
                 .flex_col()
                 .items_start()
                 .gap(px(16.))
-                .pt(px(40. - crate::glass::CONTENT_INSET))
-                .mb(px(28.))
-                .child(head.w_full().min_w_0())
+                // A phone's top bar names the page.
+                .when(self.narrow(), |d| d.pt(px(4.)).mb(px(12.)))
+                .when(!self.narrow(), |d| {
+                    d.pt(px(40. - crate::glass::CONTENT_INSET))
+                        .mb(px(28.))
+                        .child(head.w_full().min_w_0())
+                })
                 .child(crate::pad_nav::viewport_scope(
                     tabs.id("mods-kind-tabs")
                         .w_full()
@@ -119,7 +123,9 @@ impl Launcher {
 
         // A project's own page replaces the two cards, as before.
         if let Some(project) = self.mods_project_page(cx) {
-            return div().flex().flex_col().child(header).child(
+            // On a phone the top bar leads back, and the kinds wait there.
+            let header = (!self.narrow()).then_some(header);
+            return div().flex().flex_col().children(header).child(
                 crate::glass::plate(radius::PANEL)
                     .p(px(20.))
                     .children(self.mods_busy_plate())
@@ -138,9 +144,12 @@ impl Launcher {
                     d.child(self.mods_compatibility_toggle(cx))
                 })
         });
+        // On a phone the order and the rest wait behind the filters' button.
+        let narrow = self.narrow();
+        let unfolded = narrow && self.mods.browse.show_filters;
         let search = div()
             .flex()
-            .flex_wrap()
+            .when(!narrow, |d| d.flex_wrap())
             .items_center()
             .gap(px(8.))
             .child(
@@ -149,10 +158,10 @@ impl Launcher {
                     .flex_col()
                     .w_full()
                     .flex_1()
-                    .min_w(px(220.))
+                    .min_w(px(if narrow { 160. } else { 220. }))
                     .child(self.mods_field(cx)),
             )
-            .when(self.mods.can_filter_build(), |d| {
+            .when(self.mods.can_filter_build() && !narrow, |d| {
                 d.child(self.mods_compatibility_toggle(cx))
             })
             .child(
@@ -160,7 +169,7 @@ impl Launcher {
                     .flex()
                     .flex_none()
                     .gap(px(8.))
-                    .child(self.glass_mods_sort(cx))
+                    .children((!narrow).then(|| self.glass_mods_sort(cx)))
                     .child(self.mods_filters_trigger(cx)),
             );
         let toolbar = div()
@@ -171,7 +180,18 @@ impl Launcher {
             .pt(px(4.))
             .pb(px(12.))
             .child(search)
-            .children(source_controls)
+            .children(source_controls.filter(|_| !narrow || unfolded))
+            .children(unfolded.then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(self.glass_mods_sort(cx))
+                    .when(self.mods.can_filter_build(), |d| {
+                        d.child(self.mods_compatibility_toggle(cx))
+                    })
+            }))
             .children(self.mods_filters_body(cx))
             .children(self.mods_target_line(cx))
             .children(self.mods_left_out_note());
@@ -184,7 +204,12 @@ impl Launcher {
             .child(toolbar)
             .child(self.glass_mods_list(cx));
         // The card stays in view as the list scrolls (`lg:sticky lg:top-0`, `sticky.rs`).
-        let detail = self.glass_mod_detail(&instance, cx).map(|d| {
+        let detail = if self.narrow() {
+            None
+        } else {
+            self.glass_mod_detail(&instance, cx)
+        };
+        let detail = detail.map(|d| {
             let down = self.mods_sticky.offset(&self.content_scroll.handle);
             d.flex_none()
                 .when(wide, |d| d.w(px(DETAIL)).top(px(down)))
@@ -400,7 +425,12 @@ impl Launcher {
                 .child(line);
             return self.glass_mods_pagination(div().flex().flex_col().child(line), cx);
         }
-        let picked = self.mods.picked_project().map(|p| p.id);
+        // A phone shows the picked one on a page of its own.
+        let picked = self
+            .mods
+            .picked_project()
+            .filter(|_| !self.narrow())
+            .map(|p| p.id);
         // Registry pages add up behind More: only the rows near the view are built (`cull`).
         let (rows, scroll) = (
             self.mods.results_list.clone(),
@@ -456,7 +486,11 @@ impl Launcher {
                 } else if busy {
                     tr("Installing…")
                 } else if p.kind == PackKind::Modpack {
-                    tr("Import as an instance")
+                    tr(if self.narrow() {
+                        "Import"
+                    } else {
+                        "Import as an instance"
+                    })
                 } else {
                     tr("Install")
                 };
@@ -483,6 +517,10 @@ impl Launcher {
                     .child(m.fit_label(&p).unwrap_or_default())
                     .into_any_element()
             };
+            // On a phone the name needs the room: how it runs is on its own page.
+            let narrow = self.narrow();
+            let acts = installed || busy || checking || m.support(&p).installable();
+            let whole = p.clone();
             // The registry's rows end with downloads, the others' with how they run (`compat`).
             let right = if p.source == SourceId::Horizon {
                 ui::text(13., FontWeight::NORMAL, 0.5)
@@ -503,8 +541,8 @@ impl Launcher {
                     .child(tr(support.label()))
             };
             let mut summary_line = match &p.built_for {
-                Some(target) => format!("{target} · {}", p.summary),
-                None => p.summary.clone(),
+                Some(target) if !narrow => format!("{target} · {}", p.summary),
+                _ => p.summary.clone(),
             };
             if p.source == SourceId::Horizon {
                 let n = browser::horizon::companion_count(&p.id);
@@ -542,12 +580,14 @@ impl Launcher {
                                     .truncate()
                                     .child(p.title.clone()),
                             )
-                            .child(ui::text(13., FontWeight::NORMAL, 0.5).truncate().child(
-                                match p.kind {
-                                    PackKind::Mod | PackKind::Shader => p.author.clone(),
-                                    _ => tr(kind_name(p.kind)).to_string(),
-                                },
-                            )),
+                            .children((!narrow).then(|| {
+                                ui::text(13., FontWeight::NORMAL, 0.5).truncate().child(
+                                    match p.kind {
+                                        PackKind::Mod | PackKind::Shader => p.author.clone(),
+                                        _ => tr(kind_name(p.kind)).to_string(),
+                                    },
+                                )
+                            })),
                     )
                     .child(
                         ui::text(13., FontWeight::NORMAL, 0.6)
@@ -555,9 +595,14 @@ impl Launcher {
                             .child(summary_line),
                     ),
             )
-            .child(right.flex_none())
-            .child(action)
+            .children((!narrow).then(|| right.flex_none()))
+            .children((!narrow || acts).then_some(action))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if narrow {
+                    // The card beside the list would be far under it.
+                    this.mods_open(whole.clone());
+                    this.content_scroll.handle.set_offset(Default::default());
+                }
                 this.mods.picked = Some(id.clone());
                 this.mods.confirm_remove = None;
                 cx.notify();

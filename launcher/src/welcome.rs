@@ -128,6 +128,7 @@ impl Launcher {
             .px(px(16.))
             .py(px(8.))
             .child(ping);
+        let narrow = self.narrow();
         let foot = div()
             .flex()
             .flex_none()
@@ -152,10 +153,10 @@ impl Launcher {
                             )],
                         ))
                     }))
-                    .child(
+                    .children((!narrow).then(|| {
                         ui::text(12., FontWeight::NORMAL, ink::BODY)
-                            .child(tr("Fewer effects turns off glow, gradients and shine.")),
-                    ),
+                            .child(tr("Fewer effects turns off glow, gradients and shine."))
+                    })),
             )
             .child(
                 button("welcome-calm", "Fewer effects", Kind::Secondary, &t)
@@ -181,9 +182,8 @@ impl Launcher {
             .flex()
             .flex_col()
             .w_full()
-            .max_w(px(820.))
             .h_full()
-            .max_h(px(700.))
+            .when(!narrow, |d| d.max_w(px(820.)).max_h(px(700.)))
             .child(head)
             .child(body)
             .child(ping)
@@ -197,7 +197,8 @@ impl Launcher {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(24.))
+            .when(narrow, |d| d.pt(px(28.)))
+            .when(!narrow, |d| d.p(px(24.)))
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             // The same frosted dimming as the Settings dialog's.
