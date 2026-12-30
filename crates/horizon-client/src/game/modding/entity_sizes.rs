@@ -484,7 +484,7 @@ impl Game<'_> {
 
     /// Standing vanilla dimensions `[width, height, eye_height]` of `kind` from
     /// `entity-types.json` (falling back to loaded mob types or avatar dimensions).
-    fn client_type_vanilla_dims(&self, kind: &str) -> Option<[f32; 3]> {
+    pub(super) fn type_vanilla_dims(&self, kind: &str) -> Option<[f32; 3]> {
         if let Some(dims) =
             super::entity_type_rows::entity_type_rows(&self.options.resources).dimensions(kind)
         {
@@ -510,7 +510,7 @@ impl Game<'_> {
         if let Some(c) = self.potions.clouds.iter().find(|c| c.id == id) {
             return Some(cloud_vanilla_dims(c.radius));
         }
-        self.client_type_vanilla_dims(kind)
+        self.type_vanilla_dims(kind)
     }
 
     /// `Entity` constructor's `EntityEvent.Size` before `entity_constructing` on a client
@@ -524,7 +524,7 @@ impl Game<'_> {
             return None;
         }
         let id = u32::try_from(id).ok()?;
-        let vanilla = self.client_type_vanilla_dims(kind)?;
+        let vanilla = self.type_vanilla_dims(kind)?;
         self.ask_entity_size(id, Pose::Standing, vanilla, None)
     }
 
