@@ -73,10 +73,6 @@ fn layer_names() {
     ] {
         assert_eq!(layer_key(name), key, "{name}");
     }
-    assert_eq!(
-        baby_names("sheep_wool").collect::<Vec<_>>(),
-        ["sheep_baby_wool", "sheep_wool_baby"]
-    );
     // An armour model reshapes the per-slot layers; the babies' have their own.
     assert_eq!(
         layer_keys("zombie_outer_armor"),
@@ -560,6 +556,12 @@ fn layer_files_reshape_their_layer_with_the_models_part_names() {
             "body",
             "waist",
         ),
+        (
+            "zombie_leggings_baby",
+            "zombie_baby#leggings",
+            "body",
+            "waist",
+        ),
         ("warden_tendrils", "warden#tendrils", "body", "bone"),
         ("breeze_eyes", "breeze#eyes", "head", "head"),
         ("sulfur_cube_inner", "sulfur_cube#inner", "cube", "cube"),
@@ -577,8 +579,9 @@ fn a_chick_keeps_animation_lines_from_a_missing_head_entry() {
     // EMFModelHandler collects every entry's animation lines, even though
     // BabyChickenModel has no separate head, bill or chin to attach to.
     let file = r#"{"models":[
-        {"part":"head", "animations":[{"var.size":"0.5"}]},
-        {"part":"body", "animations":[{"body.sy":"var.size", "left_leg.ty":"24 * var.size"}]}
+        {"part":"head", "animations":[{"var.seed":"1"}]},
+        {"part":"body", "animations":[{"body.sy":"var.size", "left_leg.ty":"24 * var.size"}]},
+        {"part":"head", "animations":[{"var.size":"var.seed * 0.5"}]}
     ]}"#;
     let tree = empty_part(
         "root",
@@ -633,6 +636,69 @@ fn a_baby_with_its_own_file_takes_it_not_the_adults() {
     let models = models("baby", &files, &["zombie#main", "zombie_baby#main"], &tree);
     assert_eq!(attached(&models, "zombie#main", "head"), Some(false));
     assert_eq!(attached(&models, "zombie_baby#main", "head"), Some(true));
+}
+
+#[test]
+fn a_generic_helmet_overrides_legacy_armor_but_yields_to_a_mobs_own_helmet() {
+    let helmet = r#"{"texture":"textures/entity/test.png","models":[
+        {"part":"head","animations":[{"head.tx":"3"}]}
+    ]}"#;
+    let legacy = jem("head", false);
+    let files = [
+        ("optifine/cem/helmet.jem", helmet),
+        ("optifine/cem/zombie_outer_armor.jem", legacy.as_str()),
+        ("optifine/cem/husk_helmet.jem", legacy.as_str()),
+    ];
+    let tree = plane("root", vec![plane("head", vec![])]);
+    let models = models("helmet", &files, &["zombie#helmet", "husk#helmet"], &tree);
+    let layer = models.layer("zombie#helmet").unwrap();
+    assert_eq!(layer.texture.as_deref(), Some("entity/test"));
+    let mut poses = super::super::anim::Poses::new(&layer.model);
+    layer
+        .animation
+        .as_ref()
+        .unwrap()
+        .run_with(1, 1, |_| {}, &mut poses);
+    assert_eq!(poses.get("head")[0], 3.0);
+    assert_eq!(attached(&models, "husk#helmet", "head"), Some(false));
+    assert!(models.layer("husk#helmet").unwrap().animation.is_none());
+}
+
+#[test]
+fn baby_climates_pick_their_own_file_then_the_shared_baby_file() {
+    let shared = jem("body", false);
+    let cold = jem("body", true);
+    let files = [
+        ("optifine/cem/chicken_baby.jem", shared.as_str()),
+        ("optifine/cem/cold_chicken_baby.jem", cold.as_str()),
+        ("optifine/cem/cow_baby.jem", shared.as_str()),
+    ];
+    let tree = empty_part("root", vec![plane("body", vec![])]);
+    let keys = [
+        "chicken_baby#main",
+        "warm_cow_baby#main",
+        "cold_cow_baby#main",
+    ];
+    let models = models("climates", &files, &keys, &tree);
+    let kind = mob_kind(
+        "minecraft:chicken",
+        Species::Chicken,
+        super::super::Anim::Chicken,
+        "",
+        &keys[..1],
+        &tree,
+    );
+    let mut chick = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.);
+    chick.extra.age = -1;
+    for (variant, expected) in [(2, 1), (1, 0), (0, 0)] {
+        chick.extra.variant = variant;
+        let (key, _) = super::super::render::body(&chick);
+        let layer = models.layer_of(&key, &chick).unwrap();
+        assert_eq!(get(&layer.model, "body").polygons.len(), expected);
+    }
+    for key in &keys[1..] {
+        assert_eq!(attached(&models, key, "body"), Some(false));
+    }
 }
 
 #[test]
@@ -1299,9 +1365,8 @@ fn armour_cracks_keep_their_texture() {
     );
 }
 
-/// Every layer of [`LAYERS`] and [`FALLBACKS`] is in Horizon's own models, every baby layer
-/// there is one a baby model name maps to, and so are the parts a sample of part names is
-/// renamed to.
+/// Every layer of [`LAYERS`] and [`FALLBACKS`] is in Horizon's own models, along with every
+/// baby layer and a sample of renamed parts.
 #[test]
 #[ignore = "daily"]
 fn names_reach_horizons_models() {
@@ -1325,34 +1390,18 @@ fn names_reach_horizons_models() {
             missing.push(format!("{name}: no layer {key}"));
         }
     }
-    // `sheep_baby#wool` is `sheep_baby_wool`'s: the baby name of a name of `sheep#wool`.
-    for key in vanilla.keys() {
-        let Some((model, layer)) = key.split_once('#') else {
+    // Check all baby layers, including per-slot armour, by their CEM filenames.
+    for &key in vanilla.keys() {
+        let Some((model, layer)) = key.split_once("_baby#") else {
             continue;
         };
-        // Humanoid equipment slots use a model-specific suffix.
-        if matches!(layer, "helmet" | "chestplate" | "leggings" | "boots") {
-            continue;
-        }
-        let Some(adult) = model.strip_suffix("_baby") else {
-            continue;
+        let name = match (model, layer) {
+            ("undead_horse_armor", "main") => "zombie_horse_baby_armor".to_owned(),
+            (_, "main") => format!("{model}_baby"),
+            _ => format!("{model}_baby_{layer}"),
         };
-        let adult_key = format!("{adult}#{layer}");
-        let armour = [
-            format!("{adult}_outer_armor"),
-            format!("{adult}_inner_armor"),
-        ];
-        let reached = LAYERS
-            .iter()
-            .map(|(name, _)| *name)
-            .chain([adult])
-            .chain(armour.iter().map(String::as_str))
-            .chain(FALLBACKS.iter().map(|(name, _)| *name))
-            .filter(|name| layer_keys(name).iter().any(|k| k == &adult_key))
-            .flat_map(baby_names)
-            .any(|baby| layer_keys(&baby).iter().any(|k| k.as_str() == *key));
-        if !reached {
-            missing.push(format!("{key}: no baby model name maps to it"));
+        if layer_key(&name) != key {
+            missing.push(format!("{key}: not reached by {name}"));
         }
     }
     // A sample of the renamed parts.

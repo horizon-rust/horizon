@@ -3022,7 +3022,10 @@ pub fn drawn_textures_picking(
     let cem_key = cem_key(&model_key);
     let mut names = Vec::new();
     let custom_body = (!cem.is_empty())
-        .then(|| cem.layer_picked(cem_key, pick(cem_key)))
+        .then(|| {
+            let key = cem.climate_key(cem_key, m);
+            cem.layer_picked(key, pick(key))
+        })
         .flatten();
     push(&mut names, custom_body, texture.into_owned());
     let mut all_layers = layers(m, m.age as f32, worn);
