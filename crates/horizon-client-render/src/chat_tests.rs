@@ -2277,6 +2277,31 @@ fn a_late_reply_does_not_change_an_accepted_completion() {
 /// Mods' say over how retained messages show (`Chat::decide`): hidden, counted, replaced and
 /// tinted lines, asked once per message, with the stored history untouched.
 #[test]
+fn a_display_decision_leaves_a_scrolled_reader_on_the_same_line() {
+    let font = font();
+    let mut chat = Chat::default();
+    let add = |chat: &mut Chat, i: usize, focused: bool| {
+        let text = Text::literal(&i.to_string());
+        chat.add_message(&font, text, None, ChatSource::Server, 0, focused);
+    };
+    for i in 0..40 {
+        add(&mut chat, i, false);
+    }
+    chat.scroll_by(5, true);
+    let line = stored(&chat)[chat.scroll].clone();
+    add(&mut chat, 40, true);
+    let id = chat.undecided().last().unwrap().0;
+    let hidden = MessageDisplay {
+        hidden: true,
+        ..MessageDisplay::default()
+    };
+    chat.decide(&font, vec![(id, hidden)], true);
+    assert_eq!(stored(&chat)[chat.scroll], line);
+    chat.forget_displays(&font, true);
+    assert_eq!(stored(&chat)[chat.scroll], line);
+}
+
+#[test]
 fn a_decided_display_changes_the_lines_and_not_the_history() {
     let font = font();
     let mut chat = Chat::default();

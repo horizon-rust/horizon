@@ -997,8 +997,7 @@ impl Chat {
         }
         self.undecided = self.messages.iter().any(|m| !m.decided);
         if changed {
-            self.rewrap(font);
-            self.scroll_by(0, focused);
+            self.rewrap_in_place(font, focused);
         }
     }
     /// Shows every message as stored again (no mod decides any more).
@@ -1011,7 +1010,31 @@ impl Chat {
             m.decided = false;
         }
         self.undecided = true;
+        self.rewrap_in_place(font, focused);
+    }
+    /// [`Self::rewrap`] for lines that come and go under a scrolled reader, who stays at
+    /// the line they were reading.
+    fn rewrap_in_place(&mut self, font: &crate::font::Font, focused: bool) {
+        // The message of the reader's lowest line, and how far into it that line is.
+        let mut below = 0;
+        let anchor = self.messages.iter().find_map(|m| {
+            let offset = self.scroll.checked_sub(below)?;
+            below += m.wrapped;
+            (offset < m.wrapped).then_some((m.id, offset))
+        });
         self.rewrap(font);
+        if let Some((id, offset)) = anchor
+            && self.scroll > 0
+        {
+            let mut below = 0;
+            for m in &self.messages {
+                if m.id == id {
+                    self.scroll = below + offset.min(m.wrapped.saturating_sub(1));
+                    break;
+                }
+                below += m.wrapped;
+            }
+        }
         self.scroll_by(0, focused);
     }
     /// `ChatComponent.setVisibleMessageFilter`: the Chat option changed;
