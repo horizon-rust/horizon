@@ -75,7 +75,7 @@ pub struct SectionLists<'a> {
 
 impl<'a> SectionLists<'a> {
     /// `Renderer::draw_sections_from`.
-    pub(super) fn draw(
+    pub(crate) fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         indirect: &wgpu::Buffer,
@@ -89,7 +89,7 @@ impl<'a> SectionLists<'a> {
     /// `draw`, calling `paged` with each run's arena page before drawing it: a shader pack's
     /// flat program binds that page's vertices for reading there, as it does before each of
     /// `flat::Flat::draw_with`'s calls.
-    pub(super) fn draw_paged(
+    pub(crate) fn draw_paged(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         indirect: &wgpu::Buffer,
@@ -157,7 +157,7 @@ impl<'a> SectionLists<'a> {
         }
     }
     /// `flat_vertices` of these arenas.
-    pub(super) fn flat_vertices(&self) -> impl Fn(u32) -> wgpu::BufferSlice<'a> + Copy {
+    pub(crate) fn flat_vertices(&self) -> impl Fn(u32) -> wgpu::BufferSlice<'a> + Copy {
         flat_vertices(self.arena, self.translucent_arena)
     }
 }

@@ -2408,6 +2408,11 @@ impl Renderer {
                     },
                 );
             }
+            let world_depth = match &scaled {
+                Some((_, depth)) => depth,
+                None => self.depth.as_ref().expect(WINDOW_DEPTH),
+            };
+            let world_size = world_depth.texture().size();
             if (culling || translucent_phase2)
                 && !cull.upload(
                     &self.device,
@@ -2416,6 +2421,7 @@ impl Renderer {
                     &self.phase2_draws,
                     &self.instances,
                     &self.globals,
+                    [world_size.width, world_size.height],
                 )
             {
                 return self.abandon_frame(frame_targets::Abandoned::grown(

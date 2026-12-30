@@ -809,6 +809,7 @@ mod rt;
 mod screenshot;
 pub use screenshot::{PendingScreenshot, ScreenshotSave};
 mod screenshot_readback;
+mod setup;
 mod shadow_lists;
 #[doc(hidden)]
 pub mod stars;
@@ -854,13 +855,14 @@ use section_gpu::*;
 use sprite_textures::*;
 use surface_lifecycle::*;
 
-pub(crate) use frame_data::fog_uniform;
 pub use frame_data::{
-    BorderDraw, CelestialVisibility, Frame, ScreenshotRequest, SolidPipeline, shader_game_time,
+    BorderDraw, CelestialVisibility, ScreenshotRequest, SolidPipeline, shader_game_time,
 };
 pub(crate) use present::{copy_frame, square_downscale};
 pub(crate) use section_gpu::collect_animated_layers;
 pub use section_gpu::{SectionColumns, SectionKey, SectionLists, block_entity_in_view};
+#[allow(unused_imports)]
+pub(crate) use sprite_textures::SPRITE_SPLIT;
 pub(in crate::gfx) use sprite_textures::terrain_group;
 pub use sprite_textures::{Gpu, PreparedTextures, expect_adapter};
 pub(crate) use sprite_textures::{
@@ -868,6 +870,300 @@ pub(crate) use sprite_textures::{
     bound_sprite_arrays, sprite_arrays_for, sprite_split,
 };
 pub use world_warp::WorldWarp;
+
+/// `LevelRenderer.addSkyPass`: fluids and camera effects block the sky pass.
+/// The fog colour and distances of the renderer's `Globals` (`fog_color`; `fog`: the
+/// environment's start and end, the render distance's start and end): what terrain.wgsl's
+/// `apply_fog` mixes, and what a shader pack that fogs its stages itself reads
+/// (`Frame.fog_environment`, `fog_render`).
+pub(crate) fn fog_uniform(frame: &Frame) -> ([f32; 4], [f32; 4]) {
+    if let Some(f) = frame.fog {
+        (
+            f.color,
+            [
+                f.environmental_start,
+                f.environmental_end,
+                f.render_distance_start,
+                f.render_distance_end,
+            ],
+        )
+    } else if frame.underwater {
+        (
+            [
+                frame.water_fog[0],
+                frame.water_fog[1],
+                frame.water_fog[2],
+                1.0,
+            ],
+            [-8.0, 96.0, -8.0, 96.0],
+        )
+    } else {
+        let d = frame.distance;
+        (
+            [
+                frame.sky.fog_color[0],
+                frame.sky.fog_color[1],
+                frame.sky.fog_color[2],
+                1.0,
+            ],
+            // FogRenderer: render-distance fog starts at max(d - 16, 0)... d.
+            {
+                let (start, end) = frame.environment_fog.unwrap_or((f32::MAX, f32::MAX));
+                [start, end, (d - d.min(64.0) * 0.25).max(0.0), d]
+            },
+        )
+    }
+}
+
+pub struct Frame<'a> {
+    pub camera: DVec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov_degrees: f32,
+    /// The camera entity's eye and view rotation (yaw, pitch): the camera's own except in a
+    /// third-person view.
+    pub eye: DVec3,
+    pub eye_rotation: [f32; 2],
+    /// The camera is the entity's eye: no third-person view.
+    pub first_person: bool,
+    /// The `GameRenderer.bobHurt`/`bobView` pose multiplied into the
+    /// projection (`crate::camera::bob_matrix`).
+    pub bob: Mat4,
+    /// The spinning effect multiplied into the level's projection only
+    /// (`crate::camera::spinning_effect_matrix`), not the hand's.
+    pub spin: Mat4,
+    pub sky: Sky,
+    /// Vanilla celestial parts hidden by the active dimension's mod-owned sky settings.
+    pub celestial_visibility: CelestialVisibility,
+    /// Block edits and chunk membership that can change the shader pack's shadow map.
+    pub shadow_scene_revision: (u64, u64),
+    /// Opt-in reuse of the shader pack's last shadow map when the key still matches
+    /// (`horizon-graphics.txt` `shadowCache`; off by default).
+    pub shadow_cache: bool,
+    /// Render distance in blocks (fog end).
+    pub distance: f32,
+    /// Full-detail terrain distance in blocks; distant LODs bypass the cave graph.
+    pub detail_distance: f32,
+    /// How the world shaders bend the world before projecting it (`world_warp`); `None`
+    /// draws it flat. Culling bends what it tests the same way.
+    pub world_warp: Option<WorldWarp>,
+    /// `Camera.depthFar`: the far plane (`crate::camera::depth_far`).
+    pub depth_far: f32,
+    pub underwater: bool,
+    /// The y of the horizontal water plane around the camera, in world blocks, while one
+    /// of Horizon's own packs reads the water mirror (`Game::water_plane`,
+    /// `Renderer::wants_water_plane`).
+    pub water_plane: Option<f32>,
+    /// Skip sections the camera cannot see through open faces (vanilla's
+    /// occlusion graph; off in spectator-like views inside blocks).
+    pub cave_culling: bool,
+    /// Title screen: only the dedicated panorama cube map and the HUD.
+    pub title: bool,
+    /// Present the HUD and screens over black, without a world or a panorama.
+    pub gui_only: bool,
+    /// Lava, powder snow, blindness, darkness or a boss bar's world fog leaves out the sky pass
+    /// (`fog::sky_pass_skipped`).
+    pub sky_blocked: bool,
+    /// Dimensions without a skybox (the Nether) clear to the fog colour.
+    pub skybox: bool,
+    /// The End: clear to black and draw the resident sky box behind the world.
+    pub end_sky: bool,
+    /// End sky atlas bounds (u0, v0, u1, v1); absent when the sprite is missing.
+    pub end_sky_sprite: Option<[f32; 4]>,
+    /// A boss bar makes world fog (`BossHealthOverlay.shouldCreateWorldFog`: the Ender Dragon's).
+    pub boss_world_fog: bool,
+    /// Environmental fog start/end (Nether 10..96), if any.
+    pub environment_fog: Option<(f32, f32)>,
+    pub water_fog: [f32; 3],
+    /// `FogRenderer.setupFog` result; replaces the underwater/environment fields when set.
+    pub fog: Option<crate::fog::FogData>,
+    /// Camera eye below the horizon height and not under water (`shouldRenderDarkDisc`).
+    pub dark_disc: bool,
+    /// The hit block outline as line segments (from, to) in world space.
+    pub outline: Vec<[f64; 6]>,
+    /// `BlockOutlineRenderState.isTranslucent`: draw after translucent terrain.
+    pub outline_after_terrain: bool,
+    /// `BlockOutlineRenderState.highContrast`: a thick black outline under a bright one.
+    pub outline_high_contrast: bool,
+    /// The outline, hurt overlay and glint colours a crate above set (`horizon_hooks::look`).
+    pub look: horizon_hooks::look::Frame,
+    /// `lines` with a colour and pixel width (`gizmos::camera_relative`):
+    /// the fishing line and debug gizmos, depth tested, then gizmos drawn
+    /// over everything.
+    pub debug_lines: &'a [[f32; 8]],
+    pub debug_lines_on_top: &'a [[f32; 8]],
+    /// `DebugCrosshairRenderer`'s axes, camera relative like `debug_lines`:
+    /// drawn after the hand at its projection, without the bob or fog.
+    pub debug_crosshair: &'a [[f32; 8]],
+    pub hud: &'a HudBatch,
+    /// `GlintAlpha` (accessibility Glint Strength); the entity shader uses it
+    /// for held/world items, independent of what the HUD batch last drew.
+    pub glint_alpha: f32,
+    /// The glint scroll clock (`Glint::scroll_ticks`): entity.wgsl's
+    /// `ARMOR_ENTITY_GLINT_TEXTURING` phase.
+    pub glint_ticks: f32,
+    /// CardinalLighting.Type.NETHER, otherwise DEFAULT.
+    pub nether_lighting: bool,
+    /// Camera-relative entity geometry textured from the shared atlas. Particle quads the game
+    /// handed over as records (`Renderer::stage_particle_quads`) are not in it.
+    pub entities: &'a [Vertex],
+    /// Per-section cacheable block-entity models. Positions are section-local.
+    pub static_block_entities: &'a [StaticSectionSnapshot],
+    /// Sections currently intersecting the coarse camera frustum.
+    pub visible_static_block_entity_sections: &'a [[i32; 3]],
+    /// Cache work for this frame, reported in bench summaries.
+    pub static_block_entity_stats: StaticCacheFrameStats,
+    /// Skulls and heads that hold still, drawn as instances.
+    pub still_skulls: Option<&'a StillSkullFrame>,
+    /// Which entity `entities`' vertices belong to: (first vertex, entity id), each run up
+    /// to the next; id 0 for none. Frame generation follows these entities' own motion.
+    pub entity_motion: &'a [(u32, u64)],
+    /// For each mark of `entity_motion`, the GPU-posed vertex count at it (`skin`'s
+    /// `vertices`): where that entity's posed vertices start. A shader pack's `at_velocity`
+    /// matches both parts of an entity with last frame's.
+    pub entity_motion_posed: &'a [u32],
+    /// The glowing entities' silhouettes in their team colours (`OutlineBufferSource`),
+    /// outlined through walls after the hand.
+    pub glowing: &'a [Vertex],
+    /// Runs of `entities` by entity, while a shader pack draws them (`pack_draw::EntitySpan`).
+    pub entity_spans: &'a [pack_draw::EntitySpan],
+    /// Ordinary entity models posed on the GPU (`entity_skin`), drawn before `entities`'
+    /// ordinary ones; only when `Renderer::skins_entities` said so.
+    pub skin: Option<&'a entity_skin::SkinFrame>,
+    pub weather: &'a [crate::weather::Vertex],
+    pub weather_time: crate::weather::Time,
+    /// Horizon Extras' dynamic lights, nearest first (`dynamic_light::select`); empty when off.
+    pub dynamic_lights: &'a [[f32; 4]],
+    pub colored_lights: &'a [crate::dynamic_light::Colored],
+    pub emissive_layers: &'a [[u32; 4]],
+    /// Cloud mesh inputs; geometry and GPU storage are retained by the renderer.
+    pub clouds: Option<crate::clouds::Input<'a>>,
+    /// Retained lightning bolts, drawn before the other additive entities.
+    pub lightning: lightning::Input<'a>,
+    /// Additive translucent geometry after lightning (dragon rays).
+    pub additive: &'a [Vertex],
+    /// Name tags over everything, without depth (`TEXT_SEE_THROUGH`).
+    pub see_through: &'a [Vertex],
+    /// Native mods' lines, boxes, beams and text (`native_world_primitives`), drawn at the end
+    /// of the world pass, before the first-person hand.
+    pub world_primitives: world_primitives::Batch<'a>,
+    /// Opaque entity quads only a native pack's shadow pass draws (the local player in first
+    /// person).
+    pub shadow_only: &'a [Vertex],
+    /// Camera-relative sun and moon, or the animated End flash (additive,
+    /// behind everything and after the resident End sky box).
+    pub celestial: &'a [Vertex],
+    /// The stars, drawn from their static buffer after the sun and moon:
+    /// the sky's rotation (camera-relative world from star space) and the
+    /// star brightness.
+    pub stars: Option<(Mat4, f32)>,
+    /// First-person hand and held item, drawn after clearing depth.
+    pub hand: &'a [Vertex],
+    /// Where the arm and each held item start in `hand` (first vertex), with the
+    /// `currentRenderedItemId` a shader pack's `gbuffers_hand` reads for them.
+    pub hand_items: &'a [(u32, i32)],
+    /// `CameraRenderState.hudFov`: the hand's own field of view
+    /// (`GameRenderer.render3dHud`).
+    pub hand_fov_degrees: f32,
+    /// Full-screen camera effects drawn over the world and hand, under the HUD.
+    pub screen: &'a [crate::screen_effects::ScreenQuad],
+    /// What a shader pack's uniforms need from the game.
+    pub pack: pack_uniforms::PackInputs,
+    /// The world border wall, when near enough to be drawn.
+    pub border: Option<BorderDraw>,
+    pub game_time: f32,
+    /// `GlobalSettingsUniform` GameTime: (game time % 24000 + partial tick) / 24000.
+    pub shader_game_time: f32,
+    /// Atlas rects (u0, v0, width, height) of end_sky.png and end_portal.png
+    /// (`rendertype_end_portal`'s Sampler0 and Sampler1).
+    pub end_portal_sprites: [[f32; 4]; 2],
+    /// A destroy-stage sprite: projected UVs repeat inside a rect of this size, from the
+    /// origin each crack vertex carries (`breaking::stage_light`).
+    pub crumbling_sprite: [f32; 4],
+    pub ticks: u64,
+    /// The darkness effect on the lightmap: the brightness it takes off the
+    /// gamma option and the pulsing scale subtracted from the light.
+    pub darkness: (f32, f32),
+    /// Night vision (or conduit water vision) intensity on the lightmap.
+    pub night_vision: f32,
+    /// Torch flicker added to the block light factor of 1.4.
+    pub block_flicker: f32,
+    /// `lightmap.fsh` BossOverlayWorldDarkeningFactor (a wither's bar).
+    pub boss_darken: f32,
+    /// `Screen.extractBlurredBackground`: blur the frame by this radius
+    /// (`menuBackgroundBlurriness`) before the screen is drawn over it.
+    pub menu_blur: Option<f32>,
+    /// `Options.chunkSectionFadeInTime`, in seconds: how long a section takes to fade in once
+    /// uploaded (0 draws it whole at once).
+    pub chunk_fade: f32,
+    /// `GameRenderer.requestedPostEffects`: the chains that run over the world.
+    pub post_effects: crate::post_chain::Request<'a>,
+}
+
+/// Where [`Renderer::draw_hud_range`] draws, and what its region blurs read.
+struct HudSurfaces<'a> {
+    hud: &'a crate::hud::HudBatch,
+    hud_target: &'a wgpu::TextureView,
+    coverage: Option<&'a wgpu::TextureView>,
+    view_target: &'a wgpu::TextureView,
+    target_texture: &'a wgpu::Texture,
+    layered: bool,
+}
+
+/// The inputs shared by world and GUI-only frames after preparing their color target.
+struct PresentFrame<'frame, 'data> {
+    frame: &'frame Frame<'data>,
+    overlay: Overlay,
+    target_texture: wgpu::Texture,
+    view_target: wgpu::TextureView,
+    encoder: wgpu::CommandEncoder,
+    copies: Option<wgpu::CommandBuffer>,
+    surface_frame: Option<wgpu::SurfaceTexture>,
+    reconfigure: bool,
+    fg_frames: Option<frame_gen::Frames>,
+    fg_made: usize,
+    checks: Option<GpuChecks>,
+    backstop: Option<GpuChecks>,
+    started: Instant,
+    laps: crate::spans::Laps,
+    world: Option<DrawnWorld>,
+}
+
+struct DrawnWorld {
+    visible: Vec<resident::Visible>,
+    visible_lods: Vec<lod::Visible>,
+    shadow_lods: Vec<lod::Visible>,
+    shadow_visible: Vec<resident::Visible>,
+    culling: bool,
+    gpu_stats: Option<(u64, [usize; 3])>,
+}
+
+/// Counts and offsets `Renderer::draw_overlay` draws from this frame's buffers.
+#[derive(Default)]
+struct Overlay {
+    /// A resource pack's `entity_outline` chain runs before the hand (`pack_outline`).
+    pack_outline: bool,
+    /// Zero when a shader pack draws the hand.
+    hand_quads: u32,
+    /// The hand is lit by a Horizon pack's entity stage (`EntityBatch::stage_hand`).
+    stage_hand: bool,
+    first_hand_vertex: i32,
+    crosshair: u32,
+    first_crosshair: u32,
+    /// The world drew into `depth` (post effects may read it), not a scaled target's.
+    world_depth: bool,
+    /// 4x MSAA drew the world, resolved into the scaled target at the window's size, without
+    /// frame generation: post effects read that target's depth. A frame-generation pair keeps
+    /// none, as its made frame has no depth of its own and an effect would flicker.
+    msaa_depth: bool,
+    /// The real frame, not frame generation's made one: the world icon grabs it.
+    real: bool,
+    /// The game drew the first-person hand, in its own pass or at the end of the world's
+    /// (`hand_in_world`), not a shader pack.
+    hand_drawn: bool,
+    /// Camera-relative world to clip space for the hand: its own field of view and the bob.
+    hand_view_proj: Mat4,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1841,8 +2137,7 @@ impl Renderer {
         };
         output_caps.log_missing_hdr_frame(previous.is_none());
         let frame = output::resolve_frame(settings, request, output_caps, display, config.format);
-        let (frame_format, hud_coverage, overlay_format) =
-            (frame.format, frame.hud_layer, frame.overlay_format);
+        let frame_format = frame.format;
         let linear_light = frame.linear_light;
         if previous.is_none() {
             startup_step(format_args!("creating the pipelines"));
@@ -1872,1992 +2167,88 @@ impl Renderer {
         let without_emissive =
             info.backend == wgpu::Backend::Gl && !crate::native_emissive::wanted();
         WITHOUT_EMISSIVE.store(without_emissive, std::sync::atomic::Ordering::Relaxed);
-        let shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon terrain"),
-            source: wgpu::ShaderSource::Wgsl(terrain_shader().into()),
-        });
-        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty,
-            count: None,
-        };
-        let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
-        let sprite_arrays = layers.div_ceil(split).max(1);
-        if sprite_arrays > 1 {
-            log::info!("Horizon: {layers} block textures in {sprite_arrays} arrays");
-        }
-        let sprite_constants = [
-            ("SPRITE_ARRAYS", f64::from(sprite_arrays)),
-            ("SPRITE_SPLIT", f64::from(split)),
-        ];
-        let terrain_entries = if surface_setup::mesh_shader::on(&device) {
-            surface_setup::mesh_shader::terrain_entries()
-        } else {
-            native_material::terrain_entries()
-        };
-        let bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Horizon terrain bindings"),
-            entries: &terrain_entries,
-        });
-        let layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Horizon terrain layout"),
-            bind_group_layouts: &[Some(&bindings)],
-            ..Default::default()
-        });
-        let instance_attributes = wgpu::vertex_attr_array![5=>Float32x4];
-        let terrain_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<TerrainVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &TERRAIN_ATTRIBUTES,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 16,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &instance_attributes,
-            }),
-        ];
-        let alpha_blend = wgpu::BlendState::ALPHA_BLENDING;
-        let debug_line_attributes =
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
-        let debug_line_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 32,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &debug_line_attributes,
-        })];
-        // The solid terrain's fragment constants without HDR output's lighting, for the
-        // frames HDR is off (`SolidPipeline`).
-        let plain_constants = [
-            sprite_constants[0],
-            sprite_constants[1],
-            ("HDR_LIGHTING", 0.0),
-        ];
-        // `hud`: the debug crosshair, drawn with the HUD in the overlays' format, with its
-        // coverage or without.
-        let pipeline_with = |constants: &[(&str, f64)],
-                             layout: &wgpu::PipelineLayout,
-                             label: &str,
-                             vertex: &str,
-                             fragment: &str,
-                             buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                             topology: wgpu::PrimitiveTopology,
-                             cull: Option<wgpu::Face>,
-                             depth_write: bool,
-                             depth_test: bool,
-                             blend: Option<wgpu::BlendState>,
-                             hud: Option<bool>,
-                             samples: u32| {
-            let mut constants = constants.to_vec();
-            // The debug crosshair draws with the HUD, in gamma.
-            constants.extend(linear_blend::frame_constants(
-                frame_format,
-                linear_light && hud.is_none(),
-            ));
-            let desc = wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    cull_mode: cull,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(if depth_test {
-                        wgpu::CompareFunction::GreaterEqual
-                    } else {
-                        wgpu::CompareFunction::Always
-                    }),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: msaa::state(samples),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: if hud.is_some() {
-                            overlay_format
-                        } else {
-                            frame_format
-                        },
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            };
-            if hud == Some(true) {
-                hud_coverage::pipeline(
-                    &device,
-                    &desc,
-                    wgpu::ShaderSource::Wgsl(terrain_shader().into()),
-                )
-                .expect("the debug crosshair's coverage")
-            } else {
-                kept.create_render_pipeline(&desc)
-            }
-        };
-        let pipeline_in = |layout: &wgpu::PipelineLayout,
-                           label: &str,
-                           vertex: &str,
-                           fragment: &str,
-                           buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                           topology: wgpu::PrimitiveTopology,
-                           cull: Option<wgpu::Face>,
-                           depth_write: bool,
-                           depth_test: bool,
-                           blend: Option<wgpu::BlendState>| {
-            pipeline_with(
-                &sprite_constants,
-                layout,
-                label,
-                vertex,
-                fragment,
-                buffers,
-                topology,
-                cull,
-                depth_write,
-                depth_test,
-                blend,
-                None,
-                1,
-            )
-        };
-        // A solid terrain pipeline (`cull` faces culled, depth written, no blend) without HDR
-        // output's lighting, and with it where the display offers HDR output.
-        let solid_in = |layout: &wgpu::PipelineLayout,
-                        label: &str,
-                        vertex: &str,
-                        fragment: &str,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        cull: wgpu::Face| {
-            let build = |constants: &[(&str, f64)], fragment: &str, samples| {
-                pipeline_with(
-                    constants,
-                    layout,
-                    label,
-                    vertex,
-                    fragment,
-                    buffers,
-                    wgpu::PrimitiveTopology::TriangleList,
-                    Some(cull),
-                    true,
-                    true,
-                    None,
-                    None,
-                    samples,
-                )
-            };
-            let pair = |fragment, samples| SolidPipeline {
-                plain: build(&plain_constants, fragment, samples),
-                hdr: hdr_output
-                    .is_some()
-                    .then(|| build(&sprite_constants, fragment, samples)),
-                msaa: None,
-            };
-            // 4x MSAA draws the solid quads in one pass: the cutout pass's pipelines get none.
-            let multisampled =
-                msaa.built() && fragment == "fs_solid" && !vertex.ends_with("_cutout");
-            SolidPipeline {
-                msaa: multisampled.then(|| Box::new(pair("fs_solid_msaa", msaa::SAMPLES))),
-                ..pair(fragment, 1)
-            }
-        };
-        let pipeline = |label: &str,
-                        vertex: &str,
-                        fragment: &str,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        topology: wgpu::PrimitiveTopology,
-                        cull: Option<wgpu::Face>,
-                        depth_write: bool,
-                        depth_test: bool,
-                        blend: Option<wgpu::BlendState>| {
-            pipeline_in(
-                &layout,
-                label,
-                vertex,
-                fragment,
-                buffers,
-                topology,
-                cull,
-                depth_write,
-                depth_test,
-                blend,
-            )
-        };
-        let tri = wgpu::PrimitiveTopology::TriangleList;
-        // The water mirror's camera sees the world from the other side of the plane, and a
-        // mirrored world view's picture is flipped (`world_views::Flipped`): each turns the
-        // winding round, so their terrain culls the front.
-        let front = |label, fragment, blend| {
-            pipeline(
-                label,
-                "vs_terrain",
-                fragment,
-                &terrain_buffers,
-                tri,
-                Some(wgpu::Face::Front),
-                true,
-                true,
-                blend,
-            )
-        };
-        let alpha = Some(alpha_blend);
-        // Depth-equal (`z == 0.0` in reversed-Z) sky pipelines for drawing after
-        // solid terrain: only pixels left untouched at the cleared far plane run
-        // the sky fragment shaders.
-        let sky_depth_equal = |label: &str,
-                               vertex: &str,
-                               fragment: &str,
-                               buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                               blend: Option<wgpu::BlendState>| {
-            let mut constants = sprite_constants.to_vec();
-            constants.extend(linear_blend::frame_constants(frame_format, linear_light));
-            kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: tri,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Equal),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let sunrise_attributes = wgpu::vertex_attr_array![0=>Float32x4, 1=>Float32];
-        let sunrise_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 20,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &sunrise_attributes,
-        })];
-        let sunrise_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            // The sky's HDR alpha is the destination's; the fan only tints it.
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        // The debug crosshair with the HUD: with its coverage on the layered frame, and in the
-        // overlays' format where that isn't the frame's.
-        let crosshair = |coverage| {
-            pipeline_with(
-                &sprite_constants,
-                &layout,
-                "3d crosshair",
-                "vs_debug_line",
-                "fs_debug_line",
-                &debug_line_buffers,
-                wgpu::PrimitiveTopology::TriangleStrip,
-                None,
-                false,
-                false,
-                Some(alpha_blend),
-                Some(coverage),
-                1,
-            )
-        };
-        // Flat draws bring per-section pipelines of their own (below): these are for
-        // the backends without them, or when the flat ones can't be made.
-        let buffered_solids = || {
-            together! { parallel;
-            let solid = solid_in(
-                &layout,
-                "Terrain solid",
-                "vs_terrain",
-                "fs_solid",
-                &terrain_buffers,
-                wgpu::Face::Back,
-            );
-            // `solid` in two passes (terrain.wgsl's `opaque_quad`, `mesher::Part`), for the
-            // world pass without a shader pack: no cutout first, through a shader that never
-            // discards, then the rest.
-            let solid_opaque = solid_in(
-                &layout,
-                "Terrain solid opaque",
-                "vs_terrain_opaque",
-                "fs_opaque",
-                &terrain_buffers,
-                wgpu::Face::Back,
-            );
-            let solid_cutout = solid_in(
-                &layout,
-                "Terrain solid cutout",
-                "vs_terrain_cutout",
-                "fs_solid",
-                &terrain_buffers,
-                wgpu::Face::Back,
-            );
-            let solid_mirror = front("Terrain solid (mirrored)", "fs_solid_mirror", None);
-            let flipped = solid_in(
-                &layout,
-                "Terrain solid (flipped)",
-                "vs_terrain",
-                "fs_solid",
-                &terrain_buffers,
-                wgpu::Face::Front,
-            );
-            }
-            (solid, solid_opaque, solid_cutout, solid_mirror, flipped)
-        };
-        let flat_wanted = flat::wanted(&adapter, &device);
-        let compute = animate::SpriteAnimator::compute(&adapter, &device);
-        together! { parallel;
-        let fluid_pipeline = fluid::pipeline(
-            &device,
-            Some(&layout),
-            &shader,
-            (frame_format, linear_light),
-            &sprite_constants,
-        );
-        let terrain_model_pipelines = terrain_model::pipelines(
-            &device,
-            Some(&layout),
-            &shader,
-            (frame_format, linear_light),
-            &sprite_constants,
-        );
-        let buffered = (!flat_wanted).then(buffered_solids);
-        let translucent_flipped = front("Terrain translucent (flipped)", "fs_translucent", alpha);
-        let translucent = pipeline(
-            "Terrain translucent",
-            "vs_terrain",
-            "fs_translucent",
-            &terrain_buffers,
-            tri,
-            Some(wgpu::Face::Back),
-            true,
-            true,
-            Some(alpha_blend),
-        );
-        // Only the water mirror draws it: the colour over the clear's, the clear's alpha kept
-        // (`native_post::MIRROR_SKY_BLEND`).
-        let sky = pipeline(
-            "Sky",
-            "vs_sky",
-            "fs_sky",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            Some(native_post::MIRROR_SKY_BLEND),
-        );
-        let sky_base = pipeline(
-            "Sky base",
-            "vs_sky",
-            "fs_sky_base",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            None,
-        );
-        let sky_base_after_solid =
-            sky_depth_equal("Sky base (after solid)", "vs_sky", "fs_sky_base", &[], None);
-        let sunrise_pipeline = pipeline(
-            "Sunrise fan",
-            "vs_sunrise",
-            "fs_sunrise",
-            &sunrise_buffers,
-            tri,
-            None,
-            false,
-            false,
-            Some(sunrise_blend),
-        );
-        let sunrise_after_solid = sky_depth_equal(
-            "Sunrise fan (after solid)",
-            "vs_sunrise_depth",
-            "fs_sunrise",
-            &sunrise_buffers,
-            Some(sunrise_blend),
-        );
-        let dark_disc = pipeline(
-            "Dark disc",
-            "vs_sky",
-            "fs_dark_disc",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            Some(alpha_blend),
-        );
-        let dark_disc_after_solid = sky_depth_equal(
-            "Dark disc (after solid)",
-            "vs_sky",
-            "fs_dark_disc",
-            &[],
-            Some(alpha_blend),
-        );
-        let depth_reset = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Hand depth reset"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_sky"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_depth_reset"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &sprite_constants,
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: frame_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::empty(),
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let lines = pipeline(
-            "Block outline",
-            "vs_line",
-            "fs_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            true,
-            true,
-            Some(alpha_blend),
-        );
-        // RenderTypes.secondaryBlockOutline: the black stroke under a high contrast outline.
-        let lines_secondary = pipeline(
-            "Block outline secondary",
-            "vs_line",
-            "fs_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            false,
-            true,
-            Some(alpha_blend),
-        );
-        // RenderPipelines.LINES: DepthStencilState.DEFAULT, so an opaque hitbox or
-        // chunk border keeps the water and clouds drawn after it behind it.
-        let debug_lines_opaque = pipeline(
-            "Debug lines opaque",
-            "vs_debug_line",
-            "fs_debug_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            true,
-            true,
-            Some(alpha_blend),
-        );
-        let debug_lines = pipeline(
-            "Debug lines",
-            "vs_debug_line",
-            "fs_debug_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            false,
-            true,
-            Some(alpha_blend),
-        );
-        let debug_lines_on_top = pipeline(
-            "Debug lines on top",
-            "vs_debug_line",
-            "fs_debug_line",
-            &debug_line_buffers,
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            false,
-            false,
-            Some(alpha_blend),
-        );
-        let debug_crosshair = hud_coverage.then(|| crosshair(true));
-        let overlay_crosshair =
-            (overlay_format != frame_format || linear_light).then(|| crosshair(false));
-        let emission_stats = hdr_stats::EmissionStats::new(&device, split, sprite_arrays);
-        let entity_skin = entity_skin::EntitySkin::new(&device, compute);
-        let particle_expand = particle_expand::ParticleExpand::new(&device, compute);
-        let world_post = world_post::Post::new(&device, frame_format);
-        let stars = stars::Stars::new(&device, (frame_format, linear_light));
-        let custom_sky = custom_sky::CustomSky::new(&device, (frame_format, linear_light));
-        let panorama = panorama::Panorama::new(
-            &device,
-            frame_format,
-            panorama_faces.clone(),
-            shown_panorama,
-        );
-        let world_primitives =
-            world_primitives::WorldPrimitives::new(&device, (frame_format, linear_light));
-        }
-        drop(terrain_step);
-        let make_globals = |label| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: std::mem::size_of::<Globals>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let globals = make_globals("Horizon globals");
-        let hand_globals = make_globals("First-person hand globals");
-        let celestial_after_solid_globals = make_globals("Sky celestial globals");
-        let crosshair_globals = make_globals("Debug crosshair globals");
-        let mirror_globals = make_globals("Water mirror globals");
-        let mut prepared = match prepared {
-            Some(prepared) => prepared.resplit(layers, split),
-            None => PreparedTextures::with_split(
-                sprite_pixels,
-                sprite_size,
-                layers,
-                sprite_mips,
-                forcefield,
-                split,
-            ),
-        };
-        let gl = info.backend == wgpu::Backend::Gl;
-        let SpriteTextures {
-            sprites: sprite_textures,
-            levels: mip_levels,
-            pbr: pbr_maps,
-        } = prepared.sprite_textures(&device, &queue, gl, sprite_size, layers);
-        let mut sprite_has_opaque_alpha = prepared.sprite_has_opaque_alpha;
-        for anim in animations {
-            if let Some(slot) = sprite_has_opaque_alpha.get_mut(anim.layer as usize)
-                && !*slot
-                && anim.has_opaque_alpha()
-            {
-                *slot = true;
-            }
-        }
-        let material_animations = material_animate::MaterialAnimations::new(animations);
-        let animations = animate::SpriteAnimator::new(
-            &device,
-            animations,
-            sprite_size,
-            sprite_mips,
-            &sprite_textures,
+        let setup = setup::Setup {
+            device: &device,
+            adapter: &adapter,
+            info: &info,
+            queue: &queue,
+            kept: &kept,
+            frame: &frame,
+            parallel,
             split,
-            compute,
-        );
-        // Animated layers upload their own mip chains (whose alpha can
-        // exceed the raw frames' above); fold in what those chains hold.
-        for (layer, slot) in sprite_has_opaque_alpha.iter_mut().enumerate() {
-            if !*slot && animations.layer_has_opaque_alpha(layer as u32) {
-                *slot = true;
-            }
-        }
-        let active_layer_words = animations.active_layer_words();
-        let sprite_unused = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Block sprites (unused)"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: array_layers(1, gl),
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-            .create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            });
-        let sprite_views = sprite_views(&sprite_textures, &sprite_unused, None, bound_arrays);
-        let sprite_sampler = device.create_sampler(&sprite_sampler_descriptor(1));
-        let sprite_nearest = device.create_sampler(&SPRITE_NEAREST);
-        let lightmap = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Lightmap"),
-            size: wgpu::Extent3d {
-                width: 16,
-                height: 16,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                // A pack's core/lightmap draws the texture in place (`Lightmap.render`).
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let lightmap_view = lightmap.create_view(&Default::default());
-        let lightmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Lightmap"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let group = terrain_group(
-            &device,
-            "Horizon terrain resources",
-            &bindings,
-            &globals,
-            &sprite_views,
-            &sprite_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let fluid_sampler = device.create_sampler(&fluid::SAMPLER);
-        let fluid_group = terrain_group(
-            &device,
-            "Still fluid resources",
-            &bindings,
-            &globals,
-            &sprite_views,
-            &fluid_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let terrain_model_sampler = device.create_sampler(&terrain_model::MOVING_BLOCK_SAMPLER);
-        let terrain_model_group = terrain_group(
-            &device,
-            "Native terrain model resources",
-            &bindings,
-            &globals,
-            &sprite_views,
-            &terrain_model_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let crosshair_group = terrain_group(
-            &device,
-            "Debug crosshair resources",
-            &bindings,
-            &crosshair_globals,
-            &sprite_views,
-            &sprite_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let mirror_group = terrain_group(
-            &device,
-            "Water mirror resources",
-            &bindings,
-            &mirror_globals,
-            &sprite_views,
-            &sprite_sampler,
-            &lightmap_view,
-            &lightmap_sampler,
-            &emission_stats.view,
-        );
-        let index_quads = 1 << 16;
-        let indices = Self::quad_indices(&device, index_quads)
-            .ok_or("the graphics device did not take the terrain's index buffer")?;
-        let instance_capacity = 4096;
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Section origins"),
-            size: instance_capacity * 16,
-            usage: wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let prepared_instance_capacity = 64;
-        let vertex_buffer = |label, size| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let prepared_instance_buffer = vertex_buffer(
-            "Prepared model instances",
-            prepared_instance_capacity * std::mem::size_of::<PreparedModelInstance>() as u64,
-        );
-        let outline = vertex_buffer("Outline", 32 * 2 * MAX_OUTLINE_EDGES);
-        let debug_line_buffer = vertex_buffer("Debug lines", 32 * 4096);
-        let (atlas_pixels, atlas_width, atlas_height) = hud_atlas;
-        if atlas_width.max(atlas_height) > max_side {
-            return Err(format!(
-                "the shared atlas is {atlas_width}x{atlas_height}; this GPU allows {max_side}x{max_side}"
-            )
-            .into());
-        }
-        let mut atlas_usage = wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST
-            // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
-            | wgpu::TextureUsages::COPY_SRC;
-        if animate::SpriteAnimator::compute(&adapter, &device) {
-            // STORAGE_BINDING: animated HUD/item/entity sprites update on the GPU (hud/animate.wgsl).
-            atlas_usage |= wgpu::TextureUsages::STORAGE_BINDING;
-        }
-        let atlas = prepared.atlas.unwrap_or_else(|| {
-            upload::create_texture_with_data(
-                &device,
-                &queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("Shared atlas"),
-                    size: wgpu::Extent3d {
-                        width: atlas_width,
-                        height: atlas_height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: atlas_usage,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                },
-                atlas_pixels,
-            )
-        });
-        let atlas_view = atlas.create_view(&Default::default());
-        // vanilla's `GlintSampler`: enchanted_glint_item as its own texture,
-        // repeated per pixel (`clamp: false`), linear without mipmaps
-        // (`blur: true`).
-        let (glint_pixels, glint_width, glint_height) =
-            if texture_within_limit("Enchanted glint", glint.1, glint.2, max_side) {
-                glint
-            } else {
-                (FALLBACK_TEXEL, 1, 1)
-            };
-        let glint_texture = device.create_texture_with_data(
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Enchanted glint"),
-                size: wgpu::Extent3d {
-                    width: glint_width,
-                    height: glint_height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            glint_pixels,
-        );
-        let glint_view = glint_texture.create_view(&Default::default());
-        let glint_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Glint"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        // ARMOR_ENTITY_GLINT_TEXTURING's sampler is vanilla's GlintSampler: the
-        // same repeat and linear filtering as the item glint.
-        let (glint_armor_pixels, glint_armor_width, glint_armor_height) = if texture_within_limit(
-            "Enchanted armor glint",
-            glint_armor.1,
-            glint_armor.2,
+            hdr: hdr_output.is_some(),
+            msaa: msaa.built(),
             max_side,
-        ) {
-            glint_armor
-        } else {
-            (FALLBACK_TEXEL, 1, 1)
+            downlevel,
         };
-        let glint_armor_texture = device.create_texture_with_data(
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Enchanted armor glint"),
-                size: wgpu::Extent3d {
-                    width: glint_armor_width,
-                    height: glint_armor_height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            glint_armor_pixels,
-        );
-        let glint_armor_view = glint_armor_texture.create_view(&Default::default());
+        let terrain = setup::TerrainProgram::new(&setup, layers);
+        let scene = terrain.scene_pipelines(&panorama_faces, shown_panorama);
+        drop(terrain_step);
+
+        let sprites = setup::SpriteInputs {
+            sprite_pixels,
+            sprite_size,
+            layers,
+            sprite_mips,
+            animations,
+            forcefield,
+            prepared,
+        };
+        let setup::PreparedBindings {
+            bindings: world,
+            prepared_atlas,
+            forcefield_mips,
+        } = setup.world_bindings(&terrain, &scene, sprites, bound_arrays)?;
+        let atlas = setup.entity_atlas(prepared_atlas, hud_atlas, glint, glint_armor)?;
+
         let entity_step = crate::spans::startup::step("renderer.entity_pipelines");
-        let entity_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon entities"),
-            source: wgpu::ShaderSource::Wgsl(entity_shader().into()),
-        });
-        let static_entity_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon static block entities"),
-            source: wgpu::ShaderSource::Wgsl(static_entity_shader().into()),
-        });
-        let entity_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Entity bindings"),
-            entries: &entity_binding_entries(),
-        });
-        let static_entity_bindings =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Static block-entity transform"),
-                entries: &[entry(
-                    0,
-                    wgpu::ShaderStages::VERTEX,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                )],
-            });
-        let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Atlas"),
-            ..Default::default()
-        });
-        let entity_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Entity resources"),
-            layout: &entity_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&glint_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&glint_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&glint_armor_view),
-                },
-            ],
-        });
-        let static_entity_transform =
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Static block-entity camera position"),
-                contents: bytemuck::bytes_of(&StaticEntityUniform {
-                    camera_block: [0; 4],
-                    camera_fraction: [0.0; 4],
-                }),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-        let static_entity_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Static block-entity transform"),
-            layout: &static_entity_bindings,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: static_entity_transform.as_entire_binding(),
-            }],
-        });
-        let hand_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("First-person hand resources"),
-            layout: &entity_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: hand_globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&glint_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&glint_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&glint_armor_view),
-                },
-            ],
-        });
-        let celestial_after_solid_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Sky celestial resources"),
-            layout: &entity_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: celestial_after_solid_globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&glint_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&glint_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&glint_armor_view),
-                },
-            ],
-        });
-        let entity_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Entity layout"),
-            bind_group_layouts: &[Some(&entity_bindings)],
-            ..Default::default()
-        });
-        let static_entity_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Static block-entity layout"),
-            bind_group_layouts: &[Some(&entity_bindings), Some(&static_entity_bindings)],
-            ..Default::default()
-        });
-        let cloud_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Cloud bindings"),
-            entries: &[entry(
-                0,
-                wgpu::ShaderStages::VERTEX,
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            )],
-        });
-        let cloud_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud transforms and colors"),
-            size: std::mem::size_of::<crate::clouds::Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let cloud_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Cloud resources"),
-            layout: &cloud_bindings,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cloud_uniform.as_entire_binding(),
-            }],
-        });
-        let cloud_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Cloud layout"),
-            bind_group_layouts: &[Some(&entity_bindings), Some(&cloud_bindings)],
-            ..Default::default()
-        });
-        let cloud_instances = vertex_buffer("Cloud quads", 4);
-        let entity_vertex = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &ENTITY_ATTRIBUTES,
-        })];
-        let static_entity_origin_attributes = wgpu::vertex_attr_array![7=>Sint32x3];
-        let static_entity_vertex = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &ENTITY_ATTRIBUTES,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[i32; 3]>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &static_entity_origin_attributes,
-            }),
-        ];
-        let entity_pipeline_with = entity_pipeline_factory(
-            &kept,
-            &entity_layout,
-            &cloud_layout,
-            &entity_shader,
-            &entity_vertex,
-            frame_format,
-            linear_light,
-        );
-        let entity_pipeline = |label, cull_mode, depth_write, compare, bias, blend, clouds| {
-            entity_pipeline_with(EntityPipelineOptions {
-                label,
-                cull_mode,
-                depth_write,
-                compare,
-                bias,
-                blend,
-                clouds,
-                vertex: "vs_entity",
-                fragment: "fs_entity",
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        };
-        // RenderPipelines.ENTITY_SOLID: a surface of an entity that is coplanar with
-        // terrain wins the tie in vanilla (the boat's floor over the trapdoor on the
-        // ground it is stopped by, #5950). Terrain and entities are separate draw
-        // paths here, so their fp32 depths of the same plane differ by a few dozen
-        // ulps and the tie came out either way, as a jagged strip of the trapdoor
-        // through the hull's floor. The same constant as the shadows' covers that
-        // spread; a model's feet sit 0.001 above the ground, far beyond it.
-        let entity_bias = ENTITY_BIAS;
-        // RenderPipelines.ENERGY_SWIRL: BlendFunction.ADDITIVE (one, one), no culling; no depth
-        // writes either: vanilla sorts the quads far to near, so every face passes the test.
-        let one_one = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let static_entities = |blend, fragment| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Static block entities"),
-                layout: Some(&static_entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &static_entity_shader,
-                    entry_point: Some("vs_static_entity"),
-                    compilation_options: Default::default(),
-                    buffers: &static_entity_vertex,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &static_entity_shader,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &linear_blend::frame_constants(frame_format, linear_light),
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        // fs_entity's discard handles binary cutout alpha. Any
-                        // sprite with fractional alpha stays on the blended
-                        // dynamic entity path; a section with sign text blends,
-                        // as a pack's font may have partly clear pixels.
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        // Attribute 7: 6 is the entity vertex buffer's glint UV.
-        let lightning_attributes = wgpu::vertex_attr_array![7=>Float32x3];
-        let lightning_vertex = [
-            entity_vertex[0].clone(),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[f32; 3]>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &lightning_attributes,
-            }),
-        ];
-        // BlendFunction.LIGHTNING: src alpha, one; no depth writes.
-        let additive_descriptor = wgpu::RenderPipelineDescriptor {
-            label: Some("Additive entities"),
-            layout: Some(&entity_layout),
-            vertex: wgpu::VertexState {
-                module: &entity_shader,
-                entry_point: Some("vs_entity"),
-                compilation_options: Default::default(),
-                buffers: &entity_vertex,
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                // The entities' bias: the dragon's eyes lie on its head, which `entity_bias`
-                // lifts, and lost every tie to it.
-                bias: entity_bias,
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &entity_shader,
-                entry_point: Some("fs_celestial"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &linear_blend::frame_constants(frame_format, linear_light),
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: frame_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        };
+        let layouts = setup.entity_layouts(&world, &atlas);
         let previous_clouds = previous.map(|renderer| &renderer.cloud_rebuild);
-        together! { parallel;
-        let cloud_rebuild = if crate::clouds::gpu::wanted(&info) {
-            crate::clouds::Rebuild::new(&adapter, &device, previous_clouds)
-        } else {
-            crate::clouds::Rebuild::default()
-        };
-        let hud = HudRenderer::new(
-            &device,
-            overlay_format,
-            &atlas_view,
-            &glint_view,
-            &glint_armor_view,
-            &glint_sampler,
-            hud_coverage,
-        )
-        .map_err(|error| error.to_string());
-        let weather = weather::Weather::new(
-            &device,
-            (frame_format, linear_light),
-            &entity_bindings,
-            &entity_shader,
-        );
-        // RenderPipelines.WATER_MASK: the boat's water patch writes depth only.
-        let water_mask_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Water mask",
-            cull_mode: None,
-            depth_write: true,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: Default::default(),
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_water_mask",
-            write_mask: wgpu::ColorWrites::empty(),
-        });
-        let crumbling_pipeline = entity_pipeline(
-            "Breaking cracks",
-            Some(wgpu::Face::Back),
-            false,
-            wgpu::CompareFunction::GreaterEqual,
-            wgpu::DepthBiasState {
-                constant: 10,
-                slope_scale: 1.0,
-                clamp: 0.0,
-            },
-            CRUMBLING_BLEND,
-            false,
-        );
-        // RenderPipelines.ENTITY_SHADOW: translucent, back-face culled, depth
-        // test without writes. The quads lie exactly on the block tops like
-        // vanilla's, facing +Y so looking up from below culls them, but
-        // terrain and shadows are separate draw paths, so their fp32 depth
-        // interpolations disagree by a few dozen ulps of the fragment depth
-        // and the shadow's rim z-fights with the block top (speckle that
-        // re-rolls as the camera drifts a subpixel). A constant bias of 128
-        // ulps covers that spread at any resolution while staying far below
-        // the 0.001 a model's feet sit higher, so shadows never bleed onto
-        // the feet.
-        let shadow_blob_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Entity shadows",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: false,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: wgpu::DepthBiasState {
-                constant: 128,
-                slope_scale: 0.015,
-                clamp: 0.0,
-            },
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_entity_shadow",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        // RenderPipelines.ITEM_TRANSLUCENT: blended, depth tested and, like
-        // every vanilla pipeline that does not turn it off, depth writing.
-        // `LevelRenderer.executeClassicTransparency` draws the translucent
-        // features before the translucent terrain, so without the writes
-        // ice or water behind a dropped slime block or glass item would blend
-        // over it and the item would all but vanish (#7031, #7033).
-        let translucent_item_pipeline = entity_pipeline(
-            "Translucent items",
-            None,
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            Default::default(),
-            alpha_blend,
-            false,
-        );
-        let cloud_pipeline = entity_pipeline(
-            "Clouds",
-            Some(wgpu::Face::Back),
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            Default::default(),
-            alpha_blend,
-            true,
-        );
-        // RenderPipelines.TEXT_SEE_THROUGH: translucent, no depth test or
-        // writes, culled like every world text pipeline (TEXT_SNIPPET keeps
-        // RenderPipeline.Builder's default): a name tag or text display hides
-        // its back.
-        let see_through_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "See-through text",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: false,
-            compare: wgpu::CompareFunction::Always,
-            bias: Default::default(),
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_entity_unmarked",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        // The same over a Java shader pack's picture, which may already hold the hand: drawn at
-        // one depth (`pack_primitives::SEE_THROUGH_DEPTH`) that only the hand is in front of.
-        let see_through_over_pack_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "See-through text over the shader pack",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: false,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: Default::default(),
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_entity_unmarked",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        // RenderPipelines.TEXT_POLYGON_OFFSET: a text display's text and
-        // background win against the surface they lie on (bias 1, 10), from
-        // the front only.
-        let text_polygon_offset_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Polygon offset text",
-            cull_mode: Some(wgpu::Face::Back),
-            depth_write: true,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: wgpu::DepthBiasState {
-                constant: 10,
-                slope_scale: 1.0,
-                clamp: 0.0,
-            },
-            blend: alpha_blend,
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_world_text",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        let world_text_pipeline = world_text::pipeline(
-            &device,
-            Some(&entity_layout),
-            &entity_shader,
-            (frame_format, linear_light),
-        );
-        let entity_pipeline = entity_pipeline(
-            "Entities",
-            None,
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            entity_bias,
-            alpha_blend,
-            false,
-        );
-        // The hand as `entity_pipeline` draws it, in the overlays' format.
-        let overlay_hand = (overlay_format != frame_format || linear_light).then(|| {
-            entity_pipeline_factory(
-                &kept,
-                &entity_layout,
-                &cloud_layout,
-                &entity_shader,
-                &entity_vertex,
-                overlay_format,
-                false,
-            )(EntityPipelineOptions {
-                label: "First-person hand",
-                cull_mode: None,
-                depth_write: true,
-                compare: wgpu::CompareFunction::GreaterEqual,
-                bias: entity_bias,
-                blend: alpha_blend,
-                clouds: false,
-                vertex: "vs_entity",
-                fragment: "fs_entity",
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        });
-        let static_entity_pipeline = static_entities(None, "fs_entity_unmarked");
-        let static_text_pipeline = static_entities(Some(alpha_blend), "fs_entity");
-        let energy_swirl_pipeline = entity_pipeline_with(EntityPipelineOptions {
-            label: "Energy swirls",
-            cull_mode: None,
-            depth_write: false,
-            compare: wgpu::CompareFunction::GreaterEqual,
-            bias: Default::default(),
-            blend: wgpu::BlendState {
-                color: one_one,
-                alpha: one_one,
-            },
-            clouds: false,
-            vertex: "vs_entity",
-            fragment: "fs_energy_swirl",
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        let additive_pipeline = kept.create_render_pipeline(&additive_descriptor);
-        // `RenderPipelines.DRAGON_RAYS` uses DepthStencilState.DEFAULT:
-        // unlike eyes, a ray hides the faces and rays behind it.
-        let dragon_rays_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Dragon death rays"),
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..additive_descriptor.primitive
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                depth_write_enabled: Some(true),
-                ..additive_descriptor.depth_stencil.clone().unwrap()
-            }),
-            ..additive_descriptor.clone()
-        });
-        let lightning_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Lightning"),
-            vertex: wgpu::VertexState {
-                entry_point: Some("vs_lightning"),
-                buffers: &lightning_vertex,
-                ..additive_descriptor.vertex.clone()
-            },
-            ..additive_descriptor.clone()
-        });
-        let celestial = celestial::Celestial::new(
-            &kept,
-            &entity_layout,
-            &entity_shader,
-            &entity_vertex,
-            (frame_format, linear_light),
-            wgpu::CompareFunction::Always,
-        );
-        let celestial_after_solid = celestial::Celestial::new(
-            &kept,
-            &entity_layout,
-            &entity_shader,
-            &entity_vertex,
-            (frame_format, linear_light),
-            wgpu::CompareFunction::Equal,
-        );
-        let entity_outline = entity_outline::EntityOutline::new(
-            &device,
-            (&entity_shader, &entity_layout, &entity_vertex),
-            overlay_format,
-        );
-        }
-        let mut hud = hud?;
-        hud.atlas_texture = Some(atlas.clone());
+        let mut entities = setup.entity_passes(&layouts, &atlas, previous_clouds)?;
+        entities.hud.atlas_texture = Some(atlas.atlas.clone());
         let mod_celestial =
-            mod_celestial::Layer::listened(&entity_layout, (frame_format, linear_light));
+            mod_celestial::Layer::listened(&layouts.entity_layout, (frame_format, linear_light));
         drop(entity_step);
-        // WorldBorderRenderer: misc/forcefield.png as a MipmappedTexture
-        // (repeat, linear minification with mipmaps, nearest magnification).
-        let (forcefield_mips, forcefield_levels) = prepared.forcefield;
-        let (forcefield_size, forcefield_levels, forcefield_data): (u32, u32, &[u8]) =
-            if texture_within_limit("Forcefield", forcefield.1, forcefield.1, max_side) {
-                (forcefield.1, forcefield_levels, &forcefield_mips)
-            } else {
-                (1, 1, FALLBACK_TEXEL)
-            };
-        let forcefield_texture = device.create_texture_with_data(
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Forcefield"),
-                size: wgpu::Extent3d {
-                    width: forcefield_size,
-                    height: forcefield_size,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: forcefield_levels,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            forcefield_data,
-        );
-        let forcefield_view = forcefield_texture.create_view(&Default::default());
-        let forcefield_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Forcefield"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            min_filter: wgpu::FilterMode::Linear,
-            mag_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let border_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("World border"),
-            size: std::mem::size_of::<BorderUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let border_vertices = vertex_buffer(
-            "World border vertices",
-            16 * std::mem::size_of::<crate::border_render::BorderVertex>() as u64,
-        );
-        let border_bindings = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("World border bindings"),
-            entries: &[
-                entry(
-                    0,
-                    vf,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                ),
-                entry(
-                    1,
-                    vf,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(
-                    2,
-                    vf,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-                entry(
-                    3,
-                    vf,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                ),
-            ],
-        });
-        let border_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("World border resources"),
-            layout: &border_bindings,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&forcefield_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&forcefield_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: border_uniform.as_entire_binding(),
-                },
-            ],
-        });
-        let border_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("World border layout"),
-            bind_group_layouts: &[Some(&border_bindings)],
-            ..Default::default()
-        });
-        let border_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon world border"),
-            source: wgpu::ShaderSource::Wgsl(border_shader().into()),
-        });
-        let border_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2];
-        let screen_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon screen effects"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("screen.wgsl").into()),
-        });
-        let screen_attributes =
-            wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32x4,3=>Float32x4];
-        let screen_vertex = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &screen_attributes,
-        })];
-        let screen_capacity = 64;
-        let screen_buffer = vertex_buffer(
-            "Screen effect vertices",
-            screen_capacity * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
-        );
-        let celestial_buffer = vertex_buffer(
-            "Celestial vertices",
-            2048 * 4 * std::mem::size_of::<Vertex>() as u64,
-        );
-        let sunrise_buffer = vertex_buffer(
-            "Sunrise fan vertices",
-            (sunrise_fan::VERTICES * 5 * std::mem::size_of::<f32>()) as u64,
-        );
-        let entity_capacity = 1 << 14;
-        let entity_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Entity vertices"),
-            size: entity_capacity * std::mem::size_of::<Vertex>() as u64,
-            usage: entity_skin::EntitySkin::usage(
-                entity_skin.is_some() || particle_expand.is_some(),
-            ),
-            mapped_at_creation: false,
-        });
-        let static_entity_index_quads = 1 << 14;
-        let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads)
-            .ok_or("the graphics device did not take the block entities' index buffer")?;
-        let indirect_execution = downlevel.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        // Where solid terrain draws in two passes (`splits_solid`), meshes put all
-        // their opaque quads first, so each pass draws its part in a run or two.
-        crate::mesher::group_parts(splits_solid(&info));
-        // Section draws can read the same page even without flat-list compute support.
-        let mut arena = arena::Arena::new(
-            &device,
-            std::mem::size_of::<TerrainVertex>() as u64,
-            1 << 20,
-            flat_wanted || TerrainInput::can_pull(&adapter, &device),
-        );
-        if info.device_type == wgpu::DeviceType::IntegratedGpu
-            || info.device_type == wgpu::DeviceType::Cpu
-            || info.backend == wgpu::Backend::Gl
-        {
-            arena.set_compact_min_free(arena::COMPACT_MIN_FREE_LOW_VRAM);
-        }
-        // Sections as one index list per frame where multi-draw is emulated.
-        // HORIZON_GPU_CULL=0 turns occlusion culling off, `all` culls every
-        // frame however few its draws and little it hides, `shader` tests in
-        // the fragment shader (`InShader`), `early` forces early-depth box
-        // rasterization (`Early`), `compute` forces Hi-Z compute (`Compute`).
-        let cull_env = std::env::var("HORIZON_GPU_CULL");
-        let cull_non_hiz_override = matches!(cull_env.as_deref(), Ok("shader" | "early"));
-        let page_vertices = arena.page_vertices();
-        together! { parallel;
-        // RenderPipelines.WORLD_BORDER: BlendFunction.OVERLAY, no culling,
-        // depth writes with a polygon offset of 3 towards the camera.
-        let border_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("World border"),
-            layout: Some(&border_layout),
-            vertex: wgpu::VertexState {
-                module: &border_shader,
-                entry_point: Some("vs_border"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<crate::border_render::BorderVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &border_attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 3,
-                    slope_scale: 3.0,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &border_shader,
-                entry_point: Some("fs_border"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &linear_blend::frame_constants(frame_format, linear_light),
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: frame_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::Zero,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
-        // the shader is specialised, so a pixel pays for none of the others.
-        let screen_pipelines = reuse::each(parallel, std::array::from_fn(|i| i), |i: usize| {
-            let blur = i as u32 & crate::screen_effects::SAMPLE_BLUR != 0;
-            let blend = crate::screen_effects::Blend::ALL[i / 4];
-            let entry = match (blend == crate::screen_effects::Blend::Vignette, blur) {
-                (false, false) => "fs_screen",
-                (false, true) => "fs_screen_blur",
-                (true, false) => "fs_vignette",
-                (true, true) => "fs_vignette_blur",
-            };
-            let clamp = i as u32 & crate::screen_effects::SAMPLE_CLAMP != 0;
-            let constants = [("CLAMP", f64::from(u8::from(clamp)))];
-            let compilation_options = wgpu::PipelineCompilationOptions {
-                constants: &constants,
-                ..Default::default()
-            };
-            kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Screen effects"),
-                layout: Some(&entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &screen_shader,
-                    entry_point: Some("vs_screen"),
-                    compilation_options: compilation_options.clone(),
-                    buffers: &screen_vertex,
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &screen_shader,
-                    entry_point: Some(entry),
-                    compilation_options,
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: overlay_format,
-                        blend: Some(blend.state()),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-        let flat = if flat_wanted {
-            let buffers = [Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<TerrainVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &TERRAIN_ATTRIBUTES,
-            })];
-            // Metal's per-section path drops cutout leaves (the canopy above trunks vanishes),
-            // and cave culling can drop the listed count below MIN_SECTIONS on a normal view:
-            // so Metal draws vanilla terrain flat at any count.
-            let min_sections = if flat::is_broken_intel_vulkan(&info)
-                || flat::is_adreno_dx12(&info)
-                || info.backend == wgpu::Backend::Metal
-                || std::env::var("HORIZON_FLAT_DRAWS").as_deref() == Ok("1")
-            {
-                0
-            } else if flat::for_vanilla(&info) {
-                flat::MIN_SECTIONS
-            } else {
-                // Only a shader pack's terrain and shadow pass draw flat here.
-                usize::MAX
-            };
-            flat::Flat::new(
-                &device,
-                &bindings,
-                page_vertices,
-                min_sections,
-                indirect_execution,
-                |layout, label, vertex, fragment, blend, cull, pulled| {
-                    let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] =
-                        if pulled { &[] } else { &buffers };
-                    pipeline_in(
-                        layout, label, vertex, fragment, buffers, tri, cull, true, true, blend,
-                    )
-                },
-                |layout, label, vertex, fragment, cull| {
-                    solid_in(layout, label, vertex, fragment, &[], cull)
-                },
-            )
-            .map(|mut flat| {
-                flat.direct = flat::draws_direct(&info, indirect_execution);
-                flat
-            })
-        } else {
-            None
+
+        let overlays = setup.overlay_buffers(&world, &scene, forcefield.1, forcefield_mips)?;
+        let targets = setup.build_targets(&layouts, &terrain, &overlays, scene.flat_wanted);
+        let candidates = setup::TerrainCandidates {
+            flat: targets.flat,
+            cull: targets.cull,
+            buffered: scene.buffered,
+            translucent: scene.translucent,
+            translucent_flipped: scene.translucent_flipped,
         };
-        let cull = cull::Cull::supported(&adapter, &device)
-            .filter(|_| occlusion_culling_requested(&info, cull_env.as_deref().ok()))
-            .map(|depth_test| match cull_env.as_deref() {
-                Ok("shader") => cull::DepthTest::InShader,
-                Ok("compute") if cull::compute_hiz_supported(&adapter, &device) => {
-                    cull::DepthTest::Compute
-                }
-                Ok("early")
-                    if device
-                        .features()
-                        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST) =>
-                {
-                    cull::DepthTest::Early
-                }
-                _ => depth_test,
-            })
-            .and_then(|depth_test| {
-                let mut cull = cull::Cull::pick(&adapter, &device, frame_format, depth_test)?;
-                cull.always = cull_env.as_deref() == Ok("all");
-                if !cull.always && tiled_solid_gpu(&info) {
-                    cull.min_sections = cull::TILED_MIN_SECTIONS;
-                }
-                Some(cull)
-            });
-        }
-        let (mut flat, mut cull) = (flat, cull);
-        // With flat draws' page groups the per-section solid draws read their vertices from
-        // the page too (`Flat::page_group`), in either layout of the solid quads
-        // (`mesher::packed`): only the origins stay a vertex buffer, at slot 1.
-        // Quad culling's passes are made with the renderer, not by the first frame that culls:
-        // compiling them then would be a hitch.
-        let quad_hiz = cull.as_ref().and_then(cull::Cull::hiz_read_layout).zip(
-            quad_cull::wanted(&info, &device)
-                // Measured needs the GPU's times; without them nothing changes.
-                .filter(|policy| policy.mode == quad_cull::Mode::Always || gpu_timer.is_some()),
+        let setup::TerrainBackend {
+            solid,
+            solid_opaque,
+            solid_cutout,
+            solid_mirror,
+            quad_cull,
+            translucent,
+            mut flat,
+            mut cull,
+            visbuf,
+            packed_on,
+            packed_quads,
+            narrow_quads,
+            far_narrow_quads,
+            multi_draw,
+            multi_draw_limit,
+            flipped,
+            translucent_flipped,
+        } = setup.select_terrain(
+            &terrain,
+            candidates,
+            targets.indirect_execution,
+            pack_starts_wide,
+            gpu_timer.is_some(),
         );
-        let (solid, solid_opaque, solid_cutout, solid_mirror, flipped, quad_cull) = match &flat {
-            Some(f) => {
-                let pulled_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Horizon terrain layout (pulled)"),
-                    bind_group_layouts: &[Some(&bindings), Some(&f.draw_layout)],
-                    ..Default::default()
-                });
-                let origins = [None, terrain_buffers[1].clone()];
-                let section = |label: &str, vertex: &str, fragment: &str, cull| {
-                    solid_in(&pulled_layout, label, vertex, fragment, &origins, cull)
-                };
-                let (back, front) = (wgpu::Face::Back, wgpu::Face::Front);
-                together! { parallel;
-                    let solid = section("Terrain solid", "vs_section", "fs_solid", back);
-                    let solid_opaque = section(
-                        "Terrain solid opaque",
-                        "vs_section_opaque",
-                        "fs_opaque",
-                        back,
-                    );
-                    let solid_cutout = section(
-                        "Terrain solid cutout",
-                        "vs_section_cutout",
-                        "fs_solid",
-                        back,
-                    );
-                    let solid_mirror = pipeline_in(
-                        &pulled_layout,
-                        "Terrain solid (mirrored)",
-                        "vs_section",
-                        "fs_solid_mirror",
-                        &origins,
-                        tri,
-                        Some(front),
-                        true,
-                        true,
-                        None,
-                    );
-                    let flipped =
-                        section("Terrain solid (flipped)", "vs_section", "fs_solid", front);
-                    let quad_cull = quad_hiz.and_then(|(hiz, policy)| {
-                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz, policy)
-                    });
-                }
-                (
-                    solid,
-                    solid_opaque,
-                    solid_cutout,
-                    solid_mirror,
-                    flipped,
-                    quad_cull,
-                )
-            }
-            None => {
-                let (solid, solid_opaque, solid_cutout, solid_mirror, flipped) =
-                    buffered.unwrap_or_else(buffered_solids);
-                (
-                    solid,
-                    solid_opaque,
-                    solid_cutout,
-                    solid_mirror,
-                    flipped,
-                    None,
-                )
-            }
-        };
-        // The solid quads in the compact layout where every pass reads it; the first world
-        // frames settle it for the picked pack (`follow_packed_layout`).
-        let packed_on = packed_wanted(
-            info.backend,
-            cfg!(windows),
-            std::env::var("HORIZON_PACKED_QUADS").ok().as_deref(),
-        );
-        let packed_quads = flat.is_some() && !pack_starts_wide && packed_on;
-        packed::pack_quads(packed_quads);
-        // The visibility buffer's ids name 24-byte records.
-        let narrow_quads = packed_quads && !visbuffer::wanted(&device);
-        narrow::narrow_quads(narrow_quads);
-        let far_narrow_quads = narrow_quads;
-        crate::lod::packed::far_narrow_quads(far_narrow_quads);
-        let visbuf = flat
-            .as_ref()
-            .filter(|_| visbuffer::wanted(&device))
-            .map(|f| {
-                log::info!(
-                    "Horizon: solid terrain through a visibility buffer (HORIZON_VISBUFFER)"
-                );
-                visbuffer::Visbuffer::new(
-                    &device,
-                    &bindings,
-                    f,
-                    (frame_format, linear_light),
-                    &sprite_constants,
-                )
-            });
-        let multi_draw = device
-            .features()
-            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-            && indirect_execution;
-        let multi_draw_limit = native_multi_draw_limit(&adapter, multi_draw);
-        // Where flat page groups exist, translucent draws read their vertices or records
-        // from the arena page, as the solid ones do (`vs_section`; also #18478, a GL driver
-        // that read their vertex buffers wrong).
-        let (translucent, translucent_flipped) = match &flat {
-            Some(f) => {
-                let layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Horizon terrain layout (pulled)"),
-                    bind_group_layouts: &[Some(&bindings), Some(&f.draw_layout)],
-                    ..Default::default()
-                });
-                let pulled = |label, cull| {
-                    pipeline_in(
-                        &layout,
-                        label,
-                        "vs_section",
-                        "fs_translucent",
-                        &[None, terrain_buffers[1].clone()],
-                        tri,
-                        Some(cull),
-                        true,
-                        true,
-                        Some(alpha_blend),
-                    )
-                };
-                (
-                    pulled("Terrain translucent (pulled)", wgpu::Face::Back),
-                    pulled("Terrain translucent flipped (pulled)", wgpu::Face::Front),
-                )
-            }
-            None => (translucent, translucent_flipped),
-        };
+        let setup::TerrainProgram {
+            bindings,
+            sprite_constants,
+            ..
+        } = terrain;
         #[cfg(not(target_vendor = "apple"))]
         let gl_multi_draw =
             info.backend == wgpu::Backend::Gl && horizon_hdr::gl_multi_draw(&adapter);
@@ -3988,14 +2379,15 @@ impl Renderer {
                 on_off(gpu_timer.is_some()),
             ));
         }
-        let mut world_primitives = world_primitives;
+        let mut world_primitives = scene.world_primitives;
         world_primitives.reserve(
             &device,
             &mut |buffer, offset, bytes| queue.write_buffer(buffer, offset, bytes),
             world_primitives::DEFAULT_CAPACITY,
             world_primitives::DEFAULT_CAPACITY,
         );
-        let views = world_views::Kept::new(flipped, translucent_flipped, entity_pipeline_with);
+        let views =
+            world_views::Kept::new(flipped, translucent_flipped, setup.entity_factory(&layouts));
         bound.kept = true;
         let submit_thread = submit::wanted_for(info.backend);
         let latency_probe = crate::low_latency::Probe::from_env(&device);
@@ -4067,22 +2459,22 @@ impl Renderer {
             #[cfg(debug_assertions)]
             gpu_checks: 0,
             cull,
-            cull_non_hiz_override,
+            cull_non_hiz_override: targets.cull_non_hiz_override,
             flat,
             visbuf,
             mesh_terrain,
             mesh_oom_fallback_frames: 0,
-            sky,
-            sky_base,
-            sky_base_after_solid,
-            sunrise_pipeline,
-            sunrise_after_solid,
-            sunrise_buffer,
-            dark_disc,
-            dark_disc_after_solid,
-            depth_reset,
-            lines,
-            lines_secondary,
+            sky: scene.sky,
+            sky_base: scene.sky_base,
+            sky_base_after_solid: scene.sky_base_after_solid,
+            sunrise_pipeline: scene.sunrise_pipeline,
+            sunrise_after_solid: scene.sunrise_after_solid,
+            sunrise_buffer: overlays.sunrise_buffer,
+            dark_disc: scene.dark_disc,
+            dark_disc_after_solid: scene.dark_disc_after_solid,
+            depth_reset: scene.depth_reset,
+            lines: scene.lines,
+            lines_secondary: scene.lines_secondary,
             core_lines: None,
             core_text: None,
             core_models: None,
@@ -4091,79 +2483,79 @@ impl Renderer {
             pack_lightmap: None,
             light_palettes: None,
             lightmap_from_cpu: false,
-            debug_lines_opaque,
-            debug_lines,
-            debug_lines_on_top,
-            debug_crosshair,
-            overlay_crosshair,
-            overlay_hand,
-            debug_line_buffer,
+            debug_lines_opaque: scene.debug_lines_opaque,
+            debug_lines: scene.debug_lines,
+            debug_lines_on_top: scene.debug_lines_on_top,
+            debug_crosshair: scene.debug_crosshair,
+            overlay_crosshair: scene.overlay_crosshair,
+            overlay_hand: entities.overlay_hand,
+            debug_line_buffer: world.debug_line_buffer,
             debug_line_capacity: 4096,
-            crosshair_group,
-            crosshair_globals,
+            crosshair_group: world.crosshair_group,
+            crosshair_globals: world.crosshair_globals,
             solid_mirror,
-            mirror_globals,
-            mirror_group,
+            mirror_globals: world.mirror_globals,
+            mirror_group: world.mirror_group,
             mirror: None,
             mirror_no_room: None,
             world_views: views,
             world_view_side: max_side,
             cube: Default::default(),
-            entity_pipeline,
-            static_entity_pipeline,
-            static_text_pipeline,
-            weather,
-            crumbling_pipeline,
-            shadow_blob_pipeline,
-            translucent_item_pipeline,
-            water_mask_pipeline,
-            cloud_pipeline,
+            entity_pipeline: entities.entity_pipeline,
+            static_entity_pipeline: entities.static_entity_pipeline,
+            static_text_pipeline: entities.static_text_pipeline,
+            weather: entities.weather,
+            crumbling_pipeline: entities.crumbling_pipeline,
+            shadow_blob_pipeline: entities.shadow_blob_pipeline,
+            translucent_item_pipeline: entities.translucent_item_pipeline,
+            water_mask_pipeline: entities.water_mask_pipeline,
+            cloud_pipeline: entities.cloud_pipeline,
             cloud_mesh: Default::default(),
-            cloud_instances,
+            cloud_instances: layouts.cloud_instances,
             cloud_vertices: None,
-            cloud_rebuild,
-            cloud_uniform,
-            cloud_group,
-            additive_pipeline,
-            dragon_rays_pipeline,
-            energy_swirl_pipeline,
-            lightning_pipeline,
+            cloud_rebuild: entities.cloud_rebuild,
+            cloud_uniform: layouts.cloud_uniform,
+            cloud_group: layouts.cloud_group,
+            additive_pipeline: entities.additive_pipeline,
+            dragon_rays_pipeline: entities.dragon_rays_pipeline,
+            energy_swirl_pipeline: entities.energy_swirl_pipeline,
+            lightning_pipeline: entities.lightning_pipeline,
             lightning: lightning::Renderer::new(),
-            see_through_pipeline,
-            see_through_over_pack_pipeline,
+            see_through_pipeline: entities.see_through_pipeline,
+            see_through_over_pack_pipeline: entities.see_through_over_pack_pipeline,
             world_primitives,
             pack_primitives: None,
-            text_polygon_offset_pipeline,
-            world_text_pipeline,
-            fluid_pipeline,
-            terrain_model_pipelines,
-            celestial,
-            celestial_after_solid,
-            celestial_after_solid_globals,
-            celestial_after_solid_group,
-            celestial_buffer,
+            text_polygon_offset_pipeline: entities.text_polygon_offset_pipeline,
+            world_text_pipeline: entities.world_text_pipeline,
+            fluid_pipeline: scene.fluid_pipeline,
+            terrain_model_pipelines: scene.terrain_model_pipelines,
+            celestial: entities.celestial,
+            celestial_after_solid: entities.celestial_after_solid,
+            celestial_after_solid_globals: world.celestial_after_solid_globals,
+            celestial_after_solid_group: layouts.celestial_after_solid_group,
+            celestial_buffer: overlays.celestial_buffer,
             celestial_scratch: Vec::new(),
             mod_celestial,
             end_sky: end_sky::EndSky::default(),
-            stars,
-            custom_sky,
+            stars: scene.stars,
+            custom_sky: scene.custom_sky,
             custom_sky_draws: Vec::new(),
-            entity_outline,
+            entity_outline: entities.entity_outline,
             hand_pipelines: Default::default(),
-            panorama,
-            border_pipeline,
-            border_group,
-            border_uniform,
-            border_vertices,
-            screen_pipelines,
-            screen_buffer,
-            screen_capacity,
-            entity_group,
-            entity_bindings,
+            panorama: scene.panorama,
+            border_pipeline: targets.border_pipeline,
+            border_group: overlays.border_group,
+            border_uniform: overlays.border_uniform,
+            border_vertices: overlays.border_vertices,
+            screen_pipelines: targets.screen_pipelines,
+            screen_buffer: overlays.screen_buffer,
+            screen_capacity: overlays.screen_capacity,
+            entity_group: layouts.entity_group,
+            entity_bindings: layouts.entity_bindings,
             entity_dynamic: entity_batch::EntityDynamicTextures::new(
-                glint_view,
-                glint_sampler,
-                glint_armor_view,
+                atlas.glint_view,
+                atlas.glint_sampler,
+                atlas.glint_armor_view,
             ),
             prepared_models: None,
             prepared_draws: Vec::new(),
@@ -4171,58 +2563,58 @@ impl Renderer {
             block_draws: std::sync::OnceLock::new(),
             prepared_cuts: Vec::new(),
             prepared_ranges: Vec::new(),
-            prepared_instance_buffer,
-            prepared_instance_capacity,
-            static_entity_group,
-            static_entity_transform,
+            prepared_instance_buffer: world.prepared_instance_buffer,
+            prepared_instance_capacity: world.prepared_instance_capacity,
+            static_entity_group: layouts.static_entity_group,
+            static_entity_transform: layouts.static_entity_transform,
             static_entity_camera: None,
             static_entity_catalog_revision: 0,
             static_entity_frame_stats: Default::default(),
-            hand_group,
-            hand_globals,
-            entity_buffer,
-            entity_capacity,
+            hand_group: layouts.hand_group,
+            hand_globals: world.hand_globals,
+            entity_buffer: overlays.entity_buffer,
+            entity_capacity: overlays.entity_capacity,
             static_entity_sections: HashMap::default(),
             skull_draws: None,
             static_entity_pool: StaticEntityBufferPool::default(),
-            static_entity_indices,
-            static_entity_index_quads,
+            static_entity_indices: overlays.static_entity_indices,
+            static_entity_index_quads: overlays.static_entity_index_quads,
             entity_batch: EntityBatch::default(),
-            entity_skin,
+            entity_skin: scene.entity_skin,
             particle_quads: ParticleQuads::default(),
-            particle_expand,
+            particle_expand: scene.particle_expand,
             entity_quads: Default::default(),
             hand_materials: Vec::new(),
-            group,
-            fluid_group,
-            fluid_sampler,
-            terrain_model_group,
-            terrain_model_sampler,
-            globals,
-            pbr_maps,
+            group: world.group,
+            fluid_group: world.fluid_group,
+            fluid_sampler: world.fluid_sampler,
+            terrain_model_group: world.terrain_model_group,
+            terrain_model_sampler: world.terrain_model_sampler,
+            globals: world.globals,
+            pbr_maps: world.pbr_maps,
             native_pbr_maps: None,
-            lightmap,
-            sprite_textures,
-            sprite_unused,
+            lightmap: world.lightmap,
+            sprite_textures: world.sprite_textures,
+            sprite_unused: world.sprite_unused,
             sprite_arrays: bound_arrays,
-            sprite_views,
+            sprite_views: world.sprite_views,
             sprite_views_generation: 0,
-            mip_levels,
-            mipmaps: mip_levels - 1,
+            mip_levels: world.mip_levels,
+            mipmaps: world.mip_levels - 1,
             terrain_layout: bindings,
             terrain_sprites: sprite_constants.map(|(_, v)| v),
             sprite_split: split,
-            sprite_sampler,
-            sprite_nearest,
+            sprite_sampler: world.sprite_sampler,
+            sprite_nearest: world.sprite_nearest,
             texture_filtering: 0,
             max_anisotropy: 1,
-            lightmap_view,
-            lightmap_sampler,
-            animations,
-            sprite_has_opaque_alpha,
-            material_animations,
-            active_animated_layers: vec![0; active_layer_words],
-            animated_tick: AnimatedTickCache::new(active_layer_words),
+            lightmap_view: world.lightmap_view,
+            lightmap_sampler: world.lightmap_sampler,
+            animations: world.animations,
+            sprite_has_opaque_alpha: world.sprite_has_opaque_alpha,
+            material_animations: world.material_animations,
+            active_animated_layers: vec![0; world.active_layer_words],
+            animated_tick: AnimatedTickCache::new(world.active_layer_words),
             last_hud_animated_tick: None,
             uploads,
             section_uploads,
@@ -4239,11 +2631,11 @@ impl Renderer {
             sprite_minimum_size,
             sprite_native: sprite_mips.iter().map(|s| s.native_size).collect(),
             mipmap_option: 4,
-            indices,
-            index_quads,
-            instances,
-            instance_capacity,
-            outline,
+            indices: world.indices,
+            index_quads: world.index_quads,
+            instances: world.instances,
+            instance_capacity: world.instance_capacity,
+            outline: world.outline,
             depth: Some(depth),
             sections: resident::Resident::default(),
             lods: lod::Tiles::default(),
@@ -4257,7 +2649,7 @@ impl Renderer {
             detail_columns: Default::default(),
             detail_revision: 0,
             upload_retries: UploadRetries::default(),
-            arena,
+            arena: targets.arena,
             translucent_arena,
             translucent_batching,
             sections_dropped: false,
@@ -4299,13 +2691,13 @@ impl Renderer {
             occlusion: occlusion::Occlusion::new(crate::chunk::MIN_Y, crate::chunk::HEIGHT / 16),
             deferred_sections: Default::default(),
             layout: crate::chunk::ColumnLayout::VANILLA,
-            world_post,
+            world_post: scene.world_post,
             frame_gen: frame_gen::FrameGen::new(frame_gen_supported),
-            entity_atlas: atlas_view.clone(),
+            entity_atlas: atlas.atlas_view.clone(),
             hdr: None,
             hdr_lighting_setting: true,
             ray_tracing_mode: settings.ray_tracing,
-            emission_stats,
+            emission_stats: scene.emission_stats,
             output_caps,
             output_rejected: None,
             auto_off_since: None,
@@ -4328,7 +2720,7 @@ impl Renderer {
             keep_timed_frames: false,
             own_timing: None,
             pack_entity_rest: Vec::new(),
-            cloud_bindings,
+            cloud_bindings: layouts.cloud_bindings,
             pack_weather: None,
             pack_atlases: Default::default(),
             shared_material_maps: [None, None],
@@ -4346,7 +2738,7 @@ impl Renderer {
             shadow_translucent_scratch: Vec::new(),
             translucent_scratch: Vec::new(),
             pack_lava_layers: Vec::new(),
-            hud,
+            hud: entities.hud,
             menu_blur: None,
             region_blur: None,
             post_effects: None,

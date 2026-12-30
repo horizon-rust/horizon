@@ -1025,15 +1025,6 @@ pub(super) fn blur_at_half_size(info: &wgpu::AdapterInfo) -> bool {
         || (info.device_type == wgpu::DeviceType::IntegratedGpu
             && !(info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple")))
 }
-/// Where [`Renderer::draw_hud_range`] draws, and what its region blurs read.
-pub(super) struct HudSurfaces<'a> {
-    pub(super) hud: &'a crate::hud::HudBatch,
-    pub(super) hud_target: &'a wgpu::TextureView,
-    pub(super) coverage: Option<&'a wgpu::TextureView>,
-    pub(super) view_target: &'a wgpu::TextureView,
-    pub(super) target_texture: &'a wgpu::Texture,
-    pub(super) layered: bool,
-}
 
 /// How many times the window's size a scaled screenshot is: the Resolution Scale
 /// `world_scale` when above 1, times `quality`, as far as a side fits in
@@ -1150,59 +1141,4 @@ pub(crate) fn square_downscale(pixels: &[u8], width: u32, height: u32, size: [u3
         }
     }
     out
-}
-
-/// The inputs shared by world and GUI-only frames after preparing their color target.
-pub(super) struct PresentFrame<'frame, 'data> {
-    pub(super) frame: &'frame Frame<'data>,
-    pub(super) overlay: Overlay,
-    pub(super) target_texture: wgpu::Texture,
-    pub(super) view_target: wgpu::TextureView,
-    pub(super) encoder: wgpu::CommandEncoder,
-    pub(super) copies: Option<wgpu::CommandBuffer>,
-    pub(super) surface_frame: Option<wgpu::SurfaceTexture>,
-    pub(super) reconfigure: bool,
-    pub(super) fg_frames: Option<frame_gen::Frames>,
-    pub(super) fg_made: usize,
-    pub(super) checks: Option<GpuChecks>,
-    pub(super) backstop: Option<GpuChecks>,
-    pub(super) started: Instant,
-    pub(super) laps: crate::spans::Laps,
-    pub(super) world: Option<DrawnWorld>,
-}
-
-pub(super) struct DrawnWorld {
-    pub(super) visible: Vec<resident::Visible>,
-    pub(super) visible_lods: Vec<lod::Visible>,
-    pub(super) shadow_lods: Vec<lod::Visible>,
-    pub(super) shadow_visible: Vec<resident::Visible>,
-    pub(super) culling: bool,
-    pub(super) gpu_stats: Option<(u64, [usize; 3])>,
-}
-
-/// Counts and offsets `Renderer::draw_overlay` draws from this frame's buffers.
-#[derive(Default)]
-pub(super) struct Overlay {
-    /// A resource pack's `entity_outline` chain runs before the hand (`pack_outline`).
-    pub(super) pack_outline: bool,
-    /// Zero when a shader pack draws the hand.
-    pub(super) hand_quads: u32,
-    /// The hand is lit by a Horizon pack's entity stage (`EntityBatch::stage_hand`).
-    pub(super) stage_hand: bool,
-    pub(super) first_hand_vertex: i32,
-    pub(super) crosshair: u32,
-    pub(super) first_crosshair: u32,
-    /// The world drew into `depth` (post effects may read it), not a scaled target's.
-    pub(super) world_depth: bool,
-    /// 4x MSAA drew the world, resolved into the scaled target at the window's size, without
-    /// frame generation: post effects read that target's depth. A frame-generation pair keeps
-    /// none, as its made frame has no depth of its own and an effect would flicker.
-    pub(super) msaa_depth: bool,
-    /// The real frame, not frame generation's made one: the world icon grabs it.
-    pub(super) real: bool,
-    /// The game drew the first-person hand, in its own pass or at the end of the world's
-    /// (`hand_in_world`), not a shader pack.
-    pub(super) hand_drawn: bool,
-    /// Camera-relative world to clip space for the hand: its own field of view and the bob.
-    pub(super) hand_view_proj: Mat4,
 }
