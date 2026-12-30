@@ -540,7 +540,7 @@ impl Launcher {
                     .text_color(tone)
                     .child(tr(support.label()))
             };
-            let mut summary_line = match &p.built_for {
+            let mut summary_line = match p.built_for() {
                 Some(target) if !narrow => format!("{target} · {}", p.summary),
                 _ => p.summary.clone(),
             };
