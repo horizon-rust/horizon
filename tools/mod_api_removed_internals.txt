@@ -41,6 +41,16 @@ horizon_client::game::native_book_scope::MenuSnapshot::block  #22884
 horizon_client_render::audio::ModAudioChunk  #18600
 horizon_client_render::audio::ModAudioSource  #18600
 horizon_client::game::permission_service::PermissionService::query  #17822
+# Crafted maps now carry a reservation until the hand-out commits.
+horizon_client::game::cartography::LevelMaps::made  kind=field  #30296
+horizon_client::game::cartography::LevelMaps::next_id  kind=field  #30296
+horizon_client::game::cartography::LevelMaps::pool  kind=field  #30296
+horizon_client::game::cartography::LevelMaps::states  kind=field  #30296
+horizon_client::game::maps::Game<'_>::loaded_last_id  kind=method  #30296
+horizon_client::game::maps::Game<'_>::peek_map_id  kind=method  #30296
+horizon_client::game::maps::Maps::lent_base  kind=field  #30296
+horizon_client::game::trading::GameMaps<'_>::next_id  kind=field  #30296
+horizon_client::game::trading::GameMaps<'_>::pool  kind=field  #30296
 # Searches the maps of any roll now, held ones too (`search_loot_maps`).
 horizon_client::game::maps::Game<'_>::resolve_pending_map  #27684
 # Maps and compasses use `add_or_drop`, which throws what doesn't fit along the view.
@@ -502,6 +512,12 @@ horizon_client::game::remote_camera::CameraEntities<'_>::holds  #23269
 horizon_client::game::dispenser::LAUNCH  #22313
 horizon_client::game::dispenser::optional_event  #22313
 horizon_client::game::dispenser::set_success  #22313
+# Dispense lists own fallbacks, placement and transformation. Sound sampling uses FloatProvider.
+horizon_client::game::dispenser::Game<'_>::dispense_default_in_level  kind=method  #27679
+horizon_client::game::dispenser::Game<'_>::dispense_default_method  kind=method  #27679
+horizon_client::game::dispenser::Game<'_>::dispense_honeycomb  kind=method  #27679
+horizon_client::game::dispenser::Game<'_>::dispense_shulker_box  kind=method  #27679
+horizon_client::game::dispenser::trapezoid_float  kind=fn  #27679
 horizon_client::game::perspective::Game<'_>::snap_player_model_pitch  kind=method  #23289
 horizon_client::game::campfire::Game<'_>::campfire_result_enabled  kind=method  #23371
 horizon_client_render::audio::Muffle  #21122
@@ -1184,3 +1200,68 @@ horizon_client::game::options::recommendation::suggest  #29850
 horizon_client_render::graphics_ui::PresetSuggestion  #29850
 # Prepared instances are written directly to the upload buffer, without a CPU mirror.
 horizon_client_render::gfx::Renderer::prepared_uploaded  kind=field  #28779
+# Split lod.rs and streaming.rs into focused submodules (#32136); public items remain re-exported at the parent module.
+horizon_client_render::lod::ChunkShard  kind=type  #32136
+horizon_client_render::lod::Column  kind=struct  #32136
+horizon_client_render::lod::Done  kind=enum  #32136
+horizon_client_render::lod::FirstLoad  kind=enum  #32136
+horizon_client_render::lod::Job  kind=enum  #32136
+horizon_client_render::lod::MeshJob  kind=struct  #32136
+horizon_client_render::lod::MeshQueued  kind=struct  #32136
+horizon_client_render::lod::Observation  kind=struct  #32136
+horizon_client_render::lod::ObservedChunk  kind=struct  #32136
+horizon_client_render::lod::Plan  kind=struct  #32136
+horizon_client_render::lod::Reduced  kind=type  #32136
+horizon_client_render::lod::ReducedColumns  kind=struct  #32136
+horizon_client_render::lod::Saved  kind=type  #32136
+horizon_client_render::lod::ShardedChunks  kind=struct  #32136
+horizon_client_render::lod::Shared  kind=struct  #32136
+horizon_client_render::lod::Snapshot  kind=struct  #32136
+horizon_client_render::lod::Span  kind=struct  #32136
+horizon_client_render::lod::SpanOffsets  kind=enum  #32136
+horizon_client_render::lod::Spans  kind=struct  #32136
+horizon_client_render::lod::Summary  kind=enum  #32136
+horizon_client_render::lod::Surface  kind=struct  #32136
+horizon_client_render::lod::TileColumns  kind=struct  #32136
+horizon_client_render::lod::TileKey  kind=struct  #32136
+horizon_client_render::lod::TileSurface  kind=enum  #32136
+horizon_client_render::lod::TileSurface16  kind=struct  #32136
+horizon_client_render::lod::TileSurface32  kind=struct  #32136
+horizon_client_render::lod::TileWater16  kind=enum  #32136
+horizon_client_render::lod::TileWater32  kind=struct  #32136
+horizon_client_render::lod::Wanted  kind=struct  #32136
+horizon_client_render::lod::ZoomAim  kind=struct  #32136
+horizon_client_render::streaming::Band  kind=struct  #32136
+horizon_client_render::streaming::CoverGrid  kind=struct  #32136
+horizon_client_render::streaming::DecoratedScan  kind=struct  #32136
+horizon_client_render::streaming::DecoratedSeen  kind=struct  #32136
+horizon_client_render::streaming::Done  kind=enum  #32136
+horizon_client_render::streaming::ExtraCover  kind=struct  #32136
+horizon_client_render::streaming::FinalWrites  kind=struct  #32136
+horizon_client_render::streaming::ForgetStartsOf  kind=type  #32136
+horizon_client_render::streaming::GenerationScan  kind=struct  #32136
+horizon_client_render::streaming::Job  kind=enum  #32136
+horizon_client_render::streaming::JobQueue  kind=struct  #32136
+horizon_client_render::streaming::LodDetail  kind=type  #32136
+horizon_client_render::streaming::LodSampler  kind=trait  #32136
+horizon_client_render::streaming::LodSource  kind=trait  #32136
+horizon_client_render::streaming::Mailbox  kind=struct  #32136
+horizon_client_render::streaming::MeshPool  kind=struct  #32136
+horizon_client_render::streaming::MeshSettings  kind=struct  #32136
+horizon_client_render::streaming::MeshSlab  kind=struct  #32136
+horizon_client_render::streaming::Own  kind=type  #32136
+horizon_client_render::streaming::PendingUploads  kind=struct  #32136
+horizon_client_render::streaming::Proto  kind=type  #32136
+horizon_client_render::streaming::ProtoAccess  kind=trait  #32136
+horizon_client_render::streaming::ProtoSave  kind=struct  #32136
+horizon_client_render::streaming::ProtoSnapshot  kind=struct  #32136
+horizon_client_render::streaming::Queued  kind=struct  #32136
+horizon_client_render::streaming::ReleaseLightScratch  kind=struct  #32136
+horizon_client_render::streaming::Saves  kind=trait  #32136
+horizon_client_render::streaming::Shared  kind=struct  #32136
+horizon_client_render::streaming::StreamingUpdate  kind=struct  #32136
+horizon_client_render::streaming::Tenure  kind=struct  #32136
+horizon_client_render::streaming::UnknownTickets  kind=struct  #32136
+horizon_client_render::streaming::UploadPriority  kind=type  #32136
+horizon_client_render::streaming::ViewArrival  kind=struct  #32136
+horizon_client_render::streaming::WorkerContext  kind=struct  #32136
