@@ -12,6 +12,9 @@
 //! game rules, the scoreboard, the maps and the entities waiting to arrive
 //! through a portal.
 
+#[path = "levels/exchange.rs"]
+mod exchange;
+
 use super::commands::Target;
 use super::entity_residency::{define_resident_access, resident_owners};
 use super::{
@@ -70,10 +73,9 @@ impl EntityCountView<'_> {
         for mob in self.mobs.iter().filter(|mob| !mob.removed) {
             *counts.entry(&mob.kind.id).or_default() += 1;
         }
+        let catalog = super::general::general_type_catalog();
         for row in self.general.iter() {
-            *counts
-                .entry(super::general::general_type_catalog().key(row.type_slot))
-                .or_default() += 1;
+            *counts.entry(catalog.key(row.type_slot)).or_default() += 1;
         }
         for row in self.others {
             *counts.entry(&row.kind).or_default() += 1;
@@ -1059,7 +1061,7 @@ impl Game<'_> {
             self.levels.structure_seed_salt(),
             &self.level.enabled_features,
             biomes,
-            generate.as_ref(),
+            super::world_loading::LevelSource::Additional(generate.as_ref()),
             Some(&self.save),
             &alias,
             self.level.world_gen_settings.as_ref(),
@@ -1480,8 +1482,11 @@ impl Game<'_> {
             // Overworld's.
             let clock = self.level_clock_name(target);
             p.world.day_time = self.switch_clock(&clock);
-            // The guests of the level are sent its clock at once, a held time too.
-            self.sync_hub_clocks();
+            // Keep the early refresh for level-open hooks. A parked level needs only
+            // the refresh after the swap below.
+            if opened {
+                self.sync_hub_clocks();
+            }
             p.world.end_clock = self.world.end_clock;
             p.world.weather = self.world.weather;
             // The game rules and the difficulty are the server's, not a
@@ -1793,6 +1798,8 @@ impl Game<'_> {
         let dims = self.levels_to_tick();
         let order = dims.clone();
         let n = dims.len();
+        let all: Vec<Dim> = Dim::all().into_iter().collect();
+        let mut turns = 0;
         let mut result = Ok(());
         for (k, dim) in dims.into_iter().enumerate() {
             // Each level's share of the tick (the first one also reads the network and runs the
@@ -1814,6 +1821,12 @@ impl Game<'_> {
                 result = Err(e);
                 break;
             }
+            if let Some(turn) = all.iter().position(|&d| d == dim) {
+                self.players_left_levels(&all[turns..turn]);
+                turns = turn + 1;
+            }
+            #[cfg(feature = "state-digest")]
+            self.begin_state_dispatch(server);
             self.level_pass = Pass {
                 first: k == 0,
                 last: k + 1 == n,
@@ -1901,6 +1914,7 @@ impl Game<'_> {
             let _span = horizon_client::spans::guard("idle_borders");
             result = self.tick_idle_borders(&order);
         }
+        self.players_left_levels(&all[turns..]);
         // Finish unloading even if the empty server paused before the workers finished.
         if result.is_ok() {
             result = self.drain_idle_levels(&order);
@@ -2115,7 +2129,7 @@ impl Game<'_> {
         paused: bool,
     ) -> Option<Duration> {
         if self.is_dedicated_server() {
-            horizon_threads::jobs::pool().lend_core(self.pregenerates_unwatched());
+            horizon_threads::jobs::pool().lend_core(self.nobody_plays_yet());
         }
         let now = Instant::now();
         if !paused && self.clock.sprinting() {
@@ -2170,6 +2184,11 @@ impl Game<'_> {
                 .is_some_and(|p| !p.streaming.forced.is_empty())
         };
         guests.iter().any(|g| g.dimension == dim.id() && g.participates_in_player_simulation())
+            || self.lan.as_ref().is_some_and(|host| {
+                host.fake_chunk_loaders(dim.id(), self.spectators_generate_chunks())
+                    .next()
+                    .is_some()
+            })
             || self.level_has_residents(dim)
             // A viewer count not yet told to 0 (`tick_mod_container_viewers`).
             || self.mod_container_viewers.keys().any(|(k, _)| *k == dim.id())
@@ -2310,6 +2329,23 @@ impl Game<'_> {
             .collect()
     }
 
+    /// The players of the levels left out of the tick, counted when the levels' turn would be, as
+    /// `ServerLevel.tick` does with nobody there too. Mostly they are gone, and whoever comes back
+    /// joins, and does not jump there from where they left; but a level before it may just have
+    /// sent some back, who can leave again before it is ticked.
+    fn players_left_levels(&mut self, left_out: &[Dim]) {
+        let rule = self.spectators_generate_chunks();
+        let Some(host) = self.lan.as_ref() else {
+            return;
+        };
+        for &dim in left_out {
+            if let Some(parked) = self.levels.parked.get_mut(&dim) {
+                let here = host.loading_players(dim.id(), rule);
+                parked.streaming.count_moves(here, |_| true);
+            }
+        }
+    }
+
     /// `ServerLevel.tick` runs its chunk source even past the 300 empty ticks.
     /// No tick or view pass will do that for these levels. Recheck for a new
     /// arrival, ticket or view acquired during the tick before dropping a view.
@@ -2323,7 +2359,9 @@ impl Game<'_> {
                     .get(&dim)
                     .is_some_and(|p| p.streaming.has_parked_work(&p.world))
                 || self.level_in_use(dim)
-                || self.level_has_players(dim)
+                // A fake that still loads chunks is covered by level_in_use.
+                // Keeping its handle after it opts out must let its old view drain.
+                || self.level_has_players_where(dim, |g| !g.is_fake())
             {
                 continue;
             }
@@ -2508,6 +2546,7 @@ impl Game<'_> {
         let census = self
             .collect_chunk_provenance(chunks.iter().map(|c| (c.x, c.z)))
             .map(|mut census| {
+                self.empty_stand_ins(&mut census);
                 let keys = chunks.iter().map(|c| (c.x, c.z)).collect();
                 census.extend(self.collect_entity_provenance(&keys).into_iter().flatten());
                 census
@@ -3371,6 +3410,45 @@ mod tests {
             load_saved_chunk(&game, &save, key).unwrap().block(1, 70, 2),
             stone
         );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn opting_out_releases_a_parked_farm_without_discarding_the_fake() {
+        if isolated_level_case() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut resources = None;
+        let (mut game, _alice, _bob) =
+            commands::server_with_two_operators(dir.path(), &mut resources);
+        game.enter_level(Dim::Nether).unwrap();
+        let level = game.level(Dim::Nether.id()).unwrap();
+        let bot = game.fake_player(level, 901, "farm").unwrap();
+        let mut flags = mod_api::FakePlayerPresence::default();
+        flags.chunk_tickets = true;
+        let chunk = horizon_client::chunk::Chunk::with_layout(0, 0, game.world.shape.column());
+        game.world.chunks.insert((0, 0), Arc::new(chunk));
+        game.player_set_fake_presence(bot, flags).unwrap();
+        game.enter_level(Dim::Overworld).unwrap();
+        assert!(game.levels_to_tick().contains(&Dim::Nether));
+        assert_eq!(
+            game.player_set_fake_presence(bot, Default::default()),
+            Err(mod_api::ActionRefused::Stale)
+        );
+        game.enter_level(Dim::Nether).unwrap();
+        assert_eq!(
+            game.player_set_fake_presence(bot, Default::default()),
+            Ok(flags)
+        );
+        game.enter_level(Dim::Overworld).unwrap();
+        assert!(!game.levels_to_tick().contains(&Dim::Nether));
+        for _ in 0..10 {
+            game.tick_server(true).unwrap();
+        }
+        assert!(game.levels.parked[&Dim::Nether].world.chunks.is_empty());
+        game.enter_level(Dim::Nether).unwrap();
+        assert_eq!(game.fake_player(level, 901, "farm"), Some(bot));
     }
 
     #[test]

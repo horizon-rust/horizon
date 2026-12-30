@@ -11,6 +11,36 @@ every face (`with_color`, alpha below `0xFF` draws translucent) and a `hidden_fa
 mobs and kept/spinning renderers use their CPU routes; groups are a world-drawing facility,
 not another renderer.
 
+## Looking up a block state's model keys
+
+A resource pack inspector can show every model the targeted block might draw.
+For example, an oak fence with a single east connection has a post and a rotated
+side. If a pack gives the side three weighted alternatives, the inspector can
+list all three. Native and Wasm client mods can pass the exact `BlockState`
+directly, without picking a random variant.
+
+```rust,ignore
+fn choices(host: &dyn mod_api::ClientHost, state: mod_api::BlockState)
+    -> Result<Vec<mod_api::BakedModelAlternative>, mod_api::ModelError>
+{
+    host.render_assets().block_state_model_keys(state)
+}
+```
+
+For a `variants` entry, all alternatives have `part == 0`. For `multipart`, only
+matching parts appear, numbered from zero in file order. Each part's alternatives
+stay together, in order, even when two have the same `model`, `rotations` (XYZ
+quarter turns) and `uv_lock`. Compare `weight` within a single part. A weight of
+three makes a choice three times as likely as one with a weight of one.
+`choice.key()` gives the corresponding `BakedModelKey::Variant` used by the
+native bake visitor below.
+
+A multipart state that matches no parts returns an empty list. An unknown state,
+a state without a model binding or a missing selected model returns
+`ModelError::UnknownModel` for the whole lookup. You can read the current bake in
+`model_baking_completed`, during setup or in the world. A pack being prepared
+stays invisible until publication. Refresh saved answers after a successful reload.
+
 ## Bake-time standalone forms
 
 `standalone_models` contract version 2 keeps `event.models: &mut Vec<String>` for plain
@@ -280,6 +310,79 @@ if draw.block_entity(state, &entity) {
   drew (a vanilla block entity among them), and for a call from inside such a draw: a block
   entity that draws itself stops there.
 
+## Before and after a vanilla block entity draws
+
+A client mod can hide or replace a single chest and draw extra geometry on the others.
+In `Hooks::register`, attach a `BlockEntityPart` to each block you want to draw.
+A part on `minecraft:chest` covers both halves of a double chest, each at its own position.
+Register separately for `minecraft:trapped_chest` or for each sign or banner block you need.
+
+```rust,ignore
+use mod_api::{
+    BlockEntityPart, BlockPart, ClientHost, Flow, Hooks, Registrar, RegistrationContext,
+    RenderBlockEntityPostEvent, RenderBlockEntityPreEvent,
+};
+
+#[derive(Default)]
+struct Chests;
+struct Chest;
+
+#[mod_api::horizon_mod]
+impl Hooks for Chests {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        let chest = r.block_key("minecraft:chest");
+        r.block_entity_part_on_block(chest, Chest);
+    }
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for Chest {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for Chest {
+    fn render_block_entity_pre(
+        &self, _: &dyn ClientHost, event: &mut RenderBlockEntityPreEvent<'_>,
+    ) -> Flow {
+        if event.pos == [3, 64, 1] {
+            // Draw a replacement with event.draw here, or leave this chest invisible.
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    fn render_block_entity_post(
+        &self, _: &dyn ClientHost, event: &mut RenderBlockEntityPostEvent<'_>,
+    ) {
+        // A small marker above the lid, facing south.
+        event.draw.quad(
+            "block/white_concrete",
+            [[0.4, 1.2, 0.5], [0.4, 1.0, 0.5], [0.6, 1.0, 0.5], [0.6, 1.2, 0.5]],
+            [0., 0., 16., 16.],
+            0x00ffff,
+        );
+    }
+}
+```
+
+Both events have the block name, `pos`, the current `BlockState` and an optional `BlockEntityRef`
+for reading the live record. The renderer can draw from a state alone, including a ghost block.
+Each phase starts with a fresh pose at the lower north-west corner, in blocks, with that position's
+light. A canceled pre draw keeps its geometry and skips the stock draw and the post event for that
+frame. It leaves the world's data and interactions alone.
+
+The hooks follow the world renderer after its visibility checks. They cover a chest's whole model,
+a banner's pole, cloth and patterns, and the text on a sign. They also cover separate draws such
+as items on shelves or campfires, a vault's display item, a spawner's mob and a loaded beacon's
+beam. The sign board and a bed in 26.4.1 are terrain models. To hide a state's terrain, set
+`event.hidden = true` in `block_render_visibility` on a `BlockPart` and call
+`refresh_render_visibility` when the answer changes. To hide its block entity too, return
+`Flow::Cancel` from `RenderBlockEntityPre` without drawing a replacement.
+
+Selected models are submitted every frame they draw. Their stock geometry stays out of the
+section and still-head caches so a mod can change its answer each frame. `draw.keep()` has
+no effect here. Cache warmups, inventory previews, nested draws, unloaded distant beams and
+debug overlays do not fire these hooks. Use `block_entity_submit` for your own block entities.
+
 ## Before and after a living entity draws
 
 Each mob and player in view gets the render hook pair once a frame, NeoForge's
@@ -384,6 +487,15 @@ if let (Some(model), Some(tree)) = (BODY.get(), BODY_TREE.get()) {
   `model.parts`, more than 256 overrides, or a pose that is not finite. Keeping the same id
   again replaces the tree under the same handle, so an earlier `KeptModel` can carry a stale
   part count: draw with the handle the latest `keep_model` answered.
+- A `ModelPart` crosses to the game as JSON nested at most 32 containers deep, which about a
+  dozen joints in a chain reach (a wasm mod's `keep_model` then faults, which stops the mod;
+  it does not answer an error). For such a rig use
+  `host.keep_model_parts(id, &KeptModelPart::from_tree(&tree))`: the same tree as a flat list,
+  each part naming its parent, with the same `part_index` numbers in a `PartOverride`. You can
+  also build the list yourself (`KeptModelPart::new(parent, pose, polygons)`): the first part
+  is the root, every other part's parent comes before it, and an override's index is the
+  part's place in your list. It refuses with `KeptModelPartsError` (`BadParent`, or `Kept`
+  with a `KeptModelError`).
 - Lifetime: until `free_model` or the game's end. A resource reload, a new renderer, and leaving
   or joining a world keep the model: it holds no texture, and the sprite is looked up by name
   at each draw.
@@ -516,6 +628,22 @@ fn render_worn_equipment(&self, _: &dyn ClientHost, event: &mut RenderWornEquipm
 
 It is a hook of its own rather than a field of `RenderLivingPreEvent` so that wasm mods built
 before it keep loading.
+
+## How long the first-person swing takes to draw
+
+`first_person_swing_duration` lets a viewmodel mod draw the swing slower or faster. It is asked each time
+the local player is to swing, a held attack included. `item_ticks` is the held item's own swing duration;
+`ticks` comes in as vanilla's for this swing, with Haste, Conduit Power and Mining Fatigue applied.
+
+```rust,ignore
+fn first_person_swing_duration(&self, _: &dyn ClientHost, event: &mut FirstPersonSwingDurationEvent<'_>) {
+    // Slower than the item swings, whatever effects the player has.
+    event.ticks = event.item_ticks * 3 / 2;
+}
+```
+
+Only the first-person hand is drawn over it. The swing itself, the player model, what the server and other
+players see, and when hits and digs land stay vanilla's. A value outside 1 to 1200 keeps vanilla's.
 
 ## Unlit drawing
 

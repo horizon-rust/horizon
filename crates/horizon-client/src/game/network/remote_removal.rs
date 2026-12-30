@@ -12,6 +12,14 @@ impl Game<'_> {
     pub(super) fn remove_entities(&mut self, ids: &[i32]) {
         let removed: horizon_client::fast_hash::FxHashSet<u32> =
             ids.iter().map(|&id| id as u32).collect();
+        if let Some(camera) = self.remote_camera_id()
+            && removed.contains(&camera)
+        {
+            self.keep_leaving_camera(camera as i32);
+        }
+        if let Some(remote) = &mut self.remote {
+            remote.general_entities.remove_all(ids);
+        }
         let mut vehicles = horizon_client::fast_hash::FxHashSet::default();
         let mut include = |id| {
             if removed.contains(&id) {
@@ -71,7 +79,7 @@ impl Game<'_> {
             // Before the crystals go: the dragon's beam index follows them.
             self.remove_remote_dragon(id);
             self.crystals.retain(|c| c.id != id as u32);
-            self.remove_remote_object(id as u32);
+            self.remove_remote_vanilla_object(id as u32);
             self.remove_remote_small_projectiles(id as u32);
             self.persist.uuids.remove(&(id as u32));
             if let Some(r) = self.remote.as_mut() {
@@ -98,12 +106,15 @@ impl Game<'_> {
                 ids.first().is_none_or(|&removed| id != removed as u32)
             }
         };
+        let rows = &mut self.resident_entities.general.rows;
+        if !rows.is_empty() {
+            rows.retain(|row| keep(row.id));
+        }
         self.mobs.retain(|m| keep(m.id));
         self.orbs.retain(|o| keep(o.id));
         self.dropped.retain(|d| keep(d.id));
         self.falling.retain(|f| keep(f.id));
         self.tnts.retain(|t| keep(t.id));
-        let mut camera_removed = false;
         if let Some(r) = self.remote.as_mut() {
             r.passenger_vehicles.retain(|_, seat| keep(seat.vehicle));
             r.refresh_passenger_index();
@@ -112,15 +123,6 @@ impl Game<'_> {
                 r.entity_uuids.retain(|_, id| keep(*id as u32));
                 r.retain_interpolation(|id| keep(id as u32));
             }
-            if r.camera.is_some_and(|id| removed.contains(&(id as u32))) {
-                r.camera = None;
-                camera_removed = true;
-            }
-        }
-        if camera_removed {
-            // Minecraft.setCameraEntity returns to the local player when the
-            // spectated entity leaves, including clearing its post chain.
-            self.check_entity_post_effect(true);
         }
     }
 }

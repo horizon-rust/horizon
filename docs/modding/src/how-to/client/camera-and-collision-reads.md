@@ -80,6 +80,30 @@ world, its culling, the billboards facing the camera and `Camera.view` follow it
 first-person hand and the HUD stay level. It is a hook of its own rather than a field of
 `CameraPoseEvent` so that wasm mods built before it keep loading.
 
+## Easing the view
+
+A mod that eases or swaps the view in `camera_pose` has two more calls:
+
+- `camera_placement()` answers where vanilla put this frame's camera from: `eye`, the camera entity's eyes with the
+  eye height as eased as the view has it, and `distance`, how far a third-person view pulled back after the camera
+  distance and walls (0 in first person). Both are for the player's own angle. A mod that turns the view far near a
+  wall clips again itself.
+- `set_hand_follows_camera(true)` draws the first-person hand against the posed view, so it stays where vanilla shows
+  it, with its sway. Ask each frame; each starts at `false`. It changes the drawing alone.
+
+```rust,ignore
+fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent<'_>) {
+    let eased = self.ease(event.yaw, event.pitch);
+    (event.yaw, event.pitch) = eased;
+    host.set_hand_follows_camera(true);
+    if let Some(placement) = host.camera_placement()
+        && placement.distance > 0.0
+    {
+        *event.position = behind(placement.eye, eased, placement.distance);
+    }
+}
+```
+
 ## Hurt feedback
 
 Use `hurt_camera` to change vanilla's camera reaction itself. Multiply the event's `strength` to scale
@@ -103,6 +127,11 @@ open. Its block reads read the viewed level's own world, never the player's: `bl
 So a mod can aim a ray or collide a box through a portal. They never write and never load a column: a
 column the client doesn't hold is `None`, for a collision box as soon as its walk reaches one. `clip`
 keeps its traversal limit and `collision_boxes` its cell cap.
+
+`level.no_collision(host, None, aabb)` checks the viewed level's blocks and collidable
+entities, including boats and living shulkers. It ignores the border. A source entity must
+belong to the queried level, so passing the local player's handle to a viewed level returns
+`None` even when the two worlds use the same entity IDs.
 
 The handle is `None` while the server has the level closed. If the server closes the level and opens it
 again within the same client level, the old handle reads again. A login, a reconfiguration or a respawn
@@ -230,6 +259,14 @@ These read the local player as the client sees it. None of them sends packets.
   it on `minecraft:brand` (`ClientPacketListener.serverBrand`): "vanilla", "Paper", "horizon" and so
   on, the integrated server's in single player. `None` outside a world or before the server sends
   one.
+- `host.client_scoreboard()` gives a read-only `ClientScoreboard` snapshot, or `None` outside a
+  logged-in client world. This includes only the objectives and scores received by this connection,
+  even in single player. `board.objective("points")` and `board.display_objective(DisplaySlot::Sidebar)`
+  return a `ClientObjective` with its title, render type, slots and rows. `objective.score("Alex")`
+  gives a `ScoreRow` with its holder key, raw `value` and optional display name. A missing row
+  is `None`, distinct from zero. Hidden `#` names and rows beyond the HUD limit are included.
+  Temporary personal sidebars and per-viewer slot objectives don't replace the received world
+  assignments here. Ask again for updates. Editing the snapshot changes neither the HUD nor the server.
 - `ClientHost::client_session().client_sidebar()` is the scoreboard sidebar as the HUD draws it:
   `ClientSidebar { title, lines }`, each `ClientSidebarLine` with the drawn `name` (display name or
   holder, with its team's prefix, suffix and colour), the `score` text after its number format
@@ -244,6 +281,12 @@ These read the local player as the client sees it. None of them sends packets.
   team name, name) and stop at the 80 it draws. Header and footer are `None` when empty. It is what
   this client has been sent and changes as the server updates the list; `None` outside a world.
   There is no NeoForge call for this: it is Horizon's own read.
+- `host.client_session().should_hide_messages_from(uuid)` lets a voice chat or emote mod
+  follow Social Interactions. Skip the sender when the result is `Some(true)`. That covers
+  both hidden messages and the account's cached block list. The local player and the nil UUID
+  give `Some(false)`. Outside a logged-in client world the result is `None`. The call reads
+  one UUID, sends nothing and ignores unrelated settings such as friends-only chat. Until
+  the block list arrives, only the player's own hide choices count.
 - `ClientHost::client_session().client_waypoints()` is the locator bar's tracked waypoints:
   `ClientWaypoints { entries }`. Each `ClientWaypointEntry` has the waypoint's `id` (`Uuid` for
   a player's waypoint, `Name` for a named one), its `target` (`Block`, `Chunk`, `Azimuth` or

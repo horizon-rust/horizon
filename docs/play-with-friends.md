@@ -25,6 +25,13 @@ that finds the port takes the session.
 
 ## How it works
 
+**Before sharing**, the screen has two of the world options screen's settings: the default game mode, which
+friends play in, and whether they may use commands (where the world allows commands). The world takes them before
+anyone can join; while it doesn't answer, it isn't shared. The code is copied as soon as it is ready, the relay's
+answer included. While sharing, **Kick** sends a player away and **New Code** replaces the code: the old one, and the
+relay's short code, open nothing any more, not even for someone halfway through joining, and friends already in play
+on.
+
 **Hosting.** The pause menu's Friends button (vanilla's icon, beside Player Reporting) opens **Play
 with Friends** (`game/network/friends/screen.rs`); its **Start Sharing** opens the world to LAN if it isn't (Open to
 LAN's defaults), then the host's game, on its own:
@@ -70,6 +77,27 @@ anything is dialled:
 
 A code lives as long as the host shares: stopping, closing the world or quitting ends it (the direct
 port closes, the router mapping is deleted). Sharing again makes a new secret.
+
+## Friends without Horizon
+
+Friends with the official Minecraft: Java Edition of the same version (or another client of it) join too, with
+nothing to install: **Copy Java Address** gives a server address of the form `<key>@<address>:<port>`, which they
+paste in Multiplayer, Direct Connection (or Add Server, until sharing ends).
+
+Minecraft 26.4 sends what comes before the `@` with its handshake, as the connection id (`_id`). The direct port reads
+that first packet and lets the connection through to the integrated server only with the key; anything else is closed
+unanswered. From there it is a guest like one on the LAN: signed-in hosts have every account checked by Mojang's
+session servers and the connection encrypted by the game itself. Three differences from the code:
+
+- the game sends the key itself unencrypted, so it is not the code's secret, and someone listening on the way could
+  read it. **New Code** replaces it too;
+- it needs a host signed in with a Microsoft account: a world hosted offline doesn't check accounts or encrypt these
+  connections, so the address isn't offered;
+- it is one address, not all of them: the public one, or the VPN's when the router didn't open the port. The LAN
+  needs none (the world is listed in Multiplayer). It never goes through the relay.
+
+Where no port can be opened (CGNAT), a TCP tunnel of the host's own to port 25580 on this computer works: friends type
+the same key before the tunnel's address (`<key>@<tunnel's address>`).
 
 ## When friends can't reach the host
 

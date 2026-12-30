@@ -515,6 +515,12 @@ fn portal_rect_fits_i32(pos: BlockPos) -> bool {
         && pos.z.checked_sub(21).is_some()
 }
 
+impl Portals {
+    pub(super) fn exchange_pending(&self) -> bool {
+        !self.arrivals.is_empty() || !self.carrying.is_empty() || !self.boat_end_contacts.is_empty()
+    }
+}
+
 impl Game<'_> {
     /// Open level `dim` (in place or parked), without opening or reading from save.
     pub(super) fn portal_side(&self, dim: Dim) -> Option<PortalSide<'_>> {
@@ -1093,13 +1099,13 @@ impl Game<'_> {
     // ---- other entities ----
 
     /// Positions before the entities move this tick, and `Entity.handlePortal`
-    /// at the start of their tick: an item or mob that stayed in a portal
+    /// at the start of their tick: a mob that stayed in a portal
     /// goes through (transition time 0) and waits for its dimension.
     pub(super) fn handle_entity_portals(&mut self) {
         self.handle_portals(PortalPass::BeforeMove);
     }
-    /// `Entity.handlePortal` of the boats and minecarts and the other kinds
-    /// that move before the items and mobs: it runs before all of them, from
+    /// `Entity.handlePortal` of the boats, minecarts and ordered entities
+    /// that can move before the mobs: it runs before all of them, from
     /// the position they ended the last tick at, as the start of their own
     /// tick does.
     pub(super) fn handle_vehicle_portals(&mut self) {
@@ -2554,14 +2560,7 @@ impl Game<'_> {
                 .collect();
             if let Some(item) = arrival {
                 let mut cells = horizon_client::entities::ItemCells::new(&items);
-                horizon_client::entities::merge_with_neighbours(
-                    &mut items,
-                    &mut removed,
-                    &mut cells,
-                    item,
-                    false,
-                    &|stack| self.item_merge_limit(stack),
-                );
+                self.merge_dropped(&mut items, &mut removed, &mut cells, item, false);
             }
             let mut removed = removed.into_iter();
             // A logically removed row belongs to the native removal sweep, not
@@ -3953,6 +3952,7 @@ mod tests {
             game.falling.clear();
             let at = Vec3::new(0.5, y, 0.5);
             game.falling.push(Box::new(crate::game::FallingBlock {
+                random: crate::game::FallingBlock::initial_random().0,
                 on_ground: false,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],

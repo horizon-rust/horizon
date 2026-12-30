@@ -1,4 +1,5 @@
 //! Load-owned declarations and resolved mappings for registration-slot keys.
+use crate::parts::{Lookup, installed_field, static_name};
 use crate::{
     BlockEntityTypeKey, BlockKey, DimensionKey, EffectKey, EnchantmentKey, EntityTypeKey, FluidKey,
     ItemKey, MenuKey,
@@ -9,7 +10,14 @@ impl BlockKey {
     pub(crate) fn from_slot(slot: u32) -> Result<Self, &'static str> {
         let known =
             crate::parts::registration_membership(crate::parts::RegistrationKeyKind::Block, slot)
-                .unwrap_or_else(|| (block_names()).id(slot).is_some());
+                .unwrap_or_else(|| {
+                    resolved_block_keys()
+                        .get()
+                        .map(|blocks| &blocks.names)
+                        .unwrap_or(&crate::parts::requested_keys().blocks)
+                        .id(slot)
+                        .is_some()
+                });
         known.then_some(Self(slot)).ok_or("unknown BlockKey slot")
     }
 }
@@ -47,10 +55,10 @@ impl ItemKey {
 }
 
 pub(crate) fn resolved_items()
--> &'static std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> {
+-> Lookup<std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names>> {
     static EMPTY: std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> =
         std::sync::OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |installed| &installed.resolved_items)
+    installed_field(&EMPTY, |installed| &installed.resolved_items)
 }
 
 type Names = horizon_mod_runtime::registry_keys::Names;
@@ -71,7 +79,7 @@ fn already_resolved(kind: &str, id: &str) -> String {
 /// Publishes `next`, or keeps the first table when it already covers every id in `next`.
 /// A second table holding new ids is refused, naming each one, and nothing changes.
 fn publish_once<E>(
-    table: &std::sync::OnceLock<Names>,
+    table: Lookup<std::sync::OnceLock<Names>>,
     next: Names,
     mut error: impl FnMut(&str) -> E,
 ) -> Result<(), Vec<E>> {
@@ -86,7 +94,9 @@ fn publish_once<E>(
     match table.set(next) {
         Ok(()) => Ok(()),
         Err(next) => {
-            let published = table.get().expect("set fails only once a table is published");
+            let published = table
+                .get()
+                .expect("set fails only once a table is published");
             let missing = uncovered_ids(published, &next);
             if missing.is_empty() {
                 Ok(())
@@ -102,21 +112,22 @@ fn publish_once<E>(
 pub fn resolve_items<'a>(
     ids: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), Vec<crate::parts::ItemKeyError>> {
+    let items = resolved_items();
+    let requests = crate::parts::requested_keys();
     let ids: Vec<&str> = ids.into_iter().collect();
-    let names = match crate::parts::requested_keys().items.complete(
-        ids.iter().copied(),
-        |mod_id, id| crate::parts::ItemKeyError {
+    let names = match requests.items.complete(ids.iter().copied(), |mod_id, id| {
+        crate::parts::ItemKeyError {
             mod_id,
             id: id.to_owned(),
-        },
-    ) {
+        }
+    }) {
         Ok(names) => names,
         Err(errors) => {
             // A repeat resolution checks the supplied ids against the
             // published table: a shorter covered list is accepted even when
             // it omits a mod-requested item, and a supplied id the first
             // table does not cover is named instead of the omitted request.
-            let Some(published) = resolved_items().get() else {
+            let Some(published) = items.get() else {
                 return Err(errors);
             };
             let missing: Vec<crate::parts::ItemKeyError> = ids
@@ -135,24 +146,18 @@ pub fn resolve_items<'a>(
             };
         }
     };
-    publish_once(resolved_items(), names, |id| crate::parts::ItemKeyError {
+    publish_once(items, names, |id| crate::parts::ItemKeyError {
         mod_id: "horizon",
         id: id.to_owned(),
     })
 }
 
-fn resolved_block_keys()
--> &'static std::sync::OnceLock<horizon_mod_runtime::block_definitions::Blocks> {
-    static EMPTY: std::sync::OnceLock<horizon_mod_runtime::block_definitions::Blocks> =
-        std::sync::OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |installed| &installed.resolved_blocks)
-}
-
-fn block_names() -> &'static horizon_mod_runtime::registry_keys::Names {
-    resolved_block_keys()
-        .get()
-        .map(|blocks| &blocks.names)
-        .unwrap_or(&crate::parts::requested_keys().blocks)
+pub(crate) fn resolved_block_keys()
+-> Lookup<std::sync::OnceLock<std::sync::Arc<horizon_mod_runtime::block_definitions::Blocks>>> {
+    static EMPTY: std::sync::OnceLock<
+        std::sync::Arc<horizon_mod_runtime::block_definitions::Blocks>,
+    > = std::sync::OnceLock::new();
+    installed_field(&EMPTY, |installed| &installed.resolved_blocks)
 }
 
 /// What the start stops with when mod `mod_id` asks for a block that isn't there: by then others know of the
@@ -176,10 +181,13 @@ pub fn resolve_block_keys<'a>(
     )
         -> Result<horizon_mod_runtime::block_definitions::BlockDefinition, String>,
 ) -> Result<(), Vec<String>> {
+    // A resolver may run arbitrary host code. Always publish back to the
+    // installation whose requests supplied the slots.
+    let table = resolved_block_keys();
     let names = crate::parts::requested_keys()
         .blocks
         .complete(ids, unknown_block)?;
-    if let Some(published) = resolved_block_keys().get() {
+    if let Some(published) = table.get() {
         let missing = uncovered_ids(&published.names, &names);
         return if missing.is_empty() {
             Ok(())
@@ -191,10 +199,10 @@ pub fn resolve_block_keys<'a>(
         };
     }
     let blocks = horizon_mod_runtime::block_definitions::Blocks::prepare(names, definition)?;
-    match resolved_block_keys().set(blocks) {
+    match table.set(std::sync::Arc::new(blocks)) {
         Ok(()) => Ok(()),
         Err(blocks) => {
-            let published = resolved_block_keys()
+            let published = table
                 .get()
                 .expect("set fails only once a table is published");
             let missing = uncovered_ids(&published.names, &blocks.names);
@@ -215,9 +223,10 @@ pub fn block_key(id: &str) -> Option<BlockKey> {
     Some(BlockKey(*resolved_block_keys().get()?.names.slots.get(id)?))
 }
 
-/// Borrow the immutable definitions published with completed block identities.
-pub fn block_definitions() -> Option<&'static horizon_mod_runtime::block_definitions::Blocks> {
-    resolved_block_keys().get()
+/// Retain the immutable definitions published with completed block identities.
+pub fn block_definitions() -> Option<std::sync::Arc<horizon_mod_runtime::block_definitions::Blocks>>
+{
+    resolved_block_keys().get().cloned()
 }
 
 /// Find an item in the completed registry without allocating at a hook boundary.
@@ -232,19 +241,18 @@ pub fn item_key_by_identifier(id: &crate::Identifier) -> Option<ItemKey> {
 
 /// Entity types use the same requested-slot and immutable resolved-table lifecycle as items.
 pub(crate) fn resolved_entity_types()
--> &'static std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> {
+-> Lookup<std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names>> {
     static EMPTY: std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> =
         std::sync::OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |installed| &installed.resolved_entity_types)
+    installed_field(&EMPTY, |installed| &installed.resolved_entity_types)
 }
 /// Menus live on the installed `Parts` table so parallel fixtures and successive
 /// installations do not leak or reorder each other's menu keys.
-pub(crate) fn resolved_menus()
--> &'static std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>> {
+pub(crate) fn resolved_menus() -> impl std::ops::Deref<Target = std::sync::RwLock<Option<Names>>> {
     static FALLBACK: std::sync::LazyLock<
         std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,
     > = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
-    crate::parts::installed().map_or(&FALLBACK, |installed| &installed.resolved_menus)
+    installed_field(&*FALLBACK, |installed| &installed.resolved_menus)
 }
 pub(crate) static ENCHANTMENTS: std::sync::LazyLock<
     std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,
@@ -306,22 +314,20 @@ fn ordered_slot_is_live(
 
 /// Complete the built-in entity-type registry in `ids`' registration order.
 pub fn resolve_entity_types<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Vec<String>> {
+    let table = resolved_entity_types();
     let names = crate::parts::requested_keys()
         .entity_types
         .complete(ids, |mod_id, id| {
             format!("mod {mod_id} requested unknown entity type {id}")
         })?;
-    publish_once(resolved_entity_types(), names, |id| {
-        already_resolved("entity type", id)
-    })
+    publish_once(table, names, |id| already_resolved("entity type", id))
 }
 
 /// Complete the built-in menu registry in `ids`' registration order. A later list the
 /// table already covers keeps the table; one with new ids extends it and sets the order.
 pub fn resolve_menus<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Vec<String>> {
-    let mut table = resolved_menus()
-        .write()
-        .unwrap_or_else(|error| error.into_inner());
+    let menus = resolved_menus();
+    let mut table = menus.write().unwrap_or_else(|error| error.into_inner());
     let candidate = ordered_candidate(table.clone().unwrap_or_default(), ids, "menu")?;
     if table
         .as_ref()
@@ -365,13 +371,15 @@ pub fn resolved_entity_type_key(id: &str) -> Option<EntityTypeKey> {
     if !id.contains(':') {
         return resolved_entity_type_key_parts(&["minecraft:", id]);
     }
-    let names = resolved_entity_types().get()?;
+    let table = resolved_entity_types();
+    let names = table.get()?;
     Some(EntityTypeKey(*names.slots.get(id)?))
 }
 
 /// Resolve a composed engine name (notably boat/raft types) without heap formatting.
 pub fn resolved_entity_type_key_parts(parts: &[&str]) -> Option<EntityTypeKey> {
-    let names = resolved_entity_types().get()?;
+    let table = resolved_entity_types();
+    let names = table.get()?;
     names.slots.iter().find_map(|(name, slot)| {
         name.bytes()
             .eq(parts.iter().flat_map(|part| part.bytes()))
@@ -394,7 +402,7 @@ pub fn entity_type_keys() -> Vec<EntityTypeKey> {
 
 /// Every built-in menu key in registry order.
 pub fn menu_keys() -> Vec<MenuKey> {
-    ordered_keys(resolved_menus(), MenuKey)
+    ordered_keys(&resolved_menus(), MenuKey)
 }
 
 /// Every loaded enchantment key in registry order.
@@ -421,7 +429,7 @@ impl MenuKey {
     /// Validate an incoming slot against the built-in registry, not a world's mapping.
     #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn from_slot(slot: u32) -> Result<Self, &'static str> {
-        ordered_slot_is_live(resolved_menus(), slot)
+        ordered_slot_is_live(&resolved_menus(), slot)
             .then_some(Self(slot))
             .ok_or("unknown MenuKey slot")
     }
@@ -445,7 +453,7 @@ pub fn entity_type_key_id(key: EntityTypeKey) -> Option<String> {
 
 /// The canonical name of a built-in menu key, for diagnostics.
 pub fn menu_key_id(key: MenuKey) -> Option<String> {
-    ordered_id(resolved_menus(), key.0)
+    ordered_id(&resolved_menus(), key.0)
 }
 
 /// The canonical name of a loaded enchantment key, for diagnostics.
@@ -618,7 +626,8 @@ pub fn resolve_fluids(ids: &[&str], world_fluids: &[&str]) -> Result<(), Vec<Unk
             })
             .collect()
     };
-    if let Some(published) = crate::parts::resolved_fluids().get() {
+    let table = crate::parts::resolved_fluids();
+    if let Some(published) = table.get() {
         let errors = check(published, &names);
         return if errors.is_empty() {
             Ok(())
@@ -626,10 +635,10 @@ pub fn resolve_fluids(ids: &[&str], world_fluids: &[&str]) -> Result<(), Vec<Unk
             Err(errors)
         };
     }
-    match crate::parts::resolved_fluids().set(names) {
+    match table.set(names) {
         Ok(()) => Ok(()),
         Err(names) => {
-            let published = crate::parts::resolved_fluids()
+            let published = table
                 .get()
                 .expect("set fails only once a table is published");
             let errors = check(published, &names);
@@ -655,7 +664,8 @@ pub fn world_fluid_key(index: usize) -> Option<FluidKey> {
 
 /// Find a fluid key at a data-loading boundary; a bare name means `minecraft:`.
 pub fn fluid_key(id: &str) -> Option<FluidKey> {
-    let names = crate::parts::resolved_fluids().get()?;
+    let table = crate::parts::resolved_fluids();
+    let names = table.get()?;
     let slot = if id.contains(':') {
         names.slots.get(id)
     } else {
@@ -673,7 +683,10 @@ pub fn fluid_key_utf16(id: &[u16]) -> Option<FluidKey> {
 
 /// The canonical registry name of a resolved fluid key.
 pub fn fluid_id(key: FluidKey) -> Option<&'static str> {
-    crate::parts::resolved_fluids().get()?.id(key.0)
+    crate::parts::resolved_fluids()
+        .get()?
+        .id(key.0)
+        .map(static_name)
 }
 
 /// The load-owned slot index of a fluid key.
@@ -686,14 +699,13 @@ pub fn resolve_block_entity_types<'a, T>(
     ids: impl IntoIterator<Item = &'a str>,
     resolve: impl FnMut(&str) -> Option<T>,
 ) -> Result<(), Vec<String>> {
+    let table = crate::parts::resolved_block_entity_types();
     let names = horizon_mod_runtime::registry_keys::resolve_block_entity_types(
         &crate::parts::requested_keys().block_entity_types,
         ids,
         resolve,
     )?;
-    publish_once(crate::parts::resolved_block_entity_types(), names, |id| {
-        already_resolved("block entity type", id)
-    })
+    publish_once(table, names, |id| already_resolved("block entity type", id))
 }
 
 /// Lookup an engine-owned name after the registry is resolved.
@@ -712,6 +724,7 @@ pub fn block_entity_type_name(key: BlockEntityTypeKey) -> Option<&'static str> {
         .get()
         .unwrap_or(&crate::parts::requested_keys().block_entity_types)
         .id(key.0)
+        .map(static_name)
 }
 
 pub(crate) fn block_entity_type_display_name(key: BlockEntityTypeKey) -> String {
@@ -725,6 +738,7 @@ pub fn resolve_effects<'a>(
     ids: impl IntoIterator<Item = &'a str>,
     resolve: impl FnMut(&str) -> Option<usize>,
 ) -> Result<(), Vec<String>> {
+    let table = crate::parts::resolved_effects();
     let effects = horizon_mod_runtime::registry_keys::resolve_effects(
         &crate::parts::requested_keys().effects,
         ids,
@@ -763,7 +777,7 @@ pub fn resolve_effects<'a>(
         }
         errors
     };
-    if let Some(published) = crate::parts::resolved_effects().get() {
+    if let Some(published) = table.get() {
         let errors = check(published, &effects);
         return if errors.is_empty() {
             Ok(())
@@ -771,10 +785,10 @@ pub fn resolve_effects<'a>(
             Err(errors)
         };
     }
-    match crate::parts::resolved_effects().set(effects) {
+    match table.set(effects) {
         Ok(()) => Ok(()),
         Err(effects) => {
-            let published = crate::parts::resolved_effects()
+            let published = table
                 .get()
                 .expect("set fails only once a table is published");
             let errors = check(published, &effects);
@@ -798,12 +812,21 @@ pub fn effect_index(key: EffectKey) -> Option<usize> {
 
 /// Canonical diagnostic name, unavailable until the process effect registry is resolved.
 pub fn effect_id(key: EffectKey) -> Option<&'static str> {
-    crate::parts::resolved_effects().get()?.names.id(key.0)
+    crate::parts::resolved_effects()
+        .get()?
+        .names
+        .id(key.0)
+        .map(static_name)
 }
 
 /// Canonical diagnostic name of a trusted, load-owned slot, independent of world resolution.
 pub fn block_id(key: BlockKey) -> Option<&'static str> {
-    block_names().id(key.0)
+    resolved_block_keys()
+        .get()
+        .map(|blocks| &blocks.names)
+        .unwrap_or(&crate::parts::requested_keys().blocks)
+        .id(key.0)
+        .map(static_name)
 }
 
 /// Canonical diagnostic name retained by an item registration slot.
@@ -812,6 +835,7 @@ pub fn item_id(key: ItemKey) -> Option<&'static str> {
         .get()
         .unwrap_or(&crate::parts::requested_keys().items)
         .id(key.0)
+        .map(static_name)
 }
 
 /// Find an effect by its full registry name in the completed registry, without allocating.
@@ -901,10 +925,8 @@ impl crate::BoolGameRuleKey {
             slot,
         )
         .unwrap_or_else(|| {
-            crate::parts::requested_keys().is_game_rule(
-                slot,
-                horizon_mod_runtime::registry_keys::GameRuleKind::Bool,
-            )
+            crate::parts::requested_keys()
+                .is_game_rule(slot, horizon_mod_runtime::registry_keys::GameRuleKind::Bool)
         });
         known.then_some(Self(slot)).ok_or("unknown bool rule slot")
     }
@@ -920,46 +942,38 @@ impl crate::IntGameRuleKey {
             slot,
         )
         .unwrap_or_else(|| {
-            crate::parts::requested_keys().is_game_rule(
-                slot,
-                horizon_mod_runtime::registry_keys::GameRuleKind::Int,
-            )
+            crate::parts::requested_keys()
+                .is_game_rule(slot, horizon_mod_runtime::registry_keys::GameRuleKind::Int)
         });
         known.then_some(Self(slot)).ok_or("unknown int rule slot")
     }
 }
 
-fn resolved_game_events() -> &'static std::sync::OnceLock<Names> {
+fn resolved_game_events() -> Lookup<std::sync::OnceLock<Names>> {
     static EMPTY: std::sync::OnceLock<Names> = std::sync::OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |installed| &installed.resolved_game_events)
+    installed_field(&EMPTY, |installed| &installed.resolved_game_events)
 }
 
 /// Complete startup game events in builtin registration order.
 pub fn resolve_game_events<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Vec<String>> {
+    let table = resolved_game_events();
     let names = crate::parts::requested_keys()
         .game_events
         .complete(ids, |mod_id, id| {
             format!("mod {mod_id} requested unknown game event {id}")
         })?;
-    publish_once(resolved_game_events(), names, |id| {
-        already_resolved("game event", id)
-    })
+    publish_once(table, names, |id| already_resolved("game event", id))
 }
 /// Resolve an exact id in the installed load.
 pub fn game_event_key(id: &str) -> Option<crate::GameEventKey> {
-    let names = resolved_game_events().get()?;
+    let events = resolved_game_events();
+    let names = events.get()?;
     Some(crate::GameEventKey(*names.slots.get(id)?))
 }
 /// Read an installed slot without trusting a retained mod key.
 pub fn game_event_key_id(key: crate::GameEventKey) -> Option<String> {
-    crate::parts::registration_name(crate::parts::RegistrationKeyKind::GameEvent, key.0).or_else(
-        || {
-            resolved_game_events()
-                .get()?
-                .id(key.0)
-                .map(str::to_owned)
-        },
-    )
+    crate::parts::registration_name(crate::parts::RegistrationKeyKind::GameEvent, key.0)
+        .or_else(|| resolved_game_events().get()?.id(key.0).map(str::to_owned))
 }
 impl crate::GameEventKey {
     #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -1007,9 +1021,8 @@ mod tests {
         let int_slot = requests
             .request_game_rule("example", "example:cap", GameRuleKind::Int)
             .unwrap();
-        let previous = crate::parts::REGISTERING_KEYS.with(|keys| {
-            keys.replace(Some(std::rc::Rc::new(std::cell::RefCell::new(requests))))
-        });
+        let previous = crate::parts::REGISTERING_KEYS
+            .with(|keys| keys.replace(Some(std::rc::Rc::new(std::cell::RefCell::new(requests)))));
         let decoded_bool =
             crate::wire::Reader::decode::<crate::BoolGameRuleKey>(&bool_slot.to_le_bytes());
         let cross_bool =
@@ -1137,12 +1150,10 @@ mod tests {
         crate::testing::with_parts_scope(|| {
             let mut requests = horizon_mod_runtime::registry_keys::Requests::default();
             requests.items.request("fixture", "fixture:beta").unwrap();
-            crate::parts::install_input(
-                crate::__private::parts_installation::InstalledInput {
-                    registry_keys: requests,
-                    ..Default::default()
-                },
-            );
+            crate::parts::install_input(crate::__private::parts_installation::InstalledInput {
+                registry_keys: requests,
+                ..Default::default()
+            });
             resolve_items(["fixture:alpha", "fixture:beta"]).unwrap();
             let alpha = item_key("fixture:alpha").unwrap();
             let beta = item_key("fixture:beta").unwrap();
@@ -1173,11 +1184,11 @@ mod tests {
             })
             .unwrap();
             assert_eq!(block_keys(), [alpha, beta]);
-            let errors = resolve_block_keys(
-                ["fixture:alpha", "fixture:beta", "fixture:gamma"],
-                |_| Err("must not prepare".to_owned()),
-            )
-            .unwrap_err();
+            let errors =
+                resolve_block_keys(["fixture:alpha", "fixture:beta", "fixture:gamma"], |_| {
+                    Err("must not prepare".to_owned())
+                })
+                .unwrap_err();
             assert_eq!(
                 errors,
                 ["block registry already resolved without fixture:gamma"]
@@ -1197,9 +1208,8 @@ mod tests {
             // A shorter second list keeps every key.
             resolve_entity_types(["fixture:alpha"]).unwrap();
             assert_eq!(entity_type_keys(), keys);
-            let errors =
-                resolve_entity_types(["fixture:alpha", "fixture:beta", "fixture:gamma"])
-                    .unwrap_err();
+            let errors = resolve_entity_types(["fixture:alpha", "fixture:beta", "fixture:gamma"])
+                .unwrap_err();
             assert_eq!(
                 errors,
                 ["entity type registry already resolved without fixture:gamma"]
@@ -1228,8 +1238,7 @@ mod tests {
             assert!(fluid_key("fixture:gamma").is_none());
             // A world-fluid mapping the first table would drop is named too.
             let errors =
-                resolve_fluids(&["fixture:alpha", "fixture:beta"], &["fixture:beta"])
-                    .unwrap_err();
+                resolve_fluids(&["fixture:alpha", "fixture:beta"], &["fixture:beta"]).unwrap_err();
             assert_eq!(errors.len(), 1);
             assert_eq!(errors[0].id, "fixture:beta");
             assert_eq!(fluid_key("fixture:beta"), Some(beta));
@@ -1276,9 +1285,8 @@ mod tests {
             assert_eq!(effect_index(alpha), Some(0));
             assert_eq!(effect_id(alpha), Some("fixture:alpha"));
             assert_eq!(effect_id(EffectKey(u32::MAX)), None);
-            let errors =
-                resolve_effects(["fixture:alpha", "fixture:beta", "fixture:gamma"], index)
-                    .unwrap_err();
+            let errors = resolve_effects(["fixture:alpha", "fixture:beta", "fixture:gamma"], index)
+                .unwrap_err();
             assert_eq!(
                 errors,
                 ["effect registry already resolved without fixture:gamma"]
@@ -1310,9 +1318,8 @@ mod tests {
             let beta = game_event_key("fixture:beta").unwrap();
             resolve_game_events(["fixture:beta", "fixture:alpha"]).unwrap();
             assert_eq!(game_event_key("fixture:alpha"), Some(alpha));
-            let errors =
-                resolve_game_events(["fixture:alpha", "fixture:beta", "fixture:gamma"])
-                    .unwrap_err();
+            let errors = resolve_game_events(["fixture:alpha", "fixture:beta", "fixture:gamma"])
+                .unwrap_err();
             assert_eq!(
                 errors,
                 ["game event registry already resolved without fixture:gamma"]
@@ -1358,16 +1365,15 @@ mod tests {
             .unwrap();
         // An invalid id in the middle refuses the whole list: none of its new
         // ids gains a live slot and the listed order is unchanged.
-        let errors = resolve_enchantments([
-            "fixture:ench_gamma",
-            "Not Valid!",
-            "fixture:ench_delta",
-        ])
-        .unwrap_err();
+        let errors =
+            resolve_enchantments(["fixture:ench_gamma", "Not Valid!", "fixture:ench_delta"])
+                .unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(enchantment_keys(), before);
         {
-            let table = ENCHANTMENTS.read().unwrap_or_else(|error| error.into_inner());
+            let table = ENCHANTMENTS
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
             let names = table.as_ref().expect("enchantments are resolved");
             assert!(!names.slots.contains_key("fixture:ench_gamma"));
             let gamma = crate::Identifier::parse("fixture:ench_gamma").unwrap();
@@ -1392,5 +1398,4 @@ mod tests {
         );
         assert_eq!(EnchantmentKey::from_slot(alpha.0), Ok(alpha));
     }
-
 }

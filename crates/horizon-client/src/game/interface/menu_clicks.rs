@@ -699,7 +699,13 @@ impl Game<'_> {
             menu.anvil.name = self.station.as_ref().map(|s| self.anvil_item_name(s));
         }
         for (i, stack) in before.iter().enumerate() {
-            menu.set_slot(&env, i, stack.clone());
+            // Restoring an open anvil is not an input change. Only the
+            // operation below can run `AnvilMenu.createResult`.
+            if anvil_open {
+                menu.load_slot(i, stack.clone());
+            } else {
+                menu.set_slot(&env, i, stack.clone());
+            }
         }
         // The off hand is part of the inventory even when the menu has no slot for it.
         let offhand_mapped = game_of.contains(&Some(564));
@@ -892,7 +898,9 @@ impl Game<'_> {
         {
             self.grindstone_taken(pos, amount);
         }
-        if kind == Kind::Anvil || kind == Kind::Smithing {
+        // `ItemCombinerMenu.slotsChanged`: changing a player slot does not
+        // recreate the anvil result, even if a reload changed its eligibility.
+        if kind == Kind::Smithing || (anvil_open && menu.anvil_created()) {
             self.combiner_session_end(&menu, predicting);
         }
         if kind == Kind::Enchanting && (menu.enchant_changed || before[0] != menu.slot(0).cloned())
@@ -973,14 +981,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             return self.remote_click(right);
         }
-        let Some(size) = self
-            .renderer
-            .as_ref()
-            .map(|r| [r.config.width, r.config.height])
-        else {
-            return;
-        };
-        let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        let batch = HudBatch::new(self.slot_viewport(), self.settings.gui_scale_inputs());
         let Some(slot) = self.slot_at(&batch, self.cursor.input().0, self.cursor.input().1) else {
             return;
         };
@@ -1035,6 +1036,10 @@ impl Game<'_> {
                 let cells = self.craft_size * self.craft_size;
                 let ingredients = self.craft_grid[..cells].to_vec();
                 if shift {
+                    // A partial add would keep the inserted part without spending ingredients.
+                    if !self.inventory_fits_stack(&result) {
+                        break;
+                    }
                     if self.add_stack_to_inventory(result).is_some() {
                         break;
                     }

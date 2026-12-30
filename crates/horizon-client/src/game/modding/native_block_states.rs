@@ -1,7 +1,7 @@
 //! Block state ids and names, and item tags, for native mods:
 //! registry queries with no level, so they answer anywhere a host is given.
 use super::Game;
-use super::api_values::{TryIntoApi, TryIntoEngine, block_metadata_table};
+use super::api_values::{TryIntoApi, TryIntoEngine};
 use horizon_client::blocks::BlockFacts;
 use horizon_client::command::{Reader, args::Registries, block};
 use horizon_client::items::{ItemStack, Items};
@@ -32,6 +32,8 @@ pub(in crate::game) struct BlockTables<'a> {
     pub facts: &'a BlockFacts,
     pub behaviours: &'a Behaviours,
     pub items: &'a Items,
+    /// The published tag service for parts called through this lightweight host.
+    pub tag_items: Option<&'a Items>,
     pub motion: &'a horizon_client::motion::MotionResources,
     pub collision: &'a BlockCollisionRegistry<'a>,
     pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'static>,
@@ -455,7 +457,7 @@ impl BlockTables<'_> {
     }
 }
 
-super::native_tags::impl_tags!(BlockTables<'_>, tables, Some(tables.items));
+super::native_tags::impl_tags!(BlockTables<'_>, tables, tables.tag_items);
 
 impl mod_api::Host for BlockTables<'_> {
     fn backend(&self) -> Option<mod_api::BackendRef<'_>> {
@@ -478,7 +480,10 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_name",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::name(block_metadata_table()?, block)
+        mod_api::BlockMetadata::name(
+            super::native_worldgen::WorkerResources::definitions(self.registry)?,
+            block,
+        )
     }
     fn block_metadata_property(
         &self,
@@ -489,7 +494,11 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_property",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::property(block_metadata_table()?, state, name)
+        mod_api::BlockMetadata::property(
+            super::native_worldgen::WorkerResources::definitions(self.registry)?,
+            state,
+            name,
+        )
     }
     fn block_metadata_visit_properties(
         &self,
@@ -500,7 +509,11 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_visit_properties",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::visit_properties(block_metadata_table()?, state, visit)
+        mod_api::BlockMetadata::visit_properties(
+            super::native_worldgen::WorkerResources::definitions(self.registry)?,
+            state,
+            visit,
+        )
     }
     fn block_metadata_with(
         &self,
@@ -512,7 +525,12 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_with",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::with(block_metadata_table()?, state, name, value)
+        mod_api::BlockMetadata::with(
+            super::native_worldgen::WorkerResources::definitions(self.registry)?,
+            state,
+            name,
+            value,
+        )
     }
     fn block_metadata_of(
         &self,
@@ -523,7 +541,11 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_of",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::of(block_metadata_table()?, block, properties)
+        mod_api::BlockMetadata::of(
+            super::native_worldgen::WorkerResources::definitions(self.registry)?,
+            block,
+            properties,
+        )
     }
     fn block_state_replaceable(&self, state: mod_api::BlockState) -> Option<bool> {
         mod_api::__private::check_access(
@@ -845,6 +867,7 @@ impl Game<'_> {
             facts: self.res.facts(),
             behaviours: self.res.behaviours(),
             items: self.items(),
+            tag_items: self.native_tag_items(),
             motion: self.motion,
             collision: self.collision,
             suffocation: self.mob_suffocation(),
