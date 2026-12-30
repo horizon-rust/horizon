@@ -40,7 +40,7 @@ impl PartRegistrar {
     /// callbacks. Vanilla generators are checked by the level opener in the later integration.
     pub(crate) fn refuse_incompatible_topology_generators(&mut self) {
         let mut refusals = Vec::new();
-        for (level, topology) in &self.dimension_topologies {
+        for (level, topology, owner) in &self.dimension_topologies {
             let generator = self
                 .dimensions
                 .iter()
@@ -70,7 +70,7 @@ impl PartRegistrar {
             if !info.generator.supports_topology() {
                 refusals.push(format!(
                     "{} bound chunk topology {topology} to {level}, but generator {generator} does not support coordinate topologies",
-                    self.mod_id
+                    owner
                 ));
             }
         }
@@ -287,7 +287,7 @@ impl DimensionsRegistrar for PartRegistrar {
         if self
             .dimension_topologies
             .iter()
-            .any(|(level, _)| **level == *dimension)
+            .any(|(level, _, _)| **level == *dimension)
         {
             self.refused.push(format!(
                 "{} bound a chunk topology to dimension {dimension} twice",
@@ -296,7 +296,7 @@ impl DimensionsRegistrar for PartRegistrar {
             return;
         }
         self.dimension_topologies
-            .push((dimension.into(), topology.into()));
+            .push((dimension.into(), topology.into(), self.mod_id));
     }
     fn add_level_generator(&mut self, level: &str, generator: &str) {
         let id = match self.owned_declaration_id(generator) {

@@ -13,13 +13,13 @@ pub(crate) fn installed_chunk_generator_list()
 
 /// The chunk topologies registered at startup, for the executable to hand to the engine.
 pub(crate) fn installed_chunk_topology_list()
--> &'static [crate::world::chunk_topology::ChunkTopologyInfo] {
-    installed().map_or(&[], |installed| installed.chunk_topologies.as_slice())
+-> Lookup<[crate::world::chunk_topology::ChunkTopologyInfo]> {
+    installed_field(&[], |installed| installed.chunk_topologies.as_slice())
 }
 
 /// The topology bindings registered at startup, `(level, topology)`.
-pub(crate) fn installed_dimension_topology_list() -> &'static [(Box<str>, Box<str>)] {
-    installed().map_or(&[], |installed| installed.dimension_topologies.as_slice())
+pub(crate) fn installed_dimension_topology_list() -> Lookup<[(Box<str>, Box<str>)]> {
+    installed_field(&[], |installed| installed.dimension_topologies.as_slice())
 }
 
 /// The level generator replacements registered at startup, `(level, generator)`, for the executable

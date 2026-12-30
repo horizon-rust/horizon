@@ -86,7 +86,8 @@ pub struct PartRegistrar {
     pub(crate) dimension_shape: fn(&crate::DimensionSettings) -> bool,
     pub(crate) chunk_generators: Vec<ChunkGeneratorInfo>,
     pub(crate) chunk_topologies: Vec<ChunkTopologyInfo>,
-    pub(crate) dimension_topologies: Vec<(Box<str>, Box<str>)>,
+    /// `(level, topology, mod)` of each `bind_dimension_topology`.
+    pub(crate) dimension_topologies: Vec<(Box<str>, Box<str>, &'static str)>,
     /// `(level, generator, mod)` of each `replace_level_generator`.
     pub(crate) level_generators: Vec<(Box<str>, Box<str>, &'static str)>,
     pub(crate) biome_sources: Vec<BiomeSourceInfo>,
@@ -360,7 +361,11 @@ pub(crate) fn install_registrar(
         preset_spawn_centers: registrar.preset_spawn_centers,
         chunk_generators: registrar.chunk_generators,
         chunk_topologies: registrar.chunk_topologies,
-        dimension_topologies: registrar.dimension_topologies,
+        dimension_topologies: registrar
+            .dimension_topologies
+            .into_iter()
+            .map(|(level, topology, _)| (level, topology))
+            .collect(),
         level_generators: registrar
             .level_generators
             .into_iter()

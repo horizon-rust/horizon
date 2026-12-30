@@ -580,11 +580,11 @@ mod tests {
         }
 
         fn stored_entity(&self, pos: [f64; 3]) -> [f64; 3] {
-            [pos[2], pos[1], 15.0 - pos[0]]
+            [pos[2], pos[1], 16.0 - pos[0]]
         }
 
         fn logical_entity(&self, pos: [f64; 3]) -> [f64; 3] {
-            [15.0 - pos[2], pos[1], pos[0]]
+            [16.0 - pos[2], pos[1], pos[0]]
         }
 
         fn stored_rotation(&self, rotation: [f32; 2]) -> [f32; 2] {
@@ -667,7 +667,7 @@ mod tests {
     fn seam_rotation_transforms_blocks_entities_and_rotation() {
         let topology = LevelTopology::new(Some(Arc::new(QuarterTurn)));
         assert_eq!(topology.block(1, 2, 3), (3, 2, 14));
-        assert_eq!(topology.entity([1.25, 2.25, 3.5]), [3.5, 2.25, 13.75]);
+        assert_eq!(topology.entity([1.25, 2.25, 3.5]), [3.5, 2.25, 14.75]);
         assert_eq!(topology.stored_rotation([10.0, 20.0]), [100.0, 20.0]);
         assert_eq!(topology.logical_rotation([100.0, 20.0]), [10.0, 20.0]);
     }
