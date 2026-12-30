@@ -335,12 +335,7 @@ impl LevelAlias {
 
     /// Map a logical entity velocity into a requested stored image.
     #[inline]
-    pub fn velocity_for(
-        &self,
-        pos: [f64; 3],
-        velocity: [f64; 3],
-        image: (i32, i32),
-    ) -> [f64; 3] {
+    pub fn velocity_for(&self, pos: [f64; 3], velocity: [f64; 3], image: (i32, i32)) -> [f64; 3] {
         self.topology.stored_velocity_for(pos, velocity, image)
     }
 

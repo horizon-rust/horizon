@@ -146,12 +146,7 @@ pub trait ChunkTopology: std::fmt::Debug + Send + Sync + 'static {
     }
 
     /// Map a logical entity velocity into a requested stored image.
-    fn stored_velocity_for(
-        &self,
-        pos: [f64; 3],
-        velocity: [f64; 3],
-        _image: ChunkPos,
-    ) -> [f64; 3] {
+    fn stored_velocity_for(&self, pos: [f64; 3], velocity: [f64; 3], _image: ChunkPos) -> [f64; 3] {
         self.stored_velocity(pos, velocity)
     }
 
@@ -521,9 +516,9 @@ impl LevelTopology {
     /// Map a stored entity velocity back to logical space.
     #[inline]
     pub fn logical_velocity(&self, pos: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
-        self.0
-            .as_ref()
-            .map_or(velocity, |topology| topology.logical_velocity(pos, velocity))
+        self.0.as_ref().map_or(velocity, |topology| {
+            topology.logical_velocity(pos, velocity)
+        })
     }
 
     /// Other logical chunk positions naming a stored chunk near it.
