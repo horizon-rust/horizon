@@ -177,8 +177,10 @@ pub(super) struct EntityDynamicTextures {
     missing: Option<wgpu::BindGroup>,
     hand_groups: std::collections::HashMap<u32, (u64, wgpu::BindGroup)>,
     hand_missing: Option<wgpu::BindGroup>,
-    /// The quad the runs below count from, in the entity buffer.
+    /// The entity buffer's quads the opaque and the translucent runs below count from. They lie
+    /// past the posed vertices, so they aren't places in the CPU stream the runs are read from.
     pub first_quad: u32,
+    pub first_translucent_quad: u32,
     pub opaque_runs: Vec<(u32, std::ops::Range<u32>)>,
     pub translucent_runs: Vec<(u32, std::ops::Range<u32>)>,
     pub hand_runs: Vec<(Option<u32>, std::ops::Range<u32>)>,
@@ -199,6 +201,7 @@ impl EntityDynamicTextures {
             hand_groups: std::collections::HashMap::default(),
             hand_missing: None,
             first_quad: 0,
+            first_translucent_quad: 0,
             opaque_runs: Vec::new(),
             translucent_runs: Vec::new(),
             hand_runs: Vec::new(),
@@ -231,7 +234,6 @@ impl EntityDynamicTextures {
         self.opaque_runs.clear();
         self.translucent_runs.clear();
         self.hand_runs.clear();
-        self.first_quad = first_dynamic_quad as u32;
         let Some(store_arc) = ctx.hud.dynamic_store.as_ref() else {
             self.groups.clear();
             self.hand_groups.clear();

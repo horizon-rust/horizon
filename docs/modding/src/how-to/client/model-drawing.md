@@ -604,7 +604,9 @@ fn player_head_skin(&self, _: &dyn ClientHost, event: &mut PlayerHeadSkinEvent<'
 }
 ```
 
-Only the picture changes. Two heads with the same profile are drawn alike.
+Only the picture changes. Two heads with the same profile are drawn alike. A head given a skin draws no
+resource-pack (CIT) enchantment glint in a slot: the glint is masked with the block atlas, which your
+texture is not in.
 
 ## Unlit drawing
 

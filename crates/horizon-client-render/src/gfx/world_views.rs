@@ -427,14 +427,16 @@ impl Renderer {
                 None => &self.entity_pipeline,
             });
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-            for (handle, range) in dynamic.opaque_runs.iter().chain(&dynamic.translucent_runs) {
-                pass.set_bind_group(0, dynamic.group(*handle).unwrap_or(&self.entity_group), &[]);
-                let count = range.end - range.start;
-                pass.draw_indexed(
-                    0..count * 6,
-                    ((dynamic.first_quad + range.start) * 4) as i32,
-                    0..1,
-                );
+            for (runs, first) in [
+                (&dynamic.opaque_runs, dynamic.first_quad),
+                (&dynamic.translucent_runs, dynamic.first_translucent_quad),
+            ] {
+                for (handle, range) in runs {
+                    let group = dynamic.group(*handle).unwrap_or(&self.entity_group);
+                    pass.set_bind_group(0, group, &[]);
+                    let count = range.end - range.start;
+                    pass.draw_indexed(0..count * 6, ((first + range.start) * 4) as i32, 0..1);
+                }
             }
         }
         pass.set_bind_group(0, &self.group, &[]);

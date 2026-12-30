@@ -11212,6 +11212,9 @@ impl Renderer {
             ],
             frame.hand,
         );
+        self.entity_dynamic.first_quad =
+            world_quads - dynamic_opaque_quads - dynamic_translucent_quads;
+        self.entity_dynamic.first_translucent_quad = world_quads - dynamic_translucent_quads;
         let mut translucent_phase2 = false;
         if culling && let Some(cull) = &mut self.cull {
             // Only the camera's indirect lists. Culling already excludes pack terrain
