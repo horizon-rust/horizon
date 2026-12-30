@@ -640,6 +640,9 @@ pub trait PlayersClientHost {
     /// no swing, as a bow starting to draw), `Fail` or `Pass` (nothing used here; the server
     /// still has the packet and may answer otherwise). A bucket or spawn egg that does nothing
     /// answers `Pass`. An error means nothing was sent.
+    ///
+    /// A held use (a bow drawing, food, a raised shield) is released on the next tick unless
+    /// the use key is down, as vanilla's `handleKeybinds` does.
     #[access(WorldOnly)]
     fn send_use_item(&mut self, offhand: bool) -> Result<InteractionResult, SendUseItemError>;
     /// Side: client.
