@@ -13,7 +13,7 @@ use horizon_client::{
 };
 #[cfg(test)]
 use horizon_core::nbt::parse_snbt;
-use horizon_core::nbt::{Compound, JavaString, SavedStep, SavedTag, Tag};
+use horizon_core::nbt::{Compound, JavaString, SavedOrder, SavedTag, Tag};
 
 /// A `DataAccessor`.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,28 +133,32 @@ impl Game<'_> {
     /// The entity as saved, including its type id. An entity
     /// in another level is read in the level that holds it.
     pub(in crate::game) fn command_target_nbt(&mut self, t: Target) -> Option<Tag> {
-        self.in_read_target_level(t, |g| {
-            let mut body = g.entity_nbt_in_level(t)?;
-            if !matches!(t, Target::Mob(_) | Target::Guest(_) | Target::General(_)) {
-                g.put_saved_passenger_position(&mut body, t);
-            }
-            if !matches!(
-                t,
-                Target::Mob(_)
-                    | Target::Boat(_)
-                    | Target::Cart(_)
-                    | Target::Tnt(_)
-                    | Target::General(_)
-                    | Target::Projectile(_)
-                    | Target::Trident(_)
-            ) && let Some(id) = crate::game::native_entities::target_id(t)
-            {
-                g.put_mob_passengers(&mut body, id);
-            }
-            Some(body)
-        })
-        .flatten()
+        self.in_read_target_level(t, |g| g.command_target_nbt_here(t))
+            .flatten()
     }
+
+    /// `Entity.saveWithoutId` writes the live passenger tree in its owning level.
+    fn command_target_nbt_here(&mut self, t: Target) -> Option<Tag> {
+        let mut body = self.entity_nbt_in_level(t)?;
+        if !matches!(t, Target::Mob(_) | Target::Guest(_) | Target::General(_)) {
+            self.put_saved_passenger_position(&mut body, t);
+        }
+        if !matches!(
+            t,
+            Target::Mob(_)
+                | Target::Boat(_)
+                | Target::Cart(_)
+                | Target::Tnt(_)
+                | Target::General(_)
+                | Target::Projectile(_)
+                | Target::Trident(_)
+        ) && let Some(id) = crate::game::native_entities::target_id(t)
+        {
+            self.put_mob_passengers(&mut body, id);
+        }
+        Some(body)
+    }
+
     /// The acting player's own UUID: a guest's turn (the window's player on
     /// the server thread) keeps the world owner's in `level`.
     fn saved_player_uuid(&self) -> Option<[i32; 4]> {
@@ -275,7 +279,11 @@ impl Game<'_> {
         t: &horizon_gameplay::trident::ThrownTrident,
         uuid: [i32; 4],
     ) -> Tag {
-        let mut tag = t.to_nbt(uuid, self.pack.assets.registry, self.persist.raw.get(&t.id));
+        let mut tag = t.to_nbt(
+            uuid,
+            &self.pack.assets.registry,
+            self.persist.raw.get(&t.id),
+        );
         self.save_portal_cooldown(t.id, &mut tag);
         tag
     }
@@ -394,10 +402,7 @@ impl Game<'_> {
             }
             Target::Crystal(id) => {
                 let c = self.crystals.iter().find(|c| c.id == id)?;
-                let raw = self.persist_anon("minecraft:end_crystal", c.position);
-                let uuid = self.persist.uuids.get(&id).copied();
-                let tag = c.to_nbt(uuid.unwrap_or_else(random_uuid), raw);
-                let mut tag = crate::game::persist::with_raw(tag, self.persist.raw.get(&id));
+                let mut tag = self.persist.crystal_tag(c);
                 self.save_portal_cooldown(id, &mut tag);
                 tag
             }
@@ -577,22 +582,38 @@ impl Game<'_> {
             }
             Target::Mob(id) => {
                 let uuid = self.uuid_for(id);
-                let kind = self
-                    .mobs
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| m.kind.id.clone());
+                let resident = self.mobs.iter().find(|m| m.id == id).ok_or_else(stale)?;
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
-                if let Some(k) = kind {
-                    set_key(&mut tag, "id", Tag::String(k.as_str().into()));
-                }
-                let mut new = entity_nbt::mob_from_nbt(
+                set_key(
+                    &mut tag,
+                    "id",
+                    Tag::String(resident.kind.id.as_str().into()),
+                );
+                let mut new = entity_nbt::reload_mob_from_nbt(
                     &tag,
                     self.res.mob_types(),
-                    id,
-                    Some(self.pack.assets.registry),
+                    resident,
+                    Some(&self.pack.assets.registry),
                 )
                 .ok_or_else(stale)?;
+                if let Some(live) = resident
+                    .extra
+                    .live
+                    .reloaded(
+                        &new.extra.live,
+                        &self.motion.attributes,
+                        &new.kind.id,
+                        || {
+                            entity_nbt::attribute_entries(&new)
+                                .into_iter()
+                                .map(|(_, entry)| entry)
+                                .collect()
+                        },
+                    )
+                    .map_err(|_| stale())?
+                {
+                    new.extra.live = live;
+                }
                 // AbstractChestedHorse.readAdditionalSaveData creates a new
                 // inventory even when this reload leaves its size unchanged.
                 let species = new.species();
@@ -625,6 +646,7 @@ impl Game<'_> {
                     // Runtime identity and lifetime stay on the resident owner.
                     new.join = slot.join;
                     new.random = slot.random.clone();
+                    horizon_client::mobs::armor::ensure_pending(slot, &self.motion.attributes);
                     let old = horizon_client::join_seq::store_back(slot, new);
                     slot.needs_sync = old.needs_sync || old.no_gravity != slot.no_gravity;
                     // Entity.load does not replace the live passenger graph or
@@ -708,6 +730,7 @@ impl Game<'_> {
                     // while retaining the rest of the live AI/runtime state.
                     entity_nbt::read_mob_home(slot, &tag);
                     slot.extra.armor_attributes = old.extra.armor_attributes;
+                    horizon_client::mobs::armor::load_live(slot, &self.motion.attributes, &mut tag);
                     // LivingEntity.lastEquipmentItems is runtime state Entity.load
                     // keeps: the next tick swaps the archetype modifiers.
                     slot.extra.adopted_body = old.extra.adopted_body;
@@ -957,7 +980,7 @@ impl Game<'_> {
                 let uuid = self.uuid_for(id);
                 let block_state = tag
                     .get("block_state")
-                    .and_then(|v| entity_nbt::state_from_nbt(self.pack.assets.registry, v));
+                    .and_then(|v| entity_nbt::state_from_nbt(&self.pack.assets.registry, v));
                 let tnt = self
                     .tnts
                     .iter_mut()
@@ -1021,7 +1044,7 @@ impl Game<'_> {
                     .iter_mut()
                     .find(|trident| trident.id == id)
                     .ok_or_else(stale)?;
-                trident.load_nbt(loaded, &tag, self.pack.assets.registry);
+                trident.load_nbt(loaded, &tag, &self.pack.assets.registry);
                 trident.read_loyalty(&world_stations!(self).enchantments, &mut self.world.random);
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
@@ -1219,7 +1242,7 @@ impl Game<'_> {
                 }
                 // Entity.load reads portalCooldown and leaves the portal
                 // process as it is; the read path writes the live value back.
-                if let Some(portal) = self.portals.entities.get_mut(&id) {
+                if let Some(portal) = self.portals.level.entities.get_mut(&id) {
                     portal.cooldown = tag
                         .get("PortalCooldown")
                         .and_then(horizon_client::nbt_path::int_value)
@@ -1628,18 +1651,78 @@ impl Game<'_> {
             },
         }
     }
+    /// Resolve only riders with a custom field in the final command tree.
+    /// The level index can briefly name two owners during a replacement, or
+    /// miss objects retained outside the level. In those cases use the links.
+    fn indexed_rider_data(&self, tree: &Tag) -> Option<entity_nbt::EntityData> {
+        let mut custom = entity_nbt::EntityData::default();
+        let mut table = self.resident_entities.table.try_borrow_mut().ok()?;
+        let mut riders: Vec<_> = entity_nbt::riders(tree).collect();
+        while let Some(rider) = riders.pop() {
+            riders.extend(entity_nbt::riders(rider));
+            if rider.get("data").is_none() {
+                continue;
+            }
+            let uuid = entity_nbt::uuid(rider)?;
+            let id = table.level_uuid_candidate(self.dim.key(), uuid, None)?;
+            if table
+                .level_uuid_candidate(self.dim.key(), uuid, Some(id))
+                .is_some()
+                || self.persist.uuid_of(id.get()) != Some(uuid)
+            {
+                return None;
+            }
+            if let Some(payload) = self.persist.custom.get(&id.get()) {
+                custom.insert(Some(uuid), payload.clone());
+            }
+        }
+        Some(custom)
+    }
+
+    /// `EntityDataAccessor.getData` reads the live record in its owning level.
+    /// Off-level riders can share a UUID with a different resident.
+    fn saved_command_entity(&self, tag: Tag, id: u32) -> SavedTag {
+        let mut custom = if self.persist.custom.is_empty() || tag.get("Passengers").is_none() {
+            entity_nbt::EntityData::default()
+        } else if self.persist.off_level.is_empty()
+            && let Some(indexed) = self.indexed_rider_data(&tag)
+        {
+            indexed
+        } else {
+            let mut custom = entity_nbt::EntityData::default();
+            for rider in self.passenger_tree(id).into_iter().skip(1) {
+                if let Some(payload) = self.persist.custom.get(&rider)
+                    && let Some(uuid) = self.persist.uuid_of(rider)
+                {
+                    custom.insert(Some(uuid), payload.clone());
+                }
+            }
+            custom
+        };
+        if let Some(payload) = self.persist.custom.get(&id) {
+            custom.insert(entity_nbt::uuid(&tag), payload.clone());
+        }
+        entity_nbt::command_entity_tag(tag, &custom)
+    }
+
+    /// `EntityDataAccessor.getData` as a source of `DataCommands.manipulateData`.
+    /// Resolve custom data before switching back to the target's level.
     pub(super) fn saved_data_of(&mut self, r: &DataRef) -> R<SavedTag> {
         if let DataRef::Storage(id) = r {
             return Ok(self.score.storage.get_saved(id));
         }
-        let mut value = SavedTag::from_value(self.data_of(r)?);
         if let DataRef::Entity(t) = r
             && let Some(id) = super::targets::non_player_entity_id(*t)
-            && let Some(data) = self.persist.custom.get(&(id as u32))
         {
-            value.inherit(&[SavedStep::Field("data".into())], data);
+            return self
+                .in_read_target_level(*t, |game| {
+                    let tag = game.command_target_nbt_here(*t)?;
+                    Some(game.saved_command_entity(tag, id as u32))
+                })
+                .flatten()
+                .ok_or_else(|| err("argument.entity.notfound.entity", &[]));
         }
-        Ok(value)
+        self.data_of(r).map(SavedTag::from_value)
     }
 
     pub(super) fn set_saved_data_of(&mut self, r: &DataRef, value: SavedTag) -> R<()> {
@@ -1894,7 +1977,15 @@ impl Game<'_> {
             ),
         }
     }
-    pub(super) fn query_text(&self, r: &DataRef, data: &Tag, path: Option<&NbtPath>) -> Text {
+    /// `EntityDataAccessor.getPrintSuccess` uses the selected live table for
+    /// a non-player entity, even if the path descends into a rider.
+    pub(super) fn query_text(
+        &self,
+        r: &DataRef,
+        data: &Tag,
+        path: Option<&NbtPath>,
+        order: Option<&SavedOrder>,
+    ) -> Text {
         // Only block entities use the piston and metadata writer orders.
         // Storage has the table of the selected value, including nested lists.
         let root = path.is_none_or(|p| p.is_field_path(&[]));
@@ -1914,27 +2005,12 @@ impl Game<'_> {
         } else {
             None
         };
-        let pretty = if let DataRef::Storage(id) = r
+        let pretty = if let Some(order) = order {
+            snbt::pretty_saved(data, order)
+        } else if let DataRef::Storage(id) = r
             && let Some(pretty) = self.score.storage.pretty(id, path, data)
         {
             pretty
-        } else if let DataRef::Entity(t) = r
-            && let Some(id) = super::targets::non_player_entity_id(*t)
-            && let Some(custom) = self.persist.custom.get(&(id as u32))
-            && let Some(raw) = self.custom_data_source(id as u32)
-            && raw.get("data") == Some(custom.value())
-        {
-            if root {
-                snbt::pretty_entity(data, custom.order())
-            } else if let Some(path) = path
-                && let [selected] = path.saved_paths(raw).as_slice()
-                && let [SavedStep::Field(key), tail @ ..] = selected.as_slice()
-                && key.0 == entity_nbt::CUSTOM_DATA_NAME
-            {
-                snbt::pretty_saved(data, custom.order().at(tail))
-            } else {
-                snbt::pretty(data)
-            }
         } else {
             piston.map_or_else(|| snbt::pretty(data), |p| snbt::pretty_piston(data, p))
         };
@@ -2291,7 +2367,7 @@ mod tests {
             // The loaded mode's state, as `StructureBlockEntity.updateBlockState`
             // writes it: the same state with mode=load.
             let loaded = {
-                let registry = game.pack.assets.registry;
+                let registry = &game.pack.assets.registry;
                 let mut wanted = registry
                     .state(before)
                     .expect("the structure block state is registered")
@@ -2743,7 +2819,7 @@ mod loot_table_tests {
     fn saved_and_reloaded(game: &Game<'_>, pos: (i32, i32, i32)) -> (Tag, Vec<Option<ItemStack>>) {
         let live = game.world.chunks.get(&(0, 0)).unwrap().clone();
         let chunk = game.with_entities([&live]).remove(0);
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let encoded = save::encode(&chunk, registry, game.res.biomes());
         let Some(Tag::List(list)) = encoded.tag.get("block_entities") else {
             panic!("no block entities");

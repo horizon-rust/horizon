@@ -38,6 +38,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 
 ## Dedicated server
 
+- [Proxmox VE](proxmox.md) covers unprivileged LXC, importing game files, persistent storage and backups.
 - [Host a server](hosting.md): install `horizon-server`, prepare the game files, first run, `server.toml`, the commands, the server mods in horizon-mods, the web panel, backups, services and Docker; what works today and what doesn't yet.
 - [For server owners](owners.md): every `server.properties` key next to its `server.toml` field.
 - [A server's levels](server-levels.md): how the dedicated server and single player's server thread tick, save and travel between dimensions.
@@ -50,7 +51,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Parallel mob tick](mob-islands.md): reach and acceptance requirements for the opt-in `upstream-parallel-mobs` mob-island loop.
 - [Survival multiplayer](smp.md): the official server's `smp` native mod (economy, market, auction house, trades, games of chance, spawn, homes, warps, claims): what it is, how it's built, its permission nodes and data; commands are in its README in horizon-mods.
 - [Hosting a server: design](server.md): `horizon-server`, the design and the plan: install, `server.toml`, the CLI, the web panel, backups, services, Docker, and the bot benchmark against vanilla.
-- [Browser status experiment](browser-status.md) lets a browser choose a local server and read its player count over WSS.
+- [Browser status experiment](browser-status.md) checks a selected local server’s protocol, ping and player counts over WSS.
 
 ## Mods, shaders and APIs
 

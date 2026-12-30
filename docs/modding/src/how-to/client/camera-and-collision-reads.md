@@ -80,6 +80,30 @@ world, its culling, the billboards facing the camera and `Camera.view` follow it
 first-person hand and the HUD stay level. It is a hook of its own rather than a field of
 `CameraPoseEvent` so that wasm mods built before it keep loading.
 
+## Easing the view
+
+A mod that eases or swaps the view in `camera_pose` has two more calls:
+
+- `camera_placement()` answers where vanilla put this frame's camera from: `eye`, the camera entity's eyes with the
+  eye height as eased as the view has it, and `distance`, how far a third-person view pulled back after the camera
+  distance and walls (0 in first person). Both are for the player's own angle. A mod that turns the view far near a
+  wall clips again itself.
+- `set_hand_follows_camera(true)` draws the first-person hand against the posed view, so it stays where vanilla shows
+  it, with its sway. Ask each frame; each starts at `false`. It changes the drawing alone.
+
+```rust,ignore
+fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent<'_>) {
+    let eased = self.ease(event.yaw, event.pitch);
+    (event.yaw, event.pitch) = eased;
+    host.set_hand_follows_camera(true);
+    if let Some(placement) = host.camera_placement()
+        && placement.distance > 0.0
+    {
+        *event.position = behind(placement.eye, eased, placement.distance);
+    }
+}
+```
+
 ## Hurt feedback
 
 Use `hurt_camera` to change vanilla's camera reaction itself. Multiply the event's `strength` to scale
@@ -169,7 +193,7 @@ occluding entities, and returns `None` on a miss or without a client world.
 It can be read with a screen open. `entity` is an `EntityRef` carrying the current
 client level's epoch and network entity ID, including dragon parts. It becomes stale
 when the client level is replaced or the client disconnects; a same-level respawn
-keeps its epoch. Unlike `view_hit` and `raycast`, this does not find blocks
+keeps its epoch. It follows what a mod answered to `client_crosshair`. Unlike `view_hit` and `raycast`, this does not find blocks
 in distant terrain or return a block behind a targeted entity.
 
 `ClientHost::crosshair_living()` is the vanilla attack-indicator target check: it is
@@ -217,6 +241,26 @@ A client `EntityRef` supports `bounding_box(host)`, `eye_height(host)` and
 for a tracked target they use the client's displayed body. Stale handles and entities the
 client cannot read return `None`.
 
+`attachment_point(host, attachment, index)` reads a named point of the entity's size
+(`Entity.getAttachments`), on either side: `EntityAttachment::Passenger` where a rider sits,
+`Vehicle` the entity's own point that goes there, `NameTag` where its name hangs and `WardenChest`.
+They differ by type, pose and age, so use them for a health bar or a chat bubble instead of the
+height. The point is relative to the entity and turned with it; add `position(host)`. The name is
+drawn half a block above `NameTag`:
+
+```rust
+if let (Some([x, y, z]), Some([px, py, pz])) = (
+    entity.position(host),
+    entity.attachment_point(host, EntityAttachment::NameTag, 0),
+) {
+    let above_the_name = [x + px, y + py + 0.5 + 0.3, z + pz];
+}
+```
+
+`index` picks the seat of a type with several (a happy ghast has four) and is 0 otherwise; past the
+last point the answer is `None`. The points are the size's own: a rearing horse's slide and a
+camel's two places come from their class as it seats a rider, and aren't in them.
+
 The local `PlayerRef` also supports `within_entity_reach(host, target, rule)`: it reads the
 predicted eyes, the target's displayed bounding box, the synchronized interaction-range
 attribute and the main hand's attack-range component. `EntityReach::Interact` and `Container`
@@ -257,6 +301,12 @@ These read the local player as the client sees it. None of them sends packets.
   team name, name) and stop at the 80 it draws. Header and footer are `None` when empty. It is what
   this client has been sent and changes as the server updates the list; `None` outside a world.
   There is no NeoForge call for this: it is Horizon's own read.
+- `host.client_session().should_hide_messages_from(uuid)` lets a voice chat or emote mod
+  follow Social Interactions. Skip the sender when the result is `Some(true)`. That covers
+  both hidden messages and the account's cached block list. The local player and the nil UUID
+  give `Some(false)`. Outside a logged-in client world the result is `None`. The call reads
+  one UUID, sends nothing and ignores unrelated settings such as friends-only chat. Until
+  the block list arrives, only the player's own hide choices count.
 - `ClientHost::client_session().client_waypoints()` is the locator bar's tracked waypoints:
   `ClientWaypoints { entries }`. Each `ClientWaypointEntry` has the waypoint's `id` (`Uuid` for
   a player's waypoint, `Name` for a named one), its `target` (`Block`, `Chunk`, `Azimuth` or
@@ -270,6 +320,13 @@ These read the local player as the client sees it. None of them sends packets.
 - `ClientHost::client_session().client_boss_bars()` is the boss bars the window shows, in the
   order the server added them: `Vec<ClientBossBarEntry>` with each bar's `name` and `progress`
   (0 to 1, as drawn). It is `None` outside a world.
+- `ClientHost::client_session().client_sent_movement()` is what this client last told the server
+  about the local player: `ClientSentMovement { position, yaw, pitch, on_ground, sneak }`. The
+  server works from these, not from the live player, so use them to predict where a teleport or a
+  thrown item will start. A report a mod cancelled isn't counted. A teleport's answer is
+  (keeping the on-ground flag), and so is a packet a mod sends itself. A passenger's moves carry
+  no position, so `position` stays at the last one sent. It is `None` outside a world
+  and until the first position has been sent.
 - `ClientHost::client_session().client_fishing_hook()` is the local player's fishing hook:
   `ClientFishingHook { position, biting, open_water }`. `position` is the bobber's position as
   the client tracks it; `biting` is true while a fish is biting; `open_water` is the
@@ -332,7 +389,8 @@ vanilla targeting. Set `pick_liquids` to include source and flowing fluid shapes
 override must name a live entity in this client level; stale or self handles make the
 setter return `false` without changing the controls. The setter requires a logged-in
 client world. An override is rechecked for reach, held-item range and occlusion when
-used and disappears from reads after its level is replaced.
+used and disappears from reads after its level is replaced. While a mod's `client_crosshair`
+answer holds, the crosshair follows that answer and `entity` reads as `None`.
 
 Reach remains attribute-backed: use the server player's living handle and
 `set_attribute_base(host, "minecraft:block_interaction_range", value)` or

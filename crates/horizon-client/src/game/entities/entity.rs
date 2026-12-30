@@ -17,8 +17,8 @@ use horizon_client::entities::{
     ArmorStand, Cushion, ExperienceOrb, ItemEntity, ItemFrame, Painting,
 };
 use horizon_client::entity_rules::EntityRules;
-use horizon_client::join_seq::JoinSeq;
 use horizon_client::join_seq::Joined as _;
+use horizon_client::join_seq::{JoinSeq, ListStamp};
 use horizon_client::mobs::{Mob, Species};
 use horizon_client::projectiles::{Projectile, ProjectileKind};
 use horizon_core::geometry::{Aabb, Direction, Vec3};
@@ -225,8 +225,8 @@ pub(super) trait Entity: EntityRules {
         f64::from((b.max_position().y - b.min_position().y) as f32 * 0.85f32)
     }
     /// Whether this kind can still be waiting for its tick when a projectile
-    /// ticks, though it joined before it (orbs, falling blocks, primed TNT: they
-    /// tick between the batches, `game/world/ordered_tick.rs`).
+    /// ticks, though it joined before it (items, orbs, falling blocks and
+    /// primed TNT tick between batches in `game/world/ordered_tick.rs`).
     fn ticks_after_projectiles(&self) -> bool {
         false
     }
@@ -292,7 +292,7 @@ pub(super) trait Entity: EntityRules {
         world: &horizon_client::world::World,
         registry: &horizon_world::registry::BlockRegistry,
         facts: &horizon_client::blocks::BlockFacts,
-        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
     ) -> bool {
         self.push_by_bubble_column_over(world, registry, facts, collision, |_| {})
     }
@@ -303,7 +303,7 @@ pub(super) trait Entity: EntityRules {
         world: &horizon_client::world::World,
         registry: &horizon_world::registry::BlockRegistry,
         facts: &horizon_client::blocks::BlockFacts,
-        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
         surface: impl FnMut(BlockPos),
     ) -> bool {
         let bounds = self.bounds();
@@ -470,8 +470,11 @@ impl RenderEntityBounds for Mob {
         // their standing width. Keep a bounded fallback radius for ordinary
         // models while still shrinking the common pig/zombie envelope below
         // the old five-block radius.
-        let horizontal = (width * 2.0).max(height * 1.5).max(3.5);
-        let vertical = height * 3.0 + 0.5;
+        // The dimensions already include minecraft:scale. Grow the remaining
+        // allowance for limbs and pose changes with enlarged models too.
+        let scale = f64::from(self.model_scale()).max(1.0);
+        let horizontal = (width * 2.0).max(height * 1.5).max(3.5 * scale);
+        let vertical = height * 3.0 + 0.5 * scale;
         Aabb::new(
             at.subtract(Vec3::new(horizontal, vertical, horizontal)),
             at.add_vector(Vec3::new(horizontal, vertical, horizontal)),
@@ -672,7 +675,7 @@ impl horizon_client::block_contact::InsideWalk for ItemInside<'_, '_> {
         )
     }
     fn is_alive(&self) -> bool {
-        self.item.health > 0
+        !self.item.destroyed
     }
     fn block(&self, at: horizon_core::position::BlockPos) -> horizon_world::registry::BlockStateId {
         self.game.world.block(at.x, at.y, at.z)
@@ -969,7 +972,7 @@ impl Game<'_> {
         // `applyAndClear`: the writes apply in the collector's order, in this
         // item's tick, until it is destroyed.
         for planned in effects.take_planned() {
-            if item.health <= 0 {
+            if item.destroyed {
                 break;
             }
             if let mod_api::PlannedInside::Write(write) = planned {
@@ -997,7 +1000,7 @@ impl Game<'_> {
                 );
             }
             mod_api::EntityWrite::Hurt { amount, .. } => {
-                let _ = item.hurt(amount as i32);
+                item.take_damage(amount);
             }
             mod_api::EntityWrite::ResetFallDistance => item.fall_distance = 0.0,
             mod_api::EntityWrite::SetFireTicks(ticks) => item.fire_ticks = ticks,
@@ -1110,7 +1113,7 @@ impl Game<'_> {
         let mut lent = horizon_client::health::LentLevel::take(&mut self.world);
         let mut level = horizon_client::health::DamageLevel::lent(
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             &mut lent,
             Some(world_items!(self)),
             Some(&self.pack.block_registries),
@@ -1181,12 +1184,10 @@ impl Game<'_> {
             {
                 return false;
             }
-            // ItemEntity.hurtServer subtracts in float, then truncates. The
-            // owning batch spills a destroyed stack before removing the row.
-            item.health = (item.health as f32 - step.damage) as i32;
+            item.take_damage(step.damage);
             item.needs_sync = true;
             self.item_damage_event(item.position, None);
-            return item.health <= 0;
+            return item.destroyed;
         }
         false
     }
@@ -1246,7 +1247,7 @@ impl Game<'_> {
         }
         if !no_physics
             && item.on_ground
-            && item.health > 0
+            && !item.destroyed
             && mod_api::__private::has_scoped_hook(mod_api::HookId::StepOn)
             && self.item_step_parts(item, client)
         {
@@ -1255,6 +1256,9 @@ impl Game<'_> {
         if !client {
             // `Entity.applyEffectsFromBlocks`' checkInsideBlocks, at the batch.
             self.sweep_item_inside(item);
+            if item.destroyed {
+                return (false, true, landed, step.original_movement(), Vec::new());
+            }
         }
         let mut bubble_surfaces = Vec::new();
         let alive =
@@ -1327,10 +1331,11 @@ macro_rules! define_entity_handles {
             $($kind(usize),)*
         }
 
-        /// Allocation-free storage-order walk with stable IDs and verified index hints.
+        /// Storage-order walk with stable IDs and verified index hints.
         /// The next ID is captured before the caller can remove the current entity.
         pub(super) struct EntityIdCursor {
             before: JoinSeq,
+            nearby_tnt: Option<NearbyTnt>,
             $($field: (Option<(u32, JoinSeq)>, usize, usize),)*
         }
 
@@ -1410,6 +1415,7 @@ macro_rules! define_entity_handles {
             pub(super) fn entity_id_cursor(&self) -> EntityIdCursor {
                 EntityIdCursor {
                     before: JoinSeq::upcoming(),
+                    nearby_tnt: None,
                     $($field: (self$(.$list)+.first().map(|e| (e.id(), e.join_seq())), 0, self$(.$list)+.len()),)*
                 }
             }
@@ -1444,11 +1450,20 @@ macro_rules! define_entity_handles {
                             };
                             if let Some(mut i) = index {
                                 if !matches!(EntityHandle::$kind(0), EntityHandle::Projectile(_)) {
-                                    let run = self$(.$list)+[i..]
-                                        .iter()
-                                        .take(*remaining)
-                                        .take_while(|e| e.join_seq() < cursor.before && passed(Entity::position(*e)))
-                                        .count();
+                                    let nearby = if matches!(EntityHandle::$kind(0), EntityHandle::Tnt(_)) {
+                                        cursor.nearby_tnt.as_mut().and_then(|near| {
+                                            near.skip(&self.tnts, i, *remaining, &passed)
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    let run = nearby.unwrap_or_else(|| {
+                                        self$(.$list)+[i..]
+                                            .iter()
+                                            .take(*remaining)
+                                            .take_while(|e| e.join_seq() < cursor.before && passed(Entity::position(*e)))
+                                            .count()
+                                    });
                                     i += run;
                                     *remaining -= run;
                                 }
@@ -1548,6 +1563,65 @@ fn merge_in_join_order<const N: usize>(
 }
 
 entity_lists!(define_entity_handles,);
+
+/// Candidate indices in the original storage order, valid only until
+/// something other than the blast's own push edits the list.
+struct NearbyTnt {
+    stamp: ListStamp,
+    rows: std::vec::IntoIter<usize>,
+}
+
+impl NearbyTnt {
+    fn skip(
+        &mut self,
+        list: &horizon_client::join_seq::JoinList<PrimedTnt>,
+        from: usize,
+        remaining: usize,
+        passed: &impl Fn(Vec3) -> bool,
+    ) -> Option<usize> {
+        if self.stamp != list.stamp() {
+            return None;
+        }
+        let end = from + remaining;
+        let next = self
+            .rows
+            .find(|&i| i >= from && i < end && !passed(list[i].position));
+        Some(next.unwrap_or(end) - from)
+    }
+}
+
+impl EntityIdCursor {
+    pub(super) fn narrow_tnt(
+        &mut self,
+        list: &horizon_client::join_seq::JoinList<PrimedTnt>,
+        center: [f64; 3],
+        diameter: f64,
+    ) {
+        if let Some(rows) = list.nearby_indices(center, diameter) {
+            self.nearby_tnt = Some(NearbyTnt {
+                stamp: list.stamp(),
+                rows: rows.into_iter(),
+            });
+        }
+    }
+
+    pub(super) fn push_tnt(
+        &mut self,
+        list: &mut horizon_client::join_seq::JoinList<PrimedTnt>,
+        index: usize,
+        push: Vec3,
+    ) {
+        let before = list.stamp();
+        list.update_stationary(index, |t| t.push_from_explosion(push));
+        // The push changes velocity only. A callback could already have
+        // moved or replaced a row, in which case keep the mismatch.
+        if let Some(near) = &mut self.nearby_tnt
+            && near.stamp == before
+        {
+            near.stamp = list.stamp();
+        }
+    }
+}
 horizon_client::impl_joined!(FallingBlock);
 
 macro_rules! entity_access {
@@ -1705,7 +1779,7 @@ macro_rules! damage_level_of {
     (@attack $game:ident, $attack:expr) => {
         horizon_client::health::DamageLevel::of(
             &mut $game.world,
-            $game.pack.assets.registry,
+            &$game.pack.assets.registry,
             Some(world_items!($game)),
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
@@ -1718,7 +1792,7 @@ macro_rules! damage_level_of {
     ($game:ident) => {
         &mut horizon_client::health::DamageLevel::of(
             &mut $game.world,
-            $game.pack.assets.registry,
+            &$game.pack.assets.registry,
             Some(world_items!($game)),
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
@@ -2486,6 +2560,12 @@ macro_rules! nonliving_ground {
 
 impl Entity for ItemEntity {
     nonliving_ground!();
+    fn ticks_after_projectiles(&self) -> bool {
+        true
+    }
+    fn portal_opens_tick(&self) -> bool {
+        true
+    }
     fn set_position(&mut self, position: Vec3) {
         ItemEntity::set_position(self, position);
     }

@@ -404,6 +404,24 @@ pub trait EntitiesBackend {
     /// predicted position and dimensions or a tracked entity's own copy.
     #[access(WorldOnly)]
     fn entity_eye_position(&self, entity: EntityRef) -> Option<[f64; 3]>;
+    /// Side: both.
+    /// Where one of the entity's named points is (`Entity.getAttachments`), relative to its
+    /// position and turned with its yaw: add
+    /// [`position`](crate::EntityRef::position) for a place in the world. The points follow the
+    /// type, pose, age and scale. `index` picks the seat of a type with several, a happy ghast's
+    /// four; every other point is at 0. `None` past the last point, for a stale handle and for a
+    /// player another region of the server ticks.
+    ///
+    /// These are the size's own points. What a type adds as it seats a rider, a rearing
+    /// horse's slide or a camel's two places, isn't in them. On a client, reads its own copy of a
+    /// tracked entity, or the local player's predicted body.
+    #[access(WorldOnly)]
+    fn entity_attachment_point(
+        &self,
+        entity: EntityRef,
+        attachment: EntityAttachment,
+        index: u32,
+    ) -> Option<[f64; 3]>;
     /// Side: server.
     /// The unit vector the entity looks along (`Entity.getViewVector`, from
     /// its pitch and yaw). API 379.
@@ -495,9 +513,11 @@ pub trait EntitiesBackend {
     /// `north`, `south`, `east` or `west`.
     #[access(WorldOnly)]
     fn entity_direction(&self, entity: EntityRef) -> Option<&'static str>;
-    /// Side: server.
+    /// Side: both.
     /// The entity's width and height (`Entity.getBbWidth`, `getBbHeight`):
-    /// its box's, so a baby's or a scaled entity's own.
+    /// its box's, so a baby's or a scaled entity's own. They are a difference of
+    /// the box's corners, so far from the origin even `as f32` can differ from
+    /// the dimension the box was built from.
     #[access(WorldOnly)]
     fn entity_dimensions(&self, entity: EntityRef) -> Option<[f64; 2]>;
     /// Side: server.
