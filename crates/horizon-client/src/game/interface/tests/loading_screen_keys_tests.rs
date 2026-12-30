@@ -8,6 +8,7 @@
 use super::{
     Audio, Game, Options, Progress, Screen, Settings, execution_role::ExecutionRole, load_resources,
 };
+use horizon_client::debug_keys::KeyAction;
 use horizon_client::level_loading::Reason;
 use horizon_client::motion::PlayerMotion;
 use horizon_core::geometry::Vec3;
@@ -72,6 +73,10 @@ fn keys_open_nothing_behind_the_level_loading_screen() {
             assert!(game.screen == Screen::Playing, "{key:?} opened a screen");
         }
         assert_eq!(game.selected, 0, "a number key picked a slot");
+        game.debug_key(KeyCode::F3, KeyAction::Press);
+        game.debug_key(KeyCode::Escape, KeyAction::Press);
+        game.debug_key(KeyCode::F3, KeyAction::Release);
+        assert!(game.screen == Screen::Playing, "F3+Escape paused");
 
         game.remote.as_mut().unwrap().level_load.finish();
         game.key_pressed(KeyCode::KeyE, KeyCode::KeyE).unwrap();
