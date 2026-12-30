@@ -1791,6 +1791,14 @@ impl Game<'_> {
                 && self.blocked_by_later(super::ordered_tick::Batch::Tridents, join)
                 && self.ordered_pending_before(join)
                 && self.seated_passengers(id).is_empty()
+                && self.ordered_live_passengers(id).is_empty()
+                && !self
+                    .creatures
+                    .projectiles
+                    .min_join()
+                    .is_some_and(|other| other < join)
+                && self.ordered.general_min() >= join
+                && self.ordered.late_stand_cut() >= join
             {
                 self.defer_cart(join, id);
                 deferred_ids.push(id);
@@ -1950,9 +1958,27 @@ impl Game<'_> {
             let Some(i) = self.cart_in_world(id, i, &round, kind) else {
                 continue;
             };
+            let before: Vec<u32> = self
+                .mobs
+                .iter()
+                .filter(|m| m.extra.mount == Some(id) && !m.removed)
+                .map(|m| m.id)
+                .collect();
             let (due, section_step) =
                 self.with_entity_held_out(id, |game| section_steps::tick(game, id, i, &mut index));
             section_steps::tell(self, id, section_step);
+            let newly: Vec<usize> = self
+                .mobs
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| !m.removed && m.extra.mount == Some(id) && !before.contains(&m.id))
+                .map(|(i, _)| i)
+                .collect();
+            if !newly.is_empty() {
+                let mut riding = super::passengers::Riders::default();
+                riding.insert(id, newly);
+                self.seat_cart_mobs(&riding);
+            }
             if due {
                 self.perform_cart_command(id);
                 index.forget_carts();

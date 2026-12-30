@@ -5788,7 +5788,6 @@ impl Game<'_> {
         if running {
             self.ordered_before(ordered_tick::Batch::Mobs)?;
             horizon_client::spans::time("tick_mobs", || self.tick_mobs())?;
-            horizon_client::spans::time("tick_deferred_carts", || self.tick_deferred_carts())?;
             let late_cut = self.ordered.late_stand_cut();
             // The stands an earlier shulker can reach travel now, behind its
             // lid push (delivered with the mobs' events above); stands that

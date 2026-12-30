@@ -3439,7 +3439,6 @@ impl Game<'_> {
             return Ok(());
         }
         self.tick_mobs()?;
-        self.tick_deferred_carts()?;
         lap(Phase::Mobs);
         steps.lap("region_mobs");
         if self.region_abandoned() {

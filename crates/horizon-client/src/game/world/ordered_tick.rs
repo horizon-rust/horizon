@@ -830,37 +830,43 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_hopper_cart_gets_only_the_expiring_item_that_joined_after_it() {
-        check_hopper_order(false, false, false, false);
+        check_hopper_order(false, false, false, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_hopper_waits_for_an_item_that_joined_between_carts() {
-        check_hopper_order(false, true, false, false);
+        check_hopper_order(false, true, false, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_hopper_cart_can_take_an_item_before_its_gateway_turn() {
-        check_hopper_order(true, false, false, false);
+        check_hopper_order(true, false, false, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_earlier_mob_does_not_hold_an_expiring_item_behind_a_hopper() {
-        check_hopper_order(false, false, true, false);
+        check_hopper_order(false, false, true, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_earlier_mob_and_cart_keep_hopper_item_order() {
-        check_hopper_order(false, true, true, false);
+        check_hopper_order(false, true, true, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_earlier_mob_does_not_hold_the_later_expiring_item_behind_a_hopper() {
-        check_hopper_order(false, false, true, true);
+        check_hopper_order(false, false, true, true, false);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_earlier_mob_leaves_a_later_item_for_its_hopper_before_a_projectile() {
+        check_hopper_order(false, false, true, false, true);
     }
 
     fn check_hopper_order(
@@ -868,6 +874,7 @@ mod tests {
         earlier_cart: bool,
         earlier_mob: bool,
         reverse_items: bool,
+        later_projectile: bool,
     ) {
         use super::super::minecarts::{CartKind, Minecart};
         use horizon_client::entities::ItemEntity;
@@ -947,6 +954,21 @@ mod tests {
             game.carts.push(cart);
             game.dropped
                 .push(item_at_cart(game.next_entity, second_item));
+            if later_projectile {
+                use horizon_client::projectiles::{Projectile, ProjectileKind};
+                game.next_entity += 1;
+                let mut arrow = Projectile::new(
+                    ProjectileKind::Arrow {
+                        base_damage: 2.0,
+                        critical: false,
+                        effect: None,
+                    },
+                    Vec3::new(4.0, 70.0, 4.0),
+                    None,
+                );
+                arrow.id = game.next_entity;
+                game.creatures.projectiles.push(arrow);
+            }
 
             if gateway {
                 use horizon_client::containers::{BlockEntity, EndGateway};
