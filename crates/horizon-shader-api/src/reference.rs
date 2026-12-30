@@ -60,6 +60,8 @@ fn input_table(s: &Struct, shaded: bool) -> String {
         .chain(lit)
         .chain(shaded)
         .chain((s.name == "VertexInput").then_some(&crate::inputs::VERTEX_TRANSLUCENT))
+        .chain((s.name == "VertexInput").then_some(&crate::inputs::SECTION_VISIBILITY))
+        .chain((s.name == "VertexInput").then_some(&crate::inputs::VERTEX_QUAD_UV))
     {
         out += &format!("| `{}` | `{}` | {} |\n", f.name, f.ty, one_line(f.doc));
     }

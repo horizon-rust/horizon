@@ -208,6 +208,7 @@ impl Game<'_> {
                 // new LocalPlayer (slot 0, no effects, riding nothing: the server
                 // pairs a vehicle again with ClientboundSetPassengersPacket).
                 self.selected = 0;
+                self.drawn_swing = Default::default();
                 self.cooldowns = Default::default();
                 self.shield_cooldown = 0;
                 self.stats = Default::default();
@@ -310,6 +311,7 @@ impl Game<'_> {
                 self.end_mod_use();
                 // handleRespawn's new LocalPlayer has an empty `ItemCooldowns`: the hotbar
                 // draws no cooldown left from before, on a death or a change of level.
+                self.drawn_swing = Default::default();
                 self.cooldowns = Default::default();
                 self.shield_cooldown = 0;
                 // After a death (no KEEP_ENTITY_DATA) the new LocalPlayer
@@ -462,6 +464,9 @@ impl Game<'_> {
             // block plays); what it doesn't handle reaches the client copy of
             // the block entity (chest lids, shulker boxes).
             C::BlockEvent(p) => {
+                if self.client_mod_block_event(Self::native_client_level, &p) {
+                    return Ok(());
+                }
                 let pos = horizon_core::position::BlockPos::new(p.pos[0], p.pos[1], p.pos[2]);
                 let triggered = self.with_level(|b, level, ticks| {
                     b.client_block_event(level, ticks, pos, i32::from(p.b0), i32::from(p.b1))
@@ -672,7 +677,8 @@ impl Game<'_> {
                 {
                     r.cart_lerps.insert(p.id, CartLerp::new());
                 }
-                self.move_remote_text_display(p.id, p.position, Some((rotation[0], rotation[1])));
+                let turned = Some((rotation[0], rotation[1]));
+                self.move_remote_text_display(p.id, Some(p.position), turned);
                 self.move_remote_interaction(p.id, p.position);
                 self.entity_initialization.constructing_kind = previous_kind;
             }
@@ -1403,12 +1409,20 @@ impl Game<'_> {
                         });
                     self.events
                         .note_hit(cause.unwrap_or_else(|| "unknown".into()), by);
+                    // LivingEntity.handleDamageEvent uses the server's damage
+                    // type ids and skips both pitch draws for a muted hurt voice.
+                    let quiet = self.remote.as_ref().is_some_and(|r| {
+                        r.registries
+                            .tag("minecraft:damage_type", "minecraft:no_hurt_sound")
+                            .is_some_and(|ids| ids.contains(&p.source_type))
+                    });
                     if let Some(pl) = self.player.as_mut() {
                         pl.health.animate_hurt();
-                        // handleDamageEvent's own random: the player's, not the level's.
-                        let pitch = horizon_client::health::sound_pitch(&mut pl.random);
-                        let sound = self.remote_hurt_sound(p.source_type);
-                        self.play_client_player_sound(sound, 1.0, pitch);
+                        if !quiet {
+                            let pitch = horizon_client::health::sound_pitch(&mut pl.random);
+                            let sound = self.remote_hurt_sound(p.source_type);
+                            self.play_client_player_sound(sound, 1.0, pitch);
+                        }
                         // DamageEvent has no amount. The pad starts at full strength
                         // for any hit; use the short one-point duration. Custom input
                         // sources still get the actual amount from SetHealth.

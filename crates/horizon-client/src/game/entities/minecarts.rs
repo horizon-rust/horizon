@@ -916,7 +916,7 @@ impl Game<'_> {
             return;
         }
         self.push_from_cart(i, index);
-        if let Some(i) = self.carts.iter().position(|x| x.id == c.id) {
+        if let Some(i) = cart_at(&self.carts, c.id, i) {
             *c = self.carts[i].clone();
         }
         c.loot = loot;
@@ -1305,6 +1305,7 @@ impl Game<'_> {
                         .is_none_or(|c| c.may_meet(r.around(m.position)))
                 }) && !m.removed
                     && m.alive()
+                    && !m.kind.flags.skip_do_push
                     && m.species() != Species::Bat
                     && reach.is_none_or(|r| self.mob_may_meet_cart(r, m, cells, &mut near))
                     && pushable_by(teams.of(Who::Mob(m.id)), None, true)
@@ -1440,12 +1441,14 @@ impl Game<'_> {
             Vec::new()
         } else {
             let (teams, own) = (self.mob_teams(), self.team_with_owner(id, || None));
+            // A type's explicit refusal also wins over the shulker pickup exception.
             // `Entity.startRiding` and `Entity.push` both refuse what carries the cart.
             let carriers = self.vehicle_carriers(id);
             near.iter()
                 .map(|&j| &self.mobs[j as usize])
                 .filter(|m| {
-                    offered_pickup(m.pushable(), m.species(), m.alive())
+                    m.kind.flags.is_pushable != Some(false)
+                        && offered_pickup(m.pushable(), m.species(), m.alive())
                         && !carriers.contains(&m.id)
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
@@ -1526,6 +1529,7 @@ impl Game<'_> {
                     !m.removed
                         && m.extra.mount != Some(c.id)
                         && hitbox.intersects(m.bounds())
+                        && m.kind.flags.is_pushable != Some(false)
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                         && pickup_instead_of_push(m.species(), m.extra.mount.is_some(), false)
@@ -1567,6 +1571,7 @@ impl Game<'_> {
                 .filter(|m| {
                     !m.removed
                         && hitbox.intersects(m.bounds())
+                        && m.kind.flags.is_pushable != Some(false)
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
                 .map(|m| m.id)
@@ -1768,6 +1773,7 @@ impl Game<'_> {
         };
         // By id: an exploding cart can destroy or prime others mid-loop.
         let ids: Vec<u32> = self.carts.iter().map(|c| c.id).collect();
+        let mut deferred_ids = Vec::new();
         let mut index = CartIndex {
             pass: true,
             ..Default::default()
@@ -1777,11 +1783,33 @@ impl Game<'_> {
             let Some(mut i) = cart_at(&self.carts, id, hint) else {
                 continue;
             };
-            if self.advance_items_before_vehicle(
-                super::ordered_tick::Batch::Tridents,
-                id,
-                self.carts[i].join,
-            )? {
+            let join = self.carts[i].join;
+            let p = self.carts[i].position;
+            let (bx, bz) = (
+                horizon_core::jmath::floor_i32(p.x),
+                horizon_core::jmath::floor_i32(p.z),
+            );
+            if Some(id) != self.riding
+                && !ridden.contains(&id)
+                && !self.vehicle_rides(id)
+                && ticking(bx, bz)
+                && self.blocked_by_later(super::ordered_tick::Batch::Tridents, join)
+                && self.ordered_pending_before(join)
+                && self.seated_passengers(id).is_empty()
+                && self.ordered_live_passengers(id).is_empty()
+                && !self
+                    .creatures
+                    .projectiles
+                    .min_join()
+                    .is_some_and(|other| other < join)
+                && self.ordered.general_min() >= join
+                && self.ordered.late_stand_cut() >= join
+            {
+                self.defer_cart(join, id);
+                deferred_ids.push(id);
+                continue;
+            }
+            if self.advance_items_before_vehicle(super::ordered_tick::Batch::Tridents, id, join)? {
                 index.forget_carts();
                 let Some(slot) = cart_at(&self.carts, id, i) else {
                     continue;
@@ -1824,8 +1852,22 @@ impl Game<'_> {
         }
         horizon_threads::work::clear_work();
         // On the server for every cart, the ridden ones too.
+        let regular: Vec<u32> = ids
+            .into_iter()
+            .filter(|id| !deferred_ids.contains(id))
+            .collect();
+        self.cart_after_ticks(&regular, &round, &ticking);
+        Ok(())
+    }
+
+    fn cart_after_ticks(
+        &mut self,
+        ids: &[u32],
+        round: &super::native_ticks::TickRound,
+        ticking: &impl Fn(i32, i32) -> bool,
+    ) {
         let mut hint = 0;
-        for id in ids {
+        for &id in ids {
             if round.canceled(id) {
                 continue;
             }
@@ -1848,6 +1890,109 @@ impl Game<'_> {
                 }
             }
         }
+    }
+
+    /// Tick the unridden carts that joined after an earlier entity of a later
+    /// batch: that entity has now ticked, and the ordered entities before the
+    /// cart's turn tick ahead of it, in join order.
+    pub(super) fn tick_deferred_carts(&mut self) -> horizon_client::Result<()> {
+        if self.ordered.deferred_carts.is_empty() {
+            return Ok(());
+        }
+        let mut deferred = std::mem::take(&mut self.ordered.deferred_carts);
+        deferred.sort_unstable();
+        self.native_cart_sizes();
+        self.vehicles_ticking(true);
+        let result = self.tick_deferred_carts_now(&deferred);
+        self.vehicles_ticking(false);
+        horizon_threads::work::clear_work();
+        result
+    }
+
+    fn tick_deferred_carts_now(
+        &mut self,
+        deferred: &[(horizon_client::join_seq::JoinSeq, u32)],
+    ) -> horizon_client::Result<()> {
+        let ticking = self.entity_ticking_area();
+        let mut round = self.native_tick_round();
+        let mut index = CartIndex {
+            pass: true,
+            ..Default::default()
+        };
+        for &(join, id) in deferred {
+            let Some(i) = self.carts.locate(join) else {
+                continue;
+            };
+            if self.carts[i].id != id {
+                continue;
+            }
+            let p = self.carts[i].position;
+            let (bx, bz) = (
+                horizon_core::jmath::floor_i32(p.x),
+                horizon_core::jmath::floor_i32(p.z),
+            );
+            if !ticking(bx, bz) {
+                continue;
+            }
+            let cut = join.min(self.ordered.general_min());
+            if cut != horizon_client::join_seq::JoinSeq::MAX {
+                self.run_ordered_ticks(cut, false)?;
+                index.forget_carts();
+            }
+            let Some(i) = self.carts.locate(join) else {
+                continue;
+            };
+            if self.carts[i].id != id {
+                continue;
+            }
+            let p = self.carts[i].position;
+            let (bx, bz) = (
+                horizon_core::jmath::floor_i32(p.x),
+                horizon_core::jmath::floor_i32(p.z),
+            );
+            if !ticking(bx, bz) {
+                continue;
+            }
+            self.rest_riding_cart(i);
+            let kind = self.carts[i].kind.id();
+            horizon_threads::work::set_chunk(bx >> 4, bz >> 4);
+            horizon_threads::work::set_entity(horizon_threads::work::entity_id(kind));
+            if !self.native_tick_pre_one(&mut round, id, kind) {
+                continue;
+            }
+            let Some(i) = self.cart_in_world(id, i, &round, kind) else {
+                continue;
+            };
+            let before: Vec<u32> = self
+                .mobs
+                .iter()
+                .filter(|m| m.extra.mount == Some(id) && !m.removed)
+                .map(|m| m.id)
+                .collect();
+            let (due, section_step) =
+                self.with_entity_held_out(id, |game| section_steps::tick(game, id, i, &mut index));
+            section_steps::tell(self, id, section_step);
+            let newly: Vec<usize> = self
+                .mobs
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| !m.removed && m.extra.mount == Some(id) && !before.contains(&m.id))
+                .map(|(i, _)| i)
+                .collect();
+            if !newly.is_empty() {
+                let mut riding = super::passengers::Riders::default();
+                riding.insert(id, newly);
+                self.seat_cart_mobs(&riding);
+            }
+            if due {
+                self.perform_cart_command(id);
+                index.forget_carts();
+            }
+            self.native_tick_post_one(&round, id, kind);
+        }
+        horizon_threads::work::clear_work();
+        let ids: Vec<u32> = deferred.iter().map(|&(_, id)| id).collect();
+        self.cart_after_ticks(&ids, &round, &ticking);
         Ok(())
     }
     /// `LavaFluid.entityInside` and cauldrons can each queue a hurt per
@@ -2426,9 +2571,9 @@ impl Game<'_> {
         light: u32,
         diffuse: bool,
         out: &mut Vec<Vertex>,
-    ) {
+    ) -> bool {
         let tint = |index: i32| self.default_block_tint(state, index);
-        self.tinted_block_model_vertices(state, seed, m, |_| light, diffuse, tint, out);
+        self.tinted_block_model_vertices(state, seed, m, |_| light, diffuse, tint, out)
     }
     /// `block_model_vertices` with each face multiplied by `tint` of its
     /// tint index (RGB, `None` for untinted faces) and lit by `light` of
@@ -2438,30 +2583,33 @@ impl Game<'_> {
         state: BlockStateId,
         seed: i64,
         m: glam::Mat4,
-        light: impl Fn(&horizon_assets::bake::ModelQuad) -> u32,
+        light: impl Fn(&horizon_client::models::catalog::BakedQuad) -> u32,
         diffuse: bool,
         tint: impl Fn(i32) -> Option<u32>,
         out: &mut Vec<Vertex>,
-    ) {
+    ) -> bool {
         let Ok(models) = self.pack.render.model_catalog.collect_seeded(state, seed) else {
-            return;
+            return false;
         };
         let models = models.into_iter().map(|(_, model)| model);
-        self.baked_model_vertices(models, m, light, diffuse, tint, out);
+        self.baked_model_vertices(models, m, light, diffuse, tint, out)
     }
     /// `tinted_block_model_vertices` for baked models given as they are (a
-    /// state's, or a standalone model).
+    /// state's, or a standalone model). Returns whether a face of theirs is translucent
+    /// (`BlockStateModel.hasMaterialFlag`), which vanilla draws the whole model by.
     pub(super) fn baked_model_vertices<'m>(
         &self,
         models: impl IntoIterator<Item = &'m horizon_client::models::catalog::BakedModel>,
         m: glam::Mat4,
-        light: impl Fn(&horizon_assets::bake::ModelQuad) -> u32,
+        light: impl Fn(&horizon_client::models::catalog::BakedQuad) -> u32,
         diffuse: bool,
         tint: impl Fn(i32) -> Option<u32>,
         out: &mut Vec<Vertex>,
-    ) {
+    ) -> bool {
+        let (light, translucent) = (&light, &std::cell::Cell::new(false));
         let faces = models.into_iter().flat_map(|model| {
-            model.faces.iter().filter_map(|face| {
+            model.faces.iter().filter_map(move |face| {
+                translucent.set(translucent.get() | face.translucent);
                 let sprite = self
                     .pack
                     .layer_names
@@ -2474,6 +2622,7 @@ impl Game<'_> {
             })
         });
         emit_model_faces(faces, m, diffuse, tint, out);
+        translucent.get()
     }
 
     /// The block the cart shows: `None` for air (`AbstractMinecartRenderer`
@@ -2788,8 +2937,8 @@ pub(super) struct PreparedModelFace {
 }
 
 impl PreparedModelFace {
-    pub(super) fn new(
-        quad: &horizon_assets::bake::ModelQuad,
+    pub(super) fn new<M>(
+        quad: &horizon_assets::bake::ModelQuad<M>,
         sprite: horizon_client::hud::Rect,
     ) -> Self {
         Self {
