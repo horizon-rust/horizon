@@ -12,6 +12,31 @@ pub(in crate::game) struct SentPose {
 }
 
 impl SentPose {
+    /// A replaced player: nothing sent yet, but a held input isn't sent again.
+    pub(super) fn held(input: u8) -> Self {
+        Self {
+            sneak: input & SHIFT_INPUT != 0,
+            ..Self::default()
+        }
+    }
+    /// The server's new player holds no sneak key until it is told again.
+    pub(super) fn released(self) -> Self {
+        Self {
+            sneak: false,
+            ..self
+        }
+    }
+    /// The packet a mod's `send_packet` carries, if it speaks of the player's movement.
+    pub(in crate::game) fn of_mod_packet(packet: &mod_api::ServerboundPlayPacket) -> Option<S> {
+        if packet.id.namespace() != "minecraft" {
+            return None;
+        }
+        let id = horizon_protocol::ids::play::serverbound::NAMES
+            .iter()
+            .position(|name| *name == packet.id.path())?;
+        let packet = S::decode(id as i32, &packet.body).ok()?;
+        Self::default().record(&packet).then_some(packet)
+    }
     /// Takes in `packet`; false when it says nothing of the player's movement.
     fn record(&mut self, packet: &S) -> bool {
         let flags = match packet {
@@ -29,6 +54,12 @@ impl SentPose {
                 p.flags
             }
             S::MovePlayerStatus(p) => p.flags,
+            // The answer to a teleport says where the player is, but not if it stands.
+            S::AcceptTeleportation(p) => {
+                self.position = Some([p.x, p.y, p.z]);
+                self.rotation = Some((p.yaw, p.pitch));
+                return true;
+            }
             S::PlayerInput(p) => {
                 self.sneak = p.flags & SHIFT_INPUT != 0;
                 return true;
@@ -75,6 +106,15 @@ impl Game<'_> {
             return self.send_play(packet);
         }
         false
+    }
+    /// A packet that left outside `send_play_body`.
+    pub(in crate::game) fn note_sent_movement(&self, packet: &S) {
+        if let Some(remote) = self.remote.as_ref() {
+            let mut sent = remote.sent_movement.get();
+            if sent.record(packet) {
+                remote.sent_movement.set(sent);
+            }
+        }
     }
     /// `Connection.send` for the game's play packets: a mod may cancel one
     /// (`client_packet_send`), and the server never hears of it. True when queued.

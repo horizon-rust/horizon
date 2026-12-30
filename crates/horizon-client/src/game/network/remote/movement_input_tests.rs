@@ -597,18 +597,40 @@ fn client_sent_movement_is_what_the_server_was_told() {
             );
             withheld.store(false, Ordering::Relaxed);
 
-            // Every packet that leaves counts, a teleport's answer among them.
-            game.send(S::MovePlayerPosRot(play::MovePlayerPosRot {
-                x: 1.5,
-                y: 70.0,
-                z: -2.5,
+            // A teleport's answer counts, and says nothing about standing.
+            let stood = game.client_session().client_sent_movement().unwrap();
+            game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+                teleport: 1,
+                position: [1.5, 70.0, -2.5],
+                delta: [0.0; 3],
                 yaw: -90.0,
                 pitch: 45.0,
-                flags: 0,
-            }));
+                relatives: 0,
+            }))
+            .unwrap();
             let told = game.client_session().client_sent_movement().unwrap();
             assert_eq!(told.position, mod_api::Vec3::new(1.5, 70.0, -2.5));
-            assert_eq!((told.yaw, told.pitch, told.on_ground), (-90.0, 45.0, false));
+            assert_eq!((told.yaw, told.pitch), (-90.0, 45.0));
+            assert_eq!(told.on_ground, stood.on_ground);
+
+            // So does a packet a mod sends itself.
+            let look = S::MovePlayerRot(play::MovePlayerRot {
+                yaw: 12.0,
+                pitch: -3.0,
+                flags: 0,
+            })
+            .encode();
+            mod_api::prelude::NetworkClientHost::send_packet(
+                game,
+                mod_api::ServerboundPlayPacket::new(
+                    mod_api::Identifier::parse("minecraft:move_player_rot").unwrap(),
+                    look[1..].to_vec(),
+                ),
+            )
+            .unwrap();
+            let told = game.client_session().client_sent_movement().unwrap();
+            assert_eq!(told.position, mod_api::Vec3::new(1.5, 70.0, -2.5));
+            assert_eq!((told.yaw, told.pitch, told.on_ground), (12.0, -3.0, false));
             server.shutdown();
         });
     });

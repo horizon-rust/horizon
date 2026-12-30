@@ -301,7 +301,8 @@ impl Game<'_> {
         r.creative_drops = 0;
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
-        r.sent_movement.take();
+        r.sent_movement
+            .set(super::wire::SentPose::held(r.last_input));
         r.local_position_base = None;
         r.predictions.clear();
         r.cake_prediction = None;

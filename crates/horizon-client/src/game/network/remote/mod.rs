@@ -1048,6 +1048,7 @@ mod tick_entities;
 mod use_prediction;
 mod vehicle_interpolation;
 mod wire;
+pub(in crate::game) use wire::SentPose;
 
 // The `Game` methods moved into the files above stay here as the mod points they were, by name, module path and
 // signature; each forwards to its body in its file.
