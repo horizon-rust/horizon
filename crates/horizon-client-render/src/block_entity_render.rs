@@ -2010,8 +2010,22 @@ impl BlockEntityRenderer {
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(Kind::None, |s| {
                     let prop = |k: &str| s.properties.get(k).cloned();
-                    match classify(&s.name, &prop) {
+                    match classify(registry.template(&s.name), &prop) {
                         Kind::EndGateway { .. } => Kind::EndGateway { state: id },
+                        // `ChestBlock.combine` joins the halves of one block, not of one template.
+                        Kind::Chest {
+                            texture,
+                            part,
+                            y_rot,
+                            double_with,
+                            ..
+                        } => Kind::Chest {
+                            block: s.name.clone(),
+                            texture,
+                            part,
+                            y_rot,
+                            double_with,
+                        },
                         kind => kind,
                     }
                 })

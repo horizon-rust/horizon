@@ -892,6 +892,86 @@ fn a_block_on_the_scaffolding_template_collides_as_scaffolding() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// A block with only a template is drawn by its template's block entity renderer and has its
+/// flames and smoke, state by state, and its item has its template's definition (#32085).
+#[test]
+#[ignore = "daily"]
+fn a_block_with_only_a_template_is_drawn_as_its_template() {
+    use horizon_world::registry::BlockStateId;
+    let Some(base) = prepared() else {
+        return;
+    };
+    let templates = [
+        "torch",
+        "soul_torch",
+        "copper_torch",
+        "redstone_torch",
+        "furnace",
+        "blast_furnace",
+        "smoker",
+        "campfire",
+        "chest",
+        "trapped_chest",
+        "lectern",
+    ];
+    let scratch = tempfile::tempdir().unwrap();
+    let blocks = templates.map(|name| {
+        (
+            format!("data/animtest/horizon/block/{name}.json"),
+            format!(r#"{{"template":"minecraft:{name}"}}"#),
+        )
+    });
+    let own = r#"{"model":{"type":"minecraft:model","model":"minecraft:block/stone"}}"#;
+    let manifest = manifest("animtest", "");
+    let mut files = vec![
+        ("horizon-mod.toml", manifest.as_str()),
+        ("assets/animtest/items/smoker.json", own),
+    ];
+    files.extend(blocks.iter().map(|(name, text)| (&**name, &**text)));
+    let m = folder_mod(&scratch.path().join("mod"), &files);
+    let root =
+        resource_root_fixture(&base, Path::new(""), &[m], &scratch.path().join("cache")).unwrap();
+    let registry = &Assets::load(&root).unwrap().registry;
+    let animate = crate::animate_tick::AnimateTables::load(&root, registry).unwrap();
+    let renderer = crate::block_entity_render::BlockEntityRenderer::load(
+        &horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
+        registry,
+        &horizon_world::item_defaults::read(&root).unwrap(),
+    )
+    .unwrap();
+    for name in templates {
+        let (mut animated, mut drawn) = (false, 0);
+        for id in (0..registry.len()).map(|i| BlockStateId(i as u32)) {
+            let mut state = registry.state(id).unwrap().clone();
+            if state.name != format!("animtest:{name}") {
+                continue;
+            }
+            state.name = format!("minecraft:{name}");
+            let template = registry.id(&state).unwrap();
+            let vanilla = animate.describe(template);
+            assert_eq!(animate.describe(id), vanilla, "{state:?}");
+            animated |= vanilla != "None";
+            assert_eq!(
+                renderer.renders(id.0),
+                renderer.renders(template.0),
+                "{state:?}"
+            );
+            drawn += usize::from(renderer.renders(id.0));
+        }
+        // Every chest state, and the lectern's with a book.
+        let draws = match name {
+            "chest" | "trapped_chest" => 24,
+            "lectern" => 8,
+            _ => 0,
+        };
+        assert_eq!((animated, drawn), (draws == 0, draws), "{name}");
+        let item = fs::read(root.join(format!("assets/animtest/items/{name}.json"))).ok();
+        // The mod's own definition stays the one it ships.
+        let vanilla = fs::read(base.join(format!("assets/minecraft/items/{name}.json"))).unwrap();
+        assert_eq!(item, (name != "smoker").then_some(vanilla), "{name}");
+    }
+}
+
 /// A block whose template's shape depends on more than its state (a spike's offset, a shulker
 /// box's lid) has that shape too, state by state; without it the first entity to touch the block
 /// stops the game. A shape of the mod's own stays as declared.

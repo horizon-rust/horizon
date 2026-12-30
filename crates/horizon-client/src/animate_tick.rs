@@ -355,7 +355,9 @@ impl AnimateTables {
         let kinds = (0..registry.len() as u32)
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(Animate::None, |s| {
-                    classify(&s.name, &|k| s.properties.get(k).cloned())
+                    classify(registry.template(&s.name), &|k| {
+                        s.properties.get(k).cloned()
+                    })
                 })
             })
             .collect();
@@ -434,6 +436,11 @@ impl AnimateTables {
     /// Whether a state ticks campfire particles (`CampfireBlockEntity.particleTick`).
     pub fn is_lit_campfire(&self, state: u32) -> bool {
         matches!(self.kind(BlockStateId(state)), Animate::Campfire { .. })
+    }
+    /// What a state animates, for a test to compare two states.
+    #[cfg(test)]
+    pub(crate) fn describe(&self, state: BlockStateId) -> String {
+        format!("{:?}", self.kind(state))
     }
 }
 
