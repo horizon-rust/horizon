@@ -1452,6 +1452,7 @@ impl Game<'_> {
                 .map(|&j| &self.mobs[j as usize])
                 .filter(|m| {
                     m.kind.flags.is_pushable != Some(false)
+                        && !m.behaviour.unpushable
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && !carriers.contains(&m.id)
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
@@ -1535,6 +1536,7 @@ impl Game<'_> {
                         && m.extra.mount != Some(c.id)
                         && hitbox.intersects(m.bounds())
                         && m.kind.flags.is_pushable != Some(false)
+                        && !m.behaviour.unpushable
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                         && pickup_instead_of_push(m.species(), m.extra.mount.is_some(), false)
@@ -1578,6 +1580,7 @@ impl Game<'_> {
                     !m.removed
                         && hitbox.intersects(m.bounds())
                         && m.kind.flags.is_pushable != Some(false)
+                        && !m.behaviour.unpushable
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                 })
                 .map(|m| m.id)

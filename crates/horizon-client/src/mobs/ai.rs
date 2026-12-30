@@ -3424,19 +3424,15 @@ pub(super) fn push_entities(
     }
     // An empty doPush suppresses the contact effects (including Warden anger)
     // and both impulses for this turn only. Cramming above still sees the crowd.
-    if m.kind.flags.skip_do_push {
+    // A mod's `set_pushes(false)` does the same.
+    if m.kind.flags.skip_do_push || m.behaviour.shoves_nothing {
         super::world::give_push_targets(targets);
         return;
     }
     // The server's collision cap, after the cramming check above, which counts every entity.
     let mut cap = Cap::new(m, w);
     let species = m.species();
-    let shoves = !m.behaviour.shoves_nothing;
     for &(who, at, _, same, vehicle, sleeping) in &targets {
-        // A mod's `set_pushes(false)`: the cramming above still counts the others.
-        if !shoves {
-            break;
-        }
         match cap.check(who, w) {
             Verdict::Push => {}
             Verdict::Skip => continue,
