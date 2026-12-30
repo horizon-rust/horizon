@@ -8269,7 +8269,6 @@ impl Renderer {
             );
         }
     }
-    #[horizon_mod_api_macros::replaceable]
     /// Whether the renderer is to be made again to draw emissive overlays; true once. Packs and
     /// mods with an `emissive/` texture have it made with them, so this is only for a mod that
     /// lays another sprite over a block.
@@ -8277,6 +8276,7 @@ impl Renderer {
         std::mem::take(&mut self.emissive_rebuild)
     }
 
+    #[horizon_mod_api_macros::replaceable]
     pub fn render(&mut self, frame: &Frame) -> Result<bool> {
         if self.without_emissive
             && !frame.emissive_layers.is_empty()
