@@ -2273,6 +2273,71 @@ pub(super) mod tests {
         });
     }
 
+    /// The shown head pitch: what the model is posed with and the reads give, holding across a
+    /// turn of the view and gone at the next client tick, the look itself never written.
+    #[ignore = "daily"]
+    #[test]
+    fn local_head_pitch_is_drawn_without_turning_the_look() {
+        use mod_api::LocalRotationError;
+        with_client_game(|game| {
+            assert_eq!(game.local_head_yaw(), None, "no client world");
+            assert_eq!(game.local_head_pitch(), None, "no client world");
+            assert_eq!(
+                game.set_local_head_pitch(10.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            assert_eq!(
+                game.set_local_head_pitch_previous(10.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            let _server = logged_client(game);
+            assert_eq!(game.local_head_pitch(), None, "no local player");
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::ZERO,
+                )
+                .unwrap(),
+            );
+            game.yaw = 15.0;
+            game.pitch = -30.0;
+            game.rope_rot_old = (1.0, 2.0);
+            assert_eq!(game.local_head_yaw(), Some([15.0, 15.0]));
+            assert_eq!(game.local_head_pitch(), Some([-30.0, 2.0]));
+
+            assert_eq!(game.set_local_head_pitch(400.0), Ok(()));
+            assert_eq!(game.local_head_pitch(), Some([40.0, 2.0]), "% 360");
+            assert_eq!(game.set_local_head_pitch(120.0), Ok(()));
+            assert_eq!(game.set_local_head_pitch_previous(135.0), Ok(()));
+            assert_eq!(game.local_head_pitch(), Some([90.0, 135.0]));
+            for bad in [f32::NAN, f32::INFINITY] {
+                assert_eq!(
+                    game.set_local_head_pitch(bad),
+                    Err(LocalRotationError::NotFinite)
+                );
+                assert_eq!(
+                    game.set_local_head_pitch_previous(bad),
+                    Err(LocalRotationError::NotFinite)
+                );
+            }
+            assert_eq!(game.local_head_pitch(), Some([90.0, 135.0]));
+            assert_eq!(game.local_rotation(), Some([15.0, -30.0]));
+            assert_eq!(game.rope_rot_old, (1.0, 2.0));
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!((model.head_pitch, model.previous_head_pitch), (-30.0, 2.0));
+
+            game.turn_player(0.0, 40.0);
+            assert_ne!(game.pitch, -30.0, "the view turned");
+            assert_eq!(game.local_head_pitch(), Some([90.0, 135.0]), "still held");
+
+            let look = game.pitch;
+            game.tick_player_model();
+            assert_eq!(game.local_head_pitch(), Some([look, 90.0]), "eased back");
+            game.tick_player_model();
+            assert_eq!(game.local_head_pitch(), Some([look, look]));
+        });
+    }
+
     #[ignore = "daily"]
     #[test]
     fn local_equipment_reads_each_slot_from_its_own_place() {
