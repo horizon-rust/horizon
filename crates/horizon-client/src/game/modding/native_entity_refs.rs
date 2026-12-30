@@ -1308,9 +1308,12 @@ impl Game<'_> {
         let shown = self.dim.key() == level.dimension();
         if !self.is_logical_server() {
             let world = self.client_view_world(level)?;
-            // A viewed level's block entities are not animated on this client.
-            let still = Default::default();
-            let anims = if shown { &self.be_anims } else { &still };
+            // A viewed level keeps its open lids with its world, and animates nothing else.
+            let mut viewed = horizon_client::block_entity_anim::BlockEntityAnims::default();
+            if !shown && let Some(lid) = world.shulkers.get(&pos) {
+                viewed.shulkers.insert(pos, lid.clone());
+            }
+            let anims = if shown { &self.be_anims } else { &viewed };
             return Some(self.state_shape_boxes(world, anims, state, pos, kind));
         }
         if !self.level_handle_current(level) {
