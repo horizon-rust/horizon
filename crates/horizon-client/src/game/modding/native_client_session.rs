@@ -2403,6 +2403,26 @@ pub(super) mod tests {
             game.selected = 3;
             game.inventory[3] = Some(ItemStack::new("minecraft:bow", 1));
             assert_eq!(game.send_use_item(false), Ok(InteractionResult::Fail));
+            // TridentItem.use FAILs on its last point, though another use is running.
+            let mut trident = ItemStack::new("minecraft:trident", 1);
+            trident.damage = 249;
+            game.inventory[3] = Some(trident);
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Fail));
+            // EnderEyeItem.use PASSes on an End portal frame.
+            let frame = game.pack.assets.registry;
+            let frame = frame.default_state("minecraft:end_portal_frame").unwrap();
+            let chunk = horizon_client::chunk::Chunk::empty(0, 0);
+            game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+            game.world.set(0, 64, 2, frame).unwrap();
+            game.forced_hit = Some(crate::game::Hit {
+                pos: [0, 64, 2],
+                face: [0, 1, 0],
+                point: [0.5, 65.0, 2.5],
+                inside: false,
+            });
+            game.tick_hit.set(None);
+            game.inventory[3] = Some(ItemStack::new("minecraft:ender_eye", 1));
+            assert_eq!(game.send_use_item(false), Ok(InteractionResult::Pass));
             // ensureHasSentCarriedItem: the new slot goes out before the use.
             let mut sent = std::iter::from_fn(|| reader.recv().ok())
                 .filter_map(|(id, body)| S::decode(id, &body).ok());

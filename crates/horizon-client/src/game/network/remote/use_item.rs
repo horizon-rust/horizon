@@ -223,7 +223,11 @@ impl Game<'_> {
         // BowItem.use and CrossbowItem.use FAIL with nothing to shoot: no
         // itemUsed (the hand doesn't dip) and the other hand's turn comes.
         if !self.with_hand(hand, |g| g.remote_start_held_use(held)) {
-            return Used::Fail;
+            // EnderEyeItem.use PASSes on an End portal frame; the others FAIL.
+            return match &*held.item {
+                "minecraft:ender_eye" => Used::Pass,
+                _ => Used::Fail,
+            };
         }
         // FireworkRocketItem.use while gliding: SUCCESS (SwingSource.PREDICTED),
         // so startUseItem swings this hand itself; a vanilla server swings it
