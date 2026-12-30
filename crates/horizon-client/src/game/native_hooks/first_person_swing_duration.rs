@@ -6,7 +6,7 @@ impl Game<'_> {
     /// vanilla's for it.
     pub(in crate::game) fn native_first_person_swing_duration(
         &self,
-        hand: mod_api::Hand,
+        hand: Hand,
         stack: Option<&mod_api::ItemStack>,
         item_ticks: i32,
         ticks: &mut i32,
