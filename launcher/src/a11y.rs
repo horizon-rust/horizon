@@ -118,15 +118,6 @@ pub(crate) fn slider(
     role(id, el, Role::Slider).aria_value(value)
 }
 
-/// `el` as a dropdown or select trigger named later, open when `expanded`.
-pub(crate) fn combo_box(
-    id: impl Into<SharedString>,
-    el: Stateful<Div>,
-    expanded: bool,
-) -> Stateful<Div> {
-    role(id, el, Role::ComboBox).aria_expanded(expanded)
-}
-
 /// `el` as a disclosure or expand/collapse toggle named later, open when `expanded`.
 pub(crate) fn disclosure(
     id: impl Into<SharedString>,
@@ -232,10 +223,6 @@ mod tests {
             .child(
                 slider("sample-slider", gpui::div().id("sample-slider"), "50")
                     .a11y_name(tr("Glass")),
-            )
-            .child(
-                combo_box("sample-dropdown", gpui::div().id("sample-dropdown"), false)
-                    .a11y_name(tr("Sort")),
             )
             .child(
                 disclosure(

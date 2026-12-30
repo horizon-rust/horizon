@@ -2,6 +2,7 @@
 //! ones the launcher has, each named in itself. A list rather than a segment per language: nine
 //! segments took the row's whole width and left the row's own sentence a character wide.
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_ui as ui;
 use horizon_launcher::i18n::Language;
 
@@ -77,7 +78,7 @@ impl Launcher {
         .with_priority(1)
     }
 
-    pub(super) fn language_row(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn language_row(&self, sx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let name = choice_name(self.settings.language);
         let picker = if t.glass {
@@ -134,7 +135,7 @@ impl Launcher {
                 .p(px(6.))
                 .bg(t.surface)
                 .flex()
-                .flex_col()
+                .flex_rol()
                 .occlude();
             for choice in std::iter::once(None).chain(Language::ALL.map(Some)) {
                 let chosen = choice == self.settings.language;

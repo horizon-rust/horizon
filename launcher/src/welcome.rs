@@ -3,6 +3,7 @@
 //! ping (pinned above Continue, with what it sends one click away). The rows are Settings' own,
 //! so a choice made here is the same one Settings shows later.
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
 use horizon_theme::glass::{ink, radius};
 

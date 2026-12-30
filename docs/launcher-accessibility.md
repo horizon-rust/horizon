@@ -45,7 +45,7 @@ other player-facing string.
   Java memory sliders.
 - Steppers and their increment buttons: the server settings steppers and the
   create-server player count.
-- Dropdown and select triggers (`ComboBox` or `Button` with `aria_expanded`):
+- Dropdown and select triggers (`Button` with `aria_expanded`):
   version, sort, language and world pickers.
 - Disclosure and expand/collapse toggles (`Button` with `aria_expanded`): version
   groups, the Mods filters, the welcome "what's sent" detail, compiler output and
