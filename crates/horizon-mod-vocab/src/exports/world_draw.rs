@@ -1,8 +1,8 @@
 pub use client::world_draw::{
     DebugEntityHitbox, DebugRendererControl, DrawError, ENTITY_HITBOX_RENDERER, RenderLevelStage,
-    WorldBeam, WorldDepth, WorldDrawUsage, WorldGradientLine, WorldGradientQuad, WorldLine,
-    WorldQuad, WorldRenderView, WorldText,
+    WorldBeam, WorldDepth, WorldDrawUsage, WorldLine, WorldQuad, WorldRenderView, WorldText,
 };
 pub use client::world_draw::{
     PreparedWorldTextBounds, PreparedWorldTextError, PreparedWorldTextRef, WorldTextPlacement,
 };
+pub use client::world_draw::{WorldGradientLine, WorldGradientQuad};
