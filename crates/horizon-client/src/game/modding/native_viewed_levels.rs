@@ -750,6 +750,9 @@ mod tests {
                 ..Default::default()
             },
         );
+        // A ghost in the shown level leaves the viewed lid alone.
+        assert!(game.world.set_ghost(POCKET, box_state, |_| 0));
+        game.world.set_ghost_targeting(POCKET, true);
         let box_state: BlockState = box_state.try_into_api().unwrap();
         let top = viewed
             .block_shape(&game, box_state, POCKET, BlockShapeKind::Outline)
