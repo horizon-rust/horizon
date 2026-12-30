@@ -2383,7 +2383,7 @@ impl Game<'_> {
             .restore(clouds, RestoreOrder::SpawnsFirst);
         // A cloud that expired on its own takes its `noPhysics` write with it.
         for id in expired {
-            self.forget_entity(id);
+            self.forget_destroyed_entity(id);
         }
     }
     /// `AreaEffectCloud.serverTick`: configured lifetime/radius changes and
