@@ -633,6 +633,53 @@ fn any_registered_window(
         })
 }
 
+/// Serializes the deadline decision across processes: under a short claim lock
+/// (the registry's sibling), re-checks for a windowed or newly registered
+/// launcher and, if clear, registers this launch before releasing it. Two
+/// launches reaching their deadlines together therefore cannot both pass the
+/// check before either registers: the second, serialized behind the claim,
+/// sees the first's registration (after its wait-start snapshot) and exits. A
+/// claim that sits unclaimed past the bound also refuses, which is the safe
+/// side (the other launch opens). Claim file errors fall back to the plain
+/// check, as lock errors do elsewhere.
+fn claim_deadline_open(
+    registry: &std::path::Path,
+    except: Option<u32>,
+    seen_at_wait_start: &std::collections::HashSet<u32>,
+) -> bool {
+    let claim_path = registry.with_extension("claim");
+    let claim = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&claim_path)
+    {
+        Ok(file) => file,
+        Err(_) => return !any_registered_window(registry, except, seen_at_wait_start),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match claim.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(std::fs::TryLockError::Error(_)) => {
+                return !any_registered_window(registry, except, seen_at_wait_start);
+            }
+        }
+    }
+    let clear = !any_registered_window(registry, except, seen_at_wait_start);
+    if clear {
+        register_launcher_pid(registry);
+    }
+    clear
+}
+
 /// The first other live launcher window a previous launch registered in
 /// `registry` (oldest first), if any. Registration closes the watcher's poll
 /// gap: a launch between the holder exiting and a survivor's next poll still
@@ -918,7 +965,7 @@ fn run_launcher() {
                                             }
                                             FocusOutcome::NoWindow => {}
                                         }
-                                        if any_registered_window(
+                                        if !claim_deadline_open(
                                             &registry_path,
                                             None,
                                             &seen_at_wait_start,
@@ -968,7 +1015,7 @@ fn run_launcher() {
                                         }
                                         FocusOutcome::NoWindow => {}
                                     }
-                                    if any_registered_window(
+                                    if !claim_deadline_open(
                                         &registry_path,
                                         current,
                                         &seen_at_wait_start,
@@ -1278,5 +1325,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The deadline claim serializes check-and-register across processes: a
+    /// launcher that registered first (the holder child here) is seen by a
+    /// claim whose wait-start snapshot predates it, so the claim refuses;
+    /// once it is gone the claim succeeds and registers this launch. The
+    /// simultaneous case (both checks before either registration) cannot be
+    /// staged the same way in one process, but the claim lock makes the second
+    /// checker always run after the first registration, which this covers.
+    #[test]
+    #[ignore = "daily"]
+    fn a_deadline_claim_serializes_the_check_and_registration() {
+        use super::{claim_deadline_open, register_launcher_pid, validated_registry_pids};
+        use std::collections::HashSet;
+        if let Ok(path) = std::env::var("HORIZON_LAUNCHER_CLAIM_HOLDER") {
+            register_launcher_pid(std::path::Path::new(&path));
+            std::thread::sleep(std::time::Duration::from_secs(120));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let registry = dir.path().join("launcher.pids");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                "startup::tests::a_deadline_claim_serializes_the_check_and_registration",
+                "--nocapture",
+            ])
+            .env("HORIZON_LAUNCHER_CLAIM_HOLDER", &registry)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let holder = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            if validated_registry_pids(&registry).contains(&holder) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "holder never registered"
+            );
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "holder exited before registering"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let snapshot_before_first_claim = HashSet::new();
+        assert!(
+            !claim_deadline_open(&registry, None, &snapshot_before_first_claim),
+            "a claim after the first launch registered must refuse to open"
+        );
+        child.kill().unwrap();
+        let _ = child.wait();
+        assert!(
+            claim_deadline_open(&registry, None, &snapshot_before_first_claim),
+            "with the first launcher gone the claim opens and registers ours"
+        );
+        assert!(validated_registry_pids(&registry).contains(&std::process::id()));
     }
 }
