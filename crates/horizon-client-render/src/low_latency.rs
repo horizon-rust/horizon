@@ -6,8 +6,7 @@
 //! A small wait is left on purpose: with none the GPU would run dry, which costs frame rate.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -64,8 +63,7 @@ pub fn hold(time: Duration) {
 /// Measures how old a frame's input is once the GPU has drawn it (`HORIZON_LATENCY=1`): the
 /// `input_age` of `horizon-ctl stats`. The display's own delay comes on top.
 pub struct Probe {
-    sender: Sender<f32>,
-    ages: Receiver<f32>,
+    ages: Arc<Mutex<Vec<f32>>>,
     stop: Arc<AtomicBool>,
     poller: Option<JoinHandle<()>>,
 }
@@ -84,7 +82,6 @@ impl Probe {
         if std::env::var("HORIZON_LATENCY").as_deref() != Ok("1") {
             return None;
         }
-        let (sender, ages) = channel();
         let device = device.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -99,8 +96,7 @@ impl Probe {
             })
             .ok()?;
         Some(Self {
-            sender,
-            ages,
+            ages: Arc::default(),
             stop,
             poller: Some(poller),
         })
@@ -108,15 +104,19 @@ impl Probe {
 
     /// Times the frame in `encoder`, whose input was read at `input`.
     pub fn frame(&self, encoder: &wgpu::CommandEncoder, input: Instant) {
-        let sender = self.sender.clone();
+        let ages = self.ages.clone();
         encoder.on_submitted_work_done(move || {
-            let _ = sender.send(input.elapsed().as_secs_f32() * 1000.0);
+            let age = input.elapsed().as_secs_f32() * 1000.0;
+            ages.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(age);
         });
     }
 
     /// The ages in milliseconds measured since the last call.
-    pub fn take(&self) -> impl Iterator<Item = f32> {
-        self.ages.try_iter()
+    pub fn take(&self) -> impl Iterator<Item = f32> + use<> {
+        let mut ages = self.ages.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *ages).into_iter()
     }
 }
 
