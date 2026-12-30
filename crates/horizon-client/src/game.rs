@@ -1870,6 +1870,9 @@ struct Game<'a> {
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
+    /// The first-person hand's drawing of the swing while a mod has a say in its duration
+    /// (`first_person_swing_duration`): drawing only.
+    drawn_swing: horizon_client::first_person::SwingState,
     swings_started: u32,
     swings_asked: u32,
     /// The host's own swings already broadcast to the LAN guests
@@ -12812,6 +12815,7 @@ impl<'a> Game<'a> {
             state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
+            drawn_swing: Default::default(),
             swings_started: 0,
             swings_asked: 0,
             host_swings_sent: 0,
