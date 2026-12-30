@@ -561,7 +561,9 @@ impl Game<'_> {
                 Instant::now(),
             );
         }
-        horizon_client::widgets::end_frame(self.frames);
+        if self.hud_throttle.ends_widgets() {
+            horizon_client::widgets::end_frame(self.frames);
+        }
         self.narrate_screen();
         self.poll_repro(event_loop);
         self.poll_profile();
@@ -1215,6 +1217,9 @@ impl Game<'_> {
                 if self.options.agent_rendered() {
                     // A key can also change a page without replacing the screen.
                     self.ui_wait.clicked();
+                }
+                if self.trackpad_shortcut(key, matches!(action, "down" | "tap")) {
+                    return ok();
                 }
                 if arg(2)? != "up" {
                     self.input_keyboard_used();
@@ -2529,6 +2534,9 @@ fn key_code(name: &str) -> Option<KeyCode> {
         "f11" => KeyCode::F11,
         "slash" | "/" => KeyCode::Slash,
         "backspace" => KeyCode::Backspace,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "insert" => KeyCode::Insert,
         "pageup" => KeyCode::PageUp,
         "pagedown" => KeyCode::PageDown,
         "left" => KeyCode::ArrowLeft,

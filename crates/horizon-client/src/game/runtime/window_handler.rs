@@ -361,6 +361,23 @@ impl Game<'_> {
         if self.loading_overlay_preview_takes(&event) {
             return;
         }
+        if !locked
+            && let WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } = &event
+            && let PhysicalKey::Code(key) = event.physical_key
+            && self.trackpad_shortcut(
+                key,
+                self.focused
+                    && !*is_synthetic
+                    && !event.repeat
+                    && event.state == ElementState::Pressed,
+            )
+        {
+            return;
+        }
         if let WindowEvent::KeyboardInput { event, .. } = &event
             && let PhysicalKey::Code(key) = event.physical_key
         {
@@ -485,6 +502,11 @@ impl Game<'_> {
             let mut canceled = false;
             self.native_mouse_button_pre(button, pressed, modifiers, &mut canceled);
             if canceled {
+                // Keep the raw button visible to physical queries, but a rejected
+                // press cannot share a gameplay mapping with a controller.
+                if pressed && let WindowEvent::MouseInput { button, .. } = &event {
+                    self.physical_buttons.remove(button);
+                }
                 self.note_button_cancel(origin, "mouse_button_pre", button, pressed);
                 return;
             }
@@ -742,6 +764,14 @@ impl Game<'_> {
                 if let Some(timing) = &mut self.profile.perf.redraw {
                     timing.request(Instant::now());
                 }
+                #[cfg(windows)]
+                if !self.captured
+                    && self.pad_in_menu()
+                    && !self.scripted_run()
+                    && let Some(hwnd) = hwnd(w)
+                {
+                    horizon_threads::system_menu::menu_redraw(hwnd, Instant::now());
+                }
                 w.request_redraw();
             }
         } else if self.options.windowless() {
@@ -901,6 +931,12 @@ impl ApplicationHandler for Game<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Splitscreen's own focus events go to `window_input`: it minimizes its windows itself.
+        if matches!(event, WindowEvent::Focused(false))
+            && let Some(window) = self.window.as_ref().filter(|w| w.id() == id)
+        {
+            horizon_client::window::minimize_on_focus_lost(window);
+        }
         let Some(timing) = &mut self.profile.perf.redraw else {
             return self.window_input(event_loop, id, event);
         };
@@ -967,7 +1003,12 @@ impl ApplicationHandler for Game<'_> {
 }
 
 impl Game<'_> {
-    fn window_input(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    pub(super) fn window_input(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        event: WindowEvent,
+    ) {
         // ios: fingers drive the touch controls (game/interface/touch_input.rs).
         #[cfg(target_os = "ios")]
         if let WindowEvent::Touch(touch) = event {
