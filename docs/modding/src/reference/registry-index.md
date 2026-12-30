@@ -137,10 +137,22 @@ sha256 = "f891bde88f4b841fd35c4f3305bc8904b671ebe9d5ad28d5aecc57e8b23fc3ce"
 on = true                   # optional, default true: turned on in the profile's horizon-mods.txt
 ```
 
-Unknown keys are refused. `overrides/` may hold only `options.txt`, `horizon-graphics.txt`, `horizon-extras.txt`,
-`resourcepacks/<name>.zip` and `horizon-mods/.horizon-mod-data/<a listed mod>/...` (a mod's own saved settings,
-a native mod's saved settings), each at most 64 MiB and 256 MiB in all; anything else refuses the pack. The launcher copies
-them into the profile's game folder.
+Unknown keys are refused. Under `overrides/` you can include:
+
+- `options.txt`, `horizon-graphics.txt`, `horizon-extras.txt` and `resourcepacks/<name>.zip`.
+- `horizon-mods/.horizon-mod-data/<listed mod>/...` for a mod's saved settings.
+- Defaults for a listed mod's [config files](../how-to/mod-settings.md), such as
+  `config/coords_hud/quests/start.json`, `config/coords_hud.json` or `config/coords_hud-common.toml`.
+  Only the exact mod id can name a directory under `config/`. Standalone files start with the id
+  followed by a dot or hyphen. Names are case-sensitive. Use ASCII letters, digits, spaces and
+  `._-+`. No links, leading dots, trailing dots or spaces, or Windows device names.
+
+Anything else refuses the pack. Overrides may expand to 64 MiB each and 256 MiB in total.
+The game's config API reads at most 4 MiB per file.
+
+The launcher applies overrides only on first install. It keeps existing config files and adds
+missing defaults. Updates skip all overrides, including new files. Older launchers reject packs
+with config overrides and name the unsupported path.
 
 ## Submitting a project
 

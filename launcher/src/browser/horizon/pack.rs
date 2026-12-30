@@ -33,6 +33,9 @@ pub struct Installed {
     /// build (or turning one on) consents to it by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_off: Vec<String>,
+    /// Installation notice only, not part of pack.json.
+    #[serde(skip)]
+    pub skipped_configs: bool,
     #[serde(skip)]
     pub work: PathBuf,
 }
@@ -251,6 +254,13 @@ fn install_version_in(
         sha256: v.file.sha256.clone(),
         mods,
         held_off,
+        skipped_configs: if let Some(put) = &overrides {
+            put.skipped_configs
+        } else {
+            pack.overrides
+                .iter()
+                .any(|name| name.starts_with("config/"))
+        },
         work: work.to_path_buf(),
     };
     let manifest = work.join(RECORD);
@@ -288,6 +298,7 @@ struct Overrides {
     put: Vec<(PathBuf, Option<PathBuf>)>,
     /// [`folder_lock`] on each folder they go to, held until the install is done or undone.
     _locks: Vec<fs::File>,
+    skipped_configs: bool,
 }
 
 impl Overrides {
@@ -304,6 +315,7 @@ impl Overrides {
             stage,
             put: Vec::new(),
             _locks: Vec::new(),
+            skipped_configs: false,
         };
         match done.put_each(path, pack, home) {
             Ok(()) => Ok(done),
@@ -320,7 +332,11 @@ impl Overrides {
         let mut folders = Vec::new();
         for name in &pack.overrides {
             let dir = home.join(name).parent().unwrap_or(home).to_path_buf();
-            fs::create_dir_all(&dir).map_err(|e| at(&dir, e))?;
+            if let Some(relative) = name.strip_prefix("config/") {
+                Modpack::prepare_config_parent(home, relative)?;
+            } else {
+                fs::create_dir_all(&dir).map_err(|e| at(&dir, e))?;
+            }
             folders.push(dir.canonicalize().map_err(|e| at(&dir, e))?);
         }
         folders.sort();
@@ -339,6 +355,10 @@ impl Overrides {
                         to.display()
                     ))
                 }
+                Ok(_) if name.starts_with("config/") => {
+                    self.skipped_configs = true;
+                    continue;
+                }
                 Ok(_) => {
                     let kept = old.join(name);
                     fs::create_dir_all(kept.parent().unwrap_or(&old)).map_err(|e| at(&old, e))?;
@@ -349,6 +369,14 @@ impl Overrides {
             };
             if !there {
                 fault("absent", &to).map_err(|e| at(&to, e))?;
+            }
+            if name.starts_with("config/") {
+                // A player or running mod could create the file after the check.
+                copied_beside(&new.join(name), &to)
+                    .and_then(|copy| copy.persist_noclobber(&to).map_err(|e| e.error))
+                    .map_err(|e| at(&to, e))?;
+                self.put.push((to, None));
+                continue;
             }
             let mut placed = false;
             let moved_in = moved(&new.join(name), &to, &mut || placed = true);
@@ -405,7 +433,7 @@ fn moved(from: &Path, to: &Path, placed: &mut dyn FnMut()) -> std::io::Result<()
     crate::build_import::retried(
         || match fault("rename", to).and_then(|()| fs::rename(from, to)) {
             Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                copied_beside(from, to)?;
+                copied_beside(from, to)?.persist(to).map_err(|e| e.error)?;
                 placed();
                 fault("remove", to)?;
                 fs::remove_file(from)
@@ -437,9 +465,9 @@ fn folder_lock(dir: &Path) -> Result<fs::File, String> {
         .map_err(|e| at(&path, e))
 }
 
-/// `from` copied into a new file beside `to`, then renamed over it: a copy that fails (a full
-/// drive) leaves nothing at `to`.
-fn copied_beside(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Stage a complete copy beside `to` before publishing it, so a failed copy
+/// (a full drive) leaves nothing at `to`.
+fn copied_beside(from: &Path, to: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     let dir = to.parent().unwrap_or(Path::new("."));
     let mut copy = tempfile::Builder::new()
         .prefix(".horizon-")
@@ -447,7 +475,7 @@ fn copied_beside(from: &Path, to: &Path) -> std::io::Result<()> {
     std::io::copy(&mut fs::File::open(from)?, copy.as_file_mut())?;
     fault("copy", to)?;
     fs::set_permissions(copy.path(), fs::metadata(from)?.permissions())?;
-    copy.persist(to).map(drop).map_err(|e| e.error)
+    Ok(copy)
 }
 
 #[cfg(test)]
@@ -658,6 +686,55 @@ mod tests {
                 .contains("not a modpack")
         );
         assert!(install_in(&index, &Files::LOCAL, "nope", &packs, &|_, _| {}).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn config_defaults_fill_missing_files_only_on_first_install() {
+        let dir = scratch("config-defaults");
+        let packs = dir.join("horizon-packs");
+        let home = home(&packs.join("cozy"));
+        let settings = "config/coords_hud.toml";
+        let quest = "config/coords_hud/quests/start.json";
+        fs::create_dir_all(home.join("config")).unwrap();
+        fs::write(home.join(settings), "mine").unwrap();
+        let install = |version, files: &[(&str, &str)]| {
+            let index = registry_with(&dir, version, true, "", files);
+            install_in(&index, &Files::LOCAL, "cozy", &packs, &|_, _| {}).unwrap()
+        };
+        assert!(install("1.0.0", &[(settings, "default"), (quest, "first")]).skipped_configs);
+        assert_eq!(fs::read_to_string(home.join(settings)).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(home.join(quest)).unwrap(), "first");
+        fs::write(home.join(quest), "edited").unwrap();
+        assert!(
+            install(
+                "1.1.0",
+                &[(quest, "second"), ("config/coords_hud-new.toml", "new")]
+            )
+            .skipped_configs
+        );
+        assert_eq!(fs::read_to_string(home.join(quest)).unwrap(), "edited");
+        assert!(!home.join("config/coords_hud-new.toml").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_configs_never_follow_links_in_the_profile() {
+        let dir = scratch("config-link");
+        let packs = dir.join("horizon-packs");
+        let home = home(&packs.join("cozy"));
+        fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&dir, home.join("config")).unwrap();
+        let index = registry_with(
+            &dir,
+            "1.0.0",
+            true,
+            "",
+            &[("config/coords_hud/a", "default")],
+        );
+        assert!(install_in(&index, &Files::LOCAL, "cozy", &packs, &|_, _| {}).is_err());
+        assert!(!dir.join("coords_hud").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -2441,6 +2441,12 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                         pack.version,
                         pack.mods.join(", ")
                     );
+                    if pack.skipped_configs {
+                        println!(
+                            "{}",
+                            tr("Skipped mod config defaults to preserve your settings.")
+                        );
+                    }
                     if !pack.held_off.is_empty() {
                         println!(
                             "{}",

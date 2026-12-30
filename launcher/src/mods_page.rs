@@ -2043,6 +2043,10 @@ impl Launcher {
                         let instance = format!("{} {}", pack.name, pack.version);
                         let mut text =
                             trf("Installed in {instance}", &[("instance", &instance)]).to_string();
+                        if pack.skipped_configs {
+                            text.push(' ');
+                            text.push_str(tr("Skipped mod config defaults to preserve your settings."));
+                        }
                         if !pack.held_off.is_empty() {
                             text.push_str(&format!(
                                 " {}",
