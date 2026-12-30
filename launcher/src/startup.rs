@@ -249,11 +249,31 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
 }
 
 /// Brings the open window forward where the platform lets another process do it
-/// (macOS activation by pid); when activation is unavailable or fails, shows a
-/// dialog so the launch still visibly does something. A shown response (or a
-/// window assumed, the lock being held) counts as ExistsUnfocused.
+/// (macOS activation by pid); when there is no window to bring forward says so
+/// (NoWindow, so the caller waits out a closing holder instead of exiting
+/// windowless), and when activation is unavailable or fails shows a dialog so
+/// the launch still visibly does something.
 #[cfg(target_os = "macos")]
 fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
+    // Window count distinguishes a live holder window from a closing holder
+    // whose window is already gone (activation alone cannot: an app with no
+    // windows still activates). A failed query falls through to activation.
+    let window_count = holder.and_then(|pid| {
+        std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                &format!(
+                    "tell application \"System Events\" to count windows of (first process whose unix id is {pid})"
+                ),
+            ])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok())
+    });
+    if window_count == Some(0) {
+        return FocusOutcome::NoWindow;
+    }
     if let Some(pid) = holder {
         let activated = std::process::Command::new("/usr/bin/osascript")
             .args([
@@ -288,7 +308,16 @@ fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn focus_open_launcher(_holder: Option<u32>) -> FocusOutcome {
+fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
+    // Where a tool can count the holder's windows (X11 wmctrl/xdotool), a
+    // holder with none is closing: report NoWindow so the caller waits for its
+    // lock instead of exiting on a notification. With no probe available the
+    // notification chain below is the response, as before.
+    if let Some(pid) = holder {
+        if windows_of(pid) == Some(false) {
+            return FocusOutcome::NoWindow;
+        }
+    }
     // No portable way to raise another process's window on Linux, so show the
     // response with whichever desktop tool exists; with none of them this launch
     // is still the "already open" exit the lock holder's existence justifies.
@@ -333,6 +362,30 @@ fn focus_open_launcher(_holder: Option<u32>) -> FocusOutcome {
 #[cfg(not(any(windows, unix)))]
 fn focus_open_launcher(_holder: Option<u32>) -> FocusOutcome {
     FocusOutcome::ExistsUnfocused
+}
+
+/// Whether `pid` has X11 windows, when wmctrl or xdotool can say (None: neither
+/// tool answered, e.g. Wayland or minimal systems).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn windows_of(pid: u32) -> Option<bool> {
+    if let Ok(out) = std::process::Command::new("wmctrl").args(["-lp"]).output() {
+        if out.status.success() {
+            let pid_text = pid.to_string();
+            let text = String::from_utf8_lossy(&out.stdout);
+            return Some(
+                text.lines()
+                    .any(|line| line.split_whitespace().nth(2) == Some(pid_text.as_str())),
+            );
+        }
+    }
+    if let Ok(out) = std::process::Command::new("xdotool")
+        .args(["search", "--pid", &pid.to_string()])
+        .output()
+    {
+        // xdotool exits nonzero when nothing matches; answered either way.
+        return Some(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
+    }
+    None
 }
 
 /// Asks, before a second window opens, whether it should. Windows shows the dialog;
@@ -728,6 +781,17 @@ fn run_launcher() {
                                 FocusOutcome::NoWindow => {}
                             }
                             if std::time::Instant::now() >= deadline {
+                                // One last probe before opening ours: a holder
+                                // window that appeared (or was there all along
+                                // on a platform whose focus has side effects we
+                                // rationed) still ends this launch as already-open.
+                                match focus_open_launcher(current) {
+                                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                                        std::process::exit(0);
+                                    }
+                                    FocusOutcome::NoWindow => {}
+                                }
                                 // No window after a full shutdown's grace: open
                                 // ours rather than leave none; the watcher
                                 // registers us with the lock when the stuck
