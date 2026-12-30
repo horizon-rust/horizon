@@ -418,6 +418,9 @@ mod inside_walk_tests {
 #[cfg(test)]
 #[path = "fall_flying_tests.rs"]
 mod fall_flying_tests;
+#[cfg(test)]
+#[path = "fall_immunity_tests.rs"]
+mod fall_immunity_tests;
 #[path = "ai_glide.rs"]
 mod glide;
 #[cfg(test)]
