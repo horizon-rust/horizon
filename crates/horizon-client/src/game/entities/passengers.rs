@@ -1066,14 +1066,14 @@ impl Game<'_> {
             };
         }
         if let Some(i) = self.interactions.get(&(vehicle as i32)) {
-            // `Interaction.getDimensions`: the passenger point is its synced height above its
-            // feet, below them for the negative height a server lowers a seat with.
+            // `Interaction.getDimensions`: the passenger point is the height it was sent above
+            // its feet, below them for the negative one a server lowers a seat with.
             let at = if let Some(parent) = i.vehicle {
                 self.passenger_riding_position_inner(parent, me, own_seat, index, path)?
             } else {
                 glam::DVec3::new(i.position.x, i.position.y, i.position.z)
             };
-            return Some(at + glam::DVec3::Y * f64::from(i.height));
+            return Some(at + glam::DVec3::Y * f64::from(i.seat_height));
         }
         if let Some(b) = self.boats.iter().find(|b| b.id == vehicle) {
             let count = self.boat_passengers(vehicle).max(1);
@@ -1089,9 +1089,7 @@ impl Game<'_> {
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
         if let Some(a) = self.armor_stands.iter().find(|a| a.id == vehicle) {
-            // ArmorStand.getDefaultDimensions times its scale: a marker has no box to sit on.
-            // The passenger point is the float height widened to double.
-            let height = f64::from(a.dims()[1]);
+            let height = a.seat_height();
             let at = if let Some(parent) = a.vehicle {
                 self.passenger_riding_position_inner(parent, me, own_seat, index, path)?
             } else {
@@ -1381,13 +1379,14 @@ mod lazy_passenger_tests {
     }
 
     /// `Entity.getPassengerRidingPosition`: a passenger sits at the top of its vehicle's box, an
-    /// interaction's at its synced height and an armor stand's at its scale, and follows an item
-    /// that falls on its own between the server's packets.
+    /// interaction's at the height it was sent (its feet before) and an armor stand's at its
+    /// scale, and follows an item that falls on its own between the server's packets.
     #[test]
     #[ignore = "daily"]
     fn displays_ride_at_their_vehicles_height() {
         use super::super::native_client_session::tests::logged_client;
         use horizon_client::{entities::ItemEntity, items::ItemStack};
+        use horizon_protocol::entity_data::{Value, serializer};
         use horizon_protocol::packets::play::{self, Clientbound as C};
 
         super::super::native_entity_refs::tests::with_client_game(|game| {
@@ -1430,8 +1429,12 @@ mod lazy_passenger_tests {
             game.dropped
                 .push(ItemEntity::new(3, stone, fallen, Vec3::ZERO, 0.0));
             // Servers lower a seat with a negative height.
-            for height in [1.5_f32, -0.5] {
-                game.interactions.get_mut(&1).unwrap().height = height;
+            for height in [0.0_f32, 1.5, -0.5] {
+                if height != 0.0 {
+                    let values = vec![(9, serializer::FLOAT, Value::Float(height))];
+                    game.handle_packet(C::SetEntityData(play::SetEntityData { id: 1, values }))
+                        .unwrap();
+                }
                 game.position_riders();
                 let y = [11, 12, 13].map(|id| game.text_displays[&id].position().y);
                 let stand = f64::from(1.975_f32 * 0.5);
