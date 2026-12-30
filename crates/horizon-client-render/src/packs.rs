@@ -1971,6 +1971,31 @@ pub fn server_pack(id: u128, path: &Path) -> Option<Pack> {
         Source::Zip(path.to_path_buf()),
     )
 }
+/// `pack` as though it had no shaders: nothing under `assets/<namespace>/shaders/` or
+/// `post_effect/`, in its base or an overlay, is listed or read.
+pub fn without_shaders(mut pack: Pack) -> io::Result<Pack> {
+    let source = pack.source.open()?;
+    let files = source
+        .list("")
+        .into_iter()
+        .filter(|name| !is_shader_file(name))
+        .map(|name| {
+            let file = crate::resource_source::Resource::file(source.clone(), name.clone());
+            (name, file)
+        })
+        .collect();
+    pack.source = Source::Opened(crate::resource_source::ResourceSource::indexed(files));
+    Ok(pack)
+}
+/// `[<overlay>/]assets/<namespace>/shaders/...` or `.../post_effect/...`.
+fn is_shader_file(name: &str) -> bool {
+    let mut parts = name.split('/');
+    if parts.next() != Some("assets") && parts.next() != Some("assets") {
+        return false;
+    }
+    parts.next();
+    matches!(parts.next(), Some("shaders" | "post_effect")) && parts.next().is_some()
+}
 /// The packs to apply for an options.txt `resourcePacks` list (bottom first).
 pub fn enabled(all: &[Pack], ids: &[String]) -> Vec<Pack> {
     let available = all
@@ -3664,6 +3689,35 @@ mod tests {
             "polytone_condition":"config('example:fog') == 'ON'"
         }]}});
         assert_eq!(overlays_of(&meta, &layer.polytone_configs), ["fog"]);
+    }
+
+    #[test]
+    fn a_pack_without_shaders_lists_and_reads_everything_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = [
+            "pack.mcmeta",
+            "assets/demo/textures/item/a.png",
+            "assets/demo/shaders.txt",
+            "later/assets/demo/lang/en_us.json",
+        ];
+        let dropped = [
+            "assets/minecraft/shaders/core/entity.fsh",
+            "assets/demo/post_effect/blur.json",
+            "later/assets/minecraft/shaders/core/entity.vsh",
+        ];
+        for name in kept.into_iter().chain(dropped) {
+            let file = dir.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, name).unwrap();
+        }
+        let pack = Pack::mod_layer("server".into(), Source::Dir(dir.path().to_path_buf()));
+        let source = without_shaders(pack).unwrap().source.open().unwrap();
+        for name in kept {
+            assert_eq!(source.read(name).unwrap(), name.as_bytes(), "{name}");
+        }
+        for name in dropped {
+            assert!(source.read(name).is_err(), "{name}");
+        }
     }
 
     #[test]
