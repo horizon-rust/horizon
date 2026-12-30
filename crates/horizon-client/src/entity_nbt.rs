@@ -28,8 +28,11 @@ mod record;
 mod refs;
 mod saved_attributes;
 pub use horizon_client_core::entity_data::{CUSTOM_DATA_NAME, EntityData};
-pub use record::{TemplateOrder, write_entity_chunk_into, write_entity_chunk_with_data};
+pub use record::{
+    TemplateOrder, command_entity_tag, write_entity_chunk_into, write_entity_chunk_with_data,
+};
 pub use refs::who_by_uuid;
+pub(crate) use saved_attributes::mark_legacy_absorption;
 pub use saved_attributes::{EFFECTS_WITHOUT_MODIFIERS, mark_effects_without_modifiers};
 
 use {

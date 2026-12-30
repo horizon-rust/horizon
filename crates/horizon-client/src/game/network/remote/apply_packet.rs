@@ -464,6 +464,9 @@ impl Game<'_> {
             // block plays); what it doesn't handle reaches the client copy of
             // the block entity (chest lids, shulker boxes).
             C::BlockEvent(p) => {
+                if self.client_mod_block_event(Self::native_client_level, &p) {
+                    return Ok(());
+                }
                 let pos = horizon_core::position::BlockPos::new(p.pos[0], p.pos[1], p.pos[2]);
                 let triggered = self.with_level(|b, level, ticks| {
                     b.client_block_event(level, ticks, pos, i32::from(p.b0), i32::from(p.b1))
@@ -674,7 +677,8 @@ impl Game<'_> {
                 {
                     r.cart_lerps.insert(p.id, CartLerp::new());
                 }
-                self.move_remote_text_display(p.id, p.position, Some((rotation[0], rotation[1])));
+                let turned = Some((rotation[0], rotation[1]));
+                self.move_remote_text_display(p.id, Some(p.position), turned);
                 self.move_remote_interaction(p.id, p.position);
                 self.entity_initialization.constructing_kind = previous_kind;
             }

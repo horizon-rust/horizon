@@ -23,6 +23,23 @@ pub trait LevelsHost {
 #[horizon_mod_api_macros::host_area]
 pub trait LevelsBackend {
     /// Side: server.
+    /// Preview a moving structure's mass, local center and inertia from its
+    /// selected cells in one read of an active or parked level. Loads no
+    /// chunks, reserves nothing and leaves the world unchanged. This does
+    /// not check whether the blocks can later be assembled.
+    ///
+    /// Select at most 4,096 non-air cells in at most 64 chunks. Each axis
+    /// spans at most 127 blocks from the minimum corner. Only the selected
+    /// cells count. Each is a uniform unit cube with the supplied mass of
+    /// its block type, including a fluid block if selected. Properties,
+    /// waterlogging and inventory contents add no separate mass.
+    #[access(WorldOnly)]
+    fn level_carrier_mass(
+        &self,
+        level: LevelRef,
+        selection: &CarrierSelection,
+    ) -> Result<CarrierMass, CarrierMassError>;
+    /// Side: server.
     /// Whether a resident entity or player intersects the box from `origin` (inclusive)
     /// to `origin + size` (exclusive) in this level, in place or parked. Includes spectators.
     /// Call from `server_tick` or a global `scheduled_task`. Loads nothing. An incomplete view
@@ -2270,6 +2287,11 @@ pub trait LevelsBackendMut {
     /// that isn't ticking waits for it. True means queued, not handled. False for a block
     /// key no block has, a position outside the level's build height, a parked level, a stale
     /// handle or a client.
+    ///
+    /// Receive the event in `BlockPart::block_event` or, if the block passes
+    /// it on, in `BlockEntityPart::block_entity_event`. The server receives
+    /// both integers in full. Return `Some(true)` there to send the low byte of
+    /// each to the same hooks on nearby clients.
     #[access(WorldOnly)]
     fn level_block_event(
         &mut self,

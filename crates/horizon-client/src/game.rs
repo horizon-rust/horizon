@@ -4060,6 +4060,10 @@ impl Game<'_> {
                     players.extend(centers);
                 }
             }
+            for bot in host.fake_chunk_loaders(&host.hub.config.dimension, rule) {
+                any_player = true;
+                players.push(bot.at);
+            }
         }
         if let Some(p) = &self.player
             && !self.acting_view_only()
@@ -4823,9 +4827,13 @@ impl Game<'_> {
                     state,
                     kind: "shrieker_respond",
                 } => self.shrieker_block_event(pos, state),
-                LevelEvent::BlockEntityEvent { pos, a, b, .. } => {
-                    self.block_entity_event([pos.x, pos.y, pos.z], a, b)
-                }
+                LevelEvent::BlockEntityEvent {
+                    pos,
+                    a,
+                    b,
+                    run_local: true,
+                    ..
+                } => self.block_entity_event([pos.x, pos.y, pos.z], a, b),
                 // NoteBlock.triggerEvent: a NOTE particle above, coloured by
                 // the note (`note / 24.0` in the x speed).
                 LevelEvent::BlockEvent {
@@ -4883,6 +4891,9 @@ impl Game<'_> {
                 } => self.push_entities_up(pos, state),
                 LevelEvent::GrowTree { .. }
                 | LevelEvent::PlaceFeature { .. }
+                | LevelEvent::BlockEntityEvent {
+                    run_local: false, ..
+                }
                 | LevelEvent::BlockEvent { .. } => {}
             }
             if let (Some(len), Some(capture)) = (shared, self.audio.capture.as_mut()) {
@@ -5666,7 +5677,7 @@ impl Game<'_> {
         if !self.is_logical_server() {
             // Screen and other shared-host hooks can only stage payloads; publish them now.
             self.flush_shared_payloads();
-            self.tick_client_lead()?;
+            horizon_client::spans::time("ct_lead", || self.tick_client_lead())?;
             if self.remote.is_some() {
                 return self.with_residency_tick(Self::tick_remote);
             }
@@ -6183,14 +6194,18 @@ impl Game<'_> {
         }
         laps.lap("eg_fire_stands");
         self.joined_geometry(camera, alpha, fire_view, &mut out, additive);
+        let extras = horizon_client::spans::guard("eg_mob_extras");
         self.hide_canceled_flames(item_flames, &mut out);
         self.mark_entity(out.len(), "minecraft:entity_flame");
         self.mob_flame_geometry(camera, alpha, fire_yaw, fire_view, &mut out);
         self.mark_entity(out.len(), "minecraft:leash_knot");
         self.leash_geometry(camera, alpha, &mut out);
+        drop(extras);
         self.mark_entity(out.len(), "minecraft:player");
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
-        self.players_after_geometry(camera, alpha, &mut out);
+        horizon_client::spans::time("eg_player_hooks", || {
+            self.players_after_geometry(camera, alpha, &mut out);
+        });
         self.block_item_display_geometry(camera, alpha, &mut out);
         self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");

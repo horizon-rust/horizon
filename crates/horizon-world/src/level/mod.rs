@@ -140,6 +140,7 @@ mod creaking;
 mod falling;
 mod feature_world;
 pub mod flip;
+mod fluid_interactions;
 mod fluids;
 mod growth;
 mod hooks;
@@ -524,6 +525,8 @@ pub enum LevelEvent {
         state: BlockStateId,
         a: i32,
         b: i32,
+        /// A part that handled the event already replaced the local behavior.
+        run_local: bool,
     },
     /// A player-side effect of [`Behaviours::use_without_item`].
     Player {
@@ -1715,6 +1718,8 @@ pub struct Behaviours {
     pub(crate) item_tags: HashMap<String, HashSet<String>>,
     potted_by_content: HashMap<BlockId, BlockId>,
     liquid_blocks: FluidBlockBindings,
+    /// The mods' declared fluid reactions; never part of a snapshot.
+    fluid_interactions: fluid_interactions::FluidInteractions,
     /// Uncached (position- or block-entity-dependent) collision shapes.
     dynamic: HashMap<BlockStateId, crate::dynamic_support::DynamicSupport>,
     occlusion_cache: RwLock<HashMap<(i32, i32, u8), bool>>,

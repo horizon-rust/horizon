@@ -4036,6 +4036,9 @@ pub fn requires_custom_persistence(m: &Mob) -> bool {
 /// Mob.checkDespawn, before the tick. Returns false when the mob is discarded.
 fn check_despawn(m: &mut Mob, w: &MobWorld, nearest_player: Option<Vec3>, peaceful: bool) -> bool {
     let mut distance = nearest_player.map(|p| m.distance_sqr(p));
+    if let Some(fake) = w.fake_despawn_distance_sqr {
+        distance = Some(distance.map_or(fake, |d| d.min(fake)));
+    }
     // A loader block counts as a player for how far a monster is: for the idle roll as for the
     // hard distance. AI still sees only real players.
     if m.kind.category == "monster"
@@ -4984,9 +4987,8 @@ fn tick_effects_in_world(
                 && let Some(chain) = m.extra.effect_chains.iter().position(|e| e.id == effect)
             {
                 let hidden = m.extra.effect_chains.remove(chain);
-                if effect == "minecraft:absorption" {
-                    m.absorption = m.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
-                }
+                // The maximum after promotion includes the mob's base,
+                // equipment and modifiers. The clamp below uses that value.
                 m.extra.effects[pos] = super::StoredEffect::from_instance(effect, &hidden);
                 m.extra.effects[pos].pass_slot = Some(slot);
                 m.bump_effects_revision();
