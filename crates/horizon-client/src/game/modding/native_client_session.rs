@@ -70,6 +70,30 @@ impl Game<'_> {
         ))
     }
 
+    /// The whole player-info table in the overlay's order, listed or not; None outside a
+    /// logged-in client world.
+    pub(super) fn native_client_player_infos(&self) -> Option<Vec<mod_api::ClientPlayerInfo>> {
+        let remote = self.native_session()?;
+        let all: Vec<_> = remote.tab_players.values().cloned().collect();
+        let board = &self.score.board;
+        Some(
+            horizon_client::tab_list::ordered_players(&all, board)
+                .into_iter()
+                .map(|p| player_info(p, remote.is_listed(p.uuid), board))
+                .collect(),
+        )
+    }
+
+    /// One player's info entry; None for a UUID the table lacks.
+    pub(super) fn native_client_player_info(
+        &self,
+        uuid: u128,
+    ) -> Option<mod_api::ClientPlayerInfo> {
+        let remote = self.native_session()?;
+        let p = remote.tab_players.get(&uuid)?;
+        Some(player_info(p, remote.is_listed(uuid), &self.score.board))
+    }
+
     /// The scoreboard sidebar as the HUD draws it ([`sidebar`]); None when no objective is in
     /// the sidebar or outside a logged-in client world.
     pub(super) fn native_client_sidebar(&self) -> Option<mod_api::ClientSidebar> {
@@ -990,6 +1014,14 @@ pub(super) fn api_text(text: &horizon_client::text::Text) -> mod_api::Text {
 }
 
 /// One listed player as mods are told of them.
+fn player_info(
+    p: &horizon_client::tab_list::TabPlayer,
+    listed: bool,
+    board: &horizon_client::scoreboard::Scoreboard,
+) -> mod_api::ClientPlayerInfo {
+    mod_api::ClientPlayerInfo::new(tab_list_entry(p, board), listed, p.list_order, p.show_hat)
+}
+
 fn tab_list_entry(
     p: &horizon_client::tab_list::TabPlayer,
     board: &horizon_client::scoreboard::Scoreboard,
