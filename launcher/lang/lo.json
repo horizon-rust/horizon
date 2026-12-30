@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "ສ່ວນທີ່ຈຳເປັນຈະຖືກຕິດຕັ້ງອັດຕະໂນມັດ.",
   "Incompatible": "ບໍ່ເຂົ້າກັນ",
   "Works with my build": "ໃຊ້ກັບເວີຊັນຂອງຂ້ອຍໄດ້",
-  "Couldn't load dependencies.": "ໂຫຼດສ່ວນທີ່ເພິ່ງພາບໍ່ໄດ້."
+  "Couldn't load dependencies.": "ໂຫຼດສ່ວນທີ່ເພິ່ງພາບໍ່ໄດ້.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

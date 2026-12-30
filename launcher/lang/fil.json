@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Awtomatikong ini-install ang mga kailangang dependency.",
   "Incompatible": "Hindi tugma",
   "Works with my build": "Gumagana sa build ko",
-  "Couldn't load dependencies.": "Hindi ma-load ang mga dependency."
+  "Couldn't load dependencies.": "Hindi ma-load ang mga dependency.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Lis dipendencis obligatoris a vegnin instaladis in automatic.",
   "Incompatible": "Incompatibil",
   "Works with my build": "Al funzione cu la mê version",
-  "Couldn't load dependencies.": "Impussibil cjariâ lis dipendencis."
+  "Couldn't load dependencies.": "Impussibil cjariâ lis dipendencis.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

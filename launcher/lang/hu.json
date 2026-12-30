@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "A kötelező függőségek automatikusan települnek.",
   "Incompatible": "Nem kompatibilis",
   "Works with my build": "Működik a saját verziómmal",
-  "Couldn't load dependencies.": "Nem sikerült betölteni a függőségeket."
+  "Couldn't load dependencies.": "Nem sikerült betölteni a függőségeket.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

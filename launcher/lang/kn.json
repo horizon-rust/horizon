@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "ಅಗತ್ಯ ಅವಲಂಬನೆಗಳು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಸ್ಥಾಪನೆಯಾಗುತ್ತವೆ.",
   "Incompatible": "ಹೊಂದಿಕೆಯಾಗುವುದಿಲ್ಲ",
   "Works with my build": "ನನ್ನ ಬಿಲ್ಡ್‌ನಲ್ಲಿ ಕೆಲಸ ಮಾಡುತ್ತದೆ",
-  "Couldn't load dependencies.": "ಅವಲಂಬನೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
+  "Couldn't load dependencies.": "ಅವಲಂಬನೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

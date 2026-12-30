@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Thèid na h-eisimeileachdan riatanach a stàladh gu fèin-obrachail.",
   "Incompatible": "Neo-chòrdail",
   "Works with my build": "Ag obair leis an tionndadh agam",
-  "Couldn't load dependencies.": "Cha b’ urrainn dhuinn na h-eisimeileachdan a luchdadh."
+  "Couldn't load dependencies.": "Cha b’ urrainn dhuinn na h-eisimeileachdan a luchdadh.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

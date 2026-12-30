@@ -2246,5 +2246,11 @@
   "Cargo needs one version of {crate} for these mods, but none of their pinned versions meets all the requirements ({requirements}). The authors need to agree on a version.": "Для этих модов Cargo нужна одна версия {crate}, но ни одна из закреплённых версий не соответствует всем требованиям ({requirements}). Авторам нужно договориться об общей версии.",
   "Cargo.lock: {crate} {version} does not meet the mods' requirements.": "Cargo.lock: {crate} {version} не соответствует требованиям модов.",
   "{mod}: Cargo.lock does not declare {crate} {version} as a dependency of {parent}.": "{mod}: в Cargo.lock пакет {crate} {version} не указан как зависимость {parent}.",
-  "No installed mod supplies the locked dependencies of {crate} {version}.": "Ни один установленный мод не предоставляет закреплённые зависимости {crate} {version}."
+  "No installed mod supplies the locked dependencies of {crate} {version}.": "Ни один установленный мод не предоставляет закреплённые зависимости {crate} {version}.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

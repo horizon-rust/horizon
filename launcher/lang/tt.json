@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Мәҗбүри бәйлелекләр автоматик рәвештә урнаштырыла.",
   "Incompatible": "Ярашмый",
   "Works with my build": "Минем версия белән эшли",
-  "Couldn't load dependencies.": "Бәйлелекләрне йөкләп булмады."
+  "Couldn't load dependencies.": "Бәйлелекләрне йөкләп булмады.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

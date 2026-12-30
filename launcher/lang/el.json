@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Οι απαραίτητες εξαρτήσεις εγκαθίστανται αυτόματα.",
   "Incompatible": "Μη συμβατό",
   "Works with my build": "Λειτουργεί με την έκδοσή μου",
-  "Couldn't load dependencies.": "Δεν ήταν δυνατή η φόρτωση των εξαρτήσεων."
+  "Couldn't load dependencies.": "Δεν ήταν δυνατή η φόρτωση των εξαρτήσεων.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

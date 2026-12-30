@@ -58,6 +58,43 @@ impl WhilePlaying {
     }
 }
 
+/// What opening Horizon again does while a window is already open (`startup`'s lock).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MultipleLaunchers {
+    /// Another window opens, as it always has.
+    #[default]
+    Allow,
+    /// No new window: the open one comes to the front instead.
+    Single,
+    /// Ask first (a dialog on Windows; elsewhere the launch simply stops).
+    Warn,
+}
+
+impl MultipleLaunchers {
+    pub const ALL: [MultipleLaunchers; 3] = [Self::Allow, Self::Single, Self::Warn];
+
+    /// Its name in `settings.json` and on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Single => "single",
+            Self::Warn => "warn",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase();
+        let name = match name.as_str() {
+            "on" | "multiple" => "allow",
+            "off" | "one" => "single",
+            "ask" | "prompt" => "warn",
+            n => n,
+        };
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     /// Compatibility selection for older launchers and Latest's installed fallback.
@@ -200,6 +237,11 @@ pub struct Settings {
     /// A hosted server's port is opened on the router by itself while it runs (`router_port`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub router_port: bool,
+    /// What opening Horizon again does while a window is already open (`startup`'s
+    /// lock): [`MultipleLaunchers::Allow`] unless the player picked another. Unset is
+    /// allowed, so only a player who changed it has a value here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiple_launchers: Option<MultipleLaunchers>,
 }
 
 /// Writes `bytes` to `path`, owner-only on Unix (`0600`): `settings.json` can hold a proxy's
@@ -621,6 +663,7 @@ impl Settings {
             drop_bad::<Option<String>>(fields, "theme");
             drop_bad::<Option<bool>>(fields, "performance");
             drop_bad::<bool>(fields, "router_port");
+            drop_bad::<Option<MultipleLaunchers>>(fields, "multiple_launchers");
             drop_bad::<Option<String>>(fields, "background");
             drop_bad::<Option<bool>>(fields, "mods_auto_update");
             drop_bad::<Option<u64>>(fields, "native_mods_allowed_at");
@@ -697,6 +740,11 @@ impl Settings {
     /// Registry mods update by themselves ([`Settings::mods_auto_update`]): on unless turned off.
     pub fn auto_updates_mods(&self) -> bool {
         self.mods_auto_update.unwrap_or(true)
+    }
+    /// What opening Horizon again does while a window is already open
+    /// ([`multiple_launchers`](Self::multiple_launchers)): allow, unless changed.
+    pub fn multiple_launchers(&self) -> MultipleLaunchers {
+        self.multiple_launchers.unwrap_or_default()
     }
     /// How many of the newest release versions pruning keeps: at least the newest.
     pub fn keep_newest(&self) -> usize {
@@ -1152,6 +1200,39 @@ mod tests {
         assert!(serde_json::to_value(Settings::default())
             .unwrap()
             .get("router_port")
+            .is_none());
+    }
+
+    #[test]
+    fn multiple_launchers_allows_until_changed_and_kept_when_saved() {
+        use MultipleLaunchers::*;
+        assert_eq!(Settings::parse("{}").multiple_launchers(), Allow);
+        assert_eq!(
+            Settings::parse(r#"{"multiple_launchers": "single"}"#).multiple_launchers(),
+            Single
+        );
+        assert_eq!(
+            Settings::parse(r#"{"multiple_launchers": "warn"}"#).multiple_launchers(),
+            Warn
+        );
+        // A mistyped value allows (today's behaviour), and loses no other setting.
+        let bad = Settings::parse(r#"{"multiple_launchers": "yes", "keep_versions": 3}"#);
+        assert_eq!(bad.multiple_launchers(), Allow);
+        assert_eq!(bad.keep_versions, Some(3));
+        // The bool this setting briefly was also allows.
+        assert_eq!(
+            Settings::parse(r#"{"multiple_launchers": false}"#).multiple_launchers(),
+            Allow
+        );
+        let single = Settings::parse(r#"{"multiple_launchers": "single"}"#);
+        assert_eq!(
+            serde_json::to_value(&single).unwrap()["multiple_launchers"],
+            "single"
+        );
+        // Allow is the default, and nothing is written for it.
+        assert!(serde_json::to_value(Settings::default())
+            .unwrap()
+            .get("multiple_launchers")
             .is_none());
     }
 

@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Privalomos priklausomybės įdiegiamos automatiškai.",
   "Incompatible": "Nesuderinama",
   "Works with my build": "Veikia su mano versija",
-  "Couldn't load dependencies.": "Nepavyko įkelti priklausomybių."
+  "Couldn't load dependencies.": "Nepavyko įkelti priklausomybių.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "A ó fi àwọn ohun dandan tí ó gbára lé sí ẹ̀rọ fúnra rẹ̀.",
   "Incompatible": "Kò bá a mu",
   "Works with my build": "Ó ṣiṣẹ́ pẹ̀lú ẹ̀yà mi",
-  "Couldn't load dependencies.": "Kò ṣeé ṣàkójọpọ̀ àwọn ohun tí ó gbára lé."
+  "Couldn't load dependencies.": "Kò ṣeé ṣàkójọpọ̀ àwọn ohun tí ó gbára lé.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

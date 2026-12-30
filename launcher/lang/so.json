@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Waxyaabaha loo baahan yahay si toos ah ayaa loo rakibaa.",
   "Incompatible": "Aan iswaafaqin",
   "Works with my build": "Wuxuu la shaqeeyaa noocayga",
-  "Couldn't load dependencies.": "Waa la soo rari waayay waxyaabaha uu ku tiirsan yahay."
+  "Couldn't load dependencies.": "Waa la soo rari waayay waxyaabaha uu ku tiirsan yahay.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

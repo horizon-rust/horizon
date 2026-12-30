@@ -1,4 +1,5 @@
 use super::*;
+use horizon_launcher::backend::MultipleLaunchers;
 
 // Windows' process-entry stack is only 1 MiB. Keep the entire launcher, including CLI
 // dispatch, on an explicitly sized stack instead of constructing startup frames there.
@@ -69,6 +70,204 @@ pub(super) fn after_first_frame(window: &mut Window, work: impl FnOnce() + Send 
     });
 }
 
+/// What a desktop launch does about a launcher window that is already open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecondLaunch {
+    /// Open this launch's window as always.
+    Open,
+    /// Bring the open window forward and open nothing.
+    FocusOpenWindow,
+    /// Ask first whether another window should open.
+    AskFirst,
+}
+
+/// Whether a launch opens its own window: only a lock taken by another launch stops
+/// it, and then only as the player's multiple-windows choice says.
+fn second_launch(what: MultipleLaunchers, already_open: bool) -> SecondLaunch {
+    match (what, already_open) {
+        (_, false) | (MultipleLaunchers::Allow, true) => SecondLaunch::Open,
+        (MultipleLaunchers::Single, true) => SecondLaunch::FocusOpenWindow,
+        (MultipleLaunchers::Warn, true) => SecondLaunch::AskFirst,
+    }
+}
+
+/// The one-window lock (`launcher.lock` in the data folder), held for a desktop launch's
+/// life: the operating system frees it when that process ends, however it ends.
+enum LauncherLock {
+    /// This launch holds it, with this launch's pid recorded in the file.
+    Held(std::fs::File),
+    /// Another launch holds it. Its pid where it has recorded one yet.
+    AlreadyOpen(Option<u32>),
+    /// The lock could not be taken or told apart: launch as always rather than refuse
+    /// to open over a lock problem.
+    Free,
+}
+
+/// Takes the lock at `path`, or learns who holds it. Fail-open: any trouble reading or
+/// locking the file launches as today, because a stuck launcher is worse than a second
+/// window.
+fn take_launcher_lock(path: &std::path::Path) -> LauncherLock {
+    let Some(parent) = path.parent() else {
+        return LauncherLock::Free;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return LauncherLock::Free;
+    }
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(_) => return LauncherLock::Free,
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            // Who holds it, for a later launch to bring that window forward, in the pid
+            // file beside the lock: the lock's own bytes cannot be read by another
+            // process while held (Windows locks are mandatory), so a pid written there
+            // would be unreadable exactly when a second launch needs it. Written only
+            // while held; a reader that finds none yet (the write has not landed) falls
+            // back to any window of this launcher. A stale pid from a dead holder is
+            // overwritten by the next one.
+            let _ = std::fs::write(
+                path.with_extension("pid"),
+                format!("{}\n", std::process::id()),
+            );
+            LauncherLock::Held(file)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let pid = std::fs::read_to_string(path.with_extension("pid"))
+                .ok()
+                .and_then(|text| {
+                    text.trim()
+                        .lines()
+                        .next()
+                        .and_then(|line| line.trim().parse().ok())
+                });
+            LauncherLock::AlreadyOpen(pid)
+        }
+        Err(_) => LauncherLock::Free,
+    }
+}
+
+/// Brings the open launcher's window forward and says whether it is in front now.
+/// Windows can point at the holder's window; elsewhere a second launch simply says so
+/// and opens nothing.
+#[cfg(windows)]
+fn focus_open_launcher(holder: Option<u32>) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    struct Search {
+        holder: Option<u32>,
+        found: HWND,
+    }
+
+    unsafe fn window_title(hwnd: HWND) -> String {
+        let mut buffer = [0u16; 128];
+        let length = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+        if length <= 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&buffer[..length as usize])
+        }
+    }
+
+    unsafe extern "system" fn find(hwnd: HWND, state: isize) -> i32 {
+        let search = &mut *(state as *mut Search);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let ours = match search.holder {
+            Some(holder) => pid == holder,
+            // The holder's pid had not landed in the lock yet: any other launcher's window.
+            None => pid != std::process::id(),
+        };
+        if ours && window_title(hwnd).starts_with("Horizon Launcher") {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let mut search = Search {
+        holder,
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(find), &mut search as *mut Search as isize);
+    }
+    if search.found.is_null() {
+        return false;
+    }
+    let hwnd = search.found;
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        BringWindowToTop(hwnd);
+        if SetForegroundWindow(hwnd) != 0 {
+            return true;
+        }
+        // Only the foreground thread may move the foreground, and this launch is not
+        // it: borrow its input queue for the attempt, as a launcher activating its
+        // open window from a second start does.
+        let foreground = GetForegroundWindow();
+        let mut foreground_pid = 0u32;
+        let foreground_thread = GetWindowThreadProcessId(foreground, &mut foreground_pid);
+        let ours = GetCurrentThreadId();
+        if foreground_thread != 0
+            && foreground_thread != ours
+            && AttachThreadInput(ours, foreground_thread, 1) != 0
+        {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            AttachThreadInput(ours, foreground_thread, 0);
+        }
+        GetForegroundWindow() == hwnd
+    }
+}
+
+#[cfg(not(windows))]
+fn focus_open_launcher(_holder: Option<u32>) -> bool {
+    false
+}
+
+/// Asks, before a second window opens, whether it should. Windows shows the dialog;
+/// elsewhere there is no cross-process prompt to borrow, so the launch stops (the
+/// caller then focuses/prints as for a single window).
+#[cfg(windows)]
+fn warn_open_another() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let text = wide(tr(
+        "Horizon Launcher is already open. Open another window anyway?",
+    ));
+    let caption = wide(tr("Horizon Launcher"));
+    let answer = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
+}
+
+#[cfg(not(windows))]
+fn warn_open_another() -> bool {
+    false
+}
+
 fn run_launcher() {
     // First, before any other thread reads the environment.
     horizon_launcher::update_handoff::take_min_restarted_env();
@@ -124,9 +323,44 @@ fn run_launcher() {
     let setup_window = horizon_launcher::installer::window_mode();
     #[cfg(not(windows))]
     let setup_window: Option<horizon_launcher::setup_args::Mode> = None;
+    // Held by a desktop launch for its life (released at the drop after the window ran):
+    // a second launch finds it taken and knows the first window is open.
+    let mut launcher_lock: Option<std::fs::File> = None;
     if setup_window.is_none() {
         if let Some(code) = cli::run() {
             std::process::exit(code);
+        }
+        // The multiple-windows choice, counted at this launch: the lock is taken either
+        // way, so changing it in the open window applies to the next launch, which reads
+        // the setting afresh. CLI commands ran above and are never gated.
+        let lock = take_launcher_lock(&backend::data_dir().join("launcher.lock"));
+        let already_open = matches!(lock, LauncherLock::AlreadyOpen(_));
+        match second_launch(settings.multiple_launchers(), already_open) {
+            SecondLaunch::Open => {
+                if let LauncherLock::Held(file) = lock {
+                    launcher_lock = Some(file);
+                }
+            }
+            SecondLaunch::FocusOpenWindow => {
+                let pid = match lock {
+                    LauncherLock::AlreadyOpen(pid) => pid,
+                    _ => None,
+                };
+                let _ = focus_open_launcher(pid);
+                eprintln!("{}", tr("Horizon Launcher is already open."));
+                std::process::exit(0);
+            }
+            SecondLaunch::AskFirst => {
+                let pid = match lock {
+                    LauncherLock::AlreadyOpen(pid) => pid,
+                    _ => None,
+                };
+                if !warn_open_another() {
+                    let _ = focus_open_launcher(pid);
+                    eprintln!("{}", tr("Horizon Launcher is already open."));
+                    std::process::exit(0);
+                }
+            }
         }
         // No subcommand, even with global flags: this is a desktop launch. CLI operations
         // opt in separately so reading the log never appends to it.
@@ -193,6 +427,7 @@ fn run_launcher() {
             cx.on_window_closed(|cx, _| shut_down(cx)).detach();
             cx.activate(true);
         });
+    drop(launcher_lock);
 }
 
 #[cfg(test)]
@@ -233,5 +468,107 @@ mod tests {
         std::fs::write(&retired, b"keep").unwrap();
         next_frame(cx);
         assert_eq!(std::fs::read(&retired).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_second_launch_follows_the_multiple_windows_choice() {
+        use super::{second_launch, MultipleLaunchers, SecondLaunch};
+        assert_eq!(
+            second_launch(MultipleLaunchers::Allow, true),
+            SecondLaunch::Open
+        );
+        assert_eq!(
+            second_launch(MultipleLaunchers::Single, true),
+            SecondLaunch::FocusOpenWindow
+        );
+        assert_eq!(
+            second_launch(MultipleLaunchers::Warn, true),
+            SecondLaunch::AskFirst
+        );
+        assert_eq!(
+            second_launch(MultipleLaunchers::Single, false),
+            SecondLaunch::Open
+        );
+        assert_eq!(
+            second_launch(MultipleLaunchers::Warn, false),
+            SecondLaunch::Open
+        );
+    }
+
+    /// A second launch is another process, so the holder is one too: this test spawns
+    /// itself holding the lock (the `preparer_tree` pattern). It must: on Windows a
+    /// second handle in this process takes the lock again (locks are per-process
+    /// there), so only a real second process contends, as a real second launch does.
+    #[test]
+    #[ignore = "daily"]
+    fn the_launcher_lock_tells_a_second_launch_who_holds_it() {
+        use super::LauncherLock;
+        if let Ok(path) = std::env::var("HORIZON_LAUNCHER_LOCK_HOLDER") {
+            // The spawned holder: take the lock (recording this process's pid beside
+            // it), then hold it until the parent launch kills this process.
+            match super::take_launcher_lock(std::path::Path::new(&path)) {
+                LauncherLock::Held(_) => {
+                    std::thread::sleep(std::time::Duration::from_secs(120));
+                }
+                _ => panic!("the holder launch takes the lock"),
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("launcher.lock");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                "startup::tests::the_launcher_lock_tells_a_second_launch_who_holds_it",
+                "--nocapture",
+            ])
+            .env("HORIZON_LAUNCHER_LOCK_HOLDER", &lock)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let holder = child.id();
+        // Wait until the holder records its pid beside the lock (it writes only while
+        // holding it), so the take below is a genuine second launch, not a race.
+        let pid_file = lock.with_extension("pid");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let recorded = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok());
+            if recorded == Some(holder) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "holder never took the lock"
+            );
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "holder exited before taking the lock"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        match super::take_launcher_lock(&lock) {
+            LauncherLock::AlreadyOpen(Some(pid)) => assert_eq!(pid, holder),
+            _ => panic!("a second launch learns the holder is open"),
+        }
+        child.kill().unwrap();
+        let _ = child.wait();
+        // Free again once the holder process is gone: poll briefly, its exit is async.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            match super::take_launcher_lock(&lock) {
+                LauncherLock::Held(_) => break,
+                _ => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "lock stayed taken after the holder died"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
     }
 }

@@ -1435,5 +1435,11 @@
   "Required dependencies are installed automatically.": "Erforderliche Abhängigkeiten werden automatisch installiert.",
   "Incompatible": "Inkompatibel",
   "Works with my build": "Funktioniert mit meinem Build",
-  "Couldn't load dependencies.": "Abhängigkeiten konnten nicht geladen werden."
+  "Couldn't load dependencies.": "Abhängigkeiten konnten nicht geladen werden.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

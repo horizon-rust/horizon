@@ -31,6 +31,26 @@ impl Launcher {
             this.save_settings();
             cx.notify();
         }));
+        let multiple_launchers = segments(
+            "multiple-launchers",
+            &[
+                (backend::MultipleLaunchers::Allow, "Allow"),
+                (backend::MultipleLaunchers::Single, "Single window"),
+                (backend::MultipleLaunchers::Warn, "Ask first"),
+            ],
+            self.settings.multiple_launchers(),
+            &t,
+            {
+                let this = cx.entity().downgrade();
+                move |choice, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.settings.multiple_launchers = Some(choice);
+                        this.save_settings();
+                        cx.notify();
+                    });
+                }
+            },
+        );
         // Linux: the launcher's entry in the applications menu (`horizon_launcher::desktop`).
         let menu_entry = switch("desktop-entry", self.settings.desktop_entry(), &t).on_click(
             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -174,6 +194,7 @@ impl Launcher {
                     install: toggle,
                     prune,
                     show_outdated,
+                    multiple_launchers,
                     menu_entry,
                     cli_path,
                     horizon,
@@ -270,6 +291,19 @@ impl Launcher {
                     .child(self.home_background_row(cx))
                     .child(self.language_row(cx))
                     .child(self.while_playing_row(n + 3, cx))
+                    .child(index_row(
+                        n + 4,
+                        tr("Multiple launcher windows"),
+                        Some(
+                            div()
+                                .child(tr(
+                                    "What happens when Horizon is opened again while a window is already open.",
+                                ))
+                                .into_any_element(),
+                        ),
+                        Some(multiple_launchers.into_any_element()),
+                        &t,
+                    ))
                     .child(group("Network", "globe"))
                     .child(self.proxy_row(n + 4, cx))
                     .child(self.cert_row(n + 5, cx))

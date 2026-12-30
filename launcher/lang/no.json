@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "Påkrevde avhengigheter installeres automatisk.",
   "Incompatible": "Inkompatibel",
   "Works with my build": "Fungerer med min versjon",
-  "Couldn't load dependencies.": "Kunne ikke laste inn avhengigheter."
+  "Couldn't load dependencies.": "Kunne ikke laste inn avhengigheter.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }

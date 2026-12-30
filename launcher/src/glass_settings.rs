@@ -34,7 +34,15 @@ const SECTIONS: [(&str, &str); 10] = [
 /// What the search finds in each section, in [`SECTIONS`]' order: its rows' names and words a
 /// player may look for them by. English; a query matches them and their translation.
 const INDEX: [&[&str]; 10] = [
-    &["Language", "While playing"],
+    &[
+        "Language",
+        "While playing",
+        "Multiple launcher windows",
+        "Single window",
+        "Ask first",
+        "One window",
+        "Already open",
+    ],
     &[
         "Theme",
         "Accent",
@@ -113,6 +121,7 @@ pub(super) struct Built {
     pub install: Stateful<Div>,
     pub prune: Stateful<Div>,
     pub show_outdated: Stateful<Div>,
+    pub multiple_launchers: Stateful<Div>,
     pub menu_entry: Stateful<Div>,
     pub cli_path: Stateful<Div>,
     pub horizon: String,
@@ -696,7 +705,20 @@ impl Launcher {
             .child(self.reset_look_row(cx));
         let launcher = section(0)
             .child(self.language_row(cx))
-            .child(self.while_playing_row(n, cx));
+            .child(self.while_playing_row(n, cx))
+            .child(index_row(
+                0,
+                tr("Multiple launcher windows"),
+                Some(
+                    div()
+                        .child(tr(
+                            "What happens when Horizon is opened again while a window is already open.",
+                        ))
+                        .into_any_element(),
+                ),
+                Some(b.multiple_launchers.into_any_element()),
+                &t,
+            ));
         let network = section(5)
             .child(self.proxy_row(n, cx))
             .child(self.cert_row(n + 1, cx));

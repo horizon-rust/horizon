@@ -1404,5 +1404,11 @@
   "Required dependencies are installed automatically.": "தேவையான சார்புகள் தானாக நிறுவப்படும்.",
   "Incompatible": "பொருந்தாது",
   "Works with my build": "என் பதிப்பில் இயங்கும்",
-  "Couldn't load dependencies.": "சார்புகளை ஏற்ற முடியவில்லை."
+  "Couldn't load dependencies.": "சார்புகளை ஏற்ற முடியவில்லை.",
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "Multiple launcher windows": "Multiple launcher windows",
+  "Single window": "Single window",
+  "Ask first": "Ask first",
+  "What happens when Horizon is opened again while a window is already open.": "What happens when Horizon is opened again while a window is already open.",
+  "Horizon Launcher is already open. Open another window anyway?": "Horizon Launcher is already open. Open another window anyway?"
 }
