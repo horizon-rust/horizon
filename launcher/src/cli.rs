@@ -1,5 +1,7 @@
 //! `horizon-launcher <subcommand>`: the same steps as the window, from a terminal. Every
 //! command goes through `backend`; this file only parses arguments and prints.
+// The paths are for horizon-android-launcher, which takes this file by its own path.
+#[path = "cli/progress.rs"]
 mod progress;
 use progress::{native_progress, progress};
 
@@ -5068,10 +5070,13 @@ mod catalog_tests;
 mod native_permission_impl;
 use native_permission_impl::{github_native, native_permission, registry_consent};
 
+#[path = "cli/developer_builds.rs"]
 mod developer_builds;
 
+#[path = "cli/instance_output.rs"]
 mod instance_output;
 use instance_output::{instance_json, instance_line, total_line};
 
+#[path = "cli/settings_output.rs"]
 mod settings_output;
 use settings_output::settings_json;

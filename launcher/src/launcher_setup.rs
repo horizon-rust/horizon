@@ -228,6 +228,8 @@ impl Launcher {
             look_sliders: Default::default(),
             touch: Default::default(),
             settings_open: None,
+            #[cfg(target_os = "android")]
+            phone: Default::default(),
             hue_area: std::rc::Rc::new(std::cell::Cell::new(None)),
             hue_dragging: false,
             language_menu: false,

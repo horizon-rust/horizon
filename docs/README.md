@@ -22,6 +22,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 ## Client, graphics and features
 
 - [Native client](native-client.md): options, controls, musl Linux installation, the dedicated server, `horizon-ctl` scripting, packaging, architecture.
+- [Android](android.md): the Android app: building it, how it prepares the game on the phone, and its limits.
 - [Graphics](graphics.md): the graphics settings screen (pages, search, descriptions), the graphics benchmark and what it measured.
 - [HDR and render passes](hdr-passes.md): what a pass on the world's picture (upscaling, anti-aliasing, frame generation, post effects, captures) keeps so HDR works, and how to check it.
 - [Controllers](controllers.md): playing with PlayStation, Xbox and Nintendo Switch Pro controllers, Steam Deck built-in controls, analog movement, and the input layer.

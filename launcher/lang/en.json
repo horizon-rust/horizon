@@ -2242,6 +2242,9 @@
   "Could not save the touch controls: {error}": "Could not save the touch controls: {error}",
   "How you play": "How you play",
   "Reset touch controls": "Reset touch controls",
+  "Android could not open the game.": "Android could not open the game.",
+  "Get the game ready": "Get the game ready",
+  "Getting the game ready": "Getting the game ready",
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "Reports are being sent right now, so nothing was deleted. Try again in a moment.",
   "Nothing was deleted, as the uploads could not be paused: {error}": "Nothing was deleted, as the uploads could not be paused: {error}"
 }

@@ -275,6 +275,8 @@ impl Render for Launcher {
                     "escape" if this.native_log_escape() => {}
                     "escape" if this.servers_escape() => {}
                     "escape" if this.instance_escape() => {}
+                    #[cfg(target_os = "android")]
+                    "escape" if this.phone_escape() => {}
                     "escape" if this.touch_escape() => {}
                     "escape" if std::mem::take(&mut this.rail.drawer) => {}
                     "escape" if this.settings_escape() => {}
@@ -417,6 +419,10 @@ impl Render for Launcher {
             root = root.child(self.owner_screen(cx));
         }
         root = root.children(self.touch_editor(window, cx));
+        #[cfg(target_os = "android")]
+        {
+            root = root.children(self.phone_question(cx));
+        }
         root = root.children(self.held_dialog(window, cx));
         root = root.children(self.build_import_consent(window, cx));
         root = root.children(self.toast_float());

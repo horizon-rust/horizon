@@ -74,6 +74,7 @@ mod modpacks_page;
 mod mods_page;
 mod mods_project;
 mod motion;
+#[cfg(not(target_os = "android"))]
 mod move_window;
 mod multiplayer_page;
 mod native_consent;
@@ -87,6 +88,8 @@ mod packs_page;
 mod pad_nav;
 mod partner;
 mod perf;
+#[cfg(target_os = "android")]
+mod phone;
 mod picture_cache;
 mod plate;
 mod play_step;
@@ -472,6 +475,8 @@ struct Launcher {
     touch: touch_page::Touch,
     /// The section a phone shows of Settings, which lists them there.
     settings_open: Option<usize>,
+    #[cfg(target_os = "android")]
+    phone: phone::Phone,
     /// Where the accent picker's hue strip is on screen (`themes_page.rs`), to map a click to a
     /// hue.
     hue_area: std::rc::Rc<std::cell::Cell<Option<Bounds<gpui::Pixels>>>>,
@@ -890,6 +895,7 @@ fn menus() -> Vec<Menu> {
 
 mod startup;
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn main() {
     startup::run();
 }
