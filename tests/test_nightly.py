@@ -760,8 +760,9 @@ class ConcurrencyTests(unittest.TestCase):
         for step in job["steps"]:
             if "download-artifact@" in step.get("uses", ""):
                 self.assertEqual(step["if"], "inputs.candidate != '' && !inputs.smoke")
-        self.assertIn("inputs.candidate == ''", job["steps"][-1]["env"]["DRY_RUN"])
-        self.assertIn("--require-built", job["steps"][-1]["run"])
+        probe, = (step for step in job["steps"] if "DRY_RUN" in step.get("env", {}))
+        self.assertIn("inputs.candidate == ''", probe["env"]["DRY_RUN"])
+        self.assertIn("--require-built", probe["run"])
 
     def test_publishing_waits_for_the_baseline_snapshot_without_waiting_for_mod_builds(self):
         jobs = yaml.safe_load(self.build)["jobs"]

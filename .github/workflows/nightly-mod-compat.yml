@@ -33,7 +33,7 @@ jobs:
     name: Published native mod compatibility
     # Only the Nightly caller supplies a candidate. Use a smaller Blacksmith runner for smoke checks.
     runs-on: ${{ inputs.candidate && 'blacksmith-32vcpu-ubuntu-2404' || 'blacksmith-16vcpu-ubuntu-2404' }}
-    timeout-minutes: 100
+    timeout-minutes: 160
     continue-on-error: ${{ inputs.candidate != '' }}
     permissions:
       contents: read
@@ -83,11 +83,12 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.candidate == '' || inputs.smoke }}
         run: |
+          set -o pipefail
           root="$RUNNER_TEMP/mod-compat"
           baseline=$(cat "$root/baseline")
           candidate=$(cat "$root/candidate")
-          # Live Nightlies compare six independent installs at once. The smoke sample stays serial.
-          limit=(--jobs 6)
+          # Live Nightlies compare eight independent installs at once. The smoke sample stays serial.
+          limit=(--jobs 8 --budget 7200)
           proof=()
           if [[ "$DRY_RUN" == true ]]; then limit=(--limit 5); proof=(--require-built); fi
           # The coordinator stages verified packages. Only fresh disposable
@@ -96,9 +97,16 @@ jobs:
               --launcher "$PWD/launcher/target/release/horizon-launcher" \
               --sdk-mirror "$root/mirror" --worker-image nightly-mod-worker \
               --baseline "$baseline" --candidate "$candidate" "${limit[@]}" > "$root/result.json" 2> "$root/worker.log"; then
-            python3 -m tools.ci.nightly_mod_compat summary "$root/result.json" "${proof[@]}" >> "$GITHUB_STEP_SUMMARY"
+            python3 -m tools.ci.nightly_mod_compat summary "$root/result.json" "${proof[@]}" | tee "$root/summary.md" >> "$GITHUB_STEP_SUMMARY"
           else
-            python3 -m tools.ci.nightly_mod_compat failure-summary "$root/worker.log" >> "$GITHUB_STEP_SUMMARY"
+            python3 -m tools.ci.nightly_mod_compat failure-summary "$root/worker.log" | tee "$root/summary.md" >> "$GITHUB_STEP_SUMMARY"
             echo '::warning::The isolated mod check did not return a complete report.'
             exit 1
           fi
+      # Keep untrusted diagnostics out of the workflow command stream.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: native-mod-compatibility-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mod-compat/summary.md
+          if-no-files-found: ignore

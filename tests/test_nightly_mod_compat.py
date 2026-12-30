@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -19,6 +20,8 @@ AFTER = audit.Nightly("nightly-2026-12-24-bbbbbbb", "b" * 40, "26.4.1")
 
 
 class FakeLauncher:
+    install_version = BEFORE.version
+
     def __init__(self, root, changed_dependency=False):
         self.root = root
         self.home = root / "launcher"
@@ -54,8 +57,8 @@ class FakeLauncher:
             self.games[home] = args[-1]
             return 0, ""
         if args[:2] == ("mods", "install"):
-            assert self.games[home] == BEFORE.version
             id_ = args[-1]
+            assert self.games[home] == self.install_version
             if id_ == "gone":
                 return 1, "registry withdrew the package"
             refreshed = json.loads(audit.registry_snapshot(self.root / "game"))
@@ -137,8 +140,68 @@ class NightlyModCompatibilityTests(unittest.TestCase):
             serial = FakeLauncher(Path(first))
             expected = audit.evaluate(serial, serial, BEFORE, AFTER, None)
             parallel = ConcurrentWorker(Path(second))
-            actual = audit.evaluate(parallel, parallel, BEFORE, AFTER, None, jobs=6)
+            # The third project must start while the first is still running.
+            actual = audit.evaluate(parallel, parallel, BEFORE, AFTER, None, jobs=2)
         self.assertEqual(actual, expected)
+
+    def test_no_baseline_fit_can_install_on_candidate_without_claiming_a_build(self):
+        class CandidateOnly(FakeLauncher):
+            def command(self, home, *args):
+                if args[:2] == ("mods", "install") and args[-1] == "new":
+                    if self.games[home] == BEFORE.version:
+                        return 1, "No version of Example Mod fits the Dec 23 update. Ask its author for an update."
+                    self.install_version = AFTER.version
+                return super().command(home, *args)
+
+        with tempfile.TemporaryDirectory() as root:
+            launcher = CandidateOnly(Path(root))
+            report = audit.evaluate(launcher, launcher, BEFORE, AFTER, 2)
+        self.assertEqual(report["results"][1]["status"], "no_fit")
+        summary = audit.summarize(report)
+        self.assertIn("fits the baseline: 1", summary)
+        self.assertIn("Candidate install succeeded (not built)", summary)
+        self.assertIn("Built on each distinct SDK: 0", summary)
+
+    def test_summary_retains_all_names_with_large_escaped_diagnostics(self):
+        rows = [dict(id=f"mod_{i:04}", status="unavailable", diagnostic="'💡" * 2000) for i in range(470)]
+        report = dict(baseline=BEFORE.version, candidate=AFTER.version, registry_sha256="b" * 64,
+                      total=len(rows), results=rows)
+        summary = audit.summarize(report)
+        self.assertLess(len(summary.encode()), 1 << 20)
+        self.assertTrue(all(row["id"] in summary for row in rows))
+
+    def test_partial_build_reports_the_original_worker_refusal(self):
+        tail = "preparing\n[voice] stopped the build: missing provider libexample.so\n" + "retry succeeded\n" * 500
+        detail = audit.build_detail("The build log says why.", tail)
+        self.assertIn("missing provider libexample.so", detail)
+
+    def test_offline_seed_includes_sdk_replacements_and_their_dependencies(self):
+        lock = f"""version = 4
+[[package]]
+name = "serde"
+version = "1.0.230"
+source = "{audit.CRATES_IO}"
+dependencies = ["serde_core"]
+[[package]]
+name = "serde_core"
+version = "1.0.230"
+source = "{audit.CRATES_IO}"
+[[package]]
+name = "other"
+version = "2.0.0"
+source = "{audit.CRATES_IO}"
+"""
+        with tempfile.TemporaryDirectory() as root:
+            sdk = Path(root) / f"sdk-{AFTER.commit}"
+            sdk.mkdir()
+            data = json.dumps(dict(commit=AFTER.commit, registry_lock=lock)).encode()
+            with tarfile.open(sdk / "runtime-x86_64-unknown-linux-gnu.tar.xz", "w:xz") as archive:
+                entry = tarfile.TarInfo("./horizon-prebuilt.json")
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+            game = audit.sdk_registry_lock(Path(root), AFTER.commit)
+        self.assertEqual(audit.sdk_pins({("serde", "1.0.229")}, game),
+                         {("serde", "1.0.230"), ("serde_core", "1.0.230")})
 
     def test_refreshed_registry_cannot_swap_a_dependency(self):
         with tempfile.TemporaryDirectory() as root:
