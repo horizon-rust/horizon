@@ -75,6 +75,16 @@ struct HeadTransforms {
     vertical_scale: f32,
 }
 
+/// Whether `mob`'s head slot is drawn as a raid captain's banner: a mod's appearance can draw
+/// another item there.
+fn draws_captain_banner(mob: &Mob) -> bool {
+    horizon_client::mobs::raider::is_captain_display(mob)
+        && mob
+            .extra
+            .slot_stack(horizon_items::equipment::HEAD)
+            .is_none_or(|worn| render::drawn_armor(0, worn).item == worn.item)
+}
+
 impl HeadTransforms {
     /// `CustomHeadLayer.Transforms.DEFAULT`.
     const DEFAULT: Self = Self::new(0.0, 0.0, 1.0, 1.0);
@@ -192,7 +202,7 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) {
         use horizon_client::mobs::anim::Poses;
-        if !horizon_client::mobs::raider::is_captain_display(mob) {
+        if !draws_captain_banner(mob) {
             return;
         }
         // The entity drawn now, as a mod's `render_worn_equipment` and hidden stock layers let its
@@ -258,7 +268,9 @@ impl Game<'_> {
     /// `Sheets.cutoutBlockItemSheet` or `translucentBlockItemSheet`, whose `ITEM_CUTOUT` and
     /// `ITEM_TRANSLUCENT` pipelines cull back faces. Without the cull both coplanar sides of
     /// a cross model (a flower, a mushroom) are drawn and flicker as the mob moves. `CULL_BACK`
-    /// would drop them too, but it turns off the normal lighting this model needs.
+    /// would drop them too, but it turns off the normal lighting this model needs. A mob posed in
+    /// the world afterwards keeps them all for the entity shader's own cull: which face the
+    /// eye isn't known yet.
     fn block_layer_vertices(
         &self,
         state: horizon_world::registry::BlockStateId,
@@ -269,7 +281,9 @@ impl Game<'_> {
     ) {
         let first = out.len();
         self.block_model_vertices(state, seed, t, light, true, out);
-        cull_back_quads(out, first);
+        if !render::is_away_from_camera() {
+            cull_back_quads(out, first);
+        }
     }
     /// The blocks one mob holds or carries.
     pub(super) fn mob_block_geometry(
@@ -695,7 +709,7 @@ impl Game<'_> {
     ) {
         // The layer also draws on an invisible mob. A captain's banner is drawn by
         // `captain_banner_geometry`.
-        if horizon_client::mobs::raider::is_captain_display(mob) {
+        if draws_captain_banner(mob) {
             return;
         }
         // The entity drawn now, as a mod's `render_worn_equipment` and hidden stock layers let its
@@ -731,6 +745,11 @@ impl Game<'_> {
         } else {
             return;
         };
+        // A mod's appearance for the head slot (`render_worn_appearance`).
+        if swallowed_skull.is_none() {
+            let drawn = render::drawn_armor(0, &stack).into_owned();
+            stack = drawn;
+        }
         // Helmets are drawn by HumanoidArmorLayer, not CustomHeadLayer
         // (LivingEntityRenderer.extractRenderState: HumanoidArmorLayer.shouldRender).
         if swallowed_skull.is_none()

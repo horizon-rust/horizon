@@ -570,6 +570,7 @@ impl Game<'_> {
     fn reset_replay_world_extras(&mut self) {
         // A swing that starts after the seek target must not survive the rebuild.
         self.swing = Default::default();
+        self.drawn_swing = Default::default();
         // A new LocalPlayer holds nothing (vanilla's handleLogin): the snapshot sends only the
         // slots that were full, so an item the replaced session held must not stay in an empty
         // slot.
@@ -1167,6 +1168,7 @@ impl Game<'_> {
             // The replay's synthetic connection goes: no detached menu
             // from it may outlive it.
             self.mod_screen_detached_menu = None;
+            self.tell_client_level_entities_leave();
             if let Some(mut remote) = self.remote.take() {
                 remote.session.disconnect();
             }

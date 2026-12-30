@@ -87,6 +87,17 @@ impl Game<'_> {
             }
             return;
         }
+        // OpenGL's terrain is made without emissive overlays until there are some.
+        if self
+            .renderer
+            .as_mut()
+            .is_some_and(Renderer::take_emissive_rebuild)
+        {
+            if let Err(e) = self.rebuild_renderer() {
+                log::warn!("Horizon: the renderer for emissive overlays could not be made: {e}");
+            }
+            return;
+        }
         let picked = shader_packs::picked_pack(&self.settings);
         if picked.is_empty() {
             self.native_shaders.forget_selection();
@@ -210,6 +221,7 @@ impl Game<'_> {
             leaf_culling,
             greedy_meshing,
             s.horizon.simple_distant_chunks,
+            s.horizon.simple_distant_lighting,
         ) != (
             st.biome_blend,
             st.smooth_lighting,
@@ -219,6 +231,7 @@ impl Game<'_> {
             st.leaf_culling,
             prev_greedy,
             st.distant_detail.from,
+            st.distant_light.from,
         );
         self.streaming.biome_blend = self.settings.biome_blend;
         self.streaming.smooth_lighting = self.settings.smooth_lighting;
@@ -227,10 +240,13 @@ impl Game<'_> {
         self.streaming.opaque_ice = self.settings.horizon.opaque_ice;
         self.streaming.leaf_culling = leaf_culling;
         self.streaming.distant_detail.from = self.settings.horizon.simple_distant_chunks;
+        self.streaming.distant_light.from = self.settings.horizon.simple_distant_lighting;
         if greedy_meshing != prev_greedy {
             horizon_client_render::mesher::set_greedy_meshing(greedy_meshing);
         }
-        horizon_client_render::mesher::set_distant_merging(self.streaming.distant_detail.from > 0);
+        horizon_client_render::mesher::set_distant_merging(
+            self.streaming.distant_detail.from > 0 || self.streaming.distant_light.from > 0,
+        );
         if reload {
             self.all_sections_changed();
         }

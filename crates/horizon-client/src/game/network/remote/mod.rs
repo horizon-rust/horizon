@@ -456,12 +456,15 @@ fn interpolation_pace(version: horizon_protocol::adapter::ServerVersion) -> Pace
 /// `SteppedInterpolationHandler.doInterpolate`: `setPos` and finite `setRot`.
 fn place_interpolated(m: &mut Mob, at: PosRot) {
     m.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
-    let (y, p) = (
-        m.yaw + wrap_degrees(at.yaw - m.yaw),
-        (at.pitch % 360.0).clamp(-90.0, 90.0),
-    );
+    let y = m.yaw + wrap_degrees(at.yaw - m.yaw);
     m.yaw = if y.is_finite() { y } else { m.yaw };
-    m.head_pitch = if p.is_finite() { p } else { m.head_pitch };
+    m.head_pitch = interpolated_pitch(m.head_pitch, at.pitch);
+}
+
+/// `Entity.setXRot`: a pitch that is not finite leaves `current`.
+fn interpolated_pitch(current: f32, pitch: f32) -> f32 {
+    let pitch = (pitch % 360.0).clamp(-90.0, 90.0);
+    if pitch.is_finite() { pitch } else { current }
 }
 
 /// The packet a living entity's move came in.
@@ -643,7 +646,7 @@ pub(super) struct Remote {
     local_entity_silent: bool,
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
-    pub(super) camera: Option<i32>,
+    pub(super) camera: Option<super::remote_camera::ServerCamera>,
     /// The stack the player's use began with (`LivingEntity.useItem`).
     pub(super) use_item: Option<ItemStack>,
     pub(super) dimension: DimensionType,
@@ -676,6 +679,9 @@ pub(super) struct Remote {
     /// `ClientPlayerNetworkEvent.LoggingOut` was fired for this connection: every way out
     /// of a world reports it once.
     logged_out: bool,
+    /// The mods heard that every entity of the level left (`client_entity_leave`): the ones
+    /// still tracked are not told again.
+    pub(super) entities_left: bool,
     /// The other levels' worlds the server opened on `horizon:levels` (`viewed_worlds`).
     pub(in crate::game) viewed: super::viewed_worlds::ViewedWorlds,
     /// The level's hashed seed (login, respawn): the folder of its kept chunks
@@ -878,11 +884,11 @@ pub(super) struct Remote {
     pub(super) level_players: HashMap<i32, u128>,
     /// The profile name each player entity was created with (`RemotePlayer.getGameProfile`): it outlives the
     /// player-list entry, which servers remove to hide their NPCs from the list.
-    level_player_names: HashMap<i32, String>,
+    pub(super) level_player_names: HashMap<i32, String>,
     /// The `textures` each player entity found in the player list first
     /// (`AbstractClientPlayer.getPlayerInfo` keeps that `PlayerInfo`): its skin
     /// outlives the entry, which NPC plugins remove a moment after spawning.
-    level_player_textures: HashMap<i32, StoredTextures>,
+    pub(super) level_player_textures: HashMap<i32, StoredTextures>,
     /// `ClientPacketListener.seenPlayers`: the player-info entries of the
     /// players whose entity this connection has added. It outlives an entity's
     /// removal and a dimension change, as vanilla's does.

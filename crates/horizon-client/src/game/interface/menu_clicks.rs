@@ -449,6 +449,15 @@ impl Game<'_> {
         menu
     }
 
+    /// Works the open trading screen's result out again. Apart from `menu_session`, which
+    /// calls it and is generic over what it runs.
+    fn merchant_result_again(&mut self) {
+        self.menu_session(|menu, env, _| {
+            menu.merchant_update(env);
+            Some(true)
+        });
+    }
+
     /// The open menu as the verified engine (`horizon_client::menu`): the
     /// game's slots are copied in, `run` acts on it, and the slots, carried
     /// stack, menu data and drops are copied back when it returns Some(true)
@@ -781,7 +790,9 @@ impl Game<'_> {
                 self.award_stat("crafted", &item, count);
             }
         }
+        let mut offers_heard = false;
         if let Some(s) = menu.merchant.take() {
+            offers_heard = s.unheard;
             self.merchant_sync_out(s);
         }
         let after: Vec<Option<ItemStack>> = (0..total).map(|i| menu.slot(i).cloned()).collect();
@@ -816,6 +827,10 @@ impl Game<'_> {
         self.carried = carried;
         if !offhand_mapped {
             self.offhand = menu.player_item(40).cloned();
+        }
+        if offers_heard {
+            // The offers a level-up rolled are the mods' now, so one can be sold.
+            self.merchant_result_again();
         }
         if !predicting {
             // The result slot and the player's inventory are already written.
@@ -981,14 +996,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             return self.remote_click(right);
         }
-        let Some(size) = self
-            .renderer
-            .as_ref()
-            .map(|r| [r.config.width, r.config.height])
-        else {
-            return;
-        };
-        let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        let batch = HudBatch::new(self.slot_viewport(), self.settings.gui_scale_inputs());
         let Some(slot) = self.slot_at(&batch, self.cursor.input().0, self.cursor.input().1) else {
             return;
         };
@@ -1043,6 +1051,10 @@ impl Game<'_> {
                 let cells = self.craft_size * self.craft_size;
                 let ingredients = self.craft_grid[..cells].to_vec();
                 if shift {
+                    // A partial add would keep the inserted part without spending ingredients.
+                    if !self.inventory_fits_stack(&result) {
+                        break;
+                    }
                     if self.add_stack_to_inventory(result).is_some() {
                         break;
                     }

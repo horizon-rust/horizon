@@ -632,8 +632,8 @@ impl Game<'_> {
             for splash in entered {
                 self.dropped_item_splash(item, splash);
             }
-            if discarded && item.health <= 0 {
-                // Step damage destroyed the moving item before its inside walk.
+            if discarded && item.destroyed {
+                // A mod block destroyed the moving item: its step or its inside walk.
                 may_remove = true;
                 removed[i] = true;
                 if provenance && !fake_item {
@@ -666,7 +666,7 @@ impl Game<'_> {
                 })
             };
             self.post_item_hits(merging, burning.events, start);
-            if item.health <= 0 {
+            if item.destroyed {
                 may_remove = true;
                 removed[i] = true;
                 if provenance && !fake_item {
@@ -849,6 +849,18 @@ impl Game<'_> {
             if merging && !removed[i] && item.age >= 6000 && item.position.y >= void {
                 let mut extra_life = 0;
                 self.native_item_expire(item.id, &item.stack, &mut extra_life);
+                let pos = [item.position.x, item.position.y, item.position.z];
+                if extra_life <= 0
+                    && mod_api::__private::listened(mod_api::HookId::ItemDespawnPre)
+                    && let Some(handle) = self.native_item_handle(item.id)
+                    && let Some(level) = self.level(self.dim.id())
+                {
+                    let mut canceled = false;
+                    self.native_item_despawn_pre(handle, level, pos, &item.stack, &mut canceled);
+                    if canceled {
+                        extra_life = 6000;
+                    }
+                }
                 if extra_life > 0 {
                     item.age = 6000 - extra_life.min(32766);
                     alive = true;
@@ -857,7 +869,7 @@ impl Game<'_> {
                         item.id,
                         &item.stack.item,
                         item.stack.count as i32,
-                        [item.position.x, item.position.y, item.position.z],
+                        pos,
                     );
                 }
             }
@@ -1967,6 +1979,9 @@ mod give_fake_item_tests;
 #[path = "tests/item_cactus_damage_tests.rs"]
 mod item_cactus_damage_tests;
 #[cfg(test)]
+#[path = "tests/item_despawn_tests.rs"]
+mod item_despawn_tests;
+#[cfg(test)]
 #[path = "tests/item_rain_fire_tests.rs"]
 mod item_rain_fire_tests;
 #[cfg(test)]
@@ -2104,5 +2119,32 @@ mod pickup_area_tests {
         assert!(!game.pickup_area(&player).contains(beside));
         game.riding = Some(horse);
         assert!(game.pickup_area(&player).contains(beside));
+    }
+}
+
+#[cfg(test)]
+mod saved_health_tests {
+    use horizon_client::items::ItemStack;
+
+    /// `ItemEntity.tick` discards nothing over a loaded `Health` of 0; a burn does.
+    #[test]
+    #[ignore = "daily"]
+    fn a_dropped_item_saved_without_health_stays_until_burnt() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world = horizon_client::world::World::new(game.res.facts().air, 1);
+            let column = std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0));
+            game.world.chunks.insert((0, 0), column);
+            let book = ItemStack::new("minecraft:written_book", 1);
+            game.spawn_item(book, [8.5, 64.0, 8.5], [0.0; 3], 10);
+            game.dropped[0].health = 0;
+            game.ticked_entities_through = game.next_entity;
+            for _ in 0..3 {
+                game.tick_items();
+            }
+            assert_eq!(game.dropped.len(), 1);
+            game.dropped[0].fire_ticks = 20;
+            game.tick_items();
+            assert!(game.dropped.is_empty());
+        });
     }
 }

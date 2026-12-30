@@ -137,6 +137,18 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// Whether the player hid this sender's messages in Social Interactions or the
+    /// account's cached block list includes them. The local player and the nil UUID
+    /// return `Some(false)`. This reads one UUID without refreshing the block list or
+    /// applying other chat settings. Returns `None` outside a logged-in client world.
+    fn should_hide_messages_from(&self, sender: u128) -> Option<bool> {
+        crate::world::phase::unprovided(
+            "ClientSession::should_hide_messages_from",
+            "should_hide_messages_from",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
     /// The player list as the Tab overlay draws it: each listed player's drawn name, profile
     /// name, UUID, game mode and latency in drawn order, at most the 80 it draws, with the
     /// header and footer. What this client has been sent; None outside a logged-in client
@@ -146,6 +158,29 @@ pub trait ClientSession {
         crate::world::phase::unprovided(
             "ClientSession::client_tab_list",
             "client_tab_list",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
+    /// Every entry of the player-info table (`ClientPacketListener.getOnlinePlayers`): all the
+    /// server has told this client of, listed or not and past the 80 the overlay draws, in the
+    /// overlay's order. At any time, whether or not the list is held up. None outside a
+    /// logged-in client world. Sends nothing.
+    fn client_player_infos(&self) -> Option<Vec<ClientPlayerInfo>> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_player_infos",
+            "client_player_infos",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
+    /// The player-info entry of one UUID, listed or not (`ClientPacketListener.getPlayerInfo`).
+    /// None when the server has told this client of no such player, or outside a logged-in
+    /// client world. Sends nothing.
+    fn client_player_info(&self, uuid: u128) -> Option<ClientPlayerInfo> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_player_info",
+            "client_player_info",
             crate::world::phase::LoadAccess::ClientSetup,
         )
     }
@@ -710,6 +745,24 @@ pub trait RenderAssets {
         crate::world::phase::unprovided(
             "RenderAssets::block_state_model",
             "block_state_model",
+            crate::world::phase::LoadAccess::PublishedResources,
+        )
+    }
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// All model keys the exact [`BlockState`] can select in the current client bake.
+    /// Each matching multipart part contributes its alternatives in definition order, with
+    /// weights and duplicates intact. No position or RNG is sampled. A bound multipart root
+    /// with no matching parts gives an empty list. An unknown state, absent binding or
+    /// missing model in any selected part returns [`ModelError::UnknownModel`], never a
+    /// partial list. Ask again after a successful resource reload.
+    fn block_state_model_keys(
+        &self,
+        state: BlockState,
+    ) -> Result<Vec<BakedModelAlternative>, ModelError> {
+        crate::world::phase::unprovided(
+            "RenderAssets::block_state_model_keys",
+            "block_state_model_keys",
             crate::world::phase::LoadAccess::PublishedResources,
         )
     }

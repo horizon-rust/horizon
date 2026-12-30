@@ -1526,7 +1526,7 @@ struct Game<'a> {
     /// and this frame's draws.
     skin_models: std::cell::RefCell<horizon_client::mobs::skin::SkinModels>,
     skin_frame: std::cell::RefCell<horizon_client::gfx::entity_skin::SkinFrame>,
-    /// Item frames drawn without their items (Simple Distant Decorations).
+    /// Item frames drawn without their items (Simplify Decorations Past).
     distant_entities:
         std::cell::RefCell<horizon_client::distant_decorations::DistantDecorations<u32>>,
     /// Armor stands' posed draws by entity id, kept while nothing they are
@@ -1882,6 +1882,9 @@ struct Game<'a> {
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
+    /// The first-person hand's drawing of the swing while a mod has a say in its duration
+    /// (`first_person_swing_duration`): drawing only.
+    drawn_swing: horizon_client::first_person::SwingState,
     swings_started: u32,
     swings_asked: u32,
     /// The host's own swings already broadcast to the LAN guests
@@ -2053,12 +2056,17 @@ struct Game<'a> {
     /// The yaw and pitch a native mod's camera drew the last frame from (`native_camera_pose`),
     /// none when it drew from vanilla's.
     posed_rotation: Option<(f32, f32)>,
+    /// A mod asked for this frame's first-person hand under the posed view
+    /// (`set_hand_follows_camera`).
+    hand_follows_camera: std::cell::Cell<bool>,
+    /// `view` was placed in first person, whatever the camera type is by now.
+    view_first_person: bool,
     /// The roll, in degrees, a native mod's camera drew the last frame with (`native_camera_roll`),
     /// 0 when none rolled it.
     posed_roll: f32,
     /// Roll already resolved by `render_sequence_frame` for the next `render_frame` call so
     /// sequence validation and rendering share one `camera_roll` dispatch.
-    sequence_frame_roll: Option<f32>,
+    sequence_frame_roll: Option<(f32, bool)>,
     /// Set by `render_sequence_frame` for its `sequence_scene` call: the frame about to be
     /// drawn, and whether mods are asked for its roll.
     sequence_frame_asks: Option<bool>,
@@ -2229,6 +2237,7 @@ struct Game<'a> {
     /// The `[[native.loop]]` slots' state, per published loop (`published_loops.rs`).
     loop_states: published_loops::LoopStates,
     creative_screen: resource_loader::GameCreative,
+    creative_narration: creative_screen::CreativeNarration,
     creative_features: Arc<[String]>,
     /// `CreativeModeInventoryScreen.ignoreTextInput`: the chat key opened the
     /// search tab, so the letter it carries is not typed into the box.
@@ -2522,6 +2531,8 @@ struct Game<'a> {
     /// Temporary override during `pick_tick_targets`' extended entity occlusion ray.
     entity_reach_override: std::cell::Cell<Option<f64>>,
     client_targeting: std::cell::Cell<mod_api::ClientTargeting>,
+    /// What a mod put under the crosshair (`client_crosshair`), until the next pick.
+    crosshair_answer: std::cell::Cell<Option<crosshair_answer::CrosshairAnswer>>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     guest_use: Option<GuestUse>,
     /// The last `use_hand` that ended the click did so with `FAIL`, which
@@ -2908,8 +2919,15 @@ impl Game<'_> {
     }
     /// Where targeting starts and points: the eyes along the view. Every
     /// crosshair target (blocks, fluids, entities, mod raycasts) is found
-    /// along this ray, so a tracked controller can stand in for it.
+    /// along this ray, so a tracked controller can stand in for it. It leads
+    /// to the entity a mod aimed the crosshair at (`client_crosshair`).
     fn aim(&self) -> Option<([f64; 3], [f64; 3])> {
+        let (eye, dir) = self.view_aim()?;
+        Some((eye, self.crosshair_direction(eye).unwrap_or(dir)))
+    }
+    /// [`Self::aim`] along the view itself, whatever a mod aimed the crosshair at: the ray of
+    /// an item that traces its own (`Item.getPlayerPOVHitResult`).
+    fn view_aim(&self) -> Option<([f64; 3], [f64; 3])> {
         // Minecraft.pick: from the camera entity's eyes along its view
         // (LivingEntity.getViewYRot: the head's yaw).
         if let Some(e) = self.spectated_camera_snapshot() {
@@ -3074,6 +3092,9 @@ impl Game<'_> {
         // A guest of a hosted world acts on the block their client targeted.
         if let Some(hit) = self.forced_hit {
             return Some(hit);
+        }
+        if let Some(hit) = self.crosshair_answer_hit() {
+            return hit;
         }
         if let Some(hit) = self.tick_hit.get() {
             return hit;
@@ -4053,6 +4074,10 @@ impl Game<'_> {
                     players.extend(centers);
                 }
             }
+            for bot in host.fake_chunk_loaders(&host.hub.config.dimension, rule) {
+                any_player = true;
+                players.push(bot.at);
+            }
         }
         if let Some(p) = &self.player
             && !self.acting_view_only()
@@ -4816,9 +4841,13 @@ impl Game<'_> {
                     state,
                     kind: "shrieker_respond",
                 } => self.shrieker_block_event(pos, state),
-                LevelEvent::BlockEntityEvent { pos, a, b, .. } => {
-                    self.block_entity_event([pos.x, pos.y, pos.z], a, b)
-                }
+                LevelEvent::BlockEntityEvent {
+                    pos,
+                    a,
+                    b,
+                    run_local: true,
+                    ..
+                } => self.block_entity_event([pos.x, pos.y, pos.z], a, b),
                 // NoteBlock.triggerEvent: a NOTE particle above, coloured by
                 // the note (`note / 24.0` in the x speed).
                 LevelEvent::BlockEvent {
@@ -4876,6 +4905,9 @@ impl Game<'_> {
                 } => self.push_entities_up(pos, state),
                 LevelEvent::GrowTree { .. }
                 | LevelEvent::PlaceFeature { .. }
+                | LevelEvent::BlockEntityEvent {
+                    run_local: false, ..
+                }
                 | LevelEvent::BlockEvent { .. } => {}
             }
             if let (Some(len), Some(capture)) = (shared, self.audio.capture.as_mut()) {
@@ -5659,7 +5691,7 @@ impl Game<'_> {
         if !self.is_logical_server() {
             // Screen and other shared-host hooks can only stage payloads; publish them now.
             self.flush_shared_payloads();
-            self.tick_client_lead()?;
+            horizon_client::spans::time("ct_lead", || self.tick_client_lead())?;
             if self.remote.is_some() {
                 return self.with_residency_tick(Self::tick_remote);
             }
@@ -6176,14 +6208,18 @@ impl Game<'_> {
         }
         laps.lap("eg_fire_stands");
         self.joined_geometry(camera, alpha, fire_view, &mut out, additive);
+        let extras = horizon_client::spans::guard("eg_mob_extras");
         self.hide_canceled_flames(item_flames, &mut out);
         self.mark_entity(out.len(), "minecraft:entity_flame");
         self.mob_flame_geometry(camera, alpha, fire_yaw, fire_view, &mut out);
         self.mark_entity(out.len(), "minecraft:leash_knot");
         self.leash_geometry(camera, alpha, &mut out);
+        drop(extras);
         self.mark_entity(out.len(), "minecraft:player");
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
-        self.players_after_geometry(camera, alpha, &mut out);
+        horizon_client::spans::time("eg_player_hooks", || {
+            self.players_after_geometry(camera, alpha, &mut out);
+        });
         self.block_item_display_geometry(camera, alpha, &mut out);
         self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");
@@ -6744,8 +6780,10 @@ impl Game<'_> {
         // passenger links once for the whole pick.
         let camera_root = self.camera_root_vehicle();
         let parents = self.vehicle_parents(camera_root);
+        // Only the mob a mod aimed the crosshair at, if it did.
+        let range = self.crosshair_mobs();
         pick_entity::pick_mob_within(
-            &self.mobs,
+            self.mobs.get(range.clone())?,
             eye,
             dir,
             reach,
@@ -6753,6 +6791,7 @@ impl Game<'_> {
             camera_root,
             &|id| parents.get(&id).copied(),
         )
+        .map(|(i, distance, at)| (range.start + i, distance, at))
     }
     /// `Player.isSweepAttack` with the player's speed as it is, then
     /// `native_sweep_attack`, on either side: whether the hit on `target` sweeps.
@@ -6972,6 +7011,8 @@ impl Game<'_> {
         self.border = self.load_border(dim);
         self.set_mode_id(level.mode());
         self.previous_mode = level.previous_game_mode.map(game_mode::mode_from_id);
+        let mut level = level;
+        level.drop_undecodable_items(&self.items().component_registry);
         let mut inventory = self.load_saved_inventory(&level);
         if self.creative && level.inventory.is_empty() && level.position.is_none() {
             for (i, name) in [
@@ -7003,8 +7044,19 @@ impl Game<'_> {
         self.world = world;
         self.inventory = inventory;
         self.save = self.with_profession_save_snapshot(save);
-        if let Some(tables) = self.save.tables.get() {
+        // Without the command export there are no tables yet: a world of its own makes them here,
+        // so that its chunks have the registry from the first read.
+        let tables =
+            if self.options.execution_role.is_client() {
+                self.save.tables.get()
+            } else {
+                Some(self.save.tables.get_or_init(|| {
+                    Arc::new(horizon_client::save::SaveTables::new(&self.pack.assets))
+                }))
+            };
+        if let Some(tables) = tables {
             tables.install_component_item_tags(&self.ui.registries.item_tags);
+            tables.install_saved_item_registry(self.items().component_registry.clone());
         }
         // MinecraftServer.prepareLevels: the saved tickets come back.
         self.tickets = if self.options.execution_role.is_client() {
@@ -7152,6 +7204,7 @@ impl Game<'_> {
         horizon_threads::release_everywhere();
     }
     fn finish_close_world(&mut self) -> Result<()> {
+        self.drawn_swing = Default::default();
         self.ambience.clear(&mut self.audio);
         // updateLevelInEngines(null): every sound stops; the music manager
         // lets go of its track.
@@ -7272,7 +7325,7 @@ impl Game<'_> {
     /// Voxel traversal that also stops at fluid source blocks (bucket pick).
     fn pick_fluid(&self) -> Option<Hit> {
         use horizon_core::geometry::{Vec3, traverse_blocks};
-        let (origin, dir) = self.aim()?;
+        let (origin, dir) = self.view_aim()?;
         let reach = self.reach();
         let end: [f64; 3] = std::array::from_fn(|i| origin[i] + dir[i] * reach);
         let [start, end] = [origin, end].map(|p| Vec3::new(p[0], p[1], p[2]));
@@ -9578,6 +9631,8 @@ impl Game<'_> {
         self.apply_requested_camera_type();
         let vanilla = self.camera_view(camera_alpha as f32);
         let mod_camera = !self.shows_panorama();
+        // Asked for again each frame, in `camera_pose` or `camera_roll`.
+        self.hand_follows_camera.set(false);
         let view = vanilla.map(|view| {
             if mod_camera {
                 self.native_camera_pose_now(camera_alpha as f32, view)
@@ -9585,7 +9640,13 @@ impl Game<'_> {
                 view
             }
         });
-        let sequence_roll = self.sequence_frame_roll.take();
+        let sequence = self.sequence_frame_roll.take();
+        // A sequence's `camera_roll` was asked ahead of this frame: what it asked of the
+        // hand still holds.
+        if matches!(sequence, Some((_, true))) {
+            self.hand_follows_camera.set(true);
+        }
+        let sequence_roll = sequence.map(|(roll, _)| roll);
         self.posed_roll = if mod_camera && view.is_some() {
             self.control_camera
                 .and_then(|camera| camera.roll)
@@ -9835,6 +9896,7 @@ impl Game<'_> {
         // or not Horizon opens its menu for them. An open screen does not hide it:
         // vanilla checks the HUD and the game mode, not the screen.
         let adventure = self.mode == horizon_client::command::args::GameMode::Adventure;
+        self.ask_crosshair();
         let spectator_hit = if self.spectator() { self.pick() } else { None };
         let can_build = self.may_build()
             || adventure
@@ -10710,6 +10772,21 @@ impl Game<'_> {
         mut event: WindowEvent,
         origin: input_trace::InputOrigin,
     ) {
+        // What is typed, clicked or scrolled in the open chat shows on the next frame. Plain mouse
+        // movement waits for the next rebuild: a 1000 Hz mouse would otherwise rebuild every frame.
+        if self.screen == Screen::Chat
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::ModifiersChanged(_)
+                    | WindowEvent::Ime(_)
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::Touch(_)
+            )
+        {
+            self.hud_throttle.invalidate();
+        }
         let pressed = match &event {
             WindowEvent::KeyboardInput { event, .. } => {
                 event.state == ElementState::Pressed && !event.repeat
@@ -13057,6 +13134,7 @@ impl<'a> Game<'a> {
             state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
+            drawn_swing: Default::default(),
             swings_started: 0,
             swings_asked: 0,
             host_swings_sent: 0,
@@ -13146,6 +13224,8 @@ impl<'a> Game<'a> {
             native_camera_frame: None,
             local_player_skin_override: None,
             posed_rotation: None,
+            hand_follows_camera: Default::default(),
+            view_first_person: true,
             posed_roll: 0.0,
             sequence_frame_roll: None,
             sequence_frame_asks: None,
@@ -13243,6 +13323,7 @@ impl<'a> Game<'a> {
             trial_spawner_tick_positions: Vec::new(),
             loop_states: Default::default(),
             creative_screen: prepared.creative_screen,
+            creative_narration: Default::default(),
             creative_features: Arc::default(),
             creative_ignore_text: false,
             control: None,
@@ -13390,6 +13471,7 @@ impl<'a> Game<'a> {
             mod_hotbar_click: false,
             entity_reach_override: std::cell::Cell::new(None),
             client_targeting: Default::default(),
+            crosshair_answer: Default::default(),
             guest_use: None,
             use_failed: false,
             block_use_original: Vec::new(),
