@@ -17,6 +17,18 @@ fn drop_long_properties(entries: &mut [horizon_protocol::packets::play::PlayerIn
 }
 
 impl Game<'_> {
+    fn forget_remote_holder(&mut self, id: i32) {
+        self.forget_remote_entity_construction(id);
+        if let Some(r) = self.remote.as_mut() {
+            if let Some(uuid) = r.level_players.remove(&id) {
+                r.attachments.remove(&Holder::Player(uuid));
+            }
+            r.level_player_names.remove(&id);
+            r.level_player_textures.remove(&id);
+            r.attachments.remove(&Holder::Entity(id as u32));
+        }
+    }
+
     pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
         self.observe_client_packet(&packet);
         if let Some(r) = self.remote.as_mut() {
@@ -590,6 +602,16 @@ impl Game<'_> {
                     return Ok(());
                 }
                 self.audio.remove_sound_entity(p.id as u32);
+                // Retire the old holder before overwriting its player mapping. Repeating
+                // the same spawn packet does not start another entity lifetime.
+                if self
+                    .remote
+                    .as_ref()
+                    .and_then(|r| r.entities.get(&p.id))
+                    .is_some_and(|old| old.uuid != p.uuid || old.kind != kind)
+                {
+                    self.forget_remote_holder(p.id);
+                }
                 let rotation =
                     [p.yaw, p.pitch, p.head_yaw].map(horizon_protocol::buf::unpack_degrees);
                 if let Some(r) = self.remote.as_mut() {
@@ -686,15 +708,7 @@ impl Game<'_> {
                 for &id in &p.ids {
                     // ClientLevel.removeEntity: ClientDebugSubscriber.dropEntity.
                     self.debug_subscriber.drop_entity(id);
-                    self.forget_remote_entity_construction(id);
-                    if let Some(r) = self.remote.as_mut() {
-                        if let Some(uuid) = r.level_players.remove(&id) {
-                            r.attachments.remove(&Holder::Player(uuid));
-                        }
-                        r.level_player_names.remove(&id);
-                        r.level_player_textures.remove(&id);
-                        r.attachments.remove(&Holder::Entity(id as u32));
-                    }
+                    self.forget_remote_holder(id);
                 }
                 self.remove_entities(&p.ids);
             }
