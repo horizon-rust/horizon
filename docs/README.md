@@ -58,8 +58,6 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Horizon APIs](api/README.md): every surface other programs build on (mods, shaders, agent control, servers, the launcher, launch, content, data formats), each with its guide, generated reference, stability and changelog, and the [stability and versioning policy](api/stability.md).
 - [The modding book](modding/src/introduction.md): content mods (data), WebAssembly mods and native mods (Rust), how to make, install and publish them ([entry page](mods.md)). [Native mods](modding/src/how-to/native-mods.md): how the launcher builds them ([contract & SDK notes](native-mods.md)). [Hook counterparts](https://github.com/horizon-rust/horizon/tree/main/crates/horizon-mod-vocab/src/hooks): the NeoForge and Fabric catalog conventions.
 - [Writing the modding book](modding-book.md): Diátaxis structure, preprocessors, prose rules and wasm fixture checks for contributors to `docs/modding/`.
-- [Block pick results](native-block-clone-item.md): how `BlockPart::clone_item_stack` handles creative/middle-click pick results across local and guest paths.
-- [Exact-build native dylib probe](native-dylib-probe.md): developer probe checking exact-build dynamic linking against a prebuilt SDK.
 - [Shader packs](shaders.md): Horizon's own WGSL shader packs, how to make and check one (`horizon-shader`).
 - [Upgrading a 26.2 data pack](datapack-upgrade.md): `horizon-port-pack upgrade-datapack` rewrites a 26.2 worldgen pack in 26.3's formats, and how the rewrite is checked against vanilla.
 - [Modpacks](modpacks.md): porting whole packs (ATM10 and smaller): import, inventory, carry-over, an agent per mod with a harness against the Java original, coverage, and how "10x" is measured.
@@ -96,10 +94,10 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Shared state dump](shared-state-dump.md): per-tick JSONL both vanilla (test agent) and Horizon (state-digest build) write, the diff between them, and scripted sessions run on both servers.
 - [RNG tape](rng-tape.md): vanilla random draws recorded per source per tick, replayed into Horizon to separate RNG drift from logic divergence.
 - [Port ledger](port-ledger.md): `tools/port_ledger.py`, every vanilla method next to the Rust functions that port it, both ways, with the gaps where a port isn't wired like vanilla.
-- [Paper event parity](paper-parity.md): local trace comparisons, scenarios and tolerances against Paper 26.3.
+- [Paper event parity](paper-parity.md): local trace comparisons, scenarios and tolerances against Paper 26.4.1.
 - [Paper and Bukkit porting ledger](paper-ledger.md): mapping of Paper/Bukkit plugin services to Horizon native-mod routes and limits.
 - [CI runners](ci-runners.md): which jobs run on GitHub's runners and which on ours (the CI VPS, playhorizon, the Mac mini), the `SELF_HOSTED_CI` switch, and where a fork's pull request may run.
-- Area notes: [block behaviours and ticking](parity/blocks.md), [section meshing](parity/meshing.md), [redstone machines tick by tick](parity/redstone-diff.md), [the same seed in vanilla and Horizon](parity/world-compare.md).
+- Area notes: [section meshing](parity/meshing.md), [redstone machines tick by tick](parity/redstone-diff.md), [the same seed in vanilla and Horizon](parity/world-compare.md).
 - [Version ports](version-ports.md): how a new Minecraft release is detected, diffed against the pinned one and ported, and what stays manual.
 - [Reading vanilla](parity-workflow.md#reading-vanilla): the local decompiled sources and bytecode queries the harnesses build on.
 
