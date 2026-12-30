@@ -235,7 +235,8 @@ fn run(
         }
         let resources = super::resources_at(&super::version_dir(tag));
         let say = |line: &str| log(line.to_string());
-        super::prepare::before_prepare(&resources, &say)?;
+        let id = getrandom::u64().map_err(|e| e.to_string())?;
+        super::prepare::before_prepare(&resources, id, &say)?;
         if output.is_some() {
             super::sounds(tag, &minecraft, log, stop);
         } else {
@@ -251,7 +252,7 @@ fn run(
         }
         let status = execute(cmd, output, stop)?;
         if status.success() {
-            super::prepare::after_prepare(&resources, &say)?;
+            super::prepare::after_prepare(&resources, id, &say)?;
         }
         Ok(status)
     }

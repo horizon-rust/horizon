@@ -2146,7 +2146,9 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
                     eprintln!("{tag}: the data file of {other} was not shared: {e}");
                 }
             }
-            let _ = fs::remove_dir_all(&to);
+            // A repair may have removed its manifest. Never delete its lock,
+            // marker or output. A nonempty directory also blocks the rename.
+            let _ = fs::remove_dir(&to);
             fs::rename(&partial, &to).map(|_| true)
         });
         match copied {
@@ -9436,6 +9438,11 @@ pub fn {f}("
         let swapping = version_lock_in(&versions, "v2026.10.13", true).unwrap();
         assert_eq!(reuse_prepared(&versions, "v2026.10.13.1"), None);
         drop(swapping);
+        let repairing = resources_at(&versions.join("v2026.10.13.1")).join(prepare::PREPARING);
+        fs::create_dir_all(repairing.parent().unwrap()).unwrap();
+        fs::write(&repairing, b"").unwrap();
+        assert_eq!(reuse_prepared(&versions, "v2026.10.13.1"), None);
+        fs::remove_file(repairing).unwrap();
         assert_eq!(
             reuse_prepared(&versions, "v2026.10.13.1"),
             Some("v2026.10.13".into())

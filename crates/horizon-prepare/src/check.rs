@@ -41,27 +41,43 @@ fn discard_data_file(resources: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn begin(resources: &Path) -> Result<(), String> {
+fn begin(resources: &Path, owner: &[u8]) -> Result<(), String> {
+    use std::io::Write;
     discard_data_file(resources)?;
     let path = resources.join(PREPARING);
-    match std::fs::File::create_new(&path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+    remove(&path)?;
+    std::fs::File::create_new(&path)
+        .and_then(|mut file| file.write_all(owner))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Bracket an external preparer, which can predate invalidation. The launcher
+/// gives each invocation a fresh id so a delayed exit cannot finish another job.
+pub fn before_prepare(resources: &Path, id: u64, log: crate::Log) -> Result<(), String> {
+    let _lock = crate::hold_lock(resources, log)?;
+    begin(resources, &id.to_le_bytes())
+}
+
+pub fn after_prepare(resources: &Path, id: u64, log: crate::Log) -> Result<(), String> {
+    let _lock = crate::hold_lock(resources, log)?;
+    let marker = resources.join(PREPARING);
+    match std::fs::read(&marker) {
+        Ok(owner) if owner == id.to_le_bytes() => {}
+        // A current preparer already finished, or another preparation took over.
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", marker.display())),
     }
-}
-
-/// Bracket the launcher's external preparer, which can predate invalidation.
-/// An older game can also have written its own snapshot during preparation.
-pub fn before_prepare(resources: &Path, log: crate::Log) -> Result<(), String> {
-    let _lock = crate::hold_lock(resources, log)?;
-    begin(resources)
-}
-
-pub fn after_prepare(resources: &Path, log: crate::Log) -> Result<(), String> {
-    let _lock = crate::hold_lock(resources, log)?;
+    // Only legacy preparers leave our marker. Their games can still publish
+    // a snapshot started before the repair, even after this function returns.
+    // Give those readers different manifest bytes in the same atomic rename
+    // that clears the marker. Current preparations keep their exact manifest.
     discard_data_file(resources)?;
-    remove(&resources.join(PREPARING))
+    let path = resources.join("horizon-resources.json");
+    let mut manifest = read_json(&path)?;
+    manifest.insert("launcher_preparation", Value::Str(id.to_string()));
+    write_json(&marker, &manifest)?;
+    std::fs::rename(&marker, &path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub(crate) fn write_stamp(resources: &Path) -> Result<(), String> {
@@ -76,7 +92,7 @@ pub(crate) fn write_stamp(resources: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn remove_stamp(resources: &Path) -> Result<(), String> {
-    begin(resources)?;
+    begin(resources, &[])?;
     remove(&resources.join(STAMP))
 }
 
@@ -302,10 +318,17 @@ mod tests {
         assert!(prepared_files::write(&root).is_err());
         drop(held);
         prepared_files::write(&root).unwrap();
-        before_prepare(&root, &|_| {}).unwrap();
+        let cache = root.join(prepared_files::FILE_NAME);
+        let late = fs::read(&cache).unwrap();
+        before_prepare(&root, 1, &|_| {}).unwrap();
         assert!(!prepared_files::usable(&root));
         assert!(prepared_files::write(&root).is_err());
-        after_prepare(&root, &|_| {}).unwrap();
+        before_prepare(&root, 2, &|_| {}).unwrap();
+        after_prepare(&root, 1, &|_| {}).unwrap();
+        assert!(prepared_files::write(&root).is_err());
+        after_prepare(&root, 2, &|_| {}).unwrap();
+        fs::write(cache, late).unwrap();
+        assert!(!prepared_files::usable(&root));
         prepared_files::write(&root).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
