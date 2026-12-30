@@ -2000,6 +2000,7 @@ impl StageKind {
                 | StageKind::BeforeWorld
         );
         self.prelude_rays(
+            false,
             tracing,
             rays,
             false,
@@ -2050,6 +2051,7 @@ impl StageKind {
     /// and this stage names one of `STEP_NAMES`, so it gets `trace_step` and its names.
     fn prelude_rays(
         self,
+        vertex: bool,
         tracing: Tracing,
         rays: bool,
         kept: bool,
@@ -2095,19 +2097,23 @@ impl StageKind {
             out += &crate::kept::reasons_wgsl();
         }
         let terrain = self.terrain();
-        out += &crate::inputs::declared(
-            self.input(),
-            entity_material,
-            light_source,
-            lit,
-            shaded && terrain,
-        );
+        if self == StageKind::Vertex {
+            out += &crate::inputs::vertex_input(shaded, vertex);
+        } else {
+            out += &crate::inputs::declared(
+                self.input(),
+                entity_material,
+                light_source,
+                lit,
+                shaded && terrain,
+            );
+        }
         if matches!(self, StageKind::Material | StageKind::Entity) {
             out += &SURFACE.wgsl();
         }
         if self == StageKind::Material {
             // The vertex stage's file joins the material's module (`compose`).
-            out += &crate::inputs::shaded(&VERTEX_INPUT, shaded);
+            out += &crate::inputs::vertex_input(shaded, vertex);
             out += &DISPLACEMENT_INPUT.wgsl();
         }
         for r in self.resources() {
@@ -2640,7 +2646,7 @@ pub fn entry<'a>(
 }
 
 /// Advance over whitespace and WGSL comments, including nested block comments.
-fn skip_trivia(text: &str, mut at: usize) -> usize {
+pub(crate) fn skip_trivia(text: &str, mut at: usize) -> usize {
     while at < text.len() {
         let rest = text[at..].trim_start();
         at = text.len() - rest.len();
@@ -2670,22 +2676,36 @@ fn skip_trivia(text: &str, mut at: usize) -> usize {
 /// The names in WGSL `text` outside its comments (block comments nest), each with its byte
 /// offset, in order.
 pub(crate) fn identifiers(text: &str) -> Vec<(usize, &str)> {
-    let bytes = text.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    scan_identifiers(text, true)
+}
+
+/// Omit field selections and swizzles when renaming module declarations.
+pub(crate) fn scan_identifiers(text: &str, include_members: bool) -> Vec<(usize, &str)> {
+    let mut member = false;
     let mut names = Vec::new();
     let mut at = 0;
-    while at < bytes.len() {
+    while at < text.len() {
         at = skip_trivia(text, at);
-        if at == bytes.len() {
+        let mut chars = text[at..].char_indices();
+        let Some((_, first)) = chars.next() else {
             break;
-        }
-        if word(bytes[at]) {
-            let end = at + bytes[at..].iter().take_while(|b| word(**b)).count();
-            names.push((at, &text[at..end]));
+        };
+        // Match Naga's WGSL word boundaries. Consume digit-led runs as a unit
+        // so a numeric suffix like the f in 1f cannot be renamed as a helper.
+        let ident = first == '_' || unicode_ident::is_xid_start(first);
+        if ident || first.is_ascii_digit() {
+            let end = chars
+                .find(|&(_, c)| !unicode_ident::is_xid_continue(c))
+                .map_or(text.len(), |(offset, _)| at + offset);
+            if ident && (!member || include_members) {
+                names.push((at, &text[at..end]));
+            }
+            member = false;
             at = end;
         } else {
             // A character of any width: `at` stays on a boundary.
-            at += text[at..].chars().next().map_or(1, char::len_utf8);
+            member = first == '.';
+            at += first.len_utf8();
         }
     }
     names
@@ -2994,8 +3014,10 @@ pub(crate) fn compose_traced(
             ],
         ),
         held_item: files_name(pack, &["held_item"]),
+        held_light: files_name(pack, &["held_light"]),
         selection: files_name(pack, &["selected_block", "selected_block_material"]),
         biome_key: !pack.manifest.biomes.is_empty(),
+        camera_references: files_name(pack, &["camera_minus_eye", "cloud_height"]),
         float_atomics: (m.kept.resources.iter()).any(crate::kept::Resource::is_float_atomic),
     };
     let lit = names_lit_tint(pack);
@@ -3016,6 +3038,7 @@ pub(crate) fn compose_traced(
             step,
         );
     let mut prelude = kind.prelude_rays(
+        m.vertex.is_some(),
         tracing,
         rays,
         kept,
@@ -3105,7 +3128,13 @@ pub(crate) fn compose_traced(
         let material = entity_material_entries(&lit, entity_material.then_some(", 0u"));
         light_source_entries(&material, stub)
     };
-    if kind == StageKind::Material && m.displacement.is_some() {
+    if kind == StageKind::Vertex && m.vertex.is_some() {
+        // The checker packs the pass into a spare flag. The renderer specializes it.
+        let vertex = kind
+            .entries()
+            .replace(SHADED_TINT_ARGUMENT, "@shaded_tint@, (flags & 8u) != 0u");
+        push("<entries>", &entries(&vertex));
+    } else if kind == StageKind::Material && m.displacement.is_some() {
         push(
             "<entries>",
             &(entries(kind.entries()) + DISPLACEMENT_ENTRIES),
