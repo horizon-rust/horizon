@@ -37,6 +37,10 @@ mod test_cwd_isolation {
         );
     }
 }
+pub use horizon_client_debug::{
+    debug_chart, debug_entries, debug_keys, debug_layout, debug_overlay, debug_subscriber,
+    debug_widgets,
+};
 pub use horizon_client_perf::{client_perf, perf_net, perf_overlay, profiler_chart, server_perf};
 pub use horizon_client_render::android_gamepad;
 pub use horizon_client_render::{
@@ -88,13 +92,6 @@ pub mod cushion;
 pub mod data_cmd;
 pub mod data_maps_net;
 pub mod datapack_net;
-pub mod debug_chart;
-pub mod debug_entries;
-pub mod debug_keys;
-pub mod debug_layout;
-pub mod debug_overlay;
-pub mod debug_subscriber;
-pub mod debug_widgets;
 pub mod debugworld;
 pub mod desktop;
 pub mod dialog;

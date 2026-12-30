@@ -3100,7 +3100,11 @@ impl Game<'_> {
         // before this tick moves anyone.
         let entities = std::mem::take(&mut host.states);
         // What the guests' moves collide with, as last tick left it.
-        self.guest_entity_collisions(&mut host.hub.entity_colliders, &mut host.hub.solids.ids);
+        self.guest_entity_collisions(
+            &mut host.hub.entity_colliders,
+            &mut host.hub.solids.ids,
+            &mut host.hub.solids.mod_roots,
+        );
         let spawn = self.world_spawn_position();
         // The hub is out of the game while it reads the connections: a panic puts it back.
         let events = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3541,7 +3545,8 @@ impl Game<'_> {
             // What the guests' moves collide with (a paused tick drains here).
             let mut colliders = std::mem::take(&mut host.hub.entity_colliders);
             let mut collider_ids = std::mem::take(&mut host.hub.solids.ids);
-            self.guest_entity_collisions(&mut colliders, &mut collider_ids);
+            let mut mod_roots = std::mem::take(&mut host.hub.solids.mod_roots);
+            self.guest_entity_collisions(&mut colliders, &mut collider_ids, &mut mod_roots);
             let spawn = self.world_spawn_position();
             // Pull shared cross-region hides before `tick_level`'s `sync_tab_lists`, so local
             // viewers' `sees_hidden` sets are refreshed before player-list packets go out.
@@ -3553,6 +3558,7 @@ impl Game<'_> {
                 };
                 host.hub.entity_colliders = colliders;
                 host.hub.solids.ids = collider_ids;
+                host.hub.solids.mod_roots = mod_roots;
                 let mut ctx = TickCtx {
                     sea_level: self.end.locator().map_or(63, |terrain| terrain.sea_level()),
                     world: &mut self.world,
@@ -7215,8 +7221,8 @@ pub(crate) mod world_spawn_sync_tests {
 
 #[cfg(test)]
 mod mob_pickup_sync_tests {
-    use super::super::pickups::{Collector, Taken};
     use super::*;
+    use crate::game::native_entity_refs::tests::with_client_game;
     use horizon_client::lan::Out;
     use std::sync::mpsc;
 
@@ -7246,9 +7252,8 @@ mod mob_pickup_sync_tests {
             .collect()
     }
 
-    /// `ItemEntity.playerTouch` broadcasts the take whoever collects it; the
-    /// window is a client too, so a mob's pickup has to reach it or the item
-    /// just vanishes (#12493).
+    /// The window is a guest too. A piglin taking one ingot must leave the
+    /// rest of the same drop visible there (#12493, #31799).
     #[test]
     #[ignore = "daily"]
     fn a_mob_pickup_reaches_guests_as_a_take() {
@@ -7256,7 +7261,7 @@ mod mob_pickup_sync_tests {
         let mut game = super::super::game_tests::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
-        assert!(game.run_command("summon piglin 8.5 80 8.5 {NoAI:1b,PersistenceRequired:1b}"));
+        assert!(game.run_command("summon piglin 8.5 80 8.5 {CanPickUpLoot:1b}"));
         let mob = game.mobs[0].id;
         game.spawn_item(
             ItemStack::new("minecraft:gold_ingot", 3),
@@ -7266,13 +7271,25 @@ mod mob_pickup_sync_tests {
         );
         let item = game.dropped[0].clone();
         let rx = guest_at(&mut game, [8.5, 80.0, 8.5]);
-        game.add_pickup(Taken::Item(Box::new(item.clone())), Collector::Mob(mob));
-        let sent = takes(&rx);
-        assert!(
-            sent.iter()
-                .any(|p| p.item == item.id as i32 && p.player == mob as i32 && p.amount == 3),
-            "the take: {sent:?}"
+        game.creatures.ticked.insert(mob);
+        game.piglin_pickups();
+        let mut sent = takes(&rx);
+        assert_eq!(sent.len(), 1, "the take: {sent:?}");
+        let take = sent.pop().unwrap();
+        assert_eq!(
+            (take.item, take.player, take.amount),
+            (item.id as i32, mob as i32, 1)
         );
+        assert_eq!(game.dropped[0].stack.count, 2);
+        drop(game);
+
+        with_client_game(|client| {
+            let id = item.id;
+            client.dropped.push(item);
+            client.handle_packet(C::TakeItemEntity(take)).unwrap();
+            let rest = client.dropped.iter().find(|d| d.id == id).unwrap();
+            assert_eq!(rest.stack.count, 2);
+        });
     }
 }
 
