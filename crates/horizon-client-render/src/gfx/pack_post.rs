@@ -21,6 +21,7 @@ use glam::{DMat4, DVec3};
 use horizon_shaders::{BUFFERS, Format, Group, Kind, Post, SHADOW_COLORS};
 use smallvec::SmallVec;
 
+use super::mod_pipelines::DepthConvention;
 use super::native_pack::checked;
 use super::pack_draw::DrawUniforms;
 use super::pack_entities::{PROGRAMS, PackEntities};
@@ -1918,11 +1919,15 @@ impl Resources<'_> {
     }
 }
 
-/// A second pipeline [`build_pass`] makes of a program, beside its own.
+/// Fixed-state overrides or additional pipelines [`build_pass`] makes for this draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExtraPipeline {
     None,
-    ThroughWalls,
+    /// Each registration supplies its own state even if two slots link the same GLSL.
+    Mod {
+        through_walls: bool,
+        bias: Option<wgpu::DepthBiasState>,
+    },
     /// `Pass::water_mask`.
     WaterMask,
     /// `Pass::no_depth_write`.
@@ -2752,6 +2757,15 @@ fn build_pass(
     .then(|| horizon_shaders::build_depth_prepass(&program.vertex, &fragment))
     .flatten()
     .filter(|built| built.stats.worth_prepass());
+    let (through_walls, bias) = match extra {
+        ExtraPipeline::Mod {
+            through_walls,
+            bias,
+        } => (through_walls, bias),
+        _ => (false, None),
+    };
+    // Damage and block text both pull toward the camera in the pack's GL depth.
+    let offset = DepthConvention::Pack.bias((-1.0, -10));
     let created = checked(device, || {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&p.name),
@@ -2793,21 +2807,15 @@ fn build_pass(
             depth_stencil: geometry.map(|g| wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: Some(g.depth_write),
-                depth_compare: Some(if extra == ExtraPipeline::ThroughWalls {
+                depth_compare: Some(if through_walls {
                     wgpu::CompareFunction::Always
                 } else {
                     wgpu::CompareFunction::LessEqual
                 }),
                 stencil: Default::default(),
-                bias: if p.name == "gbuffers_damagedblock" {
-                    wgpu::DepthBiasState {
-                        constant: -10,
-                        slope_scale: -1.0,
-                        clamp: 0.0,
-                    }
-                } else {
-                    Default::default()
-                },
+                bias: bias
+                    .or_else(|| (p.name == "gbuffers_damagedblock").then_some(offset))
+                    .unwrap_or_default(),
             }),
             targets: targets.to_vec(),
         };
@@ -2895,14 +2903,10 @@ fn build_pass(
             pack.render_pipeline(
                 device,
                 RenderJob {
-                    depth_stencil: job.depth_stencil.clone().map(|d| wgpu::DepthStencilState {
-                        bias: wgpu::DepthBiasState {
-                            constant: -10,
-                            slope_scale: -1.0,
-                            clamp: 0.0,
-                        },
-                        ..d
-                    }),
+                    depth_stencil: job
+                        .depth_stencil
+                        .clone()
+                        .map(|d| wgpu::DepthStencilState { bias: offset, ..d }),
                     ..job.clone()
                 },
             )
@@ -4025,10 +4029,9 @@ impl PackPost {
             {
                 continue;
             }
-            extra_next.set(if mp.through_walls {
-                ExtraPipeline::ThroughWalls
-            } else {
-                ExtraPipeline::None
+            extra_next.set(ExtraPipeline::Mod {
+                through_walls: mp.through_walls,
+                bias: mp.depth_bias.map(|bias| DepthConvention::Pack.bias(bias)),
             });
             let aux_depth = mp.depth_target_id.as_deref().map(&mut ensure_aux_depth);
             let geom = Geometry {
@@ -6378,29 +6381,32 @@ impl PackPost {
         !pass.group.shadow() && pass.group != Group::Final && sizes.any(|s| Some(s) != first)
     }
 
+    /// Includes split programs and fallbacks chosen when the pack was built.
+    pub(super) fn reads_terrain(&self) -> bool {
+        self.has_terrain() || self.has_water() || self.has_shadow()
+    }
+
     pub(super) fn with_attribute_ids(mut self, ids: impl FnOnce() -> Vec<i32>) -> Self {
-        if self.block_ids.is_none()
-            && (self.terrain.is_some()
-                || self.split_terrain()
-                || self.water.is_some()
-                || self.has_shadow())
-        {
+        if self.block_ids.is_none() && self.reads_terrain() {
             self.attribute_ids = Some(ids());
         }
         self
     }
 
-    /// Whether the pack draws terrain itself.
+    /// Whether the pack draws solid terrain in the main view.
     pub fn has_terrain(&self) -> bool {
         self.terrain.is_some() || self.split_terrain()
     }
 
+    /// Whether the pack draws solid terrain into the shadow map.
+    pub(super) fn has_solid_shadow(&self) -> bool {
+        self.shadow_targets.is_some()
+            && (self.shadow_terrain.is_some() || self.split_shadow_terrain())
+    }
+
     /// Whether the pack's shadow pass draws terrain.
     pub fn has_shadow(&self) -> bool {
-        self.shadow_targets.is_some()
-            && (self.shadow_terrain.is_some()
-                || self.split_shadow_terrain()
-                || self.shadow_water.is_some())
+        self.has_solid_shadow() || (self.shadow_targets.is_some() && self.shadow_water.is_some())
     }
 
     /// Whether the pack draws solid terrain into the shadow map with a program without a
@@ -6408,8 +6414,7 @@ impl PackPost {
     /// geometry stage reads the flat list's indices itself, and its draws stay in that list, as
     /// they do where no program draws them (`gfx::pack_shadow_indirect`).
     pub fn shadow_solid_flat(&self) -> bool {
-        self.shadow_targets.is_some()
-            && (self.shadow_terrain.is_some() || self.split_shadow_terrain())
+        self.has_solid_shadow()
             && self.shadow_terrain.as_ref().is_none_or(|p| p.geometry == 0)
             && self
                 .shadow_terrain_cutout
@@ -6527,7 +6532,11 @@ impl PackPost {
         }
     }
 
-    /// The accepted shadow-cache eligibility conditions, shared with frame initialization.
+    /// Fixed pack requirements, independent of this frame's entities and cache key.
+    pub(super) fn can_cache_shadows(&self) -> bool {
+        self.shadow_cache_eligible && self.images.is_empty() && self.shadow_targets.is_some()
+    }
+
     fn shadow_cache_hit(&self, key: &ShadowCacheKey) -> bool {
         // Entity vertices are interpolated each frame, so their shadows cannot be reused.
         let has_shadow_entities = self
@@ -6535,11 +6544,9 @@ impl PackPost {
             .as_ref()
             .is_some_and(|entities| entities.geometry.draws.iter().any(|draw| draw.shadow));
         // Custom images are cleared each frame before the shadow pass writes them.
-        self.shadow_cache_eligible
+        self.can_cache_shadows()
             && !has_shadow_entities
-            && self.images.is_empty()
             && self.shadow_cache.key.as_ref() == Some(key)
-            && self.shadow_targets.is_some()
     }
 
     /// The shadow pass (2.1, passes 2 and 3): the shadow buffers cleared, then the `shadowcomp`
@@ -6813,7 +6820,7 @@ impl PackPost {
 
     /// Runs the pack with optional mod world geometry (`WorldPrimitives` + `ModPipelines`)
     /// routed through pack targets and compiled `PackBinding` mod programs, and exports pack
-    /// depth back to `world_depth` for post-pack draws.
+    /// depth back to `world_depth` unless the renderer knows it is unused.
     pub fn run_with_mod_geometry(
         &mut self,
         gpu: (&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder),
@@ -7304,9 +7311,9 @@ impl PackPost {
         if !water_drawn {
             self.draw_translucent(device, queue, encoder, size, terrain, mod_primitives);
         }
-        // Export pack depthtex0 back into Horizon's reversed-Z world_depth so post-pack draws
-        // (AfterLevel, raw world_drawn mods) depth-test against pack-drawn geometry.
-        self.export_depth_to_world(device, encoder, world_depth);
+        if !mods.skip_depth_export {
+            self.export_depth_to_world(device, encoder, world_depth);
+        }
         let targets = self.targets.as_ref().expect("resized");
         // depthtex0 as the frame leaves it, for next frames' `centerDepthSmooth`.
         if let Some(center) = &mut self.center_depth {

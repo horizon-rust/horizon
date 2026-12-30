@@ -11,7 +11,7 @@ use selector_metadata::hurt_sound_for;
 mod attack_target;
 mod break_prediction;
 mod fall_sound;
-mod general;
+pub(super) mod general;
 mod interaction_actions;
 mod interaction_prediction;
 mod level_format;
@@ -456,12 +456,15 @@ fn interpolation_pace(version: horizon_protocol::adapter::ServerVersion) -> Pace
 /// `SteppedInterpolationHandler.doInterpolate`: `setPos` and finite `setRot`.
 fn place_interpolated(m: &mut Mob, at: PosRot) {
     m.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
-    let (y, p) = (
-        m.yaw + wrap_degrees(at.yaw - m.yaw),
-        (at.pitch % 360.0).clamp(-90.0, 90.0),
-    );
+    let y = m.yaw + wrap_degrees(at.yaw - m.yaw);
     m.yaw = if y.is_finite() { y } else { m.yaw };
-    m.head_pitch = if p.is_finite() { p } else { m.head_pitch };
+    m.head_pitch = interpolated_pitch(m.head_pitch, at.pitch);
+}
+
+/// `Entity.setXRot`: a pitch that is not finite leaves `current`.
+fn interpolated_pitch(current: f32, pitch: f32) -> f32 {
+    let pitch = (pitch % 360.0).clamp(-90.0, 90.0);
+    if pitch.is_finite() { pitch } else { current }
 }
 
 /// The packet a living entity's move came in.
@@ -643,7 +646,7 @@ pub(super) struct Remote {
     local_entity_silent: bool,
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
-    pub(super) camera: Option<i32>,
+    pub(super) camera: Option<super::remote_camera::ServerCamera>,
     /// The stack the player's use began with (`LivingEntity.useItem`).
     pub(super) use_item: Option<ItemStack>,
     pub(super) dimension: DimensionType,
@@ -736,6 +739,8 @@ pub(super) struct Remote {
     /// sequence its block updates only replace the remembered state; then the block
     /// takes it.
     predictions: HashMap<[i32; 3], Prediction>,
+    /// Meals waiting on the same acknowledgement as the predicted cake blocks.
+    cake_prediction: Option<CakePrediction>,
     /// The entities the level held when its `LocalPlayer` was added
     /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
     /// ticks in the order entities were added, so these tick before the
@@ -1115,7 +1120,7 @@ impl Game<'_> {
         self.hud_disconnected_body()
     }
     pub(super) fn send(&self, packet: S) {
-        self.send_body(packet)
+        self.send_body(packet);
     }
     pub(super) fn send_play(&self, packet: S) -> bool {
         self.send_play_body(packet)
@@ -1746,8 +1751,8 @@ impl Game<'_> {
     pub(super) fn remote_send_carried(&self) {
         self.remote_send_carried_body()
     }
-    fn remote_sweep_event(&mut self, target: &str, living: bool) {
-        self.remote_sweep_event_body(target, living)
+    fn remote_sweep_event(&mut self, target: &str, living: bool, sent: bool) {
+        self.remote_sweep_event_body(target, living, sent)
     }
     fn remote_attacked_object(&self, id: i32) -> Option<(String, bool)> {
         self.remote_attacked_object_body(id)
@@ -2875,6 +2880,13 @@ fn hold_server_fire(fire_ticks: i32, server_on_fire: bool) -> i32 {
     } else {
         fire_ticks
     }
+}
+
+/// The food before outstanding cake clicks and their expected states in click
+/// order at each position. The server may acknowledge several bites together.
+struct CakePrediction {
+    confirmed: horizon_world::food::FoodData,
+    bites: HashMap<[i32; 3], Vec<BlockStateId>>,
 }
 
 /// `BlockStatePredictionHandler.ServerVerifiedState`: the sequence of the action

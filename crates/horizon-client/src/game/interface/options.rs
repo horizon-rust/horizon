@@ -56,6 +56,33 @@ impl std::fmt::Display for FrameLimit {
 }
 
 #[cfg(feature = "horizon-extras")]
+#[path = "options/recommendation.rs"]
+mod recommendation;
+
+#[cfg(feature = "horizon-extras")]
+fn preset_suggestion(info: &wgpu::AdapterInfo) -> horizon_client::graphics_ui::PresetSuggestion {
+    use horizon_client::{graphics::Preset, graphics_ui::PresetSuggestion};
+    use horizon_threads::memory_budget::{self, Pressure};
+    use recommendation::Choice;
+
+    let memory = memory_budget::status();
+    let Some((choice, reason)) = recommendation::suggest(
+        info,
+        (memory.total_mb > 0).then_some(memory.total_mb),
+        memory.pressure != Pressure::Normal,
+    ) else {
+        return PresetSuggestion::Checking;
+    };
+    let preset = match choice {
+        Choice::Fastest => Preset::FullPerformance,
+        Choice::Fast => Preset::Performance,
+        Choice::Balanced => Preset::Balanced,
+        Choice::Quality => Preset::Quality,
+    };
+    PresetSuggestion::Ready(preset, reason)
+}
+
+#[cfg(feature = "horizon-extras")]
 mod frame_cap {
     #[derive(Clone, Copy)]
     pub(super) enum Source {
@@ -365,11 +392,24 @@ impl Game<'_> {
         if self.settings.running_pack.as_deref() != pack {
             self.settings.running_pack = pack.map(str::to_owned);
         }
+        self.ui
+            .options
+            .set_refused_shader_pack(self.native_shaders.refused_selection());
         self.ui.options.set_shader_pack_loading(
             self.renderer
                 .as_ref()
                 .is_some_and(|r| r.shader_pack_loading()),
         );
+        #[cfg(feature = "horizon-extras")]
+        if matches!(
+            self.ui.options.page(),
+            Page::Graphics | Page::GraphicsAdvanced | Page::GraphicsHdr
+        ) && let Some(renderer) = &self.renderer
+        {
+            self.ui
+                .options
+                .set_graphics_suggestion(preset_suggestion(&renderer.info));
+        }
         let output = self
             .renderer
             .as_ref()
@@ -580,6 +620,15 @@ impl Game<'_> {
     pub(super) fn handle_option_events(&mut self, events: Vec<Event>) -> Result<()> {
         for e in events {
             match e {
+                // A test uses the exact installed package set in its private home.
+                // Never hand off to an installer or a separate tuning process.
+                Event::InstallMod(_) | Event::DownloadPack(_) | Event::GraphicsBenchmark(_)
+                    if self.options.agent_session.is_some() =>
+                {
+                    log::warn!(
+                        "Horizon: installs, downloads and tuning are unavailable in an agent session"
+                    );
+                }
                 Event::ButtonClick => self.audio.play_button_click(),
                 Event::GraphicsBenchmark(action) => {
                     // The title remains interactive after resource loading hands it off to Game.
@@ -911,9 +960,21 @@ impl Game<'_> {
     }
     /// Fires `window_resize` once when the physical or GUI-scaled dimensions change.
     pub(super) fn notify_window_resize(&mut self) {
-        let Some(window) = &self.window else { return };
-        let now = self.resize_state_of(window.inner_size());
+        let size = if self.options.agent_rendered() {
+            let Some(renderer) = &self.renderer else {
+                return;
+            };
+            winit::dpi::PhysicalSize::new(renderer.config.width, renderer.config.height)
+        } else if let Some(window) = &self.window {
+            window.inner_size()
+        } else {
+            return;
+        };
+        let now = self.resize_state_of(size);
         if now.differs_from(&mut self.resize_state) {
+            if self.options.agent_rendered() {
+                self.ui_wait.clicked();
+            }
             if let Some(position) = self.cursor.physical {
                 // pad_follow_resize needs the old GUI point until the new layout is drawn.
                 // Its synthesized window position is no longer a valid drag origin.

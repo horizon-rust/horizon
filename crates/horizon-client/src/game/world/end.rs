@@ -102,6 +102,41 @@ enum Arriving {
 }
 
 impl GatewayJob {
+    /// The spot to load for this gateway, before issuing any chunk tickets.
+    pub(super) fn plan(
+        dim: Dim,
+        world: &horizon_client::world::World,
+        gateway: [i32; 3],
+    ) -> (Self, Vec3) {
+        let job = GatewayJob::for_gateway(
+            gateway,
+            world
+                .block_entities
+                .get(&(gateway[0], gateway[1], gateway[2])),
+        );
+        // `getPortalPosition` creates a missing exit in the End alone: outside
+        // it, a gateway without a saved exit has no destination.
+        let job = match job {
+            GatewayJob::Find { .. } if dim != Dim::End => GatewayJob::NoDestination,
+            job => job,
+        };
+        let destination = match job {
+            GatewayJob::Known { exit, .. } => Vec3::new(
+                f64::from(exit[0]) + 0.5,
+                f64::from(exit[1]),
+                f64::from(exit[2]) + 0.5,
+            ),
+            GatewayJob::Find { gateway, .. } => {
+                let d = glam::DVec2::new(f64::from(gateway[0]), f64::from(gateway[2]))
+                    .normalize_or_zero()
+                    * 1024.0;
+                Vec3::new(d.x, 75.0, d.y)
+            }
+            GatewayJob::NoDestination => Vec3::ZERO,
+        };
+        (job, destination)
+    }
+
     /// The source of a new exit must stay loaded until its block entity is updated.
     pub(super) fn source_chunk(self) -> Option<(i32, i32)> {
         match self {
@@ -1433,38 +1468,13 @@ impl Game<'_> {
     /// its exit, or the search for one, and the spot to load before either
     /// is resolved ([`Game::resolve_gateway`]).
     pub(super) fn gateway_job(&mut self, gateway: [i32; 3]) -> (GatewayJob, Vec3) {
-        let job = GatewayJob::for_gateway(
-            gateway,
-            self.world
-                .block_entities
-                .get(&(gateway[0], gateway[1], gateway[2])),
-        );
-        // `getPortalPosition` creates a missing exit in the End alone: outside
-        // it, a gateway without a saved exit has no destination.
-        let job = match job {
-            GatewayJob::Find { .. } if self.dim != Dim::End => GatewayJob::NoDestination,
-            job => job,
-        };
+        let (job, destination) = GatewayJob::plan(self.dim, &self.world, gateway);
         if let Some(c) = job.source_chunk()
             && !self.end.areas.contains(&c)
         {
             self.end.areas.push(c);
             self.streaming.extra.push((c, 1));
         }
-        let destination = match job {
-            GatewayJob::Known { exit, .. } => Vec3::new(
-                f64::from(exit[0]) + 0.5,
-                f64::from(exit[1]),
-                f64::from(exit[2]) + 0.5,
-            ),
-            GatewayJob::Find { gateway, .. } => {
-                let d = glam::DVec2::new(f64::from(gateway[0]), f64::from(gateway[2]))
-                    .normalize_or_zero()
-                    * 1024.0;
-                Vec3::new(d.x, 75.0, d.y)
-            }
-            GatewayJob::NoDestination => Vec3::ZERO,
-        };
         (job, destination)
     }
 
@@ -1749,6 +1759,7 @@ impl Game<'_> {
                 return;
             }
             self.mark_object_motion(out.len(), crystal.id);
+            let outline = self.drawn_outline(crystal.id, false, || "minecraft:end_crystal");
             if !self.mod_entity_pre(camera, out, || {
                 super::native_thing_draw::Thing::new(
                     crystal.id,
@@ -1759,6 +1770,7 @@ impl Game<'_> {
                 )
                 .turned(None, crystal.rotation)
                 .aged(crystal.time as f32)
+                .outlined(outline)
             }) {
                 return;
             }
@@ -1792,6 +1804,10 @@ impl Game<'_> {
                 v.layer |= u32::from(horizon_client::mesher::BRIGHT) << 16;
             }
             self.lit_entity(start..out.len());
+            // Before the beam, which has no outline.
+            if let Some(rgb) = outline {
+                self.mark_outline(&out[start..], rgb);
+            }
             if let Some(target) = crystal.beam {
                 // The beam from the target's centre up to the bobbing crystal.
                 let from = glam::DVec3::new(
@@ -1810,31 +1826,18 @@ impl Game<'_> {
     /// then an EyeOfEnder signalled towards it, carrying one of `stack`
     /// (`setItem`). Without a stronghold (other dimensions) nothing is thrown.
     fn throw_ender_eye(&mut self, stack: &ItemStack) {
-        let rings = self
-            .end
-            .locator
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|t| t.ring_positions("minecraft:strongholds"));
-        let (Some(rings), Some(p)) = (rings, self.player.as_ref()) else {
+        let Some(p) = self.player.as_ref() else {
             return;
         };
-        let block = [
-            p.position.x.floor(),
-            p.position.y.floor(),
-            p.position.z.floor(),
-        ];
         // ChunkGenerator.getNearestGeneratedStructure: the ring chunk closest to
         // its (8, 32, 8) block, located at the chunk's corner.
-        let Some(nearest) = rings.iter().min_by(|a, b| {
-            let d = |c: &horizon_core::position::ChunkPos| {
-                (f64::from(c.x * 16 + 8) - block[0]).powi(2)
-                    + (32.0 - block[1]).powi(2)
-                    + (f64::from(c.z * 16 + 8) - block[2]).powi(2)
-            };
-            d(a).total_cmp(&d(b))
-        }) else {
+        let block = [p.position.x.floor() as i32, p.position.z.floor() as i32];
+        let locator = self.end.locator.lock().unwrap();
+        let nearest = locator
+            .as_ref()
+            .and_then(|t| t.nearest_ring_position("minecraft:strongholds", block));
+        drop(locator);
+        let Some(nearest) = nearest else {
             return;
         };
         let target = glam::DVec3::new(f64::from(nearest.x * 16), 0.0, f64::from(nearest.z * 16));
@@ -2241,8 +2244,28 @@ impl Game<'_> {
         )
     }
 
-    /// `Entity.handlePortal` for the entities in an End gateway: they go
-    /// through to the gateway's exit, where they wait for its chunks.
+    /// Advance this item's gateway cooldown and travel just before its own
+    /// movement. An earlier hopper or merge can already have taken it.
+    pub(super) fn handle_item_gateway(&mut self, join: horizon_client::join_seq::JoinSeq) {
+        let Some(i) = self.dropped.locate(join) else {
+            return;
+        };
+        let item = &self.dropped[i];
+        let at = item.position;
+        let ticks = self.entity_ticking_area()(at.x.floor() as i32, at.z.floor() as i32);
+        self.advance_gateway_travellers([(item.id, true, ticks)], false);
+    }
+
+    /// Drive just the gateway phase in portal fixtures.
+    #[cfg(test)]
+    pub(super) fn handle_item_gateway_portals(&mut self) {
+        let joins: Vec<_> = self.dropped.iter().map(|item| item.join).collect();
+        for join in joins {
+            self.handle_item_gateway(join);
+        }
+    }
+
+    /// `Entity.handlePortal` for mobs and vehicles in an End gateway.
     pub(super) fn handle_end_gateway_portals(&mut self) {
         self.handle_end_gateway_portals_phase(false);
     }
@@ -2257,14 +2280,9 @@ impl Game<'_> {
         let ticking = self.entity_ticking_area();
         let ticks = |at: Vec3| ticking(at.x.floor() as i32, at.z.floor() as i32);
         let ids: Vec<(u32, bool, bool)> = self
-            .dropped
+            .mobs
             .iter()
-            .map(|e| (e.id, true, ticks(e.position)))
-            .chain(
-                self.mobs
-                    .iter()
-                    .map(|m| (m.id, self.mob_portal_eligible(m), ticks(m.position))),
-            )
+            .map(|m| (m.id, self.mob_portal_eligible(m), ticks(m.position)))
             .chain(
                 self.boats
                     .iter()
@@ -2285,12 +2303,22 @@ impl Game<'_> {
             .collect();
         let mut present: std::collections::HashSet<u32> =
             ids.iter().map(|(id, _, _)| *id).collect();
+        // Items advance their cooldown at their own ordered turn.
+        present.extend(self.dropped.iter().map(|item| item.id));
         // A pearl waiting for its exit keeps its portal cooldown.
         present.extend(self.end.arrivals.iter().map(|a| match &a.traveller {
             Arriving::Pearl(p) => p.id,
             Arriving::Live(id) => *id,
         }));
         self.end.gateways.retain(|id, _| present.contains(id));
+        self.advance_gateway_travellers(ids, after_move);
+    }
+
+    fn advance_gateway_travellers(
+        &mut self,
+        ids: impl IntoIterator<Item = (u32, bool, bool)>,
+        after_move: bool,
+    ) {
         let mut leaving: Vec<(u32, BlockPos)> = Vec::new();
         for (id, allowed, ticking) in ids {
             if !ticking {

@@ -963,7 +963,10 @@ impl Game<'_> {
             && let Some(features) = self.res.behaviours().live_features()
         {
             let registries = &mut self.ui.registries.by_registry;
-            for registry in ["minecraft:worldgen/feature", "minecraft:worldgen/placed_feature"] {
+            for registry in [
+                "minecraft:worldgen/feature",
+                "minecraft:worldgen/placed_feature",
+            ] {
                 if let Some(ids) = features.registry_ids(registry) {
                     registries.entry(registry.to_owned()).or_default().ids =
                         ids.iter().cloned().collect();
@@ -1511,25 +1514,33 @@ impl Game<'_> {
             focused,
         );
     }
+    /// Ctrl+A/C/V/X in the chat's input.
+    pub(super) fn chat_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+        self.hud_throttle.invalidate();
+        let m = Measure(&self.gui.atlas.font);
+        let c = chat_commands(&self.remote, &self.ui.registries);
+        if let Some(screen) = self.ui.chat_screen.as_mut() {
+            screen.shortcut(&m, &c, shortcut, &mut self.clipboard);
+        }
+    }
     /// Keys while the chat screen is open.
     pub(super) fn chat_key(&mut self, event: &KeyEvent) {
         if let Some(shortcut) = self.edit_shortcut(event) {
-            let m = Measure(&self.gui.atlas.font);
-            let c = chat_commands(&self.remote, &self.ui.registries);
-            if let Some(screen) = self.ui.chat_screen.as_mut() {
-                screen.shortcut(&m, &c, shortcut, &mut self.clipboard);
-            }
+            self.chat_shortcut(shortcut);
             return;
         }
         let PhysicalKey::Code(key) = event.physical_key else {
             return;
         };
-        self.chat_key_code(key, event.text.as_deref());
+        self.chat_key_code(key, Some(event));
     }
-    /// A key (and the text it typed) while the chat screen is open.
-    pub(super) fn chat_key_code(&mut self, key: KeyCode, typed_text: Option<&str>) {
+    /// A key that is no edit shortcut: from the window, or only a code (the
+    /// control socket, a controller's on-screen keyboard).
+    pub(super) fn chat_key_code(&mut self, key: KeyCode, event: Option<&KeyEvent>) {
+        self.hud_throttle.invalidate();
         // Tab shows the list with what mods add to the text so far.
         self.ask_chat_suggestions();
+        self.ask_command_suggestions();
         // The live modifiers, not `self.keys`: every ModifiersChanged runs
         // sync_toggle, which drops ShiftLeft and ControlLeft from `self.keys`
         // while a screen is open.
@@ -1580,7 +1591,7 @@ impl Game<'_> {
             }
             ChatAction::None => {
                 // charTyped: the text the key typed.
-                if let Some(text) = typed_text
+                if let Some(text) = event.and_then(|e| e.text.as_deref())
                     && self.types_text()
                 {
                     screen.type_text(&m, &c, text);
@@ -1627,6 +1638,41 @@ impl Game<'_> {
             screen.add_chat_suggestions(&input, cursor, suggestions);
         }
     }
+    /// `command_suggestions`: mods' completions for the command list a box
+    /// just completed (`ChatScreen::take_command_query`), in the chat or the
+    /// command block's. With no mod listening nothing is asked or copied.
+    pub(super) fn ask_command_suggestions(&mut self) {
+        if !mod_api::__private::listened(mod_api::HookId::CommandSuggestions) {
+            return;
+        }
+        if let Some(mut screen) = self.ui.chat_screen.take() {
+            self.ask_command_suggestions_of(&mut screen);
+            self.ui.chat_screen = Some(screen);
+        }
+        if let Some(mut block) = self.command_block_screen.take() {
+            self.ask_command_suggestions_of(&mut block.command);
+            self.command_block_screen = Some(block);
+        }
+    }
+    fn ask_command_suggestions_of(&mut self, screen: &mut ChatScreen) {
+        let Some(query) = screen.take_command_query() else {
+            return;
+        };
+        let mut completions = Vec::new();
+        self.native_command_suggestions(
+            &query.input,
+            query.start,
+            query.cursor,
+            &query.offered,
+            &mut completions,
+        );
+        if completions.is_empty() {
+            return;
+        }
+        let m = Measure(&self.gui.atlas.font);
+        let c = chat_commands(&self.remote, &self.ui.registries);
+        screen.add_command_suggestions(&m, &c, &query.input, query.cursor, completions);
+    }
     /// The server's completions for an `ask_server` request
     /// (ClientPacketListener.handleCommandSuggestions).
     pub(super) fn chat_server_suggestions(
@@ -1640,9 +1686,11 @@ impl Game<'_> {
         if let Some(screen) = self.ui.chat_screen.as_mut() {
             screen.server_suggestions(&m, &c, id, range, list);
         }
+        self.ask_command_suggestions();
     }
     /// Text typed into the chat box (control socket `chat`).
     pub(super) fn chat_type(&mut self, text: &str) {
+        self.hud_throttle.invalidate();
         let m = Measure(&self.gui.atlas.font);
         let c = chat_commands(&self.remote, &self.ui.registries);
         if let Some(screen) = self.ui.chat_screen.as_mut() {
@@ -2104,6 +2152,7 @@ impl Game<'_> {
         // A change no key was pressed after (a click, a paste, the chat opening
         // on a draft) reaches mods by the next frame.
         self.ask_chat_suggestions();
+        self.ask_command_suggestions();
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
         let chat = self.gui_layer("minecraft:chat", batch, |g, batch| g.draw_chat(batch));
         // The mod layers above the chat, under the screen's own widgets.
@@ -2719,6 +2768,9 @@ impl Game<'_> {
         &mut self,
         mut pending: horizon_client::gfx::PendingScreenshot,
     ) -> Option<std::result::Result<[u32; 2], String>> {
+        if self.options.agent_session.is_some() {
+            pending.no_replace = true;
+        }
         if !self.ui.screenshot_messages.contains(&pending.path) {
             if !pending.background {
                 return Some(pending.save().map_err(|e| e.to_string()));
@@ -3919,7 +3971,7 @@ mod enchantment_snapshot_tests {
             .tags = tags.clone();
         let item_ids = game.ui.registries.ids("minecraft:item").to_vec();
         let effects = game.ui.registries.effects.clone();
-        game.sync_function_registries(&stack);
+        game.sync_function_registries();
         for phase in [0, 1] {
             if phase == 1 {
                 game.build_registries();
@@ -3958,7 +4010,7 @@ mod enchantment_snapshot_tests {
                 .get("h024:audit")
                 .is_none()
         );
-        game.sync_function_registries(&stack);
+        game.sync_function_registries();
         assert!(
             !game
                 .ui

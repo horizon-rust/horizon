@@ -575,12 +575,8 @@ impl Game<'_> {
     /// modifiers. A map already there (commands, armor) is kept.
     fn init_sulfur_attribute_maps(&mut self) {
         for m in &mut self.mobs {
-            if m.species() == horizon_client::mobs::Species::SulfurCube
-                && m.extra.armor_attributes.is_none()
-                && let Some(mut map) = self.motion.attributes.create(&m.kind.id)
-            {
-                horizon_client::mobs::sulfur_cube::seed_saved_attributes(&mut map, m);
-                m.extra.armor_attributes = Some(Box::new(map));
+            if m.species() == horizon_client::mobs::Species::SulfurCube {
+                horizon_client::mobs::armor::ensure_map(m, &self.motion.attributes);
             }
         }
     }
@@ -1497,11 +1493,16 @@ impl Game<'_> {
             .filter(|k| self.world.chunks.get(k).is_some_and(|c| c.fresh && c.lit))
             .collect();
         for key in fresh {
+            let spawn = (self.world.chunks.get(&key)).is_some_and(|c| !c.no_original_mobs);
             self.world.chunks.mutate_chunk(key, |c| {
                 Arc::make_mut(c).fresh = false;
             });
             self.world.chunks.remove_fresh(&key);
-            self.spawn_generation_creatures(key.0, key.1);
+            // A stand-in's saved chunk had its own, which are stored beside it: more would join
+            // them on every visit.
+            if spawn && !self.is_stand_in(key) {
+                self.spawn_generation_creatures(key.0, key.1);
+            }
         }
     }
     /// Advance every mob one tick, then apply their events.
@@ -1936,6 +1937,9 @@ impl Game<'_> {
     ) -> Result<()> {
         self.drain_entity_inside();
         laps.lap("creature_events");
+        // Carts held behind an earlier mob tick after it and before the
+        // ordered entities that joined after them.
+        self.tick_deferred_carts()?;
         self.ordered_before(super::ordered_tick::Batch::Projectiles)?;
         let late_cut = self.ordered.late_stand_cut();
         self.tick_projectiles_until(horizon_client::join_seq::JoinSeq::UNJOINED, late_cut, true)?;
@@ -4488,7 +4492,8 @@ impl Game<'_> {
                     mob,
                     distance,
                     modifier,
-                } => self.fall_to_passengers(mob, distance, modifier),
+                    source,
+                } => self.fall_to_passengers(mob, distance, modifier, source),
                 MobEvent::ShedScute { mob, at, pitch } => {
                     // The mob already checked `shouldDropLoot` (a baby, `mob_drops`).
                     // Armadillo.customServerAiStep: like an egg, the sound and
@@ -5721,6 +5726,10 @@ impl Game<'_> {
                 }
                 at = projectiles[i].position;
             }
+            #[cfg(feature = "state-digest")]
+            if answer.is_none() {
+                self.trace_dispatch(&projectiles[i], false);
+            }
             horizon_threads::work::set_chunk(
                 horizon_core::jmath::floor_i32(at.x) >> 4,
                 horizon_core::jmath::floor_i32(at.z) >> 4,
@@ -5770,9 +5779,11 @@ impl Game<'_> {
                 projectiles.update(i, |p| {
                     if vanish
                         && matches!(p.kind, ProjectileKind::EnderPearl)
-                        && p.owner == Some(Who::Player)
-                        && p.guest
-                            .map_or(cache.host_dead, |c| cache.dead_guests.contains(&c))
+                        && (p.owner == Some(Who::Player)
+                            && p.guest
+                                .map_or(cache.host_dead, |c| cache.dead_guests.contains(&c))
+                            || p.owner_uuid
+                                .is_some_and(|u| cache.dead_guest_uuids.contains(&u)))
                     {
                         keep_flags[i] = false;
                         return;
@@ -6273,11 +6284,17 @@ impl Game<'_> {
                     ..
                 }
             );
-            // A pearl that loaded before its thrower joined this game is theirs now: it takes them.
+            // A pearl that loaded before its thrower joined this game, or on a connection they have left since, is
+            // theirs: it takes them.
             if let Some(conn) = self.pearl_thrower_here(&p) {
                 (p.owner, p.guest) = (Some(Who::Player), Some(conn));
+            } else if p.kind == ProjectileKind::EnderPearl
+                && p.owner_uuid.is_some()
+                && p.guest.take().is_some()
+            {
+                p.owner = None;
             }
-            // A pearl with no connection to go by whose thrower another region holds takes them too.
+            // One whose thrower another region holds takes them too.
             let far_owner = (p.guest.is_none()
                 && p.kind == horizon_client::projectiles::ProjectileKind::EnderPearl)
                 .then(|| self.far_pearl_owner_by_uuid(&p))
@@ -8667,8 +8684,8 @@ impl Game<'_> {
             .get(&item)
             .is_some_and(|i| i.max_damage > 0);
         // Wolf/Cat.mobInteract: an owner's #wolf_collar_dyes /
-        // #cat_collar_dyes item only ever dyes the collar; one of the colour
-        // the collar already has (or with no dye component) does nothing.
+        // #cat_collar_dyes item dyes the collar; one of the colour the collar
+        // already has (or with no dye component) makes the pet sit or stand.
         let wolf_collar_dye = world_items!(self)
             .item_tags
             .get("minecraft:wolf_collar_dyes")
@@ -8727,6 +8744,8 @@ impl Game<'_> {
         // Its `getSoundSource()`, read now: a love-mode hook may remove the mob.
         let mob_source = m.sound_source();
         let mut handled = true;
+        // The answer is `SUCCESS.withoutItem()`.
+        let mut without_item = false;
         let mut ignited_creeper = false;
         let mut clear_wolf_target = false;
         let mut drops: Vec<(String, u32)> = Vec::new();
@@ -8737,9 +8756,8 @@ impl Game<'_> {
         let mut wool = false;
         // A cat collar-dye item of the collar's own colour (or with no dye
         // component) skips the heal branch below (vanilla's `else if`) but
-        // still falls through to sitting; the wolf dye branch instead passes
-        // to `super.mobInteract` past heal (which vanilla checks first),
-        // armour and sit. A different colour dyes instead on both.
+        // still falls through to sitting; the wolf's skips armour and repair
+        // (heal comes first) and sits too. A different colour dyes on both.
         let collar_dye_blocked = cat_collar_dye
             && m.extra.tame
             && m.extra.owner == Some(acting)
@@ -8917,11 +8935,9 @@ impl Game<'_> {
             // grows a baby with the food; only when it did not does the owner
             // make the pet sit or stand.
             Species::Wolf
-                if m.extra.tame
-                    && m.extra.owner == Some(acting)
-                    && !wolf_collar_dye
-                    && !(is_food && takes_food(m)) =>
+                if m.extra.tame && m.extra.owner == Some(acting) && !(is_food && takes_food(m)) =>
             {
+                without_item = true;
                 m.extra.sitting = !m.extra.sitting;
                 // The goal's stop normally clears the pose, but a goal that
                 // never started (a loaded pose) has no stop to run.
@@ -9296,7 +9312,12 @@ impl Game<'_> {
             });
         }
         // For PlayerInteractTrigger below: a mod's drops hook may take the mob away before it.
-        let target = (!fed_mob_left && held.is_some()).then(|| self.mob_entity(&self.mobs[index]));
+        let used = if without_item {
+            Some(ItemStack::new("minecraft:air", 0))
+        } else {
+            held.clone()
+        };
+        let target = (!fed_mob_left && used.is_some()).then(|| self.mob_entity(&self.mobs[index]));
         // Turtle.ageBoundaryReached: food that finishes a baby's growth.
         if baby_turtle && !self.mobs[index].is_baby() {
             self.handle_mob_events(vec![MobEvent::GiftLoot {
@@ -9435,7 +9456,7 @@ impl Game<'_> {
             }
         }
         // PlayerInteractTrigger: the item used on the mob, once the interaction took.
-        if let (Some(stack), Some(target)) = (&held, &target) {
+        if let (Some(stack), Some(target)) = (&used, &target) {
             self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, target);
         }
         Ok(true)
@@ -9962,13 +9983,9 @@ impl Game<'_> {
             }
             Who::Mob(id) => {
                 let m = self.mobs.iter().find(|m| m.id == id)?;
-                Some(glam::DVec3::new(
-                    m.previous.x + (m.position.x - m.previous.x) * alpha,
-                    m.previous.y
-                        + (m.position.y - m.previous.y) * alpha
-                        + f64::from(m.height()) * 0.5,
-                    m.previous.z + (m.position.z - m.previous.z) * alpha,
-                ))
+                let mut target = m.presentation_pose().feet(alpha as f32);
+                target.y += f64::from(m.height()) * 0.5;
+                Some(target)
             }
         }
     }
@@ -10201,7 +10218,11 @@ impl Game<'_> {
         };
         // An ordinary scene's bodies are posed ahead on the frame pool.
         let mut ahead = (skinning && !mob_packs.has_cem() && mod_api::__private::mods().is_empty())
-            .then(|| self.pose_mob_bodies(&view, &mob_packs))
+            .then(|| {
+                horizon_client::spans::time("eg_mob_pose", || {
+                    self.pose_mob_bodies(&view, &mob_packs)
+                })
+            })
             .flatten();
         move |mob, out| {
             let (visit, posed) = match ahead.as_mut().and_then(|ahead| ahead.take(mob.id)) {
@@ -10262,6 +10283,7 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let _appearance = self.mod_render_appearance(mob, false, alpha as f32);
             // The colour of its own model as a mod's `render_living_tint` gave it.
             let _tint = self.mod_render_tint(mob, false, alpha as f32);
             let _model_posed = self.mod_model_posed_scope(false);
@@ -10614,12 +10636,9 @@ impl Game<'_> {
                 && let Some(target) = self.beam_target(mob.ai.target, alpha)
                 && let Some(uv) = lookup("entity/guardian/guardian_beam")
             {
-                let a = alpha;
-                let eye = glam::DVec3::new(
-                    mob.previous.x + (mob.position.x - mob.previous.x) * a,
-                    mob.previous.y + (mob.position.y - mob.previous.y) * a + mob.eye_height(),
-                    mob.previous.z + (mob.position.z - mob.previous.z) * a,
-                ) - camera;
+                let mut eye = mob.presentation_pose().feet(alpha as f32);
+                eye.y += mob.eye_height();
+                let eye = eye - camera;
                 self.mark_motion(out.len(), 0);
                 self.mark_entity(out.len(), "minecraft:guardian_beam");
                 horizon_client::mobs::guardian::beam_geometry(
@@ -12016,7 +12035,7 @@ mod tests {
             damage_hooks: &horizon_client::health::DamageHooks::NONE,
             block_registries: Some(&game.ui.registries),
         }
-        .cause_mount_fall(10.0, 1.0)
+        .cause_mount_fall(10.0, 1.0, horizon_world::block_landing::LandingDamage::Fall)
         .unwrap();
         assert!(
             damaged,
