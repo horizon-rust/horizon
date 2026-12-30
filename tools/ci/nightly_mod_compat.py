@@ -36,13 +36,19 @@ VERSION = re.compile(r"nightly-\d{4}-\d{2}-\d{2}-[0-9a-f]{7}")
 GAME = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
 BUILD = re.compile(r"(?m)^(native-[0-9a-f]{7}-[0-9a-f]{12}) built and selected for its instance\.")
 COMPILER_FAILURE = re.compile(
-    r"\berror(?:\[(?P<code>E\d{4})\]:|: linking with [^\n]+ failed\b)"
-    r"|(?m:^error: [^\n]+\n[ \t]*--> [^\n]+\.rs:\d+:\d+\s*$)"
+    r"\berror(?:\[(?P<code>E\d{4})\]:|(?P<link>: linking with [^\n]+ failed\b))"
+    r"|(?m:^error: (?!linking with )[^\n]+\n[ \t]*--> [^\n]+\.rs:\d+:\d+\s*$)"
 )
 # Keep in step with the launcher's native_mods/culprit.rs. These describe
 # compiler/toolchain libraries, even when rustc points to a source line.
 TOOLCHAIN_ERRORS = {"E0460", "E0461", "E0462", "E0463", "E0464", "E0514", "E0786"}
-COMPUTER_ERRORS = ("internal compiler error", "LLVM ERROR", "No space left on device", "memory allocation of")
+COMPUTER_ERRORS = re.compile(
+    r"internal compiler error|LLVM ERROR|No space left on device|memory allocation of|out of memory"
+    r"|cannot allocate memory|SIGKILL|signal[: ]+9\b|\bkilled\b|cannot find -l|unable to find library"
+    r"|library not found for -l|cannot open shared object file|linker .+ not found", re.IGNORECASE,
+)
+LINK_FAILURE = re.compile(r"undefined (?:reference to|symbol:)|duplicate symbol:|multiple definition of")
+STOPPED = re.compile(r"(?m)^\[([a-z0-9_, ]+)\] stopped the build: ")
 NATIVE_PACKAGES = "horizon-native-mods"
 PACKAGE_DIRS = (NATIVE_PACKAGES, "horizon-mods")
 
@@ -192,19 +198,25 @@ def exact_pin(package):
 
 
 def compiler_failure(diagnostic):
-    return next((match for match in COMPILER_FAILURE.finditer(diagnostic)
-                 if match.group("code") not in TOOLCHAIN_ERRORS), None)
+    for match in COMPILER_FAILURE.finditer(diagnostic):
+        if match.group("link") and not LINK_FAILURE.search(diagnostic, match.end()):
+            continue
+        if match.group("code") not in TOOLCHAIN_ERRORS:
+            return match
+    return None
+
+
+def machine_failure(diagnostic):
+    return COMPUTER_ERRORS.search(diagnostic) or any(f"error[{code}]" in diagnostic for code in TOOLCHAIN_ERRORS)
 
 
 def refusal_status(diagnostic):
-    """Only a concrete compiler or launcher fit diagnostic establishes a regression.
-
-    Other refusals may be downloads, an unsupported SDK or a broken toolchain.
-    Keep those visible without attributing them to the candidate's API.
-    """
-    if any(reason in diagnostic for reason in COMPUTER_ERRORS):
+    """Only a concrete compiler or launcher fit diagnostic establishes a regression."""
+    if machine_failure(diagnostic):
         return "unavailable"
-    if compiler_failure(diagnostic):
+    if compiler_failure(diagnostic) or any(reason in diagnostic for reason in (
+        "isn't compatible with", "Since then the game changed",
+    )):
         return "failed"
     if any(reason in diagnostic for reason in (
         "so it works on exactly that build",
@@ -212,10 +224,6 @@ def refusal_status(diagnostic):
         "doesn't say what it uses",
     )):
         return "exact"
-    if any(reason in diagnostic for reason in (
-        "isn't compatible with", "Since then the game changed",
-    )):
-        return "failed"
     return "unavailable"
 
 
@@ -233,21 +241,22 @@ def partial_compile_diagnostic(diagnostics, mod):
     return ""
 
 
-def build_detail(message, tail):
-    """Keep the original refusal even if the launcher retried without the mod."""
-    if not tail:
+def build_detail(message, tail, mod, *, partial=False):
+    """A successful retry may leave several different refusals in the same log."""
+    end = len(tail)
+    for stopped in reversed(list(STOPPED.finditer(tail))):
+        if mod in stopped[1].split(", "):
+            excerpt = tail[stopped.end():end].strip()
+            return f"{message[:500]}\n{excerpt}"[:DIAGNOSTIC_LIMIT]
+        end = stopped.start()
+    if partial or end != len(tail) or not tail:
         return message
-    stopped = tail.rfind("] stopped the build: ")
-    if stopped >= 0:
-        tail = tail[stopped + len("] stopped the build: "):]
-    elif "error:" in tail:
-        tail = tail[tail.index("error:"):]
-    else:
-        tail = tail[-2000:]
-    return f"{message[:500]}\n{tail}"[:DIAGNOSTIC_LIMIT]
+    # A failed command can have a Cargo error without a per-mod refusal.
+    excerpt = tail[tail.index("error:"):] if "error:" in tail else tail[-2000:]
+    return f"{message[:500]}\n{excerpt}"[:DIAGNOSTIC_LIMIT]
 
 
-def left_out_result(mod, rows, diagnostics=None):
+def left_out_result(mod, rows, diagnostics=None, build_log=None):
     """Attribute a package omitted because of a dependency to the terminal refusal."""
     entries = {entry["id"]: entry for entry in rows}
     if mod not in entries:
@@ -266,7 +275,7 @@ def left_out_result(mod, rows, diagnostics=None):
         entry = entries[needed]
     detail = str(entry.get("with") or entry.get("why") or "the launcher left this mod out")
     status = refusal_status(detail)
-    if status == "unavailable" and entry.get("why") in ("unfit", "newer"):
+    if status == "unavailable" and entry.get("why") in ("unfit", "newer") and not machine_failure(detail):
         status = "failed"
     # A successful partial build records the launcher's English refusal text
     # from fit::code_did_not_compile in place of the compiler diagnostic.
@@ -277,6 +286,8 @@ def left_out_result(mod, rows, diagnostics=None):
         status = "failed"
         if diagnostic := partial_compile_diagnostic(diagnostics, chain[-1]):
             detail = f"{detail}\n{diagnostic}"
+    if status == "unavailable" and build_log and build_log.is_file():
+        detail = build_detail(detail, text_tail(build_log, 128 << 10), chain[-1], partial=True)
     if len(chain) > 1:
         detail = f"Required dependency chain: {' -> '.join(chain)}\n{detail}"
     return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])
@@ -348,7 +359,7 @@ class Launcher:
             if compiler_error and status == "failed":
                 detail = evidence[compiler_error.start():]
             else:
-                detail = build_detail(diagnostic or f"native-build exited {code}", log_tail)
+                detail = build_detail(diagnostic or f"native-build exited {code}", log_tail, mod)
             return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])
         match = BUILD.search(diagnostic)
         if match is None:
@@ -356,10 +367,8 @@ class Launcher:
         result = read_json(self.home / "versions" / match[1] / "native-mods.json")
         if result.get("horizon") != nightly.commit:
             raise AuditError("native-build selected a different SDK")
-        if left := left_out_result(mod, result.get("left_out", []), build_log.parent / "compile-diagnostics"):
-            if left.status == "unavailable" and build_log.is_file():
-                tail = text_tail(build_log, 128 << 10)
-                return Result(mod, left.status, build_detail(left.diagnostic, tail))
+        if left := left_out_result(mod, result.get("left_out", []),
+                                   build_log.parent / "compile-diagnostics", build_log):
             return left
         if mod not in {entry["id"] for entry in result["mods"]}:
             raise AuditError("the selected native build did not account for the package")
@@ -623,6 +632,18 @@ def no_fit_result(launcher, mod, packages, baseline, candidate):
         return Result(mod, "no_fit", f"Candidate install inconclusive: {error}"[:DIAGNOSTIC_LIMIT])
 
 
+def collect(future, pending, rows):
+    mod, home = pending.pop(future)
+    try:
+        rows[mod] = future.result()
+    except Exception as error:
+        # A worker crash must not discard the rest of the catalog.
+        detail = f"Worker failed ({type(error).__name__}): {error}"
+        rows[mod] = Result(mod, "unavailable", detail[:DIAGNOSTIC_LIMIT])
+    finally:
+        shutil.rmtree(home, ignore_errors=True)  # The enclosing temporary directory retries on exit.
+
+
 def evaluate(launcher, worker, baseline, candidate, limit, deadline=float("inf"), jobs=1):
     baseline.stage(launcher.home)
     scratch = launcher.root / "game"
@@ -652,9 +673,7 @@ def evaluate(launcher, worker, baseline, candidate, limit, deadline=float("inf")
             if len(pending) == jobs:
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
-                    shutil.rmtree(pending.pop(future))
-                    row = future.result()
-                    rows[row.id] = row
+                    collect(future, pending, rows)
             if time.monotonic() >= deadline:
                 report["scope_note"] = "Time budget exhausted before the remaining installs."
                 break
@@ -666,15 +685,14 @@ def evaluate(launcher, worker, baseline, candidate, limit, deadline=float("inf")
                 elif (pin := exact_pin(package)) and pin != candidate.commit:
                     rows[mod] = Result(mod, "exact", "the package requires its declared build")
                 else:
-                    pending[pool.submit(compare, worker, home, mod, baseline, candidate)] = home
+                    pending[pool.submit(compare, worker, home, mod, baseline, candidate)] = (mod, home)
                     continue
             except PROJECT_ERRORS as error:
                 rows[mod] = Result(mod, "unavailable", f"Baseline install: {error}"[:DIAGNOSTIC_LIMIT])
             if home.exists():
                 shutil.rmtree(home)
-        for future in pending:
-            row = future.result()
-            rows[row.id] = row
+        for future in list(pending):
+            collect(future, pending, rows)
     report["results"] = [asdict(rows[mod]) for mod in projects if mod in rows]
     return report
 

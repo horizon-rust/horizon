@@ -95,7 +95,7 @@ class FakeLauncher:
         if nightly == AFTER:
             assert mod != "existing", "baseline failures cannot regress"
             if mod == "regression":
-                linker_error = "error: linking with `cc` failed: exit status: 1"
+                linker_error = "error: linking with `cc` failed: exit status: 1\nld: undefined reference to old_hook"
                 return audit.Result(mod, audit.refusal_status(linker_error), linker_error)
             if mod == "new":
                 return audit.Result(mod, "exact", "requires a specific game build")
@@ -170,10 +170,52 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         self.assertLess(len(summary.encode()), 1 << 20)
         self.assertTrue(all(row["id"] in summary for row in rows))
 
-    def test_partial_build_reports_the_original_worker_refusal(self):
-        tail = "preparing\n[voice] stopped the build: missing provider libexample.so\n" + "retry succeeded\n" * 500
-        detail = audit.build_detail("The build log says why.", tail)
-        self.assertIn("missing provider libexample.so", detail)
+    def test_partial_build_reports_only_the_terminal_dependency_refusal(self):
+        message = "The build log says why."
+        rows = [{"id": "root", "why": "needs", "with": "voice"},
+                {"id": "voice", "why": "did-not-build", "with": message}]
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "build.log"
+            other = "[voice_extra] stopped the build: unrelated error"
+            log.write_text("[voice] stopped the build: missing provider libexample.so\n"
+                           + "retry succeeded\n" * 20 + other)
+            result = audit.left_out_result("root", rows, build_log=log)
+            self.assertIn("missing provider libexample.so", result.diagnostic)
+            self.assertNotIn("unrelated error", result.diagnostic)
+            log.write_text(other)
+            self.assertEqual(audit.left_out_result("root", rows, build_log=log),
+                             audit.left_out_result("root", rows))
+
+    def test_worker_exceptions_leave_a_complete_ordered_report(self):
+        class CrashingWorker(FakeLauncher):
+            def probe(self, home, nightly, mod):
+                if mod in ("regression", "good"):
+                    raise RecursionError("nested metadata")
+                return super().probe(home, nightly, mod)
+
+        with tempfile.TemporaryDirectory() as root:
+            launcher = CrashingWorker(Path(root))
+            results = audit.evaluate(launcher, launcher, BEFORE, AFTER, None, jobs=1)["results"]
+        self.assertEqual([(r["id"], r["status"]) for r in results], [
+            ("regression", "unavailable"), ("new", "exact"), ("timed_out", "unavailable"),
+            ("excluded", "exact"), ("existing", "baseline_failed"), ("gone", "unavailable"),
+            ("good", "unavailable"),
+        ])
+        self.assertIn("RecursionError", results[0]["diagnostic"])
+        self.assertIn("RecursionError", results[-1]["diagnostic"])
+
+    def test_linker_failures_need_symbol_evidence_and_machine_faults_take_priority(self):
+        link = "error: linking with `cc` failed: exit status: 1\n"
+        for reason in ("", "collect2: fatal error: ld terminated with signal 9 [Killed]",
+                       "ld: cannot find -lasound", "rust-lld: error: unable to find library -lasound"):
+            with self.subTest(reason=reason):
+                self.assertEqual(audit.refusal_status(link + reason), "unavailable")
+        self.assertEqual(audit.refusal_status(link + "ld: undefined symbol: old_hook"), "failed")
+        self.assertEqual(audit.refusal_status(link + "ld: undefined symbol: old_hook\nSIGKILL"), "unavailable")
+
+    def test_explicit_incompatibility_outweighs_an_exact_pin(self):
+        diagnostic = "It uses internals, so it works on exactly that build. Example isn't compatible with this game."
+        self.assertEqual(audit.refusal_status(diagnostic), "failed")
 
     def test_offline_seed_includes_sdk_replacements_and_their_dependencies(self):
         lock = f"""version = 4

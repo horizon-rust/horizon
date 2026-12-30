@@ -869,12 +869,13 @@ reports before proposing a release gate.
 
 ### Published native mod compatibility
 
-Before publication, a read-only job saves the previous Nightly's name and signed SDK index. After a live
-publish, a two-core Blacksmith job checks the signed releases list about every five minutes for up to an
+Before publication, a read-only job saves the previous Nightly's name and signed SDK index. After a successful
+live Nightly on main, the separate `nightly-mod-report.yml` workflow reads that run’s artifacts.
+A two-core Blacksmith job checks the signed releases list about every five minutes for up to an
 hour. The Nightly tag and the SDK tag for its full commit must both pin this run's `sdk.json`. Until then
 the launcher may be unable to check the mods. If the list never catches up, the summary says
 `skipped: not in the signed list yet` and the comparison job is skipped. Publication does not wait.
-The release train still waits for the workflow to finish. Dry runs and standalone smoke checks skip the wait.
+The release train can start another Nightly while the report runs. Failed builds and Nightly dry runs skip the report.
 
 The advisory job uses the original snapshot to compare the previous Nightly's SDK with the candidate's
 Linux x86-64 client SDK. It takes one snapshot of the launcher-verified registry. For each listed native mod it uses the
@@ -897,7 +898,7 @@ The report separates these cases, exact-build packages and baseline failures fro
 toolchain failures and timeouts. It processes native projects in descending order of registry downloads, with
 ties sorted by mod ID. Live runs install serially and compare up to eight projects concurrently in separate
 containers, refilling each slot as it opens. Candidate builds require a successful baseline build.
-The report keeps download order and has a two-hour comparison budget. A dry run samples
+The report keeps download order and has a two-hour comparison budget. A standalone smoke check samples
 five projects against the signed public SDK once each and requires at least one successful build.
 Mods that need to compile patches against the game's source also require that source to be pinned in the
 signed releases list. A candidate with no source pin can still be checked for fit, but an attempted patch
@@ -919,7 +920,7 @@ worker's 160-minute timeout includes setup and starts after the signed list is r
 
 Only the first attempt saves the baseline. When both SDKs have the same commit, the worker reuses the
 baseline result. While the original artifacts are available (three days), retry the compatibility
-job to reuse the snapshot. If the wait expired, retry **Wait for the signed Nightly and SDK** instead
+job in the published mod report to reuse the snapshot. If the wait expired, retry **Wait for the signed Nightly and SDK** instead
 so it checks the list again and starts the comparison when ready. Check the wait logs for verification
 errors first. During a role rotation the list can move to a newer epoch before the checkout includes
 its signed roles file. A retry of that checkout cannot verify the newer epoch. The comparison stays
