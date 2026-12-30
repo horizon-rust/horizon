@@ -119,6 +119,7 @@
     "horizon-ios": "platform",
     "horizon-android": "platform",
     "horizon-android-setup": "platform",
+    "horizon-gpui-android": "horizon",
     "horizon-mod-host": "platform",
     "horizon-telemetry": "horizon",
     "horizon-telemetry-server": "horizon",
