@@ -2551,9 +2551,11 @@ pub struct Renderer {
     frame_lost: bool,
     /// Window frames given up in a row (`frame_given_up`).
     given_up: u32,
-    /// Whether the last frame landed from the submit thread got a submission index,
-    /// until its errors have been checked.
-    landed_submission: Option<bool>,
+    /// The last frame went to the submit thread, and whether it was given up there is not
+    /// looked at yet.
+    handed_off: bool,
+    /// A frame returned a submission index from the submit thread, pending its error check.
+    hud_submission_landed: bool,
     /// That frame's atlas patches, uploaded again where the submit thread gave it up.
     handed_patches: Vec<crate::font::Patch>,
     /// The world border's vertices go up on the next frame that draws it, rebuilt or not.
@@ -6295,7 +6297,8 @@ impl Renderer {
             lightmap_key: None,
             frame_lost: false,
             given_up: 0,
-            landed_submission: None,
+            handed_off: false,
+            hud_submission_landed: false,
             handed_patches: Vec::new(),
             border_stale: false,
             sprite_minimum_size,
@@ -14568,6 +14571,7 @@ impl Renderer {
             {
                 Ok(()) => {
                     self.deferred = Some(offscreen || self.unpaced());
+                    self.handed_off = true;
                     self.handed_patches.clone_from(&frame.hud.patches);
                     // The frame's waits for the previous one on the submit thread.
                     self.last_wait += self.queue.take_waited();
