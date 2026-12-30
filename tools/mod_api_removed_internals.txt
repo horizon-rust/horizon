@@ -1113,3 +1113,5 @@ horizon_client::game::native_hooks::fishing_medium::NativeFishingMedium::loot_ta
 horizon_client::game::native_hooks::fishing_medium::NativeFishingMedium::lure_ticks  #31703
 horizon_client::game::native_hooks::fishing_medium::NativeFishingMedium::surface  #31703
 horizon_client::game::native_hooks::fishing_medium::super::Game<'_>::native_fishing_medium  #31703
+# Prepared instances are written directly to the upload buffer, without a CPU mirror.
+horizon_client_render::gfx::Renderer::prepared_uploaded  kind=field  #28779
