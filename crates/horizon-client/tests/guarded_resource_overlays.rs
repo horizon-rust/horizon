@@ -1,15 +1,15 @@
 //! Keep one game's content root live while a second game starts with RedirectionGuard.
-#![cfg(windows)]
 
-use horizon_client_lib::mod_content;
-use horizon_mod_package::enabled::EnabledMods;
-use std::{fs, path::Path, process::Command};
-use windows_sys::Win32::System::Threading::{
-    ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy,
-};
-
+#[cfg(windows)]
 #[test]
 fn guarded_resource_overlays() {
+    use horizon_client_lib::mod_content;
+    use horizon_mod_package::enabled::EnabledMods;
+    use std::{fs, path::Path, process::Command};
+    use windows_sys::Win32::System::Threading::{
+        ProcessRedirectionTrustPolicy, SetProcessMitigationPolicy,
+    };
+
     const FILE: &str = "assets/test/example";
     const PARENT_ROOT: &str = "HORIZON_TEST_PARENT_ROOT";
     let inventory = EnabledMods::new([("code_only".into(), mod_api::Side::Both)]);
