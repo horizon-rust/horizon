@@ -206,7 +206,7 @@ mod tests {
             ))
             .child(
                 crate::switch("sample-blocky-switch", true, &t)
-                    .a11y_name(tr("Keep versions updated")),
+                    .a11y_name(tr("Update registry mods automatically")),
             )
             .child(ui::icon_button(
                 "sample-add",
