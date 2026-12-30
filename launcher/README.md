@@ -187,6 +187,10 @@ The opening, then Play ([clip](docs/opening.webm)):
   (`horizon_launcher::shortcut`). **Remove shortcut** moves it to the trash; it is found by the
   instance id inside it, so a rename doesn't lose it. `horizon-launcher instance shortcut
   [instance] [--remove]`; `HORIZON_LAUNCHER_DESKTOP` points it at another folder.
+  For an existing Steam shortcut, clear `--steam-launcher` from its launch options to open the
+  launcher. To play an instance directly, replace `play --steam-instance=…` with
+  `play --instance "My Instance"`, using the actual instance name or ID in place of the old
+  encoded value.
 - **Accounts and quick switch**: the top bar's account chip opens a menu of the signed-in
   Microsoft accounts. Picking one plays as it from the next Play; that account must own the game
   ([Microsoft accounts](#microsoft-accounts)). There are no offline names: the project decided
