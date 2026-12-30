@@ -360,6 +360,7 @@ impl Game<'_> {
                 r.stepped.remove(&id);
                 r.glowing.remove(&id);
                 r.entity_uuids.insert(uuid, id);
+                r.entities_left = false;
                 r.entities.insert(
                     id,
                     Tracked {
@@ -428,11 +429,19 @@ mod tests {
         other: Option<ModEntry>,
         f: impl FnOnce() -> R,
     ) -> R {
+        let mut mods = vec![ModEntry::new("testmod", Box::new(DeclareTypes(path)))];
+        mods.extend(other);
+        with_mod_list(mods, f)
+    }
+
+    fn with_declared<R>(id: &'static str, hooks: Box<dyn Hooks>, f: impl FnOnce() -> R) -> R {
+        with_mod_list(vec![ModEntry::new(id, hooks)], f)
+    }
+
+    fn with_mod_list<R>(mods: Vec<ModEntry>, f: impl FnOnce() -> R) -> R {
         mod_platform::__private::initialize().expect("test registration requires mod API runtime");
         let _phase =
             mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::Registration);
-        let mut mods = vec![ModEntry::new("testmod", Box::new(DeclareTypes(path)))];
-        mods.extend(other);
         let mods: Mods = mods.into();
         mod_platform::testing::with_mods(mods, || {
             let schema = mod_api::__private::RuleSchema {
@@ -699,7 +708,8 @@ mod tests {
             assert!((pig.y - 2.2).abs() < 1e-6, "{pig:?}");
             // The player sits 0.6 below the vehicle's passenger point.
             game.riding = Some(7);
-            let player = game.tick_seat_riding(Default::default()).unwrap();
+            assert!(game.remote_ride(Default::default(), 0).unwrap());
+            let player = game.player.as_ref().unwrap().position;
             assert!((player.y - 1.6).abs() < 1e-6, "{player:?}");
         });
     }
@@ -759,6 +769,57 @@ mod tests {
                 next.uuid = 7;
                 send(game, next);
                 assert!(game.remote.as_ref().unwrap().general_entities.contains(8));
+            });
+        });
+    }
+
+    /// `client_entity_leave` hears a mod's general entity too, and one that came alone into a new
+    /// level leaves with that one.
+    #[test]
+    #[ignore = "daily"]
+    fn a_general_entity_alone_in_a_new_level_is_told_to_leave() {
+        use mod_api::{ClientEntityLeaveEvent, ClientEntityLeaveReason, ClientHost};
+        type Told = std::sync::Arc<std::sync::Mutex<Vec<(u32, String, bool)>>>;
+        struct Heard(DeclareTypes, Told);
+        #[mod_api::__subscriptions]
+        impl Hooks for Heard {
+            fn register(&self, r: &mut dyn Registrar, context: &RegistrationContext) {
+                self.0.register(r, context);
+            }
+            fn client_entity_leave(
+                &self,
+                host: &mut dyn ClientHost,
+                event: &mut ClientEntityLeaveEvent<'_>,
+            ) {
+                assert_eq!(event.reason, ClientEntityLeaveReason::LevelClosed);
+                let reads = event.entity.position(host) == Some(event.position);
+                let told = (event.entity.id(), event.kind.to_string(), reads);
+                self.1.lock().unwrap().push(told);
+            }
+        }
+        let told = Told::default();
+        let heard = Heard(DeclareTypes("widget"), told.clone());
+        with_declared("testmod", Box::new(heard), || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let (client, _server) = horizon_protocol::connection::Pipe::pair();
+                game.connect_local(client, "LeaveTest").unwrap();
+                // The declaration above holds the registration phase, which has no world to read.
+                let _world =
+                    mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+                game.remote.as_mut().unwrap().logged_in = true;
+                for id in [7, 8] {
+                    let row = spawn_msg(id, "testmod:widget", [0.0, 64.0, 0.0]);
+                    let spawn = Message::Spawn(row);
+                    game.remote_general_entity(&general_entity::encode(&spawn).unwrap());
+                    let rows = &mut game.remote.as_mut().unwrap().general_entities;
+                    rows.note_attachment_snapshot(id);
+                    // Asked at each step of a close, told once.
+                    game.tell_client_level_entities_leave();
+                    game.tell_client_level_entities_leave();
+                    let leaves = (id as u32, "testmod:widget".to_owned(), true);
+                    assert_eq!(std::mem::take(&mut *told.lock().unwrap()), [leaves]);
+                    game.drop_remote_entities(&[id]);
+                }
             });
         });
     }
@@ -855,21 +916,27 @@ mod tests {
                             .note_attachment_snapshot(id);
                     }
                 }
+                // Each walk seats 105 on 106, away from the east exit. Start
+                // each probe with the wall back in place, just like the player.
+                let walk_boxed = |game: &mut Game<'_>| {
+                    game.place_remote_general_rider(105, [4.5, 64.0, 5.5]);
+                    walk(game, Vec3::ZERO).x
+                };
                 // East is occupied only by an indirect passenger of this player.
                 game.remote_set_passengers(7, &[106]);
                 game.remote_set_passengers(106, &[105]);
-                assert_eq!(walk(game, Vec3::ZERO).x, at.x, "center not shown yet");
+                assert_eq!(walk_boxed(game), at.x, "center not shown yet");
                 game.remote
                     .as_mut()
                     .unwrap()
                     .general_entities
                     .note_attachment_snapshot(101);
-                assert_eq!(walk(game, Vec3::ZERO).x, 3.6);
+                assert_eq!(walk_boxed(game), 3.6, "indirect passenger");
                 game.riding = Some(999);
-                assert_eq!(walk(game, Vec3::ZERO).x, 3.6, "seat gone this tick");
+                assert_eq!(walk_boxed(game), 3.6, "seat gone this tick");
                 assert_eq!(game.riding, None);
                 game.remote_set_passengers(7, &[]);
-                assert_eq!(walk(game, Vec3::ZERO).x, at.x, "no free side");
+                assert_eq!(walk_boxed(game), at.x, "no free side");
                 game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![101] }))
                     .unwrap();
                 let end = walk(game, Vec3::new(0.0, 0.0, 0.8));

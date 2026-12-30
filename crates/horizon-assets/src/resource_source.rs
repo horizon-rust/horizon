@@ -100,6 +100,17 @@ enum ResourceStorage {
     Bytes(Arc<[u8]>),
 }
 impl Resource {
+    fn fingerprint(&self, archives: &mut HashMap<usize, u64>) -> Option<u64> {
+        match &self.0 {
+            ResourceStorage::File { source, name } => source.file_fingerprint(name, archives),
+            ResourceStorage::Bytes(bytes) => {
+                let mut hash = DefaultHasher::new();
+                bytes.hash(&mut hash);
+                Some(hash.finish())
+            }
+        }
+    }
+
     pub fn file(source: ResourceSource, name: String) -> Self {
         Self(ResourceStorage::File { source, name }, None)
     }
@@ -170,6 +181,32 @@ impl std::fmt::Debug for ResourceSource {
     }
 }
 
+/// The first pack that prevents leaf culling, in resource stack order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LeafCullingSupport {
+    Compatible,
+    Blocked {
+        pack: Arc<str>,
+        reason: LeafOverride,
+    },
+}
+
+impl LeafCullingSupport {
+    pub fn blocked(&self) -> bool {
+        matches!(self, Self::Blocked { .. })
+    }
+}
+
+/// What the pack changes, or why inspection failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LeafOverride {
+    Model,
+    Texture,
+    Filter,
+    ConnectedTextures,
+    Unreadable,
+}
+
 /// Prepared registry tables, resource reads and disposable loader caches have
 /// separate locations. Archive resources never acquire a filesystem pathname.
 #[derive(Clone, Debug)]
@@ -183,7 +220,7 @@ struct Root {
     data_changes: ResourceSource,
     block_source: Option<ResourceSource>,
     runtime_block_sprites: Vec<String>,
-    packs_override_leaves: bool,
+    leaf_culling: LeafCullingSupport,
 }
 impl ResourceRoot {
     pub fn directory(path: PathBuf) -> Self {
@@ -199,7 +236,7 @@ impl ResourceRoot {
             data_changes: ResourceSource::default(),
             block_source: None,
             runtime_block_sprites: Vec::new(),
-            packs_override_leaves: false,
+            leaf_culling: LeafCullingSupport::Compatible,
         }))
     }
     /// Passive server data is independent of the client's selected asset packs.
@@ -212,17 +249,16 @@ impl ResourceRoot {
             data_changes,
             block_source: self.0.block_source.clone(),
             runtime_block_sprites: self.0.runtime_block_sprites.clone(),
-            packs_override_leaves: self.0.packs_override_leaves,
+            leaf_culling: self.0.leaf_culling.clone(),
         }))
     }
     /// Record whether any active resource pack in this root prevents leaf culling.
-    pub fn with_packs_override_leaves(mut self, overrides: bool) -> Self {
-        Arc::make_mut(&mut self.0).packs_override_leaves = overrides;
+    pub fn with_leaf_culling(mut self, support: LeafCullingSupport) -> Self {
+        Arc::make_mut(&mut self.0).leaf_culling = support;
         self
     }
-    /// Whether any active resource pack in this root prevents leaf culling.
-    pub fn packs_override_leaves(&self) -> bool {
-        self.0.packs_override_leaves
+    pub fn leaf_culling(&self) -> &LeafCullingSupport {
+        &self.0.leaf_culling
     }
     /// Add generated client textures as the highest asset layer, keeping the
     /// prepared tables and passive server data on their original sources.
@@ -361,6 +397,18 @@ pub fn stays_inside(name: &str) -> bool {
 
 fn prefix_inside(prefix: &str) -> bool {
     prefix.is_empty() || stays_inside(prefix.trim_end_matches('/'))
+}
+
+fn matches_kind(name: &str, top: &str, kinds: &[&str]) -> bool {
+    name.strip_prefix(top)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, rest)| {
+            kinds.iter().any(|kind| {
+                rest.strip_prefix(kind)
+                    .is_some_and(|tail| tail.starts_with('/'))
+            })
+        })
 }
 
 fn valid_scope(top: &str, kinds: &[&str]) -> bool {
@@ -843,30 +891,41 @@ impl ResourceSource {
     /// File names from the layer root, in name order. A directory prefix ends
     /// with `/`; partial file-name prefixes are supported for archives too.
     pub fn list(&self, prefix: &str) -> Vec<String> {
+        self.list_matching(prefix, &|_| true)
+    }
+
+    /// Like [`Self::list`], but only collects names accepted by the predicate.
+    /// The predicate sees names relative to this source root.
+    pub fn list_matching(&self, prefix: &str, matches: &dyn Fn(&str) -> bool) -> Vec<String> {
         if !prefix_inside(prefix) {
             return Vec::new();
         }
         match self.0.as_ref() {
-            Storage::Directory(root, _) => directory::list(root, prefix),
+            Storage::Directory(root, _) => directory::list(root, prefix, matches),
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(archive) => archive
                 .names()
-                .filter(|name| name.starts_with(prefix) && stays_inside(name))
+                .filter(|name| name.starts_with(prefix) && stays_inside(name) && matches(name))
                 .map(str::to_owned)
                 .collect(),
             Storage::Prefix {
                 source,
                 prefix: base,
             } => source
-                .list(&format!("{base}{prefix}"))
+                .list_matching(&format!("{base}{prefix}"), &|name| {
+                    name.strip_prefix(base).is_some_and(matches)
+                })
                 .into_iter()
                 .filter_map(|name| name.strip_prefix(base).map(str::to_owned))
                 .collect(),
             Storage::Index { files, .. } => files
                 .range(prefix.to_owned()..)
-                .map_while(|(name, _)| name.starts_with(prefix).then(|| name.clone()))
+                .map(|(name, _)| name)
+                .take_while(|name| name.starts_with(prefix))
+                .filter(|name| matches(name))
+                .cloned()
                 .collect(),
-            Storage::Overlaid(stack) => merged(stack, |layer| layer.list(prefix)),
+            Storage::Overlaid(stack) => merged(stack, |layer| layer.list_matching(prefix, matches)),
         }
     }
     /// Namespace/kind listing. Folder layers visit only the requested kinds;
@@ -881,17 +940,7 @@ impl ResourceSource {
             _ => self
                 .list(&format!("{top}/"))
                 .into_iter()
-                .filter(|name| {
-                    name.strip_prefix(top)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .and_then(|rest| rest.split_once('/'))
-                        .is_some_and(|(_, rest)| {
-                            kinds.iter().any(|kind| {
-                                rest.strip_prefix(kind)
-                                    .is_some_and(|tail| tail.starts_with('/'))
-                            })
-                        })
-                })
+                .filter(|name| matches_kind(name, top, kinds))
                 .collect(),
         }
     }
@@ -909,6 +958,23 @@ impl ResourceSource {
         }
         let mut hash = DefaultHasher::new();
         let mut archives = HashMap::new();
+        // Resolved packs already hold the winning resources in name order.
+        // Borrow them in place, but verify their backing files on every load.
+        if let Storage::Index { files, .. } = self.0.as_ref()
+            && valid_scope(top, kinds)
+        {
+            let prefix = format!("{top}/");
+            for (name, resource) in files.range(prefix.clone()..) {
+                if !name.starts_with(&prefix) {
+                    break;
+                }
+                if matches_kind(name, top, kinds) {
+                    name.hash(&mut hash);
+                    resource.fingerprint(&mut archives)?.hash(&mut hash);
+                }
+            }
+            return Some(hash.finish());
+        }
         for name in self.list_under(top, kinds) {
             name.hash(&mut hash);
             self.file_fingerprint(&name, &mut archives)?.hash(&mut hash);
@@ -939,14 +1005,7 @@ impl ResourceSource {
             Storage::Prefix { source, prefix } => {
                 source.file_fingerprint(&format!("{prefix}{name}"), archives)
             }
-            Storage::Index { files, .. } => match &files.get(name)?.0 {
-                ResourceStorage::File { source, name } => source.file_fingerprint(name, archives),
-                ResourceStorage::Bytes(bytes) => {
-                    let mut hash = DefaultHasher::new();
-                    bytes.hash(&mut hash);
-                    Some(hash.finish())
-                }
-            },
+            Storage::Index { files, .. } => files.get(name)?.fingerprint(archives),
             Storage::Overlaid(_) => self.layer_of(name)?.file_fingerprint(name, archives),
         }
     }
@@ -1086,6 +1145,43 @@ mod tests {
             source.fingerprint_under("assets", &["textures"]),
             Some(first)
         );
+    }
+
+    #[test]
+    fn indexed_texture_fingerprint_uses_visible_names_and_live_backing_files() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("sheet.png");
+        let file = Resource::file(
+            ResourceSource::directory(fixture.0.clone()),
+            "sheet.png".into(),
+        );
+        let png = "assets/a/textures/block/tile.png";
+        let meta = "assets/z/textures/tile.png.mcmeta";
+        let source = ResourceSource::indexed(BTreeMap::from([
+            (meta.into(), Resource::bytes(vec![1, 2, 3])),
+            (
+                "assets/a/textures_extra/tile.png".into(),
+                Resource::bytes(vec![4]),
+            ),
+            (png.into(), file),
+            ("data/a/textures/other.png".into(), Resource::bytes(vec![5])),
+        ]));
+        let fingerprint = || source.fingerprint_under("assets", &["textures"]);
+        for contents in ["old", "new contents"] {
+            fs::write(&path, contents).unwrap();
+            let mut expected = DefaultHasher::new();
+            png.hash(&mut expected);
+            metadata_fingerprint(&fs::metadata(&path).unwrap())
+                .unwrap()
+                .hash(&mut expected);
+            meta.hash(&mut expected);
+            let mut bytes = DefaultHasher::new();
+            [1u8, 2, 3].as_slice().hash(&mut bytes);
+            bytes.finish().hash(&mut expected);
+            assert_eq!(fingerprint(), Some(expected.finish()));
+        }
+        fs::remove_file(path).unwrap();
+        assert_eq!(fingerprint(), None);
     }
 
     #[test]

@@ -69,7 +69,7 @@ pub fn greedy_meshing() -> bool {
 
 static DISTANT_MERGING: AtomicBool = AtomicBool::new(false);
 
-/// Whether Simple Distant Chunks is on, whose sections merge their faces.
+/// Whether Simplify Chunks Past or Simplify Lighting Past is on, whose sections merge their faces.
 pub fn set_distant_merging(on: bool) {
     DISTANT_MERGING.store(on, Ordering::Relaxed);
 }
@@ -660,7 +660,7 @@ pub struct SectionMesh {
     /// quads were merged.
     pub(crate) solid_greedy: Vec<[u8; 2]>,
     /// Merge this mesh's faces in `sort_solid` without the Greedy Meshing option: a distant
-    /// section of Simple Distant Chunks.
+    /// section of Simplify Chunks Past.
     pub(crate) merge: bool,
     /// VisGraph: bit `a * 6 + b` is set when faces `a` and `b` (Direction
     /// order) are connected through non-opaque blocks.
@@ -864,7 +864,7 @@ impl SectionMesh {
     pub(crate) fn sort_solid_for_frame(&mut self, raster_looks: bool) {
         self.solid_greedy.clear();
         if (self.merge || greedy_meshing()) && packed::packing() && packed::greedy_decodable() {
-            // A pack here leaves all terrain to Horizon. Block layer routing has
+            // A pack here leaves solid terrain to Horizon. Block layer routing has
             // already used the sources, and merged faces have no single owner.
             if narrow::sourcing() {
                 self.solid_sources.clear();
@@ -1786,7 +1786,7 @@ struct InfoKey(
     [u8; 6],
     [u32; 6],
 );
-/// Whether Simple Distant Chunks leaves the state out: grass, ferns, flowers, bushes, saplings,
+/// Whether Simplify Chunks Past leaves the state out: grass, ferns, flowers, bushes, saplings,
 /// mushrooms and nether plants, by vanilla class. Nothing with a block entity, light, fluid or
 /// full collision, and no crop, stem, cane, vine or tall flower.
 fn small_plant(s: &StateFacts, fluid: FluidState, tint_count: u8) -> bool {
@@ -2318,13 +2318,13 @@ impl MeshTables {
             mod_tints: mod_tint::ModTints::default(),
             section_geometry: mod_geometry::registered(),
             face_pickers: mod_sprites::FacePickers::new(
-                assets.registry,
+                &assets.registry,
                 &render.sprite_layers,
                 mod_sprites::registered(),
             ),
         };
         if let Some(registered) = mod_tint::registered() {
-            tables.apply_tint_layers(assets.registry, registered, mod_tint_values)?;
+            tables.apply_tint_layers(&assets.registry, registered, mod_tint_values)?;
         } else if !tables.section_geometry.is_empty() || !tables.face_pickers.is_empty() {
             tables.mod_tints.values =
                 Some(mod_tint_values.ok_or(
@@ -2456,7 +2456,7 @@ impl MeshTables {
             ModLayer::Source(source) => Some(
                 source.color(
                     &self.mod_tints.values().states[state.0 as usize],
-                    self.mod_tints.values().metadata,
+                    self.mod_tints.values().metadata.as_ref(),
                 ) & 0xFF_FFFF,
             ),
         }
@@ -2481,7 +2481,7 @@ impl MeshTables {
             ModLayer::Source(source) => Some(TintSource::Fixed(
                 source.color(
                     &self.mod_tints.values().states[state.0 as usize],
-                    self.mod_tints.values().metadata,
+                    self.mod_tints.values().metadata.as_ref(),
                 ) & 0xFF_FFFF,
             )),
         }
@@ -2618,11 +2618,11 @@ impl MeshTables {
     /// drawn as the only block at `pos`, as `MovingBlockRenderState` gives
     /// it: `light` is the world's stored light (sky << 4 | block) at a
     /// position. For block models drawn outside the chunk mesh.
-    pub fn flat_light(
+    pub fn flat_light<M>(
         &self,
         state: BlockStateId,
         pos: [i32; 3],
-        quad: &horizon_assets::bake::ModelQuad,
+        quad: &horizon_assets::bake::ModelQuad<M>,
         light: impl Fn([i32; 3]) -> u8,
     ) -> u32 {
         let own = self.info.get(state.0 as usize);

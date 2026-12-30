@@ -2270,7 +2270,7 @@ impl Game<'_> {
             return Ok((false, 0));
         };
         let predicate = match c.get("item_predicate") {
-            Some(Arg::Item(p)) => Some(p.clone()),
+            Some(Arg::Item(p)) => Some(super::item_predicate::StackPredicate::new(p)),
             _ => None,
         };
         let mut count = 0;
@@ -2290,9 +2290,7 @@ impl Game<'_> {
             }
             for s in slots {
                 if let Some(stack) = self.slot_get(&s)
-                    && predicate
-                        .as_ref()
-                        .is_some_and(|p| self.stack_matches(p, &stack))
+                    && predicate.as_ref().is_some_and(|p| p.matches(self, &stack))
                 {
                     count += stack.count as i32;
                 }
@@ -2662,7 +2660,7 @@ mod stand_equip_event_tests {
         );
         game.build_registries();
         game.set_allow_commands(true);
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let sensor = registry.default_state("minecraft:sculk_sensor").unwrap();
         let mut chunk = Chunk::empty(0, 0);
         chunk.set(9, 200, 10, sensor.0);

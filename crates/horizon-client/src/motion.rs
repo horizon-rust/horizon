@@ -91,6 +91,30 @@ pub fn native_rider_position(
     crate::native_client_hooks::rider_position(context, vehicle, kind, passenger, position);
 }
 
+/// A ridden mount is about to travel (beyond NeoForge: there is no counterpart). Mods may change
+/// its input and rotation. Fires on the rider's own client too, so a listener must be a pure
+/// function of its inputs.
+#[inline(never)]
+pub fn native_ridden_travel(
+    context: &LoopContext,
+    mount: u32,
+    kind: &str,
+    rider: u32,
+    previous_rotation: [f32; 2],
+    input: &mut [f32; 3],
+    rotation: &mut [f32; 2],
+) {
+    crate::native_client_hooks::ridden_travel(
+        context,
+        mount,
+        kind,
+        rider,
+        previous_rotation,
+        input,
+        rotation,
+    );
+}
+
 /// A living entity's jump power is about to be used (beyond NeoForge: there is no counterpart).
 /// Mods may change it. Fires on replayed ticks too, so a listener must be a pure function of its inputs.
 #[inline(never)]
@@ -258,7 +282,7 @@ pub struct MotionResources {
     /// `BlockTags.SOUL_SPEED_BLOCKS`: what Soul Speed's effects look for.
     pub soul_speed_blocks: BTreeSet<String>,
     /// `LivingEntity.onClimbable` tags plus open trapdoors above a ladder.
-    pub climbing: ClimbingRegistry<'static>,
+    pub climbing: ClimbingRegistry,
     pub fall_reset: BTreeSet<String>,
     /// `BlockTags.INSIDE_STEP_SOUND_BLOCKS`.
     pub inside_step_sound: BTreeSet<String>,
@@ -276,7 +300,7 @@ impl MotionResources {
         Self::load_with_facts(
             root,
             assets,
-            &crate::blocks::BlockFacts::load(root, assets.registry)?,
+            &crate::blocks::BlockFacts::load(root, &assets.registry)?,
         )
     }
     /// The motion tables, with the block facts the game already decoded
@@ -304,7 +328,7 @@ impl MotionResources {
         let attributes = Arc::new(Catalog::from_json(&horizon_world::json_file::read(
             &root.join("attributes.json"),
         )?)?);
-        let file = BlockTableFile::open(&root.join("movement-properties.nbt"), assets.registry)?;
+        let file = BlockTableFile::open(&root.join("movement-properties.nbt"), &assets.registry)?;
         let properties = MovementProperties::from_table(file.table("movement")?)?;
         let bundle: BTreeMap<String, String> =
             horizon_world::json_file::read(&root.join("block-tags.json"))?;
@@ -327,7 +351,7 @@ impl MotionResources {
                 .collect())
         };
         let climbing = ClimbingRegistry::new(
-            assets.registry,
+            &assets.registry,
             &trapdoor_blocks(facts),
             &tag("minecraft:climbable")?,
             &tag("minecraft:can_glide_through")?,
@@ -1144,12 +1168,17 @@ impl PlayerMotion {
         self.run_sprint_tick(keys, conditions, sprint_window)
     }
     fn sprint_conditions(&self) -> crate::sprint::Conditions {
-        self.sprint_conditions_for_swim(self.fluids.was_touching_water, self.is_under_water())
+        self.sprint_conditions_for_swim(
+            self.fluids.was_touching_water,
+            self.is_under_water(),
+            self.is_eye_in_fluid(WATER),
+        )
     }
     fn sprint_conditions_for_swim(
         &self,
         in_water: bool,
-        under_water: bool,
+        was_under_water: bool,
+        swimmable_eye: bool,
     ) -> crate::sprint::Conditions {
         crate::sprint::Conditions {
             sprinting: self.sprinting,
@@ -1157,8 +1186,8 @@ impl PlayerMotion {
             enough_food: self.health.food.has_enough_food(),
             may_fly: self.may_fly,
             flying: self.flying,
-            // Entity.isInShallowWater.
-            shallow_water: in_water && !under_water,
+            // Entity.isInShallowWater calls LocalPlayer.isUnderWater (previous eyes).
+            shallow_water: in_water && !was_under_water,
             fall_flying: self.fall_flying,
             on_ground: self.ground.on_ground,
             horizontal_collision: self.collision.horizontal,
@@ -1166,7 +1195,8 @@ impl PlayerMotion {
             slow_item: self.item_use_slows_sprint,
             moving_slowly: self.moving_slowly_in(in_water),
             in_water,
-            under_water,
+            // LocalPlayer.canStartSprinting checks isEyeInFluid(SWIMMABLE) now.
+            under_water: swimmable_eye,
             swimming: self.swimming,
             ..Default::default()
         }
@@ -1226,7 +1256,7 @@ pub struct MotionWorld<'p, 'w, 'r> {
     pub player: &'p mut PlayerMotion,
     pub scene: &'w mut World,
     pub assets: &'r Assets,
-    pub collision_binding: &'w BlockCollisionRegistry<'r>,
+    pub collision_binding: &'w BlockCollisionRegistry,
     pub resources: &'w MotionResources,
     /// The owning world's frozen damage registry and reloadable tags.
     pub health: &'w crate::health::HealthResources,
@@ -1491,7 +1521,7 @@ impl MotionWorld<'_, '_, '_> {
             self.loop_context,
             &mut crate::health::DamageLevel::of(
                 self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -1511,9 +1541,7 @@ impl MotionWorld<'_, '_, '_> {
         sprint_window: i32,
     ) -> Result<()> {
         self.local_tick(keys, false, |world, keys, in_water| {
-            let conditions = world
-                .player
-                .sprint_conditions_for_swim(in_water, world.eyes_in_swimmable_fluid());
+            let conditions = world.swim_sprint_conditions(in_water);
             world
                 .player
                 .run_sprint_tick(keys, conditions, sprint_window)
@@ -1526,9 +1554,7 @@ impl MotionWorld<'_, '_, '_> {
         sprint_window: i32,
     ) -> Result<()> {
         self.local_tick(keys, true, |world, keys, in_water| {
-            let conditions = world
-                .player
-                .sprint_conditions_for_swim(in_water, world.eyes_in_swimmable_fluid());
+            let conditions = world.swim_sprint_conditions(in_water);
             world
                 .player
                 .run_sprint_tick(keys, conditions, sprint_window)
@@ -1565,10 +1591,7 @@ impl MotionWorld<'_, '_, '_> {
                 // modifier, which the server's attributes may have left it with after its sprint
                 // ended (ClientPacketListener.handleUpdateAttributes takes them as sent).
                 if !sprinting && keys.sprint && world.player.has_sprint_modifier() {
-                    let under_water = world.eyes_in_swimmable_fluid();
-                    let conditions = world
-                        .player
-                        .sprint_conditions_for_swim(in_water, under_water);
+                    let conditions = world.swim_sprint_conditions(in_water);
                     if conditions.can_start(keys.direction()[1] > 1.0e-5) {
                         world.player.set_sprint_modifier(false)?;
                     }
@@ -1590,7 +1613,8 @@ impl MotionWorld<'_, '_, '_> {
             return false;
         }
         if self.loop_context.prediction_epoch.is_some()
-            && mod_api::__private::listened(mod_api::HookId::PowderSnowWalkable)
+            && (mod_api::__private::listened(mod_api::HookId::PowderSnowWalkable)
+                || mod_api::__private::listened(mod_api::HookId::EntityGravity))
         {
             return false;
         }
@@ -2203,7 +2227,7 @@ impl MotionWorld<'_, '_, '_> {
         self.player.hurt(
             &mut crate::health::DamageLevel::of(
                 self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -2315,11 +2339,11 @@ impl MotionWorld<'_, '_, '_> {
         Ok(())
     }
     /// The parts of a standstill's quiet box that do not move with the body: the block
-    /// table's identity (the registry is leaked once per process, so its address names it) and the position's bits.
+    /// table's installation id and the position's bits.
     fn inside_quiet_key(&self, at: Vec3) -> ([u64; 3], (usize, usize)) {
         (
             [at.x, at.y, at.z].map(f64::to_bits),
-            (std::ptr::from_ref(self.assets.registry) as usize, 0),
+            (self.assets.registry.installation_id(), 0),
         )
     }
     /// Whether the quiet box kept for this body holds for a standstill at `at`.
@@ -2757,7 +2781,7 @@ impl MotionWorld<'_, '_, '_> {
         let mut writes = Vec::new();
         let mut level = crate::health::DamageLevel::of(
             &mut *self.scene,
-            self.assets.registry,
+            &self.assets.registry,
             self.tag_items,
             self.block_registries,
             self.damage_hooks,
@@ -2965,7 +2989,7 @@ impl MotionWorld<'_, '_, '_> {
             self.player.hurt(
                 &mut crate::health::DamageLevel::of(
                     self.scene,
-                    self.assets.registry,
+                    &self.assets.registry,
                     self.tag_items,
                     self.block_registries,
                     self.damage_hooks,
@@ -3078,7 +3102,7 @@ impl MotionWorld<'_, '_, '_> {
                 self.player.hurt(
                     &mut crate::health::DamageLevel::of(
                         self.scene,
-                        self.assets.registry,
+                        &self.assets.registry,
                         self.tag_items,
                         self.block_registries,
                         self.damage_hooks,
@@ -3826,7 +3850,7 @@ impl RestitutionWorld for MotionWorld<'_, '_, '_> {
         Ok(crate::block_contact::bounce(
             &mut crate::health::DamageLevel::of(
                 &mut *self.scene,
-                self.assets.registry,
+                &self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
@@ -4141,7 +4165,7 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
     /// are the same while both are.
     fn world_stamp(&self) -> Option<(usize, (u64, u64))> {
         Some((
-            std::ptr::from_ref(self.m.assets.registry) as usize,
+            self.m.assets.registry.installation_id(),
             self.m.scene.chunks.touch_cursor(),
         ))
     }

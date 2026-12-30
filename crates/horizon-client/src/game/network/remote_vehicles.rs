@@ -163,10 +163,11 @@ impl Game<'_> {
         } else {
             // EndCrystal and EnderDragonPart are pickable for a use too; their interact
             // passes (`Entity.interact`), so the item is used after it.
+            let in_chain = self.camera_chain();
             for c in self
                 .crystals
                 .iter()
-                .filter(|c| c.id != 0 && !self.same_camera_vehicle_chain(c.id))
+                .filter(|c| c.id != 0 && !in_chain(c.id))
             {
                 let p = c.position;
                 let bounds = self.client_crystal_bounds(c);
@@ -217,7 +218,7 @@ impl Game<'_> {
     /// distance and position. Its box is wider than the post inside it, so the crosshair meets it
     /// first and LeashFenceKnotEntity.interact takes the click. The fence block behind only ties
     /// the player's own mobs (LeadItem.useOn), it never takes one back.
-    fn remote_knot_hit(&self) -> Option<(i32, f64, [f64; 3])> {
+    pub(super) fn remote_knot_hit(&self) -> Option<(i32, f64, [f64; 3])> {
         let in_chain = self.camera_chain();
         let (eye, dir) = self.aim()?;
         self.remote_knots
@@ -631,22 +632,30 @@ impl Game<'_> {
                         })
                     });
                 self.travel_rider(keys)?;
-                if let Some(p) = self.player.as_mut() {
-                    let scale = p.dimensions.width
-                        / horizon_client::pose::Pose::Standing.dimensions(1.0).width;
+                if let Some(width) = self.player.as_ref().map(|p| p.dimensions.width) {
+                    let scale = width / horizon_client::pose::Pose::Standing.dimensions(1.0).width;
                     let (seat, previous) = generic_player_seat(at, before.unwrap_or(at), scale);
+                    // Ask after the seat is computed, as the server's seating does.
+                    let moved = self.rider_position(id, self.acting_rider(), seat);
+                    let Some(p) = self.player.as_mut() else {
+                        return Ok(true);
+                    };
                     let previous = if before.is_some() {
-                        previous
+                        Vec3::new(
+                            previous.x + moved.x - seat.x,
+                            previous.y + moved.y - seat.y,
+                            previous.z + moved.z - seat.z,
+                        )
                     } else {
                         p.position
                     };
                     self.previous_position = if self.posed_rider != self.riding {
-                        seat
+                        moved
                     } else {
                         previous
                     };
                     self.posed_rider = self.riding;
-                    p.position = seat;
+                    p.position = moved;
                     p.fall_distance = 0.0;
                 }
                 return Ok(true);
@@ -1094,6 +1103,7 @@ impl Game<'_> {
         self.native_client_mob_size_at(i);
         let steer = self.steers_mount(&self.mobs[i]);
         let (yaw, pitch) = (self.yaw, self.pitch);
+        let entity = self.remote.as_ref().map_or(0, |r| r.entity_id as u32);
         // The first ridden tick reads what the player's last walking tick applied.
         let walked = self.player.as_ref().map_or([0.0; 2], |p| p.applied_input);
         let m = &mut self.mobs[i];
@@ -1108,6 +1118,7 @@ impl Game<'_> {
             pitch,
             steer,
             client: false,
+            entity,
             ..last
         });
         let before = self.step_driven_mount(i);
@@ -1161,6 +1172,7 @@ impl Game<'_> {
             jumping: keys.jump,
             sneak: keys.shift,
             client: false,
+            entity,
         });
         // What the mount's tick shows on this client: its particles and its
         // local sounds. Its footsteps, gallops, breaths and splashes are the
@@ -1176,7 +1188,7 @@ impl Game<'_> {
     ) -> horizon_client::health::DamageLevel<'a> {
         horizon_client::health::DamageLevel::lent(
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             lent,
             self.native_tag_items(),
             None,

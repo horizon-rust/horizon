@@ -183,6 +183,7 @@ pub fn changes_game(
             websocket: _,
             microphone: _,
             udp_socket: _,
+            saved_servers: _,
         } = native;
         for (empty, table) in [
             (mixin.is_empty(), "[[native.mixin]]"),
@@ -321,12 +322,14 @@ impl Bundle {
     /// Registry facts from the one package manifest, never Cargo metadata.
     pub fn facts(&self) -> Facts {
         let native = self.manifest.native.as_ref().expect("native bundle");
+        let (dependencies, optional_dependencies) = super::manifest_requirements(&self.manifest);
         Facts {
             id: Some(self.manifest.id.clone()),
             version: Some(self.manifest.version.clone()),
             api: format!("native-1/{}/{}", native.horizon, native.mixins),
             game: Some(native.game.clone()),
-            dependencies: super::manifest_requirements(&self.manifest),
+            dependencies,
+            optional_dependencies,
             jars: self.manifest.jar.clone(),
             ..Facts::default()
         }
