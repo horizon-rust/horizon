@@ -6,12 +6,12 @@ pub(crate) mod block_state_definition;
 #[doc(hidden)]
 pub mod camera;
 pub(crate) mod camera_overlay;
+pub(crate) mod chat_display;
 pub(crate) mod client_folder;
 pub(crate) mod client_reload;
 pub(crate) mod client_session;
 pub(crate) mod closing_save;
 // hidden: module of an API-owned HUD value; mods use the re-export
-pub(crate) mod chat_display;
 #[doc(hidden)]
 pub mod contextual_bar;
 pub(crate) mod cursor_shape;
