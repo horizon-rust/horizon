@@ -1880,6 +1880,9 @@ struct Game<'a> {
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
+    /// The first-person hand's drawing of the swing while a mod has a say in its duration
+    /// (`first_person_swing_duration`): drawing only.
+    drawn_swing: horizon_client::first_person::SwingState,
     swings_started: u32,
     swings_asked: u32,
     /// The host's own swings already broadcast to the LAN guests
@@ -2051,12 +2054,17 @@ struct Game<'a> {
     /// The yaw and pitch a native mod's camera drew the last frame from (`native_camera_pose`),
     /// none when it drew from vanilla's.
     posed_rotation: Option<(f32, f32)>,
+    /// A mod asked for this frame's first-person hand under the posed view
+    /// (`set_hand_follows_camera`).
+    hand_follows_camera: std::cell::Cell<bool>,
+    /// `view` was placed in first person, whatever the camera type is by now.
+    view_first_person: bool,
     /// The roll, in degrees, a native mod's camera drew the last frame with (`native_camera_roll`),
     /// 0 when none rolled it.
     posed_roll: f32,
     /// Roll already resolved by `render_sequence_frame` for the next `render_frame` call so
     /// sequence validation and rendering share one `camera_roll` dispatch.
-    sequence_frame_roll: Option<f32>,
+    sequence_frame_roll: Option<(f32, bool)>,
     /// Set by `render_sequence_frame` for its `sequence_scene` call: the frame about to be
     /// drawn, and whether mods are asked for its roll.
     sequence_frame_asks: Option<bool>,
@@ -2227,6 +2235,7 @@ struct Game<'a> {
     /// The `[[native.loop]]` slots' state, per published loop (`published_loops.rs`).
     loop_states: published_loops::LoopStates,
     creative_screen: resource_loader::GameCreative,
+    creative_narration: creative_screen::CreativeNarration,
     creative_features: Arc<[String]>,
     /// `CreativeModeInventoryScreen.ignoreTextInput`: the chat key opened the
     /// search tab, so the letter it carries is not typed into the box.
@@ -4051,6 +4060,10 @@ impl Game<'_> {
                     players.extend(centers);
                 }
             }
+            for bot in host.fake_chunk_loaders(&host.hub.config.dimension, rule) {
+                any_player = true;
+                players.push(bot.at);
+            }
         }
         if let Some(p) = &self.player
             && !self.acting_view_only()
@@ -4814,9 +4827,13 @@ impl Game<'_> {
                     state,
                     kind: "shrieker_respond",
                 } => self.shrieker_block_event(pos, state),
-                LevelEvent::BlockEntityEvent { pos, a, b, .. } => {
-                    self.block_entity_event([pos.x, pos.y, pos.z], a, b)
-                }
+                LevelEvent::BlockEntityEvent {
+                    pos,
+                    a,
+                    b,
+                    run_local: true,
+                    ..
+                } => self.block_entity_event([pos.x, pos.y, pos.z], a, b),
                 // NoteBlock.triggerEvent: a NOTE particle above, coloured by
                 // the note (`note / 24.0` in the x speed).
                 LevelEvent::BlockEvent {
@@ -4874,6 +4891,9 @@ impl Game<'_> {
                 } => self.push_entities_up(pos, state),
                 LevelEvent::GrowTree { .. }
                 | LevelEvent::PlaceFeature { .. }
+                | LevelEvent::BlockEntityEvent {
+                    run_local: false, ..
+                }
                 | LevelEvent::BlockEvent { .. } => {}
             }
             if let (Some(len), Some(capture)) = (shared, self.audio.capture.as_mut()) {
@@ -5657,7 +5677,7 @@ impl Game<'_> {
         if !self.is_logical_server() {
             // Screen and other shared-host hooks can only stage payloads; publish them now.
             self.flush_shared_payloads();
-            self.tick_client_lead()?;
+            horizon_client::spans::time("ct_lead", || self.tick_client_lead())?;
             if self.remote.is_some() {
                 return self.with_residency_tick(Self::tick_remote);
             }
@@ -6174,14 +6194,18 @@ impl Game<'_> {
         }
         laps.lap("eg_fire_stands");
         self.joined_geometry(camera, alpha, fire_view, &mut out, additive);
+        let extras = horizon_client::spans::guard("eg_mob_extras");
         self.hide_canceled_flames(item_flames, &mut out);
         self.mark_entity(out.len(), "minecraft:entity_flame");
         self.mob_flame_geometry(camera, alpha, fire_yaw, fire_view, &mut out);
         self.mark_entity(out.len(), "minecraft:leash_knot");
         self.leash_geometry(camera, alpha, &mut out);
+        drop(extras);
         self.mark_entity(out.len(), "minecraft:player");
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
-        self.players_after_geometry(camera, alpha, &mut out);
+        horizon_client::spans::time("eg_player_hooks", || {
+            self.players_after_geometry(camera, alpha, &mut out);
+        });
         self.block_item_display_geometry(camera, alpha, &mut out);
         self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");
@@ -7150,6 +7174,7 @@ impl Game<'_> {
         horizon_threads::release_everywhere();
     }
     fn finish_close_world(&mut self) -> Result<()> {
+        self.drawn_swing = Default::default();
         self.ambience.clear(&mut self.audio);
         // updateLevelInEngines(null): every sound stops; the music manager
         // lets go of its track.
@@ -9575,6 +9600,8 @@ impl Game<'_> {
         self.apply_requested_camera_type();
         let vanilla = self.camera_view(camera_alpha as f32);
         let mod_camera = !self.shows_panorama();
+        // Asked for again each frame, in `camera_pose` or `camera_roll`.
+        self.hand_follows_camera.set(false);
         let view = vanilla.map(|view| {
             if mod_camera {
                 self.native_camera_pose_now(camera_alpha as f32, view)
@@ -9582,7 +9609,13 @@ impl Game<'_> {
                 view
             }
         });
-        let sequence_roll = self.sequence_frame_roll.take();
+        let sequence = self.sequence_frame_roll.take();
+        // A sequence's `camera_roll` was asked ahead of this frame: what it asked of the
+        // hand still holds.
+        if matches!(sequence, Some((_, true))) {
+            self.hand_follows_camera.set(true);
+        }
+        let sequence_roll = sequence.map(|(roll, _)| roll);
         self.posed_roll = if mod_camera && view.is_some() {
             self.control_camera
                 .and_then(|camera| camera.roll)
@@ -10697,6 +10730,21 @@ impl Game<'_> {
         mut event: WindowEvent,
         origin: input_trace::InputOrigin,
     ) {
+        // What is typed, clicked or scrolled in the open chat shows on the next frame. Plain mouse
+        // movement waits for the next rebuild: a 1000 Hz mouse would otherwise rebuild every frame.
+        if self.screen == Screen::Chat
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::ModifiersChanged(_)
+                    | WindowEvent::Ime(_)
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::Touch(_)
+            )
+        {
+            self.hud_throttle.invalidate();
+        }
         let pressed = match &event {
             WindowEvent::KeyboardInput { event, .. } => {
                 event.state == ElementState::Pressed && !event.repeat
@@ -13028,6 +13076,7 @@ impl<'a> Game<'a> {
             state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
+            drawn_swing: Default::default(),
             swings_started: 0,
             swings_asked: 0,
             host_swings_sent: 0,
@@ -13117,6 +13166,8 @@ impl<'a> Game<'a> {
             native_camera_frame: None,
             local_player_skin_override: None,
             posed_rotation: None,
+            hand_follows_camera: Default::default(),
+            view_first_person: true,
             posed_roll: 0.0,
             sequence_frame_roll: None,
             sequence_frame_asks: None,
@@ -13214,6 +13265,7 @@ impl<'a> Game<'a> {
             trial_spawner_tick_positions: Vec::new(),
             loop_states: Default::default(),
             creative_screen: prepared.creative_screen,
+            creative_narration: Default::default(),
             creative_features: Arc::default(),
             creative_ignore_text: false,
             control: None,

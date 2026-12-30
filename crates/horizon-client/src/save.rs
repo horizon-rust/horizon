@@ -4011,6 +4011,32 @@ fn is_damaged(error: &(dyn std::error::Error + 'static)) -> bool {
             && !e.to_string().ends_with("limit exceeded")
     })
 }
+/// `SerializableChunkData.read`: a chunk saved in another chunk's slot (a copied region file, or a
+/// header left stale by a power cut) belongs to the slot it was read from. Under its own position
+/// the streamer would wait for the slot's chunk for ever.
+///
+/// Its scheduled ticks go: `parse` has kept only those in the chunk it names, and none of them is
+/// in this one.
+fn relocate_chunk(record: &mut NamedTag, x: i32, z: i32) {
+    let (Some(&Tag::Int(saved_x)), Some(&Tag::Int(saved_z))) =
+        (record.tag.get("xPos"), record.tag.get("zPos"))
+    else {
+        return;
+    };
+    if (saved_x, saved_z) == (x, z) {
+        return;
+    }
+    log::error!(
+        "Chunk file at [{x}, {z}] is in the wrong location; relocating. (Expected [{x}, {z}], got [{saved_x}, {saved_z}])"
+    );
+    if let Tag::Compound(fields) = &mut record.tag {
+        fields.insert("xPos".into(), Tag::Int(x));
+        fields.insert("zPos".into(), Tag::Int(z));
+        for ticks in ["block_ticks", "fluid_ticks"] {
+            fields.remove(&ticks.into());
+        }
+    }
+}
 fn read_entity_record(
     root: &Path,
     cache: &RegionCache,
@@ -4241,7 +4267,7 @@ fn entity_record((x, z): (i32, i32), entities: Vec<Tag>) -> NamedTag {
             ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ("Position", Tag::IntArray(vec![x, z])),
             ("Entities", Tag::List(entities)),
-            (EFFECT_MODIFIERS_SAVED, Tag::Byte(1)),
+            (EFFECT_MODIFIERS_SAVED, Tag::Byte(2)),
         ]),
     }
 }
@@ -4253,9 +4279,14 @@ fn record_entities(record: &Tag) -> Option<Vec<Tag>> {
         return None;
     };
     let mut list = list.clone();
-    if record.get(EFFECT_MODIFIERS_SAVED).is_none() {
-        list.iter_mut()
-            .for_each(crate::entity_nbt::mark_effects_without_modifiers);
+    match record.get(EFFECT_MODIFIERS_SAVED) {
+        None => list
+            .iter_mut()
+            .for_each(crate::entity_nbt::mark_effects_without_modifiers),
+        Some(Tag::Byte(1)) => list
+            .iter_mut()
+            .for_each(crate::entity_nbt::mark_legacy_absorption),
+        _ => {}
     }
     Some(list)
 }
@@ -5331,7 +5362,13 @@ impl SaveDir {
             return Ok(None);
         };
         match self.upgrade_record(Folder::of(folder), &mut record) {
-            Ok(()) => Ok(Some(record)),
+            Ok(()) => {
+                // A native backend refuses such a record instead (`try_load`).
+                if self.backend.is_none() && folder == "region" {
+                    relocate_chunk(&mut record, x, z);
+                }
+                Ok(Some(record))
+            }
             Err(e) => {
                 self.report_read_failure(folder, x, z, &e);
                 Err(Unread { whole: true })
@@ -6486,8 +6523,9 @@ pub use horizon_world::world_storage::{
     has_conversion_journal, is_native as is_native_world, is_native_store_dir, is_own_native_store,
     require_no_conversion_journal, store_dir_kind,
 };
-/// On an entity record: its mobs saved the modifiers of their effects in `attributes`.
-/// Earlier builds saved the effects alone, so a record without it gets them on load.
+/// Entity records before this marker saved effects alone. Version 1 saved
+/// their modifiers except Absorption, whose bonus was computed at read time.
+/// Version 2 also saves Absorption. A removed modifier must stay removed.
 const EFFECT_MODIFIERS_SAVED: &str = "horizon:effect_modifiers_saved";
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;

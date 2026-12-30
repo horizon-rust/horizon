@@ -11,6 +11,36 @@ every face (`with_color`, alpha below `0xFF` draws translucent) and a `hidden_fa
 mobs and kept/spinning renderers use their CPU routes; groups are a world-drawing facility,
 not another renderer.
 
+## Looking up a block state's model keys
+
+A resource pack inspector can show every model the targeted block might draw.
+For example, an oak fence with a single east connection has a post and a rotated
+side. If a pack gives the side three weighted alternatives, the inspector can
+list all three. Native and Wasm client mods can pass the exact `BlockState`
+directly, without picking a random variant.
+
+```rust,ignore
+fn choices(host: &dyn mod_api::ClientHost, state: mod_api::BlockState)
+    -> Result<Vec<mod_api::BakedModelAlternative>, mod_api::ModelError>
+{
+    host.render_assets().block_state_model_keys(state)
+}
+```
+
+For a `variants` entry, all alternatives have `part == 0`. For `multipart`, only
+matching parts appear, numbered from zero in file order. Each part's alternatives
+stay together, in order, even when two have the same `model`, `rotations` (XYZ
+quarter turns) and `uv_lock`. Compare `weight` within a single part. A weight of
+three makes a choice three times as likely as one with a weight of one.
+`choice.key()` gives the corresponding `BakedModelKey::Variant` used by the
+native bake visitor below.
+
+A multipart state that matches no parts returns an empty list. An unknown state,
+a state without a model binding or a missing selected model returns
+`ModelError::UnknownModel` for the whole lookup. You can read the current bake in
+`model_baking_completed`, during setup or in the world. A pack being prepared
+stays invisible until publication. Refresh saved answers after a successful reload.
+
 ## Bake-time standalone forms
 
 `standalone_models` contract version 2 keeps `event.models: &mut Vec<String>` for plain
@@ -598,6 +628,22 @@ fn render_worn_equipment(&self, _: &dyn ClientHost, event: &mut RenderWornEquipm
 
 It is a hook of its own rather than a field of `RenderLivingPreEvent` so that wasm mods built
 before it keep loading.
+
+## How long the first-person swing takes to draw
+
+`first_person_swing_duration` lets a viewmodel mod draw the swing slower or faster. It is asked each time
+the local player is to swing, a held attack included. `item_ticks` is the held item's own swing duration;
+`ticks` comes in as vanilla's for this swing, with Haste, Conduit Power and Mining Fatigue applied.
+
+```rust,ignore
+fn first_person_swing_duration(&self, _: &dyn ClientHost, event: &mut FirstPersonSwingDurationEvent<'_>) {
+    // Slower than the item swings, whatever effects the player has.
+    event.ticks = event.item_ticks * 3 / 2;
+}
+```
+
+Only the first-person hand is drawn over it. The swing itself, the player model, what the server and other
+players see, and when hits and digs land stay vanilla's. A value outside 1 to 1200 keeps vanilla's.
 
 ## Unlit drawing
 
