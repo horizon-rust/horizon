@@ -989,7 +989,7 @@ impl Game<'_> {
             behaviours: self.res.behaviours(),
             items: self.items(),
             loop_context: &self.loop_context,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             brewing: Some(&self.stations().brewing),
             mobs: &self.mobs,
         }
@@ -2108,34 +2108,24 @@ impl Game<'_> {
     /// The alive container entities (`EntitySelector.CONTAINER_ENTITY_SELECTOR`: chest and
     /// hopper minecarts, chest boats) whose box meets the 1x1x1 box around `at`.
     fn container_entities_at(&self, at: [f64; 3]) -> Vec<u32> {
-        if self.carts.is_empty() && self.boats.is_empty() {
-            return Vec::new();
-        }
-        let meets = |b: horizon_core::geometry::Aabb| {
-            let (lo, hi) = (b.min_position(), b.max_position());
-            lo.x < at[0] + 0.5
-                && hi.x > at[0] - 0.5
-                && lo.y < at[1] + 0.5
-                && hi.y > at[1] - 0.5
-                && lo.z < at[2] + 0.5
-                && hi.z > at[2] - 0.5
-        };
+        let area = Aabb::new(
+            Vec3::new(at[0] - 0.5, at[1] - 0.5, at[2] - 0.5),
+            Vec3::new(at[0] + 0.5, at[1] + 0.5, at[2] + 0.5),
+        );
         let mut found: Vec<u32> = self
-            .carts
-            .iter()
-            .filter(|c| {
+            .carts_meeting(area)
+            .filter(|(_, c, _)| {
                 matches!(
                     c.kind,
                     super::minecarts::CartKind::Chest | super::minecarts::CartKind::Hopper
-                ) && meets(c.bounds())
+                )
             })
-            .map(|c| c.id)
+            .map(|(_, c, _)| c.id)
             .collect();
         found.extend(
-            self.boats
-                .iter()
-                .filter(|b| b.chest && meets(b.bounds()))
-                .map(|b| b.id),
+            self.boats_meeting(area)
+                .filter(|(_, b, _)| b.chest)
+                .map(|(_, b, _)| b.id),
         );
         found
     }
@@ -3820,7 +3810,7 @@ mod capacity_tests {
             return;
         }
         let assets = horizon_client::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = horizon_client::blocks::BlockFacts::load(&root, registry).unwrap();
         let overlay = &horizon_world::loot::PackOverlay::NONE;
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
@@ -4718,7 +4708,7 @@ mod tests {
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             let hopper = (2, 65, 2);
             let chest = (2, 64, 2);
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry.clone();
             for (pos, block) in [(hopper, "minecraft:hopper"), (chest, "minecraft:chest")] {
                 game.world
                     .set(pos.0, pos.1, pos.2, registry.default_state(block).unwrap())
@@ -4882,7 +4872,7 @@ mod tests {
             // catcher has only an item entity over it.
             let (above, hopper, below) = ((2, 66, 2), (2, 65, 2), (2, 64, 2));
             let (dropper, catcher) = ((5, 64, 2), (8, 65, 2));
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             for (pos, block) in [
                 (above, "minecraft:chest"),
                 (hopper, "minecraft:hopper"),
@@ -5095,7 +5085,7 @@ mod can_take_tests {
                 behaviours: game.res.behaviours(),
                 items,
                 loop_context: &game.loop_context,
-                registry: game.pack.assets.registry,
+                registry: &game.pack.assets.registry,
                 brewing: None,
                 mobs: &[],
             }
@@ -5434,7 +5424,7 @@ mod stack_size_tests {
                 install_parts(&mods).unwrap();
                 let mut resources = None;
                 let mut game = server_game(&mut resources);
-                let registry = game.pack.assets.registry;
+                let registry = &game.pack.assets.registry;
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let unlit_furnace = registry.default_state("minecraft:furnace").unwrap();
                 let lit_furnace = {

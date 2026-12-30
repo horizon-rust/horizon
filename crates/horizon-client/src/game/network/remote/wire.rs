@@ -104,6 +104,7 @@ impl Game<'_> {
         self.debug_charts.reset();
         self.titles.clear();
         self.titles.reset_times();
+        self.end_chat_peek();
     }
 
     /// Whether this action was queued, including the carried-slot check before the action.
@@ -332,7 +333,7 @@ impl Game<'_> {
                     })
             },
             s,
-            Some(self.pack.assets.registry),
+            Some(&self.pack.assets.registry),
         )
     }
     /// `HashedStack.create` with the connection's registries (the client's
