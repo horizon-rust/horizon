@@ -35,7 +35,6 @@ pub(super) const SIDEBAR_OBJECTIVE: &str = "horizon native sidebar";
 /// personal one so the two calls never remove or recreate each other's.
 pub(super) const SENT_SIDEBAR_OBJECTIVE: &str = "horizon native sent sidebar";
 
-#[allow(dead_code)]
 impl Game<'_> {
     /// A system line in that player's chat, also inside a player's hook for
     /// the acting player; false when they aren't on.
@@ -436,6 +435,7 @@ impl Game<'_> {
     /// `[discord] events` lists `announce`: `name` and `uuid` say who it is
     /// about (empty and 0 for no one), `message` is the line (`§` codes colour it).
     /// Only on a dedicated server; false elsewhere and for an empty message.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn native_server_event(&self, name: &str, uuid: u128, message: &str) -> bool {
         if !self.is_dedicated_server() || message.trim().is_empty() {
             return false;
