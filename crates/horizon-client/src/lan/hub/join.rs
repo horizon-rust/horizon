@@ -571,17 +571,6 @@ impl Hub {
     pub fn mod_commands_key(&self) -> Option<u64> {
         self.mod_commands.1
     }
-    /// Server mods' commands changed: every player gets their tree again.
-    #[horizon_mod_api_macros::replaceable]
-    pub fn set_mod_commands(&mut self, key: u64, commands: serde_json::Value) {
-        if self.store_mod_commands(key, commands) {
-            for i in 0..self.guests.len() {
-                if self.guests[i].placed {
-                    self.send_commands(i);
-                }
-            }
-        }
-    }
     /// [`Hub::set_mod_commands`] without sending: true when the tree changed.
     /// The caller sends the trees itself (`native_refresh_commands` first asks
     /// the mods which root commands each player keeps).

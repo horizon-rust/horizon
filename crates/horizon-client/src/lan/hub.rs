@@ -1973,6 +1973,19 @@ impl Hub {
         }
         self.weather = (w.raining, w.rain_level.1, w.thunder_level.1);
     }
+    /// Server mods' commands changed: every player gets their tree again.
+    /// Kept directly in `hub.rs` so its `horizon-mod-api-gen` replacement key stays
+    /// `horizon_client_lib::lan::hub::Hub::set_mod_commands`.
+    #[horizon_mod_api_macros::replaceable]
+    pub fn set_mod_commands(&mut self, key: u64, commands: serde_json::Value) {
+        if self.store_mod_commands(key, commands) {
+            for i in 0..self.guests.len() {
+                if self.guests[i].placed {
+                    self.send_commands(i);
+                }
+            }
+        }
+    }
 }
 fn raw(id: i32, payload: Vec<u8>) -> C {
     C::Unknown(id, payload)
