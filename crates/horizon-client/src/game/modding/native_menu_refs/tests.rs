@@ -630,7 +630,8 @@ fn middle_click_sends_a_clone_click_and_moves_nothing_outside_creative() {
             remote.entity_id = 7;
             remote.profile = 42;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
-            game.inventory[9] = Some(ItemStack::new("minecraft:stone", 10));
+            // Above stone's limit, as a server may send it.
+            game.inventory[9] = Some(ItemStack::new("minecraft:stone", 99));
             // The handle of the inventory menu, which still takes clicks while playing.
             game.screen = Screen::Inventory;
             let menu = game.screen_menu().unwrap();
@@ -642,7 +643,7 @@ fn middle_click_sends_a_clone_click_and_moves_nothing_outside_creative() {
             assert_eq!(game.menu_middle_click(menu, 9), Ok(()));
             assert_eq!(clicks.try_recv(), Ok((9, 2, 3, 0)));
             assert!(game.carried.is_none());
-            assert_eq!(game.inventory[9].as_ref().unwrap().count, 10);
+            assert_eq!(game.inventory[9].as_ref().unwrap().count, 99);
 
             assert_eq!(game.menu_middle_click(menu, 46), Err(Refused::NoSuchSlot));
             game.set_mode_id(3);

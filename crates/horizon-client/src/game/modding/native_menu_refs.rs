@@ -83,7 +83,12 @@ impl Game<'_> {
             .and_then(|slot| Self::inventory_screen_slot(name, slot))
             .filter(|slot| !Self::is_inventory_extra_slot(*slot))
             .ok_or(Refused::NoSuchSlot)?;
-        if self.remote_menu_ops(&[(Some(internal), 2, Input::Clone)]) {
+        let sent = if self.creative {
+            self.remote_menu_ops(&[(Some(internal), 2, Input::Clone)])
+        } else {
+            self.remote_clone_unpredicted(internal)
+        };
+        if sent {
             Ok(())
         } else {
             Err(Refused::NoSuchSlot)
