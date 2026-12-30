@@ -1978,7 +1978,7 @@ pub fn without_shaders(mut pack: Pack) -> io::Result<Pack> {
     let files = source
         .list("")
         .into_iter()
-        .filter(|name| !is_shader_file(name))
+        .filter(|name| !is_shader_file(name, &pack.overlays))
         .map(|name| {
             let file = crate::resource_source::Resource::file(source.clone(), name.clone());
             (name, file)
@@ -1987,15 +1987,21 @@ pub fn without_shaders(mut pack: Pack) -> io::Result<Pack> {
     pack.source = Source::Opened(crate::resource_source::ResourceSource::indexed(files));
     Ok(pack)
 }
-/// `[<overlay>/]assets/<namespace>/shaders/...` or `.../post_effect/...`.
-fn is_shader_file(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('/').collect();
-    // An overlay may itself be named `assets`: both places are looked at.
-    [0, 1].into_iter().any(|at| {
-        parts.len() > at + 3
-            && parts[at] == "assets"
-            && matches!(parts[at + 2], "shaders" | "post_effect")
-    })
+/// `[<overlay>/]assets/<namespace>/shaders/...` or `.../post_effect/...`, where `<overlay>` is
+/// one of the pack's `overlays`.
+fn is_shader_file(name: &str, overlays: &[String]) -> bool {
+    let in_root = |path: &str| {
+        let mut parts = path.split('/');
+        parts.next() == Some("assets")
+            && parts.next().is_some()
+            && matches!(parts.next(), Some("shaders" | "post_effect"))
+            && parts.next().is_some()
+    };
+    // An overlay may itself be named `assets`: a path is tried as the base's and as an overlay's.
+    in_root(name)
+        || name.split_once('/').is_some_and(|(dir, rest)| {
+            overlays.iter().any(|overlay| overlay == dir) && in_root(rest)
+        })
 }
 /// The packs to apply for an options.txt `resourcePacks` list (bottom first).
 pub fn enabled(all: &[Pack], ids: &[String]) -> Vec<Pack> {
@@ -3700,27 +3706,40 @@ mod tests {
             "assets/demo/textures/item/a.png",
             "assets/demo/shaders.txt",
             "later/assets/demo/lang/en_us.json",
+            // A texture of the namespace `assets`, not a shader of an overlay named `assets`.
+            "assets/assets/textures/shaders/a.png",
         ];
         let dropped = [
             "assets/minecraft/shaders/core/entity.fsh",
             "assets/demo/post_effect/blur.json",
             "later/assets/minecraft/shaders/core/entity.vsh",
-            // An overlay folder named `assets`.
-            "assets/assets/minecraft/shaders/core/entity.fsh",
         ];
         for name in kept.into_iter().chain(dropped) {
             let file = dir.path().join(name);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, name).unwrap();
         }
-        let pack = Pack::mod_layer("server".into(), Source::Dir(dir.path().to_path_buf()));
-        let source = without_shaders(pack).unwrap().source.open().unwrap();
+        let mut pack = Pack::mod_layer("server".into(), Source::Dir(dir.path().to_path_buf()));
+        pack.overlays.push("later".into());
+        let source = without_shaders(pack.clone())
+            .unwrap()
+            .source
+            .open()
+            .unwrap();
         for name in kept {
             assert_eq!(source.read(name).unwrap(), name.as_bytes(), "{name}");
         }
         for name in dropped {
             assert!(source.read(name).is_err(), "{name}");
         }
+        // An overlay folder named `assets`.
+        let name = "assets/assets/minecraft/shaders/core/entity.fsh";
+        let file = dir.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, name).unwrap();
+        pack.overlays.push("assets".into());
+        let source = without_shaders(pack).unwrap().source.open().unwrap();
+        assert!(source.read(name).is_err(), "{name}");
     }
 
     #[test]
