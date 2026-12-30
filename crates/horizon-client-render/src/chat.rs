@@ -1091,7 +1091,9 @@ impl Chat {
         let visible = total
             .saturating_sub(self.scroll)
             .min(self.lines_per_page(focused));
-        let lines: Vec<(usize, &Line, f32, f32)> = (0..visible)
+        // Both passes share one inline page (180 px at 9 px per line).
+        // Larger custom pages spill without clipping rows.
+        let lines: smallvec::SmallVec<[(usize, &Line, f32, f32); 20]> = (0..visible)
             .rev()
             .map(|i| (i, &self.lines[i + self.scroll]))
             .map(|(i, line)| {
@@ -1249,15 +1251,7 @@ impl Chat {
         offset: [f32; 2],
     ) {
         let paint = |batch: &mut HudBatch, draws: Vec<GuiDraw>| {
-            if offset == [0.0; 2] {
-                hud_layout::paint(batch, atlas, &draws);
-            } else {
-                let mut moved = Vec::with_capacity(draws.len() + 2);
-                moved.push(GuiDraw::Push(vec![PoseOp::Translate(offset[0], offset[1])]));
-                moved.extend(draws);
-                moved.push(GuiDraw::Pop);
-                hud_layout::paint(batch, atlas, &moved);
-            }
+            hud_layout::paint_translated(batch, atlas, &draws, offset);
         };
         paint(batch, self.layout(batch.height as i32, ticks, focused));
         let restricted = focused && self.abilities.any_restriction();
@@ -1517,7 +1511,14 @@ impl Chat {
             let line = &self.lines[index];
             let bottom = chat_bottom - i as i32 * entry_height;
             let top = bottom - entry_height;
-            let width = font.width_text(&line.content).ceil() as i32;
+            // Measuring lays the line out: only for the row under the cursor or a tag's icon.
+            let measured =
+                inside(0, top, i32::MAX, bottom) || line.tag.as_ref().is_some_and(|tag| tag.icon);
+            let width = if measured {
+                font.width_text(&line.content).ceil() as i32
+            } else {
+                0
+            };
             hovered_message |= inside(0, top, width, bottom);
             // GuiMessage.Line.endOfEntry: the next newer line is another message's.
             let end_of_entry = index == 0
@@ -1716,6 +1717,9 @@ pub struct ChatScreen {
     request: Option<(i32, String)>,
     /// Whether mods may add to the list (`take_chat_query`).
     chat_query: ChatQuery,
+    /// A command's list is complete and mods are still to be asked
+    /// (`take_command_query`).
+    command_query: bool,
     suggestions: Option<SuggestionList>,
     completion: Option<SuggestionCompletion>,
     usage: Vec<Text>,
@@ -1745,6 +1749,17 @@ enum ChatQuery {
     /// Mods were asked about this list, at its cursor; their entries may join
     /// it.
     Asked(usize),
+}
+/// A command's completed list, as mods are asked about it (`take_command_query`).
+pub struct CommandQuery {
+    /// The box's whole text.
+    pub input: String,
+    /// Where the word being completed starts, in bytes of `input`.
+    pub start: usize,
+    /// The cursor, in bytes of `input`.
+    pub cursor: usize,
+    /// The completions in the list.
+    pub offered: Vec<Suggestion>,
 }
 /// Local completions waiting for the server's reply to request `id`.
 struct Awaiting {
@@ -1860,6 +1875,7 @@ impl ChatScreen {
             awaiting: None,
             request: None,
             chat_query: ChatQuery::Closed,
+            command_query: false,
             suggestions: None,
             completion: None,
             usage: Vec::new(),
@@ -1901,6 +1917,7 @@ impl ChatScreen {
             awaiting: None,
             request: None,
             chat_query: ChatQuery::Closed,
+            command_query: false,
             suggestions: None,
             completion: None,
             usage: Vec::new(),
@@ -2004,6 +2021,7 @@ impl ChatScreen {
         }
         self.usage.clear();
         self.chat_query = ChatQuery::Closed;
+        self.command_query = false;
         let cursor = self.input.cursor;
         let cursor_b = byte_at(&command, cursor);
         let slash = command.starts_with('/');
@@ -2049,6 +2067,7 @@ impl ChatScreen {
                 } else {
                     self.awaiting = None;
                     self.pending = Some((range.0, list));
+                    self.command_query = true;
                     self.update_usage_info(m, c);
                 }
             }
@@ -2161,6 +2180,102 @@ impl ChatScreen {
         }));
         let (range, list) = merge_suggestions(input, all);
         self.pending = Some((range.0, list));
+        self.command_query = true;
+        self.update_usage_info(m, c);
+    }
+    /// The command list just completed (the local one, or the server's answer
+    /// merged into it), once, for mods to add to with
+    /// `add_command_suggestions`. None while the server's answer is awaited.
+    pub fn take_command_query(&mut self) -> Option<CommandQuery> {
+        if !std::mem::take(&mut self.command_query) || self.awaiting.is_some() {
+            return None;
+        }
+        let input = self.input.value.clone();
+        let cursor = byte_at(&input, self.input.cursor);
+        let offered = self
+            .pending
+            .as_ref()
+            .map(|(_, list)| list.clone())
+            .unwrap_or_default();
+        // The cursor moved back before the answer came: the list is for the text up to
+        // where it was.
+        if offered.iter().any(|s| s.range.1 > cursor) {
+            return None;
+        }
+        let start = offered.first().map_or_else(
+            || {
+                let word = last_word_index(&input[..cursor]);
+                // The command's name starts after its slash.
+                if word == 0 && input.starts_with('/') {
+                    1.min(cursor)
+                } else {
+                    word
+                }
+            },
+            |first| first.range.0,
+        );
+        Some(CommandQuery {
+            input,
+            start,
+            cursor,
+            offered,
+        })
+    }
+    /// Mods' completions for the command `input` with the cursor at byte
+    /// `cursor` (from `take_command_query`). One that writes what a listed one
+    /// writes gives that one its tooltip; the others join the list as
+    /// `Suggestions.merge` joins two. A range that is not inside the text up to
+    /// the cursor, on character boundaries, is left out, and so is one that
+    /// writes nothing new. Nothing changes unless the box still holds that
+    /// text and cursor, and the listed ones end inside the text up to it.
+    pub fn add_command_suggestions(
+        &mut self,
+        m: &Measure,
+        c: &Commands,
+        input: &str,
+        cursor: usize,
+        entries: Vec<Suggestion>,
+    ) {
+        if self.awaiting.is_some()
+            || self.input.value != input
+            || byte_at(input, self.input.cursor) != cursor
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, list)| list.iter().any(|s| s.range.1 > cursor))
+        {
+            return;
+        }
+        let partial = &input[..cursor];
+        let pending = self.pending.take();
+        let mut list = pending
+            .as_ref()
+            .map(|(_, list)| list.clone())
+            .unwrap_or_default();
+        let mut changed = false;
+        for entry in entries {
+            let (start, end) = entry.range;
+            if start > end || !partial.is_char_boundary(start) || !partial.is_char_boundary(end) {
+                continue;
+            }
+            let written = entry.apply(partial);
+            if let Some(listed) = list.iter_mut().find(|s| s.apply(partial) == written) {
+                if entry.tooltip.is_some() {
+                    listed.tooltip = entry.tooltip;
+                    changed = true;
+                }
+            } else if written != partial {
+                list.push(entry);
+                changed = true;
+            }
+        }
+        if !changed {
+            self.pending = pending;
+            return;
+        }
+        let (range, list) = merge_suggestions(partial, list);
+        self.pending = Some((range.0, list));
+        self.usage.clear();
         self.update_usage_info(m, c);
     }
     /// `CommandSuggestions.updateUsageInfo`.

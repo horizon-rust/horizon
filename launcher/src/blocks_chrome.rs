@@ -75,7 +75,7 @@ impl Launcher {
                 this.account_menu = !this.account_menu;
                 if this.account_menu {
                     // Who can play may have changed elsewhere since the window opened.
-                    this.accounts = Accounts::load();
+                    this.replace_accounts(Accounts::load());
                     this.load_profile_heads();
                 }
                 cx.notify();
@@ -418,14 +418,6 @@ impl Launcher {
                 self.links.discord.clone(),
             ));
         }
-        if !self.links.roadmap.is_empty() {
-            foot = foot.child(link(
-                "roadmap",
-                tr("Roadmap"),
-                "map",
-                self.links.roadmap.clone(),
-            ));
-        }
         if !self.links.docs.is_empty() {
             foot = foot.child(link(
                 "docs",
@@ -544,7 +536,6 @@ impl Launcher {
                     cx.notify();
                 }));
             let follows = horizon_launcher::nightly::latest_for(
-                instance.channel,
                 &self.installed,
                 self.settings.selected.as_deref(),
             );

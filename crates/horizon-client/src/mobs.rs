@@ -98,6 +98,7 @@ pub mod raider;
 pub mod random_textures;
 pub mod ravager;
 pub mod render;
+pub mod renderer_facts;
 pub mod riders;
 pub mod seen_grid;
 pub mod sheep_dye;
@@ -561,7 +562,7 @@ impl MobTypes {
             flags.cannot_be_dismounted_by_item_usage = entity_type_tags
                 .get("minecraft:cannot_be_dismounted_by_item_usage")
                 .is_some_and(|members| members.contains(&id));
-            flags.apply_peaceful(t);
+            flags.apply_overrides(t);
             let passenger_attachments =
                 riders::parse_passenger_attachments(&t["passenger_attachments"]);
             let sound_overrides = entity_sounds::Sounds::load(&id, t)?;
@@ -1228,13 +1229,15 @@ pub const WOLF_ARMOR_DURABILITY: i32 = 64;
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
     pub client_side: bool, // `Level.isClientSide`: a client copy, which `Entity.hurt` leaves alone.
+    /// Accepted player-controlled moves waiting for the server's block-effects pass.
+    pub client_moves: Option<Box<horizon_world::entity_move::MovementHistory>>,
     /// Saved fish/axolotl bucket flag; tadpoles save a constant true value.
     pub from_bucket: bool,
     /// Tags a mod gave the mob before it joined a level (`finalize_spawn`'s
     /// `UnspawnedMobEdits`): the level keeps a joined entity's tags with its
     /// saved data, so they move there when the mob joins.
     pub spawn_tags: Vec<String>,
-    /// Command-created armor instances, shared by commands and runtime damage.
+    /// Loaded and command-created attributes for damage, absorption and travel.
     pub armor_attributes: Option<Box<horizon_world::attributes::entity::EntityAttributes>>,
     /// `Mob.lootTable`: the table its death rolls instead of its type's
     /// (saved as `DeathLootTable`).
@@ -1319,7 +1322,8 @@ pub struct Extra {
     pub chested: bool,
     /// The chest contents of a donkey or mule (15 slots).
     pub items: Vec<Option<crate::items::ItemStack>>,
-    /// Occupied InventoryCarrier stacks: Piglin/trader (8 slots), Pillager (5).
+    /// InventoryCarrier stacks by slot (`villager::put_container_slot`): Piglin/trader (8 slots),
+    /// Pillager (5).
     pub inventory: Vec<crate::items::ItemStack>,
     /// `AbstractHorse.temper` of every equine (horses, llamas, camels).
     /// Loaded signed values are independent of the gameplay modification cap.
@@ -3120,6 +3124,7 @@ pub enum MobEvent {
         mob: u32,
         distance: f64,
         modifier: f32,
+        source: horizon_world::block_landing::LandingDamage,
     },
 }
 
@@ -4106,6 +4111,9 @@ pub struct MobWorld<'a> {
     /// `getNearestPlayer(mob, -1)`: where the nearest non-spectator of every
     /// player in the level stands, alive or not (the despawn distance).
     pub nearest_player: Option<Vec3>,
+    /// A connectionless player's distance for `Mob.checkDespawn` only. AI
+    /// activation and targeting continue to use real players.
+    pub fake_despawn_distance_sqr: Option<f64>,
     pub others: &'a [Seen],
     /// Retained passenger objects for topology only, never targets or colliders.
     pub passenger_objects: &'a [Seen],
@@ -5277,7 +5285,13 @@ impl Mob {
             // death sound: makeSound draws the voice pitch whenever there is a sound.
             let dead = !self.alive();
             // Wolf.getHurtSound: the armor's own sound when it takes the hit.
-            let sound = if absorbed {
+            let sound = if !dead
+                && !level
+                    .attack()
+                    .plays_hurt_sound(level.tags(), crate::health::source_damage_type(source))
+            {
+                ""
+            } else if absorbed {
                 "item.wolf_armor.damage"
             } else {
                 entity_sounds::voices(self)[if dead { 2 } else { 1 }]
@@ -5627,15 +5641,15 @@ impl Mob {
             self.extra.effects.push(stored);
             self.bump_effects_revision();
         }
+        if changed {
+            // LivingEntity.onEffectAdded, onEffectUpdated.
+            finalize::add_effect_modifiers(self, effect, stored.amplifier);
+        }
         if effect == "minecraft:absorption" {
             self.absorption = self
                 .absorption
                 .max(4.0 * (amplifier + 1) as f32)
                 .clamp(0.0, armor::max_absorption(self));
-        }
-        if changed {
-            // LivingEntity.onEffectAdded, onEffectUpdated.
-            finalize::add_effect_modifiers(self, effect, stored.amplifier);
         }
         if changed && effect == "minecraft:health_boost" {
             finalize::health_boost_changed(self);

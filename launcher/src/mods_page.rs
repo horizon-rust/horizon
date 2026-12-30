@@ -59,7 +59,7 @@ pub(super) enum Event {
     /// A Java mod's check: its jar read, or why it couldn't be.
     Checked((SourceId, String), Result<Box<Check>, String>),
     /// The search generation spans all pages, including when More beats a download.
-    About(Weak<()>, String, Option<horizon::fit::About>),
+    About(Weak<()>, String, Option<Box<horizon::fit::About>>),
     /// Registry files taken down that the launcher turned off.
     TakenDown(Vec<String>),
     /// What the automatic updates did (`horizon::auto`).
@@ -597,10 +597,27 @@ impl Mods {
         self.about.clear();
     }
 
+    pub(super) fn refresh_language(&mut self) {
+        for about in self.about.values_mut().flatten() {
+            about.refresh_language();
+        }
+        self.results_list.reset();
+        if let Some(open) = &self.browse.open {
+            open.version_list.reset();
+        }
+    }
+
     /// One project's answer from the check started as `search`; a replaced check's is dropped.
     fn found_about(&mut self, search: &Weak<()>, id: String, about: Option<horizon::fit::About>) {
         if search.upgrade().is_some() {
-            self.about.insert(id, about);
+            // The search could have started in a different language.
+            self.about.insert(
+                id,
+                about.map(|mut about| {
+                    about.refresh_language();
+                    about
+                }),
+            );
             self.results_list.reset();
         }
     }
@@ -1239,9 +1256,10 @@ impl Launcher {
                     m.results_list.reset();
                 }
                 Event::Loaded(l) => loaded.push(l),
-                Event::About(search, id, about) => m.found_about(&search, id, about),
+                Event::About(search, id, about) => m.found_about(&search, id, about.map(|a| *a)),
                 Event::AutoUpdated(lines) => {
                     if !lines.is_empty() {
+                        done = true;
                         m.report = Some(lines.join("\n"));
                         m.message = m.report.clone().map(Ok);
                         m.reload_pending = true;
@@ -1249,6 +1267,7 @@ impl Launcher {
                     }
                 }
                 Event::TakenDown(lines) => {
+                    done = true;
                     m.report = Some(lines.join("\n"));
                     m.message = m.report.clone().map(Ok);
                     m.reload_pending = true;
@@ -1287,6 +1306,7 @@ impl Launcher {
         }
         self.mods_check(to_check);
         if done {
+            self.recheck_held();
             // Home may already have read these lists before the browser installed a pack.
             self.world_packs.reread();
             self.game_packs.stale();
@@ -1401,7 +1421,10 @@ impl Launcher {
                 if about.as_ref().is_some_and(|a| a.checking) {
                     gaps.push(id.clone());
                 }
-                if tx.send(Event::About(discovery.clone(), id, about)).is_err() {
+                if tx
+                    .send(Event::About(discovery.clone(), id, about.map(Box::new)))
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -1414,7 +1437,10 @@ impl Launcher {
                     break;
                 }
                 let about = browser.as_ref().and_then(|b| b.about(&id, true));
-                if tx.send(Event::About(discovery.clone(), id, about)).is_err() {
+                if tx
+                    .send(Event::About(discovery.clone(), id, about.map(Box::new)))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -1438,13 +1464,17 @@ impl Launcher {
             let browser = horizon::fit::Browser::new(Some(&instance)).ok();
             let about = browser.as_ref().and_then(|b| b.about(&id, false));
             let gap = about.as_ref().is_some_and(|a| a.checking);
-            let _ = tx.send(Event::About(discovery.clone(), id.clone(), about));
+            let _ = tx.send(Event::About(
+                discovery.clone(),
+                id.clone(),
+                about.map(Box::new),
+            ));
             if let Some(browser) = browser.filter(|_| gap && discovery.strong_count() > 0) {
                 browser.prepare();
                 let _ = tx.send(Event::About(
                     discovery,
                     id.clone(),
-                    browser.about(&id, true),
+                    browser.about(&id, true).map(Box::new),
                 ));
             }
         });
@@ -1542,6 +1572,7 @@ impl Launcher {
                 )
             }),
         });
+        self.recheck_held();
     }
 
     /// Checks the Java mods among `found` that aren't checked yet, a few at a time, on threads:
@@ -2388,6 +2419,7 @@ impl Launcher {
         .map(|e| trf("Removed {name}.", &[("name", &e.title)]));
         if let Ok(said) = &removed {
             crate::glass_toast::say(said.clone());
+            self.instance_mods_changed();
         }
         self.mods.message = Some(removed.clone());
         self.mods.reload_installed();
@@ -3205,7 +3237,7 @@ impl Launcher {
                 right = right.child(install);
             }
             let mut by = Vec::new();
-            by.extend(p.built_for.clone());
+            by.extend(p.built_for());
             if !p.author.is_empty() {
                 by.push(trf("by {author}", &[("author", &p.author)]));
             }

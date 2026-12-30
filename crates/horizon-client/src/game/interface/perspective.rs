@@ -452,6 +452,7 @@ impl Game<'_> {
             view.detached = detached;
         }
         self.view = view;
+        self.view_first_person = kind.is_first_person();
         Some((
             glam::DVec3::from_array(view.position),
             view.y_rot,
@@ -965,6 +966,7 @@ impl Game<'_> {
         // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn: its
         // armour, wings, held and head items read it; the screens' previews don't.
         let _equipment = self.mod_render_equipment(m, true, alpha as f32);
+        let _appearance = self.mod_render_appearance(m, true, alpha as f32);
         // The colour of its own model as a mod's `render_living_tint` gave it.
         let _tint = self.mod_render_tint(m, true, alpha as f32);
         let _model_posed = self.mod_model_posed_scope(true);
@@ -989,12 +991,47 @@ impl Game<'_> {
         // visibility (set by player_model_visibility) hides body parts, and
         // translucent_body marks the body OIT for the ghostly look. Only first
         // person without opt-in and dead players skip the world draw.
-        let dynamic_skin = m
+        let dynamic = m
             .skin
             .as_deref()
-            .and_then(|s| self.dynamic_textures.lookup(s).map(|(h, _)| h));
+            .and_then(|s| self.dynamic_textures.player_skin(s));
+        let dynamic_skin = dynamic.map(|(handle, _)| handle);
         if body || self.spectator() {
             horizon_client::mobs::render::with_dynamic_skin(dynamic_skin, || {
+                // A normal world draw only. The pack's shadow-only pass,
+                // first-person body and armour draws read the CPU vertices.
+                if matches!(dynamic, Some((_, true)))
+                    && first_person.is_none()
+                    && self.own_body_in_view()
+                    && !self.own_invisible()
+                    && !self.own_glowing()
+                    && !self.spectator()
+                    && armor.is_empty()
+                    && !want_parts
+                    && !hooks.any_pre()
+                    && self.pack_ids.is_none()
+                    && !mod_api::__private::listened(mod_api::HookId::EntityOutline)
+                    && self.native_shaders.picked.is_empty()
+                    && self.renderer.as_ref().is_some_and(|r| r.skins_cutouts())
+                {
+                    let mut store = self.skin_models.borrow_mut();
+                    let mut frame = self.skin_frame.borrow_mut();
+                    let mut skin = horizon_client::mobs::skin::Skin::new(&mut store, &mut frame);
+                    horizon_client::mobs::render::render_skinned(
+                        m,
+                        alpha as f32,
+                        camera,
+                        &lookup,
+                        packed,
+                        self.res.mob_data(),
+                        &Default::default(),
+                        hidden,
+                        want_parts.then_some(&mut parts),
+                        out,
+                        &mut skin,
+                    );
+                    return;
+                }
                 horizon_client::mobs::render::render_with_hidden(
                     m,
                     alpha as f32,
@@ -1332,22 +1369,7 @@ struct Wearer<'a> {
 /// `ZombieVillagerRenderer`, `PiglinRenderer` and `ZombifiedPiglinRenderer`.
 /// The illagers, villagers and other humanoid shapes draw no wings.
 fn has_wings_layer(species: horizon_client::mobs::Species) -> bool {
-    use horizon_client::mobs::Species;
-    matches!(
-        species,
-        Species::Zombie
-            | Species::Husk
-            | Species::Drowned
-            | Species::ZombieVillager
-            | Species::Skeleton
-            | Species::Stray
-            | Species::WitherSkeleton
-            | Species::Bogged
-            | Species::Parched
-            | Species::Piglin
-            | Species::PiglinBrute
-            | Species::ZombifiedPiglin
-    )
+    horizon_client::mobs::renderer_facts::has_wings_layer(species)
 }
 
 impl Game<'_> {
@@ -1383,7 +1405,7 @@ impl Game<'_> {
         };
         self.worn_wings_geometry(m, partial, chest, stack, wearer, base, light, out);
     }
-    /// `HumanoidMobRenderer` adds a `WingsLayer`: a zombie, husk, drowned,
+    /// `HumanoidMobRenderer` adds a `WingsLayer`: a zombie, husk, drowned, frostbite,
     /// zombie villager, skeleton, stray, wither skeleton, bogged, parched,
     /// piglin, piglin brute or zombified piglin draws the elytra its chest slot
     /// holds, on the baby elytra model while it is a baby. A mob never glides or
@@ -1505,6 +1527,9 @@ impl Game<'_> {
     ) {
         // The worn stack's own `equippable`, for the chest slot, with an asset
         // (getEquipmentIfRenderable: anything else counts as nothing worn).
+        // A mod's appearance for the chest slot draws the wings as it draws the chest.
+        let drawn = stack.map(|s| horizon_client::mobs::render::drawn_armor(1, s));
+        let stack = drawn.as_deref();
         let equippable = match stack {
             Some(s) => horizon_client::item_sync::equippable(s, self.items()),
             None => chest
@@ -1694,11 +1719,17 @@ impl Game<'_> {
         }
         // CapeLayer.hasLayer: the worn stack's own `equippable` asset.
         let items = self.res.items();
-        let equippable = match m
+        // A mod's appearance for the chest slot moves or hides the cape as that item would.
+        let bare = horizon_client::mobs::render::shown_appearance()
+            .and(chest)
+            .map(|item| horizon_client::items::ItemStack::new(item, 1));
+        let worn = m
             .extra
             .slot_stack(horizon_items::equipment::CHEST)
             .filter(|s| chest == Some(&*s.item))
-        {
+            .or(bare.as_ref())
+            .map(|s| horizon_client::mobs::render::drawn_armor(1, s));
+        let equippable = match worn.as_deref() {
             Some(s) => horizon_client::item_sync::equippable(s, items),
             None => chest.and_then(|item| horizon_client::item_sync::item_equippable(item, items)),
         };
