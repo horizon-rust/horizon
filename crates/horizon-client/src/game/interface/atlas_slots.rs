@@ -50,6 +50,10 @@ impl<K: PartialEq> AtlasSlots<K> {
         self.held.push((key, slot, self.frame));
         Some((slot, evicted))
     }
+    /// The slots given out so far, the first ones: an image never leaves its slot blank.
+    pub(super) fn taken(&self) -> usize {
+        self.held.len()
+    }
     /// The atlas was replaced: every slot is blank.
     pub(super) fn forget(&mut self) {
         self.held.clear();
