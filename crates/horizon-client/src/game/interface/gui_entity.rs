@@ -369,6 +369,8 @@ impl Game<'_> {
             }
         };
         let layers = self.stack_armor_layers(&armor);
+        // Elytra wings show from both sides, so their glint is kept on both.
+        let mut wings = 0..0;
         horizon_client::mobs::cem_anim::in_gui(|| {
             horizon_client::mobs::render::with_dynamic_skin(skin.dynamic, || {
                 horizon_client::mobs::render::render_with_hidden(
@@ -386,7 +388,9 @@ impl Game<'_> {
                 );
             });
             let chest = armor[1].as_ref().map(|s| &*s.item);
+            let start = out.len();
             self.player_elytra_geometry(&mob, chest, DVec3::ZERO, 1.0, FULL_BRIGHT, out);
+            wings = start..out.len();
             self.held_item_geometry(&mob, DVec3::ZERO, 1.0, FULL_BRIGHT, false, None, out);
             self.head_item_geometry(&mob, DVec3::ZERO, 1.0, FULL_BRIGHT, false, out);
         });
@@ -398,6 +402,7 @@ impl Game<'_> {
             mob.height(),
             turned.3,
             Some(self.glint_frame),
+            std::slice::from_ref(&wings),
         );
         SCRATCH.with_borrow_mut(|kept| *kept = scratch);
         result.map_err(|_| PlayerEquippedPreviewError::BadView)
@@ -531,6 +536,7 @@ impl Game<'_> {
             height,
             turned.3,
             Some(self.glint_frame),
+            &[],
         )
     }
 
@@ -764,7 +770,7 @@ fn draw_player_model(
                 &mut scratch.verts,
             );
         });
-        emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3, None)
+        emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3, None, &[])
     })
 }
 
@@ -816,6 +822,7 @@ fn emit_gui_geometry(
     height: f32,
     pitch: f32,
     frame: Option<horizon_client::item_render::GlintFrame>,
+    no_cull: &[std::ops::Range<usize>],
 ) -> Result<(), GuiEntityError> {
     // PictureInPictureRenderer: the box centre, (size, size, -size); then
     // the translation and Rz(pi) * Rx(the look's pitch).
@@ -841,7 +848,7 @@ fn emit_gui_geometry(
     let glint = batch.vertices.len();
     if let Some(frame) = frame {
         for (p, uv, glint_uv, armor) in
-            super::perspective::preview_glint_quads(&scratch.verts, gui, &[], frame)
+            super::perspective::preview_glint_quads(&scratch.verts, gui, no_cull, frame)
         {
             batch.quad_3d_glint(p, uv, glint_uv, armor);
         }
