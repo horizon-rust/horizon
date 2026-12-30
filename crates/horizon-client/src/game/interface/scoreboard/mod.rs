@@ -1128,11 +1128,11 @@ impl Game<'_> {
         };
         self.skin_slots.next_frame(drawn);
         self.lend_map_slots();
-        let room = self.skin_slots.room();
-        self.skin_downloads.borrow_mut().set_room(room);
         for (location, rgba) in ready {
             self.store_skin(location, rgba);
         }
+        let room = self.skin_slots.room();
+        self.skin_downloads.borrow_mut().set_room(room);
     }
     /// Skins use the map slots no map has taken. True when a map just took one that held skins,
     /// which then have no slot until they are stored again.

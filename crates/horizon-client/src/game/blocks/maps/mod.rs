@@ -2069,6 +2069,9 @@ impl Game<'_> {
     /// The atlas slot showing map `id`, its texture uploaded when it changed.
     pub(super) fn map_texture(&mut self, id: i32) -> Option<Rect> {
         drop(self.map(id)?);
+        if self.maps.slots.waits(&id) {
+            return None;
+        }
         let slot = match self.maps.slots.show(&id) {
             Some(slot) => slot,
             None => {
@@ -2079,6 +2082,7 @@ impl Game<'_> {
                 // Skins had it: this frame may have drawn some of them already, so the map
                 // goes over their pixels from the next one.
                 if self.lend_map_slots() {
+                    self.maps.slots.wait(id);
                     return None;
                 }
                 slot
@@ -2536,7 +2540,10 @@ mod tests {
 
             let map = MapData::fresh(0.0, 0.0, 0, "minecraft:overworld");
             game.maps.data.insert(7, map);
-            assert!(game.map_texture(7).is_none(), "its skins may be drawn");
+            for _item_frame in 0..2 {
+                assert!(game.map_texture(7).is_none(), "its skins may be drawn");
+            }
+            game.maps.slots.next_frame();
             assert!(game.map_texture(7).is_some());
             let sprites = &game.gui.atlas.sprites;
             let held = (0..SKIN_SLOTS + 5).filter(|i| sprites.contains_key(&format!("skins/{i}")));
