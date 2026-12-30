@@ -466,7 +466,7 @@ fn translucent_batchable(info: &wgpu::AdapterInfo, multi_draw: bool, gl_multi_dr
 
 /// The parts of a mesh's solid quads that its draws hold, each with its group: group 0's draws
 /// come first (`[..opaque_end]`), then group 1's (`[cutout_start..]`). Without `split`, one
-/// group of every quad. Metal's two solid passes (`tiled_solid_gpu`) put a fading mesh's quads
+/// group of every quad. The two solid passes (`splits_solid`) put a fading mesh's quads
 /// all in the cutout pass, whose shader fades them. A shader pack drawing solid and cutout
 /// terrain with programs of their own (`pack`, `PackPost::split_terrain`) picks a quad's part by
 /// its layer alone, fading or not, but a distant tile's lava by its sprite, which the mesh's
@@ -498,13 +498,23 @@ fn metal_solid_bounds(
     }
 }
 
-/// Whether the adapter is one of Apple's tiled GPUs: the only ones where a
-/// discard costs hidden-surface removal enough to split solid terrain into
-/// opaque and cutout passes. Metal is just the API on a Mac — Intel and AMD
+/// Whether the adapter is one of Apple's tiled GPUs, where a discard costs
+/// hidden-surface removal. Metal is just the API on a Mac — Intel and AMD
 /// Macs use it too, with no tiled-memory discard penalty. Metal reports no PCI
 /// vendor, so the name is what tells Apple's GPUs apart.
 fn tiled_solid_gpu(info: &wgpu::AdapterInfo) -> bool {
     info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple")
+}
+
+/// Whether solid terrain draws in two passes, opaque quads through a shader that never
+/// discards and then the cutout ones: on Apple's tiled GPUs, and on Intel's integrated GPUs
+/// under Vulkan. There the pixels, not the second pass's draws, are the dear part: on a UHD
+/// Graphics 620 a fixed scene took 15 to 25% less GPU time.
+fn splits_solid(info: &wgpu::AdapterInfo) -> bool {
+    let intel_integrated = info.backend == wgpu::Backend::Vulkan
+        && info.vendor == 0x8086
+        && info.device_type == wgpu::DeviceType::IntegratedGpu;
+    tiled_solid_gpu(info) || intel_integrated
 }
 
 /// The vertices flat draws bind for a call's page key: a page of the section arena, or of
@@ -861,6 +871,7 @@ mod end_sky;
 pub mod entity_skin;
 pub mod external;
 mod flat;
+mod frame_acquire;
 mod frame_export;
 mod frame_gen;
 mod frame_start;
@@ -5584,10 +5595,9 @@ impl Renderer {
         let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads)
             .ok_or("the graphics device did not take the block entities' index buffer")?;
         let indirect_execution = downlevel.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
-        // meshes put all their opaque quads first, so each pass draws its part
-        // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
-        crate::mesher::group_parts(tiled_solid_gpu(&info));
+        // Where solid terrain draws in two passes (`splits_solid`), meshes put all
+        // their opaque quads first, so each pass draws its part in a run or two.
+        crate::mesher::group_parts(splits_solid(&info));
         // Section draws can read the same page even without flat-list compute support.
         let mut arena = arena::Arena::new(
             &device,
@@ -8526,283 +8536,26 @@ impl Renderer {
         output: output::EffectiveOutput,
     ) -> Result<bool> {
         debug_assert_eq!(output.encoding, self.hdr.as_ref().map(|hdr| hdr.output));
-        // Its steps as spans (HORIZON_SPIKES): each lap names the step that just ended.
-        let mut laps = crate::spans::laps();
-        let landed = self.settle_previous_frame();
-        self.prepare_frame_layout(frame);
-        if let Err(why) = self.reserve_frame_targets(frame, checks.is_some()) {
-            return self.refuse(why);
-        }
-        let started = Instant::now();
-        if self.first_frame == FirstFrame::Acquire {
-            // Once: a minimized window acquires nothing for a while.
-            startup_step(format_args!("acquiring the first frame"));
-            self.first_frame = FirstFrame::Submit;
-        }
-        if (self.surface_unconfigured || (cfg!(windows) && self.configure_failed))
-            && let Some(surface) = &self.surface
-        {
-            // Acquiring from it would panic: configure it again, or skip the
-            // frame. A lost device never configures it.
-            if self.device_lost.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err("the graphics device was lost".into());
-            }
-            self.frame_gen.stop_to_configure();
-            if self.frame_gen.surface_busy() {
-                return self.refuse(NotDrawn::AcquireTimeout);
-            }
-            if Self::configure(
-                &self.device,
-                surface,
-                &self.surface_config(),
-                self.hdr.as_ref(),
-                self.on_wayland(),
-                &self.device_lost,
-            )
-            .is_err()
-            {
-                if cfg!(windows) && !self.device_lost() {
-                    let previous = self.surface_retry;
-                    self.surface_retry = previous.failed(Instant::now(), self.surface_drawable());
-                    if self.surface_recovery_failed() {
-                        return Err("the replacement window surface could not be configured".into());
-                    }
-                    if matches!(previous, SurfaceRetry::Original(_))
-                        && matches!(self.surface_retry, SurfaceRetry::Replacement(_))
-                    {
-                        self.recreate_surface()
-                            .inspect_err(|_| self.surface_retry = SurfaceRetry::Failed)?;
-                    }
-                }
-                return self.refuse(NotDrawn::Unconfigured);
-            }
-            self.surface_configured();
-        }
-        laps.lap("r_prepare");
-        // Frame generation: its present thread acquires and presents, this frame draws
-        // into frames of its own. Not over menus that blur the frame, a shader pack's own post
-        // passes (an Iris-style pack's; a native pack draws inside the frame's passes, so the
-        // offscreen frames carry it and it is allowed unless HORIZON_FRAMEGEN_NATIVE_PACK=0),
-        // HDR output without the HUD's layer (or the float frame HDR was started with) or
-        // the title screen.
-        let fg = !frame.gui_only
-            && self.frame_export.is_none()
-            && !(self.frame_gen.stalled() || self.frame_gen.paused || self.frame_gen.refused)
-            // Without HDR, the frame is the surface's format, except a native pack's float
-            // frame, which draws through a readback stand-in.
-            && (self.hdr.as_ref()).map_or(
-                self.executor.is_some()
-                    || self.output.frame.format == self.config.format.remove_srgb_suffix(),
-                hdr::Hdr::layered,
-            )
-            && !frame.title
-            && frame.menu_blur.is_none()
-            && frame.hud.blur_regions(0..u32::MAX).next().is_none()
-            && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
-            && (self.executor.is_none() || frame_gen::native_pack_allowed())
-            && (self.surface.is_none()
-                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
-        // A mod's frames, whatever the player's setting is, else Horizon's own. HDR's last pass
-        // and a bent world's motion are not what a mod is told it gets.
-        let mod_can = fg && self.hdr.is_none() && frame.world_warp.is_none();
-        let by_mod = self.frame_gen.ask_mod(&self.device, &self.config, mod_can) > 0;
-        let own = self.frame_gen.on && self.frame_gen.supported && !self.frame_gen.no_room;
-        let fg = fg && (by_mod || own);
-        // Why frame generation stayed off while the player asked for it, once per
-        // condition change: a wrong-looking refusal is otherwise invisible.
-        if !fg && self.frame_gen.on && self.frame_export.is_none() && !frame.title {
-            let reason = if !self.frame_gen.supported {
-                Some("this GPU/backend does not support frame generation compute")
-            } else if self.frame_gen.stalled()
-                || self.frame_gen.paused
-                || self.frame_gen.refused
-                || self.frame_gen.no_room
-            {
-                None // Its own state; it said so when it changed.
-            } else if self.hdr.as_ref().is_some_and(|h| !h.layered()) {
-                Some("HDR output without the HUD's layer")
-            } else if self.hdr.is_none()
-                && self.executor.is_none()
-                && self.output.frame.format != self.config.format.remove_srgb_suffix()
-            {
-                Some("the float frame HDR was started with")
-            } else if frame.menu_blur.is_some()
-                || frame.hud.blur_regions(0..u32::MAX).next().is_some()
-            {
-                None // Transient: the pause menu's blur, or a mod's region blur.
-            } else if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-                Some("a shaders/ pack's own post passes")
-            } else if self.executor.is_some() && !frame_gen::native_pack_allowed() {
-                Some("HORIZON_FRAMEGEN_NATIVE_PACK=0")
-            } else if !(self.surface.is_none()
-                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST))
-            {
-                Some("the surface cannot be copied to")
-            } else {
-                None
-            };
-            if let Some(reason) = reason
-                && self.frame_gen.logged_refusal.as_deref() != Some(reason)
-            {
-                log::info!("Horizon renderer: frame generation off while enabled ({reason})");
-                self.frame_gen.logged_refusal = Some(reason.to_owned());
-            }
-        }
-        if fg {
-            self.frame_gen.logged_refusal = None;
-        } else {
-            self.frame_gen.stop();
-        }
-        // Waits for the submit thread since the last frame's present (this frame's uploads).
-        let queued = self.queue.take_waited();
-        let acquire = Instant::now();
-        // Its frames and world target are made here, before the frame is drawn: without the room
-        // for them (#13624) whoever makes them is off until the surface is configured again.
-        let fg_frames = if fg {
-            let config = self.surface_config();
-            // The world target takes the frame's format: a pack's output pass draws
-            // its composed picture onto it directly, and the engine's resolve does
-            // the same without a pack.
-            let format = self.output.frame.format;
-            let (device, frame_gen) = (&self.device, &mut self.frame_gen);
-            let kind = if by_mod {
-                frame_targets::Kind::ModFrameGeneration
-            } else {
-                frame_targets::Kind::FrameGeneration
-            };
-            let made = frame_targets::made(device, kind, || {
-                let frames = frame_gen.frames(
-                    device,
-                    &self.queue,
-                    self.surface.as_ref().zip(self.window.as_ref()),
-                    self.offscreen.as_ref(),
-                    &config,
-                );
-                if frames.as_ref().is_some_and(|f| !f.by_mod) {
-                    frame_gen.world(device, &config, format, self.hdr.is_some());
-                }
-                frames
-            });
-            if made.is_none() {
-                self.frame_gen.out_of_room();
-            }
-            made.flatten()
-        } else {
-            None
+        let frame_acquire::Acquired {
+            mut laps,
+            started,
+            by_mod,
+            fg_frames,
+            surface_frame,
+            reconfigure,
+            backstop,
+            size,
+            mut target_texture,
+            copies,
+            mut encoder,
+        } = match self.acquire_frame(frame, checks.is_some())? {
+            std::ops::ControlFlow::Break(why) => return self.refuse(why),
+            std::ops::ControlFlow::Continue(acquired) => acquired,
         };
-        // A timed-out present may need the window loop to run. Never acquire
-        // concurrently with it, even on the first frame of the fallback.
-        if self.frame_gen.surface_busy() {
-            return self.refuse(NotDrawn::AcquireTimeout);
-        }
-        // The present thread failed: this frame acquires as without frame generation.
         let fg = fg_frames.is_some();
         // Horizon makes the frame between, along with this one; a mod does once it is whole.
         let fg_own = fg_frames.as_ref().is_some_and(|f| !f.by_mod);
         let mut fg_made = 0;
-        let acquired = if fg {
-            None
-        } else {
-            self.surface.as_ref().map(|s| s.get_current_texture())
-        };
-        self.last_wait = landed + queued + acquire.elapsed();
-        // Inside the acquire's time already.
-        self.queue.take_waited();
-        let (surface_frame, reconfigure) = match acquired {
-            None => (None, false),
-            Some(wgpu::CurrentSurfaceTexture::Success(f)) => (Some(f), false),
-            Some(wgpu::CurrentSurfaceTexture::Suboptimal(f)) => (Some(f), true),
-            Some(wgpu::CurrentSurfaceTexture::Timeout) => {
-                return self.refuse(NotDrawn::AcquireTimeout);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Occluded) => {
-                return self.refuse(NotDrawn::Occluded);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Outdated) => {
-                self.configure_surface();
-                return self.refuse(NotDrawn::Outdated);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Lost) => {
-                self.recreate_surface()?;
-                return self.refuse(NotDrawn::Lost);
-            }
-            Some(wgpu::CurrentSurfaceTexture::Validation) => {
-                // Acquire caught a validation error: the swapchain cannot be
-                // used as configured (wgpu reports a configuration raced with
-                // a submission this way). Give it a fresh configuration like
-                // an Outdated one, and once that has not helped, reattach the
-                // window like a Lost one — a fullscreen loading screen then
-                // skips frames instead of failing every one of them.
-                if self.acquire_validation_failures == 0 {
-                    self.configure_surface();
-                } else {
-                    self.recreate_surface()?;
-                }
-                self.acquire_validation_failures =
-                    self.acquire_validation_failures.saturating_add(1);
-                return self.refuse(NotDrawn::Validation);
-            }
-        };
-        if surface_frame.is_some() {
-            self.acquire_validation_failures = 0;
-            self.frame_gen.paused = false;
-        }
-        // A window frame's own scopes, read before its commands are finished (`frame_lost`):
-        // where something no fallback of its own covers runs out of memory (#13624), the frame
-        // is given up rather than submitted with what failed. Native error scopes resolve at
-        // once.
-        let backstop = checks.is_none().then(|| GpuChecks::push(&self.device));
-        let size = [self.config.width, self.config.height];
-        let mut target_texture = match (&surface_frame, &mut self.hdr) {
-            (_, Some(hdr)) => hdr.frame(&self.device, size),
-            _ if let Some(frames) = &fg_frames => self
-                .readback
-                .target(
-                    &self.device,
-                    &frames.real.texture,
-                    self.output.frame.format,
-                    false,
-                )
-                .unwrap_or_else(|| frames.real.texture.clone()),
-            // A screenshot of a swapchain without COPY_SRC (OpenGL), and a float frame
-            // with HDR off, draw into a texture of their own, then onto the swapchain or
-            // the offscreen target.
-            (f, None) => {
-                let image = match f {
-                    Some(f) => f.texture.clone(),
-                    None => self.offscreen.clone().ok_or("no offscreen target")?,
-                };
-                self.readback
-                    .target(
-                        &self.device,
-                        &image,
-                        self.output.frame.format,
-                        self.screenshot.is_some(),
-                    )
-                    .unwrap_or(image)
-            }
-        };
-        // The section copies staged since the last frame, in a command buffer of their own
-        // submitted before the frame's: a frame given up (`abandon_frame`) still submits them.
-        let copies = self.take_section_copies();
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Horizon frame"),
-            });
-        // Horizon's own passes are timed like a shader pack's, from the frame's first pass.
-        if self.own_timing.is_some() != self.pass_timing {
-            self.own_timing = self
-                .pass_timing
-                .then(|| pack_timing::PassTiming::new(&self.device, &self.queue))
-                .flatten();
-        }
-        if let Some(t) = &mut self.own_timing {
-            t.gap = self.pass_timing_gap;
-            t.keep_frames(self.keep_timed_frames);
-            t.set_detail(self.pass_detail);
-            t.begin(&self.device, &self.queue);
-        }
         if self.animated_textures && !self.hud.sprite_animations.is_empty() {
             let same_tick = self.last_hud_animated_tick == Some(frame.ticks)
                 && self
@@ -8845,44 +8598,7 @@ impl Renderer {
             }
         }
         if frame.gui_only {
-            self.frame_serial += 1;
-            self.show_stats(self.frame_serial, [0; 3]);
-            self.hud.prepare(
-                &self.device,
-                &mut self.uploads,
-                &mut encoder,
-                frame.hud,
-                size,
-            );
-            if let Some(timer) = &mut self.gpu_timer {
-                timer.begin(&mut encoder);
-            }
-            let view_target = target_texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.output.frame.format),
-                ..Default::default()
-            });
-            // Clear the actual frame, including the world-light target under the layered
-            // HDR HUD. No previous world pixels can show through.
-            let color_attachments = [Some(wgpu::RenderPassColorAttachment {
-                view: &view_target,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })];
-            drop(
-                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("GUI background"),
-                    timestamp_writes: self
-                        .own_timing
-                        .as_mut()
-                        .and_then(|t| t.writes("GUI background")),
-                    color_attachments: &color_attachments,
-                    ..Default::default()
-                }),
-            );
+            let view_target = self.record_gui(frame, &mut encoder, &target_texture, size);
             return self.present_frame(PresentFrame {
                 frame,
                 overlay: Overlay {
@@ -9747,7 +9463,11 @@ impl Renderer {
             && self.external.is_none()
             && !pack_post
             && shadow_view.is_none();
-        let quads_able = (!want_flat || flat_quads)
+        // GPU culling's frames draw their solid quads in one pass.
+        let split_solid = splits_solid(&self.info) && !msaa_on && !gpu_frame;
+        // Quads are culled one by one in one pass only.
+        let quads_able = !split_solid
+            && (!want_flat || flat_quads)
             && self.visbuf.is_none()
             && mirror_plane.is_none()
             && (self.external.as_deref())
@@ -9804,13 +9524,12 @@ impl Renderer {
         self.phase2_pages.clear();
         self.solid_runs.clear();
         self.phase2_runs.clear();
-        // On Apple's tiled GPUs, phase 1 goes the opaque quads of every list,
+        // With `split_solid`, phase 1 goes the opaque quads of every list,
         // then the cutout ones (`Part`), each solid pass drawing its own:
         // `[..opaque_draws]`, then the rest; phase 2 likewise. A fading list's
         // quads all draw in the cutout pass. A split shader pack's two programs get the
         // same two groups on any GPU, each quad by its part alone, fading or not, and a
         // distant tile's quads in both (`solid_parts`).
-        let split_solid = tiled_solid_gpu(&self.info) && !msaa_on;
         let parts_split = split_solid || pack_split;
         // The pack's two lists end at phase 1 (`TerrainList::SolidOpaque`): its terrain is
         // never occlusion culled.
@@ -9820,10 +9539,6 @@ impl Renderer {
         );
         let parts = |fading: bool| solid_parts(parts_split, pack_split, fading, false);
         let (mut opaque_draws, mut phase2_opaque) = (0, 0);
-        debug_assert!(
-            !(split_solid && gpu_frame),
-            "GPU culling is never offered on Metal"
-        );
         // In a GPU frame the GPU draws the solid quads of the whole sections within the
         // render distance that have records (`SectionGpu::gpu_draws_solid`), and the walk
         // listed those among them with translucent quads. Here stay those fading in or out
@@ -11334,31 +11049,63 @@ impl Renderer {
         self.entity_dynamic.first_quad =
             world_quads - dynamic_opaque_quads - dynamic_translucent_quads;
         self.entity_dynamic.first_translucent_quad = world_quads - dynamic_translucent_quads;
+        let gpu_occluding = gpu_frame && self.gpu_culling.as_ref().is_some_and(|g| g.occluding());
+        let camera_water = &self.draws[solid_draws as usize..section_draws];
+        let gpu_translucent = gpu_occluding
+            && self.multi_draw
+            && self.gpu_culling.as_ref().is_some_and(|gpu| {
+                gpu.uses_hiz()
+                    && gpu.hidden().is_some_and(|(_, share)| {
+                        cull::worth_translucent(share, camera_water, visible.len())
+                    })
+            });
         let mut translucent_phase2 = false;
-        if culling && let Some(cull) = &mut self.cull {
-            // Only the camera's indirect lists. Culling already excludes pack terrain
-            // (including pack water). A split solid pass uses both draw ranges.
-            translucent_phase2 = !parts_split
+        if (culling || gpu_translucent)
+            && let Some(cull) = &mut self.cull
+        {
+            // Only the camera's indirect lists. Both paths already exclude pack terrain.
+            // A split solid pass uses both draw ranges.
+            if !parts_split
                 && self.external.is_none()
                 && shadow_view.is_none()
-                && (!self.flat_on || self.flat.as_ref().is_none_or(|f| listed < f.min_sections))
-                && phase1_draws < solid_draws
+                && !want_flat
+                && (gpu_translucent || phase1_draws < solid_draws)
                 && section_translucent > 0
-                && cull.attach_translucent(
+            {
+                if gpu_translucent {
+                    cull.clear_tests();
+                }
+                translucent_phase2 = cull.attach_translucent(
                     &self.device,
                     &mut self.phase2_draws,
-                    &self.draws[solid_draws as usize..section_draws],
+                    camera_water,
                     visible.len(),
                     &mut self.translucent_scratch,
+                    |i| {
+                        let v = &visible[i];
+                        let section = self.sections.get(v.slot);
+                        // terrain.wgsl's fade_depth can pull a retiring section in front
+                        // of its box. Only add tests at the mesh's original depth.
+                        if (!gpu_translucent && section.solid != 0)
+                            || fade_code(section, &v.key, &self.lod_retiring) != 0
+                        {
+                            return None;
+                        }
+                        let bounds = self.sections.bounds(v.slot)?;
+                        Some(cull::section_box(Some(bounds)))
+                    },
                 );
-            if !cull.upload(
-                &self.device,
-                &mut self.uploads,
-                &mut encoder,
-                &self.phase2_draws,
-                &self.instances,
-                &self.globals,
-            ) {
+            }
+            if (culling || translucent_phase2)
+                && !cull.upload(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &self.phase2_draws,
+                    &self.instances,
+                    &self.globals,
+                )
+            {
                 return self.abandon_frame(frame_targets::Abandoned::grown(
                     encoder,
                     copies,
@@ -11738,7 +11485,6 @@ impl Renderer {
             None => (&view_target, self.depth.as_ref().expect(WINDOW_DEPTH)),
         };
         // GPU culling and mesh occlusion share `cull`'s Hi-Z pyramid.
-        let gpu_occluding = gpu_frame && self.gpu_culling.as_ref().is_some_and(|g| g.occluding());
         if (culling || gpu_occluding || mesh_occluding)
             && let Some(cull) = &mut self.cull
         {
@@ -11966,10 +11712,10 @@ impl Renderer {
             let multisampled = m.msaa.filter(|_| msaa.is_some());
             multisampled.map_or(m.solid, |(solid, _)| solid)
         });
-        // Two solid passes only where a discard costs the GPU its hidden surface
-        // removal: Apple's tiled GPUs, behind Metal. Elsewhere the second pass
-        // would double the solid draw calls and vertex work for nothing.
-        let split_solid = tiled_solid_gpu(&self.info) && !msaa_on;
+        // Two solid passes only where the shader without a discard saves more than the
+        // second pass's draw calls and vertex work cost (`splits_solid`), as the lists
+        // were laid out.
+        let split_solid = splits_solid(&self.info) && !msaa_on && !self.gpu_frame;
         let translucent_pipeline = material.map_or(&self.translucent, |m| m.translucent);
         let pack_flat = material.and_then(|m| m.flat);
         let pack_flat_msaa = material
@@ -12851,7 +12597,13 @@ impl Renderer {
                                 if gpu.uses_hiz() {
                                     drop(pass);
                                     if let Some(cull) = self.cull.as_ref() {
-                                        cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                        // Either path builds the pyramid once. When the camera
+                                        // has translucent boxes, test them in the same pass.
+                                        if translucent_phase2 {
+                                            cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                                        } else {
+                                            cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                        }
                                         if let Some(hiz) = cull.hiz_read_group() {
                                             gpu.test_hiz(
                                                 &mut encoder,
@@ -13308,7 +13060,7 @@ impl Renderer {
                     pass
                 };
             }
-            let (water_draws, water_base) = match cull {
+            let (water_draws, water_base) = match self.cull.as_ref() {
                 Some(cull) if translucent_phase2 => (&cull.phase2, phase1_draws),
                 _ => (&self.indirect, 0),
             };

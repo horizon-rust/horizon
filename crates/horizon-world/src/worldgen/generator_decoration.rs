@@ -67,7 +67,7 @@ pub(super) struct Decoration {
     /// Placed features of each biome's generation settings, by BiomeId: a
     /// bit per FeatureIdentity.
     biome_features: Vec<Vec<u64>>,
-    bindings: FeatureBlockBindings<'static>,
+    bindings: FeatureBlockBindings,
     weather: Option<BiomeWeatherBindings>,
     blocks: FeatureBlocks,
     catalog: FeatureCatalog,
@@ -444,19 +444,18 @@ impl Decoration {
         if region.iter().any(|c| {
             c.terrain.min_y() != min_y
                 || c.terrain.height() != height
-                || !std::ptr::eq(c.terrain.registry(), registry)
+                || !c.terrain.registry().same_installation(registry)
         }) {
             return Err(resource(RegionError::InvalidChunks.to_string()));
         }
-        if !std::ptr::eq(registry, self.bindings.registry()) {
+        if !registry.same_installation(self.bindings.registry()) {
             return Err(resource(RegionError::InvalidBindings.to_string()));
         }
-        let mut biomes = Vec::with_capacity(9);
-        for chunk in region.iter() {
-            biomes.push(chunk.biomes().clone());
-        }
-        let biomes =
-            BiomeRegion::new(biomes, obfuscate_seed(seed)).map_err(|e| resource(e.to_string()))?;
+        let biomes = BiomeRegion::from_snapshots(
+            region.each_ref().map(ProtoChunk::biome_snapshot),
+            obfuscate_seed(seed),
+        )
+        .map_err(|e| resource(e.to_string()))?;
         // The blocks' facts: `BlockState.isSolidRender` and the rest, the
         // structure pieces ask them of the blocks around them.
         let tree_blocks = self
@@ -803,7 +802,7 @@ struct World<'a> {
     starts: Vec<Arc<super::structure::start::StructureStart>>,
     biome_names: &'a [Arc<str>],
     blocks: Option<&'a BlockBehavior>,
-    region: TerrainRegion<'static, GenBlockStates>,
+    region: TerrainRegion<GenBlockStates>,
     biomes: BiomeRegion<BiomeId>,
     zone: GenerationWriteZone,
     /// The current placement pass's mask from `DecorationClip`.
