@@ -458,7 +458,11 @@ fn client_construction_callbacks_resolve_the_packet_kind() {
                     (Holder::Entity(20), true, Some("minecraft:pig".to_string()),),
                     (Holder::Entity(20), true, Some("minecraft:cow".to_string()),),
                     (Holder::Entity(20), true, Some("minecraft:cow".to_string()),),
-                    (Holder::Entity(20), true, Some("minecraft:sheep".to_string()),),
+                    (
+                        Holder::Entity(20),
+                        true,
+                        Some("minecraft:sheep".to_string()),
+                    ),
                 ]
             );
             // The pending type is not retained after dispatch/removal.
