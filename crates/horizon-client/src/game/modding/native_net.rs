@@ -72,13 +72,24 @@ impl Game<'_> {
 
     /// Replaces the open chat box's text (`EditBox.setValue`), sending nothing.
     pub(super) fn set_chat_input(&mut self, text: &str) -> Result<(), mod_api::ChatInputError> {
-        let open = self.screen == super::Screen::Chat;
-        let Some(screen) = self.ui.chat_screen.as_mut().filter(|_| open) else {
+        if !self.native_chat_shown() {
+            return Err(mod_api::ChatInputError::NotOpen);
+        }
+        // During a chat search the box holds the query: end it, so the text goes in the draft.
+        if self.pvp.chat_search {
+            self.toggle_chat_search();
+        }
+        // What can't be typed into chat can't be put there either: a server kicks for it.
+        let text: String = text
+            .chars()
+            .filter(|c| *c >= ' ' && *c != '\u{7f}' && *c != '§')
+            .collect();
+        let Some(screen) = self.ui.chat_screen.as_mut() else {
             return Err(mod_api::ChatInputError::NotOpen);
         };
         let m = horizon_client::screen_draw::Measure(&self.gui.atlas.font);
         let c = super::chat::chat_commands(&self.remote, &self.ui.registries);
-        screen.edit_input(&m, &c, |input| input.set_value(&m, text));
+        screen.edit_input(&m, &c, |input| input.set_value(&m, &text));
         Ok(())
     }
 

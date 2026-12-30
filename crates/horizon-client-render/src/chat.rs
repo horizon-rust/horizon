@@ -1388,7 +1388,8 @@ impl Chat {
         let x = x / f64::from(scale) - 4.0;
         let bottom = hud_layout::floor((height - 40) as f32 / scale);
         let from_bottom = f64::from(bottom) - y / f64::from(scale);
-        if x >= f64::from(self.max_width()) || from_bottom <= 0.0 {
+        // NaN comes from a NaN point or a chat scale of 0.
+        if x >= f64::from(self.max_width()) || from_bottom.is_nan() || from_bottom <= 0.0 {
             return None;
         }
         let row = (from_bottom / f64::from(self.options.line_height())).ceil() as usize - 1;

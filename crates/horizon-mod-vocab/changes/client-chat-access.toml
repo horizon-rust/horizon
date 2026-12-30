@@ -1,3 +1,3 @@
-ids = ["method:ClientSession::client_chat_at", "method:ClientSession::client_chat_history", "method:ClientHost::set_chat_input", "type:ClientChatHit", "type:ChatInputError"]
+ids = ["method:ClientSession::client_chat_at", "method:ClientSession::client_chat_history", "method:prelude::NetworkClientHost::set_chat_input", "type:ClientChatHit", "type:ChatInputError"]
 why = "A client mod can tell what is under a point in the open chat, read what the player has sent, and fill the chat box without sending."
 migrate = "Additive. Read them on the client; set_chat_input is refused while the chat screen isn't open."

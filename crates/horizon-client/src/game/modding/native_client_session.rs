@@ -131,12 +131,26 @@ impl Game<'_> {
         self.native_session()?;
         Some(waypoints(&self.waypoints))
     }
+    /// The chat screen is open with nothing drawn in its place.
+    pub(super) fn native_chat_shown(&self) -> bool {
+        self.screen == super::Screen::Chat
+            && self.ui.chat_screen.is_some()
+            && !self.dialog_open()
+            && self.link_prompt.is_none()
+            && self.command_prompt.is_none()
+            && self.server_packs.prompt.is_none()
+            && self.book.is_none()
+    }
+
     /// The open chat's line under a GUI position, for a client mod. None while the chat
-    /// screen isn't open or outside a logged-in client world.
+    /// isn't shown, under its suggestions or box, or outside a logged-in client world.
     pub(super) fn native_client_chat_at(&self, x: f64, y: f64) -> Option<mod_api::ClientChatHit> {
         use super::api_values::TryIntoApi;
         self.native_session()?;
-        (self.screen == super::Screen::Chat && self.ui.chat_screen.is_some()).then_some(())?;
+        self.native_chat_shown().then_some(())?;
+        if self.ui.chat_screen.as_ref()?.takes_click(x, y) {
+            return None;
+        }
         let height = self.gui_size().1 as i32;
         let font = &self.gui.atlas.font;
         let (line, message) = self.ui.chat.line_under(height, x, y)?;
@@ -147,10 +161,11 @@ impl Game<'_> {
         };
         let mut hit = mod_api::ClientChatHit::new(text(line), message.to_owned());
         if let Some(style) = self.ui.chat.style_at(font, height, x, y) {
-            let span = text(&horizon_client::text::Text::styled(" ", style));
-            let (click, hover) = events(&span);
-            hit.click = click;
-            hit.hover = hover;
+            // Converted apart, so a hover too deep for the API doesn't take the click with it.
+            let mut plain = style.clone();
+            plain.hover = None;
+            hit.click = events(&text(&horizon_client::text::Text::styled(" ", plain))).0;
+            hit.hover = events(&text(&horizon_client::text::Text::styled(" ", style))).1;
         }
         Some(hit)
     }
@@ -1538,6 +1553,10 @@ pub(super) mod tests {
             assert_eq!(game.set_chat_input("draft"), Ok(()));
             assert_eq!(game.ui.chat_screen.as_ref().unwrap().value(), "draft");
             assert_eq!(game.ui.chat.recent.len(), 2, "nothing was sent");
+            assert_eq!(game.client_session().client_chat_at(f64::NAN, f64::NAN), None);
+            assert_eq!(game.client_session().client_chat_at(at.0, f64::NAN), None);
+            assert_eq!(game.set_chat_input("a\u{7f}§b\nc"), Ok(()));
+            assert_eq!(game.ui.chat_screen.as_ref().unwrap().value(), "abc");
             game.screen = Screen::Playing;
             assert_eq!(game.client_session().client_chat_at(at.0, at.1), None);
         });

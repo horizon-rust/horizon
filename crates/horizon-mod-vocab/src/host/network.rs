@@ -61,9 +61,10 @@ pub trait NetworkClientHost {
     fn open_chat(&mut self, text: &str) -> Result<(), String>;
     /// Side: client.
     /// Replaces the text of the open chat box with `text`, the cursor at its end, for the
-    /// player to finish: nothing is sent, unlike a key press. The box keeps its limit of
-    /// 256 characters. Refused while the chat screen isn't open; [`Self::open_chat`] opens
-    /// it with text.
+    /// player to finish: nothing is sent, unlike a key press. Characters that can't be typed
+    /// into chat (control characters and `§`) are left out, and the box keeps its limit of
+    /// 256 UTF-16 code units. A chat search is ended first. Refused while the chat screen
+    /// isn't open or a dialog or prompt covers it; [`Self::open_chat`] opens it with text.
     #[access(WorldOnly)]
     fn set_chat_input(&mut self, text: &str) -> Result<(), ChatInputError>;
     /// Side: client.

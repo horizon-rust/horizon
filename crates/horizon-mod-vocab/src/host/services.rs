@@ -208,8 +208,9 @@ pub trait ClientSession {
     /// Side: client.
     /// The line of the open chat under the GUI position `(x, y)`, as the chat screen finds it
     /// for a click: the line, the whole message it is part of, and what a click or a hover at
-    /// that spot does. None while the chat screen isn't open, off the chat's lines, and
-    /// outside a logged-in client world. Sends nothing.
+    /// that spot does. None while the chat screen isn't open or a dialog or prompt covers it,
+    /// off the chat's lines, over the suggestions or the chat box, and outside a logged-in
+    /// client world. Sends nothing.
     fn client_chat_at(&self, x: f64, y: f64) -> Option<ClientChatHit> {
         let _ = (x, y);
         crate::world::phase::unprovided(
@@ -220,8 +221,10 @@ pub trait ClientSession {
     }
     /// Side: client.
     /// The messages and commands the player has sent, oldest first, as the chat box's Up key
-    /// walks them (`ChatComponent.recentChat`), with the saved command history. None outside
-    /// a logged-in client world. Sends nothing.
+    /// walks them (`ChatComponent.recentChat`), with the saved command history. As in vanilla,
+    /// that history holds commands typed on other servers and in earlier sessions, among them
+    /// any with a password such as `/login`: treat it as private. None outside a logged-in
+    /// client world. Sends nothing.
     fn client_chat_history(&self) -> Option<Vec<String>> {
         crate::world::phase::unprovided(
             "ClientSession::client_chat_history",

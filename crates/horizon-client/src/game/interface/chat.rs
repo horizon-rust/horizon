@@ -2008,7 +2008,7 @@ impl Game<'_> {
     }
     /// PvP & HUD's chat search on or off. The box holds the query: what was typed is put aside
     /// when the search starts and comes back when it stops.
-    fn toggle_chat_search(&mut self) {
+    pub(in crate::game) fn toggle_chat_search(&mut self) {
         let typed = self.ui.chat_screen.as_ref().map(|s| s.value().to_owned());
         let next = if self.pvp.chat_search {
             std::mem::take(&mut self.pvp.chat_search_aside)
