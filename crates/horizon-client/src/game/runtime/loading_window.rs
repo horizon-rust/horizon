@@ -31,7 +31,6 @@ pub(super) fn build_renderer<'a>(
     previous: Option<&Renderer>,
     prepared: Option<horizon_client::gfx::PreparedTextures>,
     api: horizon_client::graphics::GraphicsApi,
-    translucent_batching: bool,
     vsync: bool,
     // HDR picks the frame, with what the window's display reported to the
     // renderer before (`display`, `Renderer::new`).
@@ -79,7 +78,6 @@ pub(super) fn build_renderer<'a>(
             Some(prepared),
             previous,
             api,
-            translucent_batching,
             (shader_pack.draws_flat, shader_pack.starts_wide),
             settings,
             shader_pack.frame(),
@@ -197,8 +195,6 @@ pub(super) fn loading_renderer(
         None,
         previous,
         api,
-        // It draws no terrain.
-        false,
         (false, false),
         // An 8-bit frame, which HDR output takes as well: HDR off until the settings apply.
         &horizon_client::graphics::Graphics {
@@ -326,7 +322,7 @@ pub(super) fn start_game<'a>(
         Some(settings) => settings,
         None => Settings::load(&Game::options_path()),
     };
-    settings.packs_override_leaves = Some(pack.packs_override_leaves);
+    settings.leaf_culling_support = Some(pack.leaf_culling.clone());
     if let Some(d) = options.distance_override {
         settings.render_distance = d;
     }
@@ -407,6 +403,10 @@ pub(super) fn start_game<'a>(
     }
     if let Some(directory) = std::env::var_os("HORIZON_BOAT_RIDER_FIXTURE") {
         game.run_boat_rider_fixture(std::path::Path::new(&directory))?;
+        return Ok(None);
+    }
+    if let Some(directory) = std::env::var_os("HORIZON_DISPLAY_MOTION_FIXTURE") {
+        game.run_display_motion_fixture(std::path::Path::new(&directory))?;
         return Ok(None);
     }
     if let Some(directory) = std::env::var_os("HORIZON_BOAT_AUTHORITY_FIXTURE") {

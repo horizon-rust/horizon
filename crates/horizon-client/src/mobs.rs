@@ -562,7 +562,7 @@ impl MobTypes {
             flags.cannot_be_dismounted_by_item_usage = entity_type_tags
                 .get("minecraft:cannot_be_dismounted_by_item_usage")
                 .is_some_and(|members| members.contains(&id));
-            flags.apply_peaceful(t);
+            flags.apply_overrides(t);
             let passenger_attachments =
                 riders::parse_passenger_attachments(&t["passenger_attachments"]);
             let sound_overrides = entity_sounds::Sounds::load(&id, t)?;
@@ -1231,13 +1231,15 @@ pub struct Extra {
     pub client_side: bool, // `Level.isClientSide`: a client copy, which `Entity.hurt` leaves alone.
     /// Accepted player-controlled moves waiting for the server's block-effects pass.
     pub client_moves: Option<Box<horizon_world::entity_move::MovementHistory>>,
+    /// The yaw and pitch from before the rider's client moves since the last ridden step.
+    pub turned_from: Option<[f32; 2]>,
     /// Saved fish/axolotl bucket flag; tadpoles save a constant true value.
     pub from_bucket: bool,
     /// Tags a mod gave the mob before it joined a level (`finalize_spawn`'s
     /// `UnspawnedMobEdits`): the level keeps a joined entity's tags with its
     /// saved data, so they move there when the mob joins.
     pub spawn_tags: Vec<String>,
-    /// Command-created armor instances, shared by commands and runtime damage.
+    /// Loaded and command-created attributes for damage, absorption and travel.
     pub armor_attributes: Option<Box<horizon_world::attributes::entity::EntityAttributes>>,
     /// `Mob.lootTable`: the table its death rolls instead of its type's
     /// (saved as `DeathLootTable`).
@@ -1387,6 +1389,10 @@ pub struct Extra {
     /// The `arm_pose` the items in the main and off hand declare, if any: the pose
     /// a humanoid model's arm takes holding it, in place of vanilla's.
     pub held_arm_pose: [Option<horizon_core::arm_pose::ArmPose>; 2],
+    /// A client mod's head pitch for this window's own player model, this tick's then the last
+    /// tick's, posed in place of [`Mob::head_pitch`]: that one is the player's look, which the
+    /// first-person hands, commands and the server's rotation read, and stays as it is.
+    pub shown_head_pitch: [Option<f32>; 2],
     /// `PiglinRenderer.extractRenderState`: the off hand holds a loved item.
     pub piglin_loved_offhand: bool,
     pub fall_flying: bool,
@@ -2971,7 +2977,7 @@ pub enum MobEvent {
     /// `WorkAtPoi.start`'s restock for a villager whose offers are not made
     /// yet: vanilla's `shouldRestock` asks `getOffers` first, so the level
     /// rolls them and runs the restock counters and catch-up demand there,
-    /// all within the tick.
+    /// all within the tick. Also for any villager while a mod hears `villager_restock`.
     VillagerRestock {
         mob: u32,
     },
@@ -4092,9 +4098,9 @@ pub struct MobWorld<'a> {
     pub attributes: &'a Arc<horizon_world::attributes::entity::Catalog>,
     pub movement: &'a horizon_world::movement_properties::BoundMovementProperties,
     /// `LivingEntity.onClimbable` tags plus open trapdoors and ladders, O(1) by `BlockStateId`.
-    pub climbing: &'a horizon_world::climbing::ClimbingRegistry<'a>,
-    pub collision: &'a BlockCollisionRegistry<'a>,
-    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'a>,
+    pub climbing: &'a horizon_world::climbing::ClimbingRegistry,
+    pub collision: &'a BlockCollisionRegistry,
+    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry,
     pub data: &'a MobData,
     pub player: Option<PlayerView>,
     /// Switchable per-tick player views, present only when target listeners
@@ -4111,6 +4117,9 @@ pub struct MobWorld<'a> {
     /// `getNearestPlayer(mob, -1)`: where the nearest non-spectator of every
     /// player in the level stands, alive or not (the despawn distance).
     pub nearest_player: Option<Vec3>,
+    /// A connectionless player's distance for `Mob.checkDespawn` only. AI
+    /// activation and targeting continue to use real players.
+    pub fake_despawn_distance_sqr: Option<f64>,
     pub others: &'a [Seen],
     /// Retained passenger objects for topology only, never targets or colliders.
     pub passenger_objects: &'a [Seen],
@@ -4528,6 +4537,16 @@ pub fn living_random() -> (EntityRandom, [i32; 4]) {
     (EntityRandom::own(random), uuid)
 }
 impl Mob {
+    /// The head pitch the model is posed at, this tick's then the last tick's: a mod's
+    /// [`shown_head_pitch`](Extra::shown_head_pitch) where it set one, else the look's.
+    pub fn posed_head_pitch(&self) -> [f32; 2] {
+        let [pitch, previous] = self.extra.shown_head_pitch;
+        [
+            pitch.unwrap_or(self.head_pitch),
+            previous.unwrap_or(self.previous_head_pitch),
+        ]
+    }
+
     /// A mob as its authoritative side builds it — spawned, or loaded from a
     /// chunk (`Mob.finalizeSpawn` runs around it): the species' own goals, then
     /// the goals every mod part attached to its type (arismoko/horizon#1077), vanilla's
@@ -5282,7 +5301,13 @@ impl Mob {
             // death sound: makeSound draws the voice pitch whenever there is a sound.
             let dead = !self.alive();
             // Wolf.getHurtSound: the armor's own sound when it takes the hit.
-            let sound = if absorbed {
+            let sound = if !dead
+                && !level
+                    .attack()
+                    .plays_hurt_sound(level.tags(), crate::health::source_damage_type(source))
+            {
+                ""
+            } else if absorbed {
                 "item.wolf_armor.damage"
             } else {
                 entity_sounds::voices(self)[if dead { 2 } else { 1 }]
@@ -5632,15 +5657,15 @@ impl Mob {
             self.extra.effects.push(stored);
             self.bump_effects_revision();
         }
+        if changed {
+            // LivingEntity.onEffectAdded, onEffectUpdated.
+            finalize::add_effect_modifiers(self, effect, stored.amplifier);
+        }
         if effect == "minecraft:absorption" {
             self.absorption = self
                 .absorption
                 .max(4.0 * (amplifier + 1) as f32)
                 .clamp(0.0, armor::max_absorption(self));
-        }
-        if changed {
-            // LivingEntity.onEffectAdded, onEffectUpdated.
-            finalize::add_effect_modifiers(self, effect, stored.amplifier);
         }
         if changed && effect == "minecraft:health_boost" {
             finalize::health_boost_changed(self);
