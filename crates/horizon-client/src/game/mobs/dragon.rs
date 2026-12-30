@@ -342,9 +342,8 @@ pub(super) struct Crystal {
     pub invulnerable: bool,
     /// `Entity.remainingFireTicks`, saved as `Fire` (`Tag::Short`).
     pub fire_ticks: i32,
-    /// `onGround` and `fallDistance`: a crystal never moves itself, so they stay
-    /// as loaded until `/tp` grounds it or a cobweb or powder snow resets the
-    /// fall (`crystal.rs`).
+    /// `onGround` and `fallDistance`: a crystal never moves itself. Its block
+    /// effects can still reset its fall on landing or inside a block.
     pub fall: (bool, f64),
     /// `Motion` and `Rotation`, as loaded: `EndCrystal.tick` never moves or turns it.
     pub motion: Vec3,
@@ -1521,7 +1520,7 @@ fn wrap(d: f32) -> f32 {
     r
 }
 /// `Mth.wrapDegrees(double)`.
-fn wrap64(d: f64) -> f64 {
+pub(super) fn wrap64(d: f64) -> f64 {
     let mut r = d % 360.0;
     if r >= 180.0 {
         r -= 360.0;
@@ -2665,6 +2664,10 @@ impl Game<'_> {
             self.settle_dragon_phases();
         }
         let silent = self.dragon_silent();
+        let play_hurt = self
+            .combat
+            .attack()
+            .plays_hurt_sound(Some(self.items()), hit_source.damage_type);
         let Some(d) = self.dragon.as_mut() else {
             return hurt;
         };
@@ -2672,11 +2675,14 @@ impl Game<'_> {
             // Mob.playHurtSound: the ambient sound clock starts again.
             d.ambient_time = -AMBIENT_INTERVAL;
             let at = [d.position.x, d.position.y, d.position.z];
-            let pitch = 0.8 + self.world.random.next_float() * 0.3;
-            // Entity.playSound: a silent dragon's hurt sound is never heard.
-            if !silent {
-                self.audio
-                    .play("minecraft:entity.ender_dragon.hurt", Some(at), 5.0, pitch);
+            // LivingEntity.getHurtSoundForDamage precedes makeSound's pitch
+            // draw. A silent entity still draws it for an untagged hit.
+            if play_hurt {
+                let pitch = 0.8 + self.world.random.next_float() * 0.3;
+                if !silent {
+                    self.audio
+                        .play("minecraft:entity.ender_dragon.hurt", Some(at), 5.0, pitch);
+                }
             }
             if kind == DamageKind::Thorns {
                 self.audio
@@ -3560,7 +3566,7 @@ impl Game<'_> {
             if horizontal > 0.0 {
                 yd = (yd / horizontal).clamp(-max, max);
             }
-            d.velocity.y += yd * 0.01;
+            d.velocity.y += yd * 0.1;
             d.yaw = wrap(d.yaw);
             // Mth.sin / Mth.cos (the table) and Mth.atan2, as vanilla computes them: a hovering
             // dragon's target is a hair away, where the exact functions turn it another way.

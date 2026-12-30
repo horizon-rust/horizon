@@ -720,6 +720,35 @@ fn a_vertex_stage_checks_alone_and_joins_the_material() {
 }
 
 #[test]
+fn quad_uv_center_is_opt_in_and_shared_with_the_material() {
+    let mut files = sample().files;
+    let manifest = String::from_utf8(files[MANIFEST].clone()).unwrap();
+    files.insert(
+        MANIFEST.into(),
+        format!("{manifest}\n[vertex]\nfile = \"corner.wgsl\"\n").into_bytes(),
+    );
+    for (input, enabled) in [
+        ("i.position", false),
+        ("i.position /* quad_uv_center: vec3<f32> */", false),
+        ("i.position // quad_uv_center: vec3<f32>\n", false),
+        ("i.quad_uv_center", true),
+    ] {
+        files.insert(
+            "corner.wgsl".into(),
+            format!("fn vertex(i: VertexInput) -> vec3<f32> {{ return {input}; }}").into_bytes(),
+        );
+        let report = check(&Pack::from_files(files.clone()).unwrap()).unwrap();
+        for kind in [StageKind::Vertex, StageKind::Material] {
+            let stage = report.stages.iter().find(|s| s.kind == kind).unwrap();
+            assert_eq!(
+                horizon_shader_api::stages::has_quad_uv_input(&stage.source),
+                enabled
+            );
+        }
+    }
+}
+
+#[test]
 fn a_material_reads_its_block_texture() {
     let mut files = sample().files;
     let pack = Pack::from_files(files.clone()).unwrap();
@@ -1658,7 +1687,7 @@ fn vertex_pass_is_available_with_and_without_shaded_tint() {
     for tint in ["tint", "shaded_tint"] {
         let vertex = format!(
             "fn vertex(i: VertexInput) -> vec3f {{\n\
-             return i.position + select(vec3f(0.), i.{tint}.rgb, i.translucent);\n}}\n"
+             return i.position + select(vec3f(0.), i.{tint}.rgb * i.section_visibility, i.translucent);\n}}\n"
         );
         traced_material(MATERIAL, keys, &[("vertex.wgsl", &vertex)]).unwrap();
     }
@@ -2192,6 +2221,60 @@ fn looks_are_read_through_pointers_copies_and_other_files() {
     assert!(missed.is_empty(), "missed: {missed:?}");
     let plain = "fn vertex(input: VertexInput) -> vec3<f32> { return input.position; }\n";
     assert!(!reads_looks(PLAIN, &[], Some(plain)));
+}
+
+#[test]
+fn entity_shadow_function_is_checked_in_isolation() {
+    let manifest = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+                    [[post]]\nfile = \"post.wgsl\"\n[shadow]\nentity_file = \"caster.wgsl\"\n";
+    let build = |source: &str| {
+        let files = [
+            (MANIFEST, manifest),
+            ("post.wgsl", POST),
+            ("caster.wgsl", source),
+        ]
+        .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+        .into();
+        check(&Pack::from_files(files).unwrap())
+    };
+    let good = "fn entity_shadow(input: EntityShadowInput) -> bool {
+        return input.covered && input.sprite.a * input.alpha > 0.7;
+    }";
+    assert!(build(good).unwrap().entity_shadow_source.is_some());
+    assert!(build(&format!("// alias Frame = f32;\n{good}")).is_ok());
+    for bad in [
+        format!("alias Frame = f32;\n{good}"),
+        format!("alias Frame = EntityShadowInput;\n{good}"),
+        good.replace("entity_shadow(", "wrong("),
+        good.replace("bool", "vec3<f32>"),
+        format!("@group(0) @binding(0) var t: texture_2d<f32>;\n{good}"),
+        format!("@compute @workgroup_size(1) fn extra() {{}}\n{good}"),
+    ] {
+        assert!(build(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn both_shadow_files_reach_the_report() {
+    let manifest = "schema=1\nid=\"p\"\nname=\"P\"\nversion=\"1\"\napi=\"0.2\"\n[[post]]\nfile=\"post.wgsl\"\n[shadow]\nfile=\"terrain.wgsl\"\nentity_file=\"entity.wgsl\"";
+    let files = [
+        (MANIFEST, manifest),
+        ("post.wgsl", POST),
+        (
+            "terrain.wgsl",
+            "fn shadow(i: ShadowInput) -> vec4f { if i.time < 0.0 { discard; } return i.transmission; }",
+        ),
+        (
+            "entity.wgsl",
+            "fn entity_shadow(i: EntityShadowInput) -> bool { return i.covered; }",
+        ),
+    ]
+    .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+    .into();
+    let report = check(&Pack::from_files(files).unwrap()).unwrap();
+    assert!(report.shadow_animated);
+    assert!(report.shadow_source.unwrap().contains("i.transmission"));
+    assert!(report.entity_shadow_source.unwrap().contains("i.covered"));
 }
 
 #[test]
