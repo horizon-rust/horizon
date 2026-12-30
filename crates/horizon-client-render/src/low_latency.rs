@@ -129,8 +129,6 @@ pub struct Pacer {
     /// How far below the average the least room lately was: a frame that takes that much
     /// longer to build still comes in time.
     reserve: f32,
-    /// Whether the last frame came too late to wait at all.
-    late: bool,
 }
 
 impl Pacer {
@@ -143,14 +141,9 @@ impl Pacer {
         let average = self.room.get_or_insert(room);
         self.reserve *= KEEP;
         if waited < NO_WAIT {
-            // Late by an unknown amount: it had less room than the delay.
-            if self.late {
-                // Not one slow frame: the GPU has less to do now.
-                *average = average.min(self.delay);
-                self.reserve = 0.0;
-            } else {
-                self.reserve = self.reserve.max(*average - self.delay);
-            }
+            // Late by an unknown amount: it had less room than the delay. The delay goes down
+            // fast, in case the GPU has less to do now.
+            self.reserve = self.reserve.max(*average - self.delay);
             self.delay /= 2.0;
         } else {
             self.reserve = self.reserve.max(*average - room);
@@ -158,7 +151,6 @@ impl Pacer {
             let wanted = (*average - self.reserve - MARGIN).clamp(0.0, MAX_DELAY);
             self.delay += FOLLOW * (wanted - self.delay);
         }
-        self.late = waited < NO_WAIT;
         Duration::from_secs_f32(self.delay)
     }
 
@@ -251,6 +243,15 @@ mod tests {
         }
         assert!(largest_step < 0.000_05, "{largest_step}");
         assert!(delay > 0.0065, "{delay}");
+    }
+
+    #[test]
+    fn slow_frames_in_pairs_keep_the_rate() {
+        // Two late frames in a row, again and again: slower than the GPU, so the room is gone.
+        let cpu = |i: usize| if i % 20 < 2 { 0.012 } else { 0.002 };
+        let (plain, _) = run(false, 6000, cpu, |_| 0.010);
+        let (paced, _) = run(true, 6000, cpu, |_| 0.010);
+        assert!(paced < plain * 1.01, "{paced} against {plain}");
     }
 
     #[test]
