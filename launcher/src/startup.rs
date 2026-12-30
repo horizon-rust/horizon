@@ -153,11 +153,21 @@ fn take_launcher_lock(path: &std::path::Path) -> LauncherLock {
     }
 }
 
-/// Brings the open launcher's window forward and says whether it is in front now.
-/// Windows can point at the holder's window; elsewhere a second launch simply says so
-/// and opens nothing.
+/// What bringing the open window forward found: it is in front now, a window is
+/// there but would not come forward (or another platform showed a response without
+/// one), or no launcher window could be found at all (the holder may be shutting
+/// down, its window already gone while its process still holds the lock).
+#[derive(Clone, Copy, PartialEq)]
+enum FocusOutcome {
+    Focused,
+    ExistsUnfocused,
+    NoWindow,
+}
+
+/// Brings the open launcher's window forward. Windows can point at the holder's
+/// window; elsewhere a second launch simply says so and opens nothing.
 #[cfg(windows)]
-fn focus_open_launcher(holder: Option<u32>) -> bool {
+fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -204,7 +214,7 @@ fn focus_open_launcher(holder: Option<u32>) -> bool {
         EnumWindows(Some(find), &mut search as *mut Search as isize);
     }
     if search.found.is_null() {
-        return false;
+        return FocusOutcome::NoWindow;
     }
     let hwnd = search.found;
     unsafe {
@@ -213,7 +223,7 @@ fn focus_open_launcher(holder: Option<u32>) -> bool {
         }
         BringWindowToTop(hwnd);
         if SetForegroundWindow(hwnd) != 0 {
-            return true;
+            return FocusOutcome::Focused;
         }
         // Only the foreground thread may move the foreground, and this launch is not
         // it: borrow its input queue for the attempt, as a launcher activating its
@@ -230,47 +240,99 @@ fn focus_open_launcher(holder: Option<u32>) -> bool {
             SetForegroundWindow(hwnd);
             AttachThreadInput(ours, foreground_thread, 0);
         }
-        GetForegroundWindow() == hwnd
+        if GetForegroundWindow() == hwnd {
+            FocusOutcome::Focused
+        } else {
+            FocusOutcome::ExistsUnfocused
+        }
     }
 }
 
 /// Brings the open window forward where the platform lets another process do it
-/// (macOS activation by pid); elsewhere shows a desktop notification so the launch
-/// still visibly does something. False when neither was available.
+/// (macOS activation by pid); when activation is unavailable or fails, shows a
+/// dialog so the launch still visibly does something. A shown response (or a
+/// window assumed, the lock being held) counts as ExistsUnfocused.
 #[cfg(target_os = "macos")]
-fn focus_open_launcher(holder: Option<u32>) -> bool {
-    let Some(pid) = holder else {
-        return false;
-    };
-    std::process::Command::new("/usr/bin/osascript")
+fn focus_open_launcher(holder: Option<u32>) -> FocusOutcome {
+    if let Some(pid) = holder {
+        let activated = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                &format!(
+                    "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
+                ),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if activated {
+            return FocusOutcome::Focused;
+        }
+    }
+    let text = tr("Horizon Launcher is already open.")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let _ = std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
             &format!(
-                "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
+                "display dialog \"{text}\" with title \"Horizon Launcher\" buttons {{\"OK\"}} default button \"OK\""
             ),
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .status();
+    FocusOutcome::ExistsUnfocused
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn focus_open_launcher(_holder: Option<u32>) -> bool {
-    std::process::Command::new("notify-send")
-        .arg(tr("Horizon Launcher"))
-        .arg(tr("Horizon Launcher is already open."))
+fn focus_open_launcher(_holder: Option<u32>) -> FocusOutcome {
+    // No portable way to raise another process's window on Linux, so show the
+    // response with whichever desktop tool exists; with none of them this launch
+    // is still the "already open" exit the lock holder's existence justifies.
+    let title = tr("Horizon Launcher");
+    let text = tr("Horizon Launcher is already open.");
+    let mut shown = std::process::Command::new("notify-send")
+        .arg(&title)
+        .arg(&text)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .map(|status| status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !shown {
+        shown = std::process::Command::new("zenity")
+            .args([
+                "--warning",
+                &format!("--title={title}"),
+                &format!("--text={text}"),
+                "--ok-label=OK",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+    }
+    if !shown {
+        std::process::Command::new("kdialog")
+            .arg("--title")
+            .arg(&title)
+            .arg("--sorry")
+            .arg(&text)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok();
+    }
+    FocusOutcome::ExistsUnfocused
 }
 
 #[cfg(not(any(windows, unix)))]
-fn focus_open_launcher(_holder: Option<u32>) -> bool {
-    false
+fn focus_open_launcher(_holder: Option<u32>) -> FocusOutcome {
+    FocusOutcome::ExistsUnfocused
 }
 
 /// Asks, before a second window opens, whether it should. Windows shows the dialog;
@@ -297,11 +359,6 @@ fn warn_open_another() -> bool {
     answer == IDYES
 }
 
-#[cfg(not(windows))]
-fn warn_open_another() -> bool {
-    false
-}
-
 /// A launch `restart_with` (or the update installer's replacement start) spawned: it
 /// must open its window even though the process it replaces still holds the lock (that
 /// process exits right after spawning it), or a restart in Single window mode could
@@ -313,6 +370,80 @@ fn restarted_launch() -> bool {
         std::env::var_os("HORIZON_LAUNCHER_RESTARTED").is_some_and(|value| value == "1");
     std::env::remove_var("HORIZON_LAUNCHER_RESTARTED");
     restarted
+}
+
+/// Whether a pid is a live process: registered windows are pruned by this, so a
+/// pid left by a window that exited without cleanup (kill, crash) stops counting.
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut code) != 0 && code == 259;
+        CloseHandle(handle);
+        alive
+    }
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn pid_alive(_pid: u32) -> bool {
+    false
+}
+
+/// The first other live launcher window a previous launch registered in
+/// `registry` (oldest first), if any. Registration closes the watcher's poll
+/// gap: a launch between the holder exiting and a survivor's next poll still
+/// finds the survivor here and focuses it instead of opening a new window.
+fn other_live_launcher_pid(registry: &std::path::Path) -> Option<u32> {
+    let ours = std::process::id();
+    std::fs::read_to_string(registry)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let pid: u32 = line.trim().parse().ok()?;
+            (pid != ours && pid_alive(pid)).then_some(pid)
+        })
+}
+
+/// Records this window's pid in `registry`, pruning dead windows. Written on
+/// every desktop launch that opens a window, whichever path led here.
+fn register_launcher_pid(registry: &std::path::Path) {
+    let ours = std::process::id();
+    let mut pids: Vec<u32> = std::fs::read_to_string(registry)
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| line.trim().parse::<u32>().ok())
+                .filter(|pid| *pid != ours && pid_alive(*pid))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !pids.contains(&ours) {
+        pids.push(ours);
+    }
+    let text = pids
+        .iter()
+        .map(|pid| pid.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = std::fs::write(registry, text);
 }
 
 /// Keeps a window that opened without the lock (Allow, or an accepted Ask first)
@@ -339,6 +470,9 @@ fn watch_for_launcher_lock(path: std::path::PathBuf) {
 fn run_launcher() {
     // First, before any other thread reads the environment.
     horizon_launcher::update_handoff::take_min_restarted_env();
+    // Same for the restart marker: read and scrubbed here, before any thread or
+    // child process could inherit it; the gate below uses this saved value.
+    let restarted = restarted_launch();
     if let Some(code) = backend::prepare_job::worker() {
         std::process::exit(code);
     }
@@ -403,8 +537,18 @@ fn run_launcher() {
         // the setting afresh. CLI commands ran above and are never gated. A restarted
         // launch always opens (its predecessor still holds the lock until it exits).
         let lock_path = backend::data_dir().join("launcher.lock");
+        let registry_path = lock_path.with_extension("pids");
         let lock = take_launcher_lock(&lock_path);
-        let already_open = matches!(lock, LauncherLock::AlreadyOpen(_)) && !restarted_launch();
+        let registered = other_live_launcher_pid(&registry_path);
+        let already_open =
+            (matches!(lock, LauncherLock::AlreadyOpen(_)) || registered.is_some()) && !restarted;
+        // The pid a focus should aim at: the lock holder's, or (in the watcher's
+        // poll gap, when this launch just took the free lock) the registered
+        // survivor's.
+        let focus_pid = match &lock {
+            LauncherLock::AlreadyOpen(pid) => *pid,
+            _ => registered,
+        };
         match second_launch(settings.multiple_launchers(), already_open) {
             SecondLaunch::Open => match lock {
                 LauncherLock::Held(file) => launcher_lock = Some(file),
@@ -412,37 +556,118 @@ fn run_launcher() {
                 LauncherLock::Free => {}
             },
             SecondLaunch::FocusOpenWindow => {
-                let pid = match lock {
-                    LauncherLock::AlreadyOpen(pid) => pid,
-                    _ => None,
-                };
-                if focus_open_launcher(pid) {
-                    eprintln!("{}", tr("Horizon Launcher is already open."));
-                    std::process::exit(0);
+                match focus_open_launcher(focus_pid) {
+                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                        std::process::exit(0);
+                    }
+                    FocusOutcome::NoWindow => {}
                 }
-                // The holder did not come forward: it may be shutting down (its window
-                // is already gone while its process still holds the lock until exit).
-                // Wait a bounded time for the lock to free and open ours instead of
-                // leaving no launcher open; a holder that stays and stays unfocusable
-                // keeps the Single promise and this launch exits as it did. Focus is
-                // retried only when the holder changes, so a closing holder is not
-                // spammed with activations or notifications.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                let mut tried = pid;
+                // No window to focus: the holder may be shutting down (its window
+                // already gone while its process holds the lock until exit; router
+                // cleanup alone can keep it alive ~30s). Wait bounded for the lock
+                // to free and open ours instead of leaving no launcher open.
+                // Focus is retried only when the holder changes, so a closing
+                // holder is not spammed with activations or notifications, and a
+                // holder with a window that would not focus still exited above
+                // without opening a duplicate.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
+                let mut tried = focus_pid;
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     match take_launcher_lock(&lock_path) {
                         LauncherLock::Held(file) => {
-                            launcher_lock = Some(file);
-                            break;
+                            if let Some(other) = other_live_launcher_pid(&registry_path) {
+                                if Some(other) != tried {
+                                    tried = Some(other);
+                                    match focus_open_launcher(Some(other)) {
+                                        FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                            eprintln!(
+                                                "{}",
+                                                tr("Horizon Launcher is already open.")
+                                            );
+                                            std::process::exit(0);
+                                        }
+                                        FocusOutcome::NoWindow => {}
+                                    }
+                                }
+                                if std::time::Instant::now() >= deadline {
+                                    launcher_lock = Some(file);
+                                    break;
+                                }
+                            } else {
+                                launcher_lock = Some(file);
+                                break;
+                            }
                         }
                         LauncherLock::AlreadyOpen(current) => {
                             if current != tried {
                                 tried = current;
-                                if focus_open_launcher(current) {
+                                match focus_open_launcher(current) {
+                                    FocusOutcome::Focused | FocusOutcome::ExistsUnfocused => {
+                                        eprintln!("{}", tr("Horizon Launcher is already open."));
+                                        std::process::exit(0);
+                                    }
+                                    FocusOutcome::NoWindow => {}
+                                }
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                // No window after a full shutdown's grace: open
+                                // ours rather than leave none; the watcher
+                                // registers us with the lock when the stuck
+                                // holder finally exits.
+                                watch_for_launcher_lock(lock_path.clone());
+                                break;
+                            }
+                        }
+                        LauncherLock::Free => break,
+                    }
+                }
+            }
+            #[cfg(windows)]
+            SecondLaunch::AskFirst => {
+                if !warn_open_another() {
+                    let _ = focus_open_launcher(focus_pid);
+                    eprintln!("{}", tr("Horizon Launcher is already open."));
+                    std::process::exit(0);
+                }
+                watch_for_launcher_lock(lock_path);
+            }
+            #[cfg(not(windows))]
+            SecondLaunch::AskFirst => {
+                // No dialog here: warn_open_another's false is the platform, not
+                // a user's No, so it must not end the launch while a closing
+                // holder's lock is about to free. Focus (or notify) once for the
+                // response, then wait bounded for the lock: open ours when it
+                // frees, and only a holder still holding at the deadline ends
+                // this launch as already-open.
+                let mut tried = focus_pid;
+                let _ = focus_open_launcher(focus_pid);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
+                let mut opened = false;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    match take_launcher_lock(&lock_path) {
+                        LauncherLock::Held(file) => {
+                            if let Some(other) = other_live_launcher_pid(&registry_path) {
+                                if Some(other) != tried {
+                                    tried = Some(other);
+                                    let _ = focus_open_launcher(Some(other));
+                                }
+                                if std::time::Instant::now() >= deadline {
                                     eprintln!("{}", tr("Horizon Launcher is already open."));
                                     std::process::exit(0);
                                 }
+                            } else {
+                                launcher_lock = Some(file);
+                                opened = true;
+                                break;
+                            }
+                        }
+                        LauncherLock::AlreadyOpen(current) => {
+                            if current != tried {
+                                tried = current;
+                                let _ = focus_open_launcher(current);
                             }
                             if std::time::Instant::now() >= deadline {
                                 eprintln!("{}", tr("Horizon Launcher is already open."));
@@ -452,20 +677,12 @@ fn run_launcher() {
                         LauncherLock::Free => break,
                     }
                 }
-            }
-            SecondLaunch::AskFirst => {
-                let pid = match &lock {
-                    LauncherLock::AlreadyOpen(pid) => *pid,
-                    _ => None,
-                };
-                if !warn_open_another() {
-                    let _ = focus_open_launcher(pid);
-                    eprintln!("{}", tr("Horizon Launcher is already open."));
-                    std::process::exit(0);
+                if !opened {
+                    watch_for_launcher_lock(lock_path);
                 }
-                watch_for_launcher_lock(lock_path);
             }
         }
+        register_launcher_pid(&registry_path);
         // No subcommand, even with global flags: this is a desktop launch. CLI operations
         // opt in separately so reading the log never appends to it.
         horizon_launcher::launcher_log::start();
