@@ -2562,7 +2562,8 @@ mod tests {
                     let index = mob(game, zombie);
                     game.mobs[index].fire_ticks = 0;
                     let mut sword = ItemStack::new("minecraft:iron_sword", 1);
-                    sword.data_mut().enchantments = vec![(format!("motion_test:{entity}"), 1)];
+                    sword.data_mut().enchantments =
+                        vec![(format!("motion_test:{entity}").into(), 1)];
                     let victim = game.living(game.entity(zombie).unwrap()).unwrap();
                     let [direct, causing] = [direct, player].map(|id| game.entity(id));
                     assert!(direct.is_some() && causing.is_some());
