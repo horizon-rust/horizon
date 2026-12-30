@@ -1467,16 +1467,8 @@ impl Game<'_> {
     /// clock, the border, the ticket levels.
     pub(super) fn copy_tick_settings_from(&mut self, from: &Game<'_>) {
         self.copy_clock_from(from);
-        // A portal's ticket is of the game that owns its ground, which alone counts it down: this one keeps its
-        // own and gets no copy of `from`'s (`hand_portal_tickets`).
-        let portal = self.tickets.take_portal_tickets(|_| true);
-        self.tickets = from.tickets.clone();
-        self.tickets.take_portal_tickets(|_| true);
-        self.tickets.give_portal_tickets(portal);
-        // The pearls' tickets are of the game that ticks each pearl: this one's own, not `from`'s.
-        self.tickets.retain_ender_pearls(|_| false);
         self.tickets
-            .adopt_ender_pearls(self.creatures.projectiles.iter());
+            .copy_region_state_from(&from.tickets, self.creatures.projectiles.iter());
     }
 
     /// [`Self::copy_tick_settings_from`] but the ticket levels, which a resident region keeps for its own players.
@@ -1842,11 +1834,7 @@ impl Game<'_> {
 
     /// Region game `w`'s part of the level back in place (after the level's own data, in region order), with
     /// what its tick left for the server: level events, spills, sounds and particles for the network.
-    pub(super) fn take_region_back(
-        &mut self,
-        w: &mut Game<'_>,
-        chunks: &[ChunkPos],
-    ) -> horizon_client::random_sequences::RandomSequences {
+    pub(super) fn take_region_back(&mut self, w: &mut Game<'_>, chunks: &[ChunkPos]) {
         // Complete a deferred routine save while the region still owns all of its chunks,
         // entities, players, and pending portal arrivals (before landing resets its save state).
         if !self.regions.worker {
@@ -2038,7 +2026,7 @@ impl Game<'_> {
         self.server_trips.append(&mut w.server_trips);
         // The region's running game tests move with its chunks and its test block.
         self.take_game_tests_back(w);
-        std::mem::take(&mut w.rand_sequences)
+        w.rand_sequences = Default::default();
     }
 }
 
@@ -2933,8 +2921,7 @@ impl Game<'_> {
                 continue;
             };
             let chunks = chunks_of(&w);
-            let drawn = self.take_region_back(&mut w, &chunks);
-            self.rand_sequences.absorb(drawn);
+            self.take_region_back(&mut w, &chunks);
             if let (Some(host), Some(shell)) = (self.lan.as_mut(), w.lan.as_mut()) {
                 host.hub.park_tracker(&mut shell.hub);
                 host.take_region_back(shell);
@@ -4239,8 +4226,7 @@ impl Game<'_> {
     /// game as the one that takes: nothing passes through the server's game.
     pub(super) fn absorb_region(&mut self, b: &mut Game<'_>) {
         let chunks = chunks_of(b);
-        let drawn = self.take_region_back(b, &chunks);
-        self.rand_sequences.absorb(drawn);
+        self.take_region_back(b, &chunks);
         if let (Some(host), Some(shell)) = (self.lan.as_mut(), b.lan.as_mut()) {
             host.hub.park_tracker(&mut shell.hub);
             host.take_peer_region(shell);
@@ -5914,6 +5900,62 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_cartographers_roll_survives_region_merges_and_a_save_while_away() {
+        use horizon_core::random::RandomSource;
+        const ID: &str = "minecraft:trade_set/cartographer/level_2";
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|home, spare, shared, spares| {
+                // Generate the same two villagers without a split for comparison.
+                let mut serial = spare_game(home);
+                serial.level = home.level.clone();
+                let roll = |game: &mut Game<'_>| {
+                    game.open_merchant("cartographer", "plains", 2);
+                    let merchant = game.station.take().unwrap().merchant.unwrap();
+                    // Without terrain the explorer maps are discarded. Panes still roll.
+                    assert!(
+                        merchant
+                            .session
+                            .offers
+                            .iter()
+                            .any(|o| &*o.base_cost_a.stack.item == "minecraft:glass_pane")
+                    );
+                    merchant
+                        .session
+                        .offers
+                        .into_iter()
+                        .map(|o| o.base_cost_a.stack.item)
+                        .collect::<Vec<_>>()
+                };
+                let expected = [roll(&mut serial), roll(&mut serial)];
+                let root = tempfile::tempdir().unwrap();
+                spares.give(spare);
+                let mut actual = Vec::new();
+                for _ in 0..2 {
+                    let mut born = home.region_topology().born.into_iter().next().unwrap();
+                    actual.push(roll(&mut born.game));
+                    super::super::trading::write_random_sequences(
+                        root.path(),
+                        &mut home.rand_sequences,
+                    )
+                    .unwrap();
+                    shared
+                        .map
+                        .reassign(born.id, home.regions.link.as_ref().unwrap().id);
+                    home.absorb_region(&mut born.game);
+                    spares.give(born.game);
+                }
+                let mut saved = super::super::trading::read_random_sequences(root.path());
+                let seed = home.level.seed;
+                let next = serial.rand_sequences.get(ID, seed).next_long();
+                assert_eq!(actual, expected);
+                assert_eq!(home.rand_sequences.get(ID, seed).next_long(), next);
+                assert_eq!(saved.get(ID, seed).next_long(), next);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn a_region_absorbed_by_another_hands_over_its_entities_players_chunks_and_sections() {
         crate::game::region_teleport_tests::on_server_stack(|| {
             region_of_two_far_players(|a, spare, shared, spares| {
@@ -6445,7 +6487,7 @@ pub(super) mod tests {
     }
 
     fn place_test_bed(game: &mut Game<'_>, head: [i32; 3]) -> [i32; 3] {
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         for dx in -1..=1 {
             for dz in -1..=2 {
@@ -6640,7 +6682,7 @@ pub(super) mod tests {
 
                 let saved = b
                     .save
-                    .load(300, 0, b.pack.assets.registry, b.res.biomes())
+                    .load(300, 0, &b.pack.assets.registry, b.res.biomes())
                     .expect("stop_region saved chunk (300, 0)");
                 let saved_occupied = |local_x: i32, y: i32, local_z: i32| {
                     b.pack
@@ -6905,7 +6947,7 @@ pub(super) mod tests {
                         .load(
                             born_chunk.0,
                             born_chunk.1,
-                            a.pack.assets.registry,
+                            &a.pack.assets.registry,
                             a.res.biomes()
                         )
                         .is_some(),
@@ -7589,7 +7631,7 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn worker_region_ticks_bell_and_conduit_block_entity_servers() {
         with_worker_region(Dim::Overworld, |game, _| {
-            let reg = game.pack.assets.registry;
+            let reg = &game.pack.assets.registry;
             let bell = reg.default_state("minecraft:bell").unwrap();
             let water = reg.default_state("minecraft:water").unwrap();
             let prismarine = reg.default_state("minecraft:prismarine").unwrap();
@@ -9625,7 +9667,7 @@ pub(super) mod tests {
         CHANGED_HEARD.store(0, Ordering::Relaxed);
 
         with_worker_region(Dim::Overworld, |a, _| {
-            crate::game::api_values::resolve_block_definitions(a.pack.assets.registry).unwrap();
+            crate::game::api_values::resolve_block_definitions(&a.pack.assets.registry).unwrap();
             let stone = a
                 .pack
                 .assets
