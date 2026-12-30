@@ -360,9 +360,9 @@ impl Launcher {
         self.sync_accent_hex(cx);
         let current = self.settings.accent;
         let custom = !Accent::ALL.contains(&current);
-        let swatch = |id: SharedString, name: SharedString, on: bool| {
-            let a11y_id = id.clone();
-            let el = keyboard(
+        let accent_strip_open = self.accent_strip;
+        let swatch = |id: SharedString, on: bool| {
+            keyboard(
                 div()
                     .id(id)
                     .relative()
@@ -376,16 +376,17 @@ impl Launcher {
                     .when(on, |d| d.bg(ui::white(0.18)))
                     .when(!on, |d| d.hover(|s| s.bg(ui::white(0.08)))),
                 &t,
-            );
-            crate::a11y::radio(a11y_id, el, name, on)
+            )
         };
         let chip = |rgb: u32| div().size(px(24.)).rounded(px(7.)).bg(gpui::rgb(rgb));
         let mut row = div().flex().flex_wrap().items_center().gap(px(4.));
         for (accent, rgb) in Accent::ALL.into_iter().zip(themes::SWATCHES) {
+            let id: SharedString = format!("accent-{}", accent.name()).into();
             row = row.child(
-                swatch(
-                    SharedString::from(format!("accent-{}", accent.name())),
-                    accent_name(accent).into(),
+                crate::a11y::radio(
+                    id.clone(),
+                    swatch(id, current == accent),
+                    accent_name(accent),
                     current == accent,
                 )
                 .child(chip(rgb))
@@ -397,18 +398,25 @@ impl Launcher {
                 })),
             );
         }
+        let custom_id: SharedString = "accent-any".into();
         row = row
             .child(
-                swatch("accent-any".into(), tr("Custom colour").into(), custom)
-                    .child(if custom {
-                        chip(current.rgb()).into_any_element()
-                    } else {
-                        ui::icon("color-picker", 18., ui::white(0.7)).into_any_element()
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.accent_strip = !this.accent_strip;
-                        cx.notify();
-                    })),
+                crate::a11y::control(
+                    custom_id.clone(),
+                    swatch(custom_id, custom),
+                    gpui::Role::Button,
+                    tr("Custom colour"),
+                )
+                .aria_expanded(accent_strip_open)
+                .child(if custom {
+                    chip(current.rgb()).into_any_element()
+                } else {
+                    ui::icon("color-picker", 18., ui::white(0.7)).into_any_element()
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.accent_strip = !this.accent_strip;
+                    cx.notify();
+                })),
             )
             .child(self.field(Field::AccentHex, "#6b4bff", 96., cx).ml(px(4.)));
         let wide = self.window_width >= crate::glass_home::WIDE;
