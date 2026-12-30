@@ -90,13 +90,13 @@ fn run_beside<A: Send, B>(
 
 /// The movement and climbing tables of `items`' block tags.
 fn motion_tables(
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     blocks: &horizon_world::movement_properties::BoundMovementProperties,
     trapdoors: &std::collections::BTreeSet<String>,
     items: &Items,
 ) -> std::io::Result<(
     horizon_world::movement_properties::BoundMovementProperties,
-    horizon_world::climbing::ClimbingRegistry<'static>,
+    horizon_world::climbing::ClimbingRegistry,
 )> {
     let block_tag_set = |name: &str| -> std::collections::BTreeSet<String> {
         items
