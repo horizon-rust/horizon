@@ -2,6 +2,7 @@
 use super::*;
 use crate::game::native_entity_refs::tests::with_client_game;
 use horizon_client::motion::PlayerMotion;
+use mod_api::prelude::ServicesClientHost as _;
 use mod_api::{ClientHost, Hooks, ModEntry, MovementInputEvent};
 use std::sync::{Arc, atomic::Ordering};
 use winit::keyboard::KeyCode;
