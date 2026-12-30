@@ -336,9 +336,15 @@ fn a_reopened_menu_is_first_drawn_with_the_pointer_where_a_mod_put_it() {
                 .unwrap();
                 assert_eq!(frame(game), first);
             }
-            // The move itself has not been made yet; the next event makes it.
-            centre_away(game);
+            // The frame's end put the pointer back: the move is made by the next event.
             assert_eq!(game.screen_mouse()[0].round(), 2.0);
+            send(
+                game,
+                WindowEvent::ModifiersChanged(winit::event::Modifiers::from(
+                    winit::keyboard::ModifiersState::empty(),
+                )),
+            );
+            assert_eq!(game.screen_mouse(), [70.0, 45.0]);
         });
     });
 }

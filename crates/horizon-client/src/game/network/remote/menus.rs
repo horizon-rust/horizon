@@ -640,7 +640,8 @@ impl Game<'_> {
     }
     /// The server opened a menu: a new screen, unless a mod kept or opened another instead.
     pub(in crate::game) fn note_server_menu(&mut self) {
-        self.screen_state.menu_opened |= self.screen == Screen::Inventory;
+        let redirected = std::mem::take(&mut self.screen_state.inventory_redirected);
+        self.screen_state.menu_opened |= self.screen == Screen::Inventory && !redirected;
     }
     /// ClientboundMerchantOffersPacket.
     pub(super) fn remote_merchant_offers_body(&mut self, p: play::MerchantOffers) {
