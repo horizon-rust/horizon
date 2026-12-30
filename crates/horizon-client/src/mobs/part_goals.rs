@@ -58,6 +58,9 @@ pub trait GoalHost {
     fn living_entity_in_any_dimension(&self, id: u32) -> Option<mod_api::EntityRef>;
     /// Resolve a living entity by UUID in the current level or any parked server level.
     fn living_entity_by_uuid_in_any_dimension(&self, uuid: [i32; 4]) -> Option<mod_api::EntityRef>;
+    /// Reserve a search from the same server-wide allowance that resident
+    /// mob handles use, even while the mob list is lent to a goal.
+    fn reserve_path_search(&self) -> bool;
     /// Read a lent mob's current target with the game's target validation.
     fn mob_target(
         &self,
@@ -100,13 +103,13 @@ pub trait GoalHost {
         actor: &Mob,
         world: &MobWorld<'_>,
     ) -> Option<bool>;
-    /// Run `goal`'s `op` on the mob in hand with the tick's `MobWorld`, naming
+    /// Run `goal`'s `op` on the mob in hand with the tick's context, naming
     /// `mod_id`'s `part` in a panic. None where this side runs no mod goals.
     fn run_goal(
         &self,
         goal: &mut Box<dyn mod_api::Goal>,
         m: &mut Mob,
-        w: &MobWorld<'_>,
+        cx: &mut Cx<'_, '_, '_>,
         op: GoalOp,
         mod_id: &'static str,
         part: &'static str,
@@ -251,7 +254,7 @@ impl ModGoal {
     fn run(&mut self, m: &mut Mob, cx: &mut Cx, op: GoalOp) -> Option<bool> {
         let goal = self.goal.as_mut()?;
         cx.w.goal_host?
-            .run_goal(goal, m, cx.w, op, self.mod_id, self.part)
+            .run_goal(goal, m, cx, op, self.mod_id, self.part)
     }
 }
 

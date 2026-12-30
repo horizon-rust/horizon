@@ -113,7 +113,9 @@ impl Game<'_> {
             self.enter_level(hold)?;
         }
         // With those of a reset refused before: their level is no longer there to be dropped again.
-        self.levels.closing.retain(|(_, save)| save.strong_count() > 0);
+        self.levels
+            .closing
+            .retain(|(_, save)| save.strong_count() > 0);
         let mut discarded = 0;
         for dim in VANILLA {
             if self.levels.parked.contains_key(&dim) {
@@ -207,10 +209,7 @@ impl Game<'_> {
             failed.push(format!("wandering_trader.dat: {why}"));
         }
         self.creatures.reset_trader();
-        // The active level is the mod's own: its entities' portal processes and cooldowns stay.
-        let entity_portals = std::mem::take(&mut self.portals.entities);
-        self.portals = Default::default();
-        self.portals.entities = entity_portals;
+        self.forget_portal_trips();
         self.fight = Default::default();
         self.end = Default::default();
         // The world spawn is found again, in the new terrain.
@@ -237,16 +236,10 @@ impl Game<'_> {
     /// `close_parked_level` tells them, but what it held is not written, because its files are about to go. What
     /// was queued before is written first: a far read may hold the save open, and its writer with it. Returns
     /// [`SaveDir::closed`](horizon_client::save::SaveDir::closed) of its save.
-    fn discard_parked_level(
-        &mut self,
-        dim: Dim,
-    ) -> horizon_client::Result<std::sync::Weak<()>> {
+    fn discard_parked_level(&mut self, dim: Dim) -> horizon_client::Result<std::sync::Weak<()>> {
         let back = self.dim;
         self.enter_level(dim)?;
         let save = std::sync::Arc::clone(&self.save);
-        // Discarded without a save and reopened from a new seed: its failed
-        // entity reads go with the level.
-        self.save.clear_failed_entity_reads();
         // A border changed since the last save lives only in memory, and the border is kept.
         self.save_border();
         let chunks: Vec<_> = self.world.chunks.values().cloned().collect();

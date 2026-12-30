@@ -749,7 +749,7 @@ fn describe_managed_engine(release: &Path, dir: &Path) -> Result<Command, Proble
             error,
             horizon_server_launch::EngineCommandError::Resources(_)
         ) {
-            problem.fix = Some(Fix::Prepare);
+            problem.fix = Some(Fix::Prepare(None));
         }
         problem
     })
@@ -847,7 +847,8 @@ pub enum Fix {
     /// The port is taken: use this free one.
     UsePort(u16),
     /// The game files are missing: prepare them (Play page) and copy them for the servers.
-    Prepare,
+    /// Setup knows which version failed. A running server may only report missing files.
+    Prepare(Option<String>),
     /// The EULA isn't agreed to.
     AgreeEula,
     /// The game's own log says more.
@@ -862,6 +863,12 @@ pub struct Problem {
 }
 
 impl Problem {
+    fn prepare(tag: &str, message: String) -> Self {
+        Self {
+            message,
+            fix: Some(Fix::Prepare(Some(tag.to_owned()))),
+        }
+    }
     pub fn plain(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -907,7 +914,7 @@ impl Problem {
                     "The server needs the game files from your own Minecraft. Prepare them: it \
                           takes a few minutes, once."
                         .into(),
-                fix: Some(Fix::Prepare),
+                fix: Some(Fix::Prepare(None)),
             };
         }
         if has("EULA") && !has("eula=true") {
@@ -1140,16 +1147,7 @@ pub fn create(spec: &NewServer, tag: Option<&str>, log: &dyn Fn(String)) -> Resu
             Problem::plain("Install a Horizon version first (Versions page), then prepare it.")
         })?;
         log(format!("Setting up the server programs from Horizon {tag}"));
-        set_up(tag).map_err(|e| {
-            if e.contains("prepared") {
-                Problem {
-                    message: e,
-                    fix: Some(Fix::Prepare),
-                }
-            } else {
-                Problem::plain(e)
-            }
-        })?;
+        set_up(tag)?;
     }
     let name = if spec.name.trim().is_empty() {
         "My server".to_string()
@@ -1231,6 +1229,32 @@ pub fn config(dir: &Path) -> Option<Value> {
     }
     let out = run(dir, &["config", "--json"]).ok()?;
     serde_json::from_str(out.trim()).ok()
+}
+
+/// The port the running server in `dir` was started with: `horizon-server` writes server.properties
+/// before every start, while server.toml may already hold the next start's port. None when it can't
+/// be read, or names only this computer: behind `[proxy]` that is the game's own port, not the one
+/// players join.
+pub fn started_port(dir: &Path) -> Option<u16> {
+    let text = fs::read_to_string(dir.join("server.properties")).ok()?;
+    let value = |key: &str| {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim())
+    };
+    if value("server-ip").is_some_and(|ip| ip.starts_with("127.")) {
+        return None;
+    }
+    value("server-port")?.parse().ok().filter(|p| *p != 0)
+}
+
+/// Whether the running server in `dir`, found on `port` a while (`held`) ago, may still listen on
+/// it: false only when it started again since and is known to have been started with another one.
+/// server.properties edited by hand under a running server says nothing about its port.
+pub fn may_listen_on(dir: &Path, port: u16, status: &Status, held: Duration) -> bool {
+    let same_run = status.uptime.is_some_and(|up| up >= held.as_secs());
+    same_run || started_port(dir).is_none_or(|started| started == port)
 }
 
 /// What `config set` did: the settings applied now, and those waiting for a restart.
@@ -1474,6 +1498,20 @@ impl Status {
             phase: "stopped".into(),
             ..Self::default()
         }
+    }
+
+    /// Whether the server started between `before` (none: not seen yet) and this answer: it runs
+    /// now and did not then, or it runs again, with a younger engine or another crash behind it.
+    pub fn started_since(&self, before: Option<&Self>) -> bool {
+        self.phase == "running"
+            && before.is_none_or(|old| {
+                old.phase != "running"
+                    || old
+                        .uptime
+                        .zip(self.uptime)
+                        .is_some_and(|(before, after)| after < before)
+                    || self.crashes > old.crashes
+            })
     }
 
     pub fn parse(v: &Value) -> Self {

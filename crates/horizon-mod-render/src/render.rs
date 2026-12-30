@@ -14,6 +14,9 @@ pub use generated::{
 pub use horizon_client_render::render_slots::celestial_sky::{
     CelestialDrawError, CelestialSky, CelestialVertex, MAX_CELESTIAL_TRIANGLES,
 };
+pub use horizon_client_render::render_slots::frame_generation::{
+    FrameGenerationRequest, MAX_MADE_FRAMES, NativeFrameGeneration,
+};
 pub use horizon_client_render::render_slots::upscale::NativeUpscale;
 pub use horizon_client_render::render_slots::vulkan_device::{
     PickAdapterFn, VulkanDeviceHandles, VulkanDeviceRequest, VulkanGranted, VulkanTextureHandle,
@@ -454,13 +457,37 @@ pub fn celestial_sky(sky: &mut CelestialSky<'_>) {
 ///
 /// Runs only when Horizon's TAA pass is active (not on the title screen, under `shaders/` packs,
 /// or under native packs with `engine_resolve = false`). Record GPU commands onto
-/// [`NativeUpscale::encoder`] without calling `queue.submit` mid-frame.
+/// [`NativeUpscale::encoder`] without calling `queue.submit` mid-frame; raw backend commands go in
+/// an encoder of the mod's own, handed over with [`NativeUpscale::insert`].
 /// Call [`NativeUpscale::mark_handled`] when the mod wrote [`NativeUpscale::output`] (and
 /// optionally [`NativeUpscale::skip_sharpen`] to suppress Horizon's post-upscale sharpen pass);
 /// leave it unmarked to fall back to Horizon's built-in upscaler for that frame.
 #[inline(never)]
 #[horizon_mod_api_macros::replaceable]
 pub fn native_upscale(frame: &mut NativeUpscale<'_>) {
+    let _ = frame;
+}
+
+/// Say how many frames [`native_frame_generation`] makes before the frame about to be drawn
+/// (see [`FrameGenerationRequest`]): with [`FrameGenerationRequest::make`], Horizon leaves out its
+/// own frame generation for this frame, whatever the player's setting is.
+#[inline(never)]
+#[horizon_mod_api_macros::replaceable]
+pub fn native_frame_generation_request(ask: &mut FrameGenerationRequest<'_>) {
+    let _ = ask;
+}
+
+/// Make the frames between the last frame and this one (see [`NativeFrameGeneration`]), as many as
+/// [`native_frame_generation_request`] asked for. Both functions must be replaced.
+///
+/// Record GPU commands onto [`NativeFrameGeneration::encoder`] without calling `queue.submit`; raw
+/// backend commands go in an encoder of the mod's own, handed over with
+/// [`NativeFrameGeneration::insert`]. Call [`NativeFrameGeneration::mark_handled`] once every one of
+/// [`NativeFrameGeneration::made`] is written: Horizon then shows them, evenly spaced, before this
+/// frame. Leave it unmarked and this frame is shown alone.
+#[inline(never)]
+#[horizon_mod_api_macros::replaceable]
+pub fn native_frame_generation(frame: &mut NativeFrameGeneration<'_>) {
     let _ = frame;
 }
 
@@ -485,6 +512,13 @@ pub fn install() {
     use horizon_client_render::render_slots as engine;
     engine::celestial_sky::install(|| replaced!(celestial_sky).then_some(celestial_sky));
     engine::upscale::install(|| replaced!(native_upscale).then_some(native_upscale));
+    engine::frame_generation::install(|| {
+        (replaced!(native_frame_generation_request) && replaced!(native_frame_generation))
+            .then_some(engine::frame_generation::Generator {
+                request: native_frame_generation_request,
+                generate: native_frame_generation,
+            })
+    });
     engine::vulkan_device::install(|| {
         replaced!(vulkan_device_request).then_some(vulkan_device_request)
     });

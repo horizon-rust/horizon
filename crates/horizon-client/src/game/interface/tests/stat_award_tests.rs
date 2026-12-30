@@ -31,7 +31,8 @@ impl Hooks for Rewrite {
     ) -> Flow {
         match self.0.load(Ordering::Relaxed) {
             0 => event.value *= 2,
-            1 => {
+            // Only the jump: the statistics that count every tick stay as they are.
+            1 if *event.stat == "minecraft:jump" => {
                 *event.stat_type = "minecraft:custom".into();
                 *event.stat = "rewrite:steps".into();
                 event.value = 3;
@@ -63,6 +64,7 @@ impl Hooks for Rewrite {
                     "scoreboard objectives add listener_created minecraft.custom:minecraft.jump",
                 );
             }
+            1 => {}
             _ => return Flow::Cancel,
         }
         Flow::Continue
@@ -165,7 +167,8 @@ fn a_listener_created_objective_receives_the_awards_criteria_event() {
     let mods: mod_api::Mods =
         vec![mod_api::ModEntry::new("rewrite", Box::new(Rewrite(mode)))].into();
     mod_platform::testing::with_mods(mods, || {
-        crate::game::native_entity_refs::tests::with_game(|game| {
+        // A mod's commands run on a server that has its players' hub.
+        crate::game::native_guest_turn_tests::with_guests(|game| {
             game.build_registries();
             game.set_allow_commands(true);
             game.lan_acting_uuid = Some(12);
@@ -642,9 +645,9 @@ fn wasm_real_break_and_jump_rewrite_awards() {
             }],
         );
         assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
-        assert_eq!(loaded.mods.len(), 1);
+        assert_eq!(loaded.manifests().len(), 1);
         loaded.initialize(&[info]).unwrap();
-        lan_real_break_and_jump(loaded.mods.into(), "wasm_fixture:steps", None);
+        lan_real_break_and_jump(loaded.into_mods().into(), "wasm_fixture:steps", None);
     });
 }
 

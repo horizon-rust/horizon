@@ -119,6 +119,7 @@ impl PlayerMotion {
             item_use_slows_sprint: false,
             slippery: false,
             nudge: [None; 2],
+            lids: None,
             last_climbable: None,
             on_climbable: false,
             steps: MovementDistances {
@@ -138,6 +139,7 @@ impl PlayerMotion {
             fluids: PlayerFluids::default(),
             in_powder_snow: false,
             was_in_powder_snow: false,
+            powder_snow_contact: None,
             ticks_frozen: 0,
             leather_boots: false,
             freeze_immune: false,

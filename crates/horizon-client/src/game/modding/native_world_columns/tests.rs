@@ -22,7 +22,7 @@ fn terrain_columns_are_the_generators_own_surface_and_load_no_chunk() {
             TerrainResources {
                 data: Some(&game.pack.data_changes),
                 dir: &directory,
-                registry: game.pack.assets.registry,
+                registry: &game.pack.assets.registry,
                 biomes: &world_biomes,
                 item_data: &game.res.core.item_data,
             },
@@ -104,7 +104,7 @@ fn a_client_reads_the_far_terrains_surface_past_its_chunks() {
             "far terrain off"
         );
         assert_eq!(read_tiles(game, &tiles).unwrap(), [None, None, None]);
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let surface = Surface {
@@ -231,7 +231,7 @@ fn client_map_reads_retained_surfaces_and_chunk_deltas() {
             [None, None, None, None, None]
         );
 
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         let air = registry.default_state("minecraft:air").unwrap();
@@ -391,7 +391,7 @@ fn map_surface_packet(
     let sections: Vec<_> = (0..24)
         .map(|section| {
             let mut states = [air as i32; 4096];
-            let mut biomes = [0; 64];
+            let mut biomes = [0; 4096];
             let (non_empty, fluids) = match section {
                 7 => {
                     states[12 << 8 | 1] = stone as i32; // (-15, 60, -16)
@@ -403,7 +403,7 @@ fn map_surface_packet(
                 }
                 23 => {
                     states[4095] = log as i32; // (-1, 319, -1)
-                    biomes[63] = 1;
+                    biomes[4092..].fill(1); // the quart cell row (-4..0, 319, -1)
                     (1, 0)
                 }
                 _ => (0, 0),
@@ -412,7 +412,7 @@ fn map_surface_packet(
                 non_empty,
                 fluids,
                 states: Paletted::from_values(&states, Strategy::Blocks, 16),
-                biomes: Paletted::from_values(&biomes, Strategy::Biomes, 1),
+                biomes: Paletted::from_values(&biomes, Strategy::BlockBiomes, 1),
             }
         })
         .collect();

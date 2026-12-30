@@ -315,7 +315,8 @@ impl Launcher {
             .gap(px(12.))
             .child(div().children(note))
             .child(actions);
-        Some(
+        Some(crate::a11y::dialog(
+            "screenshot-viewer",
             div()
                 .id("screenshot-viewer")
                 .absolute()
@@ -351,7 +352,8 @@ impl Launcher {
                         })),
                 )
                 .child(bottom),
-        )
+            tr("Screenshot"),
+        ))
     }
 }
 

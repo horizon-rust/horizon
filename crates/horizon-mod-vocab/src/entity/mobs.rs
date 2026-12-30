@@ -15,7 +15,8 @@ impl PathComputationType {
     pub const ALL: [Self; 3] = [Self::Land, Self::Water, Self::Air];
 }
 /// `PathType`: what a pathfinding node is for a mob, each with a default
-/// malus a mob may override (`Mob.setPathfindingMalus`). Vanilla 26.3's set.
+/// malus a mob may override (`Mob.setPathfindingMalus`). Vanilla's set; 26.4 calls
+/// `Trapdoor` `DROP_DOWN`, `StickyHoney` `STICKY` and `Cocoa` `AVOID_IN_AIR`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustive: a closed set the game matches without a wildcard
 #[derive(horizon_mod_api_macros::Wire)]
@@ -88,7 +89,8 @@ impl PathType {
             "OPEN" => Self::Open,
             "WALKABLE" => Self::Walkable,
             "WALKABLE_DOOR" => Self::WalkableDoor,
-            "TRAPDOOR" => Self::Trapdoor,
+            // 26.4 renamed four constants; block data exported from an older version keeps the old names.
+            "DROP_DOWN" | "TRAPDOOR" => Self::Trapdoor,
             "POWDER_SNOW" => Self::PowderSnow,
             "ON_TOP_OF_POWDER_SNOW" => Self::OnTopOfPowderSnow,
             "FENCE" => Self::Fence,
@@ -106,10 +108,10 @@ impl PathType {
             "DOOR_IRON_CLOSED" => Self::DoorIronClosed,
             "BREACH" => Self::Breach,
             "LEAVES" => Self::Leaves,
-            "STICKY_HONEY" => Self::StickyHoney,
-            "COCOA" => Self::Cocoa,
+            "STICKY" | "STICKY_HONEY" => Self::StickyHoney,
+            "AVOID_IN_AIR" | "COCOA" => Self::Cocoa,
             "DAMAGE_CAUTIOUS" => Self::DamageCautious,
-            "ON_TOP_OF_TRAPDOOR" => Self::OnTopOfTrapdoor,
+            "ON_TOP_OF_DROP_DOWN" | "ON_TOP_OF_TRAPDOOR" => Self::OnTopOfTrapdoor,
             "BIG_MOBS_CLOSE_TO_DANGER" => Self::BigMobsCloseToDanger,
             _ => Self::Blocked,
         }
@@ -193,6 +195,61 @@ impl PathNode {
     }
 }
 
+/// A snapshot of a mob's navigation path. A path can end short of its target.
+#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub struct MobPath {
+    /// All nodes in walking order, including ones already passed. Coordinates
+    /// are block positions, before applying the follower's width offset.
+    pub nodes: Vec<PathNode>,
+    /// Index of the next node. At or beyond the node count the path is done.
+    pub next: usize,
+    /// The search target after navigation adjusts it, or the end of a supplied path.
+    pub target: [i32; 3],
+    /// `Path.canReach()`. The search reached the requested Manhattan range.
+    /// A supplied path counts as reachable by construction. This flag does
+    /// not predict whether the mob will finish walking the path.
+    pub can_reach: bool,
+}
+
+impl MobPath {
+    /// A snapshot of a path with its current progress and original search result.
+    pub fn new(nodes: Vec<PathNode>, next: usize, target: [i32; 3], can_reach: bool) -> Self {
+        Self {
+            nodes,
+            next,
+            target,
+            can_reach,
+        }
+    }
+}
+
+/// Why a server could not answer a mob path query. An absent path is `Ok(None)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub enum PathQueryError {
+    /// No live mob with a navigation in this server level and phase.
+    Unavailable,
+    /// The target is outside spawnable bounds or the requested reach is negative.
+    InvalidTarget,
+    /// The server has spent this tick's allowance of 16 mod searches.
+    SearchLimit,
+    /// The current path has more than 32,768 nodes. No partial snapshot is returned.
+    TooLong,
+}
+
+impl crate::NoBackend for PathQueryError {
+    fn no_backend() -> Self {
+        Self::Unavailable
+    }
+}
+
+impl crate::AccessRefusal for PathQueryError {
+    fn access_refused() -> Self {
+        Self::Unavailable
+    }
+}
+
 /// `Pose`: the stance a living entity's box follows (`Entity.setPose`),
 /// vanilla 26.3's set. A species' own box reads its state where its
 /// `getDefaultDimensions` does; a stance a species never takes answers its
@@ -267,6 +324,51 @@ impl Pose {
             Self::Sliding => 15,
             Self::Shooting => 16,
             Self::Inhaling => 17,
+        }
+    }
+}
+
+#[cfg(test)]
+mod path_type_tests {
+    use super::PathType;
+
+    /// Vanilla 26.4.1's `PathType` constants in id order, with their default malus. The block data
+    /// names a state's kind by these, so one that isn't known here would silently block mobs.
+    const VANILLA: [(&str, f32); PathType::COUNT] = [
+        ("BLOCKED", -1.0),
+        ("OPEN", 0.0),
+        ("WALKABLE", 0.0),
+        ("WALKABLE_DOOR", 0.0),
+        ("DROP_DOWN", 0.0),
+        ("POWDER_SNOW", -1.0),
+        ("ON_TOP_OF_POWDER_SNOW", 0.0),
+        ("FENCE", -1.0),
+        ("LAVA", -1.0),
+        ("WATER", 8.0),
+        ("WATER_BORDER", 8.0),
+        ("RAIL", 0.0),
+        ("UNPASSABLE_RAIL", -1.0),
+        ("FIRE_IN_NEIGHBOR", 8.0),
+        ("FIRE", 16.0),
+        ("DAMAGING_IN_NEIGHBOR", 8.0),
+        ("DAMAGING", -1.0),
+        ("DOOR_OPEN", 0.0),
+        ("DOOR_WOOD_CLOSED", -1.0),
+        ("DOOR_IRON_CLOSED", -1.0),
+        ("BREACH", 4.0),
+        ("LEAVES", -1.0),
+        ("STICKY", 8.0),
+        ("AVOID_IN_AIR", 0.0),
+        ("DAMAGE_CAUTIOUS", 0.0),
+        ("ON_TOP_OF_DROP_DOWN", 0.0),
+        ("BIG_MOBS_CLOSE_TO_DANGER", 4.0),
+    ];
+
+    #[test]
+    fn every_vanilla_path_type_name_is_known() {
+        for (kind, (name, malus)) in PathType::ALL.into_iter().zip(VANILLA) {
+            assert_eq!(PathType::from_name(name), kind, "{name}");
+            assert_eq!(kind.malus(), malus, "{name}");
         }
     }
 }

@@ -7,8 +7,8 @@ pipeline, not a list of hand ports. It takes a pack as players download it and p
 Horizon mods. The pipeline is AI agents in dependency order, each port checked against the
 original mod running in a dev-only Java instance.
 
-This page is the design. It builds on [mods.md](modding/src/how-to/content-mods.md) (content mods, native mods, and
-why Java jars cannot run in Horizon, so we port instead). The ATM10 inventory behind the numbers below is
+The [installation guide](modding/src/start/installing.md#installing-a-mod) explains which mod formats Horizon runs
+and why Java mods need a port. The ATM10 inventory behind the numbers below is
 [modpacks/atm10-mods.csv](modpacks/atm10-mods.csv).
 
 ## In one picture
@@ -156,7 +156,7 @@ with advice if needed.
 ## What packs need, and what runs today
 
 Content mods (`.hmod`, API 0.2) carry data: blocks, items, and everything in the 26.3 data-pack and resource-pack
-formats ([mods.md](modding/src/how-to/content-mods.md#content-mods-api-02)). Behaviour that needs code is not a content-mod feature: it is
+formats ([Content mods](modding/src/how-to/content-mods.md#content-mods-api-02)). Behaviour that needs code is not a content-mod feature: it is
 written as a native mod ([modding/src/how-to/native-mods.md](modding/src/how-to/native-mods.md)), one per ported mod. What a content pack needs:
 
 | Feature | Content mod today | Needed by (ATM10 content+integration, by tier) |
@@ -292,6 +292,10 @@ How the game loads them, without touching vanilla's path:
   recipe, `oritech:assembler` before its port exists — is logged and skipped the same way; one
   whose namespace is vanilla's or an installed code mod's is refused whole, as that code was to
   register it.
+  Any other data file of a mod that the game can't use (a loot table, an advancement, a biome, a
+  damage type) is left out too. The log names each file with the reason, and so does the mod's
+  entry on the Mods page, except for worldgen files other than biomes. The same file in a world's
+  data pack stops the world from opening, as in vanilla.
 - Multiplayer works when the server and its players run the same content mods: a client whose
   mods add different blocks, items, effects, entity types or menus is refused when it joins.
 - Not in 0.2: worlds opened without a mod they used (vanilla turns unknown blocks into air; we
@@ -347,6 +351,14 @@ them in `<work>/home/new-world-datapacks/<mod>/` and records the result in `<wor
 It upgrades 26.2 packs to 26.3 ([data pack upgrade](datapack-upgrade.md)) and copies 26.3 and 26.4 packs unchanged.
 A content mod an earlier port carried from the same jar is removed, and so is a pack in that folder
 whose jar is no longer a data-only one of the pack: `port` owns the folder.
+
+Tectonic is a data-tier content mod even though its jar has loader classes. `port` installs the
+embedded `resourcepacks/tectonic/` pack into the same new-world folder, applying the imported
+`config/tectonic.json` and turning its loader-specific conditions into vanilla overlays. A
+compatibility overlay is included only when the companion mod was carried or installed as a data
+pack; config overlays follow the staged Tectonic settings. Import stages no arbitrary overrides: it
+selects only `config/tectonic.json` from supported instance, Modrinth, CurseForge and Prism sources.
+For Modrinth packs, common, then client, then server override precedence applies.
 
 `home/` is the profile's game folder. The game copies its `new-world-datapacks/` into each world it
 creates there: Create New World shows them selected in its Data Packs screen, and a world made
@@ -467,11 +479,11 @@ way. After those come `ClientTickEvent.Post` and `.Pre` (95, 46), `RenderLevelSt
 by SHA-1, or through a CurseForge app instance's `minecraftinstance.json`), else downloaded from
 the link the pack itself gives (a `.mrpack`'s, on the format's hosts only) or, for a CurseForge
 pack, the same file on Modrinth's public CDN, found by its SHA-1. A jar is kept only when its
-hash matches. A file only CurseForge has is listed as "CurseForge downloads coming soon" (its API
-needs a paid key; Ludovic, 2026-10-22), with the player's installed instance as the way round it.
+hash matches. A file only CurseForge has is listed as "CurseForge downloads unavailable", with
+the player's installed instance as the way round it.
 `<work>/fetch.json` says what happened to each file. On All the Mods 10 8.3's CurseForge zip
 (2026-10-17): of the 54 data-tier content mods, 42 come from Modrinth's CDN (84 MB) and 12 need
-the key or the instance; `port` then carries the 42 over (0 ported, 42 partial: the harness is a
+the installed instance; `port` then carries the 42 over (0 ported, 42 partial: the harness is a
 dev step).
 
 `inventory` reads metadata only: Modrinth answers by file hash, and the jars only if the user's
@@ -493,7 +505,7 @@ with `"replace": true` is carried as it is: the game honours it as a data pack's
 A byte-order mark is dropped. For ATM10's 42 mods that is 6 files in 4 mods, and the 42 load as
 carried. No class file is copied. It upgrades from 1.21.1 to 26.3: vanilla-type recipes (ingredients), loot tables
 (`conditions` lists become one `condition`, `functions` become `modifier`, kinds move to `type`,
-`block_state_property` becomes `match_block`, tool matches on silk touch or shears become `minecraft:tool/can_silk_touch` and
+`block_state_property` becomes `match_block`, a tag entry's `name` becomes `items`, tool matches on silk touch or shears become `minecraft:tool/can_silk_touch` and
 `minecraft:tool/can_shear`, and number providers written as a bare `{"min", "max"}` get
 `"type": "minecraft:uniform"`), and the `items/` definitions 1.21.4 introduced. 1.21.1 read such
 a bare range as uniform and 26.3 refuses it: 304 of ATM10's carried tables have them (rolls,
@@ -567,6 +579,8 @@ Per jar, without decompiling:
 - **Known mods:** a reviewed table in the repo (id → class, tier, Horizon equivalent: "sodium:
   performance, built in", "jei: client-ui, recipe viewer built in") wins over heuristics. It
   starts with ATM10's 495 rows.
+- **Tectonic:** its loader classes do not change its worldgen role; it is classified as content,
+  data tier, and `port` converts its embedded world pack.
 
 Class rules, in order: the known-mods table; client-only side → client-ui; server-only side →
 server-only; mixins only, into rendering or ticking, no content → performance; no content and
@@ -853,6 +867,11 @@ Two cases the oracle fills in:
   bandit towers and Structory's chapel locate too.
 
 ### 5. Code: one agent per mod
+
+This is the original porting proposal. For current native and WebAssembly projects, start with the
+[mod template](https://github.com/horizon-rust/horizon-mod-template) and the
+[exact-build SDK workflow](modding/src/how-to/native-mods/04-what-the-launcher-does.md); the older template and
+combined-game build described below are historical.
 
 For tiers logic, machines and deep, in dependency order, as many agents at once as the AI
 budget allows:
@@ -1146,8 +1165,8 @@ benchmark; a quiet rerun with repeats is still to do.
 
 2026-10-22, Mac mini M4 Pro (offscreen, a debug launcher, release-profile `horizon-port-pack` and game), while
 other sessions kept the CPU at 85 to 93 %, so times are upper bounds. The two Modrinth packs were imported with
-`horizon-launcher mods install <slug>` (the browser's Import), ATM10 from its CurseForge zip with `modpack import`
-(CurseForge support is coming soon), then each ported with `--resources` for 26.3 and opened as a survival
+`horizon-launcher mods install <slug>` (the browser's Import), ATM10 from its CurseForge zip with `modpack import`,
+then each ported with `--resources` for 26.3 and opened as a survival
 world with every ported mod on (horizon-ctl `launch --dev-mod ...`, from a scratch script).
 
 | Pack | Files | Import | Port | Ported mods | Coverage | Declared | World load (resources) | Crashes |
@@ -1158,7 +1177,7 @@ world with every ported mod on (horizon-ctl `launch --dev-mod ...`, from a scrat
 
 The same world with no mods loads in 5.4 s (resources 1.1 s). Import is the pack download and Modrinth's answers by
 file hash; Vanilla Perfected's 30 s is mostly its 108 lookups and its download. Port is the jars (downloaded for the
-two Modrinth packs; ATM10's 42 copied from a folder, 12 more are on CurseForge only: CurseForge downloads coming soon) and the carry,
+two Modrinth packs; ATM10's 42 copied from a folder, 12 more are on CurseForge only and were unavailable) and the carry,
 which writes tens of thousands of small files. World load grows with the blocks the pack declares: ATM10 adds
 about 155,000 block states, and loading their models and textures is most of its 28.7 s.
 
@@ -1172,5 +1191,4 @@ the mods that need porting (not counting performance mods and libraries), 2 of 8
 - Contacting authors of permissively licensed mods to publish ports (none contacted).
 - Whether players should run code-port agents themselves (their own Claude Code or Codex
   login, as Zenith does) or only download published ports.
-- CurseForge: dropped for now (its API needs a paid key; Ludovic, 2026-10-22), shown as coming
-  soon. CurseForge packs import from their zip or an installed instance.
+- CurseForge search and downloads through the mod browser are unavailable. CurseForge packs import from their zip or an installed instance.

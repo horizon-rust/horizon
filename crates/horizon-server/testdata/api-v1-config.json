@@ -13,7 +13,7 @@
           "tls_keystore_password": "",
           "token": "(set)"
         },
-        "backups": {"every": "6h", "keep": 12},
+        "backups": {"every": "6h", "keep": 12, "path": "backups", "replaced_keep": 0},
         "discord": {
           "enabled": true,
           "events": ["chat", "join", "leave", "death"],
@@ -25,6 +25,12 @@
           "path": "",
           "resources": "",
           "restart_on_crash": true
+        },
+        "launch": {
+          "after": "",
+          "before": "",
+          "env": "",
+          "wrapper": ""
         },
         "panel": {"allow_public": false, "bind": "127.0.0.1:8130"},
         "properties": {},

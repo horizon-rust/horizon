@@ -35,9 +35,13 @@ impl SavedFar {
 const LOD_DECODED: usize = 1024;
 const LOD_DECODED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The coarsest far tile spacing whose columns read saved chunks: 16 blocks
-/// a column, and 4 with Reduced far detail (`LodSampler::set_approximate`).
-pub(super) const SAVED_LOD_STRIDE: i32 = 16;
+/// The coarsest far tile spacing whose columns read saved chunks: 64 blocks
+/// a column (`L6`, aggregating the `width = 16` summaries of the `4x4` saved
+/// chunks covering each cell), and 4 with Reduced far detail
+/// (`LodSampler::set_approximate`). Servers speaking `horizon:lod` cap their
+/// samplers at 16 via `LodSampler::set_max_saved_stride`.
+pub(super) const SAVED_LOD_STRIDE: i32 = 64;
+const SAVED_LOD_STRIDE_CHUNK: i32 = 16;
 const SAVED_LOD_STRIDE_REDUCED: i32 = 4;
 pub(super) struct SavedLodSampler<G: ChunkGenerator> {
     pub(super) generator: Arc<Persistent<G>>,
@@ -47,6 +51,8 @@ pub(super) struct SavedLodSampler<G: ChunkGenerator> {
     /// Reduced far detail: saved chunks only in tiles up to
     /// `SAVED_LOD_STRIDE_REDUCED` blocks a column.
     pub(super) approximate: bool,
+    /// Coarsest stride that reads saved chunks when not `approximate`.
+    pub(super) max_saved_stride: i32,
     /// Chunks the generator decorated for far terrain alone, kept from
     /// earlier sessions; saved chunks take precedence over them.
     pub(super) generated: Arc<crate::lod::cache::DiskCache>,
@@ -127,8 +133,13 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
         self.saved(key, true)?.columns().cloned()
     }
     /// The saved column `width` blocks wide from block `x z`, None where its
-    /// chunk isn't saved.
+    /// chunk isn't saved. For `width > 16` (`32`, `64`), aggregates the
+    /// `16`-wide summary column of every chunk in the aligned `side x side`
+    /// cell.
     fn saved_column(&mut self, x: i32, z: i32, width: i32) -> Option<crate::lod::Column> {
+        if width > SAVED_LOD_STRIDE_CHUNK {
+            return self.saved_coarse_column(x, z, width);
+        }
         let key = (x >> 4, z >> 4);
         let (cx, cz, width) = ((x & 15) as usize, (z & 15) as usize, width as usize);
         // One block a column: only the chunk itself has it.
@@ -140,6 +151,59 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
         let columns = self.saved_columns(key)?;
         Some(crate::lod::Column::reduced(&columns, cx, cz, width))
     }
+    fn saved_coarse_column(&mut self, x: i32, z: i32, width: i32) -> Option<crate::lod::Column> {
+        // Require chunk-aligned origins so aliased offsets (multiples of 16)
+        // never silently shift a coarse cell onto the wrong chunk footprint.
+        if width <= SAVED_LOD_STRIDE_CHUNK
+            || !(width as u32).is_power_of_two()
+            || (x & 15) != 0
+            || (z & 15) != 0
+        {
+            return None;
+        }
+        let side = (width >> 4) as usize;
+        let (cx0, cz0) = (x >> 4, z >> 4);
+        // Bail out before reading any summary or decoding any chunk when a
+        // pending delete/proto or (on Anvil) a cached region header says any
+        // chunk in the cell is absent. Native backends defer existence checks
+        // to `lod_saved_coarsest`.
+        for dz in 0..side as i32 {
+            for dx in 0..side as i32 {
+                if self.generator.save.saved_chunk_present(cx0 + dx, cz0 + dz) == Some(false) {
+                    return None;
+                }
+            }
+        }
+        let mut columns = Vec::with_capacity(side * side);
+        for dz in 0..side as i32 {
+            for dx in 0..side as i32 {
+                let key = (cx0 + dx, cz0 + dz);
+                let column = if let Some((_, cached)) = self.cache.iter().find(|(at, _)| *at == key)
+                {
+                    match cached.as_ref()? {
+                        SavedFar::Reduced(reduced) => reduced.column(0, 0, 16)?.clone(),
+                        SavedFar::Columns(cols) => crate::lod::Column::reduced(cols, 0, 0, 16),
+                    }
+                } else {
+                    self.generator.save.lod_saved_coarsest(
+                        key.0,
+                        key.1,
+                        &self.generator.registry,
+                        &self.generator.biomes,
+                    )?
+                };
+                columns.push(column);
+            }
+        }
+        Some(crate::lod::Column::reduced_square(&columns, side))
+    }
+    fn saved_stride_limit(&self) -> i32 {
+        if self.approximate {
+            SAVED_LOD_STRIDE_REDUCED
+        } else {
+            self.max_saved_stride
+        }
+    }
 }
 impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn fork(&self) -> Option<Box<dyn crate::streaming::LodSampler>> {
@@ -149,6 +213,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             cache: Default::default(),
             details: Vec::new(),
             approximate: self.approximate,
+            max_saved_stride: self.max_saved_stride,
             generated: self.generated.clone(),
             bake: self.bake.clone(),
             seen: self.generator.save.far_changes().end(),
@@ -157,6 +222,10 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn set_approximate(&mut self, approximate: bool) {
         self.approximate = approximate;
         self.inner.set_approximate(approximate);
+    }
+    fn set_max_saved_stride(&mut self, stride: i32) {
+        self.max_saved_stride = stride;
+        self.inner.set_max_saved_stride(stride);
     }
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         self.catch_up();
@@ -195,17 +264,14 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<crate::lod::Column> {
         self.catch_up();
-        // Saved chunks show in tiles up to 16 blocks a column. With Reduced far
-        // detail only up to 4 (within about a kilometre): coarser tiles keep
-        // the generator's terrain, which saved chunks were made from, since
-        // decoding up to 256 saved chunks for each of them held the whole far
-        // view back for minutes in large saves. Edits that far away show once
-        // their tiles refine on approach.
-        let limit = if self.approximate {
-            SAVED_LOD_STRIDE_REDUCED
-        } else {
-            SAVED_LOD_STRIDE
-        };
+        // Saved chunks show in tiles up to `max_saved_stride` (64 blocks a
+        // column in singleplayer, 16 on `horizon:lod` servers). With Reduced
+        // far detail only up to 4 (within about a kilometre): coarser tiles
+        // keep the generator's terrain, which saved chunks were made from,
+        // since reading saved summaries for wide cells can hold the far view
+        // back in large saves. Edits that far away show once their tiles
+        // refine on approach.
+        let limit = self.saved_stride_limit();
         let cell = |index: usize| {
             (
                 x + (index % side) as i32 * stride,
@@ -250,7 +316,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> crate::lod::Column {
         self.catch_up();
-        if width <= 16
+        if width <= self.saved_stride_limit()
             && let Some(column) = self.saved_column(x, z, width)
         {
             return column;
@@ -320,6 +386,68 @@ impl SaveDir {
     pub(crate) fn clear_chunks(&self, chunks: &[(i32, i32)]) -> Result<()> {
         let records = chunks.iter().map(|&key| (key, None)).collect();
         self.write_records("region", records, true)
+    }
+    /// Whether chunk `x z` is known to be saved: `Some(true)` for a pending
+    /// chunk/tag write or existing Anvil record, `Some(false)` for a pending
+    /// delete/proto or missing Anvil record, and `None` where only
+    /// `lod_saved_coarsest` can tell: on native backends, and while the
+    /// chunk's region is being written.
+    pub(super) fn saved_chunk_present(&self, x: i32, z: i32) -> Option<bool> {
+        if let Ok(pending) = self.pending.lock()
+            && let Some((_, record)) = pending.get(&(Folder::Region, x, z))
+        {
+            return Some(!matches!(record, Record::Delete | Record::Proto(..)));
+        }
+        if self.backend.is_some() {
+            return None;
+        }
+        Some(self.far_saved_at(x, z)?.is_some())
+    }
+    /// Chunk `x z`'s saved columns reduced to a single `16`-wide column for
+    /// coarse tiles (`stride = 32, 64`). Reads `lod_decoded` and
+    /// `far_summaries` without inserting into (or evicting) `lod_decoded`.
+    pub(super) fn lod_saved_coarsest(
+        &self,
+        x: i32,
+        z: i32,
+        assets: &crate::assets::Assets,
+        biomes: &Biomes,
+    ) -> Option<crate::lod::Column> {
+        if let Some((at, saved)) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
+            && at.elapsed() < LOD_DECODED_TTL
+        {
+            return match saved {
+                SavedFar::Reduced(reduced) => reduced.column(0, 0, 16).cloned(),
+                SavedFar::Columns(columns) => Some(crate::lod::Column::reduced(columns, 0, 0, 16)),
+            };
+        }
+        let before = self.far_changes().end();
+        let pending = (self.pending.lock().ok()?).contains_key(&(Folder::Region, x, z));
+        let summaries = self.outstanding.summaries.get().filter(|_| !pending);
+        if let Some(summaries) = summaries
+            && let Some(timestamp) = self.far_timestamp(x, z)
+        {
+            if let far_summaries::CoarseSummary::Column(column) =
+                summaries.read_coarsest(x, z, timestamp)
+            {
+                return column;
+            }
+            let read = self.far_columns(x, z, assets, biomes);
+            if let Ok(columns) = &read
+                && summaries.settled(timestamp)
+                && self.far_timestamp(x, z) == Some(timestamp)
+                && !self.far_changes().changed_since(before, (x, z))
+            {
+                let reduced = columns.as_deref().map(far_summaries::Reduced::of);
+                summaries.write(x, z, timestamp, reduced.as_ref());
+            }
+            return read
+                .ok()
+                .flatten()
+                .map(|columns| crate::lod::Column::reduced(&columns, 0, 0, 16));
+        }
+        self.lod_surfaces(x, z, assets, biomes)
+            .map(|columns| crate::lod::Column::reduced(&columns, 0, 0, 16))
     }
     /// `lod_saved`, read once for all far sampling threads: each saved
     /// chunk lies under far tiles of several levels, sampled on any thread.
@@ -437,7 +565,7 @@ impl SaveDir {
         biomes: &Biomes,
     ) -> std::result::Result<Option<LodSurfaces>, Unread> {
         match self
-            .far_chunk(x, z, assets.registry, biomes)
+            .far_chunk(x, z, &assets.registry, biomes)
             .ok_or(Unread)?
         {
             BackendChunk::Chunk(chunk) => Ok(Some(decode_chunk_lod_surfaces(
@@ -594,7 +722,7 @@ fn decode_chunk_lod_surfaces(
     biomes: &Biomes,
     shape: LevelShape,
 ) -> LodSurfaces {
-    decode_chunk_lod_surfaces_with(chunk, assets.registry, &assets.properties, biomes, shape)
+    decode_chunk_lod_surfaces_with(chunk, &assets.registry, &assets.properties, biomes, shape)
 }
 
 fn decode_chunk_lod_surfaces_with(
@@ -743,691 +871,19 @@ fn decode_chunk_lod_surfaces_with(
             }
         }
     }
-    for column in &mut *columns {
+    let sections = &chunk.sections;
+    for (cell, column) in columns.iter_mut().enumerate() {
         column.spans.reverse();
+        column.mark_snow(|y| {
+            let y = (y - chunk.min_y()) as usize;
+            sections
+                .get(y / 16)
+                .and_then(|s| registry.state(BlockStateId(s.blocks.get(y % 16 * 256 + cell))))
+                .is_some_and(|block| block.name == "minecraft:snow")
+        });
     }
     Arc::from(columns)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::streaming::LodSampler;
-
-    /// A generator that must not be asked: every column is saved.
-    struct Unasked;
-    impl LodSampler for Unasked {
-        fn sample(&mut self, _: i32, _: i32) -> Option<crate::lod::Surface> {
-            panic!("a tile of saved chunks needs no generator")
-        }
-        fn grid(&mut self, _: i32, _: i32, _: i32, _: usize) -> Vec<crate::lod::Column> {
-            panic!("a tile of saved chunks needs no generator")
-        }
-    }
-
-    /// A generator that answers every chunk asked for in detail with
-    /// columns of nothing.
-    #[derive(Default)]
-    struct Empty(Vec<(i32, i32)>);
-    impl LodSampler for Empty {
-        fn sample(&mut self, _: i32, _: i32) -> Option<crate::lod::Surface> {
-            None
-        }
-        fn request_detail(&mut self, chunks: &[(i32, i32)], _: [i32; 2]) {
-            self.0.extend_from_slice(chunks);
-        }
-        fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
-            let empty: LodSurfaces = Arc::new(std::array::from_fn(|_| Default::default()));
-            self.0.drain(..).map(|key| (key, empty.clone())).collect()
-        }
-    }
-
-    /// The test resources, a save in a fresh folder named `name`, and a
-    /// chunk at 0 0 of stone at y 60, with a tower up to y 199 at 3 5 when
-    /// `tower`.
-    fn fixture(
-        name: &str,
-    ) -> Option<(
-        crate::assets::Assets,
-        Biomes,
-        PathBuf,
-        Arc<SaveDir>,
-        impl Fn(&crate::assets::Assets, &Biomes, bool) -> NamedTag,
-    )> {
-        let root = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES")?);
-        let assets = crate::assets::Assets::load(&root).expect("assets");
-        let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-            root.clone(),
-        ))
-        .expect("biomes");
-        let chunk = |assets: &crate::assets::Assets, biomes: &Biomes, tower: bool| {
-            let stone = assets.registry.default_state("minecraft:stone").unwrap();
-            let mut chunk = Chunk::empty(0, 0);
-            for i in 0..256i32 {
-                chunk.set(i & 15, 60, i >> 4, stone.0);
-            }
-            if tower {
-                for y in 61..200 {
-                    chunk.set(3, y, 5, stone.0);
-                }
-            }
-            chunk.lit = true;
-            encode(&chunk, assets.registry, biomes)
-        };
-        let dir = std::env::temp_dir().join(format!("horizon-far-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let save = Arc::new(SaveDir::new(dir.clone(), LevelShape::OVERWORLD));
-        Some((assets, biomes, dir, save, chunk))
-    }
-
-    fn sampler(
-        assets: crate::assets::Assets,
-        biomes: Biomes,
-        dir: &Path,
-        save: &Arc<SaveDir>,
-        inner: Box<dyn LodSampler>,
-    ) -> SavedLodSampler<crate::testgen::TestTerrain> {
-        let terrain = Arc::new(crate::testgen::TestTerrain::new(assets.registry, &biomes).unwrap());
-        SavedLodSampler {
-            seen: save.far_changes().end(),
-            generator: Arc::new(Persistent {
-                inner: terrain,
-                save: save.clone(),
-                registry: Arc::new(assets),
-                biomes: Arc::new(biomes),
-            }),
-            inner,
-            cache: Default::default(),
-            details: Vec::new(),
-            approximate: false,
-            generated: Arc::new(crate::lod::cache::DiskCache::new(dir.join("far"), 1)),
-            bake: None,
-        }
-    }
-
-    #[test]
-    fn a_chunk_saved_while_it_is_generated_in_detail_answers_as_saved() {
-        let Some((assets, biomes, dir, save, chunk)) = fixture("detail") else {
-            return;
-        };
-        let tower = chunk(&assets, &biomes, true);
-        let mut sampler = sampler(assets, biomes, &dir, &save, Box::<Empty>::default());
-        // Not saved when asked for: the generator makes it.
-        sampler.request_detail(&[(0, 0)], [0, 0]);
-        save.write_records("region", vec![((0, 0), Some(tower))], false)
-            .unwrap();
-        let details = sampler.drain_details();
-        assert_eq!(details.len(), 1);
-        let top = details[0].1[5 * 16 + 3].surface.map(|s| s.height);
-        assert_eq!(top, Some(200));
-        save.flush().unwrap();
-        drop(sampler);
-        drop(save);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_detail_waiting_while_its_chunk_is_saved_again_is_read_again() {
-        let Some((assets, biomes, dir, save, chunk)) = fixture("detail-again") else {
-            return;
-        };
-        let (flat, tower) = (
-            chunk(&assets, &biomes, false),
-            chunk(&assets, &biomes, true),
-        );
-        save.write_records("region", vec![((0, 0), Some(flat))], true)
-            .unwrap();
-        let mut sampler = sampler(assets, biomes, &dir, &save, Box::new(Unasked));
-        // Saved when asked for: its detail waits, read from the save.
-        sampler.request_detail(&[(0, 0)], [0, 0]);
-        save.write_records("region", vec![((0, 0), Some(tower))], false)
-            .unwrap();
-        let details = sampler.drain_details();
-        assert_eq!(details.len(), 1);
-        let top = details[0].1[5 * 16 + 3].surface.map(|s| s.height);
-        assert_eq!(top, Some(200));
-        save.flush().unwrap();
-        drop(sampler);
-        drop(save);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_saved_tile_skips_the_generator_and_shows_a_build_once_saved() {
-        let Some((assets, biomes, dir, save, chunk)) = fixture("lod") else {
-            return;
-        };
-        let (flat, tower) = (
-            chunk(&assets, &biomes, false),
-            chunk(&assets, &biomes, true),
-        );
-        save.write_records("region", vec![((0, 0), Some(flat))], true)
-            .unwrap();
-        let mut sampler = sampler(assets, biomes, &dir, &save, Box::new(Unasked));
-        let height = |columns: &[crate::lod::Column], i: usize| columns[i].surface.unwrap().height;
-        let before = sampler.grid(0, 0, 1, 16);
-        assert_eq!(height(&before, 5 * 16 + 3), 61);
-        // Built on and saved: the next tile shows it, past the decoded
-        // chunks kept by the sampler and by the save.
-        save.write_records("region", vec![((0, 0), Some(tower))], false)
-            .unwrap();
-        let after = sampler.grid(0, 0, 1, 16);
-        assert_eq!(height(&after, 5 * 16 + 3), 200);
-        assert_eq!(after[0], before[0]);
-        save.flush().unwrap();
-        drop(sampler);
-        drop(save);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn prune_expired_lod_decoded_evicts_expired_cleans_stale_order_and_shrinks() {
-        let dir = std::env::temp_dir().join(format!("horizon-far-prune-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let save = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
-
-        let empty: LodSurfaces = Arc::new(std::array::from_fn(|_| Default::default()));
-        let expired_at = std::time::Instant::now()
-            .checked_sub(LOD_DECODED_TTL + std::time::Duration::from_secs(5))
-            .expect("system uptime exceeds LOD_DECODED_TTL + 5s");
-        let fresh_at = std::time::Instant::now();
-
-        let (chunks_cap_before, order_cap_before) = {
-            let mut decoded = save.lod_decoded.lock().unwrap();
-            for i in 0..200 {
-                let key = (i, 0);
-                decoded
-                    .chunks
-                    .insert(key, (expired_at, SavedFar::Columns(empty.clone())));
-                decoded.order.push_back(key);
-            }
-            for i in 0..4 {
-                let key = (1000 + i, 0);
-                decoded
-                    .chunks
-                    .insert(key, (fresh_at, SavedFar::Columns(empty.clone())));
-                decoded.order.push_back(key);
-            }
-            (decoded.chunks.capacity(), decoded.order.capacity())
-        };
-
-        // Simulate `far_saved` removing two fresh keys from `chunks` without touching `order`.
-        save.far_saved([(1000, 0), (1001, 0)].into_iter());
-        assert_eq!(save.lod_decoded.lock().unwrap().order.len(), 204);
-
-        assert!(save.prune_expired_lod_decoded());
-        {
-            let decoded = save.lod_decoded.lock().unwrap();
-            assert_eq!(decoded.chunks.len(), 2);
-            assert!(decoded.chunks.contains_key(&(1002, 0)));
-            assert!(decoded.chunks.contains_key(&(1003, 0)));
-            assert_eq!(decoded.order.len(), 2);
-            assert!(decoded.order.iter().all(|k| decoded.chunks.contains_key(k)));
-            assert!(decoded.chunks.capacity() < chunks_cap_before);
-            assert!(decoded.order.capacity() < order_cap_before);
-        }
-
-        // Clearing empties and shrinks `lod_decoded` completely.
-        save.clear_lod_caches();
-        {
-            let decoded = save.lod_decoded.lock().unwrap();
-            assert!(decoded.chunks.is_empty());
-            assert!(decoded.order.is_empty());
-            assert_eq!(decoded.chunks.capacity(), 0);
-            assert_eq!(decoded.order.capacity(), 0);
-        }
-        assert!(!save.prune_expired_lod_decoded());
-
-        drop(save);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    fn lod_test_registry_and_props() -> (BlockRegistry, crate::assets::Properties, Biomes) {
-        let mut defaults = String::from("{");
-        let mut states = String::from("[");
-        let mut prop_rows = Vec::new();
-        let named = [
-            ("minecraft:air", true, false, false, false),
-            ("minecraft:stone", false, false, true, true),
-            ("minecraft:water", false, true, false, false),
-            ("minecraft:lava", false, true, false, false),
-            ("minecraft:seagrass", false, true, false, false),
-            ("minecraft:chorus_plant", false, false, false, false),
-            ("minecraft:chorus_flower", false, false, false, false),
-            ("minecraft:poppy", false, false, false, false),
-        ];
-        for (i, &(name, air, fluid, motion, no_leaves)) in named.iter().enumerate() {
-            if i > 0 {
-                defaults.push(',');
-                states.push(',');
-            }
-            defaults.push_str(&format!("\"{name}\":{i}"));
-            let short = name.strip_prefix("minecraft:").unwrap_or(name);
-            states.push_str(&format!("[\"{name}\",{air},false,\"{short}\",\"{name}\"]"));
-            prop_rows.push((air, fluid, motion, no_leaves));
-        }
-        // Add enough extra solid blocks to exercise the direct/global block palette (>256 states).
-        for extra in 0..270 {
-            let id = named.len() + extra;
-            let name = format!("test:block_{extra}");
-            defaults.push_str(&format!(",\"{name}\":{id}"));
-            states.push_str(&format!(
-                ",[\"{name}\",false,false,\"block_{extra}\",\"{name}\"]"
-            ));
-            prop_rows.push((false, false, true, true));
-        }
-        defaults.push('}');
-        states.push(']');
-        let facts = format!("{{\"defaults\":{defaults},\"states\":{states}}}");
-        let registry = BlockRegistry::from_facts_json(facts.as_bytes()).unwrap();
-        let properties = crate::assets::Properties::for_tests(&prop_rows);
-
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("data/minecraft/worldgen/biome");
-        fs::create_dir_all(&path).unwrap();
-        for biome in ["plains", "desert", "the_end"] {
-            fs::write(
-                path.join(format!("{biome}.json")),
-                br#"{"effects":{"water_color":0}}"#,
-            )
-            .unwrap();
-        }
-        let resources =
-            horizon_assets::resource_source::ResourceRoot::directory(root.path().to_path_buf());
-        let biomes = Biomes::load_for_server(&resources).unwrap();
-        (registry, properties, biomes)
-    }
-
-    #[test]
-    fn direct_chunk_lod_surfaces_match_nbt_decode_across_dimensions_and_palettes() {
-        let (registry, properties, biomes) = lod_test_registry_and_props();
-        let plains = u32::from(biomes.id("minecraft:plains"));
-        let desert = u32::from(biomes.id("minecraft:desert"));
-        let the_end = u32::from(biomes.id("minecraft:the_end"));
-
-        // Overworld lit chunk: uniform solid section, paletted mixed section (water + seagrass +
-        // overhang + ignored poppy + unknown block state), global-palette section, quart +
-        // per-block + placeholder biomes, and varying sky/block light.
-        let mut overworld = Chunk::empty(2, -3);
-        overworld.lit = true;
-        // Uniform stone section at y = -64..-48 (section 0).
-        {
-            let s0 = Arc::make_mut(&mut overworld.sections[0]);
-            s0.blocks = PalettedContainer::new(block_strategy(), 1);
-            s0.biomes = PalettedContainer::new(BIOME_STRATEGY, desert);
-            s0.light = Light::Uniform(0x04);
-        }
-        // Paletted section at y = 0..16 (section 4) with water, seagrass, overhang, poppy, unknown id.
-        for z in 0..16 {
-            for x in 0..16 {
-                overworld.set(x, 0, z, 1); // stone floor
-            }
-        }
-        overworld.set(1, 1, 1, 2); // water
-        overworld.set(1, 2, 1, 4); // seagrass -> mapped to water surface
-        overworld.set(2, 1, 2, 7); // poppy -> ignored
-        overworld.set(3, 5, 3, 1); // floating stone overhang
-        overworld.set(4, 2, 4, 9999); // unknown block state -> ignored like air
-        let mut block_biomes = [plains; 4096];
-        block_biomes[0] = desert;
-        block_biomes[256 + 16 + 1] = 999; // out-of-range placeholder -> plains fallback
-        let mut section_light = [0xA0u8; 4096];
-        section_light[0] = 0x3C;
-        section_light[5 * 256 + 3 * 16 + 3] = 0xF7;
-        {
-            let s4 = Arc::make_mut(&mut overworld.sections[4]);
-            s4.biomes = PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &block_biomes);
-            s4.light = Light::from_slice(&section_light);
-        }
-
-        // Global-palette section at y = 16..32 (section 5): >256 distinct block states in z >= 8
-        // so columns at z < 5 expose their section-4 surfaces directly.
-        let mut global_blocks = [0u32; 4096];
-        let mut next_state = 8u32;
-        for ly in 0..3usize {
-            let z_end = if ly < 2 { 16 } else { 9 };
-            for z in 8..z_end {
-                for x in 0..16 {
-                    global_blocks[ly * 256 + z * 16 + x] = next_state;
-                    next_state += 1;
-                }
-            }
-        }
-        let mut quart_biomes = [plains; 64];
-        quart_biomes[2 * 4] = desert; // quart (x=0..4, ly=0..4, z=8..12)
-        {
-            let s5 = Arc::make_mut(&mut overworld.sections[5]);
-            s5.blocks = PalettedContainer::from_values(block_strategy(), &global_blocks);
-            assert!(s5.blocks.is_global());
-            s5.biomes = PalettedContainer::from_values(BIOME_STRATEGY, &quart_biomes);
-        }
-
-        let plains_id = biomes.id("minecraft:plains");
-        let desert_id = biomes.id("minecraft:desert");
-        let the_end_id = biomes.id("minecraft:the_end");
-        let stone = BlockStateId(1);
-        let water_id = BlockStateId(2);
-        let lava = BlockStateId(3);
-        let chorus_plant = BlockStateId(5);
-        let chorus_flower = BlockStateId(6);
-
-        for (lit, shape) in [
-            (true, LevelShape::OVERWORLD),
-            (false, LevelShape::OVERWORLD),
-        ] {
-            let mut chunk = overworld.clone();
-            chunk.lit = lit;
-            let direct =
-                decode_chunk_lod_surfaces_with(&chunk, &registry, &properties, &biomes, shape);
-            let encoded = encode_with(&chunk, &registry, &biomes, None, shape);
-            let via_nbt = decode_lod_surfaces_with(
-                &encoded,
-                &registry,
-                &properties,
-                &biomes,
-                shape.column(),
-                shape.sky_light,
-            )
-            .expect("nbt decode");
-            assert_eq!(direct, via_nbt, "overworld mismatch (lit={lit})");
-
-            // Independent expectations for key Overworld columns (not derived from `via_nbt`).
-            // Section 0 (y=-64..-48) has uniform stone + Light::Uniform(0x04) (block=4, sky=0),
-            // while section 1 above has default Light::Uniform(0xF0) (sky=15). When lit, y=-49
-            // catches sky=15 from section 1, splitting section 0 into [-64..-49] (0x4000) and
-            // [-49..-48] (0x40F0); when unlit, all sky is 15 and block is 0 (0x00F0) so it merges.
-            let s0_spans = if lit { 2 } else { 1 };
-
-            // (0, 0): stone floor at y=0 (block biome desert) over section 0 (uniform desert).
-            let col00 = &direct[0];
-            assert_eq!(
-                col00.surface,
-                Some(crate::lod::Surface {
-                    height: 1,
-                    state: stone,
-                    water: None,
-                    biome: desert_id,
-                })
-            );
-            assert_eq!(col00.spans.len(), s0_spans + 1);
-            if lit {
-                assert_eq!(
-                    (
-                        col00.spans[0].min,
-                        col00.spans[0].max,
-                        col00.spans[0].state,
-                        col00.spans[0].biome,
-                        col00.spans[0].light
-                    ),
-                    (-64, -49, stone, desert_id, 0x4000)
-                );
-                assert_eq!(
-                    (
-                        col00.spans[1].min,
-                        col00.spans[1].max,
-                        col00.spans[1].state,
-                        col00.spans[1].biome,
-                        col00.spans[1].light
-                    ),
-                    (-49, -48, stone, desert_id, 0x40F0)
-                );
-                assert_eq!(
-                    (
-                        col00.spans[2].min,
-                        col00.spans[2].max,
-                        col00.spans[2].state,
-                        col00.spans[2].biome,
-                        col00.spans[2].light
-                    ),
-                    // Section 4 at (0,0,0) has 0x3C (sky=3, block=12) and neighbors 0xA0 (sky=10);
-                    // below is section 3 with default sky=15 -> packed max (block=12, sky=15) = 0xC0F0.
-                    (0, 1, stone, desert_id, 0xC0F0)
-                );
-            } else {
-                assert_eq!(
-                    (
-                        col00.spans[0].min,
-                        col00.spans[0].max,
-                        col00.spans[0].state,
-                        col00.spans[0].biome,
-                        col00.spans[0].light
-                    ),
-                    (-64, -48, stone, desert_id, 0x00F0)
-                );
-                assert_eq!(
-                    (
-                        col00.spans[1].min,
-                        col00.spans[1].max,
-                        col00.spans[1].state,
-                        col00.spans[1].biome,
-                        col00.spans[1].light
-                    ),
-                    (0, 1, stone, desert_id, 0x00F0)
-                );
-            }
-
-            // (0, 8): global-palette blocks at y=16 (8), y=17 (136), y=18 (264) with quart biome desert.
-            let col08 = &direct[8 * 16];
-            assert_eq!(
-                col08.surface,
-                Some(crate::lod::Surface {
-                    height: 19,
-                    state: BlockStateId(264),
-                    water: None,
-                    biome: desert_id,
-                })
-            );
-            assert_eq!(col08.spans.len(), s0_spans + 4);
-            assert_eq!(
-                (
-                    col08.spans[s0_spans + 1].min,
-                    col08.spans[s0_spans + 1].max,
-                    col08.spans[s0_spans + 1].state,
-                    col08.spans[s0_spans + 1].biome
-                ),
-                (16, 17, BlockStateId(8), desert_id)
-            );
-            assert_eq!(
-                (
-                    col08.spans[s0_spans + 2].min,
-                    col08.spans[s0_spans + 2].max,
-                    col08.spans[s0_spans + 2].state,
-                    col08.spans[s0_spans + 2].biome
-                ),
-                (17, 18, BlockStateId(136), desert_id)
-            );
-            assert_eq!(
-                (
-                    col08.spans[s0_spans + 3].min,
-                    col08.spans[s0_spans + 3].max,
-                    col08.spans[s0_spans + 3].state,
-                    col08.spans[s0_spans + 3].biome
-                ),
-                (18, 19, BlockStateId(264), desert_id)
-            );
-
-            // (1, 1): seagrass at y=2 converts to water surface at height 3, water at y=1 has
-            // placeholder biome 999 -> plains fallback, solid stone surface at y=0 (height 1).
-            let col11 = &direct[16 + 1];
-            assert_eq!(
-                col11.surface,
-                Some(crate::lod::Surface {
-                    height: 1,
-                    state: stone,
-                    water: Some((3, water_id)),
-                    biome: plains_id,
-                })
-            );
-            assert_eq!(col11.spans.len(), s0_spans + 2);
-            assert_eq!(
-                (
-                    col11.spans[s0_spans].min,
-                    col11.spans[s0_spans].max,
-                    col11.spans[s0_spans].state
-                ),
-                (0, 1, stone)
-            );
-            assert_eq!(
-                (
-                    col11.spans[s0_spans + 1].min,
-                    col11.spans[s0_spans + 1].max,
-                    col11.spans[s0_spans + 1].state,
-                    col11.spans[s0_spans + 1].biome
-                ),
-                (1, 3, water_id, plains_id)
-            );
-
-            // (2, 2): poppy at y=1 is ignored; surface is stone at y=0 (height 1).
-            let col22 = &direct[2 * 16 + 2];
-            assert_eq!(
-                col22.surface,
-                Some(crate::lod::Surface {
-                    height: 1,
-                    state: stone,
-                    water: None,
-                    biome: plains_id,
-                })
-            );
-            assert_eq!(col22.spans.len(), s0_spans + 1);
-
-            // (3, 3): floating stone overhang at y=5 (height 6) above stone floor at y=0.
-            let col33 = &direct[3 * 16 + 3];
-            assert_eq!(
-                col33.surface,
-                Some(crate::lod::Surface {
-                    height: 6,
-                    state: stone,
-                    water: None,
-                    biome: plains_id,
-                })
-            );
-            assert_eq!(col33.spans.len(), s0_spans + 2);
-            assert_eq!(
-                (col33.spans[s0_spans + 1].min, col33.spans[s0_spans + 1].max),
-                (5, 6)
-            );
-
-            // (4, 4): unknown block id 9999 at y=2 is ignored like air.
-            let col44 = &direct[4 * 16 + 4];
-            assert_eq!(
-                col44.surface,
-                Some(crate::lod::Surface {
-                    height: 1,
-                    state: stone,
-                    water: None,
-                    biome: plains_id,
-                })
-            );
-            assert_eq!(col44.spans.len(), s0_spans + 1);
-        }
-
-        // Nether (no sky light, lava + block light, plus padding sections outside 0..256 ignored).
-        let mut nether = Chunk::with_layout(0, 0, LevelShape::NETHER.column());
-        nether.lit = true;
-        nether.set(4, 31, 4, 3); // lava
-        nether.set(4, 30, 4, 1); // stone beneath lava
-        // Put blocks & non-default light in padding sections outside Nether's 0..256 build height
-        // (y=-16 in section -1 and y=256 in section 16) to verify `shape.has_section` filtering.
-        nether.set(4, 256, 4, 1);
-        nether.set(4, -16, 4, 1);
-        Arc::make_mut(&mut nether.sections[20]).light = Light::Uniform(0xFF);
-        Arc::make_mut(&mut nether.sections[3]).light = Light::Uniform(0xFF);
-        let mut nether_light = [0x0Fu8; 4096];
-        nether_light[15 * 256 + 4 * 16 + 4] = 0x0E;
-        {
-            let s5 = Arc::make_mut(&mut nether.sections[5]);
-            s5.biomes = PalettedContainer::new(BIOME_STRATEGY, plains);
-            s5.light = Light::from_slice(&nether_light);
-        }
-        let direct_nether = decode_chunk_lod_surfaces_with(
-            &nether,
-            &registry,
-            &properties,
-            &biomes,
-            LevelShape::NETHER,
-        );
-        let nbt_nether = decode_lod_surfaces_with(
-            &encode_with(&nether, &registry, &biomes, None, LevelShape::NETHER),
-            &registry,
-            &properties,
-            &biomes,
-            LevelShape::NETHER.column(),
-            LevelShape::NETHER.sky_light,
-        )
-        .unwrap();
-        assert_eq!(direct_nether, nbt_nether);
-        let nether_col = &direct_nether[4 * 16 + 4];
-        assert_eq!(
-            nether_col.surface,
-            Some(crate::lod::Surface {
-                height: 31,
-                state: stone,
-                water: Some((32, lava)),
-                biome: plains_id,
-            })
-        );
-        assert_eq!(nether_col.spans.len(), 2);
-        assert_eq!((nether_col.spans[0].min, nether_col.spans[0].max), (30, 31));
-        assert_eq!((nether_col.spans[1].min, nether_col.spans[1].max), (31, 32));
-        // Lava at y=31 has block light 14 surrounded by 15 in section 1, and no sky light -> 0xF000.
-        assert_eq!(nether_col.spans[1].light, 0xF000);
-
-        // End (chorus plant & flower, plus out-of-build-height padding section ignored).
-        let mut end = Chunk::with_layout(0, 0, LevelShape::END.column());
-        end.lit = true;
-        Arc::make_mut(&mut end.sections[7]).biomes =
-            PalettedContainer::new(BIOME_STRATEGY, the_end);
-        end.set(7, 60, 7, 1);
-        end.set(7, 61, 7, 5); // chorus_plant
-        end.set(7, 62, 7, 6); // chorus_flower
-        end.set(7, 256, 7, 1); // padding section above build height: must be ignored
-        let direct_end =
-            decode_chunk_lod_surfaces_with(&end, &registry, &properties, &biomes, LevelShape::END);
-        let nbt_end = decode_lod_surfaces_with(
-            &encode_with(&end, &registry, &biomes, None, LevelShape::END),
-            &registry,
-            &properties,
-            &biomes,
-            LevelShape::END.column(),
-            LevelShape::END.sky_light,
-        )
-        .unwrap();
-        assert_eq!(direct_end, nbt_end);
-        let end_col = &direct_end[7 * 16 + 7];
-        assert_eq!(
-            end_col.surface,
-            Some(crate::lod::Surface {
-                height: 63,
-                state: chorus_flower,
-                water: None,
-                biome: the_end_id,
-            })
-        );
-        assert_eq!(end_col.spans.len(), 3);
-        assert_eq!(
-            (
-                end_col.spans[0].min,
-                end_col.spans[0].max,
-                end_col.spans[0].state
-            ),
-            (60, 61, stone)
-        );
-        assert_eq!(
-            (
-                end_col.spans[1].min,
-                end_col.spans[1].max,
-                end_col.spans[1].state
-            ),
-            (61, 62, chorus_plant)
-        );
-        assert_eq!(
-            (
-                end_col.spans[2].min,
-                end_col.spans[2].max,
-                end_col.spans[2].state
-            ),
-            (62, 63, chorus_flower)
-        );
-    }
-}
+mod tests;

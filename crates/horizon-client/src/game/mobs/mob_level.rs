@@ -108,6 +108,9 @@ impl MobLevel for Game<'_> {
         }
         Some(id)
     }
+    fn rekey_copied_stack(&mut self, stack: &mut ItemStack) {
+        Game::provenance_rekey_copy(self, stack);
+    }
     fn item_entity_mut(&mut self, id: u32) -> Option<&mut ItemEntity> {
         Game::dropped_item_mut(self, id)
     }
@@ -138,8 +141,12 @@ impl MobLevel for Game<'_> {
     fn on_item_pickup(&mut self, mob: usize, item: &ItemEntity) {
         self.mob_item_pickup_trigger(mob, item);
     }
-    fn take(&mut self, collector: u32, item: ItemEntity) {
-        self.add_pickup(Taken::Item(Box::new(item)), Collector::Mob(collector));
+    fn take(&mut self, collector: u32, amount: u32, item: ItemEntity) {
+        self.add_pickup_amount(
+            Taken::Item(Box::new(item)),
+            Collector::Mob(collector),
+            amount as i32,
+        );
     }
     fn discard_item(&mut self, index: usize) -> ItemEntity {
         self.remove_dropped(index)

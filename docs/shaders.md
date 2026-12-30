@@ -18,6 +18,7 @@ Horizon's own format.
 | Format, stages, check | `crates/horizon-shader-api` | API 0.2, final (preview) |
 | Authoring tool | `horizon-shader` (same crate) | `new`, `check`, `pack` |
 | Templates | `crates/horizon-shader-api/templates/` | post, sky, material |
+| Built-in pack | `crates/horizon-shader-api/packs/clear_view` | Clear View, a one-pass grade in the game's own list, off until picked |
 | Example pack | `crates/horizon-shader-api/packs/golden_hour` | a warm sky and two post passes |
 | Horizon's HDR look as a pack | `crates/horizon-shader-api/packs/horizon_hdr` | material, entity and tonemap stages over the look file the renderer itself starts with |
 | In the game: every stage | Options > Video Settings > Shaders > Shader Packs | sky, material, post passes, hot reload |
@@ -50,6 +51,9 @@ my_pack 0.1.0 (shader API 0.2): FAILED
 ```
 
 `--json` prints the same for tools (`ok`, `id`, `version`, `api`, `sha256`, `stages`, `problems`).
+Successful checks also report `buffer_bytes` and `fixed_texture_bytes`, including zero in JSON.
+These are the declared costs against the two resource limits. Fixed textures count both versions.
+The totals exclude scaled targets and do not measure GPU memory use.
 
 ## Trying a pack in the game
 
@@ -298,7 +302,7 @@ and the check refuses a pack that names one itself.
 | Turning it on | Pick the pack and start the game with it, on a GPU and graphics API with hardware ray queries: the device needs them from its creation, so in a game started without them a pack picked while it runs traces from the next start, and the shader pack screen says so. On DirectX 12 a discrete GPU started without ray queries compiles its shaders with FXC, which has none, so the screen says the next start, which asks for them, compiles with DXC instead of calling the GPU unsupported. The **Ray Tracing** setting (`rayTracing` in `horizon-graphics.txt`, on the Shaders page beside Shadow Cache and in the pack screen's built-in group) chooses: **Auto** (the default) traces when the pack asks on a hardware GPU (skipping CPU software adapters such as `lavapipe` and WARP), **On** asks for ray queries (even on CPU software adapters) and keeps the scene with any pack or none, so a ray-traced pack picked later needs no restart, and **Off** never traces, sparing the scene's upkeep. `HORIZON_RAY_TRACING` overrides it: `1` is On, any other value Off |
 | Without it | The pack loads and runs as it is: `frame.has_ray_tracing` is 0, `trace` misses and `trace_any` is false. Branch on `has_ray_tracing` and keep a look that works without rays. It is also 0 in a pack none of whose stages calls a trace function |
 | Graphics APIs | Vulkan; DirectX 12 where it compiles shaders with DXC (integrated GPUs, a discrete GPU whose device asks for ray queries, or `WGPU_DX12_COMPILER=dxc`), as FXC has no ray queries; Metal on macOS 15 and later where the GPU traces rays from render passes (untested). OpenGL has none |
-| Video memory | About 450 MB more for solid terrain on an RTX 5070 Ti, the same at render distance 12 and 32, since the scene holds 8 chunks whatever the render distance: its vertex store (384 MiB there; it starts at 24 MiB, doubles when full and grows to at most 1.5 GiB) and its acceleration structures (65 MB; 190 MB on DirectX 12). More with water, glass and ice in view: their copy shares the store, which then doubles earlier (+192 MB where it first does) |
+| Video memory | About 450 MB more for solid terrain on an RTX 5070 Ti, the same at render distance 12 and 32, since the scene holds 8 chunks whatever the render distance: its vertex store (384 MiB there while it only doubled; it starts at 24 MiB, doubles when full up to 48 MiB, then grows 48 MiB at a time, to at most 1.5 GiB) and its acceleration structures (65 MB; 190 MB on DirectX 12). More with water, glass and ice in view: their copy shares the store, which then grows earlier |
 | When video memory runs out | The scene stops growing: sections that don't fit stay out of it, or as they were, or the whole scene stays as it was, until there is room, and the log says so once. Without room for the scene at all, the pack runs as without ray tracing |
 
 A hit also reads the resource packs' LabPBR maps, as a drawn surface does: `hit_normal_map(hit)` and
@@ -609,6 +613,7 @@ description = "Shadows and the light of blocks."   # the tooltip of the button o
 items = ["shadow_softness", "block_light"]
 ```
 
+A pack can declare up to 256 pages with up to 64 items each, counting links and empty slots.
 Every page has to be reached from the first and every option has to be on a page, or the check refuses the pack.
 
 Each `[[options]]` entry is a WGSL `override` of the same name, set when the game builds the pipeline: no text
@@ -621,6 +626,27 @@ override saturation: f32 = 1.15;   // type = "float"; bool → bool, int → i32
 The game shows the options on the pack's settings screen. Branches on an option are on a constant, so the GPU
 skips the side that isn't taken.
 
+To control which terrain fragments cast shadows, set `file = "caster.wgsl"` in `[shadow]`.
+The file below changes the translucent cutoff and keeps the usual solid coverage and transmission.
+Only `discard` rejects a fragment. Returning zero alpha still writes depth, including for solid casters.
+See [terrain shadow fragments](api/shaders-reference-0.2.md#terrain-shadow-fragments) for the inputs.
+
+```wgsl
+fn shadow(input: ShadowInput) -> vec4<f32> {
+    if input.translucent {
+        if input.sprite.a < 0.3 { discard; }
+    } else if !input.covered { discard; }
+    return input.transmission;
+}
+```
+
+For light shafts that need the sprite separately from tinted transmission, set `sprite = true` in
+`[shadow]`. In a raster or compute post pass, when `frame.has_shadow != 0u`, use
+`textureLoad(horizon_shadow_sprite, p, 0)` at the same texel `p` as `shadow_color`. It gives the nearest
+surviving translucent terrain sample before tint and colour conversion, with its sampled alpha even on
+water. Empty texels are transparent black. This adds one RGBA16Float map (32 MiB at 2048²).
+Older API 0.2 builds reject the new key. Omit it to keep the original layout.
+
 The shadow map is most of what a pack with `[shadow]` costs: each frame the terrain in the light's square is drawn again.
 Options can size it, so players pick their own quality. While `option` is off there is no map and no shadow pass
 (`frame.has_shadow` reads 0); `resolution_option` and `distance_option` name an `int` option, or a `choice` whose values
@@ -628,6 +654,17 @@ are numbers, whose value replaces `resolution` or `distance`, checked against th
 at the new size. These two need no `override` in your WGSL: the frame has the map's size. `entities_option`
 names a `bool` option that lets entities cast into the map while it is on (a "mob shadows" switch): while it is off the
 map holds the terrain alone and entities get vanilla's round shadows back. It needs no `override` either.
+
+Set `entity_file = "caster.wgsl"` in `[shadow]` to choose which opaque entity fragments cast,
+including retained block entities. The standalone file declares only one function. Its atlas
+sample and UV, vertex alpha and default decision (`sprite.a * alpha >= 0.5`) are available
+before depth is written. Unlit overlays stay excluded. The entities switch still applies.
+
+```wgsl
+fn entity_shadow(input: EntityShadowInput) -> bool {
+    return input.covered && input.uv.y > 0.25;
+}
+```
 
 ```toml
 [shadow]

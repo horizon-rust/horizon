@@ -143,6 +143,97 @@ impl ClientTabListEntry {
     }
 }
 
+/// One entry of the client's player-info table (`ClientPacketListener.getPlayerInfo`), listed
+/// in the Tab overlay or not, read with `ClientSession::client_player_info` and
+/// `client_player_infos`.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientPlayerInfo {
+    /// The player, as `client_tab_list` tells of them.
+    pub player: ClientTabListEntry,
+    /// Whether the server lists them in the Tab overlay (`getListedOnlinePlayers`).
+    pub listed: bool,
+    /// The order the server gave them in that list (`PlayerInfo.getTabListOrder`); higher
+    /// comes first.
+    pub list_order: i32,
+    /// Whether their face is drawn with the hat layer (`PlayerInfo.showHat`).
+    pub show_hat: bool,
+}
+
+impl ClientPlayerInfo {
+    /// An entry from its parts.
+    pub fn new(player: ClientTabListEntry, listed: bool, list_order: i32, show_hat: bool) -> Self {
+        Self {
+            player,
+            listed,
+            list_order,
+            show_hat,
+        }
+    }
+}
+
+/// The scoreboard sidebar as the HUD draws it (`Hud.displayScoreboardSidebar`), read with
+/// `ClientSession::client_sidebar`: what this client has been sent, changing as the server
+/// updates the scoreboard.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientSidebar {
+    /// The objective's display name, drawn above the lines.
+    pub title: Text,
+    /// The lines top to bottom (highest value first, then holder names case-insensitively),
+    /// without hidden `#` holders, at most the 15 the HUD draws.
+    pub lines: Vec<ClientSidebarLine>,
+}
+
+impl ClientSidebar {
+    /// A sidebar from its title and lines.
+    pub fn new(title: Text, lines: Vec<ClientSidebarLine>) -> Self {
+        Self { title, lines }
+    }
+}
+
+/// One line of the scoreboard sidebar as the HUD draws it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientSidebarLine {
+    /// The name as drawn: the score's display name if the server set one, else the holder's
+    /// name, with its team's prefix, suffix and colour.
+    pub name: Text,
+    /// The score as drawn, after the score's or the objective's number format; empty for a
+    /// blank format.
+    pub score: Text,
+    /// The score's value, whatever the number format shows.
+    pub value: i32,
+}
+
+impl ClientSidebarLine {
+    /// A line from its parts.
+    pub fn new(name: Text, score: Text, value: i32) -> Self {
+        Self { name, score, value }
+    }
+}
+
+/// One player `tab_list_players` may move or take out of the Tab overlay.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct TabListPlayer {
+    /// The player as `client_tab_list` tells of them.
+    pub player: ClientTabListEntry,
+    /// Their scoreboard team's name; `None` without a team.
+    pub team: Option<String>,
+}
+
+impl TabListPlayer {
+    /// A player from their entry and team.
+    pub fn new(player: ClientTabListEntry, team: Option<String>) -> Self {
+        Self { player, team }
+    }
+}
+
 /// The locator bar's tracked waypoints (`ClientWaypointManager`), read with
 /// `ClientSession::client_waypoints`: what this client has been sent, changing as the server
 /// tracks and untracks waypoints.
@@ -311,6 +402,39 @@ impl ClientFishingHook {
             position,
             biting,
             open_water,
+        }
+    }
+}
+
+/// What this client last told the server about the local player's movement, read with
+/// `ClientSession::client_sent_movement`: vanilla's `LocalPlayer.xLast`, `yLast`,
+/// `zLast`, `yRotLast`, `xRotLast`, `lastOnGround` and the last input's shift key, as the
+/// packets that left said them.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientSentMovement {
+    /// The feet position last sent.
+    pub position: Vec3,
+    /// The yaw last sent, in degrees.
+    pub yaw: f32,
+    /// The pitch last sent, in degrees.
+    pub pitch: f32,
+    /// Whether the last movement packet said the player was on the ground.
+    pub on_ground: bool,
+    /// Whether the last input packet said the sneak key was held.
+    pub sneak: bool,
+}
+
+impl ClientSentMovement {
+    /// The sent movement from its parts.
+    pub fn new(position: Vec3, yaw: f32, pitch: f32, on_ground: bool, sneak: bool) -> Self {
+        Self {
+            position,
+            yaw,
+            pitch,
+            on_ground,
+            sneak,
         }
     }
 }

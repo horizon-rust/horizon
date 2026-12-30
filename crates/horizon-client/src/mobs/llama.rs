@@ -12,7 +12,10 @@ use super::{
     witch::RangedAttack,
 };
 use crate::projectiles::{Projectile, ProjectileKind};
-use horizon_core::{geometry::Vec3, random::RandomSource};
+use horizon_core::{
+    geometry::{Vec3, trig::Mth},
+    random::RandomSource,
+};
 
 pub const VARIANTS: [&str; 4] = ["creamy", "white", "brown", "gray"];
 /// `Llama.getMaxTemper`.
@@ -36,12 +39,21 @@ pub fn strength(m: &Mob) -> i32 {
 pub fn inventory_columns(m: &Mob) -> i32 {
     if m.extra.chested { strength(m) } else { 0 }
 }
-/// The mob is a zombie of any kind (`Zombie.class`).
-fn is_zombie(s: &Seen) -> bool {
+/// The species is a zombie of any kind (vanilla's Zombie class): a Frostbite
+/// is one through `RangedZombie`.
+fn is_zombie_species(species: Species) -> bool {
     matches!(
-        s.species,
-        Species::Zombie | Species::Husk | Species::Drowned | Species::ZombieVillager
+        species,
+        Species::Zombie
+            | Species::Husk
+            | Species::Drowned
+            | Species::Frostbite
+            | Species::ZombieVillager
     )
+}
+/// The mob is a zombie of any kind (vanilla's Zombie class).
+fn is_zombie(s: &Seen) -> bool {
+    is_zombie_species(s.species)
 }
 /// The mob is an illager (`AbstractIllager.class`).
 pub fn is_illager(s: &Seen) -> bool {
@@ -165,9 +177,9 @@ fn spit(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let body = m.body_yaw.to_radians();
     let reach = (f64::from(m.width()) + 1.0) * 0.5;
     let start = Vec3::new(
-        m.position.x - reach * f64::from(body.sin()),
+        m.position.x - reach * f64::from(body.msin()),
         m.eye_y() - f64::from(0.1_f32),
-        m.position.z + reach * f64::from(body.cos()),
+        m.position.z + reach * f64::from(body.mcos()),
     );
     let top = t.bounds.max_position();
     let low = t.bounds.min_position();
@@ -261,6 +273,23 @@ mod tests {
     use super::*;
     use horizon_core::random::LegacyRandom;
 
+    /// `TraderLlama.registerGoals`: its nearest-target goal for the Zombie
+    /// class hunts every Zombie subclass except the zombified piglin,
+    /// which the goal's selector leaves out.
+    #[test]
+    fn a_trader_llama_hunts_every_zombie_kind_but_the_zombified_piglin() {
+        for s in [
+            Species::Zombie,
+            Species::Husk,
+            Species::Drowned,
+            Species::Frostbite,
+            Species::ZombieVillager,
+        ] {
+            assert!(is_zombie_species(s));
+        }
+        assert!(!is_zombie_species(Species::ZombifiedPiglin));
+        assert!(!is_zombie_species(Species::Skeleton));
+    }
     #[test]
     fn strength_stays_in_range_and_rarely_reaches_five() {
         let mut r = LegacyRandom::new(7);

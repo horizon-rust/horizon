@@ -26,19 +26,19 @@ enum Rule {
     Shulker,
 }
 
-pub struct SuffocationRegistry<'r> {
-    collisions: Arc<BlockCollisionRegistry<'r>>,
+pub struct SuffocationRegistry {
+    collisions: Arc<BlockCollisionRegistry>,
     rules: Vec<Rule>,
 }
-impl<'r> SuffocationRegistry<'r> {
-    pub fn collisions(&self) -> &BlockCollisionRegistry<'r> {
+impl SuffocationRegistry {
+    pub fn collisions(&self) -> &BlockCollisionRegistry {
         &self.collisions
     }
 
     /// Rebind after the causes_suffocation tag changes. Definition keys and tag
     /// members are canonical block identifiers from the same pinned registry.
     pub fn new(
-        collisions: Arc<BlockCollisionRegistry<'r>>,
+        collisions: Arc<BlockCollisionRegistry>,
         definitions: &BTreeMap<String, SuffocationDefinition>,
         causes_suffocation: &BTreeSet<String>,
     ) -> io::Result<Self> {
@@ -72,6 +72,9 @@ impl<'r> SuffocationRegistry<'r> {
                 SuffocationDefinition::TaggedFullCollision => {
                     if !causes_suffocation.contains(&state.name) {
                         Rule::Constant(false)
+                    } else if collisions.has_block_entity_shapes(id) {
+                        // The block entity's shapes: which ones, only a position tells.
+                        Rule::DynamicFull
                     } else if let Some(shape) = collisions.cached_shapes().cached_shape(id)? {
                         let identity = std::ptr::from_ref(shape);
                         let full = if let Some(full) = full_shapes.get(&identity) {
@@ -167,14 +170,12 @@ mod tests {
             ("minecraft:dynamic_block", Tag::Int(4)),
             ("minecraft:piston", Tag::Int(5)),
         ];
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            BlockRegistry::from_nbt(&Tag::compound([
-                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
-                ("states", Tag::List(state_tags)),
-                ("defaults", Tag::compound(defaults)),
-            ]))
-            .expect("registry"),
-        ));
+        let registry = &BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+            ("states", Tag::List(state_tags)),
+            ("defaults", Tag::compound(defaults)),
+        ]))
+        .expect("registry");
         let states = (0..registry.len())
             .map(|id| registry.state(BlockStateId(id as u32)).unwrap().to_nbt())
             .collect::<Vec<_>>();

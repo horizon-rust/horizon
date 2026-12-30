@@ -33,6 +33,8 @@ fn next_block_table_generation() -> u64 {
 mod binding_cache;
 use binding_cache::BindingKey;
 
+pub(super) mod shadow;
+
 /// One section draw for `flatten.wgsl`: index count, first sorted index (or
 /// `QUADS` for a solid draw; phase 2: its entry in phase 2's draws), base
 /// vertex, first index in the list (phase 2: its draw call in phase 2).
@@ -45,6 +47,8 @@ enum Source {
     Quads,
     /// Occlusion culling's phase 2: quads, of the sections its test saw.
     Seen,
+    /// The native shadow map's solid casters on one arena page.
+    Shadow(u32),
     /// Translucent draws: this sorted index page.
     Sorted(u32),
 }
@@ -85,6 +89,35 @@ struct PageTable {
     arena: Option<wgpu::Buffer>,
 }
 
+/// A flat list that stays small for as long as the quad culler's index window
+/// can give back room. Keep at least 8 MiB of indices once grown that far.
+const INDEX_WINDOW: u32 = 1800;
+const MIN_INDICES: u64 = 2 << 20;
+
+#[derive(Default)]
+struct IndexUsage {
+    frames: u32,
+    peak: u64,
+}
+
+impl IndexUsage {
+    fn shrink(&mut self, capacity: u64, used: u64) -> Option<u64> {
+        if capacity <= MIN_INDICES {
+            return None;
+        }
+        self.peak = self.peak.max(used);
+        self.frames += 1;
+        if self.frames < INDEX_WINDOW {
+            return None;
+        }
+        // Leave a quarter of the peak spare for camera turns. Only replace the
+        // buffer to save at least half, and wait a full window even on failure.
+        let peak = std::mem::take(self).peak;
+        let fit = (peak + peak / 4).next_power_of_two().max(MIN_INDICES);
+        (fit <= capacity / 2).then_some(fit)
+    }
+}
+
 /// A run of the frame's index list drawn from one arena page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Call {
@@ -92,6 +125,47 @@ pub struct Call {
     pub page: u32,
     pub first: u32,
     pub count: u32,
+}
+
+/// One section draw drawn directly (`Flat::direct`) in place of its part of the index list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Direct {
+    /// Where its indices would start in the list: `Call::first` counts from there.
+    at: u32,
+    count: u32,
+    /// Its sorted index page, or none for the shared quad indices.
+    sorted: Option<u32>,
+    first: u32,
+    base: u32,
+}
+
+/// The draws `flatten` would copy, in draw order, each reading its own indices. Phase 2's
+/// are left out: they are drawn indirectly from the list `flatten_seen` makes.
+fn direct_plan(ranges: &[Range], segments: &[(Source, u64, u64)], direct: &mut Vec<Direct>) {
+    direct.clear();
+    for &(source, first, count) in segments {
+        let sorted = match source {
+            Source::Quads => None,
+            Source::Sorted(page) => Some(page),
+            Source::Seen | Source::Shadow(_) => continue,
+        };
+        let ranges = &ranges[first as usize..(first + count) as usize];
+        direct.extend(ranges.iter().map(|&[count, first, base, at]| Direct {
+            at,
+            count,
+            sorted,
+            first: if sorted.is_some() { first } else { 0 },
+            base,
+        }));
+    }
+    direct.sort_unstable_by_key(|d| d.at);
+}
+
+/// The draws of `direct` that make up `call`.
+fn direct_draws<'a>(direct: &'a [Direct], call: &Call) -> &'a [Direct] {
+    let from = direct.partition_point(|d| d.at < call.first);
+    let to = direct.partition_point(|d| d.at < call.first + call.count);
+    &direct[from..to]
 }
 
 struct CachedGroup<const N: usize> {
@@ -127,6 +201,8 @@ pub struct Flat {
     /// Bindings reused while the range and all GPU buffers are unchanged.
     phase2_group: Option<CachedGroup<4>>,
     groups: Vec<CachedGroup<3>>,
+    shadow_filter: std::sync::OnceLock<Option<shadow::Filter>>,
+    shadow_groups: Vec<CachedGroup<6>>,
     /// The layout of a page's bind group 1 (shader packs' terrain pipelines share it).
     pub(super) draw_layout: wgpu::BindGroupLayout,
     blocks_per_page: u64,
@@ -145,10 +221,12 @@ pub struct Flat {
     block_ids_scratch: Vec<u32>,
     origins: wgpu::Buffer,
     origin_capacity: u64,
+    /// Last origins sent by id. An empty table forces a full upload.
     origin_data: Vec<[f32; 4]>,
     /// The frame's index list.
     pub indices: wgpu::Buffer,
     index_capacity: u64,
+    index_usage: IndexUsage,
     ranges: wgpu::Buffer,
     range_capacity: u64,
     range_data: Vec<Range>,
@@ -184,6 +262,14 @@ pub struct Flat {
     /// the visibility buffer's ID pass (`visbuffer`) reads it. The other flat pipelines
     /// have no instance-rate inputs.
     pub page_instances: bool,
+    /// Draw each section's range straight from the quad or sorted indices, with its base
+    /// vertex, rather than from the list the compute pass writes (`draws_direct`).
+    pub direct: bool,
+    /// This frame's direct draws (`direct_plan`), when it draws so.
+    direct_data: Vec<Direct>,
+    /// The index buffers they read: the shared quads, then each sorted page in use.
+    direct_quads: Option<wgpu::Buffer>,
+    direct_sorted: Vec<(u32, wgpu::Buffer)>,
 }
 
 /// Sections in view (and distant tiles) from which a frame is drawn flat.
@@ -212,6 +298,20 @@ pub fn for_vanilla(info: &wgpu::AdapterInfo) -> bool {
         || info.backend == wgpu::Backend::Metal
         || is_broken_intel_vulkan(info)
         || is_adreno_dx12(info)
+}
+
+/// Whether flat frames skip the compute-written index list and draw each section's range
+/// directly: on Metal without indirect draws, which is wgpu-hal's path for Intel Macs without
+/// Metal 3. Terrain there shows quads torn across the sky in some frames (#27150, #23303), as
+/// a list only partly rewritten for the frame would draw. The per-section pipelines are no way
+/// out: they lose cutout leaves on Intel Macs (#12071). `HORIZON_FLAT_DIRECT=1` or `=0`
+/// decides instead, on any GPU.
+pub fn draws_direct(info: &wgpu::AdapterInfo, indirect_execution: bool) -> bool {
+    match std::env::var("HORIZON_FLAT_DIRECT").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => info.backend == wgpu::Backend::Metal && !indirect_execution,
+    }
 }
 
 /// Qualcomm's Adreno under DirectX 12 (Windows on Snapdragon, where Auto picks DirectX 12),
@@ -299,7 +399,14 @@ fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
     let limits = device.limits();
     flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE | wgpu::DownlevelFlags::COMPUTE_SHADERS)
         && limits.max_storage_buffers_per_shader_stage >= 3
-        && limits.max_storage_buffer_binding_size >= super::arena::PAGE_BYTES
+        && (limits.max_storage_buffer_binding_size >= super::arena::PAGE_BYTES
+            || software_as_card(&adapter.get_info()))
+}
+
+/// Mesa's software drivers bind 128 MiB. The arena's pages are that small there
+/// (`Arena::with_usage`), which is enough for a recording's short render distance.
+fn software_as_card(info: &wgpu::AdapterInfo) -> bool {
+    super::is_software(info.device_type) && !super::spares_software(info)
 }
 
 fn storage(binding: u32, stage: wgpu::ShaderStages, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -376,6 +483,7 @@ fn plan(
     marks: [usize; MARKS],
     passes: [usize; 3],
     skip: std::ops::Range<usize>,
+    cull_shadow: bool,
     align: u64,
     key: impl Fn(u32, Option<u32>) -> u32,
     calls: &mut Vec<Call>,
@@ -393,28 +501,35 @@ fn plan(
     let mut mark_calls = [None; MARKS];
     let mut pass_calls = [None; 3];
     let mut total = 0u64;
+    // The next draw that begins a part: thousands of draws lie between two.
+    let next_start = |from: usize| {
+        let all = [phase1_draws, solid_draws].into_iter().chain(marks);
+        let after = all.chain(passes).filter(|&start| start >= from);
+        after.min().unwrap_or(usize::MAX)
+    };
+    let mut start = next_start(0);
+    // The last draw's list in `by_source`, most often the next one's too.
+    let mut list_at = 0;
     for (i, (d, &(page, sorted))) in draws.iter().zip(pages).enumerate() {
-        if i == phase1_draws {
-            phase1_calls.get_or_insert(calls.len());
-        }
-        if i == solid_draws {
-            solid_calls = Some(calls.len());
-        }
-        for (k, &from) in marks.iter().enumerate() {
-            if i == from {
-                mark_calls[k].get_or_insert(calls.len());
+        let starts = i == start;
+        if starts {
+            start = next_start(i + 1);
+            if i == phase1_draws {
+                phase1_calls = Some(calls.len());
             }
-        }
-        for (k, &from) in passes.iter().enumerate() {
-            if i == from {
-                pass_calls[k].get_or_insert(calls.len());
+            if i == solid_draws {
+                solid_calls = Some(calls.len());
+            }
+            for (k, _) in marks.iter().enumerate().filter(|m| *m.1 == i) {
+                mark_calls[k] = Some(calls.len());
+            }
+            for (k, _) in passes.iter().enumerate().filter(|p| *p.1 == i) {
+                pass_calls[k] = Some(calls.len());
             }
         }
         if skip.contains(&i) {
             continue;
         }
-        let starts =
-            i == phase1_draws || i == solid_draws || marks.contains(&i) || passes.contains(&i);
         let page = key(page, sorted);
         match calls.last_mut() {
             Some(last) if last.page == page && !starts => last.count += d[0],
@@ -438,13 +553,43 @@ fn plan(
                     (calls.len() - 1 - phase1_calls.unwrap_or(0)) as u32,
                 ],
             ),
+            None if cull_shadow && (marks[0]..marks[2]).contains(&i) => {
+                // The light's calls follow the camera's phase 2 indirect draws.
+                let preceding = solid_calls.unwrap() - phase1_calls.unwrap();
+                let call = preceding + (calls.len() - 1 - mark_calls[0].unwrap());
+                (Source::Shadow(page), [d[0] / 6, 0, d[3], call as u32])
+            }
             None => (Source::Quads, [d[0], QUADS, d[3], total as u32]),
         };
-        match by_source.iter_mut().find(|(s, _)| *s == source) {
-            Some((_, list)) => list.push(range),
-            None => by_source.push((source, vec![range])),
-        }
         total += u64::from(d[0]);
+        // Most ranges are ordinary quads. Make them the first segment in place,
+        // saving a second copy of the largest list and a bucket lookup per draw.
+        if source == Source::Quads {
+            ranges.push(range);
+            continue;
+        }
+        if by_source.get(list_at).is_none_or(|(s, _)| *s != source) {
+            let known = by_source.iter().position(|(s, _)| *s == source);
+            list_at = known.unwrap_or_else(|| {
+                by_source.push((source, Vec::new()));
+                by_source.len() - 1
+            });
+        }
+        let list = &mut by_source[list_at].1;
+        if let Source::Shadow(_) = source {
+            let group = shadow::GROUP_QUADS;
+            let [quads, _, base, call] = range;
+            for first in (0..quads).step_by(group as usize) {
+                list.push([(quads - first).min(group), first, base, call]);
+            }
+        } else {
+            list.push(range);
+        }
+    }
+    if !ranges.is_empty() {
+        let count = ranges.len() as u64;
+        segments.push((Source::Quads, 0, count));
+        ranges.resize(count.next_multiple_of(align) as usize, [0; 4]);
     }
     for (source, list) in by_source.iter() {
         if list.is_empty() {
@@ -514,6 +659,66 @@ fn mirror_plan(
     total
 }
 
+/// A visible tile's instance carries its backing level. When it also casts a
+/// shadow, skip the caster before comparing either value with the last frame.
+/// Each list has unique ids. When both are present, use one bit per id.
+pub(super) fn tile_origins<'a, T>(
+    visible: &'a [T],
+    shadow: &'a [T],
+    seen: &'a mut Vec<u32>,
+    origin: impl Fn(&T) -> Option<(u32, [f32; 4])> + 'a,
+) -> impl Iterator<Item = (u32, [f32; 4])> + 'a {
+    let both = !visible.is_empty() && !shadow.is_empty();
+    seen.clear();
+    let tiles = visible.iter().chain(shadow).filter_map(origin);
+    tiles.filter(move |&(id, _)| {
+        if !both {
+            return true;
+        }
+        let word = (id / u32::BITS) as usize;
+        let bit = 1 << (id % u32::BITS);
+        if word >= seen.len() {
+            seen.resize(word + 1, 0);
+        }
+        let first = seen[word] & bit == 0;
+        seen[word] |= bit;
+        first
+    })
+}
+
+/// Scatter into the previous table, returning a single contiguous upload. Flat
+/// draws only read the ids listed this frame. Turning the camera can expose
+/// just a few new ids, while moving it usually changes nearly all of them.
+/// Views of a section agree on its origin. `tile_origins` resolves tile overlaps.
+fn update_origins(
+    data: &mut Vec<[f32; 4]>,
+    next_id: u32,
+    origins: impl Iterator<Item = (u32, [f32; 4])>,
+) -> std::ops::Range<usize> {
+    let reset = data.is_empty();
+    data.resize(next_id as usize, [0.0; 4]);
+    let (mut first, mut end) = (usize::MAX, 0);
+    // Let each of the chained view and shadow iterators run its own loop.
+    origins.for_each(|(id, origin)| {
+        let id = id as usize;
+        if data.len() <= id {
+            data.resize(id + 1, [0.0; 4]);
+        }
+        let slot = &mut data[id];
+        // Once inside the upload, a comparison can't save any work.
+        if !(first..end).contains(&id) && slot.map(f32::to_bits) != origin.map(f32::to_bits) {
+            first = first.min(id);
+            end = end.max(id + 1);
+        }
+        *slot = origin;
+    });
+    if reset {
+        0..data.len()
+    } else {
+        first.min(end)..end
+    }
+}
+
 impl Flat {
     /// `pipeline(layout, label, vertex entry, fragment entry, blend, cull, pulled)` builds a
     /// terrain pipeline as the per-section ones, without the origin buffer, and without
@@ -534,8 +739,9 @@ impl Flat {
             Option<wgpu::BlendState>,
             Option<wgpu::Face>,
             bool,
-        ) -> wgpu::RenderPipeline,
-        solid: impl Fn(&wgpu::PipelineLayout, &str, &str, &str, wgpu::Face) -> SolidPipeline,
+        ) -> wgpu::RenderPipeline
+        + Sync,
+        solid: impl Fn(&wgpu::PipelineLayout, &str, &str, &str, wgpu::Face) -> SolidPipeline + Sync,
     ) -> Option<Self> {
         let vertex = wgpu::ShaderStages::VERTEX;
         let compute = wgpu::ShaderStages::COMPUTE;
@@ -610,68 +816,72 @@ impl Flat {
             return None;
         }
         let storage_usage = wgpu::BufferUsages::STORAGE;
-        let back = Some(wgpu::Face::Back);
-        Some(Self {
-            looks: Vec::new(),
-            // The solid draws read either layout of the solid quads (`mesher::packed`) from
-            // the page; translucent ones keep their vertex buffer.
-            solid: solid(
-                &layout,
-                "Terrain solid (flat)",
-                "vs_section_flat",
-                "fs_solid",
-                wgpu::Face::Back,
-            ),
-            solid_opaque: solid(
+        let (back, front) = (wgpu::Face::Back, wgpu::Face::Front);
+        // The draws read either layout of the quads (`mesher::packed`, `fluid_records`)
+        // from the page.
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        super::reuse::together! { super::reuse::side_by_side(device);
+            let all = solid(&layout, "Terrain solid (flat)", "vs_section_flat", "fs_solid", back);
+            let opaque = solid(
                 &layout,
                 "Terrain solid opaque (flat)",
                 "vs_section_flat_opaque",
                 "fs_opaque",
-                wgpu::Face::Back,
-            ),
-            solid_cutout: solid(
+                back,
+            );
+            let cutout = solid(
                 &layout,
                 "Terrain solid cutout (flat)",
                 "vs_section_flat_cutout",
                 "fs_solid",
-                wgpu::Face::Back,
-            ),
+                back,
+            );
             // The mirror flips the winding: its solid terrain culls the front.
-            solid_mirror: pipeline(
+            let mirror = pipeline(
                 &layout,
                 "Terrain solid mirrored (flat)",
                 "vs_section_flat",
                 "fs_solid_mirror",
                 None,
-                Some(wgpu::Face::Front),
+                Some(front),
                 true,
-            ),
-            translucent: pipeline(
+            );
+            let translucent = pipeline(
                 &layout,
                 "Terrain translucent (flat)",
-                "vs_terrain_flat",
+                "vs_section_flat",
                 "fs_translucent",
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                back,
-                false,
-            ),
+                blend,
+                Some(back),
+                true,
+            );
+            let flipped_solid = solid(
+                &layout,
+                "Terrain solid flipped (flat)",
+                "vs_section_flat",
+                "fs_solid",
+                front,
+            );
+            let flipped_translucent = pipeline(
+                &layout,
+                "Terrain translucent flipped (flat)",
+                "vs_section_flat",
+                "fs_translucent",
+                blend,
+                Some(front),
+                true,
+            );
+        }
+        Some(Self {
+            looks: Vec::new(),
+            solid: all,
+            solid_opaque: opaque,
+            solid_cutout: cutout,
+            solid_mirror: mirror,
+            translucent,
             flipped: super::world_views::Flipped {
-                solid: solid(
-                    &layout,
-                    "Terrain solid flipped (flat)",
-                    "vs_section_flat",
-                    "fs_solid",
-                    wgpu::Face::Front,
-                ),
-                translucent: pipeline(
-                    &layout,
-                    "Terrain translucent flipped (flat)",
-                    "vs_terrain_flat",
-                    "fs_translucent",
-                    Some(wgpu::BlendState::ALPHA_BLENDING),
-                    Some(wgpu::Face::Front),
-                    false,
-                ),
+                solid: flipped_solid,
+                translucent: flipped_translucent,
             },
             flatten,
             compute_layout,
@@ -693,6 +903,8 @@ impl Flat {
             indirect_execution,
             phase2_group: None,
             groups: Vec::new(),
+            shadow_filter: std::sync::OnceLock::new(),
+            shadow_groups: Vec::new(),
             draw_layout,
             blocks_per_page: page_vertices.div_ceil(GRAIN),
             translucent_blocks_per_page: page_vertices.div_ceil(GRAIN),
@@ -711,6 +923,7 @@ impl Flat {
                 wgpu::BufferUsages::INDEX | storage_usage,
             ),
             index_capacity: 4,
+            index_usage: IndexUsage::default(),
             ranges: buffer(device, "Flat section ranges", 16, storage_usage),
             range_capacity: 1,
             range_data: Vec::new(),
@@ -728,6 +941,10 @@ impl Flat {
             range_align: (u64::from(device.limits().min_storage_buffer_offset_alignment) / 16)
                 .max(1),
             page_instances: false,
+            direct: false,
+            direct_data: Vec::new(),
+            direct_quads: None,
+            direct_sorted: Vec::new(),
         })
     }
     /// A section uploaded to `vertices` vertices from `start` of the page keyed `page`:
@@ -809,13 +1026,18 @@ impl Flat {
         self.free_ids.push(id);
     }
     pub fn clear(&mut self) {
+        // The sorted pages go with the arenas': nothing here may keep them.
+        self.index_usage = IndexUsage::default();
+        self.drop_direct();
         self.pages.clear();
         self.looks.clear();
         self.looks_state = None;
         self.groups.clear();
+        self.shadow_groups.clear();
         self.phase2_group = None;
         self.free_ids.clear();
         self.next_id = 0;
+        self.forget_origins();
         for (_, list) in &mut self.by_source_scratch {
             list.clear();
         }
@@ -830,7 +1052,6 @@ impl Flat {
     pub fn release(&mut self, device: &wgpu::Device) {
         self.clear();
         self.unbind();
-        self.origin_data.clear();
         self.origin_data.shrink_to_fit();
         self.range_data.clear();
         self.range_data.shrink_to_fit();
@@ -843,6 +1064,8 @@ impl Flat {
         }
         self.by_source_scratch.shrink_to_fit();
         self.block_ids_scratch.shrink_to_fit();
+        self.direct_data.shrink_to_fit();
+        self.direct_sorted.shrink_to_fit();
         let storage = wgpu::BufferUsages::STORAGE;
         if let Some(origins) = grown(device, "Section origins by id", 16, storage) {
             self.origins = origins;
@@ -893,7 +1116,11 @@ impl Flat {
             }
         }
     }
-    /// Uploads the frame's camera-relative origins by section id into `self.origins`, growing
+    /// The last upload cannot be reused, e.g. its encoder was discarded.
+    pub(super) fn forget_origins(&mut self) {
+        self.origin_data.clear();
+    }
+    /// Uploads changed camera-relative origins by section id into `self.origins`, growing
     /// the storage buffer if needed and resetting cached page bind groups so `bind_pages` rebinds.
     /// `false`, with nothing uploaded and the old buffer kept, where there was no room to grow it
     /// (#13624).
@@ -904,41 +1131,43 @@ impl Flat {
         uploads: &mut super::upload::Uploads,
         origins: impl Iterator<Item = (u32, [f32; 4])>,
     ) -> bool {
-        self.origin_data.clear();
-        self.origin_data.resize(self.next_id as usize, [0.0; 4]);
-        for (id, o) in origins {
-            let id = id as usize;
-            if self.origin_data.len() <= id {
-                self.origin_data.resize(id + 1, [0.0; 4]);
-            }
-            self.origin_data[id] = o;
-        }
+        let mut changed = update_origins(&mut self.origin_data, self.next_id, origins);
         if self.origin_data.len() as u64 > self.origin_capacity {
             let capacity = (self.origin_data.len() as u64).next_power_of_two();
             let usage = wgpu::BufferUsages::STORAGE;
             let Some(origins) = grown(device, "Section origins by id", capacity * 16, usage) else {
+                self.forget_origins();
                 return false;
             };
             self.origin_capacity = capacity;
             self.origins = origins;
+            changed = 0..self.origin_data.len();
             for page in self.pages.iter_mut().flatten() {
                 page.group = None;
             }
         }
-        if !self.origin_data.is_empty() {
+        if !changed.is_empty() {
             uploads.buffer(
                 encoder,
                 &self.origins,
-                0,
-                bytemuck::cast_slice(&self.origin_data),
+                changed.start as u64 * 16,
+                bytemuck::cast_slice(&self.origin_data[changed]),
             );
         }
         true
     }
+    /// Lets go of the frame's direct draws and the index buffers they read.
+    fn drop_direct(&mut self) {
+        self.direct_data.clear();
+        self.direct_quads = None;
+        self.direct_sorted.clear();
+    }
     /// Lets go of the frame's flat bindings and calls: it draws section by section.
     fn unbind(&mut self) {
+        self.drop_direct();
         self.phase2_group = None;
         self.groups.clear();
+        self.shadow_groups.clear();
         self.calls.clear();
         self.mirror_calls.clear();
         self.phase1_calls = 0;
@@ -961,7 +1190,9 @@ impl Flat {
     /// draws `skip`, drawn indirectly, are left out. `mirror`: the water mirror draws this
     /// frame, and gets phase 2's draws whole in `mirror_calls`, but those of the sections it
     /// turns down by the draw's first instance (wholly below the water, which it cuts away).
-    pub fn prepare(
+    /// `quads`: the shared quad indices. `reads_list`: something may read the index list itself
+    /// (a shader pack's geometry stage), so it is made even where the draws are direct.
+    pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -978,9 +1209,20 @@ impl Flat {
         translucent_arena: bool,
         origins: impl Iterator<Item = (u32, [f32; 4])>,
         sorted_page: impl Fn(u32) -> wgpu::Buffer,
+        quads: &wgpu::Buffer,
+        reads_list: bool,
+        shadow: Option<(&super::arena::Arena, shadow::View)>,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> bool {
         let phase2 = phase2.filter(|_| self.indirect_execution);
+        let shadow = shadow.filter(|_| {
+            self.indirect_execution
+                && !self.direct
+                && self
+                    .shadow_filter
+                    .get_or_init(|| shadow::Filter::new(device))
+                    .is_some()
+        });
         let phase1_draws = if phase2.is_some() {
             phase1_draws
         } else {
@@ -990,6 +1232,12 @@ impl Flat {
         if !self.write_origins(device, encoder, uploads, origins) {
             self.unbind();
             return false;
+        }
+        // The camera can have only solid draws, all drawn indirectly by the quad culler.
+        // The vertex shader still needs the flat origins, but there's no list to flatten.
+        if solid_draws > 0 && solid_draws == draws.len() && skip == (0..solid_draws) {
+            self.unbind();
+            return true;
         }
         let Plan {
             phase1_calls,
@@ -1005,6 +1253,7 @@ impl Flat {
             marks,
             passes,
             skip.clone(),
+            shadow.is_some(),
             self.range_align,
             // Translucent draws, and only they, have sorted indices.
             |page, sorted| match sorted {
@@ -1041,10 +1290,27 @@ impl Flat {
             self.unbind();
             return false;
         }
+        self.drop_direct();
+        if self.direct {
+            direct_plan(&self.range_data, &self.segments, &mut self.direct_data);
+            self.direct_quads = Some(quads.clone());
+            self.direct_sorted.extend(self.segments.iter().filter_map(
+                |&(source, ..)| match source {
+                    Source::Sorted(page) => Some((page, sorted_page(page))),
+                    _ => None,
+                },
+            ));
+        }
+        let list = !self.direct || reads_list || phase2.is_some();
         // Each table that has to grow is made before any is kept: without the room for one
         // (#13624) the frame draws section by section, and the old ones stay.
         let ranges = self.range_data.len() as u64;
-        let phase2_calls = (solid_calls - phase1_calls) as u64;
+        let filtered = if shadow.is_some() {
+            &self.calls[mark_calls[0]..mark_calls[2]]
+        } else {
+            &[]
+        };
+        let phase2_calls = (solid_calls - phase1_calls + filtered.len()) as u64;
         let phase2_usage = wgpu::BufferUsages::STORAGE
             | if self.indirect_execution {
                 wgpu::BufferUsages::INDIRECT
@@ -1067,7 +1333,7 @@ impl Flat {
                 wgpu::BufferUsages::STORAGE,
             ),
             grow(
-                total,
+                if list { total } else { 0 },
                 self.index_capacity,
                 "Flat section indices",
                 4,
@@ -1090,8 +1356,29 @@ impl Flat {
         if let Some((capacity, buffer)) = new_indices {
             (self.index_capacity, self.indices) = (capacity, buffer);
         }
+        // Count the frame that grew the list too. A peak anywhere in the
+        // window keeps its room, even when it was the first frame.
+        if list
+            && let Some(capacity) = self.index_usage.shrink(self.index_capacity, total)
+            && let Some(buffer) = super::arena::try_create(
+                device,
+                "Flat section indices",
+                capacity * 4,
+                self.indices.usage(),
+            )
+        {
+            // Flatten writes the whole list anew, including the mirror's copy.
+            // If the smaller buffer failed, the current one still fits.
+            (self.index_capacity, self.indices) = (capacity, buffer);
+        }
         if let Some((capacity, buffer)) = new_calls {
             (self.phase2_call_capacity, self.phase2_calls) = (capacity, buffer);
+        }
+        if !list {
+            self.phase2_group = None;
+            self.groups.clear();
+            self.shadow_groups.clear();
+            return true;
         }
         uploads.buffer(
             encoder,
@@ -1107,6 +1394,8 @@ impl Flat {
                 .iter()
                 .map(|c| [0, 1, c.first, 0, if page_instances { c.page } else { 0 }]),
         );
+        self.phase2_call_data
+            .extend(filtered.iter().map(|c| [0, 1, c.first, 0, 0]));
         debug_assert_eq!(self.phase2_call_data.len() as u64, phase2_calls);
         if phase2_calls > 0 {
             uploads.buffer(
@@ -1171,7 +1460,7 @@ impl Flat {
         for &(source, first, count) in &self.segments {
             let sorted = match source {
                 Source::Quads => None,
-                Source::Seen => continue,
+                Source::Seen | Source::Shadow(_) => continue,
                 Source::Sorted(page) => Some(sorted_page(page)),
             };
             let buffers = [
@@ -1219,6 +1508,11 @@ impl Flat {
             groups += 1;
         }
         self.groups.truncate(groups);
+        if let Some((arena, view)) = shadow {
+            self.prepare_shadow(device, encoder, uploads, arena, view);
+        } else {
+            self.shadow_groups.clear();
+        }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Flatten section draws"),
             timestamp_writes: timing.and_then(|t| t.compute_writes("Flatten")),
@@ -1233,7 +1527,7 @@ impl Flat {
         true
     }
     /// Gives every page table its bind group (`bind_page`): its blocks, the origins and, for
-    /// a page of the section arena, that page (`arena`, by page) for the solid draws to read.
+    /// a page of an arena, that page (`arena`, by page key) for the draws to read.
     /// Before each frame's draws, flat or not: the per-section solid draws bind the groups too
     /// (`page_group`), and a page that grew is another buffer.
     pub fn bind_pages<'a>(
@@ -1245,9 +1539,7 @@ impl Flat {
             let Some(table) = slot else {
                 continue;
             };
-            let page = (key < TRANSLUCENT_KEYS as usize)
-                .then(|| arena(key as u32))
-                .flatten();
+            let page = arena(key as u32);
             if table.group.is_some() && table.arena.as_ref() == page {
                 continue;
             }
@@ -1293,8 +1585,8 @@ impl Flat {
             }
         }
     }
-    /// The bind group of the section arena's page `page` (`bind_pages`), which the solid
-    /// draws read their vertices through.
+    /// The bind group of the page with key `page` (`bind_pages`), which the draws read
+    /// their vertices through.
     pub fn page_group(&self, page: u32) -> Option<&wgpu::BindGroup> {
         self.pages.get(page as usize)?.as_ref()?.group.as_ref()
     }
@@ -1358,7 +1650,31 @@ impl Flat {
         for call in calls {
             self.bind_page(pass, call.page, &vertices);
             page(pass, call.page);
-            pass.draw_indexed(call.first..call.first + call.count, 0, 0..1);
+            self.draw_call(pass, call, 0..1);
+        }
+    }
+    /// Draws one call: its run of the index list or, drawing directly, its sections' ranges.
+    fn draw_call(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        call: &Call,
+        instances: std::ops::Range<u32>,
+    ) {
+        let Some(quads) = &self.direct_quads else {
+            pass.draw_indexed(call.first..call.first + call.count, 0, instances);
+            return;
+        };
+        let mut bound = None;
+        for d in direct_draws(&self.direct_data, call) {
+            if bound != Some(d.sorted) {
+                let indices = d.sorted.map_or(quads, |page| {
+                    let sorted = self.direct_sorted.iter().find(|(p, _)| *p == page);
+                    &sorted.expect("a sorted page of this frame").1
+                });
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                bound = Some(d.sorted);
+            }
+            pass.draw_indexed(d.first..d.first + d.count, d.base as i32, instances.clone());
         }
     }
     /// `draw`, each call as the instance its page key names: the visibility buffer's ID
@@ -1372,11 +1688,7 @@ impl Flat {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for call in calls {
             self.bind_page(pass, call.page, &vertices);
-            pass.draw_indexed(
-                call.first..call.first + call.count,
-                0,
-                call.page..call.page + 1,
-            );
+            self.draw_call(pass, call, call.page..call.page + 1);
         }
     }
     /// Bytes of its buffers: the index list, ranges, origins and block tables.
@@ -1430,14 +1742,27 @@ impl Flat {
         calls: std::ops::Range<usize>,
         vertices: impl Fn(u32) -> wgpu::BufferSlice<'a>,
     ) {
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         let first = self.phase1_calls + calls.start;
-        for (k, call) in self.calls[first..self.phase1_calls + calls.end]
-            .iter()
-            .enumerate()
-        {
+        self.draw_indirect(
+            pass,
+            &self.calls[first..self.phase1_calls + calls.end],
+            calls.start,
+            vertices,
+        );
+    }
+
+    // The camera's phase 2 calls and the filtered shadow calls share a buffer.
+    fn draw_indirect<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        calls: &[Call],
+        offset: usize,
+        vertices: impl Fn(u32) -> wgpu::BufferSlice<'a>,
+    ) {
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (k, call) in calls.iter().enumerate() {
             self.bind_page(pass, call.page, &vertices);
-            pass.draw_indexed_indirect(&self.phase2_calls, (calls.start + k) as u64 * 20);
+            pass.draw_indexed_indirect(&self.phase2_calls, (offset + k) as u64 * 20);
         }
     }
     fn bind_page<'a>(
@@ -1526,6 +1851,46 @@ impl Flat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_upload_follows_the_view_and_the_last_instance_of_each_id() {
+        let near = [16.0, -8.0, 0.0, 1.0 / 32768.0];
+        let caster = [32.0, -8.0, 0.0, 1.0 / 32.0_f32];
+        let mut backing = caster;
+        backing[3] = f32::from_bits(caster[3].to_bits() | 2);
+        let other = [48.0, -8.0, 0.0, 1.0 / 32.0];
+        let mut data = Vec::new();
+        let view = [(1, near), (3, caster)];
+        assert_eq!(update_origins(&mut data, 5, view.into_iter()), 0..5);
+        assert!(update_origins(&mut data, 5, view.into_iter().rev()).is_empty());
+
+        // The visible tile overrides the shadow caster. Turning away from id 1
+        // doesn't require clearing it until a mesh pass needs inactive ids zero.
+        let mut seen = Vec::new();
+        let visible = [(3, backing)];
+        let shadow = [(3, caster), (4, other)];
+        let mut tiles = || {
+            let origins = tile_origins(&visible, &shadow, &mut seen, |&row| Some(row));
+            update_origins(&mut data, 5, origins)
+        };
+        assert_eq!(tiles(), 3..5);
+        assert!(tiles().is_empty());
+        assert_eq!(&data[3..], &[backing, other]);
+        let moved = [15.875, -8.0, 0.0, 1.0 / 32768.0];
+        let changed = [(4, caster), (1, moved), (3, backing)];
+        let upload = update_origins(&mut data, 5, changed.into_iter());
+        assert_eq!(upload, 1..5);
+        assert_eq!(&data[upload], &[moved, [0.0; 4], backing, caster]);
+
+        // An invalidated table must replace every slot, including unseen ids.
+        data.clear();
+        let upload = update_origins(&mut data, 5, [(1, moved)].into_iter());
+        assert_eq!(upload, 0..5);
+        assert_eq!(
+            &data[upload],
+            &[[0.0; 4], moved, [0.0; 4], [0.0; 4], [0.0; 4]]
+        );
+    }
 
     #[test]
     fn adreno_draws_flat_under_dx12_only() {
@@ -1667,37 +2032,87 @@ mod tests {
         (draws, pages, 4)
     }
 
+    #[derive(Default)]
+    struct PlanBuffers {
+        calls: Vec<Call>,
+        ranges: Vec<Range>,
+        segments: Vec<(Source, u64, u64)>,
+        by_source: Vec<(Source, Vec<Range>)>,
+    }
+
+    impl PlanBuffers {
+        fn plan(
+            &mut self,
+            draws: &[[u32; 5]],
+            pages: &[(u32, Option<u32>)],
+            phase1: usize,
+            solid: usize,
+            align: u64,
+        ) -> Plan {
+            plan(
+                draws,
+                pages,
+                phase1,
+                solid,
+                [draws.len(); MARKS],
+                [draws.len(), 0, solid],
+                0..0,
+                false,
+                align,
+                |page, _| page,
+                &mut self.calls,
+                &mut self.ranges,
+                &mut self.segments,
+                &mut self.by_source,
+            )
+        }
+    }
+
+    #[test]
+    fn flat_indices_shrink_only_after_sustained_low_use() {
+        let mut usage = IndexUsage::default();
+        let big = 8 * MIN_INDICES;
+        for _ in 1..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, MIN_INDICES), None);
+        }
+        // A brief return to the old view keeps the whole window's room.
+        assert_eq!(usage.shrink(big, big), None);
+        assert_eq!(usage.shrink(big, big), None);
+        for _ in 1..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, MIN_INDICES), None);
+        }
+        assert_eq!(usage.shrink(big, 2 * MIN_INDICES), None);
+        for _ in 2..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, MIN_INDICES / 2), None);
+        }
+        // Leave headroom above the window's peak, even on a much smaller last frame.
+        assert_eq!(usage.shrink(big, MIN_INDICES / 2), Some(4 * MIN_INDICES));
+        // A refused replacement keeps the old capacity and waits before trying again.
+        for _ in 1..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, 6), None);
+        }
+        assert_eq!(usage.shrink(big, 6), Some(MIN_INDICES));
+        for _ in 0..INDEX_WINDOW {
+            assert_eq!(usage.shrink(MIN_INDICES, 6), None);
+        }
+    }
+
     #[test]
     fn plan_draws_runs_of_a_page_in_order() {
         let (draws, pages, solid) = sample();
-        let (mut calls, mut ranges, mut segments, mut by_source) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut buffers = PlanBuffers::default();
         let Plan {
             phase1_calls,
             solid_calls,
             total,
             ..
-        } = plan(
-            &draws,
-            &pages,
-            solid,
-            solid,
-            [draws.len(); MARKS],
-            [draws.len(), 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut calls,
-            &mut ranges,
-            &mut segments,
-            &mut by_source,
-        );
+        } = buffers.plan(&draws, &pages, solid, solid, 4);
         assert_eq!(total, 6 * 13);
         assert_eq!(phase1_calls, solid_calls);
         let call = |page, first, count| Call { page, first, count };
         // Pages 0, 0 | 1 | 0, then translucent 0, 0 (never merged with solid).
         assert_eq!(
-            calls,
+            buffers.calls,
             [
                 call(0, 0, 30),
                 call(1, 30, 6),
@@ -1708,17 +2123,17 @@ mod tests {
         assert_eq!(solid_calls, 3);
         // Solid ranges, then each sorted page's, every group padded to 4.
         assert_eq!(
-            segments,
+            buffers.segments,
             [
                 (Source::Quads, 0, 4),
                 (Source::Sorted(0), 4, 1),
                 (Source::Sorted(1), 8, 1)
             ]
         );
-        assert_eq!(ranges[3], [24, QUADS, 1024, 36]);
-        assert_eq!(ranges[4], [12, 6, 768, 60]);
-        assert_eq!(ranges[8], [6, 0, 40, 72]);
-        assert_eq!(ranges.len(), 12);
+        assert_eq!(buffers.ranges[3], [24, QUADS, 1024, 36]);
+        assert_eq!(buffers.ranges[4], [12, 6, 768, 60]);
+        assert_eq!(buffers.ranges[8], [6, 0, 40, 72]);
+        assert_eq!(buffers.ranges.len(), 12);
     }
 
     #[test]
@@ -1743,6 +2158,7 @@ mod tests {
             [draws.len(); MARKS],
             [draws.len(), 0, 1],
             0..0,
+            false,
             4,
             |page, sorted| match sorted {
                 Some(_) => page + TRANSLUCENT_KEYS,
@@ -1794,6 +2210,7 @@ mod tests {
             [draws.len(); MARKS],
             [3, 1, solid],
             0..0,
+            false,
             4,
             |page, _| page,
             &mut calls,
@@ -1836,6 +2253,7 @@ mod tests {
             marks,
             [camera, 0, solid],
             0..0,
+            false,
             4,
             |page, _| page,
             &mut calls,
@@ -1866,6 +2284,58 @@ mod tests {
         assert_eq!(plan.total, 6 * 19);
     }
 
+    #[test]
+    fn shadow_chunks_use_their_page_and_follow_the_camera_calls() {
+        let mut buffers = PlanBuffers::default();
+        // A phase 1 draw, a phase 2 draw, translucent terrain, two opaque
+        // casters, a cutout caster, a translucent shadow and a world view.
+        let draws = [1, 1, 1, 513, 1, 3, 1, 1].map(|n| [6 * n, 1, 0, 0, 0]);
+        let mut pages = [(0, None); 8];
+        pages[2].1 = Some(0);
+        pages[5].0 = 1;
+        pages[6].1 = Some(0);
+        let mut marks = [usize::MAX; MARKS];
+        marks[..4].copy_from_slice(&[3, 5, 6, 7]);
+        let planned = plan(
+            &draws,
+            &pages,
+            1,
+            2,
+            marks,
+            [1, 1, 2],
+            0..0,
+            true,
+            4,
+            |page, _| page,
+            &mut buffers.calls,
+            &mut buffers.ranges,
+            &mut buffers.segments,
+            &mut buffers.by_source,
+        );
+        assert_eq!(planned.total, 522 * 6);
+        assert_eq!(&planned.marks[..4], &[3, 4, 5, 6]);
+        let ranges = |page| {
+            let (_, first, count) = *buffers
+                .segments
+                .iter()
+                .find(|(s, ..)| *s == Source::Shadow(page))
+                .unwrap();
+            &buffers.ranges[first as usize..(first + count) as usize]
+        };
+        assert_eq!(
+            ranges(0),
+            &[
+                [256, 0, 0, 1],
+                [256, 256, 0, 1],
+                [1, 512, 0, 1],
+                [1, 0, 0, 1]
+            ]
+        );
+        assert_eq!(ranges(1), &[[3, 0, 0, 2]]);
+        assert_eq!(buffers.calls[3].first, 18);
+        assert_eq!(buffers.calls[4].first, 18 + 514 * 6);
+    }
+
     /// The shadow camera's solid draws a shader pack draws indirectly (`skip`) get no indices
     /// and no calls: the list packs every other draw's as before, and the shadow's translucent
     /// calls and the view's begin where its solid ones would have.
@@ -1888,6 +2358,7 @@ mod tests {
             marks,
             [camera, 0, solid],
             camera..camera + 2,
+            false,
             4,
             |page, _| page,
             &mut calls,
@@ -1920,23 +2391,8 @@ mod tests {
     #[test]
     fn plan_gives_phase_2_calls_of_its_own() {
         let (draws, pages, solid) = sample();
-        let (mut calls, mut ranges, mut segments, mut by_source) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let plan = plan(
-            &draws,
-            &pages,
-            2,
-            solid,
-            [draws.len(); MARKS],
-            [draws.len(), 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut calls,
-            &mut ranges,
-            &mut segments,
-            &mut by_source,
-        );
+        let mut buffers = PlanBuffers::default();
+        let plan = buffers.plan(&draws, &pages, 2, solid, 4);
         assert_eq!(
             plan,
             Plan {
@@ -1950,7 +2406,7 @@ mod tests {
         let call = |page, first, count| Call { page, first, count };
         // Phase 1: page 0 | phase 2: page 1, page 0 | translucent: page 0.
         assert_eq!(
-            calls,
+            buffers.calls,
             [
                 call(0, 0, 30),
                 call(1, 30, 6),
@@ -1958,9 +2414,9 @@ mod tests {
                 call(0, 60, 18)
             ]
         );
-        assert_eq!(segments[1], (Source::Seen, 4, 2));
-        assert_eq!(ranges[4], [6, 0, 256, 0]);
-        assert_eq!(ranges[5], [24, 1, 1024, 1]);
+        assert_eq!(buffers.segments[1], (Source::Seen, 4, 2));
+        assert_eq!(buffers.ranges[4], [6, 0, 256, 0]);
+        assert_eq!(buffers.ranges[5], [24, 1, 1024, 1]);
     }
 
     /// The water mirror, drawn before occlusion culling's test, gets phase 2's draws whole: as
@@ -1969,25 +2425,10 @@ mod tests {
     #[test]
     fn mirror_plan_copies_phase_2_whole_after_the_list() {
         let (draws, pages, solid) = sample();
-        let (mut calls, mut ranges, mut segments, mut by_source) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let plan = plan(
-            &draws,
-            &pages,
-            2,
-            solid,
-            [draws.len(); MARKS],
-            [draws.len(), 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut calls,
-            &mut ranges,
-            &mut segments,
-            &mut by_source,
-        );
-        let (planned_calls, planned_segments) = (calls.clone(), segments.len());
-        let first = ranges.len();
+        let mut buffers = PlanBuffers::default();
+        let plan = buffers.plan(&draws, &pages, 2, solid, 4);
+        let (planned_calls, planned_segments) = (buffers.calls.clone(), buffers.segments.len());
+        let first = buffers.ranges.len();
         assert_eq!(first % 4, 0);
         let mut mirror = Vec::new();
         let total = mirror_plan(
@@ -1999,21 +2440,21 @@ mod tests {
             plan.total,
             4,
             &mut mirror,
-            &mut ranges,
-            &mut segments,
+            &mut buffers.ranges,
+            &mut buffers.segments,
         );
         let call = |page, first, count| Call { page, first, count };
         assert_eq!(mirror, [call(1, 78, 6), call(0, 84, 24)]);
         assert_eq!(total, 78 + 30);
-        assert_eq!(ranges[first], [6, QUADS, 256, 78]);
-        assert_eq!(ranges[first + 1], [24, QUADS, 1024, 84]);
-        assert_eq!(ranges.len() % 4, 0);
+        assert_eq!(buffers.ranges[first], [6, QUADS, 256, 78]);
+        assert_eq!(buffers.ranges[first + 1], [24, QUADS, 1024, 84]);
+        assert_eq!(buffers.ranges.len() % 4, 0);
         assert_eq!(
-            segments[planned_segments..],
+            buffers.segments[planned_segments..],
             [(Source::Quads, first as u64, 2)]
         );
         // The camera's own calls are as `plan` left them.
-        assert_eq!(calls, planned_calls);
+        assert_eq!(buffers.calls, planned_calls);
 
         let mut skipped = Vec::new();
         let total = mirror_plan(
@@ -2025,8 +2466,8 @@ mod tests {
             plan.total,
             4,
             &mut skipped,
-            &mut ranges,
-            &mut segments,
+            &mut buffers.ranges,
+            &mut buffers.segments,
         );
         assert_eq!((skipped, total), (vec![call(0, 78, 24)], 78 + 24));
 
@@ -2041,10 +2482,59 @@ mod tests {
             plan.total,
             4,
             &mut kept,
-            &mut ranges,
-            &mut segments,
+            &mut buffers.ranges,
+            &mut buffers.segments,
         );
         assert_eq!((kept, total), (vec![call(1, 78, 6)], 78 + 6));
+    }
+
+    /// Direct draws read the indices `flatten` would have copied, in the same order: each
+    /// call's draws cover its run of the list exactly.
+    #[test]
+    fn direct_draws_read_the_indices_of_the_list() {
+        let (draws, pages, solid) = sample();
+        let mut buffers = PlanBuffers::default();
+        for phase1 in [solid, 2] {
+            let plan = buffers.plan(&draws, &pages, phase1, solid, 4);
+            let mut direct = Vec::new();
+            direct_plan(&buffers.ranges, &buffers.segments, &mut direct);
+            let mut drawn = Vec::new();
+            for (c, call) in buffers.calls.iter().enumerate() {
+                if (plan.phase1_calls..plan.solid_calls).contains(&c) {
+                    // Phase 2 is drawn from the list alone.
+                    assert!(direct_draws(&direct, call).is_empty());
+                    continue;
+                }
+                let mut at = call.first;
+                for d in direct_draws(&direct, call) {
+                    assert_eq!(d.at, at);
+                    at += d.count;
+                    drawn.push((d.count, d.sorted, d.first, d.base));
+                }
+                assert_eq!(at, call.first + call.count);
+            }
+            let expected: Vec<_> = (0..draws.len())
+                .filter(|i| !(phase1..solid).contains(i))
+                .map(|i| {
+                    let (d, sorted) = (draws[i], pages[i].1);
+                    (d[0], sorted, if sorted.is_some() { d[2] } else { 0 }, d[3])
+                })
+                .collect();
+            assert_eq!(drawn, expected);
+        }
+    }
+
+    #[test]
+    fn only_metal_without_indirect_draws_draws_directly() {
+        if std::env::var_os("HORIZON_FLAT_DIRECT").is_some() {
+            return;
+        }
+        let mut info =
+            wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Metal);
+        assert!(draws_direct(&info, false));
+        assert!(!draws_direct(&info, true));
+        info.backend = wgpu::Backend::Vulkan;
+        assert!(!draws_direct(&info, false));
     }
 
     #[test]
@@ -2172,23 +2662,8 @@ mod tests {
         // Without culling, then with the third and fourth draws in phase 2,
         // of which the test saw only the fourth.
         for phase1 in [solid, 2] {
-            let (mut calls, mut ranges, mut segments, mut by_source) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            let plan = plan(
-                &draws,
-                &pages,
-                phase1,
-                solid,
-                [draws.len(); MARKS],
-                [draws.len(), 0, solid],
-                0..0,
-                align,
-                |page, _| page,
-                &mut calls,
-                &mut ranges,
-                &mut segments,
-                &mut by_source,
-            );
+            let mut buffers = PlanBuffers::default();
+            let plan = buffers.plan(&draws, &pages, phase1, solid, align);
             // Phase 2's draws as the test leaves them: instance counts of 0,
             // 1 where it saw the section.
             let mut phase2: Vec<[u32; 5]> = draws[phase1..solid]
@@ -2198,11 +2673,11 @@ mod tests {
             if let Some(last) = phase2.last_mut() {
                 last[1] = 1;
             }
-            let phase2_calls: Vec<[u32; 5]> = calls[plan.phase1_calls..plan.solid_calls]
+            let phase2_calls: Vec<[u32; 5]> = buffers.calls[plan.phase1_calls..plan.solid_calls]
                 .iter()
                 .map(|c| [0, 1, c.first, 0, 0])
                 .collect();
-            let range_buffer = storage(bytemuck::cast_slice(&ranges), none);
+            let range_buffer = storage(bytemuck::cast_slice(&buffers.ranges), none);
             let phase2_buffer = storage(
                 bytemuck::cast_slice(&[phase2.as_slice(), &[[0; 5]]].concat()),
                 none,
@@ -2215,7 +2690,7 @@ mod tests {
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
-                for &(source, first, count) in &segments {
+                for &(source, first, count) in &buffers.segments {
                     let ranges = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &range_buffer,
                         offset: first * 16,
@@ -2232,6 +2707,7 @@ mod tests {
                                 entry(4, calls_buffer.as_entire_binding()),
                             ],
                         ),
+                        Source::Shadow(_) => unreachable!(),
                         Source::Quads | Source::Sorted(_) => {
                             let page = match source {
                                 Source::Sorted(p) => p as usize,
@@ -2264,7 +2740,8 @@ mod tests {
                 .filter(|i| !(phase1..solid).contains(i))
                 .flat_map(|i| indices(&draws[i], pages[i].1))
                 .collect();
-            let drawn: Vec<u32> = calls
+            let drawn: Vec<u32> = buffers
+                .calls
                 .iter()
                 .enumerate()
                 .filter(|(c, _)| !(plan.phase1_calls..plan.solid_calls).contains(c))
@@ -2277,7 +2754,7 @@ mod tests {
                 let counts = read_back(&calls_buffer, phase2_calls.len() as u64 * 5);
                 assert_eq!(counts[0], 0);
                 assert_eq!(counts[5], draws[3][0]);
-                let run = &calls[plan.phase1_calls + 1];
+                let run = &buffers.calls[plan.phase1_calls + 1];
                 assert_eq!(
                     got[run.first as usize..(run.first + draws[3][0]) as usize],
                     indices(&draws[3], None)
@@ -2313,117 +2790,45 @@ mod tests {
     #[test]
     fn plan_reuses_by_source_scratch_without_reallocating() {
         let (draws, pages, solid) = sample();
-        let (mut calls, mut ranges, mut segments, mut by_source) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut buffers = PlanBuffers::default();
 
         // Warm up with phase 1, phase 2 (Seen), and two sorted pages.
-        let first = plan(
-            &draws,
-            &pages,
-            2,
-            solid,
-            [draws.len(); MARKS],
-            [draws.len(), 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut calls,
-            &mut ranges,
-            &mut segments,
-            &mut by_source,
-        );
-        let outer_cap = by_source.capacity();
-        let outer_ptr = by_source.as_ptr();
-        let inner_state: Vec<(usize, *const Range)> = by_source
+        let first = buffers.plan(&draws, &pages, 2, solid, 4);
+        let outer_cap = buffers.by_source.capacity();
+        let outer_ptr = buffers.by_source.as_ptr();
+        let inner_state: Vec<(usize, *const Range)> = buffers
+            .by_source
             .iter()
             .map(|(_, list)| (list.capacity(), list.as_ptr()))
             .collect();
 
         // Steady-state repeat must not reallocate outer or inner scratch Vecs.
-        let second = plan(
-            &draws,
-            &pages,
-            2,
-            solid,
-            [draws.len(); MARKS],
-            [draws.len(), 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut calls,
-            &mut ranges,
-            &mut segments,
-            &mut by_source,
-        );
+        let second = buffers.plan(&draws, &pages, 2, solid, 4);
         assert_eq!(second, first);
-        assert_eq!(by_source.capacity(), outer_cap);
-        assert_eq!(by_source.as_ptr(), outer_ptr);
-        for ((_, list), &(cap, ptr)) in by_source.iter().zip(&inner_state) {
+        assert_eq!(buffers.by_source.capacity(), outer_cap);
+        assert_eq!(buffers.by_source.as_ptr(), outer_ptr);
+        for ((_, list), &(cap, ptr)) in buffers.by_source.iter().zip(&inner_state) {
             assert_eq!(list.capacity(), cap);
             assert_eq!(list.as_ptr(), ptr);
         }
         // Multi-source plan with reused scratch matches a fresh scratch in calls, ranges, and segments.
-        let (mut multi_calls, mut multi_ranges, mut multi_segments, mut multi_by_source) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let multi_fresh = plan(
-            &draws,
-            &pages,
-            2,
-            solid,
-            [draws.len(); MARKS],
-            [draws.len(), 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut multi_calls,
-            &mut multi_ranges,
-            &mut multi_segments,
-            &mut multi_by_source,
-        );
+        let mut multi = PlanBuffers::default();
+        let multi_fresh = multi.plan(&draws, &pages, 2, solid, 4);
         assert_eq!(second, multi_fresh);
-        assert_eq!(calls, multi_calls);
-        assert_eq!(ranges, multi_ranges);
-        assert_eq!(segments, multi_segments);
+        assert_eq!(buffers.calls, multi.calls);
+        assert_eq!(buffers.ranges, multi.ranges);
+        assert_eq!(buffers.segments, multi.segments);
 
         // Frame with only solid Quads must skip empty cached buckets without emitting empty segments.
-        let solid_only_plan = plan(
-            &draws[..solid],
-            &pages[..solid],
-            solid,
-            solid,
-            [solid; MARKS],
-            [solid, 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut calls,
-            &mut ranges,
-            &mut segments,
-            &mut by_source,
-        );
-        let (mut fresh_calls, mut fresh_ranges, mut fresh_segments, mut fresh_by_source) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let fresh_plan = plan(
-            &draws[..solid],
-            &pages[..solid],
-            solid,
-            solid,
-            [solid; MARKS],
-            [solid, 0, solid],
-            0..0,
-            4,
-            |page, _| page,
-            &mut fresh_calls,
-            &mut fresh_ranges,
-            &mut fresh_segments,
-            &mut fresh_by_source,
-        );
+        let solid_only_plan = buffers.plan(&draws[..solid], &pages[..solid], solid, solid, 4);
+        let mut fresh = PlanBuffers::default();
+        let fresh_plan = fresh.plan(&draws[..solid], &pages[..solid], solid, solid, 4);
         assert_eq!(solid_only_plan, fresh_plan);
-        assert_eq!(calls, fresh_calls);
-        assert_eq!(ranges, fresh_ranges);
-        assert_eq!(segments, fresh_segments);
-        assert_eq!(by_source.capacity(), outer_cap);
-        assert_eq!(by_source.as_ptr(), outer_ptr);
+        assert_eq!(buffers.calls, fresh.calls);
+        assert_eq!(buffers.ranges, fresh.ranges);
+        assert_eq!(buffers.segments, fresh.segments);
+        assert_eq!(buffers.by_source.capacity(), outer_cap);
+        assert_eq!(buffers.by_source.as_ptr(), outer_ptr);
     }
 
     #[test]
@@ -2536,6 +2941,9 @@ mod tests {
                 // second world starts from the empty store and writes its own.
                 origins[..if grow { 4 } else { 2 }].iter().copied(),
                 |_| sorted.clone(),
+                &sorted,
+                false,
+                None,
                 None,
             );
             uploads.finish(&encoder);
@@ -2594,5 +3002,23 @@ mod tests {
         assert!(flat.range_capacity > 1);
         assert_eq!(flat.phase2_call_capacity, 4);
         assert!(flat.phase2_group.is_some());
+        // Direct draws let go of their index buffers when the arenas do, on a dimension change
+        // (`clear`) too, and give their room back with the world.
+        flat.direct = true;
+        for leaves in [false, true] {
+            assert!(frame(&mut flat, &mut uploads, false));
+            assert!(flat.direct_quads.is_some() && !flat.direct_data.is_empty());
+            flat.direct_sorted.push((0, sorted.clone()));
+            if leaves {
+                flat.release(&device);
+                assert_eq!(
+                    (flat.direct_data.capacity(), flat.direct_sorted.capacity()),
+                    (0, 0)
+                );
+            } else {
+                flat.clear();
+            }
+            assert!(flat.direct_quads.is_none() && flat.direct_sorted.is_empty());
+        }
     }
 }

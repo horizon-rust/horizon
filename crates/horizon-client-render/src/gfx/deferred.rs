@@ -130,19 +130,27 @@ impl Deferred {
     }
 }
 
+/// Shadows and the ray scene take sections outside the cave graph. The water
+/// mirror widens the camera's frustum, but draws from the same graph-filtered
+/// lists (`Frusta` in the section walk). Its separate phase 2 skips the camera's
+/// depth test, which comes after that walk.
+fn pack_draws_hidden(caps: Option<external::Capabilities>) -> bool {
+    caps.is_none_or(|c| c.shadow || c.ray_scene || c.ray_looks)
+}
+
 impl Renderer {
     /// Whether something drawn or read now takes sections without asking the
-    /// cave culling graph: a shader or mod pack's passes, mesh shader
+    /// cave culling graph: a shader pack's independent passes
+    /// (`pack_draws_hidden`), mesh shader
     /// terrain (it culls every meshlet it holds itself), ray tracing, world
     /// views (portals, cameras), scene captures, frame export. Not a panorama's
     /// faces, drawn as a world view: they look from the player's own eye, which
     /// sees nothing the graph doesn't reach.
     pub fn draws_hidden_sections(&self) -> bool {
-        self.external.is_some()
+        self.external.is_some() && pack_draws_hidden(self.executor)
             || self.mesh_terrain.is_some()
-            || self.executor.is_some()
             || self.pack_post.as_ref().is_some_and(|(_, p)| p.is_some())
-            || self.ray_looks
+            || self.ray_looks()
             || self.ray_scene.is_some()
             || (self.world_views.sections.any_view() && !self.cube.drawing())
             || self.capture_copies.is_some()
@@ -209,6 +217,42 @@ mod tests {
         let (mut wake, mut hidden) = (Vec::new(), Vec::new());
         deferred.pass(occlusion, (0, 0), all, &mut wake, &mut hidden);
         (wake, hidden)
+    }
+
+    #[test]
+    fn a_water_mirror_keeps_hidden_sections_deferred_until_another_pass_needs_them() {
+        use external::Capabilities;
+        let wake = |caps| {
+            let (occlusion, mut deferred) = shut_in();
+            pass(&mut deferred, &occlusion, pack_draws_hidden(caps)).0
+        };
+        for reflection in [false, true] {
+            let material = Capabilities {
+                material: true,
+                reflection,
+                replaces_sky: true,
+                tone_curve: true,
+                ..Capabilities::default()
+            };
+            assert!(wake(Some(material)).is_empty());
+            for independent in [
+                Capabilities {
+                    shadow: true,
+                    ..material
+                },
+                Capabilities {
+                    ray_scene: true,
+                    ..material
+                },
+                Capabilities {
+                    ray_looks: true,
+                    ..material
+                },
+            ] {
+                assert_eq!(wake(Some(independent)), [FAR]);
+            }
+        }
+        assert_eq!(wake(None), [FAR]);
     }
 
     #[test]

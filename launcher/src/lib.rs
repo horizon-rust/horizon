@@ -1,6 +1,8 @@
 //! The launcher's core, shared by the GUI, the CLI and the MCP server.
 pub mod account;
 pub mod agents;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod backend;
 pub mod browser;
 pub mod build_import;
@@ -54,6 +56,7 @@ pub mod process;
 pub mod proxy;
 pub mod refusals;
 pub mod relocation;
+pub mod router_port;
 mod run_leases;
 pub mod rust_toolchain;
 pub mod screenshots;

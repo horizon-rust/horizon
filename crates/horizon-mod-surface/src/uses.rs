@@ -2,14 +2,17 @@
 //!
 //! [`uses_contained`] scans a mod's Rust source ([`crate::scan`]) and lists the surface records it names,
 //! then every record their signatures reference, transitively ([`Surface::closure`]). A record
-//! counts when its name occurs as an identifier in the source or the manifest names it, with two
+//! counts when its name occurs as an identifier in the source or the manifest names it, with three
 //! narrowings:
 //! - a member (a trait method, an inherent item, an associated item, a field, a variant, a hook's
 //!   argument) counts only when its owner trait, type or hook is reached from what counts,
 //!   through the supertraits of called traits too ([`Surface::reach`]): a sub-host trait's method
 //!   called on `&mut dyn ServerHost` counts once `ServerHost` does;
 //! - a name written after `X::`, where `X` owns a member of that name, is that member only
-//!   (`TextHover::Item` is the variant, not a type `Item`).
+//!   (`TextHover::Item` is the variant, not a type `Item`);
+//! - a name written after a `.` is a method or a field, not the hook of that name
+//!   (`stack.use_animation(host)` does not implement `use_animation`), except inside a macro body
+//!   and in a file with an expansion the scan cannot follow, which may write a hook with it.
 //!
 //! For each struct the source names it also records how the mod builds it, read with a Rust
 //! parser ([`crate::syntax`]): [`Built::Full`] where a struct literal or call lists its fields
@@ -42,6 +45,12 @@
 //! does not know which file is a crate's root or where a module's file is, so a path through
 //! `crate::`, `super::` or another module, and an enum defined in another file or inside a
 //! function, still count as the API struct's; so does any literal inside a macro body.
+//!
+//! A variant of an API enum builds no API struct either (`DatapackValue::Text(id)` is no
+//! `Text`), in a file the variant rule above could judge or that imports the enum by name from the
+//! API, where the API gives the enum's name to nothing but enums with that variant and the mod
+//! binds it to nothing else. A longer path counts only from the API's root
+//! (`mod_api::DatapackValue::Text`): under any other module the enum may be another.
 //!
 //! The parser does not expand macros, so what it cannot see is counted as doubt, never as
 //! fitting, because a refusal is safe and a wrong "fits" is not:
@@ -241,6 +250,12 @@ fn punct(tokens: &Tokens<'_>, at: usize, byte: u8) -> bool {
         .is_some_and(|(t, _)| *t == Token::Punct(byte))
 }
 
+/// Whether the name at `at` follows a single `.`, as a method or a field does: after `..` it is the
+/// end of a range or a base.
+fn after_dot(tokens: &Tokens<'_>, at: usize) -> bool {
+    at >= 1 && punct(tokens, at - 1, b'.') && !(at >= 2 && punct(tokens, at - 2, b'.'))
+}
+
 fn ident<'t>(tokens: &Tokens<'t>, at: usize) -> Option<&'t str> {
     match tokens.get(at) {
         Some((Token::Ident(name), _)) => Some(name),
@@ -433,6 +448,8 @@ struct FileFacts<'t> {
     type_aliases: Vec<(&'t str, &'t str, bool)>,
     /// Structs, enums, unions and variants written in macro bodies.
     macro_types: BTreeSet<&'t str>,
+    /// Modules written in macro bodies, `$` for one named by a metavariable.
+    macro_modules: BTreeSet<&'t str>,
     /// Some `use` holds a macro metavariable (`use mod_api::$m;`): what it binds is unknown.
     use_metavariable: bool,
     /// Every macro call anywhere in the file, function bodies and macro bodies included: the
@@ -558,7 +575,7 @@ fn file_facts<'t>(file: &str, text: &'t str) -> Result<FileFacts<'t>, ScanError>
     let path_starts = path_starts(&tokens);
     let (closers, rests, enclosing) = brackets(&tokens);
     let impls = impl_order(&syntax);
-    let (chains, macro_types, mut type_aliases) =
+    let (chains, macro_types, macro_modules, mut type_aliases) =
         macro_bodies(&tokens, &in_macro, &in_use, &path_starts);
     type_aliases.splice(0..0, syntax.type_aliases.iter().copied());
     let (macro_calls, attributes, macro_rules) = calls(&tokens, &path_starts, &closers);
@@ -605,6 +622,7 @@ fn file_facts<'t>(file: &str, text: &'t str) -> Result<FileFacts<'t>, ScanError>
         chains,
         type_aliases,
         macro_types,
+        macro_modules,
         use_metavariable,
         macro_calls,
         attributes,
@@ -704,7 +722,7 @@ fn impl_order(syntax: &Syntax<'_>) -> Vec<(usize, Option<usize>)> {
 }
 
 /// What macro bodies write, which the parser leaves as tokens: paths, the structs, enums and
-/// unions they define, and `type` aliases.
+/// unions they define, their modules, and `type` aliases.
 fn macro_bodies<'t>(
     tokens: &Tokens<'t>,
     in_macro: &[bool],
@@ -712,6 +730,7 @@ fn macro_bodies<'t>(
     path_starts: &[usize],
 ) -> (
     Vec<Vec<&'t str>>,
+    BTreeSet<&'t str>,
     BTreeSet<&'t str>,
     Vec<(&'t str, &'t str, bool)>,
 ) {
@@ -735,6 +754,7 @@ fn macro_bodies<'t>(
     let mut chains = Vec::new();
     let mut type_aliases = Vec::new();
     let mut macro_types = BTreeSet::new();
+    let mut macro_modules = BTreeSet::new();
     for at in (0..tokens.len()).filter(|at| in_macro[*at]) {
         match tokens[at].0 {
             Token::Ident("type") => {
@@ -768,6 +788,9 @@ fn macro_bodies<'t>(
                     macro_types.insert(name);
                 }
             }
+            Token::Ident("mod") => {
+                macro_modules.insert(ident(tokens, at + 1).unwrap_or("$"));
+            }
             Token::Ident(first)
                 if !in_use[at]
                     && punct(tokens, at + 1, b':')
@@ -789,7 +812,7 @@ fn macro_bodies<'t>(
             _ => {}
         }
     }
-    (chains, macro_types, type_aliases)
+    (chains, macro_types, macro_modules, type_aliases)
 }
 
 /// Every macro call (its path, or `["$"]` for one named by a metavariable), every attribute's
@@ -926,8 +949,26 @@ fn mod_facts<'t>(files: &[FileFacts<'t>], api_prefixes: &BTreeSet<String>) -> Mo
             let api = facts.roots.contains(first);
             if *name == "*" {
                 // A glob of one of the mod's own modules is like `crate::module::*`: what that
-                // module binds is read in its own file.
+                // module binds is read in its own file. One of the file's own enum brings variants,
+                // never a macro; nothing else may have its name, a crate (`use ::Dir::*;`) included.
+                let own_enum = path.len() == 2
+                    && file.syntax.top_enums.iter().any(|(e, _)| *e == first)
+                    && !file.syntax.inline_modules
+                    && !file.imports.iter().any(|(_, local)| *local == first)
+                    && !(1..file.tokens.len()).any(|at| {
+                        file.in_use[at]
+                            && ident(&file.tokens, at) == Some(first)
+                            && punct(&file.tokens, at - 1, b':')
+                    })
+                    && file
+                        .syntax
+                        .bound
+                        .iter()
+                        .filter(|name| **name == first)
+                        .count()
+                        == 1;
                 facts.rebound_all |= !api
+                    && !own_enum
                     && !matches!(first, "crate" | "self" | "super")
                     && !facts.modules.contains(first);
                 continue;
@@ -1441,6 +1482,10 @@ struct Resolver<'a, 's, 't> {
     /// Per file: whether a variant of its own enum may be told from an API struct
     /// ([`Self::own_enum_in`]).
     variant_files: Vec<bool>,
+    /// Some file writes a non-ASCII identifier, which may be an ASCII name once normalised.
+    non_ascii: bool,
+    /// Top-level enum variants with one definition in the mod, for imports from another source.
+    own_enum_variants: BTreeMap<(&'t str, &'t str), usize>,
     /// Per file: the `type` aliases of an API item, which define no type of the mod's own.
     api_aliases: Vec<BTreeSet<&'t str>>,
     /// The API modules some file imports with a glob, `mod_api::` left out.
@@ -1480,6 +1525,11 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
                     && !file.imports.iter().any(|(_, local)| *local == "*")
             })
             .collect();
+        let non_ascii = files.iter().any(|file| {
+            file.tokens
+                .iter()
+                .any(|(token, _)| matches!(token, Token::Ident(name) if !name.is_ascii()))
+        });
         // Anything that may bring a name into a file from outside it or that the scan cannot
         // compare turns the variant exemption off for the whole mod: a macro the mod defines
         // (a `macro_rules!` reaches every file declared after it), `#[macro_use]`, a binding
@@ -1488,16 +1538,13 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
         let known = |name: &str| STD_MACROS.contains(&name) || trusted.api_macros.contains(name);
         let crate_name = |name: &str| matches!(name, "std" | "core" | "alloc");
         let variants_off = module.rebound_all
+            || non_ascii
             || files.iter().any(|file| {
                 !file.macro_rules.is_empty()
                     || (0..file.tokens.len()).any(|at| {
                         ident(&file.tokens, at) == Some("macro")
                             && ident(&file.tokens, at + 1).is_some()
                     })
-                    || file
-                        .tokens
-                        .iter()
-                        .any(|(token, _)| matches!(token, Token::Ident(name) if !name.is_ascii()))
                     || file
                         .imports
                         .iter()
@@ -1530,10 +1577,20 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
             certain,
             opaque,
             variant_files,
+            non_ascii,
+            own_enum_variants: BTreeMap::new(),
             api_aliases: Vec::new(),
             mod_globs,
             memo: BTreeMap::new(),
         };
+        for file in files {
+            for &(owner, variant) in &file.syntax.top_enums {
+                *resolver
+                    .own_enum_variants
+                    .entry((owner, variant))
+                    .or_default() += 1;
+            }
+        }
         resolver.api_aliases = files
             .iter()
             .map(|file| {
@@ -1607,7 +1664,101 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
             [owner, variant] | ["self", owner, variant] => (*owner, *variant),
             _ => return false,
         };
-        !rooted && self.own_enum_in(index, owner, variant)
+        !rooted
+            && (self.own_enum_in(index, owner, variant)
+                || self.imported_own_enum_in(index, owner, variant))
+    }
+
+    /// Whether a path names a uniquely defined top-level enum imported from the mod's own crate.
+    /// This covers a common cross-file variant without pretending to resolve arbitrary module
+    /// paths. Ambiguous definitions and imports remain API uses for safety.
+    fn imported_own_enum_in(&self, index: usize, owner: &'t str, variant: &'t str) -> bool {
+        let file = &self.files[index];
+        self.variant_files[index]
+            && self.own_enum_variants.get(&(owner, variant)) == Some(&1)
+            && !file.syntax.bound.contains(&owner)
+            && !file.macro_types.contains(owner)
+            && !file
+                .type_aliases
+                .iter()
+                .any(|(alias, _, _)| *alias == owner)
+            && api_names_of(owner, self.module, &self.index.by_name).is_empty()
+            && matches!(
+                file.imports
+                    .iter()
+                    .filter(|(path, local)| {
+                        *local == owner
+                            && matches!(path.first().copied(), Some("crate" | "self" | "super"))
+                            && path.last() == Some(&owner)
+                    })
+                    .count(),
+                1
+            )
+    }
+
+    /// Whether `path`, written in file `index`, is a variant of an API enum
+    /// (`DatapackValue::Text(…)`), which builds no API struct of the variant's name: every API
+    /// item of the owner's name is an enum with that variant, and nothing in the mod gives the
+    /// name to anything else. Named through a module, only the API's root leads to the API's.
+    fn api_variant(&self, index: usize, path: &[&'t str], rooted: bool) -> bool {
+        let [modules @ .., owner, variant] = path else {
+            return false;
+        };
+        let from_api = match modules.first() {
+            None => !rooted,
+            Some(root) => {
+                !self.module.modules.contains(root)
+                    && match rooted {
+                        true => *root == "mod_api",
+                        false => self.module.roots.contains(root),
+                    }
+            }
+        };
+        if !from_api || self.non_ascii {
+            return false;
+        }
+        let Some(ids) = self.index.by_name.get(owner) else {
+            return false;
+        };
+        // Through a module, the whole path must be one the API gives the enum: another module may
+        // hold a type of its name.
+        let paths = api_paths_of(&path[..path.len() - 1], self.module);
+        let named = |path: &Vec<&str>| {
+            let path = path.join("::");
+            ids.iter().any(|id| {
+                id.split_once(':').is_some_and(|(_, own)| own == path)
+                    || (self.index.public_paths.get(id)).is_some_and(|p| p.contains(&path))
+            })
+        };
+        if !modules.is_empty() && (paths.is_empty() || !paths.iter().all(named)) {
+            return false;
+        }
+        // A file's own `use mod_api::…::Owner;` settles the name where macros or globs may bind
+        // others.
+        let imported = path.len() == 2
+            && !self.opaque[index]
+            && self.files[index].imports.iter().any(|(from, local)| {
+                local == owner && from.last() == Some(owner) && self.module.roots.contains(from[0])
+            });
+        (self.variant_files[index] || imported)
+            && !ids.is_empty()
+            && ids.iter().all(|id| {
+                self.index.types.get(id).is_some_and(|t| {
+                    t.contract.kind == TypeKind::Enum
+                        && t.variants
+                            .iter()
+                            .any(|v| v.id.rsplit('.').next() == Some(*variant))
+                })
+            })
+            && !self.module.aliases.contains_key(owner)
+            && !self.module.rebound.contains(owner)
+            && self.files.iter().all(|file| {
+                !file.syntax.bound.contains(owner)
+                    && !file.macro_types.contains(owner)
+                    && !file.macro_modules.contains(owner)
+                    && !file.macro_modules.contains("$")
+                    && !file.type_aliases.iter().any(|(alias, _, _)| alias == owner)
+            })
     }
 
     /// Whether an unqualified `name` in file `index` is a variant of that file's own enum that
@@ -1808,7 +1959,12 @@ impl<'s, 't> Walk<'_, '_, 's, 't> {
                 qualifier.is_some_and(|q| api.owners.get(id).is_some_and(|o| leaf(o) == q))
             };
             let members = resolved.ids.iter().any(member);
+            // A mod implements a hook with a function of its name, never through a value.
+            let not_a_hook = after_dot(tokens, at) && !file.in_macro[at] && !resolver.opaque[index];
             for &id in resolved.ids.iter().filter(|id| !members || member(id)) {
+                if not_a_hook && id.starts_with("hook:") && !api.owners.contains_key(id) {
+                    continue;
+                }
                 found.name(id, place);
                 if !api.struct_like(id) || own {
                     continue;
@@ -1866,7 +2022,7 @@ impl<'s, 't> Walk<'_, '_, 's, 't> {
                     [name] if !build.rooted => resolver.imported_variant(index, name),
                     path => resolver.own_variant(index, path, build.rooted),
                 };
-            if variant {
+            if variant || resolver.api_variant(index, &build.path, build.rooted) {
                 continue;
             }
             resolver.lookup(name);
@@ -2615,6 +2771,16 @@ pub fn fits_with_game<'a>(
     target: &Surface,
     game: &BTreeMap<String, String>,
 ) -> Fit {
+    fits_batch([entries], target, game).pop().unwrap()
+}
+
+/// Compare independent packages against one index. Keep routing and diagnostics local to
+/// each package so references into one untrusted table never outlive that table.
+pub fn fits_batch<'a>(
+    tables: impl IntoIterator<Item = impl IntoIterator<Item = &'a Entry>>,
+    target: &Surface,
+    game: &BTreeMap<String, String>,
+) -> Vec<Fit> {
     let hashes: BTreeMap<&str, &str> = target.entries().collect();
     let types: BTreeMap<&str, &Type> = target.types.iter().map(|t| (t.id.as_str(), t)).collect();
     let versions: BTreeMap<&str, u64> = target
@@ -2638,97 +2804,101 @@ pub fn fits_with_game<'a>(
     // What each trait a member is reached from leads to in the target, along references built
     // once: a table's `reached_from` strings are many and its own, the surface's size is not.
     let refs = target.refs(true);
-    let mut leads: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    let mut misfits = Vec::new();
-    for entry in entries {
-        let id = entry.id.as_str();
-        let mut misfit = |change| {
-            misfits.push(Misfit {
-                id: entry.id.clone(),
-                change,
-            })
-        };
-        if is_game_code_id(id) {
-            match game.get(id) {
-                None => misfit(Change::Removed),
-                Some(hash) if hash != &entry.hash => misfit(Change::Changed),
-                Some(_) => {}
+    let mut results = Vec::new();
+    for entries in tables {
+        let mut leads: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        let mut misfits = Vec::new();
+        for entry in entries {
+            let id = entry.id.as_str();
+            let mut misfit = |change| {
+                misfits.push(Misfit {
+                    id: entry.id.clone(),
+                    change,
+                })
+            };
+            if is_game_code_id(id) {
+                match game.get(id) {
+                    None => misfit(Change::Removed),
+                    Some(hash) if hash != &entry.hash => misfit(Change::Changed),
+                    Some(_) => {}
+                }
+                continue;
             }
-            continue;
-        }
-        let Some(hash) = hashes.get(id) else {
-            misfit(Change::Removed);
-            continue;
-        };
-        if *hash != entry.hash {
-            misfit(Change::Changed);
-        }
-        for path in &entry.paths {
-            if !public_paths
-                .get(id)
-                .is_some_and(|paths| paths.contains(path))
-            {
-                misfit(Change::Path(path.clone()));
+            let Some(hash) = hashes.get(id) else {
+                misfit(Change::Removed);
+                continue;
+            };
+            if *hash != entry.hash {
+                misfit(Change::Changed);
             }
-        }
-        if let Some(record) = types.get(id) {
-            for name in &entry.impls {
-                if !record.impls.contains(name) {
-                    misfit(Change::LostImpl(name.clone()));
+            for path in &entry.paths {
+                if !public_paths
+                    .get(id)
+                    .is_some_and(|paths| paths.contains(path))
+                {
+                    misfit(Change::Path(path.clone()));
                 }
             }
-            if matches!(entry.built, Some(Built::Full | Built::Base))
-                && !record.contract.constructible
-            {
-                misfit(Change::NotBuildable {
-                    at: entry.built_at.clone().unwrap_or_default(),
-                });
-            }
-            if entry.built == Some(Built::Full) && entry.fields_hash != record.fields_hash {
-                let gained = record
-                    .fields
-                    .iter()
-                    .map(|f| leaf(&f.id).to_owned())
-                    .filter(|name| !entry.fields.contains(name))
-                    .collect();
-                misfit(Change::Fields {
-                    gained,
-                    at: entry.built_at.clone().unwrap_or_default(),
-                });
-            }
-        }
-        if let Some(owner) = owner(id, &hashes) {
-            for from in &entry.reached_from {
-                // A trait the target lacks leads nowhere but to itself.
-                let leads_there = if hashes.contains_key(from.as_str()) {
-                    leads
-                        .entry(from.as_str())
-                        .or_insert_with(|| crate::walk_refs(&refs, [from.as_str()]))
-                        .contains(&owner)
-                } else {
-                    *from == owner
-                };
-                if !leads_there {
-                    misfit(Change::Route {
-                        from: from.clone(),
-                        owner: owner.clone(),
+            if let Some(record) = types.get(id) {
+                for name in &entry.impls {
+                    if !record.impls.contains(name) {
+                        misfit(Change::LostImpl(name.clone()));
+                    }
+                }
+                if matches!(entry.built, Some(Built::Full | Built::Base))
+                    && !record.contract.constructible
+                {
+                    misfit(Change::NotBuildable {
+                        at: entry.built_at.clone().unwrap_or_default(),
+                    });
+                }
+                if entry.built == Some(Built::Full) && entry.fields_hash != record.fields_hash {
+                    let gained = record
+                        .fields
+                        .iter()
+                        .map(|f| leaf(&f.id).to_owned())
+                        .filter(|name| !entry.fields.contains(name))
+                        .collect();
+                    misfit(Change::Fields {
+                        gained,
+                        at: entry.built_at.clone().unwrap_or_default(),
                     });
                 }
             }
+            if let Some(owner) = owner(id, &hashes) {
+                for from in &entry.reached_from {
+                    // A trait the target lacks leads nowhere but to itself.
+                    let leads_there = if hashes.contains_key(from.as_str()) {
+                        leads
+                            .entry(from.as_str())
+                            .or_insert_with(|| crate::walk_refs(&refs, [from.as_str()]))
+                            .contains(&owner)
+                    } else {
+                        *from == owner
+                    };
+                    if !leads_there {
+                        misfit(Change::Route {
+                            from: from.clone(),
+                            owner: owner.clone(),
+                        });
+                    }
+                }
+            }
+            if let (Some(named), Some(now)) = (entry.version, versions.get(id))
+                && named != *now
+            {
+                misfit(Change::Version { named, now: *now });
+            }
         }
-        if let (Some(named), Some(now)) = (entry.version, versions.get(id))
-            && named != *now
-        {
-            misfit(Change::Version { named, now: *now });
-        }
+        misfits.sort();
+        misfits.dedup();
+        results.push(if misfits.is_empty() {
+            Fit::Fits
+        } else {
+            Fit::DoesNotFit(misfits)
+        });
     }
-    misfits.sort();
-    misfits.dedup();
-    if misfits.is_empty() {
-        Fit::Fits
-    } else {
-        Fit::DoesNotFit(misfits)
-    }
+    results
 }
 
 /// The schema [`UsesTable`] writes and reads.

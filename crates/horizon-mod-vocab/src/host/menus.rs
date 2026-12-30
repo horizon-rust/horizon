@@ -1,5 +1,4 @@
 //! Host method declarations; access defaults and game forwarders are generated.
-#![allow(unused_variables)]
 use crate::*;
 /// The server host's methods of the `menus` area, implemented by the game and reached through [`ServerHost`].
 #[horizon_mod_api_macros::host_area]
@@ -15,8 +14,12 @@ pub trait MenusServerHost {
     /// `MenuReplace::InPlace` changes the title and rows without the client
     /// centring the mouse again. Packets for the old window are ignored. The
     /// items of an open menu change through its slots (`menu`), not by
-    /// opening it again.
+    /// opening it again. An icon's count may be up to 9999. Above the item's
+    /// stack limit it is only the number drawn over the slot: the menu holds a
+    /// stack at the limit, so `menu` reads and transactions see no more than
+    /// that. The item, its components and its damage face the ordinary checks.
     #[access(WorldOnly)]
+    #[display_counts]
     fn open_menu(
         &mut self,
         uuid: u128,
@@ -31,6 +34,7 @@ pub trait MenusServerHost {
     /// empty ones and cut at five; everything else, the window id, `replace`, the clicks that go
     /// to `menu_clicked` and the writes through `menu`, is as for `open_menu`.
     #[access(WorldOnly)]
+    #[display_counts]
     fn open_hopper_menu(
         &mut self,
         uuid: u128,
@@ -43,6 +47,7 @@ pub trait MenusServerHost {
     /// square), which Paper's `InventoryType.DISPENSER` and `DROPPER` open. `items` are by slot,
     /// padded with empty ones and cut at nine; everything else is as for `open_menu`.
     #[access(WorldOnly)]
+    #[display_counts]
     fn open_dispenser_menu(
         &mut self,
         uuid: u128,
@@ -60,6 +65,15 @@ pub trait MenusServerHost {
     #[access(WorldOnly)]
     fn menu(&self, uuid: u128, window: i32) -> Option<MenuRef>;
     /// Side: server.
+    /// Read the final slots of the native menu this `menu_closed` callback names.
+    /// Use its `uuid` and `window` even if the player has already left. Outside that
+    /// callback or for another pair the result is `None`. Only the menu's own slots
+    /// are included, in order, with `None` for empty ones. The player's inventory,
+    /// cursor and counts drawn over icons are excluded. This is a read-only snapshot.
+    /// Reading it again never moves a stack or looks up a replacement menu.
+    #[access(WorldOnly)]
+    fn closed_menu_contents(&self, uuid: u128, window: i32) -> Option<Vec<Option<ItemStack>>>;
+    /// Side: server.
     /// Closes the player's native menu (a `menu_closed` follows).
     #[access(WorldOnly)]
     fn close_menu(&mut self, uuid: u128);
@@ -73,8 +87,10 @@ pub trait MenusServerHost {
     /// list rebuilt. Each refusal sends nothing and changes nothing, and is named by
     /// `MenuItemsRefusal`: `Client`, `NoPlayer` (no placed player of that UUID), `NotOpen`
     /// (`window` is not their open `open_menu` menu) and `Stack` (a stack the game's item
-    /// conversion refuses).
+    /// conversion refuses). A count above the item's limit is drawn and not held, as for
+    /// `open_menu`.
     #[access(WorldOnly)]
+    #[display_counts]
     fn menu_set_items(
         &mut self,
         uuid: u128,
@@ -292,6 +308,17 @@ pub trait MenusClientBackendMut {
     /// can still be kept by a `screen_opening` `Cancel`.
     #[access(WorldOnly)]
     fn menu_close(&mut self, menu: MenuRef) -> bool;
+    /// Side: client.
+    /// Middle-click slot `slot` of the local player's live menu, in every game mode but spectator,
+    /// as a screen that sends the click does: a `ContainerClick` of the clone type with button 2.
+    /// Vanilla's own screens send it in creative only, but server menus read it as a third button.
+    /// [`MenuClick::Clone`] stays creative-only. The client predicts what vanilla's menu would do:
+    /// in creative with nothing carried, a full stack of the slot's item is carried; otherwise no
+    /// stack changes. `slot` is in the menu order of `MenuRef::slot`. The server's corrections win.
+    /// Sends nothing when it refuses.
+    #[access(WorldOnly)]
+    fn menu_middle_click(&mut self, menu: MenuRef, slot: usize)
+    -> Result<(), MenuMiddleClickError>;
     /// Side: client.
     /// Press button `button` of the local player's open menu as a click on
     /// one of its buttons does (`MultiPlayerGameMode.handleInventoryButtonClick`,

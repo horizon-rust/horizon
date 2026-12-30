@@ -5,6 +5,28 @@ Series) and Nintendo Switch Pro controllers, and on the Steam Deck with its
 built-in controls. Keyboard and mouse keep working exactly as before: with no
 controller connected, or with controllers turned off, nothing changes.
 
+For a Steam Input layout that sends gyro or trackpad aiming as mouse movement,
+turn on **Mixed Input** under **Controller → General**. You can then hold a
+stick or button while using the mouse or keyboard in play. This is off by
+default. Menus still have one pointer. In inventories the mouse and pad can take turns pointing at slots.
+
+### Optional trackpad shortcuts
+
+For a second trackpad, turn on **Controller → General → Trackpad Shortcuts**.
+In Steam Input, choose Directional Swipe on that pad and assign these keys.
+The other pad can still act as a mouse.
+
+| Gesture | Key | In play | In the recipe book |
+| --- | --- | --- | --- |
+| Swipe left or right | Home or End | Previous or next hotbar slot | Previous or next category |
+| Swipe up or down | Page Up or Page Down | — | Previous or next page |
+| Click | Insert | — | Open or close the book |
+
+This setting starts off. It reserves those keys, including presses on a real
+keyboard, during play and on screens with a recipe book. It leaves the recipe
+search field its editing keys. Disable it if those keys have other bindings.
+The game does not read or change your Steam Input layout.
+
 ## What vanilla has
 
 Nothing. Minecraft Java 26.3 never calls GLFW's gamepad or joystick API, has
@@ -65,6 +87,15 @@ The read is main-thread-only, which the game's poll already is.
   server thread) the stick moves as those keys do, in 8 directions at full
   speed, as the server only hears the keys: an anticheat predicting from them
   pulls back a player moving at the stick's own angle and speed.
+- With **Mixed Input**, mouse and keyboard input can accompany a pad. Clicking or moving the mouse in
+  play leaves both sticks and held pad actions live. When a pad and mouse hold
+  the same attack or use action, the first press starts it and the last release
+  ends it. With Toggle Attack or Toggle Use, the pair toggles only once.
+- Walking and looking share the sticks with inventory pointing and scrolling.
+  An unchanged tilt never crosses that boundary. Each stick can resume on
+  release or on a change of direction of at least a quarter turn. With a
+  very small deadzone, a fresh push after easing nearly to center also counts.
+  Losing focus or finishing a radial selection still requires a release.
 - The pad last touched is the active one. Several pads are not merged.
 - `horizon-ctl pad ...` injects a virtual pad (buttons, sticks, triggers) into
   a running game, for tests without hardware.
@@ -93,9 +124,11 @@ The read is main-thread-only, which the game's poll already is.
   and "Xbox One and DualShock 4 output" below). The log says `Controller
   output off` when the reader starts. Gilrs' force feedback is not part of
   it: vibration still plays through the system's driver, and the Vibration
-  option turns that off. It is for a pad whose input stops after a press or
-  two: with the switch set and Vibration off the game only reads the pad, so
-  a pad that then keeps working was stopped by the game's writes, and one
+  option turns that off. A pad gilrs can't vibrate (Steam Input's on Linux,
+  "Rumble" below) doesn't vibrate with the switch set. It is for a pad whose
+  input stops after a press or two: with the switch set and Vibration off the
+  game only reads the pad, so a pad that then keeps working was stopped by
+  the game's writes, and one
   that still stops was not.
 
 ## Default mapping
@@ -541,7 +574,8 @@ Approximations:
 
 ### Pointer
 
-- Left stick moves the crosshair with acceleration. Let go and it glides
+- Left stick moves the crosshair with acceleration. With **Mixed Input**, after the mouse moves,
+  the stick continues from the mouse position. Let go and it glides
   onto the nearest slot or control; a short flick toward a neighbouring slot
   lands on that slot rather than back where it started. The rules and their
   numbers live in one place (`horizon_client_input::snap`).
@@ -556,15 +590,25 @@ Approximations:
   keyboard), the first of those presses only lands the crosshair, as the D-pad's
   first step does: nothing is picked up, moved or thrown from a slot the
   crosshair wasn't shown on.
-- LB / RB switch tabs (creative, Statistics, Advancements); with the recipe book
+- **Mixed Input** (optional). Move the mouse or a trackpad acting as a mouse onto
+  a slot in a Survival inventory or container. LT quick moves the stack as Shift-click does.
+  LB swaps the slot with the selected hotbar slot, like its number key. Both require an
+  empty hand. RB right clicks once to take half a stack or place one item. The mouse
+  keeps the pointer. A trigger bound to left click still picks up, places and drags stacks.
+  These shortcuts also work with the recipe book closed. They do not apply to Creative
+  or a mod's own screen. Move the left stick or press the D-pad to use the crosshair again.
+- Away from mouse-pointed slots, LB / RB switch tabs (creative, Statistics, Advancements). With the recipe book
   open they turn its pages, stopping at the ends, and LT / RT change its
   category. Right stick scrolls.
 - Sliders: hold A on the slider and move the stick, or nudge with the D-pad.
-- **The recipe book's categories**: RT changes to the next category as it goes down. LT changes to the previous one
-  as it goes down on a furnace's, smoker's or blast furnace's book; on the crafting book (the inventory's and the
-  crafting table's), where LT + A crafts, it changes it as it's let go instead, however long it was held, unless A
-  was pressed meanwhile. A pad that goes away with LT held (unplugged, or another pad taking over) changes nothing.
-  Nor does one that goes away mid-drag: the stack stays in the hand.
+- With **Mixed Input** in an inventory, a left click without mouse motion uses the visible controller crosshair. This lets a trigger
+  mapped to left click pick up the stack you pointed at with the stick. Moving the mouse takes the pointer back.
+- **Recipe categories**. By default RT advances on press. With **Mixed Input** and the crosshair on screen, RT changes to the next category on release
+  unless the pull also clicked. While the mouse has the pointer, RT leaves the category alone. Move the left
+  stick or press the D-pad to bring back the crosshair and use RT again.
+  LT changes to the previous category as it goes down on a furnace's, smoker's or blast furnace's book.
+  In the inventory or at a crafting table, LT changes category on release unless A was pressed to craft.
+  Disconnecting or switching controllers cancels pending category changes and leaves a dragged stack in the hand.
 - **Direct crafting**: LT + A on a recipe crafts it once into the inventory.
   With both still held past the repeat delay it keeps crafting until either is
   let go, the items run out or the inventory is full. It's the recipe book's
@@ -868,9 +912,17 @@ its level still spins at well over half its speed and is felt near full force
 (a slider at 50% played like 100%), so halfway on the slider is a quarter of
 the level and is felt as a quarter. 1 is the full pulse, 0 silences it.
 The split's tick only plays when the pad's own cursor made the click: the
-mouse never buzzes. Other pads go through gilrs force feedback: Linux (evdev
-force feedback, including Steam Input's virtual pad) and Windows support it;
-macOS gilrs has no force feedback, so it is silently skipped there.
+mouse never buzzes. Other pads go through gilrs force feedback, which Linux
+(evdev) and Windows support and macOS doesn't. On Linux gilrs only takes a pad
+that also lists the periodic effects and a gain, as every kernel driver's does.
+Steam Input's virtual pad (28de:11ff) lists `FF_RUMBLE` alone, so
+`horizon-dualsense`'s `evdev` writes such a pad's effect to its event device
+itself, and the stop at its end, since Steam
+[ignores the effect's length](https://github.com/ValveSoftware/steam-for-linux/issues/13997).
+A newer vibration replaces the one playing. Turning vibration off, playing on
+with another pad and quitting stop it at once.
+A pad's first vibration logs `Controller vibration:` with the way it takes or
+why there is none; a write that fails is logged once.
 
 ## DualSense output
 
@@ -925,7 +977,10 @@ shared, so gilrs keeps reading the same pad), the HID API on Windows.
   until gilrs sees a controller come or go; one that worked longer is looked
   for at once (`retry.rs`, #21990). The Xbox writer follows the same rule.
 - **Off-safe.** Quitting (and the thread ending any other way) frees the
-  triggers and stops the motors before the pad is closed. Another game on the
+  triggers and stops the motors before the pad is closed. The game doesn't
+  wait for that, as a write to the pad can hang: the thread releases the pad
+  and ends by itself, and the next one writes nothing before then. Only
+  quitting waits, 200 ms at most. Another game on the
   same pad is left alone: nothing is written while this window is unfocused.
 - **Fallback.** If the pad can't be opened (Linux without access to its
   hidraw node), vibration silently stays with gilrs, as before.
@@ -1027,7 +1082,10 @@ Over HID they drive the motors' emulation (the compatible-vibration bytes).
 Measured on the pad, that emulation has inertia: after a full-strength step it
 takes about half a second to settle, so short shapes blur. The Xbox output
 (below) starts a broken block in the handles, then adds the triggers after
-150 ms without stopping the handles; a hit gives the grips 220 ms. Its shaped fade had dropped the
+150 ms without stopping the handles. A hit starts all enabled motors at once.
+For a network player, the pad reacts to the player's own damage event with
+the hurt sound, using a short hit since the event has no amount. A health
+drop without that event still uses the amount lost. The shaped fade had dropped the
 handle motors below what they answer, while starting all four together let the
 immediate trigger motors mask the slower handles. A split remains one step on
 either path.
@@ -1260,7 +1318,8 @@ ids.
   both (the handles carry it too), and the radial menu's ticks neither. The
   broken block's tick keeps the grips at 70%/65% for 250 ms and adds the
   triggers at 45% after the first 150 ms, so the grips have time to spin up
-  before the faster trigger motors enter. A hit gives its grips a 220 ms lead
+  before the faster trigger motors enter. With the grips muted, the triggers
+  start immediately instead. A hit has no lead
   (both handles 100%, the triggers 65%, 350–600 ms). Turning Impulse Triggers
   off uses the controller driver's native grip-only force feedback instead of a
   four-channel Windows state with two zero trigger channels; three tested Xbox
@@ -1273,11 +1332,20 @@ ids.
   the split's.
 - **Handles and triggers.** Windows lists an Xbox pad twice, the WGI gamepad
   with force feedback and a raw HID entry without one; when the pad in use is
-  the second, falling back to gilrs' rumble goes to its gamepad twin. That
-  fallback only runs while the pad's own output isn't open.
+  the second, grip fallback goes to its gamepad twin. With direct output
+  enabled, native grip feedback uses an on-demand WGI writer. The gilrs
+  mixer would send zeroes every 50 ms even when idle, interrupting direct
+  reports. With `HORIZON_CONTROLLER_OUTPUT=0`, gilrs remains the only writer.
 - **Thread.** A report can block for milliseconds, so a thread of its own owns
   the pad, as the DualSense's does: the game hands it the vibration's steps, it
   writes the motors and ends them, and it looks for the pad again when it goes.
+  Letting go of an Xbox pad doesn't wait for its thread: a Windows call can hang.
+  The thread stops the motors and ends by itself, and until then nothing else
+  writes to that model of pad. Quitting waits 200 ms at most.
+- **Two identical pads on Windows.** Gilrs doesn't say which Windows device a
+  pad is, so the outputs count it among the pads with its ids. After one of the
+  two reconnects, Windows may list them the other way round and their vibration
+  can swap until the game restarts.
 - **Failures.** A failed write drops the handle and the thread scans again
   after the usual second: a pad that refuses every report is not opened and
   dropped thousands of times a second, which is what a report ID its Bluetooth

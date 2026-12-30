@@ -2,6 +2,11 @@
 //! slot positions and hit tests, highlights, and the crafting result slot.
 use super::*;
 
+/// The viewport slot geometry is measured in while there is no renderer (`--headless`).
+/// Any size gives the same slot ids; 854x480 is the game's small test window, wide enough
+/// for the recipe book to stay beside the menu rather than cover it.
+const SLOT_VIEWPORT: [u32; 2] = [854, 480];
+
 #[cfg(test)]
 thread_local! { pub(in crate::game) static SLOT_POSITIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 
@@ -39,11 +44,9 @@ impl Game<'_> {
     }
     /// `extractSlot` of slot `slot` holding `stack` at (x, y): during a quick
     /// craft drag a dragged slot shows what it would hold over a white
-    /// highlight (its count yellow when the slot caps it), and hides while
-    /// it is the drag's only slot. The mod screen's empty-slot icon shows
-    /// only when nothing displays in the slot and the slot itself is empty:
-    /// a preview of zero items still shows it, a filled slot hidden by the
-    /// drag does not.
+    /// highlight (its count yellow when the slot caps it). The mod screen's
+    /// empty-slot icon shows only when nothing displays in the slot and the
+    /// slot itself is empty: a preview of zero items still shows it.
     pub(super) fn draw_slot_item(
         &self,
         batch: &mut HudBatch,
@@ -55,8 +58,8 @@ impl Game<'_> {
     ) {
         let carried;
         let (shown, capped) = match drag.and_then(|d| d.slots.get(&slot)) {
-            Some(None | Some((0, _))) => (None, false),
-            Some(Some((count, capped))) => {
+            Some((0, _)) => (None, false),
+            Some((count, capped)) => {
                 batch.fill(&self.gui.atlas, x, y, 16.0, 16.0, rgba(255, 255, 255, 128));
                 carried = self
                     .carried
@@ -82,7 +85,7 @@ impl Game<'_> {
         let Some(mut stack) = self.carried.clone() else {
             return;
         };
-        if let Some(left) = self.drag_view().and_then(|d| d.left) {
+        if let Some(DragView { left, .. }) = self.drag_view() {
             if left == 0 {
                 return;
             }
@@ -92,27 +95,19 @@ impl Game<'_> {
         self.draw_item_icon(batch, &stack, x, y, -1, true);
         self.draw_item_decorations(batch, &stack, x, y, None);
     }
-    /// The quick craft drag in progress, as the menu engine previews it.
+    /// The quick craft drag in progress, as the menu engine previews it. A drag over a single slot
+    /// shows nothing (`updateQuickCrafting`).
     pub(super) fn drag_view(&mut self) -> Option<DragView> {
         let (ty, slots) = self.inv_drag.clone()?;
         let mut view = None;
         self.menu_session(|menu, env, to_menu| {
             let menu_slots: Option<Vec<usize>> = slots.iter().map(|&g| to_menu(g)).collect();
-            let shown = match menu.quick_craft_preview(env, ty, &menu_slots?) {
-                Some((shown, left)) => {
-                    let slots = slots.iter().copied().zip(shown).collect();
-                    DragView {
-                        slots,
-                        left: Some(left),
-                    }
-                }
-                // A single dragged slot is hidden.
-                None => DragView {
-                    slots: slots.iter().map(|&g| (g, None)).collect(),
-                    left: None,
-                },
-            };
-            view = Some(shown);
+            let (shown, left) = menu.quick_craft_preview(env, ty, &menu_slots?)?;
+            let shown = slots.iter().zip(shown);
+            view = Some(DragView {
+                slots: shown.filter_map(|(&g, s)| Some((g, s?))).collect(),
+                left,
+            });
             Some(false)
         });
         view
@@ -172,14 +167,25 @@ impl Game<'_> {
         };
         // Client-only: a mod may replace or hide the bar vanilla just chose.
         self.native_item_bar(stack, &mut bar);
+        // Client-only: a mod may change, recolour or hide the count vanilla is about to draw.
+        let (count_text, count_color) = self.item_count_text(stack, count_text);
         let decorations = hud_overlays::ItemDecorations {
             count: stack.count,
             count_text,
+            count_color,
+            shrink_wide_count: self
+                .remote
+                .as_ref()
+                .is_none_or(|r| horizon_client::net::horizon_server_brand(&r.brand)),
             bar,
             cooldown: self.cooldowns.percent(&cooldown, partial),
         };
-        let draws = hud_overlays::item_decorations(0, 0, &decorations, &self.gui.atlas.font);
-        hud_layout::paint_translated(batch, &self.gui.atlas, &draws, [x, y]);
+        self.item_decoration_scratch.borrow_mut().paint(
+            batch,
+            &self.gui.atlas,
+            [x, y],
+            decorations,
+        );
     }
     /// The open container screen's player-inventory origin (`getXOrigin`/
     /// `getYOrigin`): the build's, or the frame's own arithmetic with no
@@ -189,6 +195,13 @@ impl Game<'_> {
             Some(layout) => layout.origin,
             None => self.inventory_origin_unbuilt(batch),
         }
+    }
+    /// The framebuffer slot clicks are measured in: the renderer's, or a fixed viewport
+    /// when there is none (`--headless`), so a click by slot id works without a frame.
+    pub(crate) fn slot_viewport(&self) -> [u32; 2] {
+        self.renderer
+            .as_ref()
+            .map_or(SLOT_VIEWPORT, |r| [r.config.width, r.config.height])
     }
     /// `inventory_origin` from the game's state alone: the container build's
     /// own arithmetic, and the fallback when no build holds this size. The
@@ -352,7 +365,25 @@ impl Game<'_> {
     /// `AbstractContainerScreen.extractSlotHighlightFront`: the 24 x 24
     /// `container/slot_highlight_back` sprite behind the slot at `x`, `y` (its
     /// 16 x 16 item box), the `_front` one over its item.
-    pub(super) fn draw_slot_highlight(&self, batch: &mut HudBatch, front: bool, x: f32, y: f32) {
+    /// `slot` is the menu and index mods are told (`slot_highlight_draw`); None for a
+    /// highlight that is no slot's.
+    pub(super) fn draw_slot_highlight(
+        &self,
+        batch: &mut HudBatch,
+        front: bool,
+        x: f32,
+        y: f32,
+        slot: Option<(&str, i32)>,
+    ) {
+        if let Some((menu, index)) = slot {
+            let (left, top) = (x as i32, y as i32);
+            let bounds = [left, top, left + 16, top + 16];
+            let mut canceled = false;
+            self.native_slot_highlight_draw(menu, index, bounds, front, batch, &mut canceled);
+            if canceled {
+                return;
+            }
+        }
         let sprite = if front {
             "gui/sprites/container/slot_highlight_front"
         } else {
@@ -368,6 +399,16 @@ impl Game<'_> {
             24.0,
             u32::MAX,
         );
+    }
+    /// The open menu's type and `slot`'s index in it, as `slot_highlight_draw` tells them.
+    pub(super) fn highlighted_slot(&self, slot: usize) -> (&str, i32) {
+        let menu = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.menu.as_ref())
+            .map_or("inventory", |entry| entry.1.as_str());
+        let index = Self::menu_slot_index(menu, slot).map_or(-1, |index| index as i32);
+        (menu, index)
     }
     /// The highlight of the slot under the cursor, for the screens whose
     /// slots all sit in `slot_at`'s grid. `Slot.isHighlightable` is false
@@ -386,7 +427,8 @@ impl Game<'_> {
             return;
         }
         let (sx, sy) = self.slot_position(slot);
-        self.draw_slot_highlight(batch, front, ox + sx, oy + sy);
+        let id = Some(self.highlighted_slot(slot));
+        self.draw_slot_highlight(batch, front, ox + sx, oy + sy, id);
     }
     pub(super) fn slot_mut(&mut self, i: usize) -> &mut Option<ItemStack> {
         if i >= mount_menu::SADDLE {
@@ -444,7 +486,7 @@ impl Game<'_> {
             // The whole id: the advancements' `recipe_crafted` criteria name
             // `minecraft:x`, and the crafting copy names the recipe bare.
             let recipe = horizon_client::crafting::qualified(recipe);
-            self.trigger_recipe_crafted(&recipe, ingredients);
+            self.trigger_recipe_crafted("minecraft:recipe_crafted", &recipe, ingredients);
         }
         let recipes: Vec<String> = crafts
             .iter()
@@ -509,7 +551,8 @@ impl Game<'_> {
                     oy + sy - 1.0,
                 );
                 if hovered_extra == Some(i) {
-                    self.draw_slot_highlight(batch, false, ox + sx, oy + sy);
+                    let id = Some(self.highlighted_slot(i));
+                    self.draw_slot_highlight(batch, false, ox + sx, oy + sy, id);
                 }
             }
             if let Some(extra) = self.inventory_extra_slot(i)
@@ -728,8 +771,12 @@ impl Game<'_> {
         };
         let browser_tip = self.draw_mod_browser(batch);
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
-        if let Some(lines) = book_tip {
-            self.draw_tooltip_lines(batch, &lines, cursor.0, cursor.1);
+        match book_tip {
+            Some((lines, Some(stack))) if !lines.is_empty() => {
+                self.draw_item_tooltip(batch, &stack, lines, cursor, true);
+            }
+            Some((lines, _)) => self.draw_tooltip_lines(batch, &lines, cursor.0, cursor.1),
+            None => {}
         }
         self.draw_carried(batch);
         self.draw_slot_tooltip(batch);

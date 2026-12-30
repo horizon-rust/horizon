@@ -94,6 +94,11 @@ enum Animate {
     },
     /// A free-hanging stalactite tip that is not waterlogged.
     PointedDripstone,
+    /// A free-hanging icicle tip that is not waterlogged.
+    Icicle,
+    /// `IceBlock`: ice, frosted ice and brittle ice.
+    Ice,
+    IceCrystal,
     WitherRose,
     EndGateway,
     /// A lightning rod, by the axis it points along (0, 1, 2 for X, Y, Z).
@@ -226,6 +231,15 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Animate {
         {
             Animate::PointedDripstone
         }
+        "icicle"
+            if prop("vertical_direction").as_deref() == Some("down")
+                && prop("thickness").as_deref() == Some("tip")
+                && prop("waterlogged").as_deref() != Some("true") =>
+        {
+            Animate::Icicle
+        }
+        "ice" | "frosted_ice" | "brittle_ice" => Animate::Ice,
+        "ice_crystal" => Animate::IceCrystal,
         "wither_rose" => Animate::WitherRose,
         "end_gateway" => Animate::EndGateway,
         _ if name == "lightning_rod" || name.ends_with("_lightning_rod") => {
@@ -325,6 +339,10 @@ pub struct AnimateTables {
     poplar_leaf_logs: Vec<bool>,
     /// `#triggers_ambient_desert_dry_vegetation_block_sounds`.
     desert_dry_vegetation_sounds: Vec<bool>,
+    /// `#triggers_ambient_ice_block_sounds` (ice).
+    ice_sounds: Vec<bool>,
+    /// `#triggers_ambient_ice_crystal_sounds` (packed ice).
+    ice_crystal_sounds: Vec<bool>,
     terracotta: Vec<bool>,
     pale_oak_logs: Vec<bool>,
     /// `FireBlock.canBurn`: states with ignite odds above zero (none waterlogged).
@@ -400,6 +418,8 @@ impl AnimateTables {
             desert_dry_vegetation_sounds: by_state(
                 "minecraft:triggers_ambient_desert_dry_vegetation_block_sounds",
             ),
+            ice_sounds: by_state("minecraft:triggers_ambient_ice_block_sounds"),
+            ice_crystal_sounds: by_state("minecraft:triggers_ambient_ice_crystal_sounds"),
             terracotta: by_state("minecraft:terracotta"),
             pale_oak_logs: by_state("minecraft:pale_oak_logs"),
             burnable,
@@ -457,7 +477,7 @@ pub struct AnimateContext<'a> {
     pub enchant_power: &'a EnchantPower,
     pub world: &'a World,
     pub facts: &'a BlockFacts,
-    pub collision: &'a BlockCollisionRegistry<'a>,
+    pub collision: &'a BlockCollisionRegistry,
     pub biomes: &'a Biomes,
     pub registry: &'a BlockRegistry,
     /// `Level.isRainingAt`.
@@ -1500,6 +1520,35 @@ fn block_animate_tick(
             redstone(engine, [x + xo, y, z + zo]);
         }
         Animate::PointedDripstone => dripstone_drip(tables, engine, ctx, state, pos),
+        Animate::Icicle => {
+            // IcicleBlock.animateTick: `FALLING_DUST` of a snow block, `MapColor.SNOW`.
+            if engine.random().next_float() <= 0.02 {
+                let options = ParticleOptions::block(T::FallingDust, String::new(), 0xFF_FFFF);
+                engine.add(&options, stalactite_drip_start(ctx, state, pos), [0.0; 3]);
+            }
+        }
+        Animate::Ice => {
+            // AmbientIceBlockSoundsPlayer.playAmbientIceSounds.
+            if next_int(engine.random(), 10000) == 0 && ice_sound_nearby(tables, ctx, pos) {
+                sound(
+                    engine,
+                    "minecraft:block.ice.ambient",
+                    [fx, fy, fz],
+                    1.0,
+                    1.0,
+                );
+            }
+        }
+        Animate::IceCrystal => {
+            // AmbientIceCrystalBlockSoundsPlayer.playAmbientIceCrystalSounds.
+            if next_int(engine.random(), 250) == 0 {
+                let below = ctx.state([pos[0], pos[1] - 1, pos[2]]).0 as usize;
+                if tables.ice_crystal_sounds.get(below) == Some(&true) {
+                    let name = "minecraft:block.ice_crystal.ambient";
+                    sound(engine, name, [fx, fy, fz], 1.0, 1.0);
+                }
+            }
+        }
         Animate::WitherRose => {
             // WitherRoseBlock.animateTick: smoke puffs at the centre of
             // `getShape`, the pick shape a flower's `getOffset` moves per column,
@@ -1948,14 +1997,30 @@ fn dripstone_drip(
     } else {
         T::DrippingDripstoneWater
     };
+    add(engine, ty, stalactite_drip_start(ctx, state, pos), [0.0; 3]);
+}
+/// `SpeleothemBlock.spawnDripParticle`'s position.
+fn stalactite_drip_start(ctx: &AnimateContext, state: BlockStateId, pos: [i32; 3]) -> [f64; 3] {
     let offset = ctx.offset_of(state, pos);
     // STALACTITE_DRIP_START_PIXEL is the tip's lowest point, 5/16.
-    let p = [
+    [
         f64::from(pos[0]) + 0.5 + offset[0],
         f64::from(pos[1]) + 0.3125 - 0.0625,
         f64::from(pos[2]) + 0.5 + offset[2],
-    ];
-    add(engine, ty, p, [0.0; 3]);
+    ]
+}
+/// `AmbientIceBlockSoundsPlayer.shouldPlayAmbientIceSound`: ice over water and under air, with
+/// nothing but ice for eight blocks on all four sides.
+fn ice_sound_nearby(tables: &AnimateTables, ctx: &AnimateContext, pos: [i32; 3]) -> bool {
+    let [x, y, z] = pos;
+    &*ctx.facts.get(ctx.state([x, y - 1, z])).name == "minecraft:water"
+        && ctx.is_air([x, y + 1, z])
+        && [[0, -1], [1, 0], [0, 1], [-1, 0]].iter().all(|[dx, dz]| {
+            (1..=8).all(|n| {
+                let ice = ctx.state([x + dx * n, y, z + dz * n]).0 as usize;
+                tables.ice_sounds.get(ice) == Some(&true)
+            })
+        })
 }
 /// `AmbientDesertBlockSoundsPlayer.shouldPlayAmbientSandSound`: sand in the
 /// surface column eight blocks away on all four sides.
@@ -2132,6 +2197,7 @@ pub fn make_campfire_smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn enchant_power_cache_queries_once_per_state_and_remains_worker_safe() {
@@ -2194,7 +2260,6 @@ mod tests {
     #[test]
     fn doused_campfire_smoke_goes_through_the_particle_limiter() {
         use horizon_core::random::RandomSource as _;
-        use std::collections::{HashMap, HashSet};
         let run = |level: u8, camera: [f64; 3]| {
             let mut engine = ParticleEngine::new(
                 &crate::resource_source::ResourceSource::indexed(Default::default()),
@@ -2256,6 +2321,34 @@ mod tests {
             Animate::CandleCake
         );
     }
+    fn test_context<'a>(
+        world: &'a World,
+        facts: &'a BlockFacts,
+        collision: &'a BlockCollisionRegistry,
+        biomes: &'a Biomes,
+        registry: &'a BlockRegistry,
+        enchant_power: &'a EnchantPower,
+    ) -> AnimateContext<'a> {
+        AnimateContext {
+            world,
+            facts,
+            collision,
+            biomes,
+            registry,
+            raining_at: &|_: [i32; 3]| false,
+            height_no_leaves: &|_: [i32; 3]| 0,
+            firefly_bush_sounds: false,
+            creaking_active: false,
+            sky_darken: 0,
+            marker: None,
+            model_offset: &|_: BlockStateId, _: i32, _: i32| -> Option<[f64; 3]> { None },
+            gateway_particles: &|_: BlockStateId, _: [i32; 3]| 0,
+            thundering: false,
+            ultrawarm: false,
+            enchant_power,
+        }
+    }
+
     /// `NetherPortalBlock.animateTick` picks the curtain's axis with
     /// `getBlockState(pos.west()).is(this)`, and `is` compares the block: a
     /// portal of the other axis still counts, so its particles leave the z
@@ -2264,10 +2357,7 @@ mod tests {
     fn nether_portal_curtain_follows_a_neighbour_of_the_other_axis() {
         use crate::{assets::Assets, chunk::Chunk};
         use horizon_world::chunk::BlockState as StateSpec;
-        use std::{
-            collections::{HashMap, HashSet},
-            sync::Arc,
-        };
+        use std::sync::Arc;
         let root = std::env::var_os("HORIZON_TEST_RESOURCES")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
@@ -2279,7 +2369,7 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = BlockFacts::load(&root, registry).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),
@@ -2308,28 +2398,8 @@ mod tests {
             if let Some((dx, neighbour)) = neighbour {
                 world.set(dx, 64, 0, neighbour).unwrap();
             }
-            let raining_at = |_: [i32; 3]| false;
-            let height = |_: [i32; 3]| 0;
-            let no_offset = |_: BlockStateId, _: i32, _: i32| -> Option<[f64; 3]> { None };
-            let no_gateway = |_: BlockStateId, _: [i32; 3]| 0;
-            let ctx = AnimateContext {
-                world: &world,
-                facts: &facts,
-                collision: &collision,
-                biomes: &biomes,
-                registry,
-                raining_at: &raining_at,
-                height_no_leaves: &height,
-                firefly_bush_sounds: false,
-                creaking_active: false,
-                sky_darken: 0,
-                marker: None,
-                model_offset: &no_offset,
-                gateway_particles: &no_gateway,
-                thundering: false,
-                ultrawarm: false,
-                enchant_power: &EnchantPower::default(),
-            };
+            let power = EnchantPower::default();
+            let ctx = test_context(&world, &facts, &collision, &biomes, registry, &power);
             let mut engine = ParticleEngine::new(
                 &crate::resource_source::ResourceSource::directory(Path::new("").to_path_buf()),
                 &HashMap::new(),
@@ -2405,10 +2475,7 @@ mod tests {
     #[test]
     fn recording_animate_picks_changes_no_vanilla_draw() {
         use crate::{assets::Assets, chunk::Chunk};
-        use std::{
-            collections::{HashMap, HashSet},
-            sync::Arc,
-        };
+        use std::sync::Arc;
         let root = std::env::var_os("HORIZON_TEST_RESOURCES")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
@@ -2420,7 +2487,7 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = BlockFacts::load(&root, registry).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),
@@ -2436,24 +2503,8 @@ mod tests {
                     .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
             }
         }
-        let ctx = AnimateContext {
-            world: &world,
-            facts: &facts,
-            collision: &collision,
-            biomes: &biomes,
-            registry,
-            raining_at: &|_: [i32; 3]| false,
-            height_no_leaves: &|_: [i32; 3]| 0,
-            firefly_bush_sounds: false,
-            creaking_active: false,
-            sky_darken: 0,
-            marker: None,
-            model_offset: &|_: BlockStateId, _: i32, _: i32| -> Option<[f64; 3]> { None },
-            gateway_particles: &|_: BlockStateId, _: [i32; 3]| 0,
-            thundering: false,
-            ultrawarm: false,
-            enchant_power: &EnchantPower::default(),
-        };
+        let power = EnchantPower::default();
+        let ctx = test_context(&world, &facts, &collision, &biomes, registry, &power);
         let run = |record: bool| {
             let mut engine = ParticleEngine::new(
                 &crate::resource_source::ResourceSource::directory(Path::new("").to_path_buf()),
@@ -2516,3 +2567,6 @@ mod tests {
 #[cfg(test)]
 #[path = "animate_tick_biome_tests.rs"]
 mod biome_particle_tests;
+#[cfg(test)]
+#[path = "animate_tick_ice_tests.rs"]
+mod ice_tests;

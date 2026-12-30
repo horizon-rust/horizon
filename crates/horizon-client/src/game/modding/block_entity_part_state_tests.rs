@@ -311,7 +311,12 @@ fn part_state_saves_with_its_chunk_and_reloads_under_a_fresh_handle() {
         game.save_level(true).unwrap();
         let mut chunk = game
             .save
-            .load(key.0, key.1, game.pack.assets.registry, world_biomes!(game))
+            .load(
+                key.0,
+                key.1,
+                &game.pack.assets.registry,
+                world_biomes!(game),
+            )
             .unwrap();
         game.world.install_chunk_block_entities(&mut chunk);
         game.world.chunks.insert(key, Arc::new(chunk));
@@ -399,7 +404,12 @@ fn a_save_or_unload_during_a_transaction_writes_only_committed_state() {
         let reload = |game: &mut Game<'_>| {
             let chunk = game
                 .save
-                .load(key.0, key.1, game.pack.assets.registry, world_biomes!(game))
+                .load(
+                    key.0,
+                    key.1,
+                    &game.pack.assets.registry,
+                    world_biomes!(game),
+                )
                 .unwrap();
             let saved = chunk.saved.as_ref().unwrap();
             let (_, map) = saved
@@ -537,7 +547,7 @@ fn native_and_compiled_wasm_part_state_count_ticks() {
     horizon_guest_stack::run_on_guest_stack(|| {
         let wasm = std::env::var("PART_STATE_TARGET").unwrap() == "wasm";
         let mods: mod_api::Mods = if wasm {
-            super::block_entity_tick_reply_tests::wasm_mods()
+            super::block_entity_tick_reply_tests::wasm_mods_beside(Some(fixture::PROBE))
         } else {
             vec![mod_api::ModEntry::new(
                 "wasm_fixture",
@@ -595,7 +605,12 @@ fn native_and_compiled_wasm_part_state_count_ticks() {
                 game.save_level(true).unwrap();
                 let mut chunk = game
                     .save
-                    .load(key.0, key.1, game.pack.assets.registry, world_biomes!(game))
+                    .load(
+                        key.0,
+                        key.1,
+                        &game.pack.assets.registry,
+                        world_biomes!(game),
+                    )
                     .unwrap();
                 game.world.install_chunk_block_entities(&mut chunk);
                 game.world.chunks.insert(key, Arc::new(chunk));

@@ -14,7 +14,7 @@
    }
   },
   "playhorizon": {
-   "ssh": "ludovic@playhorizon",
+   "ssh": "playhorizon",
    "root": ".actions-runners/horizon/parity-host",
    "shell": "systemd-run --user --scope --quiet --slice=horizon-ci.slice --unit=horizon-parity-worker-$$ taskset -c 0-3 bash -c",
    "setup": "test ! -e ~/.actions-runners/horizon/paused && set -a && . ~/.actions-runners/horizon/.env && set +a && export PATH=$(cat ~/.actions-runners/horizon/.path) && unset WAYLAND_DISPLAY && export DISPLAY=:$(cat ~/.actions-runners/horizon/display)",
@@ -35,9 +35,7 @@
    "exclude": {}
   }
  },
- "local_only": {
-  "save_roundtrip": "runs the game on a virtual screen (vscreen) with a null ALSA device, or offscreen in the logged-in macOS session"
- },
+ "local_only": {},
  "linux_only": {},
  "solo": {
   "remote_fireball": "two game windows (lan_e2e); on 4 CPUs beside other harnesses, screenshots and control requests take ticks the check needs",

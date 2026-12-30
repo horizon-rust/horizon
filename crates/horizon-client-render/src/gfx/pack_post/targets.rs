@@ -64,7 +64,7 @@ impl PackPost {
         let picture = self.final_target.take_if(|t| t.size != size).is_some();
         if images || buffers || targets || picture {
             self.forget_groups();
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let _ = crate::gfx::gpu_wait::wait(device, None, None);
         }
         let missing = self.missing();
         let images = pack_images::resize_images(device, &mut self.images, size);
@@ -154,8 +154,8 @@ impl PackPost {
                 if self.copied & 1 << i != 0 {
                     attachment |= wgpu::TextureUsages::COPY_SRC;
                 }
-                // A buffer that isn't cleared starts each frame with B copied back to A.
-                if i != 0 && self.clears[i].is_none() {
+                // Only retained history needs a frame-start copy from B back to A.
+                if self.history_copies & 1 << i != 0 {
                     attachment |= wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
                 }
                 let side = || texture_sized(&label, self.formats[i], attachment, levels, sizes[i]);

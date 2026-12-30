@@ -74,9 +74,17 @@ class Game:
         )
         line = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else "{}"
         reply = json.loads(line) if line.startswith("{") else {"error": out.stderr.strip()}
+        if out.returncode:
+            # A horizon-ctl that crashed says nothing.
+            reply.setdefault("error", f"horizon-ctl ended with {out.returncode}")
         if check and "error" in reply:
             raise RuntimeError(f"{' '.join(map(str, words))}: {reply} {out.stderr.strip()}")
         return reply
+
+
+def format_timing(summary, group, decimals, *, suffix=""):
+    value = (summary.get(group) or {}).get("avg_ms")
+    return "n/a" if value is None else f"{value:.{decimals}f}{suffix}"
 
 
 def run_distance(args, ctl, env, cwd, distance):
@@ -110,8 +118,8 @@ def run_distance(args, ctl, env, cwd, distance):
                 f"  rd {distance:>2} {name:<9} {summary.get('avg_fps', 0):7.1f} fps"
                 f"  1% low {summary.get('low_1pct_fps', 0):7.1f}"
                 f"  p99 {summary.get('p99_ms', 0):6.2f} ms"
-                f"  cpu {((summary.get('cpu') or {}).get('avg_ms') or 0):6.2f} ms"
-                f"  gpu {((summary.get('gpu') or {}).get('avg_ms') or 0):6.2f} ms"
+                f"  cpu {format_timing(summary, 'cpu', 2, suffix=' ms'):>9}"
+                f"  gpu {format_timing(summary, 'gpu', 2, suffix=' ms'):>9}"
                 + "  [" + " ".join(f"{k} {v:.2f}" for k, v in (summary.get("phases_avg_ms") or {}).items()) + "]"
                 + "  slow [" + " ".join(f"{k} {v:.1f}" for k, v in (summary.get("slow_phases_avg_ms") or {}).items()) + "]",
                 flush=True,
@@ -136,24 +144,24 @@ def compare(before, after):
     print(f"| RD | scene | avg FPS | 1% low FPS | p99 ms | CPU ms/frame | GPU ms/frame |")
     print("| --- | --- | --- | --- | --- | --- | --- |")
     cell = lambda x, y, f: f"{f(x)} → {f(y)}"
-    for rd, scenes in a["distances"].items():
-        for name, old in scenes.items():
+    old_runs, new_runs = a["distances"], b["distances"]
+    # Coverage in both directions: a scene or distance only one of the runs measured is named as missing in the
+    # other, instead of silently leaving its row out of a complete-looking table.
+    distances = sorted({*old_runs, *new_runs}, key=int)
+    for rd in distances:
+        olds, news = old_runs.get(rd, {}), new_runs.get(rd, {})
+        for name in dict.fromkeys([*olds, *news]):
             if name == "renderer":
                 continue
-            new = b["distances"].get(rd, {}).get(name)
-            if new is None:
-                # Measured in the baseline but absent from the new run: the
-                # benchmark stopped covering this scene. Show it instead of
-                # silently dropping the row and presenting a complete-looking
-                # table.
-                print(f"| {rd} | {name} | missing in {after} | | | | |")
+            old, new = olds.get(name), news.get(name)
+            if old is None or new is None:
+                print(f"| {rd} | {name} | missing in {before if old is None else after} | | | | |")
                 continue
-            ms = lambda v, k: (v.get(k) or {}).get("avg_ms") or 0
             print(f"| {rd} | {name} | {cell(old['avg_fps'], new['avg_fps'], lambda v: f'{v:.0f}')} "
                   f"| {cell(old['low_1pct_fps'], new['low_1pct_fps'], lambda v: f'{v:.1f}')} "
                   f"| {cell(old['p99_ms'], new['p99_ms'], lambda v: f'{v:.0f}')} "
-                  f"| {cell(ms(old, 'cpu'), ms(new, 'cpu'), lambda v: f'{v:.1f}')} "
-                  f"| {cell(ms(old, 'gpu'), ms(new, 'gpu'), lambda v: f'{v:.2f}')} |")
+                  f"| {cell(old, new, lambda v: format_timing(v, 'cpu', 1))} "
+                  f"| {cell(old, new, lambda v: format_timing(v, 'gpu', 2))} |")
 
 
 def main():

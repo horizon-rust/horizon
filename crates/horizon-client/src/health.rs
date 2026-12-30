@@ -30,9 +30,12 @@ pub use crate::world::HealthRules;
 mod accepted_hit;
 mod attack;
 mod hit_attempt;
+mod hit_writes;
 mod living_body;
 pub use accepted_hit::AcceptedHit;
 pub use attack::{damage_type, melee, mob_source, source_damage_type};
+pub use hit_writes::HitWrite;
+use hit_writes::HitWriteQueue;
 pub use living_body::{LiveEntityView, LivingBody, PlayerBody, PlayerHitExtra, SimpleBody};
 /// What `LivingEntity.hurtServer` is about to hurt, for [`DamageHooks::incoming`], or
 /// `LivingEntity.knockback` to push, for [`DamageHooks::knockback`]: the entity and the
@@ -153,6 +156,10 @@ pub struct DamageLevel<'a> {
     /// call takes it. No reborrow copies it, so no other hook, block callback or later hit on
     /// a long-lived level (the mob tick's) reads it.
     hit_entity: Option<mod_api::HitEntity>,
+    /// What the damage hooks of this hit wrote, until its site takes it.
+    hit_writes: HitWriteQueue<'a>,
+    /// Whether the hook this level is lent to may write: one whose site takes `hit_writes`.
+    writable: bool,
 }
 impl<'a> DamageLevel<'a> {
     /// The level of `world`, whose blocks `registry` names.
@@ -193,6 +200,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: None,
             player_extra: None,
             hit_entity: None,
+            hit_writes: HitWriteQueue::default(),
+            writable: false,
         }
     }
     /// The level of `world`, with the random and attachments `lent` took out of it.
@@ -225,6 +234,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: None,
             player_extra: None,
             hit_entity: None,
+            hit_writes: HitWriteQueue::default(),
+            writable: false,
         }
     }
     /// A hookless level over `world` using `random`, for parallel mob lanes that run only while
@@ -260,6 +271,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: None,
             player_extra: None,
             hit_entity: None,
+            hit_writes: HitWriteQueue::default(),
+            writable: false,
         }
     }
     /// The same level, for a shorter borrow. It carries no hurt-entity snapshot: that is
@@ -286,6 +299,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: self.causing_body,
             player_extra: self.player_extra,
             hit_entity: None,
+            hit_writes: HitWriteQueue::Lent(self.hit_writes.queue()),
+            writable: self.writable,
         }
     }
     /// The same level with a task-local random, retaining its typed hook and attachment context
@@ -315,6 +330,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: self.causing_body,
             player_extra: self.player_extra,
             hit_entity: None,
+            hit_writes: HitWriteQueue::Lent(self.hit_writes.queue()),
+            writable: self.writable,
         }
     }
     /// Runs `push` as the short entry of `LivingEntity.knockback` (power and direction), which
@@ -489,9 +506,27 @@ impl<'a> DamageLevel<'a> {
             Hurting::Mob(mob, _) => Some(mob.hit_entity()),
             _ => supplied,
         };
-        let mut level = self.reborrow();
+        let mut level = self.writable_reborrow();
         level.hit_entity = snapshot;
         hook(level, hurting, victim, container)
+    }
+    /// [`Self::reborrow`] for a hook that may write to the hit.
+    fn writable_reborrow(&mut self) -> DamageLevel<'_> {
+        let mut level = self.reborrow();
+        level.writable = !level.client_side;
+        level
+    }
+    /// Whether the hook this level is lent to may write to the hit.
+    pub fn hit_writable(&self) -> bool {
+        self.writable
+    }
+    /// Keep a hook's write for the hit's site ([`Self::take_hit_writes`]).
+    pub fn queue_hit_write(&self, write: HitWrite) {
+        self.hit_writes.queue().borrow_mut().push(write);
+    }
+    /// The writes queued on this level and on its reborrows since the last call, in order.
+    pub fn take_hit_writes(&self) -> Vec<HitWrite> {
+        std::mem::take(&mut *self.hit_writes.queue().borrow_mut())
     }
     /// The hurt entity's read-only snapshot (`LevelRandomHost::hit_entity`): on the level lent to
     /// `living_incoming_damage` for its one call, and on a site's level between
@@ -518,13 +553,13 @@ impl<'a> DamageLevel<'a> {
     /// `LivingDamageEvent.Pre` of the hit on `hurting` ([`DamageHooks::pre`]; nothing without it).
     pub fn damage_pre(&mut self, hurting: Hurting<'_>, container: &mut DamageContainer) {
         if let Some(hook) = self.hooks.pre {
-            hook(self.reborrow(), hurting, container);
+            hook(self.writable_reborrow(), hurting, container);
         }
     }
     /// `LivingDamageEvent.Post` of the hit on `hurting` ([`DamageHooks::post`]; nothing without it).
     pub fn damage_post(&mut self, hurting: Hurting<'_>, container: &DamageContainer) {
         if let Some(hook) = self.hooks.post {
-            hook(self.reborrow(), hurting, container);
+            hook(self.writable_reborrow(), hurting, container);
         }
     }
 }
@@ -665,7 +700,7 @@ impl DamageLevel<'_> {
         let mut block = vanilla;
         if let Some(hook) = self.hooks.shield {
             hook(
-                self.reborrow(),
+                self.writable_reborrow(),
                 hurting,
                 damage,
                 vanilla.blocked,
@@ -730,6 +765,9 @@ pub struct Attack {
     pub living_cause: Option<crate::mobs::Who>,
     /// The projectile delivering this hit, if any (`DamageSource.getDirectEntity`).
     pub projectile: Option<i32>,
+    /// That projectile's entity type and its position as it hit, for the predicates that
+    /// test the direct entity; `direct_nbt` holds its compound.
+    pub projectile_entity: Option<(&'static str, [f64; 3])>,
     /// Whether that actual projectile extends `AbstractArrow` (including thrown tridents).
     pub projectile_is_arrow: bool,
     /// `LargeFireball`, not the small fireball that shares its damage type.
@@ -739,6 +777,9 @@ pub struct Attack {
     /// An explicitly supplied direct entity, including 0 for no direct entity.
     /// None uses the normal melee/projectile factory rules.
     pub direct: Option<i32>,
+    /// The explicit damage type's `#no_hurt_sound` membership. Several command
+    /// types share a combat kind, so that kind alone cannot answer the question.
+    pub explicit_no_hurt_sound: Option<bool>,
     /// `DamageSource.getSourcePosition`, as supplied by the hit's factory.
     pub position: Option<[f64; 3]>,
     /// An arrow's fired-from weapon or a thrown trident's complete stack.
@@ -757,10 +798,12 @@ pub static NO_ATTACK: Attack = Attack {
     attacker: 0,
     living_cause: None,
     projectile: None,
+    projectile_entity: None,
     projectile_is_arrow: false,
     projectile_is_large_fireball: false,
     direct_is_living: false,
     direct: None,
+    explicit_no_hurt_sound: None,
     position: None,
     projectile_weapon: None,
     player_uuid: None,
@@ -1013,6 +1056,9 @@ pub struct PlayerHealth {
     pub indicated_dir: Option<f32>,
     pub dead: bool,
     pub sync_velocity: bool,
+    /// A damage hook wrote the velocity since a server player's turn began (`apply_hit_writes`):
+    /// that write is what the turn travels with and tells the client.
+    pub velocity_written: bool,
     pub game_time: i64,
     pub tick_count: i32,
     /// A death-protection item (totem) is in either hand.
@@ -1024,6 +1070,9 @@ pub struct PlayerHealth {
     /// A non-hand death-protection stack supplied by `living_death_protection` when neither hand
     /// held one; carried into `apply_totem` instead of consuming a hand slot.
     pub totem_item: Option<crate::items::ItemStack>,
+    /// What damage hooks wrote to anything but this player's own body, for the game to do once
+    /// the hit is over (`Game::apply_player_hit_writes`).
+    pub hit_writes: Vec<HitWrite>,
 }
 impl PlayerHealth {
     pub fn new(resources: &HealthResources, attributes: &mut Attributes) -> Result<Self> {
@@ -1066,6 +1115,7 @@ impl PlayerHealth {
                 last_stamp: 0,
             },
             accepted_hit: None,
+            hit_writes: Vec::new(),
             permanently_invulnerable: false,
             invulnerable_time: 0,
             hurt_animation_time: 0,
@@ -1073,6 +1123,7 @@ impl PlayerHealth {
             indicated_dir: None,
             dead: false,
             sync_velocity: false,
+            velocity_written: false,
             game_time: 0,
             tick_count: 0,
             totem_ready: false,
@@ -1141,6 +1192,12 @@ impl PlayerHealth {
     /// health starts the hurt animation; `damageCooldownTime` (20 on a drop,
     /// 10 on a gain) is what lets `Hud.extractPlayerHealth` blink the hearts.
     pub fn flash_health_change(&mut self, health: f32) {
+        self.flash_health_change_for(health, 10);
+    }
+    /// [`Self::flash_health_change`] with a drop's `hurtTime` and `hurtDuration` of
+    /// `hurt_time` ticks (`client_local_hurt`). At 0 or less no flash or tilt is left, as
+    /// for a player never hurt.
+    pub fn flash_health_change_for(&mut self, health: f32, hurt_time: i32) {
         let damage = self.health() - health;
         if damage <= 0.0 {
             if damage < 0.0 {
@@ -1149,7 +1206,10 @@ impl PlayerHealth {
         } else {
             self.hurt.last_hurt = damage;
             self.hurt.cooldown = 20;
-            self.animate_hurt();
+            let hurt_time = hurt_time.max(0);
+            self.hurt.hurt_duration = hurt_time;
+            self.hurt.hurt_time = hurt_time;
+            self.hurt_animation_time = hurt_time;
         }
     }
 }
@@ -1571,6 +1631,8 @@ impl PlayerMotion {
             hit.stopped_sleeping = true;
             self.wake_pending = true;
         }
+        // The two halves of a hit may run on levels of their own: take each one's writes.
+        self.apply_hit_writes(level);
         Ok(result)
     }
     /// Whether `set_health(value, false)` would change nothing: the health already holds exactly `value`
@@ -2396,6 +2458,10 @@ impl HurtWorld for Environment<'_> {
     /// `Player.playSound` leaves the player itself out: others hear this one.
     /// `hurtServer` plays it whether or not the item blocking stopped the hit.
     fn hurt_sound(&mut self, _: &mut State) -> io::Result<()> {
+        // LivingEntity.getHurtSoundForDamage can leave makeSound with no sound.
+        if self.source.in_tag("minecraft:no_hurt_sound") {
+            return Ok(());
+        }
         let sound = hurt_sound(&self.source.definition().effects);
         self.events.push(MotionEvent::HurtSound(sound));
         self.phase("hurt-sound")
@@ -2502,9 +2568,10 @@ mod datapack_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mobs::{Damage, Mob};
     #[test]
     fn a_hook_can_refuse_one_damage_type_and_allow_another() {
-        use crate::mobs::{Damage, DamageKind, Mob};
+        use crate::mobs::DamageKind;
         fn immune_to_generic(_: DamageLevel<'_>, hurting: Hurting<'_>, vanilla: bool) -> bool {
             match hurting {
                 Hurting::Mob(_, hit) if matches!(hit.kind, DamageKind::Generic) => true,
@@ -2826,7 +2893,6 @@ mod tests {
     /// Normal it stays 4, and a non-mob source is never scaled.
     #[test]
     fn hard_scales_a_mob_hit_by_one_and_a_half() {
-        use horizon_world::food::Difficulty;
         let Some((_assets, resources)) = motion_resources() else {
             return;
         };
@@ -2942,7 +3008,7 @@ mod tests {
         let (hooks, seen) = set_hook();
         let mut test_level = crate::health::TestLevel::with_hooks(0, hooks);
         let level = &mut test_level.level();
-        use crate::mobs::{Damage, DamageKind, Mob};
+        use crate::mobs::DamageKind;
         let mob = |id| {
             Mob::new(
                 id,
@@ -3075,7 +3141,6 @@ mod tests {
     /// gear's modifiers, which the game hands the mob as `gear_knockback_resistance`.
     #[test]
     fn a_mobs_gear_resists_knockback() {
-        use crate::mobs::{Damage, Mob};
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
         let hit = Damage::player([3.0, 0.0, 0.0]);
@@ -3110,7 +3175,6 @@ mod tests {
         let mut test_level = crate::health::TestLevel::with_hooks(0, hooks);
         let level = &mut test_level.level();
         use super::Knock;
-        use crate::mobs::{Damage, Mob};
         let mob = |id, resistance| {
             let mut m = Mob::new(
                 id,

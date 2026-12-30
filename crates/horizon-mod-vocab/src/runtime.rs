@@ -64,6 +64,8 @@ pub(crate) struct Installed {
     pub(crate) mods: Mods,
     pub(crate) subscribers: horizon_mod_runtime::subscribers::Subscribers,
     pub(crate) disabled: Box<[std::sync::atomic::AtomicBool]>,
+    /// Built on first use, after the loader has published the package namespaces.
+    pub(crate) attachment_owners: OnceLock<std::collections::HashMap<String, usize>>,
     /// The poison sets of the hooks whose dispatch isolates every listener
     /// (arismoko/horizon#2414 ruling): a listener that unwound is skipped by that one hook
     /// for the rest of the session. One set per hook, filled only on a panic;
@@ -104,6 +106,7 @@ impl Installed {
             mods,
             subscribers,
             disabled,
+            attachment_owners: OnceLock::new(),
             poisons: std::sync::Mutex::new(None),
             poison_free: std::sync::atomic::AtomicBool::new(true),
         }
@@ -201,8 +204,8 @@ pub(crate) fn mods() -> &'static [ModEntry] {
 /// cleared, so a later or partial report adds to the table instead of replacing it.
 static PATCHED: OnceLock<Box<[std::sync::atomic::AtomicBool]>> = OnceLock::new();
 
-#[cfg(any(test, feature = "testing"))]
 thread_local! {
+    #[cfg(any(test, feature = "testing"))]
     static TEST_PATCHED: std::cell::Cell<Option<&'static [std::sync::atomic::AtomicBool]>> = const { std::cell::Cell::new(None) };
 }
 
@@ -467,6 +470,19 @@ pub(crate) fn entered_parts<'a, P: ?Sized>(
         })
 }
 
+/// Asks one Part of an `undo_declined` hook in a transaction of its own, which stands only when
+/// the Part took the moment. True when it did.
+pub(crate) fn taken_alone(
+    host: &mut dyn ServerHost,
+    ask: impl FnOnce(&mut dyn ServerHost) -> Flow,
+) -> bool {
+    run_transaction(host, |host, _| match ask(host) {
+        Flow::Cancel => Ok(()),
+        Flow::Continue => Err(()),
+    })
+    .is_ok()
+}
+
 pub(crate) struct Entered<'a> {
     pub(crate) mods: std::slice::Iter<'a, ModEntry>,
     pub(crate) hook: &'static str,
@@ -541,6 +557,124 @@ pub(crate) fn receives_cancelled(hook: generated::HookId) -> bool {
     installed().is_some_and(|installed| installed.subscribers.receives_cancelled(hook as usize))
 }
 
+/// Whether `filter` (a packet type id, with `minecraft:` optional) names `id`.
+fn packet_filter_names(id: &Identifier, filter: &str) -> bool {
+    let (namespace, path) = match filter.split_once(':') {
+        Some(("", path)) => ("minecraft", path),
+        Some(parts) => parts,
+        None => ("minecraft", filter),
+    };
+    id.namespace() == namespace && id.path() == path
+}
+
+/// Both the encode decision and dispatch consult the enabled mods' selections.
+fn client_packet_listeners(id: &Identifier) -> impl Iterator<Item = &'static ModEntry> {
+    listening(generated::HookId::ClientPacketBody).filter_map(move |(_, entry)| {
+        entry
+            .hooks
+            .client_packet_body_packets()
+            .is_none_or(|paths| paths.iter().any(|filter| packet_filter_names(id, filter)))
+            .then_some(entry)
+    })
+}
+
+pub(crate) fn client_packet_body_listened(id: &Identifier) -> bool {
+    patched(generated::HookId::ClientPacketBody) || client_packet_listeners(id).next().is_some()
+}
+
+pub(crate) fn entered_client_packet_body(
+    packet: &ClientPacket,
+) -> impl Iterator<Item = &'static dyn Hooks> {
+    let mut scope = ListenerScope::new();
+    client_packet_listeners(&packet.id).map(move |entry| scope.enter(entry, "client_packet_body"))
+}
+
+/// Selections paired with the mod id for diagnostics at startup.
+pub(crate) fn client_packet_body_selections() -> Vec<(&'static str, &'static str)> {
+    let mut selections = Vec::new();
+    if let Some(installed) = installed() {
+        for index in installed
+            .subscribers
+            .indices(generated::HookId::ClientPacketBody as usize)
+        {
+            let entry = &installed.mods[index];
+            if let Some(paths) = entry.hooks.client_packet_body_packets() {
+                selections.extend(paths.iter().map(|filter| (entry.id, filter.as_str())));
+            }
+        }
+    }
+    selections
+}
+
+/// Whether `entry`'s native `serverbound_packet_body` listener selects `packet`; a listener with
+/// no packet selection hears all packets.
+pub(crate) fn packet_filter_matches(entry: &ModEntry, packet: &ClientPacket) -> bool {
+    entry
+        .hooks
+        .serverbound_packet_body_packets()
+        .is_none_or(|paths| {
+            paths
+                .iter()
+                .any(|filter| packet_filter_names(&packet.id, filter))
+        })
+}
+
+/// Whether any installed `serverbound_packet_body` listener hears `packet`.
+pub(crate) fn serverbound_packet_body_listened(packet: &ClientPacket) -> bool {
+    patched(generated::HookId::ServerboundPacketBody)
+        || installed().is_some_and(|installed| {
+            installed
+                .subscribers
+                .indices(generated::HookId::ServerboundPacketBody as usize)
+                .any(|index| packet_filter_matches(&installed.mods[index], packet))
+        })
+}
+
+/// The packet selections of the installed `serverbound_packet_body` listeners: whether any
+/// listener hears every packet, and the selected packet type ids of the others.
+pub(crate) fn serverbound_packet_body_filters() -> (bool, Vec<&'static str>) {
+    let hook = generated::HookId::ServerboundPacketBody;
+    if patched(hook) {
+        return (true, Vec::new());
+    }
+    let mut all = false;
+    let mut paths = Vec::new();
+    if let Some(installed) = installed() {
+        for index in installed.subscribers.indices(hook as usize) {
+            match installed.mods[index]
+                .hooks
+                .serverbound_packet_body_packets()
+            {
+                None => {
+                    all = true;
+                    break;
+                }
+                Some(selection) => paths.extend_from_slice(selection),
+            }
+        }
+    }
+    if all {
+        paths.clear();
+    }
+    (all, paths)
+}
+
+/// Every packet type id the installed `serverbound_packet_body` listeners select, each with its
+/// mod's id.
+pub(crate) fn serverbound_packet_body_selections() -> Vec<(&'static str, &'static str)> {
+    let hook = generated::HookId::ServerboundPacketBody;
+    let mut selections = Vec::new();
+    if let Some(installed) = installed() {
+        for index in installed.subscribers.indices(hook as usize) {
+            let module = &installed.mods[index];
+            if let Some(packets) = module.hooks.serverbound_packet_body_packets() {
+                selections.extend(packets.iter().map(|packet| (module.id, *packet)));
+            }
+        }
+    }
+    selections
+}
+
 /// A cancel hook's enabled subscribers in dispatch order, each with whether it is still told
 /// once the event is cancelled. Unlike [`entered`], nothing is marked: the dispatch enters only
 /// the mods it calls, through [`ListenerScope::enter`].
@@ -592,6 +726,60 @@ impl ListenerScope {
         );
         &*entry.hooks
     }
+}
+
+#[test]
+fn attachment_changes_follow_the_enabled_package_owning_an_extra_namespace() {
+    use crate::testing::FakeHost;
+    use std::sync::Mutex;
+
+    struct Watch(&'static str, Arc<Mutex<Vec<(&'static str, String)>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Watch {
+        fn attachment_changed(&self, _: HostSide<'_>, event: &mut AttachmentChangedEvent<'_>) {
+            self.1
+                .lock()
+                .unwrap()
+                .push((self.0, event.namespace.to_owned()));
+        }
+    }
+    let package = PackageInfo::new(
+        "machines".into(),
+        "1".into(),
+        PackageKind::Code,
+        Side::Both,
+        vec!["machines".into(), "motors".into()],
+        vec![],
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mods = ["other", "machines"].map(|id| ModEntry::new(id, Box::new(Watch(id, seen.clone()))));
+    world::phase::with_test_package_inventory(vec![package], || {
+        testing::with_dispatch(Vec::from(mods).into(), || {
+            let notify = |namespace| {
+                if let Some(owner) = __private::attachment_listener(namespace) {
+                    dispatch_attachment_changed(
+                        HostSide::Client(&mut FakeHost::new()),
+                        Holder::Level,
+                        namespace,
+                        "speed",
+                        owner,
+                    );
+                }
+            };
+            notify("absent");
+            notify("motors");
+            assert!(__private::set_mod_enabled("machines", false));
+            notify("motors");
+            notify("other");
+        });
+    });
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("machines", "motors".to_owned()),
+            ("other", "other".to_owned())
+        ]
+    );
 }
 
 #[cfg(test)]

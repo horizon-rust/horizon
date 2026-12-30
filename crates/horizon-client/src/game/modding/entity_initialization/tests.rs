@@ -281,20 +281,10 @@ fn client_login_tracking_and_retracking_initialize_the_client_store_once() {
         with_client_game(|game| {
             let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
             game.connect_local(pipe, "Steve").unwrap();
-            game.handle_packet(C::Login(play::Login {
-                player_id: 7,
-                hardcore: false,
-                levels: vec!["minecraft:overworld".into()],
-                max_players: 20,
-                chunk_radius: 8,
-                simulation_distance: 8,
-                reduced_debug_info: false,
-                show_death_screen: true,
-                limited_crafting: false,
-                spawn: spawn_info(),
-                online_mode: false,
-                enforces_secure_chat: false,
-            }))
+            game.handle_packet(C::Login(crate::game::login_fixture::with_spawn(
+                7,
+                spawn_info(),
+            )))
             .unwrap();
             let profile = game.remote.as_ref().unwrap().profile;
             assert_eq!(VALUE.get(game, Holder::Player(profile)), Ok(41));
@@ -427,20 +417,10 @@ fn client_construction_callbacks_resolve_the_packet_kind() {
         with_client_game(|game| {
             let (pipe, _server) = horizon_protocol::connection::Pipe::pair();
             game.connect_local(pipe, "Steve").unwrap();
-            game.handle_packet(C::Login(play::Login {
-                player_id: 7,
-                hardcore: false,
-                levels: vec!["minecraft:overworld".into()],
-                max_players: 20,
-                chunk_radius: 8,
-                simulation_distance: 8,
-                reduced_debug_info: false,
-                show_death_screen: true,
-                limited_crafting: false,
-                spawn: spawn_info(),
-                online_mode: false,
-                enforces_secure_chat: false,
-            }))
+            game.handle_packet(C::Login(crate::game::login_fixture::with_spawn(
+                7,
+                spawn_info(),
+            )))
             .unwrap();
             let registry = game
                 .remote
@@ -489,6 +469,11 @@ fn server_players_initialize_on_join_and_new_respawn_but_not_rebind() {
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.options.dedicated = Some(Vec::new());
             game.world_root = game.save.root.clone();
+            // A new player is placed once the chunks around their spawn are lit.
+            for (x, z) in (-4..=4).flat_map(|x| (-4..=4).map(move |z| (x, z))) {
+                let chunk = horizon_client::chunk::Chunk::empty(x, z);
+                game.streaming.insert_remote(&mut game.world, chunk);
+            }
             game.lan
                 .as_mut()
                 .unwrap()

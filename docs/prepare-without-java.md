@@ -4,8 +4,7 @@
 version's tables (facts, models, collision, world generator data, command registries...). A
 phone has no JDK, and on a PC that means finding or downloading Java just to prepare. Since the
 tables are the same for every player of a version, they can be computed once and published, then
-combined locally with each player's own game files (#1750, the "prepare-without-java" roadmap
-item).
+combined locally with each player's own game files (#1750).
 
 ## The two commands
 
@@ -13,25 +12,25 @@ Once per version, on a machine with Java (CI):
 
 ```sh
 horizon-prepare --prepare --complete
-horizon-prepare pack-facts --resources .local/horizon-client/26.3 --out horizon-facts-26.3.zip
+horizon-prepare pack-facts --resources .local/horizon-client/26.4.1 --out horizon-facts-26.4.1.zip
 ```
 
 On each player's machine, no Java:
 
 ```sh
 horizon-prepare assemble \
-    --facts horizon-facts-26.3.zip \
-    --client-jar ~/.minecraft/versions/26.3/26.3.jar \
+    --facts horizon-facts-26.4.1.zip \
+    --client-jar ~/.minecraft/versions/26.4.1/26.4.1.jar \
     --asset-index ~/.minecraft/assets/indexes/26.json \
-    --output .local/horizon-client/26.3
-horizon-prepare --check --output .local/horizon-client/26.3
+    --output .local/horizon-client/26.4.1
+horizon-prepare --check --output .local/horizon-client/26.4.1
 ```
 
 `--assets-dir` is only needed when the asset index is not in `<assets>/indexes/`: the store is
 the `assets` folder above it. The optional `sounds` step (about 380 MB) still runs separately,
 without Java: `horizon-prepare sounds`.
 
-Publish the archive with its SHA-256 (`shasum -a 256 horizon-facts-26.3.zip`); a launcher
+Publish the archive with its SHA-256 (`shasum -a 256 horizon-facts-26.4.1.zip`); a launcher
 should check it before assembling. Assemble into a staging folder and swap it in: a failure
 keeps the old resources.
 
@@ -70,8 +69,8 @@ copied out of them. Whether these tables may be published at all is the maintain
 
 ```rust
 let sources = horizon_prepare::facts::Sources {
-    facts: Path::new("horizon-facts-26.3.zip"),
-    client_jar: Path::new("26.3.jar"),
+    facts: Path::new("horizon-facts-26.4.1.zip"),
+    client_jar: Path::new("26.4.1.jar"),
     asset_index: Path::new("assets/indexes/26.json"),
     assets_dir: None,
 };

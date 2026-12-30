@@ -36,9 +36,9 @@ fn compiled_guest_reads_predicted_like_native() {
             }],
         );
         assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
-        assert_eq!(loaded.mods.len(), 1);
+        assert_eq!(loaded.manifests().len(), 1);
         loaded.initialize(&infos).unwrap();
-        mod_api::testing::with_mods(loaded.mods.into(), || {
+        mod_api::testing::with_mods(loaded.into_mods().into(), || {
             mod_api::__private::install_packages(&infos, &[]);
             mod_api::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
                 .unwrap();
@@ -51,10 +51,7 @@ fn compiled_guest_reads_predicted_like_native() {
                     block: &|id| {
                         matches!(
                             id,
-                            "minecraft:stone"
-                                | "minecraft:air"
-                                | "minecraft:water_cauldron"
-                                | "wasm_fixture:part_state"
+                            "minecraft:stone" | "minecraft:air" | "minecraft:water_cauldron"
                         )
                     },
                     item: &|id| matches!(id, "minecraft:paper" | "minecraft:snowball"),

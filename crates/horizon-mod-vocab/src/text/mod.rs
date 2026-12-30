@@ -370,20 +370,7 @@ impl Default for TextProfileProperty {
 }
 impl Default for TextStyle {
     fn default() -> Self {
-        Self {
-            color: None,
-            shadow_color: None,
-            bold: None,
-            italic: None,
-            underlined: None,
-            strikethrough: None,
-            obfuscated: None,
-            click: None,
-            hover: None,
-            insertion: None,
-            font: None,
-            metadata: Tag::Compound(Default::default()),
-        }
+        TextNodeStyle::default().into_style()
     }
 }
 
@@ -1212,6 +1199,7 @@ impl TryFrom<TextForm> for Text {
     }
 }
 
+pub(crate) mod death_message;
 pub(crate) mod json;
 
 #[cfg(test)]

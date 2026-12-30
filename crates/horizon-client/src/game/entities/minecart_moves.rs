@@ -1,33 +1,88 @@
 //! The cart's `Entity.move` — `AbstractMinecart.move`'s own tick move through
 //! the move gate (arismoko/horizon#2414) — in its own module so `minecarts.rs` keeps its size.
 use super::Game;
-use super::minecarts::{CartKind, Minecart};
+use super::minecarts::{CartKind, Minecart, RiderFall};
 use horizon_client::collisions::SceneCollisions;
-use horizon_core::geometry::Vec3;
+use horizon_client::entities::body_blocks::{BodyOnBlocks, BounceRules};
+use horizon_client::entity_rules::EntityRules;
+use horizon_core::{geometry::Vec3, position::BlockPos};
 impl Game<'_> {
+    /// A boat or a minecart at `position`, for what the block under it does to its speed.
+    pub(super) fn on_blocks(&self, position: Vec3, support: Option<BlockPos>) -> BodyOnBlocks<'_> {
+        BodyOnBlocks {
+            world: &self.world,
+            facts: self.res.facts(),
+            blocks: self.world_movement(),
+            position,
+            support,
+        }
+    }
     /// `AbstractMinecart.move`: the experimental movement rides on
     /// `NewMinecartBehavior.pushAndPickupEntities` after the move, and
     /// when that picks a rider up without pushing anything the remainder
     /// of the move runs again; the old movement instead applies the
     /// block effects here, as its `move` does.
     pub(super) fn move_cart(&mut self, c: &mut Minecart, delta: Vec3) {
-        let to = c.position.add_vector(delta);
-        let (horizontal, vertical) = self.move_cart_once(c, delta);
+        let from = c.position;
+        let to = from.add_vector(delta);
+        let moved = self.move_cart_once(c, delta);
         if self.minecart_improvements() {
+            // The behavior checks the whole step after any second move.
+            let (horizontal, vertical) = moved.unwrap_or_default();
             if self.new_cart_push_and_pickup(c, horizontal, vertical) {
-                let rest = to.subtract(c.position);
-                self.move_cart_once(c, rest);
+                let _ = self.move_cart_once(c, to.subtract(c.position));
             }
-        } else {
+        } else if moved.is_some() {
+            // The old behavior checks the fall at the new position first,
+            // then checks the move's drop separately.
             self.cart_block_effects(c, None);
+            self.cart_fall(c, from.y - c.position.y);
         }
+    }
+    /// `Entity.updateFallDistanceAndCheckFallDamage` uses the last fluid sample
+    /// on every check, including checks with zero displacement. Water visited
+    /// in this tick's block passes also cancels the drop. Only the server
+    /// owns a cart's fall and the damage handed on to its riders.
+    pub(super) fn cart_fall(&mut self, c: &mut Minecart, drop: f64) {
+        if self.remote.is_some() || self.options.execution_role.is_client() {
+            return;
+        }
+        c.fall_distance += drop.max(0.0);
+        if c.touched_water || c.in_water {
+            c.fall_distance = 0.0;
+        } else if c.in_lava {
+            c.fall_distance *= 0.5;
+        }
+        if !c.on_ground {
+            return;
+        }
+        let (at, bounds) = (c.position, c.bounds());
+        if c.fall_distance > 0.0 {
+            let support = c.support.supporting_block;
+            if let Some((distance, modifier, source)) =
+                self.non_living_fall_on(c.id, at, bounds, support, c.fall_distance)
+            {
+                if c.kind == CartKind::Tnt && distance >= 3.0 {
+                    let power = distance / 10.0;
+                    c.fall_blast.get_or_insert(power * power);
+                }
+                c.rider_falls.push(RiderFall {
+                    riders: self.fall_riders(c.id),
+                    distance,
+                    modifier,
+                    source,
+                });
+            }
+            self.post_landing_event(at, support, false);
+        }
+        c.fall_distance = 0.0;
     }
     /// One `Entity.move` for a cart: collisions zero the blocked
     /// components, the world border's walls among them
     /// (`CollisionGetter.borderCollision`, asked for every entity).
     /// Returns the horizontal and vertical collision flags the move
-    /// ended with.
-    fn move_cart_once(&self, c: &mut Minecart, delta: Vec3) -> (bool, bool) {
+    /// ended with, none when a listener skipped it.
+    fn move_cart_once(&self, c: &mut Minecart, delta: Vec3) -> Option<(bool, bool)> {
         // The cart's own move is a self move (arismoko/horizon#2414: vanilla's
         // `AbstractMinecart.move` passes SELF for its own tick); PR 1a
         // records the movement unchanged.
@@ -39,7 +94,7 @@ impl Game<'_> {
             delta,
         );
         if gate.skipped() {
-            return (false, false);
+            return None;
         }
         let mut delta = gate.delta();
         // Entity.move: a stuck multiplier scales this move and zeroes the velocity.
@@ -78,7 +133,6 @@ impl Game<'_> {
             // `Entity.move`: a step cut short to under `sqrt(1e-7)` is dropped, as for items and
             // TNT; a derailed cart that has nearly stopped on the ground stays put.
             if horizon_client::entities::move_applies(delta, moved) {
-                c.fall_distance = self.vehicle_fall_reset(c.fall_distance, c.position, moved);
                 c.position = Vec3::new(
                     c.position.x + moved.x,
                     c.position.y + moved.y,
@@ -104,32 +158,18 @@ impl Game<'_> {
             // collision. TNT carts use horizontalCollision to detonate.
             c.horizontal_collision =
                 (moved.x - delta.x).abs() >= 1.0e-5 || (moved.z - delta.z).abs() >= 1.0e-5;
-            if (moved.x - delta.x).abs() >= 1.0e-5 {
-                c.velocity.x = 0.0;
-            }
-            if (moved.z - delta.z).abs() >= 1.0e-5 {
-                c.velocity.z = 0.0;
-            }
             vertical = moved.y != delta.y;
-            if vertical {
-                c.velocity.y = 0.0;
-            }
-            // Entity.checkFallDamage: the move's drop counts (not in water, as of
-            // the tick before: `isInWater` is `wasTouchingWater`),
-            // and a landing hands the whole fall to causeFallDamage, which
-            // sets a TNT minecart off at (fall / 10) squared.
-            if moved.y < 0.0 && !c.in_water {
-                c.fall_distance -= f64::from(moved.y as f32);
-            }
-            // A move up or none leaves the fall as it is (a saved one too).
-            if c.on_ground {
-                if c.kind == CartKind::Tnt && c.fall_distance >= 3.0 {
-                    let power = c.fall_distance / 10.0;
-                    c.fall_blast = Some(power * power);
-                }
-                c.fall_distance = 0.0;
-            }
+            let rules = BounceRules {
+                gravity: c.get_gravity(),
+                // AbstractMinecart.getAirDrag
+                air_drag: 0.95,
+                bounciness: 0.0,
+                living: false,
+            };
+            c.velocity = self
+                .on_blocks(c.position, c.support.supporting_block)
+                .restitute(rules, c.velocity, delta, moved);
         }
-        (c.horizontal_collision, vertical)
+        Some((c.horizontal_collision, vertical))
     }
 }

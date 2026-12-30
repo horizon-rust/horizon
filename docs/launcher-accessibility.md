@@ -52,6 +52,12 @@ other player-facing string.
   the screenshots "show all".
 - The friend-code and settings-search text fields (`TextInput` with the current
   value).
+- Home's Worlds, Multiplayer, Installed mods and Packs lists, the command
+  palette and language menu are `List`s whose rows carry their names; the
+  launcher's dialogs (new/edit instance, server creation, settings, command
+  palette, welcome, data collection, sign-in, update prompt, build import,
+  build log, screenshot viewer and the unsaved-changes prompt) are named
+  `Dialog` windows.
 
 ## What remains
 
@@ -60,8 +66,8 @@ other player-facing string.
 - Popovers and context menus still need their structure and roles.
 - Sliders, steppers, dropdown triggers and disclosure toggles built by pages are
   covered where they exist; larger inline buttons and checkboxes still need them.
-- Lists and dialogs need their structure exposed: `List`/`ListItem` parents,
-  `Dialog` windows, and headings for their sections.
+- Headings for sections and the remaining lists still need their structure
+  exposed.
 - Focus order and live regions: what is announced when a page opens or a
   download finishes, and where focus goes after a dialog closes.
 - The tree has to be checked with real screen readers (VoiceOver on macOS, NVDA

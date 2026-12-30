@@ -9,6 +9,7 @@ use super::external::{
 use super::native_pack::{NativePack, install_kept};
 use super::pack_timing::PassTiming;
 use super::rt::scene::{RayScene, Traced};
+use super::tune::Key;
 
 impl ExternalPipeline for NativePack {
     fn capabilities(&self) -> Option<Capabilities> {
@@ -55,6 +56,7 @@ impl ExternalPipeline for NativePack {
         if let Some(lights) = &mut self.frame.ray_lights {
             lights.clear();
         }
+        self.frame.block_light.clear();
         if let Some(grid) = &mut self.frame.block_grid {
             grid.clear();
         }
@@ -147,12 +149,25 @@ impl ExternalPipeline for NativePack {
         NativePack::bind_scene(self, device, scene, camera);
     }
 
+    fn tune_prepass(&mut self, key: Key, now: std::time::Instant) -> Option<u32> {
+        let optional = (self.material.as_ref()).is_some_and(|m| m.pipelines.plain.is_some());
+        optional.then(|| self.prepass.frame(key, now)).flatten()
+    }
+
+    fn prepass_sample(&mut self, mark: u32, ms: f32) {
+        self.prepass.sample(mark, ms);
+    }
+
     fn terrain_layers(&self) -> Option<TerrainLayers<'_>> {
         NativePack::terrain_layers(self)
     }
 
     fn entity_layers(&self) -> Option<EntityLayers<'_>> {
         NativePack::entity_layers(self)
+    }
+
+    fn replaces_end_sky(&self) -> bool {
+        self.end_sky
     }
 
     fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -184,6 +199,10 @@ impl ExternalPipeline for NativePack {
 
     fn run_post(&mut self, post: WorldPost<'_>) {
         NativePack::run_post(self, post);
+    }
+
+    fn taa_source(&self) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        NativePack::taa_source(self)
     }
 
     fn run_output(&mut self, output: WorldOutput<'_>) {

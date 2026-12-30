@@ -35,6 +35,10 @@ pub fn start(dir: &Path) -> Result<(), String> {
         if status["phase"] != "stopped" {
             return Err(format!("a server is already running in {}", dir.display()));
         }
+        if backup::path_override().is_some() {
+            let (_, server_path) = server_backups(&client, &config::Config::load(dir)?)?;
+            check_override_against_server(dir, &server_path)?;
+        }
         client.call("POST", "/api/v1/start", None)?;
         wait_running(&client, None)?;
         println!("The server is running.");
@@ -54,9 +58,11 @@ pub fn start(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", log_path.display()))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = Command::new(exe);
+    command.arg("--dir").arg(dir);
+    if let Some(path) = backup::path_override() {
+        command.arg("--backups-path").arg(path);
+    }
     command
-        .arg("--dir")
-        .arg(dir)
         .arg("run")
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -122,7 +128,7 @@ pub fn stop(dir: &Path, restart: bool) -> Result<(), String> {
     }
     client.call("POST", "/api/v1/stop", None)?;
     let deadline = Instant::now() + STOP_TIMEOUT;
-    while supervisor::lock(dir).is_err() {
+    while supervisor::lock_if_idle(dir)?.is_none() {
         if Instant::now() > deadline {
             return Err("the server is still stopping".into());
         }
@@ -499,38 +505,87 @@ fn duration(secs: u64) -> String {
     }
 }
 
+/// The backups the running supervisor reports, and the folder its own configuration resolved.
+fn server_backups(
+    client: &Client,
+    config: &config::Config,
+) -> Result<(Vec<backup::Backup>, String), String> {
+    let reply = client.call("GET", "/api/v1/backups", None)?;
+    let path = reply["path"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| backup::path_text(config));
+    let list = reply["backups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            Some(backup::Backup {
+                name: b["name"].as_str()?.to_owned(),
+                bytes: b["bytes"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect();
+    Ok((list, path))
+}
+
+fn check_override_against_server(dir: &Path, server_path: &str) -> Result<(), String> {
+    if let Some(local) = backup::path_override()
+        && !backup::same_directory(dir, &local, server_path)
+    {
+        return Err(format!(
+            "the running server keeps backups in {server_path}, not {local}: stop it or use its path"
+        ));
+    }
+    Ok(())
+}
+
 /// `backup [NAME]`: through the running server (it saves first), or straight from the files.
 pub fn backup(dir: &Path, name: Option<&str>) -> Result<(), String> {
-    let made = match Client::open(dir)? {
-        Some(client) => client.call_within(
+    let config = config::Config::load(dir)?;
+    let client = Client::open(dir)?;
+    let shown = if let Some(client) = client {
+        let (_, server_path) = server_backups(&client, &config)?;
+        check_override_against_server(dir, &server_path)?;
+        let reply = client.call_within(
             "POST",
             "/api/v1/backups",
             Some(&json!({ "name": name })),
             Duration::from_secs(3600),
-        )?["name"]
+        )?;
+        let made = reply["name"].as_str().unwrap_or_default().to_owned();
+        reply["path"]
             .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        None => {
-            let _lock = supervisor::lock(dir)?;
-            let config = config::Config::load(dir)?;
-            let file = backup::file_name(std::time::SystemTime::now(), name)?;
-            backup::create(dir, &config, &file)?;
-            file
-        }
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}/{}", server_path.trim_end_matches(['/', '\\']), made))
+    } else {
+        let _lock = supervisor::lock_world(dir)?;
+        let file = backup::file_name(std::time::SystemTime::now(), name)?;
+        backup::create(dir, &config, &file)?;
+        backup::display_path(&config, &file)
     };
-    println!("Backed up to {}/{made}", backup::DIR);
+    println!("Backed up to {shown}");
     Ok(())
 }
 
 /// `backups [--json]`: the backups, newest first.
 pub fn backups(dir: &Path, as_json: bool) -> Result<(), String> {
-    let all = backup::list(dir);
+    let config = config::Config::load(dir)?;
+    let (all, backups_dir) = if let Some(client) = Client::open(dir)? {
+        let (all, server_path) = server_backups(&client, &config)?;
+        check_override_against_server(dir, &server_path)?;
+        (all, dir.join(&server_path))
+    } else {
+        let all = backup::list_checked(dir, &config)?;
+        let dir = backup::checked_directory(dir, &config)?
+            .unwrap_or_else(|| backup::directory(dir, &config));
+        (all, dir)
+    };
     if as_json {
         let list: Vec<Value> = all
             .iter()
             .map(|b| {
-                let modified = std::fs::metadata(dir.join(backup::DIR).join(&b.name))
+                let modified = std::fs::metadata(backups_dir.join(&b.name))
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -561,11 +616,26 @@ fn size(bytes: u64) -> String {
 /// `restore NAME [--yes]`: the backup's world in place of the current one (moved aside, not deleted). A
 /// running server restarts with it. With a dimension, only that one comes back and the rest of the world stays.
 pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Result<(), String> {
-    let name = backup::find(dir, name)?;
+    let config = config::Config::load(dir)?;
     let dimension = dimension
         .map(backup::dimension_folder)
         .transpose()?
         .map(|d| d.0);
+    let client = Client::open(dir)?;
+    let (name, label) = if let Some(client) = client.as_ref() {
+        let (list, server_path) = server_backups(client, &config)?;
+        check_override_against_server(dir, &server_path)?;
+        let label = backup::label_for_path(&server_path);
+        let resolved = backup::find_in(&list, &label, name)?;
+        (resolved, label)
+    } else {
+        let backups = backup::checked_directory(dir, &config)?
+            .unwrap_or_else(|| backup::directory(dir, &config));
+        let all = backup::list_in(&backups);
+        let label = backup::label(&config);
+        let resolved = backup::find_in(&all, &label, name)?;
+        (resolved, label)
+    };
     let what = match &dimension {
         Some(d) => format!("the dimension {d} with {name}'s"),
         None => format!("the world with {name}"),
@@ -574,10 +644,7 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             return Err("restore replaces the world: pass --yes to confirm".into());
         }
-        print!(
-            "Replace {what}? What it replaces is kept in {}/. [y/N] ",
-            backup::DIR
-        );
+        print!("Replace {what}? What it replaces is kept in {label}. [y/N] ");
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let mut answer = String::new();
         let _ = std::io::stdin().read_line(&mut answer);
@@ -586,7 +653,7 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
             return Ok(());
         }
     }
-    if let Some(client) = Client::open(dir)? {
+    if let Some(client) = client {
         let before = client.call("GET", "/api/v1/status", None)?["engine_pid"].as_u64();
         client.call(
             "POST",
@@ -600,8 +667,7 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
         );
         return Ok(());
     }
-    let _lock = supervisor::lock(dir)?;
-    let config = config::Config::load(dir)?;
+    let _lock = supervisor::lock_world(dir)?;
     let done = match &dimension {
         Some(d) => backup::restore_dimension(dir, &config, &name, d)?,
         None => backup::restore(dir, &config, &name)?,
@@ -653,7 +719,7 @@ pub fn convert(dir: &Path, args: &[String]) -> Result<(), String> {
             dir.display()
         ));
     }
-    let _lock = supervisor::lock(dir)?;
+    let _lock = supervisor::lock_world(dir)?;
     let config = config::Config::load(dir)?;
     let program = horizon_server_launch::program(&config, dir)?;
     let resources = horizon_server_launch::resources(&config, dir, Some(&program))?;
@@ -702,17 +768,24 @@ fn convert_command(
     command
 }
 
+/// The last `count` lines of a stopped server's log. A player's or a mod's bytes in it, or a write cut short,
+/// don't hide the rest.
+fn saved_log(dir: &Path, count: usize) -> Result<Vec<String>, String> {
+    let path = dir.join("logs/latest.log");
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let last = &lines[lines.len().saturating_sub(count)..];
+    Ok(last.iter().map(|line| (*line).to_owned()).collect())
+}
+
 /// `logs [-f] [-n N]`: the last lines, from the running server or else from logs/latest.log.
 pub fn logs(dir: &Path, follow: bool, count: usize) -> Result<(), String> {
     let Some(client) = Client::open(dir)? else {
         if follow {
             return Err("no server is running to follow".into());
         }
-        let path = dir.join("logs/latest.log");
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let lines: Vec<&str> = text.lines().collect();
-        for line in &lines[lines.len().saturating_sub(count)..] {
+        for line in saved_log(dir, count)? {
             println!("{line}");
         }
         return Ok(());
@@ -746,6 +819,23 @@ mod tests {
 
     fn words(w: &[&str]) -> Vec<String> {
         w.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_stopped_servers_log_is_read_past_a_line_that_is_not_utf_8() {
+        let dir = std::env::temp_dir().join(format!("horizon-server-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(
+            dir.join("logs/latest.log"),
+            b"first\ncaf\xe9\nStopping the server\n",
+        )
+        .unwrap();
+        logs(&dir, false, 50).unwrap();
+        let all = ["first", "caf\u{FFFD}", "Stopping the server"];
+        assert_eq!(saved_log(&dir, 50).unwrap(), all);
+        assert_eq!(saved_log(&dir, 2).unwrap(), all[1..]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

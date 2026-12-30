@@ -37,12 +37,12 @@ impl Game<'_> {
                             .iter()
                             .find(|m| m.id as i32 == causing && !m.removed)
                             .map(horizon_client::health::LivingBody::Mob)
-                            .or_else(|| crate::game::entity::guest_body_of!(self, causing))
+                            .or_else(|| crate::game::entity::other_player_body_of!(self, causing))
                     })
                     .flatten();
                 horizon_client::health::DamageLevel::of(
                     &mut self.world,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     Some(world_items!(self)),
                     Some(&self.pack.block_registries),
                     &self.damage_hooks,

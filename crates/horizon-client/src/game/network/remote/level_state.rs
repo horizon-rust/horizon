@@ -2,8 +2,33 @@
 
 use super::*;
 
+fn synced_enchantment_tags(
+    registries: &Dynamic,
+) -> Option<std::collections::HashMap<String, Vec<Arc<str>>>> {
+    let entries = registries.registries.get("minecraft:enchantment")?;
+    let tags = registries.tags.get("minecraft:enchantment")?;
+    Some(
+        tags.iter()
+            .map(|(tag, ids)| {
+                let members = ids
+                    .iter()
+                    .filter_map(|&id| usize::try_from(id).ok())
+                    .filter_map(|id| entries.get(id))
+                    .map(|(name, _)| Arc::from(name.as_str()))
+                    .collect();
+                (tag.clone(), members)
+            })
+            .collect(),
+    )
+}
+
 impl Game<'_> {
-    pub(super) fn set_registries_body(&mut self, registries: Arc<Dynamic>) -> Result<()> {
+    /// Build the remote enchantment table from the same registry snapshot's
+    /// definitions and enchantment tags.
+    pub(in crate::game) fn synced_enchantments(
+        &self,
+        registries: &Dynamic,
+    ) -> Result<Option<Arc<horizon_client::enchant::Enchantments>>> {
         let entries: Vec<(&str, serde_json::Value)> = registries
             .registries
             .get("minecraft:enchantment")
@@ -16,12 +41,45 @@ impl Game<'_> {
                 ))
             })
             .collect();
-        let enchantments = self
+        let tags = synced_enchantment_tags(registries);
+        Ok(self
             .stations()
             .enchantments
-            .with_entries(entries.iter().map(|(n, v)| (*n, v)))
-            .map_err(|why| format!("enchantment registry: {why}"))?
-            .map(Arc::new);
+            .with_entries_and_tags(entries.iter().map(|(n, v)| (*n, v)), tags)?
+            .map(Arc::new))
+    }
+
+    pub(super) fn set_registries_body(&mut self, mut registries: Arc<Dynamic>) -> Result<()> {
+        let older = self
+            .remote
+            .as_ref()
+            .is_some_and(|r| !r.session.server_version().is_pinned_layout());
+        // By registry, how many entries gave way to the game's own, and the first one's error.
+        let mut own = std::collections::BTreeMap::<&str, (usize, String)>::new();
+        // A refused entry leaves nothing applied.
+        while let Err(error) = self.apply_registries(registries.clone()) {
+            let root = self.res.core.item_data.root();
+            let Some((kind, replaced)) = older
+                .then(|| horizon_client::net::with_own_entry(&registries, &*error, root))
+                .flatten()
+            else {
+                return Err(error);
+            };
+            own.entry(kind).or_insert_with(|| (0, error.to_string())).0 += 1;
+            registries = Arc::new(replaced);
+        }
+        for (kind, (count, first)) in own {
+            log::warn!(
+                "Can't read {count} entries of the server's {kind} registry, using the game's own: {first}"
+            );
+        }
+        Ok(())
+    }
+    fn apply_registries(&mut self, registries: Arc<Dynamic>) -> Result<()> {
+        registries.check_dimensions()?;
+        let enchantments = self
+            .synced_enchantments(&registries)
+            .map_err(|why| format!("enchantment registry: {why}"))?;
         let banners = self.stations().banners.synced(&registries).map(Arc::new);
         let items = self.server_items(&registries);
         let files = Arc::new(horizon_client::lan::data::world::Definitions::received(
@@ -34,7 +92,7 @@ impl Game<'_> {
         let transformers = has("minecraft:block_transformer")
             .then(|| {
                 horizon_client::block_transform::Transformers::from_entries(
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     files.entries("block_transformer"),
                     files.entries("worldgen/block_state_provider"),
                 )
@@ -97,6 +155,33 @@ impl Game<'_> {
                 files.entries("decorated_pot_pattern"),
             );
         }
+        // The chat's `/locate biome` completions read the command registries,
+        // which otherwise hold only this game's own biomes: the server's
+        // (sent in configuration, datapack entries included) replace them.
+        if let Some(list) = registries.registries.get(BIOME_REGISTRY) {
+            self.ui.registries.biomes = list.iter().map(|(name, _)| name.clone()).collect();
+            // Keep any biome tags already known (command exports, a local
+            // reload): the snapshot carries ids, not tags.
+            let tags = self
+                .ui
+                .registries
+                .by_registry
+                .get(BIOME_REGISTRY)
+                .map_or_else(Vec::new, |r| r.tags.clone());
+            self.ui.registries.by_registry.insert(
+                BIOME_REGISTRY.to_owned(),
+                horizon_client::command::RegistryIds {
+                    ids: self.ui.registries.biomes.clone(),
+                    tags,
+                },
+            );
+        } else {
+            // A replacement snapshot without the biome registry retires the
+            // previous snapshot's biomes: both command views must follow, or
+            // `/locate biome` keeps validating against a retired snapshot.
+            self.ui.registries.biomes.clear();
+            self.ui.registries.by_registry.remove(BIOME_REGISTRY);
+        }
         if let Some(r) = self.remote.as_mut() {
             if let Some(table) = &sulfur {
                 table.publish_client();
@@ -119,6 +204,7 @@ impl Game<'_> {
             r.registries = registries;
             r.resolve_clocks();
         }
+        self.refresh_prediction_epoch();
         self.sync_enchantment_registries();
         self.invalidate_tagged_shader_ids();
         Ok(())
@@ -130,6 +216,12 @@ impl Game<'_> {
         keep_world: bool,
         reason: horizon_client::level_loading::Reason,
     ) {
+        let external_session = self
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.external_server);
+        horizon_world::level::set_external_client_session(external_session);
+        self.world.end_all_ghosts();
         // Every level has the sea level its server says (`CommonPlayerSpawnInfo.seaLevel`): the
         // table may still hold a local world's (a superflat Overworld's).
         if let Ok(key) = horizon_core::LevelKey::parse(&spawn.dimension) {
@@ -209,7 +301,10 @@ impl Game<'_> {
         r.creative_drops = 0;
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
+        r.sent_movement.set(r.sent_movement.get().replaced());
+        r.local_position_base = None;
         r.predictions.clear();
+        r.cake_prediction = None;
         self.set_mode_id(spawn.game_type);
         // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
         // previousGameType.orElse(null))` takes the server's previous mode as it is,
@@ -252,6 +347,8 @@ impl Game<'_> {
             self.clear_client_particles();
             if let Some(r) = self.remote.as_mut() {
                 r.entities.clear();
+                r.entity_uuids.clear();
+                r.glowing.clear();
                 r.general_entities.clear();
                 r.entity_mirror.clear();
                 r.passenger_vehicles.clear();
@@ -369,6 +466,8 @@ impl Game<'_> {
     /// Every column goes with the client level. Returns the positions it
     /// freed (`forget_remote_columns`).
     pub(super) fn forget_all_remote_columns_body(&mut self) -> Vec<(i32, i32)> {
+        // The level is closing, so its entities go before the chunks under them.
+        self.tell_client_level_entities_leave();
         let mut gone = self.world.chunks.keys().copied().collect();
         let freed = self.forget_remote_columns(&mut gone, false);
         if let Some(r) = self.remote.as_mut() {
@@ -403,9 +502,9 @@ impl Game<'_> {
         // A window's columns leave only when the server says so (`SetChunkCacheRadius`,
         // `ForgetLevelChunk`): a render distance shrink's release waits for these unloads and a
         // quiet spell after them (`update_world`, #19332).
-        if self.release_when_settled && !freed_at.is_empty() {
-            self.release_last_unload = Some(std::time::Instant::now());
-        }
+        self.record_column_unload(!freed_at.is_empty());
+        self.streaming
+            .light_backlog_first(&mut self.world, gone.iter().copied());
         let freed =
             horizon_client::streaming::Streaming::take_remote_columns(&mut self.world, gone);
         self.streaming.forget_columns(&mut self.world, gone);
@@ -475,5 +574,41 @@ impl Game<'_> {
                 icon,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod synced_enchantment_tests {
+    use super::synced_enchantment_tags;
+    use horizon_protocol::packets::configuration::{RegistryTags, TagEntry, UpdateTags};
+    use horizon_protocol::registry::Dynamic;
+    use std::sync::Arc;
+
+    #[test]
+    fn synced_enchantment_tags_resolve_ids_from_same_snapshot() {
+        let mut registries = Dynamic::default();
+        assert!(synced_enchantment_tags(&registries).is_none());
+        registries.registries.insert(
+            "minecraft:enchantment".into(),
+            vec![
+                ("minecraft:sharpness".into(), None),
+                ("minecraft:smite".into(), None),
+            ],
+        );
+        assert!(synced_enchantment_tags(&registries).is_none());
+        registries.add_tags(&UpdateTags {
+            registries: vec![RegistryTags {
+                registry: "minecraft:enchantment".into(),
+                tags: vec![TagEntry {
+                    name: "horizon:enchantment/minecraft/sharpness/exclusive_set".into(),
+                    ids: vec![1, -1, 9],
+                }],
+            }],
+        });
+        let tags = synced_enchantment_tags(&registries).unwrap();
+        assert_eq!(
+            tags["horizon:enchantment/minecraft/sharpness/exclusive_set"],
+            vec![Arc::<str>::from("minecraft:smite")]
+        );
     }
 }

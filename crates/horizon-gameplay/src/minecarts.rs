@@ -146,6 +146,23 @@ pub struct CartIgnition {
     pub species: Option<Species>,
 }
 
+/// Whoever rides an entity as it lands (`Entity.propagateFallToPassengers`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FallRiders {
+    /// The host's own player.
+    pub player: bool,
+    /// Server players, by connection.
+    pub guests: Vec<u32>,
+    pub mobs: Vec<u32>,
+}
+/// One landing: the riders take `distance` at `modifier`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RiderFall {
+    pub riders: FallRiders,
+    pub distance: f64,
+    pub modifier: f32,
+    pub source: horizon_world::block_landing::LandingDamage,
+}
 #[derive(Clone, Debug)]
 pub struct Minecart {
     pub attachment_lifetime: horizon_mod_runtime::attachments::AttachmentLifetime,
@@ -177,6 +194,8 @@ pub struct Minecart {
     /// a landing of three blocks or more and taken by the cart's next tick
     /// step (vanilla explodes inside the move itself).
     pub fall_blast: Option<f64>,
+    /// This tick's landings and who rode the cart at each, taken once the ticked cart is stored.
+    pub rider_falls: Vec<RiderFall>,
     /// `Entity.stuckSpeedMultiplier`: set by a cobweb the cart's box is in,
     /// scaled into its next move.
     pub stuck: Vec3,
@@ -190,8 +209,8 @@ pub struct Minecart {
     pub ticks_frozen: i32,
     /// The cactus hits its `applyEffectsFromBlocks` met this tick, taken once it is stored.
     pub cactus_hits: u32,
-    /// `LavaCauldronBlock.entityInside` hurts pending on the stored cart.
-    pub lava_cauldron_hits: usize,
+    /// Lava and lava cauldron hits pending on the stored cart.
+    pub lava_hits: usize,
     pub items: Vec<Option<ItemStack>>,
     /// Furnace minecarts: fuel ticks and `MinecartFurnace.push`. Its y part
     /// stays between ticks (it sets the push's length), only saving drops it.
@@ -214,10 +233,6 @@ pub struct Minecart {
     pub loot: Option<horizon_client::save::PendingContainerLoot>,
     /// `Entity.firstTick`: not ticked yet (saved as `HasTicked`).
     pub first_tick: bool,
-    /// `first_tick` as it stood when the cart last ticked, kept for the
-    /// tick-end lava pass that runs after the tick cleared the flag itself.
-    /// Set at every tick's entry, on the server and rider paths alike.
-    pub first_tick_now: bool,
     /// Where the cart stood right after the move of this tick (the old
     /// behavior's `AbstractMinecart.move` runs `applyEffectsFromBlocks` there);
     /// taken by the fire pass.
@@ -227,6 +242,10 @@ pub struct Minecart {
     /// goes by where the cart was a tick before, and a new cart's first
     /// move is a dry one.
     pub in_water: bool,
+    /// Lava height, sampled with water after the behavior finishes.
+    pub in_lava: bool,
+    /// Water touched during any block pass since the last fluid sample.
+    pub touched_water: bool,
     /// Command block minecarts: the cart's `BaseCommandBlock` (command,
     /// success count, last output, output tracking). The block-only flags of
     /// `CommandBlock` stay unset.
@@ -601,7 +620,15 @@ impl Minecart {
         self.on_ground
     }
     pub fn new(id: u32, kind: CartKind, position: Vec3) -> Self {
-        Self {
+        Self::new_with_uuid(id, kind, position).0
+    }
+
+    /// `Entity.<init>` makes the UUID from the first two longs of the cart's
+    /// own random, before a saved UUID or spawn packet can replace it.
+    pub fn new_with_uuid(id: u32, kind: CartKind, position: Vec3) -> (Self, [i32; 4]) {
+        let mut random = EntityRandom::own(horizon_client::random_source::entity());
+        let uuid = horizon_client::save::insecure_uuid(&mut random);
+        let cart = Self {
             join: Default::default(),
             attachment_lifetime: Default::default(),
             id,
@@ -624,6 +651,7 @@ impl Minecart {
             horizontal_collision: false,
             fall_distance: 0.0,
             fall_blast: None,
+            rider_falls: Vec::new(),
             stuck: Vec3::ZERO,
             hurt_time: 0,
             hurt_dir: 1,
@@ -631,7 +659,7 @@ impl Minecart {
             no_gravity: false,
             ticks_frozen: 0,
             cactus_hits: 0,
-            lava_cauldron_hits: 0,
+            lava_hits: 0,
             items: vec![None; kind.slots()],
             fuel: 0,
             push: Vec3::ZERO,
@@ -642,9 +670,10 @@ impl Minecart {
             enabled: true,
             loot: None,
             first_tick: true,
-            first_tick_now: false,
             fire_move_at: None,
             in_water: false,
+            in_lava: false,
+            touched_water: false,
             command: horizon_client::command_block::CommandBlock::default(),
             tick_count: 0,
             last_tick: None,
@@ -656,10 +685,11 @@ impl Minecart {
             synced_output: String::new(),
             custom_display: None,
             custom_offset: None,
-            random: EntityRandom::own(horizon_client::random_source::entity()),
+            random,
             near_carts: None,
             size_answer: None,
-        }
+        };
+        (cart, uuid)
     }
     /// Vanilla `[width, height, eye_height]` (`EntityType.MINECART`).
     pub fn vanilla_dims(&self) -> [f32; 3] {
@@ -850,23 +880,33 @@ impl Minecart {
                 }
                 CartKind::Rideable => {}
             }
-            map.remove(&JavaString::from("LootTable"));
-            map.remove(&JavaString::from("LootTableSeed"));
-            if let Some(pending) = &self.loot {
-                let items = map.get(&"Items".into()).cloned();
-                pending.write_tags(map);
-                if self.items.iter().any(Option::is_some) {
-                    map.extend(items.map(|items| ("Items".into(), items)));
+            horizon_client::save::PendingContainerLoot::clear_tags(map);
+            match &self.loot {
+                Some(pending) if self.items.iter().any(Option::is_some) => {
+                    pending.write_beside_items(map);
                 }
+                Some(pending) => pending.write_tags(map),
+                None => {}
             }
         }
         tag
     }
     pub fn from_nbt(tag: &horizon_core::nbt::Tag, id: u32, kind: CartKind) -> Option<Self> {
+        Self::from_nbt_with_uuid(tag, id, kind).map(|(cart, _)| cart)
+    }
+
+    /// Reconstruct the cart, returning its constructor UUID for the level
+    /// to keep when the tag supplies none. A live cart's `load` keeps its
+    /// stream where it was.
+    pub fn from_nbt_with_uuid(
+        tag: &horizon_core::nbt::Tag,
+        id: u32,
+        kind: CartKind,
+    ) -> Option<(Self, [i32; 4])> {
         let (position, _, _) = horizon_client::entity_nbt::boat_from_nbt(tag)?;
-        let mut c = Self::new(id, kind, position);
-        c.load(tag)?;
-        Some(c)
+        let (mut cart, uuid) = Self::new_with_uuid(id, kind, position);
+        cart.load(tag)?;
+        Some((cart, uuid))
     }
     /// `Entity.load` on this cart: the saved fields are read over the live
     /// ones, the rest (riders, lerp, hurt state) stays; its kind never changes.
@@ -909,7 +949,7 @@ impl Minecart {
         c.first_tick = flag("HasTicked", false);
         if kind.slots() > 0 {
             c.loot = horizon_client::save::PendingContainerLoot::from_tag(tag);
-            c.items = if c.loot.is_some() {
+            c.items = if horizon_client::save::PendingContainerLoot::hides_items(tag) {
                 vec![None; kind.slots()]
             } else {
                 horizon_client::save::decode_items(tag.get("Items"), kind.slots())

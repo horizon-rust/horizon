@@ -4,7 +4,7 @@
 //! each file's removal. A late Cargo either blocks deletion or starts after it has completed.
 //! Only snapshotted files are selected. Same-user swaps inside caches are not a security boundary.
 pub use crate::native_cache::Error;
-use crate::native_cache::{locked, LockMode, Locked};
+use crate::native_cache::{locked, open_or_create, LockMode, Locked};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -202,6 +202,10 @@ fn capable_image(image: &Path, data: &Path) -> Result<bool, Error> {
     if !image.starts_with(data) {
         return Ok(false);
     }
+    // Android's game is part of the app, never a program in the launcher's folder.
+    #[cfg(target_os = "android")]
+    return Ok(false);
+    #[cfg(not(target_os = "android"))]
     horizon_platform::mod_package::holder::capable(&image).map_err(Into::into)
 }
 
@@ -247,7 +251,7 @@ fn guard(directory: &Dir, relative: &Path) -> Result<Vec<Locked>, Error> {
     ] {
         if needed {
             locks.push(locked(
-                directory.open_with(name, &options)?.into_std(),
+                open_or_create(directory, name, &options)?.into_std(),
                 LockMode::Exclusive,
             )?);
         }

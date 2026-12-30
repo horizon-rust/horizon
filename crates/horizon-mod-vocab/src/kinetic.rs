@@ -30,14 +30,23 @@
 //! with [`advance_angle`], or [`KineticInfo::advanced_angle`] under the
 //! `block_entity_submit` hook's partial tick.
 //!
-//! Out of scope here, by design: gearboxes, clutches, belts and other
-//! Create transmission blocks (a mod models one as a node whose handler
-//! answers a speed factor or no node at all while disengaged);
-//! contraptions, which need moving multi-block entities beyond this
-//! graph; and carrying speeds to the client — the capability and the
-//! resolver are server-side like the other block capabilities, so a
-//! client renderer reads a speed its mod synced into the block entity
-//! itself.
+//! A mod that already knows two nodes rotate together, a belt between
+//! distant pulleys or a chain drive across a room, states that with
+//! [`KineticGraph::link`]: an explicit signed, nonzero, finite ratio.
+//! The solver treats the link like any other edge for speed, stress and
+//! conflicts. A pulley or other block that knows its partner answers
+//! [`KineticHandler::kinetic_links`]; [`kinetic_graph_at`] follows those
+//! statements, so any reader of [`KINETIC`] joins a network that
+//! adjacency alone would leave split.
+//!
+//! Out of scope here, by design: gearboxes, clutches and other Create
+//! transmission blocks that are not a stated graph link (a mod models
+//! one as a node whose handler answers a speed factor or no node at all
+//! while disengaged); belt rendering and item transport; contraptions,
+//! which need moving multi-block entities beyond this graph; and
+//! carrying speeds to the client — the capability and the resolver are
+//! server-side like the other block capabilities, so a client renderer
+//! reads a speed its mod synced into the block entity itself.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -157,6 +166,29 @@ impl KineticNode {
     }
 }
 
+/// A belt or chain statement from one kinetic node: the partner block and
+/// the signed ratio that turns this node's speed into the partner's
+/// (`partner speed = this node's speed * ratio`). The world walk follows
+/// these statements so a reader of [`KINETIC`] can join a network that
+/// adjacency alone would leave split.
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub struct KineticLink {
+    /// The partner block's position.
+    pub partner: [i32; 3],
+    /// Partner speed is this node's speed times `ratio`. Must be nonzero
+    /// and finite; the walk skips a statement that is not.
+    pub ratio: f32,
+}
+
+impl KineticLink {
+    /// A statement that the node at this block is belted or chained to
+    /// `partner` at `ratio`.
+    pub const fn new(partner: [i32; 3], ratio: f32) -> Self {
+        Self { partner, ratio }
+    }
+}
+
 /// The axis line a direction lies on: 0 for X, 1 for Y, 2 for Z.
 const fn axis_line(direction: Direction) -> u8 {
     match direction {
@@ -234,6 +266,54 @@ fn disagrees(a: f32, b: f32) -> bool {
     (a - b).abs() > 1e-4 * (1.0 + a.abs().max(b.abs()))
 }
 
+/// Why [`KineticGraph::link`] refused a belt or chain link. The graph is
+/// unchanged on every refusal.
+// no wire: a mod-side refusal from KineticGraph::link; the graph never crosses the boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KineticLinkError {
+    /// `ratio` was zero, NaN or infinite.
+    InvalidRatio,
+    /// `from` and `to` named the same position.
+    SelfLink,
+    /// One or both endpoints had no node in the graph.
+    MissingEndpoint,
+    /// The same pair already had a link, in either order.
+    Duplicate,
+}
+
+/// How a stated link carries speed from one endpoint to the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LinkStep {
+    /// Both endpoints declared the link but disagree on its transmission.
+    Conflict,
+    /// Partner speed is this node's speed times `ratio`.
+    Multiply(f32),
+    /// Partner speed is this node's speed divided by `ratio`.
+    Divide(f32),
+}
+
+impl LinkStep {
+    /// The partner's speed, or `None` when a turning node would leave it
+    /// infinite or too slow for a normal float.
+    fn apply(self, from_speed: f32) -> Option<f32> {
+        let speed = match self {
+            Self::Conflict => return None,
+            Self::Multiply(ratio) => from_speed * ratio,
+            Self::Divide(ratio) => from_speed / ratio,
+        };
+        (speed.is_normal() || from_speed == 0.0).then_some(speed)
+    }
+}
+
+/// [`disagrees`] for a network holding a stated link, whose ratio can make
+/// both speeds tiny: the tolerance is relative only, so opposite tiny
+/// speeds still conflict, including where a shaft edge closes the cycle.
+/// Adjacency-only networks keep the absolute floor in [`disagrees`].
+fn link_disagrees(a: f32, b: f32) -> bool {
+    (a - b).abs() > 1e-4 * a.abs().max(b.abs())
+}
+
 /// The resolved state of one connected network, as read at one block.
 // no wire: the answer a resolution computes inside the mod; only the fields a renderer or machine reads locally.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -289,10 +369,13 @@ pub fn advance_angle(angle_degrees: f32, signed_speed_rpm: f32, partial_ticks: f
 /// stale speed: breaking a shaft splits the network on the next read,
 /// and placing one reconnects it.
 // no wire: a mod-side graph held in Part state; it is resolved where it is held, never sent.
-// exhaustive: its nodes are private; mods build it with KineticGraph::new and its insert methods
+// exhaustive: its nodes and links are private; mods build it with KineticGraph::new and its insert and link methods
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KineticGraph {
     nodes: BTreeMap<[i32; 3], KineticNode>,
+    /// Belt and chain links: for each endpoint, the partner and how this
+    /// node's speed becomes the partner's.
+    links: BTreeMap<[i32; 3], BTreeMap<[i32; 3], LinkStep>>,
 }
 
 impl KineticGraph {
@@ -333,14 +416,100 @@ impl KineticGraph {
     }
 
     /// Breaks the node at `pos`, returning it if there was one. Networks
-    /// the node joined read as split from the next resolution on.
+    /// the node joined read as split from the next resolution on. Links
+    /// that named the node are dropped with it.
     pub fn remove(&mut self, pos: [i32; 3]) -> Option<KineticNode> {
+        if let Some(partners) = self.links.remove(&pos) {
+            for partner in partners.into_keys() {
+                self.unlink_from(partner, pos);
+            }
+        }
+
         self.nodes.remove(&pos)
     }
 
-    /// Drops every node.
+    /// Drops every node and every link.
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.links.clear();
+    }
+
+    /// Links the existing nodes at `from` and `to` with a signed speed
+    /// `ratio`: the node at `to` turns at the `from` node's speed times
+    /// `ratio`. A belt or chain drive between distant blocks is stated
+    /// this way; the solver treats the link like an adjacency edge for
+    /// speed, stress and conflicts. `ratio` must be nonzero and finite;
+    /// one that takes a speed out of a float's normal range stalls the
+    /// network as conflicted, as an overflowing cog mesh does.
+    /// A missing endpoint, a self-link, or a second link between the
+    /// same pair (in either order) is refused and the graph is unchanged.
+    pub fn link(
+        &mut self,
+        from: [i32; 3],
+        to: [i32; 3],
+        ratio: f32,
+    ) -> Result<(), KineticLinkError> {
+        if !ratio.is_finite() || ratio == 0.0 {
+            return Err(KineticLinkError::InvalidRatio);
+        }
+        if from == to {
+            return Err(KineticLinkError::SelfLink);
+        }
+        if !self.nodes.contains_key(&from) || !self.nodes.contains_key(&to) {
+            return Err(KineticLinkError::MissingEndpoint);
+        }
+        if self
+            .links
+            .get(&from)
+            .is_some_and(|partners| partners.contains_key(&to))
+        {
+            return Err(KineticLinkError::Duplicate);
+        }
+        self.links
+            .entry(from)
+            .or_default()
+            .insert(to, LinkStep::Multiply(ratio));
+        self.links
+            .entry(to)
+            .or_default()
+            .insert(from, LinkStep::Divide(ratio));
+        Ok(())
+    }
+
+    /// Drops the link between `a` and `b`, given in either order: the belt
+    /// or chain came off while both blocks stay. Returns whether the pair
+    /// had a link; adjacency is unaffected.
+    pub fn unlink(&mut self, a: [i32; 3], b: [i32; 3]) -> bool {
+        let linked = self.unlink_from(a, b);
+        self.unlink_from(b, a);
+        linked
+    }
+
+    /// Drops `from`'s half of its link to `to`.
+    fn unlink_from(&mut self, from: [i32; 3], to: [i32; 3]) -> bool {
+        let Some(partners) = self.links.get_mut(&from) else {
+            return false;
+        };
+        let linked = partners.remove(&to).is_some();
+        if partners.is_empty() {
+            self.links.remove(&from);
+        }
+        linked
+    }
+
+    /// Adjacency neighbours and stated link partners of the node at `pos`.
+    fn transmission_edges(&self, pos: [i32; 3]) -> Vec<([i32; 3], Option<LinkStep>)> {
+        let mut out: Vec<([i32; 3], Option<LinkStep>)> = self
+            .neighbours(pos)
+            .into_iter()
+            .map(|next| (next, None))
+            .collect();
+        if let Some(partners) = self.links.get(&pos) {
+            for (partner, step) in partners {
+                out.push((*partner, Some(*step)));
+            }
+        }
+        out
     }
 
     /// The positions of the nodes transmitting with the node at `pos`
@@ -371,13 +540,22 @@ impl KineticGraph {
         // The connected component at pos.
         let mut component: BTreeSet<[i32; 3]> = BTreeSet::from([pos]);
         let mut queue = VecDeque::from([pos]);
+        let mut conflicted = false;
         while let Some(at) = queue.pop_front() {
-            for next in self.neighbours(at) {
+            for (next, step) in self.transmission_edges(at) {
+                conflicted |= matches!(step, Some(LinkStep::Conflict));
                 if component.insert(next) {
                     queue.push_back(next);
                 }
             }
         }
+        // A stated link can scale speeds below the adjacency tolerance
+        // floor, so every edge of a linked network compares relatively.
+        let linked = component.iter().any(|at| {
+            self.links
+                .get(at)
+                .is_some_and(|partners| partners.keys().any(|next| component.contains(next)))
+        });
         let mut stress_capacity = 0.0f32;
         let mut stress_impact = 0.0f32;
         for at in &component {
@@ -398,18 +576,22 @@ impl KineticGraph {
                 queue.push_back(*at);
             }
         }
-        let mut conflicted = false;
         while let Some(at) = queue.pop_front() {
             let from = &self.nodes[&at];
             let from_speed = assigned[&at];
-            for next in self.neighbours(at) {
-                let candidate = transmitted(from, from_speed, &self.nodes[&next]);
-                if !candidate.is_finite() {
+            for (next, link) in self.transmission_edges(at) {
+                let candidate = match link {
+                    Some(step) => step.apply(from_speed),
+                    None => Some(transmitted(from, from_speed, &self.nodes[&next]))
+                        .filter(|speed| speed.is_finite()),
+                };
+                let Some(candidate) = candidate else {
                     // An unrepresentable speed (a factor ratio that overflows)
                     // stalls the network rather than propagating infinity.
                     conflicted = true;
                     continue;
-                }
+                };
+                let disagrees = if linked { link_disagrees } else { disagrees };
                 match assigned.get(&next) {
                     None => {
                         assigned.insert(next, candidate);
@@ -469,6 +651,18 @@ pub trait KineticHandler: Send + Sync {
     /// The node this block contributes to its network, or `None` for a
     /// block outside every network.
     fn kinetic(&self, host: &mut dyn ServerHost) -> Option<KineticNode>;
+
+    /// Belt or chain partners of the node [`kinetic`](KineticHandler::kinetic)
+    /// answers, each with the signed ratio that turns this node's speed
+    /// into the partner's. The default is no links, so existing handlers
+    /// compile unchanged. Both ends must declare the link. A one-sided
+    /// declaration is ignored and inconsistent ratios stall the component.
+    /// The walk considers the first 64 entries per node and returns None
+    /// if more than 16,384 mutually declared statements would be processed in one walk.
+    fn kinetic_links(&self, host: &mut dyn ServerHost) -> Vec<KineticLink> {
+        let _ = host;
+        Vec::new()
+    }
 }
 
 /// Rotation, as NeoForge 26.3's block capabilities answer one side of a
@@ -510,9 +704,12 @@ impl KineticHandler for FixedKineticHandler {
 
 /// Builds the kinetic network connected to `pos` in `level` by walking
 /// the [`KINETIC`] capability over its neighbours (shaft by shaft, cog by
-/// cog): `None` when no provider answers a node at `pos`. The graph is
-/// built fresh per call; keep and refresh it in Part state for a network
-/// read every tick (see the module documentation).
+/// cog) and over each node's [`KineticLink`] partners: `None` when no
+/// provider answers a node at `pos` or the walk exceeds 16,384 mutually declared link
+/// statements. Both endpoints must declare a link for it to transmit.
+/// The graph is built fresh per call;
+/// keep and refresh it in Part state for a network read every tick (see
+/// the module documentation).
 pub fn kinetic_graph_at(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -521,11 +718,23 @@ pub fn kinetic_graph_at(
     let mut graph = KineticGraph::new();
     let mut seen: BTreeSet<[i32; 3]> = BTreeSet::from([pos]);
     let mut queue = VecDeque::from([pos]);
+    let mut statements: Vec<([i32; 3], [i32; 3], f32)> = Vec::new();
+    // A proposed partner can be probed without becoming reachable. Reuse
+    // the same bounded answer when a confirmed link brings it into the walk.
+    let mut probes = BTreeMap::new();
+    let mut probe = |at| {
+        let handler = level.capability(host, &KINETIC, at, None)?;
+        let node = handler.kinetic(host)?;
+        let links: Vec<_> = handler
+            .kinetic_links(host)
+            .into_iter()
+            .take(64)
+            .filter(|link| link.partner != at && link.ratio.is_finite() && link.ratio != 0.0)
+            .collect();
+        Some((node, links))
+    };
     while let Some(at) = queue.pop_front() {
-        let node = level
-            .capability(host, &KINETIC, at, None)
-            .and_then(|handler| handler.kinetic(host));
-        let Some(node) = node else {
+        let Some((node, links)) = probes.remove(&at).unwrap_or_else(|| probe(at)) else {
             if at == pos {
                 return None;
             }
@@ -538,8 +747,79 @@ pub fn kinetic_graph_at(
                 queue.push_back(next);
             }
         }
+        // A node with no links cannot confirm a later proposal. Remember
+        // only nonempty answers for expanded nodes.
+        if !links.is_empty() {
+            probes.insert(at, Some((node, links.clone())));
+        }
+        for link in links {
+            if graph.contains(link.partner) && !probes.contains_key(&link.partner) {
+                continue;
+            }
+            let partner = probes
+                .entry(link.partner)
+                .or_insert_with(|| probe(link.partner));
+            if !partner
+                .as_ref()
+                .is_some_and(|(_, back)| back.iter().any(|other| other.partner == at))
+            {
+                continue;
+            }
+            if statements.len() == 16_384 {
+                return None;
+            }
+            statements.push((at, link.partner, link.ratio));
+            if seen.insert(link.partner) {
+                queue.push_back(link.partner);
+            }
+        }
     }
+    apply_discovered_links(&mut graph, &statements);
     Some(graph)
+}
+
+/// Whether `from_to` and `to_from` are reciprocals within the linked
+/// solver's relative tolerance.
+fn ratios_reciprocal(from_to: f32, to_from: f32) -> bool {
+    let product = from_to * to_from;
+    product.is_finite() && !link_disagrees(product, 1.0)
+}
+
+/// Applies walk-recorded belt statements with [`KineticGraph::link`].
+/// A pair stated from both ends applies once; non-reciprocal ratios mark
+/// the built graph conflicted. Invalid statements and missing partners
+/// are skipped.
+fn apply_discovered_links(graph: &mut KineticGraph, statements: &[([i32; 3], [i32; 3], f32)]) {
+    let mut pairs = BTreeMap::new();
+    for &(from, to, ratio) in statements {
+        let key = (from.min(to), from.max(to));
+        let directions = pairs.entry(key).or_insert_with(|| [Vec::new(), Vec::new()]);
+        directions[usize::from(from > to)].push(ratio);
+    }
+    for ((a, b), [forward, reverse]) in pairs {
+        let (Some(&ratio), Some(_)) = (forward.first(), reverse.first()) else {
+            continue;
+        };
+        if graph.link(a, b, ratio).is_err() {
+            continue;
+        }
+        // Both directions together have at most 128 entries per pair.
+        if forward
+            .iter()
+            .any(|&f| reverse.iter().any(|&r| !ratios_reciprocal(f, r)))
+        {
+            graph
+                .links
+                .entry(a)
+                .or_default()
+                .insert(b, LinkStep::Conflict);
+            graph
+                .links
+                .entry(b)
+                .or_default()
+                .insert(a, LinkStep::Conflict);
+        }
+    }
 }
 
 /// The network connected to `pos` in `level`, resolved (see
@@ -562,199 +842,5 @@ pub fn kinetic_speed_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn shaft_line() -> KineticGraph {
-        // A generating shaft driving two plain shafts along +X.
-        let mut graph = KineticGraph::new();
-        graph.insert(
-            [0, 0, 0],
-            KineticNode::shaft(Direction::East).generating(64.0, 100.0),
-        );
-        graph.insert([1, 0, 0], KineticNode::shaft(Direction::East));
-        graph.insert([2, 0, 0], KineticNode::shaft(Direction::East));
-        graph
-    }
-
-    #[test]
-    fn a_shaft_line_carries_the_source_speed_straight() {
-        let graph = shaft_line();
-        let info = graph.resolve_at([2, 0, 0]).expect("the far shaft resolves");
-        assert_eq!(info.signed_speed_rpm, 64.0);
-        assert_eq!(info.node_count, 3);
-        assert!(info.powered);
-        assert!(!info.over_stressed);
-        assert!(!info.conflicted);
-        assert_eq!(graph.speed_at([9, 9, 9]), 0.0);
-        assert!(graph.resolve_at([9, 9, 9]).is_none());
-    }
-
-    #[test]
-    fn a_cog_mesh_reverses_and_scales_the_speed() {
-        // Source shaft along X meshes a cog on Z at its end; the cog's
-        // axle carries the (reversed, doubled) speed to a shaft on Z.
-        let mut graph = KineticGraph::new();
-        graph.insert(
-            [0, 0, 0],
-            KineticNode::shaft(Direction::East).generating(64.0, 100.0),
-        );
-        graph.insert(
-            [1, 0, 0],
-            KineticNode::cog(Direction::South).with_speed_factor(2.0),
-        );
-        graph.insert(
-            [1, 0, 1],
-            KineticNode::shaft(Direction::South).consuming(5.0),
-        );
-        assert_eq!(graph.speed_at([1, 0, 0]), -128.0);
-        let info = graph
-            .resolve_at([1, 0, 1])
-            .expect("the axle shaft resolves");
-        assert_eq!(info.signed_speed_rpm, -128.0);
-        assert_eq!(info.stress_impact, 5.0);
-        assert_eq!(info.stress_capacity, 100.0);
-        assert!(!info.conflicted);
-    }
-
-    #[test]
-    fn two_meshing_cogs_reverse_and_only_along_the_third_axis() {
-        // Cogs on Z and X mesh along Y: the second cog turns reversed.
-        let mut graph = KineticGraph::new();
-        graph.insert(
-            [0, 0, 0],
-            KineticNode::cog(Direction::South).generating(32.0, 10.0),
-        );
-        graph.insert([0, 1, 0], KineticNode::cog(Direction::East));
-        assert_eq!(graph.speed_at([0, 1, 0]), -32.0);
-        // The same pair along the first cog's axle does not mesh.
-        let mut facing = KineticGraph::new();
-        facing.insert([0, 0, 0], KineticNode::cog(Direction::South));
-        facing.insert([0, 0, 1], KineticNode::cog(Direction::East));
-        assert_eq!(
-            facing.resolve_at([0, 0, 0]).expect("resolves").node_count,
-            1
-        );
-    }
-
-    #[test]
-    fn breaking_a_block_splits_the_network_and_replacing_it_reconnects() {
-        let mut graph = shaft_line();
-        assert_eq!(graph.speed_at([2, 0, 0]), 64.0);
-        let broken = graph.remove([1, 0, 0]).expect("the middle shaft breaks");
-        assert_eq!(broken.axis, Direction::East);
-        let info = graph
-            .resolve_at([2, 0, 0])
-            .expect("the far side still resolves");
-        assert_eq!(info.signed_speed_rpm, 0.0);
-        assert!(!info.powered);
-        assert_eq!(info.node_count, 1);
-        graph.insert([1, 0, 0], KineticNode::shaft(Direction::East));
-        assert_eq!(graph.speed_at([2, 0, 0]), 64.0);
-    }
-
-    #[test]
-    fn an_over_stressed_network_stalls_at_zero() {
-        let mut graph = shaft_line();
-        graph.insert(
-            [2, 0, 0],
-            KineticNode::shaft(Direction::East).consuming(200.0),
-        );
-        let info = graph.resolve_at([0, 0, 0]).expect("the source resolves");
-        assert_eq!(info.signed_speed_rpm, 0.0);
-        assert!(info.over_stressed);
-        assert!(info.powered);
-        assert_eq!(info.stress_impact, 200.0);
-    }
-
-    #[test]
-    fn disagreeing_sources_conflict_the_network() {
-        let mut graph = KineticGraph::new();
-        graph.insert(
-            [0, 0, 0],
-            KineticNode::shaft(Direction::East).generating(64.0, 100.0),
-        );
-        graph.insert([1, 0, 0], KineticNode::shaft(Direction::East));
-        graph.insert(
-            [2, 0, 0],
-            KineticNode::shaft(Direction::East).generating(-64.0, 100.0),
-        );
-        let info = graph.resolve_at([1, 0, 0]).expect("the middle resolves");
-        assert_eq!(info.signed_speed_rpm, 0.0);
-        assert!(info.conflicted);
-        assert_eq!(info.node_count, 3);
-    }
-
-    #[test]
-    fn an_angle_advances_at_rpm_and_wraps_both_ways() {
-        // 100 rpm is 30 degrees per tick.
-        assert!((advance_angle(350.0, 100.0, 1.0) - 20.0).abs() < 1e-4);
-        assert!((advance_angle(10.0, -100.0, 1.0) - 340.0).abs() < 1e-4);
-        assert!((advance_angle(45.0, 100.0, 0.5) - 60.0).abs() < 1e-4);
-        // A tiny negative step rounds to 360.0 in rem_euclid; it stays in [0, 360).
-        assert_eq!(advance_angle(0.0, -0.001, 0.001), 0.0);
-    }
-
-    #[test]
-    fn a_mesh_re_expresses_the_speed_in_each_blocks_sign() {
-        // An East shaft at +64 and a West shaft at -64 are the same
-        // rotation; both drive a South cog at the same speed.
-        let drive = |axis: Direction, speed: f32| {
-            let mut graph = KineticGraph::new();
-            graph.insert([0, 0, 0], KineticNode::shaft(axis).generating(speed, 100.0));
-            graph.insert([1, 0, 0], KineticNode::cog(Direction::South));
-            graph.speed_at([1, 0, 0])
-        };
-        assert_eq!(drive(Direction::East, 64.0), -64.0);
-        assert_eq!(drive(Direction::West, -64.0), -64.0);
-    }
-
-    #[test]
-    fn an_unrepresentable_mesh_speed_stalls_instead_of_going_infinite() {
-        let mut graph = KineticGraph::new();
-        graph.insert(
-            [0, 0, 0],
-            KineticNode::shaft(Direction::East).generating(64.0, 100.0),
-        );
-        graph.insert(
-            [1, 0, 0],
-            KineticNode::cog(Direction::South).with_speed_factor(1e38),
-        );
-        let info = graph.resolve_at([1, 0, 0]).expect("the cog resolves");
-        assert!(info.conflicted);
-        assert_eq!(info.signed_speed_rpm, 0.0);
-    }
-
-    #[test]
-    fn a_fixed_handler_answers_its_node() {
-        let node = KineticNode::cog(Direction::Up).consuming(3.0);
-        let handler = FixedKineticHandler::new(node);
-        let mut host = crate::testing::FakeHost::new();
-        assert_eq!(handler.kinetic(&mut host), Some(node));
-        assert_eq!(handler.node(), node);
-        assert!(!node.is_source());
-    }
-
-    #[test]
-    fn a_bad_cog_factor_reads_as_one() {
-        assert_eq!(KineticNode::cog(Direction::Up).effective_factor(), 1.0);
-        assert_eq!(
-            KineticNode::cog(Direction::Up)
-                .with_speed_factor(f32::NAN)
-                .effective_factor(),
-            1.0
-        );
-        assert_eq!(
-            KineticNode::cog(Direction::Up)
-                .with_speed_factor(0.5)
-                .effective_factor(),
-            0.5
-        );
-        assert_eq!(
-            KineticNode::shaft(Direction::Up)
-                .with_speed_factor(4.0)
-                .effective_factor(),
-            1.0
-        );
-    }
-}
+#[path = "kinetic/tests.rs"]
+mod tests;

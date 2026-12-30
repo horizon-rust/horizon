@@ -4,7 +4,7 @@
 //! entries that read the server's level ask the integrated server for their
 //! lines (`ServerDebug`); on another server they show what vanilla shows
 //! there, nothing or `??`.
-use super::Game;
+use super::{Dim, Game};
 use crate::game::dragon::CRYSTAL_IDS;
 use horizon_client::{
     debug_entries::{self, ENTRIES},
@@ -43,6 +43,8 @@ const SERVER_HEIGHTMAPS: [HeightmapType; 4] = [
 /// (`DebugScreenOverlay.getServerChunk` and its `ServerLevel`).
 #[derive(Clone, Debug, Default)]
 pub(super) struct ServerDebug {
+    /// The request this response answers (its dimension and feet).
+    pub at: Option<(Dim, [i32; 3])>,
     /// The server chunk's heightmaps at the feet (`keepAfterWorldgen`).
     pub heights: Option<[i32; 4]>,
     /// `DifficultyInstance.getEffectiveDifficulty` at the feet.
@@ -110,7 +112,7 @@ impl Game<'_> {
                     "Minecraft {v} ({v}/horizon)",
                     v = horizon_client::save::VERSION_NAME
                 )),
-                "gpu_utilization" => overlay::gpu_utilization(d, self.gpu_utilization),
+                "gpu_utilization" => overlay::gpu_utilization(d, self.gpu_utilization.percent()),
                 "heightmap" => self.debug_heightmap_lines(d, server.as_ref()),
                 "light_levels" => {
                     if let Some(feet) = self.debug_feet() {
@@ -542,7 +544,7 @@ impl Game<'_> {
 
     /// `Entity.pick(20, 0, false)` from the camera: the block outline hit.
     fn debug_block_hit(&self) -> Option<[i32; 3]> {
-        let (origin, dir) = self.aim()?;
+        let (origin, dir) = self.view_aim()?;
         Some(self.clip_ray(origin, dir, LOOKING_AT_RANGE)?.pos)
     }
 
@@ -572,7 +574,7 @@ impl Game<'_> {
     /// `Entity.pick(20, 0, true)` (`ClipContext.Fluid.ANY`): the first fluid
     /// along the view, under its surface, before the block outline hit.
     fn debug_fluid_hit(&self) -> Option<[i32; 3]> {
-        let (origin, dir) = self.aim()?;
+        let (origin, dir) = self.view_aim()?;
         let block = self.clip_ray(origin, dir, LOOKING_AT_RANGE);
         let reach = block.map_or(LOOKING_AT_RANGE, |h| {
             (0..3)
@@ -594,9 +596,10 @@ impl Game<'_> {
         block.map(|h| h.pos)
     }
 
-    /// `FluidState`'s registered name and properties at `pos`: a source is
-    /// `water`/`lava` with `falling`, a flowing one `flowing_*` with `level`.
-    fn fluid_state(&self, pos: [i32; 3]) -> (String, Vec<(&'static str, String)>) {
+    /// `FluidState`'s registered name and properties at `pos`: vanilla water
+    /// and lava share one holder with `source` and `level`; modded fluids keep
+    /// their kind name and `falling`.
+    pub(super) fn fluid_state(&self, pos: [i32; 3]) -> (String, Vec<(&'static str, String)>) {
         use horizon_client::blocks::Fluid;
         let f = self
             .res
@@ -615,15 +618,7 @@ impl Game<'_> {
                 );
             }
         };
-        let falling = ("falling", f.fluid_falling.to_string());
-        if f.fluid_level == 8 && !f.fluid_falling {
-            (format!("minecraft:{kind}"), vec![falling])
-        } else {
-            (
-                format!("minecraft:flowing_{kind}"),
-                vec![falling, ("level", f.fluid_level.to_string())],
-            )
-        }
+        vanilla_fluid_state(kind, f.fluid_level, f.fluid_falling)
     }
 
     /// `DebugEntryLookingAt.FluidStateInfo` or `FluidTagInfo`.
@@ -743,6 +738,7 @@ impl Game<'_> {
             .map(|(x, z)| self.streaming.latest_status(&self.world, x, z))
             .collect();
         ServerDebug {
+            at: Some((self.dim, feet)),
             load_map,
             heights,
             difficulty,
@@ -750,5 +746,41 @@ impl Game<'_> {
             chunks,
             old_noise,
         }
+    }
+}
+
+fn vanilla_fluid_state(
+    kind: &str,
+    level: u8,
+    falling: bool,
+) -> (String, Vec<(&'static str, String)>) {
+    let source = level == 8 && !falling;
+    (
+        format!("minecraft:{kind}"),
+        vec![("source", source.to_string()), ("level", level.to_string())],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vanilla_fluid_state;
+
+    #[test]
+    fn vanilla_fluid_state_uses_source_and_level_properties() {
+        let props = |source: &str, level: &str| {
+            vec![("source", source.to_owned()), ("level", level.to_owned())]
+        };
+        assert_eq!(
+            vanilla_fluid_state("water", 8, false),
+            ("minecraft:water".to_owned(), props("true", "8"))
+        );
+        assert_eq!(
+            vanilla_fluid_state("water", 5, false),
+            ("minecraft:water".to_owned(), props("false", "5"))
+        );
+        assert_eq!(
+            vanilla_fluid_state("lava", 8, true),
+            ("minecraft:lava".to_owned(), props("false", "8"))
+        );
     }
 }

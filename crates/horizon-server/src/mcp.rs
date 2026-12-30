@@ -168,7 +168,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "restore",
-        what: "Restart the server with a backup's world, or with one dimension of it (what it replaces is kept in backups/)",
+        what: "Restart the server with a backup's world, or with one dimension of it (what it replaces is kept in the backups folder)",
         args: &[
             (
                 "name",
@@ -275,7 +275,10 @@ fn request(name: &str, args: &Value) -> Result<(&'static str, String, Option<Val
         "logs" => ("GET", format!("/api/v1/logs?since={since}"), None),
         "events" => {
             let types = text("types").unwrap_or_default();
-            if !types.chars().all(|c| c.is_ascii_lowercase() || c == ',') {
+            if !types
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '_' || c == ',')
+            {
                 return Err("types are words like chat,death, separated by commas".into());
             }
             (
@@ -394,9 +397,12 @@ fn call(dir: &Path, name: &str, args: &Value) -> (Value, bool) {
     if name == "start" {
         // `start` prints as it waits: its output goes in the result, not on the protocol's stdout.
         let started = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg("--dir")
-                .arg(dir)
+            let mut command = std::process::Command::new(exe);
+            command.arg("--dir").arg(dir);
+            if let Some(path) = crate::backup::path_override() {
+                command.arg("--backups-path").arg(path);
+            }
+            command
                 .arg("start")
                 .stdin(std::process::Stdio::null())
                 .output()
@@ -614,6 +620,8 @@ mod tests {
         let (_, path, _) =
             request("events", &json!({ "since": 41, "types": "chat,death" })).unwrap();
         assert_eq!(path, "/api/v1/events?since=41&types=chat,death");
+        let upgrade = json!({ "types": "world_upgrade_started,world_upgrade_failed" });
+        assert!(request("events", &upgrade).is_ok());
         // What can't be undone, sends someone away, runs as the console or grants op
         // needs confirm: true; nothing reaches the query unchecked.
         for (tool, args) in [

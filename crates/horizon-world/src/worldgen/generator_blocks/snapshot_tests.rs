@@ -31,14 +31,21 @@ fn a_snapshot_restores_the_tables_the_files_give() {
         read_from(&cache, &dir, registry).is_none(),
         "no snapshot yet"
     );
-    write_to(&cache, &dir, registry, &Snapshot::capture(&fresh)).unwrap();
+    write_to(
+        &cache,
+        &dir,
+        registry,
+        &Snapshot::capture(&fresh),
+        &stamps(&dir).unwrap(),
+    )
+    .unwrap();
     let restored = read_from(&cache, &dir, registry).expect("the snapshot just written");
     let _ = std::fs::remove_dir_all(&cache);
 
-    let same_collisions = |a: &CachedCollisionRegistry<'_>, b: &CachedCollisionRegistry<'_>| {
+    let same_collisions = |a: &CachedCollisionRegistry, b: &CachedCollisionRegistry| {
         assert_eq!(a.shapes.len(), b.shapes.len());
         let (empty, block) = (VoxelShape::empty(), VoxelShape::block());
-        for (i, (x, y)) in a.shapes.iter().zip(&b.shapes).enumerate() {
+        for (i, (x, y)) in a.shapes.iter().zip(b.shapes.iter()).enumerate() {
             assert_eq!(x.boxes(), y.boxes(), "shape {i}");
             assert_eq!(x.discrete_bounds(), y.discrete_bounds(), "shape {i}");
             assert_eq!(x.is_cube(), y.is_cube(), "shape {i}");

@@ -111,6 +111,8 @@ fn lan_game<'a>(
     guest.placed = true;
     guest.loaded = true;
     guest.permission = 2;
+    // An operator is who `ops.json` lists (`PlayerList.isOp`).
+    game.lan.as_mut().unwrap().hub.ops.insert(7, 2);
     game.lan.as_mut().unwrap().hub.guests.push(guest);
     (game, rx)
 }
@@ -147,4 +149,26 @@ fn tick_status_lines_reach_the_other_operators() {
         flush_to_operator(&mut game, &rx),
         Vec::<serde_json::Value>::new()
     );
+
+    // With region workers the same numbers only describe the global thread.
+    let forced = &crate::game::regions::tests::REGIONS_FORCED;
+    let was_forced = forced.replace(true);
+    game.chat_capture = Some(Vec::new());
+    let ok = game.run_command("tick query");
+    forced.set(was_forced);
+    assert!(ok);
+    let lines = game.chat_capture.take().unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .filter_map(Text::translation_key)
+            .collect::<Vec<_>>(),
+        [
+            "horizon.health.tick_query.scope",
+            "commands.tick.status.sprinting",
+            "commands.tick.query.rate.sprinting",
+            "commands.tick.query.percentiles",
+        ]
+    );
+    assert!(flush_to_operator(&mut game, &rx).is_empty());
 }

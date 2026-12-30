@@ -37,6 +37,17 @@ impl PortalSections {
         self.holding.clear();
         self.synced = None;
     }
+    /// Gives back the room the tables kept from a larger view.
+    pub fn shrink_to_fit(&mut self) {
+        self.chunks.shrink_to_fit();
+        self.holding.shrink_to_fit();
+    }
+    /// Gives back room far above what the chunks read now call for.
+    pub fn trim(&mut self) {
+        horizon_core::room::map(&mut self.chunks);
+        let need = self.holding.len();
+        horizon_core::room::set(&mut self.holding, need);
+    }
     /// Whether any resident chunk of `chunks` has a portal state in a section's palette
     /// (what scanning every chunk with [`Self::get`] answers), read again only for the
     /// chunks touched since the last ask: none, in a level where nothing was written.

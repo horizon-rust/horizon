@@ -8,6 +8,10 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+fn write_registry_report(resources: &Path) {
+    fs::write(resources.join("registries.json"), "{}").unwrap();
+}
+
 /// A world the game has open is not read while it writes it, and the copy
 /// leaves the lock file out.
 #[test]
@@ -366,6 +370,7 @@ fn the_engine_finds_every_unit_it_leases_registered() {
     fs::write(version.join(crate::backend::CLIENT), "game").unwrap();
     fs::write(version.join(".installed"), "").unwrap();
     fs::write(prepared.join("horizon-resources.json"), "{}").unwrap();
+    write_registry_report(&prepared);
     let rt = runtime_root();
     set_up_in(&rt, &version, "v1", crate::browser::GAME).unwrap();
     let server = data.join("servers/survival");
@@ -463,6 +468,7 @@ fn a_server_whose_listing_fails_leaves_no_folder_behind() {
     fs::write(version.join(crate::backend::CLIENT), "game").unwrap();
     fs::write(version.join(".installed"), "").unwrap();
     fs::write(prepared.join("horizon-resources.json"), "{}").unwrap();
+    write_registry_report(&prepared);
     set_up_in(
         &runtime_root(),
         &version,
@@ -529,13 +535,13 @@ fn problems_say_what_to_do() {
         "",
         &dir,
     );
-    assert_eq!(files.fix, Some(Fix::Prepare));
+    assert_eq!(files.fix, Some(Fix::Prepare(None)));
     let reports = Problem::explain_with(
         "",
         "**** FAILED TO BIND TO PORT!\nThe exception was: registries.json not found next to the resources",
         &dir,
     );
-    assert_eq!(reports.fix, Some(Fix::Prepare));
+    assert_eq!(reports.fix, Some(Fix::Prepare(None)));
     let other = Problem::explain_with("horizon-server: a server is already running in x", "", &dir);
     assert_eq!(other, Problem::plain("A server is already running in x"));
     fs::remove_dir_all(&dir).unwrap();
@@ -784,6 +790,7 @@ fn older_managed_runtime_is_ready_and_can_describe_its_start_command() {
             r#"{"fixture":"older"}"#,
         )
         .unwrap();
+        write_registry_report(folder);
     }
     write_research_lock(&release, game_version);
 
@@ -817,6 +824,7 @@ fn managed_preflight_refuses_a_runtime_switch_instead_of_wrong_version_prepare()
         fs::write(release.join(PROGRAM), "supervisor").unwrap();
         fs::write(release.join("horizon-engine"), "engine").unwrap();
         fs::write(files.join("horizon-resources.json"), version).unwrap();
+        write_registry_report(&files);
         write_research_lock(release, version);
     }
     let current = rt.join("current");
@@ -834,7 +842,7 @@ fn managed_preflight_refuses_a_runtime_switch_instead_of_wrong_version_prepare()
     let problem = with_current_release(&rt, |selected| {
         point(&current, &new).unwrap();
         let stale = describe_managed_engine(selected, &server);
-        assert!(matches!(&stale, Err(problem) if problem.fix == Some(Fix::Prepare)));
+        assert!(matches!(&stale, Err(problem) if problem.fix == Some(Fix::Prepare(None))));
         stale
     })
     .unwrap_err();
@@ -873,6 +881,7 @@ fn native_build_hosting_copies_base_resources_and_stays_ready_after_base_removal
         r#"{"from":"base"}"#,
     )
     .unwrap();
+    write_registry_report(&base.join(".local/horizon-client/26.3-pre-1"));
 
     fs::create_dir_all(&native).unwrap();
     fs::write(native.join(PROGRAM), "native-server").unwrap();
@@ -979,6 +988,7 @@ fn hosting_rejects_invalid_research_lock_version() {
         "{}",
     )
     .unwrap();
+    write_registry_report(&version.join(".local/horizon-client/26.3"));
 
     // Traversal version in research-lock.json
     write_research_lock(&version, "../escape");
@@ -1018,6 +1028,7 @@ fn hosting_refuses_to_refresh_a_runtime_set_up_for_another_minecraft_version() {
         "{}",
     )
     .unwrap();
+    write_registry_report(&current.join(".local/horizon-client/26.3"));
     write_research_lock(&current, "26.3");
     set_up_from_versions(&rt, &versions, "v0.3.3").unwrap();
     assert!(game_files_ready_in(&rt));
@@ -1030,6 +1041,7 @@ fn hosting_refuses_to_refresh_a_runtime_set_up_for_another_minecraft_version() {
         "{}",
     )
     .unwrap();
+    write_registry_report(&other.join(".local/horizon-client/26.3-pre-1"));
     write_research_lock(&other, "26.3-pre-1");
 
     let err = set_up_from_versions(&rt, &versions, "v0.4.0").unwrap_err();
@@ -1046,4 +1058,55 @@ fn hosting_refuses_to_refresh_a_runtime_set_up_for_another_minecraft_version() {
 fn a_server_command_refuses_the_game_home() {
     let refused = command(&crate::backend::game_home(), &["status"]).unwrap_err();
     assert!(refused.contains("Horizon"), "{refused}");
+}
+
+#[test]
+fn a_server_has_started_when_it_did_not_run_before_or_runs_with_a_new_engine() {
+    let status = |phase: &str, uptime, crashes| Status {
+        phase: phase.into(),
+        uptime,
+        crashes,
+        ..Status::default()
+    };
+    let now = status("running", Some(20), 1);
+    assert!(now.started_since(None));
+    // `horizon-server restart` shows "restarting" and never "stopped".
+    for phase in ["stopped", "starting", "restarting"] {
+        assert!(now.started_since(Some(&status(phase, None, 1))), "{phase}");
+    }
+    // Running at both looks: a younger engine, or one that crashed and came back.
+    assert!(now.started_since(Some(&status("running", Some(500), 1))));
+    assert!(now.started_since(Some(&status("running", Some(5), 0))));
+    assert!(!now.started_since(Some(&status("running", Some(15), 1))));
+    // Not running now: no start.
+    assert!(!status("restarting", None, 1).started_since(None));
+}
+
+#[test]
+fn a_running_servers_port_is_the_one_it_was_started_with() {
+    let dir = std::env::temp_dir().join(format!("horizon-started-port-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let port_of = |text: &str| {
+        fs::write(dir.join("server.properties"), text).unwrap();
+        started_port(&dir)
+    };
+    let text = "#Minecraft server properties\nquery.port=25565\nserver-ip=\nserver-port=25570\n";
+    assert_eq!(port_of(text), Some(25570));
+    // Started again on another port: the router must not keep the old one open.
+    let up = |uptime| Status {
+        uptime,
+        ..Status::default()
+    };
+    let held = Duration::from_secs(60);
+    assert!(may_listen_on(&dir, 25570, &up(Some(5)), held));
+    assert!(!may_listen_on(&dir, 25565, &up(Some(5)), held));
+    // Not started again since: only the file was edited.
+    assert!(may_listen_on(&dir, 25565, &up(Some(90)), held));
+    // Behind `[proxy]` the game listens on a port of its own, for this computer only.
+    assert_eq!(port_of("server-ip=127.0.0.1\nserver-port=40123\n"), None);
+    assert_eq!(port_of("server-port=\n"), None);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(started_port(&dir), None);
+    // Not known: no reason to take the port away.
+    assert!(may_listen_on(&dir, 25565, &up(Some(5)), held));
 }

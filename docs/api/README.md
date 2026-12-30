@@ -7,7 +7,7 @@ section has one page per surface, plus the rules every surface follows:
 
 | Surface | For | API today | Stability | Reference |
 | --- | --- | --- | --- | --- |
-| [Mods](../mods.md) | mod authors | content mods: manifest `api` 0.2; native mods: a horizon-mixins bundle ([native-mods.md](../native-mods.md)) | preview (content), experimental (native) | [mods.md](../mods.md) |
+| [Mods](../mods.md) | mod authors | content mods: manifest `api` 0.2; WebAssembly mods; native source mods built against the exact-build SDK ([native-mods.md](../native-mods.md)) | preview (content), experimental (native) | [mods.md](../mods.md) |
 | [Shaders](shaders.md) | shader authors | API 0.2 (sky, vertex, material, weather, post and tonemap stages in linear light, coloured block light, options, hot reload) | preview (final) | [shaders-reference-0.2.md](shaders-reference-0.2.md) |
 | [Agent control](agent-control.md) | agents, scripts, tests | `horizon-ctl`, its MCP server, the game's control socket | preview | [horizon-ctl-commands.md](../horizon-ctl-commands.md) (generated) |
 | [Servers](server.md) | hosts, panels, bots | `horizon-server` commands, `server.toml`, control API `/api/v1` | stable | [server-reference.md](server-reference.md) (generated) |
@@ -24,7 +24,7 @@ section has one page per surface, plus the rules every surface follows:
   needs it.
 - **Our own design.** Horizon's APIs are not modelled on any other project's. Contributors may know other mod
   loaders, renderers and server platforms exist, but their source and API references are never read, copied or
-  paraphrased here, and our names, shapes and docs are not taken from theirs. Vanilla Minecraft 26.3 is the reference for game
+  paraphrased here, and our names, shapes and docs are not taken from theirs. Vanilla Minecraft 26.4.1 is the reference for game
   concepts: ids, commands, `server.properties`, data packs and resource packs.
 - **Safe by default.** A content mod is data and runs no code; a native mod runs with the player's rights, so it is
   off by default, behind a warning and reviewed before the registry lists it; the control

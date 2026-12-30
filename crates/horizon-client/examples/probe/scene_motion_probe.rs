@@ -225,8 +225,7 @@ fn snapshot(out: &mut impl Write, player: &PlayerMotion) -> Result<()> {
                 if *bubble { 0.2f64 } else { 1.0 }.to_bits()
             )),
             MotionEvent::Drown(_) => Some("broadcast 67".into()),
-            // The oracle marks every getAdvancements call (ENTER_BLOCK.trigger) so.
-            MotionEvent::EnterBlock { .. } => Some("hurt-criterion".into()),
+            MotionEvent::EnterBlock { .. } => Some("enter-block".into()),
             MotionEvent::Waypoint { receiver, enabled } => Some(format!(
                 "waypoint {} {enabled}",
                 if *receiver { "receive" } else { "transmit" }
@@ -251,7 +250,7 @@ pub fn main() -> Result<()> {
         root.to_path_buf(),
     ))?;
     let mut scene = World::test_scene(&assets, &render, 1)?;
-    let binding = collisions::load(&root, assets.registry)?;
+    let binding = collisions::load(&root, &assets.registry)?;
     let resources = MotionResources::load(&root, &assets)?;
     fs::write(
         dir.join("scene.json"),

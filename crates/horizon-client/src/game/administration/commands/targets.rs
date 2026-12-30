@@ -78,10 +78,7 @@ impl Game<'_> {
                 .iter()
                 .find(|a| a.id == id)
                 .is_some_and(|a| a.health > 0.0),
-            Target::Dragon(id) => self
-                .dragon
-                .get(id)
-                .is_some_and(|d| d.alive()),
+            Target::Dragon(id) => self.dragon.get(id).is_some_and(|d| d.alive()),
             Target::Item(_)
             | Target::Orb(_)
             | Target::Projectile(_)
@@ -138,8 +135,8 @@ impl Game<'_> {
     pub(in crate::game) fn mob_by_id(&self, id: u32) -> Option<&Mob> {
         self.mob_index
             .cached(&self.mobs, id)
+            .or_else(|| horizon_client::mobs::position_by_id(&self.mobs, id))
             .map(|i| &self.mobs[i])
-            .or_else(|| self.mobs.iter().find(|m| m.id == id))
     }
     pub(in crate::game) fn target_position(&self, t: Target) -> Option<[f64; 3]> {
         match t {
@@ -326,11 +323,7 @@ impl Game<'_> {
                 .find(|t| t.id == id)
                 .map(|t| [t.previous.x, t.previous.y, t.previous.z]),
             Target::General(id) => self
-                .resident_entities
-                .general
-                .rows
-                .iter()
-                .find(|row| row.id == id)
+                .general_row(id)
                 .map(|row| [row.previous.x, row.previous.y, row.previous.z]),
             Target::Frame(_)
             | Target::Painting(_)
@@ -354,10 +347,9 @@ impl Game<'_> {
         use std::borrow::Cow;
         match t {
             Target::Player | Target::Guest(_) => Cow::Borrowed("minecraft:player"),
-            Target::Mob(id) => self.mob_by_id(id).map_or_else(
-                || Cow::Borrowed(""),
-                |m| Cow::Owned(horizon_client::command::args::normalize(&m.kind.id)),
-            ),
+            Target::Mob(id) => self.mob_by_id(id).map_or(Cow::Borrowed(""), |m| {
+                Cow::Owned(horizon_client::command::args::normalize(&m.kind.id))
+            }),
             Target::Item(_) => Cow::Borrowed("minecraft:item"),
             Target::Orb(_) => Cow::Borrowed("minecraft:experience_orb"),
             Target::Projectile(id) => self
@@ -365,18 +357,15 @@ impl Game<'_> {
                 .projectiles
                 .iter()
                 .find(|p| p.id == id)
-                .map_or_else(|| Cow::Borrowed(""), |p| Cow::Borrowed(p.entity_type())),
+                .map_or(Cow::Borrowed(""), |p| Cow::Borrowed(p.entity_type())),
             Target::Stand(_) => Cow::Borrowed("minecraft:armor_stand"),
-            Target::General(id) => self.general_row(id).map_or_else(
-                || Cow::Borrowed(""),
-                |row| {
-                    Cow::Owned(
-                        crate::game::general::general_type_catalog()
-                            .key(row.type_slot)
-                            .to_owned(),
-                    )
-                },
-            ),
+            Target::General(id) => self.general_row(id).map_or(Cow::Borrowed(""), |row| {
+                Cow::Owned(
+                    crate::game::general::general_type_catalog()
+                        .key(row.type_slot)
+                        .to_owned(),
+                )
+            }),
             Target::Frame(id) => {
                 if self.item_frames.iter().any(|f| f.id == id && f.glow) {
                     Cow::Borrowed("minecraft:glow_item_frame")
@@ -385,19 +374,23 @@ impl Game<'_> {
                 }
             }
             Target::Painting(_) => Cow::Borrowed("minecraft:painting"),
-            Target::Boat(id) => self.boats.iter().find(|b| b.id == id).map_or_else(
-                || Cow::Borrowed("minecraft:oak_boat"),
-                |b| Cow::Owned(b.entity_type()),
-            ),
-            Target::Cart(id) => self.carts.iter().find(|c| c.id == id).map_or_else(
-                || Cow::Borrowed("minecraft:minecart"),
-                |c| c.kind.id().into(),
-            ),
+            Target::Boat(id) => self
+                .boats
+                .iter()
+                .find(|b| b.id == id)
+                .map_or(Cow::Borrowed("minecraft:oak_boat"), |b| {
+                    Cow::Owned(b.entity_type())
+                }),
+            Target::Cart(id) => self
+                .carts
+                .iter()
+                .find(|c| c.id == id)
+                .map_or(Cow::Borrowed("minecraft:minecart"), |c| c.kind.id().into()),
             Target::Other(id) => self
                 .others
                 .iter()
                 .find(|o| o.id == id)
-                .map_or_else(|| Cow::Borrowed(""), |o| Cow::Owned(o.kind.clone())),
+                .map_or(Cow::Borrowed(""), |o| Cow::Owned(o.kind.clone())),
             Target::Crystal(_) => Cow::Borrowed("minecraft:end_crystal"),
             // `EnderDragonPart` takes its parent's type.
             Target::Dragon(_) | Target::DragonPart(_) => Cow::Borrowed("minecraft:ender_dragon"),

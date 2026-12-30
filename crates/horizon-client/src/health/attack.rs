@@ -1,4 +1,5 @@
 use super::{Attack, HurtSource, names_its_projectile};
+use crate::advancements::EntityView;
 use crate::mobs::{Damage, DamageKind, Who};
 
 /// The living handle and direct entity of one damage source. `Who` is the
@@ -11,6 +12,15 @@ pub(crate) struct MobEntities {
 }
 
 impl Attack {
+    /// `LivingEntity.getHurtSoundForDamage`: explicit sources already consulted
+    /// the damage registry. Factory sources use the level's merged damage tags.
+    pub fn plays_hurt_sound(&self, tags: Option<&crate::items::Items>, damage_type: &str) -> bool {
+        !self.explicit_no_hurt_sound.unwrap_or_else(|| {
+            tags.and_then(|tags| tags.damage_type_in_tag(damage_type, "minecraft:no_hurt_sound"))
+                .unwrap_or(false)
+        })
+    }
+
     /// `DamageSource.getEntity`: an explicit source names its own cause.
     /// An implicit factory can run inside another hit (e.g. `magic()` during
     /// projectile impact), so it keeps the living handle passed to it.
@@ -40,7 +50,7 @@ impl Attack {
         }
     }
 
-    fn is_projectile(&self, direct: i32) -> bool {
+    pub(super) fn is_projectile(&self, direct: i32) -> bool {
         direct != 0 && self.projectile == Some(direct)
     }
 
@@ -70,6 +80,20 @@ impl Attack {
         } else {
             0
         }
+    }
+    /// `DamageSource.getDirectEntity` as an entity predicate sees it, where the source of
+    /// `damage_type` names this hit's projectile.
+    pub fn direct_projectile(&self, damage_type: &str) -> Option<EntityView> {
+        if !self.is_projectile(self.projectile_direct(damage_type)) {
+            return None;
+        }
+        let (kind, position) = self.projectile_entity?;
+        Some(EntityView {
+            kind: kind.into(),
+            position,
+            nbt: self.direct_nbt.as_deref().cloned(),
+            ..Default::default()
+        })
     }
     /// The current player's source, shared by every phase and equipment continuation.
     pub fn player_source<'a>(&self, damage_type: &'a str, causing: i32) -> HurtSource<'a> {

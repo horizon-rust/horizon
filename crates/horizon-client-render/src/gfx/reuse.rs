@@ -94,7 +94,7 @@ impl Reuse {
             + self.pipeline_layouts.len()
             + self.render.len()
     }
-    fn current(&self) -> u32 {
+    pub(super) fn current(&self) -> u32 {
         self.generation.load(std::sync::atomic::Ordering::Relaxed)
     }
     /// `device`'s `create_*` calls through this cache.
@@ -153,14 +153,21 @@ impl On<'_> {
     }
 }
 
+/// Whether `device`'s pipelines may be built side by side. GL compiles on the one context
+/// wgpu locks, and panics after a second of waiting for it: there they are built in turn, as
+/// on the web, which can't spawn threads.
+pub(crate) fn side_by_side(device: &wgpu::Device) -> bool {
+    !cfg!(target_arch = "wasm32") && device.adapter_info().backend != wgpu::Backend::Gl
+}
+
 /// A pipeline [`together!`] is building.
-pub(super) enum Job<'scope, T> {
+pub(crate) enum Job<'scope, T> {
     Done(T),
     Running(std::thread::ScopedJoinHandle<'scope, T>),
 }
 impl<'scope, T: Send + 'scope> Job<'scope, T> {
     /// `make`, on its own thread when `parallel` and the system gives one, else here and now.
-    pub(super) fn start<'env>(
+    pub(crate) fn start<'env>(
         scope: &'scope std::thread::Scope<'scope, 'env>,
         parallel: bool,
         make: impl FnOnce() -> T + Copy + Send + 'scope,
@@ -175,7 +182,7 @@ impl<'scope, T: Send + 'scope> Job<'scope, T> {
             .spawn_scoped(scope, make)
             .map_or_else(|_| Self::Done(make()), Self::Running)
     }
-    pub(super) fn finish(self) -> T {
+    pub(crate) fn finish(self) -> T {
         match self {
             Self::Done(value) => value,
             Self::Running(thread) => thread
@@ -196,7 +203,21 @@ macro_rules! together {
         });
     };
 }
-pub(super) use together;
+pub(crate) use together;
+
+/// `make` of each of `items`, as [`together!`] builds its bindings.
+pub(super) fn each<I: Copy + Send, T: Send, const N: usize>(
+    parallel: bool,
+    items: [I; N],
+    make: impl Fn(I) -> T + Sync,
+) -> [T; N] {
+    let make = &make;
+    std::thread::scope(|scope| {
+        items
+            .map(|item| Job::start(scope, parallel, move || make(item)))
+            .map(Job::finish)
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -222,5 +243,10 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept.get("b".into(), 3, || make(21)), 21);
         assert_eq!(made.get(), 3);
+        // The build of 4 is refused: the next one gets nothing that it made.
+        assert_eq!(kept.get("c".into(), 4, || make(30)), 30);
+        kept.keep_only(3);
+        assert_eq!(kept.get("c".into(), 5, || make(31)), 31);
+        assert_eq!(kept.get("b".into(), 5, || make(22)), 21);
     }
 }

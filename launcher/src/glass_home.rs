@@ -157,7 +157,7 @@ impl Launcher {
             .children(
                 self.client_error
                     .clone()
-                    .map(|error| play_notice(error, &self.theme).mt(px(12.))),
+                    .map(|error| play_notice(tr(&error).into(), &self.theme).mt(px(12.))),
             )
     }
 
@@ -318,8 +318,23 @@ impl Launcher {
             )
     }
 
+    /// "· 120 hours across all instances", beside the play time of the one Play starts.
+    pub(super) fn total_played_text(&self) -> Option<String> {
+        if matches!(
+            self.selected_game_state(),
+            SelectedGameState::SelectedRunning { .. }
+        ) {
+            return None;
+        }
+        let instance = self.selected_instance()?;
+        instance.last_played?;
+        let time = total_for(instance.played, self.instances.total_played)?;
+        let total = trf("{time} across all instances", &[("time", &time)]);
+        Some(format!("· {total}"))
+    }
+
     /// "You've played for 41 h 06 min! Last played today.", or how long it has run now; then
-    /// the players counts the launcher knows (not in the mockup).
+    /// the time in all instances and the players counts the launcher knows (not in the mockup).
     fn played_text(&self, cx: &mut Context<Self>) -> Div {
         let running_since = match self.selected_game_state() {
             SelectedGameState::SelectedRunning { since } => Some(since),
@@ -348,6 +363,7 @@ impl Launcher {
             },
             (None, None) => String::new(),
         };
+        let total = self.total_played_text();
         let link = |id: &'static str, label: String| {
             div()
                 .id(id)
@@ -409,6 +425,7 @@ impl Launcher {
             .flex_wrap()
             .gap(px(4.))
             .child(line)
+            .children(total)
             .children(playing)
             .children(official)
             .children(developer.map(|status| div().w_full().text_color(ui::warn()).child(status)))
@@ -446,23 +463,7 @@ impl Launcher {
         let other_without_home = other_game.as_ref().is_some_and(|(_, _, no_home)| *no_home);
         let other_is_running = matches!(state, SelectedGameState::OtherRunning { .. });
         let other_is_starting = matches!(state, SelectedGameState::OtherStarting { .. });
-        let follows = self
-            .selected_instance()
-            .is_some_and(|i| i.follows_horizon());
-        let stable = self
-            .selected_instance()
-            .is_some_and(|i| i.channel == horizon_launcher::instances::Channel::Stable);
-        // A Stable instance follows the newest stable build, not each Nightly.
-        let stable_update = self.stable_update(tag);
-        let update = if stable {
-            stable_update.as_ref().map(|r| r.tag.clone())
-        } else {
-            self.updates
-                .horizon
-                .as_ref()
-                .filter(|_| follows && !tag.is_empty())
-                .map(|r| r.tag.clone())
-        };
+        let update = self.home_update(tag).map(|r| r.tag.clone());
         let installing = update
             .as_ref()
             .and_then(|u| self.installing.as_ref().filter(|(t, _)| t == u))
@@ -493,12 +494,11 @@ impl Launcher {
             mod_state,
             Some(native_status::State::NotBuilt | native_status::State::Outdated)
         );
-        let waiting_for_update = stable && update.is_some() && self.stable_update_waits();
+        let waiting_for_update = update.is_some() && self.update_waits();
         let busy: Option<(SharedString, Option<f32>)> =
             match (installing, self.preparing, is_selected_starting) {
                 (Some(p), _, _) => Some((tr("Updating").into(), Some(p))),
                 (_, _, _) if own.is_some() => Some((tr("Installing").into(), own.flatten())),
-                // A Stable update never replaces another download: it waits, and says so.
                 _ if waiting_for_update => Some((tr("Waiting for another download").into(), None)),
                 (_, true, _) => Some((
                     tr("Preparing").into(),
@@ -520,7 +520,8 @@ impl Launcher {
                         false => tr("Building mods").into(),
                     },
                     self.native_progress
-                        .map(|p| build_mode::percent(Some(p)) as f32 / 100.),
+                        .and_then(|p| build_mode::percent(Some(p)))
+                        .map(|percent| percent as f32 / 100.),
                 )),
                 _ if wait_for_mod_scan(any_game_active, mods.is_some() && mod_state.is_none())
                     && ready
@@ -627,7 +628,7 @@ impl Launcher {
                     } else if stop_pre_launch {
                         this.stop_pre_launch();
                     } else {
-                        this.stop_client();
+                        this.stop_selected();
                     }
                     cx.notify();
                 }))
@@ -702,7 +703,7 @@ impl Launcher {
                     .rounded(px(radius::LARGE))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.stop_client();
+                        this.stop_selected();
                         cx.notify();
                     })),
                 glyph,
@@ -783,14 +784,6 @@ impl Launcher {
                                 this.build_native();
                             } else {
                                 this.request_native_build_consent();
-                            }
-                            cx.notify();
-                        }))
-                    }
-                    (Some(_), _) if stable => {
-                        main.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(release) = stable_update.clone() {
-                                this.install_stable_update(release);
                             }
                             cx.notify();
                         }))
@@ -1644,6 +1637,12 @@ fn played_for(played: Duration) -> String {
     }
 }
 
+/// How long all instances were played together, when that reads as more than this one's time.
+fn total_for(played: Duration, total: Duration) -> Option<String> {
+    let time = played_for(total);
+    (total > played && time != played_for(played)).then_some(time)
+}
+
 /// When something was last played, as the mockup writes it: "just now", "25 min ago", "2 hours
 /// ago" within a day, then "yesterday", then the day ("Oct 31").
 pub(super) fn last_played(when: std::time::SystemTime) -> String {
@@ -1813,7 +1812,6 @@ mod tests {
             icon: None,
             group: None,
             version: None,
-            channel: Default::default(),
             held: Default::default(),
             played: Duration::ZERO,
             last_played: last,
@@ -1847,6 +1845,18 @@ mod tests {
         assert_eq!(h(148_000), "41 hours");
         assert_eq!(h(5_400), "1 hour");
         assert_eq!(h(1_500), "25 min");
+    }
+
+    #[test]
+    fn the_total_shows_only_when_it_says_more_than_the_instance() {
+        let total = |played: u64, all: u64| {
+            total_for(Duration::from_secs(played), Duration::from_secs(all))
+        };
+        assert_eq!(total(148_000, 432_000).as_deref(), Some("120 hours"));
+        // The only one played, minutes more elsewhere, and a total that could not be read.
+        assert_eq!(total(148_000, 148_000), None);
+        assert_eq!(total(148_000, 148_600), None);
+        assert_eq!(total(148_000, 0), None);
     }
 
     #[test]

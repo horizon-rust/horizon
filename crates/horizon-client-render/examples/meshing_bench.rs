@@ -12,7 +12,8 @@
 //! every repeat and must match the warmup repeat; a mismatch (or a missing
 //! resource/backend state) exits non-zero. This hash is the byte-identity
 //! oracle for A/B comparisons: base and branch binaries must print it
-//! unchanged at the same `--seed`.
+//! unchanged at the same `--seed`, unless the branch changes the packed layout:
+//! the hash covers its bytes.
 //!
 //! `cargo run --profile fast -p horizon-client-render --example meshing_bench --
 //!   [--resources DIR] [--repeats N] [--seed N] [--json] [--small] [--only NAME]`
@@ -142,7 +143,7 @@ struct Palette {
 }
 
 fn palette(assets: &Assets) -> Result<Palette, String> {
-    let reg = assets.registry;
+    let reg = &assets.registry;
     // Every palette state is load-bearing for the fixtures: a missing one
     // (say `minecraft:glass`) must fail the bench loudly, never silently
     // bench air under its name and report success.
@@ -424,14 +425,15 @@ fn run(opts: &Opts) -> Result<(u64, Vec<Row>), String> {
     let render: RenderAssets = assets
         .reload(&ResourceRoot::directory(root.clone()))
         .map_err(|e| e.to_string())?;
-    let facts = BlockFacts::load(&root, assets.registry).map_err(|e| e.to_string())?;
-    let visibility = models::load_visibility(&root, assets.registry).map_err(|e| e.to_string())?;
+    let facts = BlockFacts::load(&root, &assets.registry).map_err(|e| e.to_string())?;
+    let visibility = models::load_visibility(&root, &assets.registry).map_err(|e| e.to_string())?;
     let tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None)
         .map_err(|e| e.to_string())?;
     let biomes = Biomes::load(&ResourceRoot::directory(root.clone())).map_err(|e| e.to_string())?;
     // The renderer reads the compact layout in the game, so `sort_solid`
     // builds it on the workers: match that here.
     horizon_client_render::mesher::packed::pack_quads(true);
+    horizon_client_render::mesher::narrow::narrow_quads(true);
     let palette = palette(&assets)?;
     let mut mesher = Mesher {
         nether_shading: false,

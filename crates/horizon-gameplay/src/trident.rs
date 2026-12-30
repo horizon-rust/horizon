@@ -7,6 +7,7 @@ use horizon_core::{
     random::{EntityRandom, RandomSource},
 };
 
+#[derive(Clone)]
 pub struct ThrownTrident {
     /// Entity-owned registration metadata; content clones are detached.
     pub attachment_lifetime: horizon_mod_runtime::attachments::AttachmentLifetime,
@@ -57,12 +58,14 @@ pub struct ThrownTrident {
     /// `Entity.remainingFireTicks`; on clients, the synchronized on-fire flag.
     pub fire_ticks: i32,
     pub random: EntityRandom,
-    /// `Entity.fallDistance`: kept as loaded; water resets it.
+    /// `Entity.fallDistance`: updated when the trident applies block effects.
     pub fall_distance: f64,
     /// `AbstractArrow.soundEvent`: the trident's own until it first hits a block.
     pub sound_event: String,
     /// Water membership from the preceding `baseTick` (not updated while stuck).
     pub was_touching_water: bool,
+    /// Lava membership from the preceding `baseTick`.
+    pub was_touching_lava: bool,
     /// `Entity.random`, used for the extinguishing sound and a breeze's turn.
     /// `AbstractArrow.lastState`: the block it stuck in; not saved.
     pub last_state: Option<horizon_world::registry::BlockStateId>,
@@ -189,6 +192,23 @@ impl ThrownTrident {
     }
     /// A trident a server sent (`handleAddEntity`): placed and moved by it.
     pub fn remote(id: u32, position: Vec3, yaw: f32, pitch: f32) -> Self {
+        Self::with_random(
+            id,
+            position,
+            yaw,
+            pitch,
+            horizon_client::projectiles::unique_random(position),
+        )
+    }
+
+    /// Keep a thrown projectile's stream after `Projectile.shoot` has sampled its spread.
+    pub fn with_random(
+        id: u32,
+        position: Vec3,
+        yaw: f32,
+        pitch: f32,
+        random: EntityRandom,
+    ) -> Self {
         Self {
             attachment_lifetime: Default::default(),
             join: Default::default(),
@@ -223,10 +243,11 @@ impl ThrownTrident {
             fall_distance: 0.0,
             sound_event: horizon_client::entity_nbt::TRIDENT_HIT_GROUND.to_owned(),
             was_touching_water: false,
+            was_touching_lava: false,
             age: 0,
             owner: 0,
             guest: None,
-            random: horizon_client::projectiles::unique_random(position),
+            random,
             deflected_by: None,
             first_tick: true,
             canceled_impact_inside: false,
@@ -328,7 +349,7 @@ impl ThrownTrident {
         self.yaw = horizon_client::arrows::lerp_rotation(self.yaw, y_rot);
     }
     /// `AbstractArrow.shouldFall`: stuck, and nothing solid within 0.06 of it.
-    pub fn should_fall(&self, scene: &horizon_client::arrows::ArrowScene<'_, '_>) -> bool {
+    pub fn should_fall(&self, scene: &horizon_client::arrows::ArrowScene<'_>) -> bool {
         let at = self.position;
         self.in_ground
             && scene.no_block_collision(Aabb::new(at, at).inflate(Vec3::new(0.06, 0.06, 0.06)))

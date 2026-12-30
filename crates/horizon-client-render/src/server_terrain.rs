@@ -17,6 +17,7 @@ use crate::{
 };
 use horizon_core::position::ChunkPos;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -47,6 +48,10 @@ const SAMPLED_COLUMNS: usize = 64;
 const MAX_MISMATCHING_COLUMNS: usize = 8;
 
 type Columns = Arc<[Column; 256]>;
+
+fn chunk_limit() -> usize {
+    horizon_threads::memory_budget::scaled(MAX_CHUNKS, VALIDATION_CHUNKS)
+}
 
 /// The folder of a server's terrain: its address as typed, lowercased, with
 /// the default port left out, and every character a file name can't hold
@@ -181,7 +186,61 @@ struct State {
     /// `None`: the chunk isn't stored.
     chunks: FxHashMap<(i32, i32), Option<Columns>>,
     evidence: FxHashMap<(i32, i32), bool>,
-    pending: FxHashMap<(i32, i32), Columns>,
+    pending: Pending,
+}
+
+/// Observations awaiting validation. A player may never revisit enough of the
+/// old world to decide. Keep the most recent observations within the space of
+/// a decoded cache of ordinary chunks, counting extra span storage too.
+/// The few comparisons that decide validation live separately in `evidence`.
+#[derive(Default)]
+struct Pending {
+    chunks: FxHashMap<(i32, i32), (Columns, usize)>,
+    order: VecDeque<(i32, i32)>,
+    bytes: usize,
+}
+
+impl Pending {
+    fn insert(&mut self, key: (i32, i32), columns: &Columns, limit: usize) {
+        let bytes = size_of::<[Column; 256]>()
+            + columns
+                .iter()
+                .map(|column| column.spans.spill_bytes())
+                .sum::<usize>();
+        if let Some((_, old)) = self.chunks.insert(key, (columns.clone(), bytes)) {
+            self.bytes -= old;
+            self.order.retain(|&at| at != key);
+        }
+        self.bytes += bytes;
+        self.order.push_back(key);
+        self.trim(limit);
+    }
+
+    fn discard(&mut self, key: (i32, i32)) {
+        if let Some((_, bytes)) = self.chunks.remove(&key) {
+            self.bytes -= bytes;
+            self.order.retain(|&at| at != key);
+        }
+    }
+
+    fn trim(&mut self, limit: usize) {
+        while self.bytes > limit * size_of::<[Column; 256]>() {
+            self.pop_front().expect("pending chunk");
+        }
+    }
+
+    fn pop_front(&mut self) -> Option<((i32, i32), Columns)> {
+        let key = self.order.pop_front()?;
+        let (columns, bytes) = self.chunks.remove(&key).expect("pending chunk");
+        self.bytes -= bytes;
+        Some((key, columns))
+    }
+}
+
+enum Source {
+    Observed,
+    Buffered,
+    Bobby { kept: bool },
 }
 
 /// A saved full chunk with its stored light, or `None` (`save::decode_lit`
@@ -254,6 +313,20 @@ impl ServerTerrain {
 
     pub fn validation_accepted(&self) -> bool {
         self.validation_accepted.load(Ordering::Acquire)
+    }
+
+    fn can_read(&self) -> bool {
+        !self.invalidated() && !self.validation_pending.load(Ordering::Acquire)
+    }
+
+    /// Layers this local cache on top of `fallback` (for example a server's
+    /// `horizon:lod` source): locally observed chunks win per chunk/column,
+    /// while unobserved areas fall back to `fallback`.
+    pub fn overlay(self: Arc<Self>, fallback: Arc<dyn LodSource>) -> Arc<dyn LodSource> {
+        Arc::new(OverlaySource {
+            local: self,
+            fallback,
+        })
     }
 
     /// The stored chunk nearest the middle of the `side` × `side` chunks
@@ -369,7 +442,7 @@ impl ServerTerrain {
         let columns = summarize(&chunk, &bobby.kinds);
         // A seedless cache cannot be changed until the server has accepted it.
         if !self.validation_pending.load(Ordering::Acquire)
-            && let Err(e) = self.write((x, z), &columns, Some(kept))
+            && let Err(e) = self.write((x, z), &columns, Source::Bobby { kept })
         {
             self.warn_once(&e);
         }
@@ -402,63 +475,72 @@ impl ServerTerrain {
             }
             old
         });
-        let pending = self.validation_pending.load(Ordering::Acquire);
-        if self.validate_cache
-            && pending
-            && let Some(old) = &old
-        {
-            let Some(matches) = compare_columns(old, columns) else {
-                return self.buffer(key, columns);
-            };
-            let decision = {
-                let mut state = self.state.lock().unwrap();
-                state.evidence.entry(key).or_insert(matches);
-                (
-                    state.evidence.len(),
-                    state.evidence.values().filter(|matches| !**matches).count(),
-                )
-            };
-            if decision.0 >= VALIDATION_CHUNKS {
-                if decision.1 >= MISMATCHING_CHUNKS {
-                    self.invalidate_cache();
-                    return Ok(());
-                }
-                self.validation_pending.store(false, Ordering::Release);
-                self.validation_accepted.store(true, Ordering::Release);
-            }
-        }
-        if self.validate_cache && self.validation_pending.load(Ordering::Acquire) {
-            return self.buffer(key, columns);
-        }
-        if pending {
-            self.flush_pending()?;
-        }
-        if old.is_some_and(|old| *old == **columns) {
+        let mut state = self.state.lock().unwrap();
+        if self.invalidated() {
             return Ok(());
         }
-        self.write(key, columns, None)
+        let validating = self.validation_pending.load(Ordering::Acquire);
+        if validating {
+            if let Some(matches) = old.as_ref().and_then(|old| compare_columns(old, columns)) {
+                state.evidence.entry(key).or_insert(matches);
+            }
+            if state.evidence.len() < VALIDATION_CHUNKS {
+                state.pending.insert(key, columns, chunk_limit());
+                return Ok(());
+            }
+            if state.evidence.values().filter(|matches| !**matches).count() >= MISMATCHING_CHUNKS {
+                drop(state);
+                self.invalidate_cache();
+                return Ok(());
+            }
+            self.validation_pending.store(false, Ordering::Release);
+            self.validation_accepted.store(true, Ordering::Release);
+        }
+        // Cancel even an in-flight flush of this key, including when the latest
+        // observation restores the original on-disk value. Compare against what
+        // is resident *now*: a flush may have completed while we were sampling.
+        state.pending.discard(key);
+        let current = state.chunks.get(&key).cloned().flatten();
+        drop(state);
+        let result = if current.as_ref() == Some(columns) {
+            Ok(())
+        } else {
+            self.write(key, columns, Source::Observed)
+        };
+        if validating {
+            return result.and(self.flush_pending());
+        }
+        result
     }
 
-    fn buffer(&self, key: (i32, i32), columns: &Columns) -> std::io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        if !self.invalidated() && self.validation_pending.load(Ordering::Acquire) {
-            state.pending.insert(key, columns.clone());
+    /// The coordinator drains details even when no new chunks arrive.
+    fn trim_caches(&self) {
+        let limit = chunk_limit();
+        if limit < MAX_CHUNKS {
+            let mut state = self.state.lock().unwrap();
+            if state.chunks.len() > limit {
+                state.chunks.clear();
+            }
+            state.pending.trim(limit);
         }
-        Ok(())
     }
 
     fn flush_pending(&self) -> std::io::Result<()> {
-        let pending = {
-            let mut state = self.state.lock().unwrap();
-            if self.invalidated() || self.validation_pending.load(Ordering::Acquire) {
-                return Ok(());
+        let mut result = Ok(());
+        loop {
+            let (key, columns) = {
+                let state = self.state.lock().unwrap();
+                let Some(&key) = state.pending.order.front() else {
+                    return result;
+                };
+                (key, state.pending.chunks[&key].0.clone())
+            };
+            // Compress outside the state lock. A bad region must not prevent
+            // the rest of the queue from reaching disk.
+            if let Err(error) = self.write(key, &columns, Source::Buffered) {
+                result = result.and(Err(error));
             }
-            std::mem::take(&mut state.pending)
-        };
-        for (key, columns) in pending {
-            self.write(key, &columns, None)?;
         }
-        Ok(())
     }
 
     fn invalidate_cache(&self) {
@@ -470,7 +552,7 @@ impl ServerTerrain {
         state.bobby.clear();
         state.chunks.clear();
         state.evidence.clear();
-        state.pending.clear();
+        state.pending = Pending::default();
         self.invalidated.store(true, Ordering::Release);
         drop(state);
         if let Err(error) = std::fs::remove_dir_all(&self.dir)
@@ -480,29 +562,32 @@ impl ServerTerrain {
         }
     }
 
-    /// `kept`: whether the chunk's record was in the folder before; the
-    /// columns aren't written over one another thread kept meanwhile.
-    fn write(
-        &self,
-        (x, z): (i32, i32),
-        columns: &Columns,
-        kept: Option<bool>,
-    ) -> std::io::Result<()> {
+    /// Bobby imports never overwrite records another thread kept meanwhile.
+    fn write(&self, (x, z): (i32, i32), columns: &Columns, source: Source) -> std::io::Result<()> {
         let root = NamedTag {
             name: "".into(),
             tag: encode(x, z, columns),
         };
-        let record = ChunkRecord::from_nbt(&root, Compression::Zlib, now(), Limits::default())?;
+        let record = ChunkRecord::from_nbt(&root, Compression::Zlib, now(), Limits::default());
         let mut state = self.state.lock().unwrap();
         if self.invalidated() {
             return Ok(());
         }
         if self.validation_pending.load(Ordering::Acquire) {
-            state.pending.insert((x, z), columns.clone());
+            state.pending.insert((x, z), columns, chunk_limit());
             return Ok(());
         }
+        if matches!(source, Source::Buffered) {
+            // After acceptance there are no more insertions. If a newer store
+            // or a budget trim removed our entry while we encoded it, skip it.
+            if state.pending.order.front() != Some(&(x, z)) {
+                return Ok(());
+            }
+            state.pending.pop_front();
+        }
+        let record = record?;
         let key = (x >> 5, z >> 5);
-        if let Some(kept) = kept
+        if let Source::Bobby { kept } = source
             && (matches!(state.chunks.get(&(x, z)), Some(Some(_)))
                 || (!kept
                     && region(&mut state.regions, &self.dir, key)
@@ -603,7 +688,7 @@ fn slot(x: i32, z: i32) -> usize {
 }
 
 fn remember(state: &mut State, key: (i32, i32), columns: Option<Columns>) {
-    if state.chunks.len() >= MAX_CHUNKS {
+    if state.chunks.len() >= chunk_limit() {
         state.chunks.clear();
     }
     state.chunks.insert(key, columns);
@@ -748,6 +833,7 @@ impl LodSampler for Sampler {
         }
     }
     fn drain_details(&mut self) -> Vec<LodDetail> {
+        self.terrain.trim_caches();
         std::mem::take(&mut self.details)
     }
     fn observed(&mut self, key: (i32, i32), columns: &Columns) {
@@ -794,6 +880,227 @@ impl LodSampler for Sampler {
             .flatten()
             .map(|chunk| Column::reduced(&chunk, 0, 0, 16))
             .unwrap_or_default()
+    }
+}
+
+struct OverlaySource {
+    local: Arc<ServerTerrain>,
+    fallback: Arc<dyn LodSource>,
+}
+
+impl LodSource for OverlaySource {
+    fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+        Box::new(OverlaySampler {
+            local: self.local.clone(),
+            fallback: self.fallback.clone().sampler(),
+            details: Vec::new(),
+        })
+    }
+    fn keeps_observed(&self) -> bool {
+        self.local.keeps_observed()
+    }
+    fn invalidated(&self) -> bool {
+        self.local.invalidated()
+    }
+    fn validation_accepted(&self) -> bool {
+        self.local.validation_accepted()
+    }
+    fn waiting_samplers(&self) -> Option<usize> {
+        self.fallback.waiting_samplers()
+    }
+}
+
+struct OverlaySampler {
+    local: Arc<ServerTerrain>,
+    fallback: Box<dyn LodSampler>,
+    details: Vec<LodDetail>,
+}
+
+impl OverlaySampler {
+    fn grid_fine(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<Column> {
+        let total = side * side;
+        if !self.local.can_read() {
+            return self.fallback.grid(x, z, stride, side);
+        }
+        let width = stride.max(1) as usize;
+        let mut cached_key: Option<(i32, i32)> = None;
+        let mut cached_chunk: Option<Columns> = None;
+        let mut local_cols: Option<Vec<Option<Column>>> = None;
+        let mut local_count = 0usize;
+
+        for dz in 0..side {
+            let wz = z + dz as i32 * stride;
+            let cz = wz >> 4;
+            let lz = (wz & 15) as usize & !(width - 1);
+            for dx in 0..side {
+                let wx = x + dx as i32 * stride;
+                let cx = wx >> 4;
+                if cached_key != Some((cx, cz)) {
+                    cached_key = Some((cx, cz));
+                    cached_chunk = self.local.chunk(cx, cz);
+                }
+                if let Some(chunk) = &cached_chunk {
+                    let col = if width == 1 {
+                        chunk[((wz & 15) * 16 + (wx & 15)) as usize].clone()
+                    } else {
+                        let lx = (wx & 15) as usize & !(width - 1);
+                        Column::reduced(chunk, lx, lz, width)
+                    };
+                    let cols = local_cols.get_or_insert_with(|| vec![None; total]);
+                    cols[dz * side + dx] = Some(col);
+                    local_count += 1;
+                }
+            }
+        }
+
+        let Some(local_cols) = local_cols else {
+            return self.fallback.grid(x, z, stride, side);
+        };
+        if local_count == total {
+            return local_cols
+                .into_iter()
+                .map(|c| c.expect("all cells present locally"))
+                .collect();
+        }
+        let mut columns = self.fallback.grid(x, z, stride, side);
+        if columns.len() != total {
+            return columns;
+        }
+        for (dst, local) in columns.iter_mut().zip(local_cols) {
+            if let Some(col) = local {
+                *dst = col;
+            }
+        }
+        columns
+    }
+
+    fn grid_coarse(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<Column> {
+        let side_chunks = stride >> 4;
+        if !self.local.can_read() || side_chunks > MAX_KEPT_SIDE {
+            return self.fallback.grid(x, z, stride, side);
+        }
+        let total = side * side;
+        let needed = (side_chunks * side_chunks) as usize;
+        let mut local_cols: Option<Vec<Option<Column>>> = None;
+        let mut local_count = 0usize;
+
+        for dz in 0..side {
+            let cz = (z + dz as i32 * stride) >> 4;
+            for dx in 0..side {
+                let cx = (x + dx as i32 * stride) >> 4;
+                let (count, nearest) = self.local.kept(cx, cz, side_chunks);
+                if count * 2 >= needed
+                    && let Some(chunk) = nearest.and_then(|(nx, nz)| self.local.chunk(nx, nz))
+                {
+                    let cols = local_cols.get_or_insert_with(|| vec![None; total]);
+                    cols[dz * side + dx] = Some(Column::reduced(&chunk, 0, 0, 16));
+                    local_count += 1;
+                }
+            }
+        }
+
+        let Some(local_cols) = local_cols else {
+            return self.fallback.grid(x, z, stride, side);
+        };
+        if local_count == total {
+            return local_cols
+                .into_iter()
+                .map(|c| c.expect("all cells present locally"))
+                .collect();
+        }
+        let mut columns = self.fallback.grid(x, z, stride, side);
+        if columns.len() != total {
+            return columns;
+        }
+        for (dst, local) in columns.iter_mut().zip(local_cols) {
+            if let Some(col) = local {
+                *dst = col;
+            }
+        }
+        columns
+    }
+}
+
+impl LodSampler for OverlaySampler {
+    fn fork(&self) -> Option<Box<dyn LodSampler>> {
+        Some(Box::new(Self {
+            local: self.local.clone(),
+            fallback: self.fallback.fork()?,
+            details: Vec::new(),
+        }))
+    }
+    /// Emit only locally present chunks; missing ones stay forwarded so the
+    /// fallback's sampled columns are never wiped with empty defaults.
+    fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
+        let mut missing = Vec::new();
+        for &(x, z) in chunks {
+            if let Some(columns) = self.local.chunk(x, z) {
+                self.details.push(((x, z), columns));
+            } else {
+                missing.push((x, z));
+            }
+        }
+        if !missing.is_empty() {
+            self.fallback.request_detail(&missing, center);
+        }
+    }
+    fn drain_details(&mut self) -> Vec<LodDetail> {
+        self.local.trim_caches();
+        let mut details = std::mem::take(&mut self.details);
+        details.extend(self.fallback.drain_details());
+        details
+    }
+    fn observed(&mut self, key: (i32, i32), columns: &Columns) {
+        if let Err(e) = self.local.store(key, columns) {
+            self.local.warn_once(&e);
+        }
+        self.fallback.observed(key, columns);
+    }
+    fn set_approximate(&mut self, approximate: bool) {
+        self.fallback.set_approximate(approximate);
+    }
+    fn sample(&mut self, x: i32, z: i32) -> Option<Surface> {
+        if let Some(chunk) = self.local.chunk(x >> 4, z >> 4) {
+            return chunk[((z & 15) * 16 + (x & 15)) as usize].surface;
+        }
+        self.fallback.sample(x, z)
+    }
+    fn column(&mut self, x: i32, z: i32) -> Column {
+        if let Some(chunk) = self.local.chunk(x >> 4, z >> 4) {
+            return chunk[((z & 15) * 16 + (x & 15)) as usize].clone();
+        }
+        self.fallback.column(x, z)
+    }
+    fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> Column {
+        if width <= 16 {
+            if let Some(chunk) = self.local.chunk(x >> 4, z >> 4) {
+                let width = width.max(1) as usize;
+                let lx = (x & 15) as usize & !(width - 1);
+                let lz = (z & 15) as usize & !(width - 1);
+                return Column::reduced(&chunk, lx, lz, width);
+            }
+            return self.fallback.reduced_column(x, z, width);
+        }
+        let side = width >> 4;
+        if self.local.can_read() && side <= MAX_KEPT_SIDE {
+            let (count, nearest) = self.local.kept(x >> 4, z >> 4, side);
+            if count * 2 >= (side * side) as usize
+                && let Some(chunk) = nearest.and_then(|(cx, cz)| self.local.chunk(cx, cz))
+            {
+                return Column::reduced(&chunk, 0, 0, 16);
+            }
+        }
+        self.fallback.reduced_column(x, z, width)
+    }
+    fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<Column> {
+        if side == 0 {
+            return Vec::new();
+        }
+        if stride <= 16 {
+            self.grid_fine(x, z, stride, side)
+        } else {
+            self.grid_coarse(x, z, stride, side)
+        }
     }
 }
 
@@ -1008,6 +1315,90 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_budget_keeps_recent_observations_and_the_validation_evidence() {
+        let dir = scratch("server-terrain-validation-budget");
+        let original = columns();
+        let edited = different_columns();
+        store_four(&ServerTerrain::new(dir.clone()), &original);
+        let terrain = ServerTerrain::with_bobby_and_validation(dir.clone(), None, true);
+        terrain.store((0, 0), &original).unwrap();
+        for x in 10..=12 {
+            terrain.store((x, 0), &original).unwrap();
+        }
+        terrain.store((10, 0), &edited).unwrap();
+        // Only two summaries fit now. The edit is newer than 11 and 12.
+        terrain.state.lock().unwrap().pending.trim(2);
+        assert!(!terrain.validation_accepted());
+        assert!(ServerTerrain::new(dir.clone()).chunk(10, 0).is_none());
+        // The match at 0 still counts even though its summary is gone.
+        for x in 1..4 {
+            terrain.store((x, 0), &original).unwrap();
+        }
+        assert!(terrain.validation_accepted());
+        drop(terrain);
+        let reopened = ServerTerrain::new(dir.clone());
+        assert_eq!(reopened.chunk(10, 0), Some(edited));
+        assert_eq!(reopened.chunk(11, 0), None);
+        assert_eq!(reopened.chunk(12, 0), Some(original));
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn new_observation_wins_while_a_buffered_chunk_is_being_encoded() {
+        let dir = scratch("server-terrain-flush-race");
+        let terrain = ServerTerrain::new(dir.clone());
+        let stale = columns();
+        let newer = different_columns();
+        // Pause the flusher after taking its snapshot, then evict the new
+        // observation from memory to exercise the durable ordering guarantee.
+        terrain
+            .state
+            .lock()
+            .unwrap()
+            .pending
+            .insert((3, 0), &stale, 1);
+        terrain.store((3, 0), &newer).unwrap();
+        terrain.state.lock().unwrap().chunks.clear();
+        terrain.write((3, 0), &stale, Source::Buffered).unwrap();
+        drop(terrain);
+        assert_eq!(ServerTerrain::new(dir.clone()).chunk(3, 0), Some(newer));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_region_does_not_discard_later_pending_chunks() {
+        let dir = scratch("server-terrain-flush-error");
+        let original = columns();
+        store_four(&ServerTerrain::new(dir.clone()), &original);
+        let terrain = ServerTerrain::with_bobby_and_validation(dir.clone(), None, true);
+        std::fs::create_dir(region_path(&dir, (1, 0))).unwrap();
+        terrain.store((32, 0), &original).unwrap();
+        terrain.store((64, 0), &original).unwrap();
+        for x in 0..3 {
+            terrain.store((x, 0), &original).unwrap();
+        }
+        assert!(terrain.store((3, 0), &original).is_err());
+        drop(terrain);
+        assert_eq!(ServerTerrain::new(dir.clone()).chunk(64, 0), Some(original));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_budget_counts_heap_storage_even_when_spans_have_spare_capacity() {
+        let mut pending = Pending::default();
+        let first = columns();
+        let weak = Arc::downgrade(&first);
+        pending.insert((0, 0), &first, 2);
+        drop(first);
+        let mut second = columns();
+        Arc::make_mut(&mut second)[0].spans.reserve(32);
+        pending.insert((1, 0), &second, 2);
+        assert!(weak.upgrade().is_none(), "the oldest summary was released");
+        assert_eq!(pending.pop_front(), Some(((1, 0), second)));
+    }
+
+    #[test]
     fn duplicate_overlap_does_not_validate() {
         let dir = scratch("server-terrain-duplicate");
         let columns = columns();
@@ -1218,5 +1609,300 @@ mod tests {
         let old = ServerTerrain::with_bobby(dir.join("own-old"), Some(bobby(&theirs.join("old"))));
         assert_eq!(old.chunk(-3, 5), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[derive(Default)]
+    struct FakeRemoteState {
+        grid_calls: usize,
+        detail_requests: Vec<Vec<(i32, i32)>>,
+        observed: Vec<(i32, i32)>,
+        approximate: Vec<bool>,
+        forks_left: usize,
+        fail_grid: bool,
+        details: Vec<LodDetail>,
+    }
+
+    struct FakeRemote {
+        column: Column,
+        waiting: Option<usize>,
+        state: Mutex<FakeRemoteState>,
+    }
+
+    impl FakeRemote {
+        fn new(state_id: u32, height: i32, waiting: Option<usize>, forks: usize) -> Arc<Self> {
+            Arc::new(Self {
+                column: Column {
+                    surface: Some(Surface {
+                        height,
+                        state: BlockStateId(state_id),
+                        water: None,
+                        biome: 2,
+                    }),
+                    spans: vec![Span {
+                        min: -64,
+                        max: height as i16,
+                        state: BlockStateId(state_id),
+                        biome: 2,
+                        light: 0xF0,
+                    }]
+                    .into(),
+                },
+                waiting,
+                state: Mutex::new(FakeRemoteState {
+                    forks_left: forks,
+                    ..Default::default()
+                }),
+            })
+        }
+    }
+
+    struct FakeRemoteSampler {
+        source: Arc<FakeRemote>,
+    }
+
+    impl LodSource for FakeRemote {
+        fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+            Box::new(FakeRemoteSampler { source: self })
+        }
+        fn waiting_samplers(&self) -> Option<usize> {
+            self.waiting
+        }
+    }
+
+    impl LodSampler for FakeRemoteSampler {
+        fn fork(&self) -> Option<Box<dyn LodSampler>> {
+            let mut state = self.source.state.lock().unwrap();
+            if state.forks_left == 0 {
+                return None;
+            }
+            state.forks_left -= 1;
+            Some(Box::new(Self {
+                source: self.source.clone(),
+            }))
+        }
+        fn request_detail(&mut self, chunks: &[(i32, i32)], _center: [i32; 2]) {
+            self.source
+                .state
+                .lock()
+                .unwrap()
+                .detail_requests
+                .push(chunks.to_vec());
+        }
+        fn drain_details(&mut self) -> Vec<LodDetail> {
+            std::mem::take(&mut self.source.state.lock().unwrap().details)
+        }
+        fn observed(&mut self, key: (i32, i32), _columns: &Columns) {
+            self.source.state.lock().unwrap().observed.push(key);
+        }
+        fn set_approximate(&mut self, approximate: bool) {
+            self.source
+                .state
+                .lock()
+                .unwrap()
+                .approximate
+                .push(approximate);
+        }
+        fn sample(&mut self, _x: i32, _z: i32) -> Option<Surface> {
+            self.source.column.surface
+        }
+        fn grid(&mut self, _x: i32, _z: i32, _stride: i32, side: usize) -> Vec<Column> {
+            let mut state = self.source.state.lock().unwrap();
+            state.grid_calls += 1;
+            if state.fail_grid {
+                return Vec::new();
+            }
+            vec![self.source.column.clone(); side * side]
+        }
+    }
+
+    #[test]
+    fn overlay_local_chunks_override_fallback_and_unobserved_fall_back() {
+        let dir = scratch("server-terrain-overlay-basic");
+        let local_cols = columns();
+        let terrain = ServerTerrain::new(dir.clone());
+        // Store chunk (-1, 0) locally; chunk (0, 0) stays unobserved.
+        // Note: index 0 in `columns()` is `Column::default()` (empty/void),
+        // which must still win over the non-empty fallback.
+        terrain.store((-1, 0), &local_cols).unwrap();
+
+        let fallback = FakeRemote::new(99, 80, Some(16), 1);
+        let overlay = terrain.overlay(fallback.clone());
+        let mut sampler = overlay.sampler();
+
+        // Local chunk wins (including empty column at local offset 0).
+        assert_eq!(sampler.sample(-16, 0), None);
+        assert_eq!(sampler.column(-16, 0), Column::default());
+        assert_eq!(sampler.sample(-15, 0), local_cols[1].surface);
+        // Unobserved chunk falls back to remote.
+        assert_eq!(sampler.sample(0, 0), fallback.column.surface);
+        assert_eq!(sampler.column(0, 0), fallback.column);
+
+        // Fully-local level-0 grid returns directly without hitting fallback.
+        let full_local = sampler.grid(-16, 0, 1, 16);
+        assert_eq!(full_local, local_cols.to_vec());
+        assert_eq!(fallback.state.lock().unwrap().grid_calls, 0);
+
+        // Fully-unobserved grid delegates directly to fallback.
+        let full_remote = sampler.grid(0, 0, 1, 16);
+        assert_eq!(full_remote, vec![fallback.column.clone(); 256]);
+        assert_eq!(fallback.state.lock().unwrap().grid_calls, 1);
+
+        // Partially-observed grid (stride=2: covers chunks (-1,0) and (0,0) along x)
+        // overrides local cells and keeps fallback for unobserved cells.
+        let partial = sampler.grid(-16, 0, 2, 16);
+        assert_eq!(partial.len(), 256);
+        assert_eq!(fallback.state.lock().unwrap().grid_calls, 2);
+        // dx=0 (wx=-16) is local chunk (-1, 0).
+        assert_eq!(partial[0], Column::reduced(&local_cols, 0, 0, 2));
+        // dx=8 (wx=0) is unobserved chunk (0, 0) -> fallback.
+        assert_eq!(partial[8], fallback.column);
+
+        // If fallback fails on a partially-observed tile, return empty so Lod retries.
+        fallback.state.lock().unwrap().fail_grid = true;
+        assert!(sampler.grid(-16, 0, 2, 16).is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn overlay_request_detail_emits_only_local_chunks_and_forwards_missing() {
+        let dir = scratch("server-terrain-overlay-detail");
+        let local_cols = columns();
+        let terrain = ServerTerrain::new(dir.clone());
+        terrain.store((0, 0), &local_cols).unwrap();
+
+        let fallback = FakeRemote::new(77, 64, Some(8), 2);
+        let fallback_detail = ((2, 0), different_columns());
+        fallback
+            .state
+            .lock()
+            .unwrap()
+            .details
+            .push(fallback_detail.clone());
+
+        let mut sampler = terrain.overlay(fallback.clone()).sampler();
+        sampler.request_detail(&[(0, 0), (1, 0)], [0, 0]);
+
+        // Only (1, 0) is forwarded; (0, 0) is answered locally without emitting
+        // empty defaults for (1, 0).
+        assert_eq!(
+            fallback.state.lock().unwrap().detail_requests,
+            vec![vec![(1, 0)]]
+        );
+        let drained = sampler.drain_details();
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0], ((0, 0), local_cols));
+        assert_eq!(drained[1], fallback_detail);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn overlay_observed_edits_propagate_and_metadata_delegates() {
+        let dir = scratch("server-terrain-overlay-observed");
+        let original = columns();
+        let edited = different_columns();
+        let terrain = ServerTerrain::new(dir.clone());
+        terrain.store((2, 3), &original).unwrap();
+
+        let fallback = FakeRemote::new(55, 70, Some(12), 1);
+        let overlay = terrain.clone().overlay(fallback.clone());
+        assert!(overlay.keeps_observed());
+        assert_eq!(overlay.waiting_samplers(), Some(12));
+
+        let mut sampler = overlay.clone().sampler();
+        assert!(sampler.fork().is_some());
+        assert!(sampler.fork().is_none(), "must honor fallback fork cap");
+        sampler.set_approximate(true);
+        assert_eq!(fallback.state.lock().unwrap().approximate, vec![true]);
+
+        // Initial read serves original local chunk.
+        assert_eq!(sampler.sample(2 * 16 + 1, 3 * 16), original[1].surface);
+
+        // Observing an edit updates local storage and overrides immediately.
+        sampler.observed((2, 3), &edited);
+        assert_eq!(fallback.state.lock().unwrap().observed, vec![(2, 3)]);
+        assert_eq!(sampler.sample(2 * 16 + 1, 3 * 16), edited[1].surface);
+        assert_eq!(sampler.grid(2 * 16, 3 * 16, 1, 16), edited.to_vec());
+
+        // Also persists to disk.
+        drop(sampler);
+        drop(overlay);
+        drop(terrain);
+        let reopened = ServerTerrain::new(dir.clone());
+        assert_eq!(reopened.chunk(2, 3), Some(edited));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn overlay_coarse_grid_uses_majority_threshold_and_falls_back_otherwise() {
+        let dir = scratch("server-terrain-overlay-coarse");
+        let local_cols = columns();
+        let terrain = ServerTerrain::new(dir.clone());
+        // Cell (0, 0) at stride=32 covers 2x2 chunks: (0,0), (1,0), (0,1), (1,1).
+        // Store 1 chunk there (1*2 < 4) -> fallback.
+        terrain.store((0, 0), &local_cols).unwrap();
+        // Cell (1, 0) at stride=32 covers (2,0), (3,0), (2,1), (3,1).
+        // Store 2 chunks there (2*2 >= 4) -> local reduced.
+        terrain.store((2, 0), &local_cols).unwrap();
+        terrain.store((3, 0), &local_cols).unwrap();
+
+        let fallback = FakeRemote::new(42, 60, Some(8), 0);
+        let mut sampler = terrain.overlay(fallback.clone()).sampler();
+
+        let grid = sampler.grid(0, 0, 32, 2);
+        assert_eq!(grid.len(), 4);
+        assert_eq!(grid[0], fallback.column);
+        assert_eq!(grid[1], Column::reduced(&local_cols, 0, 0, 16));
+        assert_eq!(grid[2], fallback.column);
+        assert_eq!(grid[3], fallback.column);
+        assert_eq!(sampler.reduced_column(0, 0, 32), fallback.column);
+        assert_eq!(
+            sampler.reduced_column(32, 0, 32),
+            Column::reduced(&local_cols, 0, 0, 16)
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn overlay_validation_pending_and_invalidation_fall_back_cleanly() {
+        let dir = scratch("server-terrain-overlay-validate");
+        let cached = columns();
+        let different = different_columns();
+        let seed = ServerTerrain::new(dir.clone());
+        store_four(&seed, &cached);
+        drop(seed);
+
+        let fallback = FakeRemote::new(88, 90, Some(8), 0);
+        let validating = ServerTerrain::with_bobby_and_validation(dir.clone(), None, true);
+        let overlay = validating.overlay(fallback.clone());
+        let mut sampler = overlay.clone().sampler();
+
+        // While validation is pending, reads fall back to remote without leaking unvalidated data.
+        assert_eq!(sampler.sample(1, 0), fallback.column.surface);
+        assert_eq!(
+            sampler.grid(0, 0, 1, 16),
+            vec![fallback.column.clone(); 256]
+        );
+        sampler.request_detail(&[(0, 0)], [0, 0]);
+        assert!(sampler.drain_details().is_empty());
+        assert_eq!(
+            fallback.state.lock().unwrap().detail_requests,
+            vec![vec![(0, 0)]]
+        );
+
+        // Four mismatching overlaps invalidate and delete the cache, while fallback stays intact.
+        for x in 0..4 {
+            sampler.observed((x, 0), &different);
+        }
+        assert!(overlay.invalidated());
+        assert!(!dir.exists());
+        assert_eq!(sampler.sample(1, 0), fallback.column.surface);
+        assert_eq!(
+            sampler.grid(0, 0, 1, 16),
+            vec![fallback.column.clone(); 256]
+        );
     }
 }

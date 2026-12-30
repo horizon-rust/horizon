@@ -15,7 +15,10 @@ is why the same check runs as `l10n (changed paths)` on the pull request itself.
 with `export_only_approved` has to carry the text for every changed key: the record in the repository is
 not proof on its own, because a person may have marked a string by hand and a proofreader may have
 withdrawn one. A string the export does not carry holds the pull request for a Team member, as
-everything did before.
+everything did before. A removed string holds it too: no approval can cover a deletion (an export
+without the key says only that nobody approved it), and the import never removes one, so a key, a
+value or a whole catalog gone is a person's call. The review record is the exception: dropping a
+mark is how a withdrawn approval arrives.
 
     python3 tools/l10n_merge_guard.py --base origin/main --approved l10n/game-approved
     python3 tools/l10n_merge_guard.py --base origin/main --paths-only   # what CI requires
@@ -23,8 +26,8 @@ everything did before.
 
 `--paths-only` is the required check's half: the paths, not the approvals. Without it a language with
 unproofread strings would never merge; with it the branch stays what it claims to be. `--root` names the
-checkout to read, for the case that matters most: the required check runs *main's* copy of this file
-against a branch that may have rewritten it, so the file it executes is not the one beside it. `--head`
+checkout to read when it is not the one this file sits in. The required check runs *main's* present copy
+of this file, from a checkout of main, against a branch that may have rewritten it. `--head`
 names the revision to judge when it is not the checkout's. `--patch` reads the paths out of a patch
 instead, the way the job that pushes checks what it received from the job that downloaded it.
 
@@ -91,25 +94,19 @@ def changed(base: str, head: str = "HEAD") -> list[tuple[str, str]]:
     return out
 
 
-def in_patch(text: str) -> list[tuple[str, str]]:
-    """`(status, path)` for every path a `git diff --binary --no-renames` patch touches.
+def in_patch(patch: Path) -> list[tuple[str, str]]:
+    """`(status, path)` for every path `git apply` would write or remove with this patch.
 
     The patch is read, never applied here: it arrives as an artifact, and what it would write is the
-    question. The caller writes it only after this answers. `--no-renames` on the side that wrote the
-    patch is what makes the two halves of a `diff --git` line the same path.
+    question. The caller writes it only after this answers. git itself names the paths, so a section in
+    a spelling `git apply` takes (a plain `---`/`+++` diff, a quoted path) can't go unseen. Read in
+    reverse the patch names its old paths, so a rename counts on both sides.
     """
-    files: list[list[str]] = []
-    for line in text.splitlines():
-        if line.startswith("diff --git a/"):
-            left, _, right = line[len("diff --git a/"):].rpartition(" b/")
-            if not left or left != right:
-                raise RuntimeError(f"cannot read the patch's file line: {line}")
-            files.append([" ", right])
-        elif files and line.startswith("new file mode"):
-            files[-1][0] = "A"
-        elif files and line.startswith("deleted file mode"):
-            files[-1][0] = "D"
-    return [(status, path) for status, path in files]
+    paths: set[str] = set()
+    for direction in ((), ("--reverse",)):
+        listed = git("apply", "--numstat", "-z", "--allow-empty", *direction, str(patch.resolve()))
+        paths.update(entry.split("\t", 2)[2] for entry in listed.split("\0") if entry)
+    return [(" ", path) for path in sorted(paths)]
 
 
 def allowed(path: str) -> bool:
@@ -138,34 +135,43 @@ def entries(text: str, path: str) -> dict[str, str]:
 
 
 def at_revision(revision: str, path: str) -> dict[str, str]:
-    """The file's text in `revision`, or nothing when that revision does not have it."""
-    result = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=ROOT, capture_output=True, text=True)
-    if result.returncode != 0:
-        return {}
-    return entries(result.stdout, f"{revision}:{path}")
+    """The file's text in `revision`, or nothing when that revision does not have it.
 
+    Any other failure to read it stops the check: an empty catalog would have nothing to proofread.
+    """
+    def read(*command: str) -> str:
+        result = subprocess.run(["git", *command], cwd=ROOT, capture_output=True, encoding="utf-8")
+        if result.returncode != 0:
+            raise RuntimeError(f"git cannot read {revision}:{path}: {result.stderr.strip()}")
+        return result.stdout
 
-def at_head(path: str, head: str = "HEAD") -> dict[str, str]:
-    if head != "HEAD":
-        return at_revision(head, path)
-    file = ROOT / path
-    if not file.exists():
+    if not read("ls-tree", "--name-only", revision, "--", path):
         return {}
-    return entries(file.read_text(encoding="utf-8"), path)
+    return entries(read("show", f"{revision}:{path}"), f"{revision}:{path}")
 
 
 def rewrote(base: str, head: str, path: str) -> list[str]:
     """The keys this range gives a new text (an empty value is a gap, so it never counts)."""
-    before, after = at_revision(base, path), at_head(path, head)
+    before, after = at_revision(base, path), at_revision(head, path)
     return sorted(key for key, value in after.items()
                   if value.strip() and before.get(key) != value)
+
+
+def removed(base: str, head: str, path: str) -> list[str]:
+    """The keys whose text this range takes away: deleted, emptied, or gone with the whole file.
+
+    Only a text that was there counts; dropping a gap (an empty value, or no key) loses nothing.
+    """
+    before, after = at_revision(base, path), at_revision(head, path)
+    return sorted(key for key, value in before.items()
+                  if value.strip() and not after.get(key, "").strip())
 
 
 def unmarked(path: str, keys: list[str], head: str = "HEAD",
              review: str = REVIEW) -> list[str]:
     """The keys among `keys` the record does not carry in their present text."""
-    text = at_head(path, head)
-    record = at_head(f"{review}/{PurePosixPath(path).stem}.json", head)
+    text = at_revision(head, path)
+    record = at_revision(head, f"{review}/{PurePosixPath(path).stem}.json")
     return [key for key in keys if record.get(key) != text.get(key)]
 
 
@@ -197,10 +203,15 @@ def approved_file(approved: str, stem: str) -> Path | None:
 
 def unproven(path: str, keys: list[str], approved: str, head: str = "HEAD") -> list[str]:
     """The keys among `keys` this run's proofreader-approved export does not carry in their present text."""
-    text = at_head(path, head)
+    text = at_revision(head, path)
     file = approved_file(approved, PurePosixPath(path).stem)
     proof = entries(file.read_text(encoding="utf-8"), str(file)) if file is not None else {}
     return [key for key in keys if proof.get(key) != text.get(key)]
+
+
+def listed(keys: list[str]) -> str:
+    """The first few keys, and how many more there are."""
+    return ", ".join(keys[:6]) + (f" (+{len(keys) - 6} more)" if len(keys) > 6 else "")
 
 
 def check(files: list[tuple[str, str]], base: str, head: str, paths_only: bool,
@@ -209,27 +220,30 @@ def check(files: list[tuple[str, str]], base: str, head: str, paths_only: bool,
     problems: list[str] = []
     if not files:
         problems.append(f"nothing changed: {base}..{head} is empty, so there is nothing to merge")
-    for status, path in files:
+    for _status, path in files:
         if not allowed(path):
             problems.append(f"{shown(path)}: not a language file or a review record")
-        elif status == "D":
-            continue
         elif not paths_only and str(PurePosixPath(path).parent) in SCOPES:
+            # A deleted catalog is judged like any other: its strings are all removed. A deleted
+            # review record never reaches here, so a withdrawn approval still passes.
             parent = str(PurePosixPath(path).parent)
             keys = rewrote(base, head, path)
+            gone = removed(base, head, path)
+            if gone:
+                noun = "string" if len(gone) == 1 else "strings"
+                problems.append(f"{shown(path)}: {len(gone)} {noun} removed, which no approval "
+                                f"covers: {listed(gone)}")
             stale = unmarked(path, keys, head, SCOPES[parent])
             if stale:
-                listed = ", ".join(stale[:6]) + (f" (+{len(stale) - 6} more)" if len(stale) > 6 else "")
                 noun = "string" if len(stale) == 1 else "strings"
-                problems.append(f"{shown(path)}: {len(stale)} {noun} no proofreader approved: {listed}")
+                problems.append(f"{shown(path)}: {len(stale)} {noun} no proofreader approved: {listed(stale)}")
             scope_approved = approved if parent == LANG else approved_launcher
             if scope_approved is not None:
                 absent = unproven(path, keys, scope_approved, head)
                 if absent:
-                    listed = ", ".join(absent[:6]) + (f" (+{len(absent) - 6} more)" if len(absent) > 6 else "")
                     noun = "string" if len(absent) == 1 else "strings"
                     problems.append(f"{shown(path)}: {len(absent)} {noun} not in this run's approved "
-                                    f"export ({scope_approved}): {listed}")
+                                    f"export ({scope_approved}): {listed(absent)}")
             elif parent == LAUNCHER_LANG and keys:
                 noun = "string" if len(keys) == 1 else "strings"
                 problems.append(f"{shown(path)}: {len(keys)} {noun} changed with no approved "
@@ -259,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         if arguments.patch:
-            files = in_patch(Path(arguments.patch).read_text(encoding="utf-8"))
+            files = in_patch(Path(arguments.patch))
         else:
             files = changed(arguments.base, arguments.head)
         problems = check(files, arguments.base, arguments.head, arguments.paths_only,

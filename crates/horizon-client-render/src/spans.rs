@@ -546,10 +546,14 @@ pub mod timeline {
                 HELD.fetch_sub(1, Ordering::Relaxed);
                 return;
             }
+            // The end is cut to whole microseconds as the start is, and the length is what lies
+            // between: cutting the length on its own could end a span 1 us before one inside it.
+            let start = started.saturating_duration_since(*origin);
+            let dur = (start + elapsed).as_micros() - start.as_micros();
             let event = Event {
                 name,
-                start_us: started.saturating_duration_since(*origin).as_micros() as u64,
-                dur_us: elapsed.as_micros().min(u128::from(u32::MAX)) as u32,
+                start_us: start.as_micros() as u64,
+                dur_us: dur.min(u128::from(u32::MAX)) as u32,
                 depth,
             };
             let mut thread = thread.lock().unwrap_or_else(PoisonError::into_inner);
@@ -877,54 +881,35 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn samples_inside_a_span_carry_its_id() {
-        use horizon_threads::sampler::test_support::{ensure, first_passing_run};
         use horizon_threads::{sampler, work};
-        let minimum = sampler::test_support::cpu_count(30) as usize;
-        // A loaded runner can starve one run of its samples: judged on the first of five runs
-        // whose checks all hold. A span left on, or samples filed under it outside, fail every run.
-        first_passing_run(|| {
-            let worker = std::thread::spawn(|| {
-                assert!(sampler::sampled_thread("spans-id-test"));
-                let config = sampler::Config {
-                    hz: 1000,
-                    ..Default::default()
-                };
-                let session = sampler::start(config, |n| n == "spans-id-test").unwrap();
-                // Match calibration's CPU-time denominator, not scheduler-dependent wall time.
-                let busy = |ms: u64| {
-                    let until = sampler::thread_cpu_ns() + ms * 1_000_000;
-                    while sampler::thread_cpu_ns() < until {
-                        std::hint::black_box(0);
-                    }
-                };
-                super::time("spans_id_test_named", || busy(60));
-                assert_eq!(sampler::span(), 0);
-                busy(60);
+        let (inside, after) = std::thread::spawn(|| {
+            assert!(sampler::sampled_thread("spans-id-test"));
+            let config = sampler::Config {
+                hz: 1000,
+                ..Default::default()
+            };
+            let mut session = sampler::start(config, |n| n == "spans-id-test").unwrap();
+            // Runs until it has its samples: a shared runner loses timer ticks, so a fixed CPU time can bring too few.
+            let mut sampled = || {
+                let started = std::time::Instant::now();
                 let mut spans = Vec::new();
-                session.stop(|_, r| spans.push(r.ctx.span));
+                session.drain(|_, _| {}); // from before this section
+                while spans.len() < 8 {
+                    let waited = started.elapsed().as_secs();
+                    assert!(waited < 60, "{} samples in a minute", spans.len());
+                    session.drain(|_, r| spans.push(r.ctx.span));
+                }
                 spans
-            });
-            let spans = worker.join().unwrap();
-            let inside = |s: &u16| work::name(work::Space::Span, *s) == Some("spans_id_test_named");
-            let (named, plain) = (
-                spans.iter().filter(|s| inside(s)).count(),
-                spans.iter().filter(|s| **s == 0).count(),
-            );
-            ensure(named > minimum && plain > minimum, || {
-                format!(
-                    "{named} named, {plain} outside of {} samples (minimum {minimum} each)",
-                    spans.len()
-                )
-            })?;
-            ensure(named + plain == spans.len(), || "another span id".into())?;
-            // Equal CPU work should split attribution in half. At 250 Hz each 60 ms
-            // section has about 15 samples; 0.15 allows a few boundary samples, but
-            // rejects a substantial attribution bias without changing with the rate.
-            let named_share = named as f64 / (named + plain) as f64;
-            ensure((named_share - 0.5).abs() < 0.15, || {
-                format!("{named} named, {plain} outside")
-            })
-        });
+            };
+            let inside = super::time("spans_id_test_named", &mut sampled);
+            assert_eq!(sampler::span(), 0);
+            (inside, sampled())
+        })
+        .join()
+        .unwrap();
+        let named = |s: &u16| work::name(work::Space::Span, *s) == Some("spans_id_test_named");
+        assert!(inside.iter().all(named), "inside the span: {inside:?}");
+        assert!(after.iter().all(|s| *s == 0), "after the span: {after:?}");
     }
 
     /// A slow tick's notes are its slowest steps, slowest first; short steps and steps on a
@@ -1274,6 +1259,41 @@ mod tests {
         };
         assert!(slept.as_millis() < 25, "{slept:?} while asleep");
         assert!(worked.as_millis() >= 10, "{worked:?} while busy");
+    }
+
+    #[test]
+    fn a_span_never_ends_after_the_one_it_ran_inside() {
+        use super::timeline;
+        use std::time::{Duration, Instant};
+        let _switch = spans_switch();
+        let origin = Instant::now();
+        assert!(timeline::start(origin));
+        std::thread::Builder::new()
+            .name("tl-round".into())
+            .spawn(move || {
+                // Parent and child end together, the child starting at every part of a microsecond.
+                let at = |ns| origin + Duration::from_nanos(ns);
+                for start in 1_000..2_000 {
+                    timeline::span("child", at(start), at(6_200) - at(start), 1);
+                    timeline::span("parent", at(700), at(6_200) - at(700), 0);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let mut threads = timeline::finish();
+        threads.retain(|t| t.thread == "tl-round");
+        let [thread] = &threads[..] else {
+            panic!("{} threads", threads.len());
+        };
+        assert_eq!(thread.events.len(), 2_000);
+        for pair in thread.events.chunks(2) {
+            let [child, parent] = pair else {
+                unreachable!()
+            };
+            let end = |e: &timeline::Event| e.start_us + u64::from(e.dur_us);
+            assert!(end(child) <= end(parent), "{child:?} {parent:?}");
+        }
     }
 
     /// Each thread's finished spans reach the timeline with their depth and nesting in time; threads alive together under one name get labels of their own, ones after another share a lane.

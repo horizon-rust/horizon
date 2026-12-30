@@ -353,7 +353,7 @@ impl Launcher {
             if let Some(fix) = p.fix {
                 let label = match &fix {
                     Fix::UsePort(port) => trf("Use port {port}", &[("port", &port.to_string())]),
-                    Fix::Prepare => tr("Prepare the game files").into(),
+                    Fix::Prepare(_) => tr("Prepare the game files").into(),
                     Fix::AgreeEula => tr("I agree to the EULA").into(),
                     Fix::ShowLog => tr("Open the logs").into(),
                 };
@@ -638,7 +638,7 @@ impl Launcher {
             ),
         );
         let add = action("server-add", "folder-01", tr("Add a server folder…").into());
-        list.child(if self.servers.creating {
+        list.child(if self.servers.setup_busy() {
             add.opacity(0.4).cursor_default()
         } else {
             add.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -708,7 +708,7 @@ impl Launcher {
                 ))
                 .mt(px(4.)),
             );
-        let internet = self.glass_internet(port, cx);
+        let internet = self.glass_router_and_internet(port, cx);
         let mut card = glass::plate(radius::PANEL)
             .flex()
             .flex_col()
@@ -916,7 +916,7 @@ impl Launcher {
 
     /// A switch with its name and note: a `SettingRow` in the glass look, the switch first in
     /// the other.
-    pub(super) fn toggle_row(&self, name: &str, about: String, toggle: Stateful<Div>) -> Div {
+    pub(crate) fn toggle_row(&self, name: &str, about: String, toggle: Stateful<Div>) -> Div {
         let t = self.theme;
         if t.glass {
             return glass_setting_row(name, about, None, toggle.into_any_element());

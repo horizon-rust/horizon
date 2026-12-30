@@ -44,11 +44,9 @@ The dedicated server is the game itself, run headless:
   player of the lower-case name; an online server answers "That player does not exist".
   `tools/test_user_cache_parity.py` checks this against vanilla, with a mock profile service.
 
-### Scale
+### Checks
 
-Measured against vanilla on equal work (section 9): 20 TPS up to 50 bots, 9 to 11 TPS at 100, where vanilla's
-watchdog stops it. Horizon is ahead with few players and when exploring; with 25 to 50 players near spawn
-vanilla's tick is shorter. What the dedicated server checks against vanilla (online mode, secure chat,
+Measured results are in [performance/server-benchmarks.md](performance/server-benchmarks.md). What the dedicated server checks against vanilla (online mode, secure chat,
 dimensions, remote players' gameplay) is in its harnesses: `python3 tools/parity.py dedicated_server online_mode
 secure_chat server_dimension_players server_player_combat server_player_damage`.
 
@@ -197,7 +195,7 @@ it and is sent its inventory), then answers:
 ```json
 {"ok": true, "record": {
   "version": 1,
-  "data_version": 5023,
+  "data_version": 5141,
   "handover": "9f2c4be0a1d34e6b8c0f1e2d3c4b5a69",
   "uuid": "123e4567-e89b-12d3-a456-426614174000",
   "name": "Alex",
@@ -208,7 +206,7 @@ it and is sent its inventory), then answers:
   "game_mode": 0,
   "player": "<base64>",
   "advancements": { },
-  "stats": {"stats": { }, "DataVersion": 5023}
+  "stats": {"stats": { }, "DataVersion": 5141}
 }}
 ```
 
@@ -217,7 +215,7 @@ writes to `players/data/<uuid>.dat` before it gzips it, taken from the connected
 values mods attached to the player. `advancements` and `stats` are the JSON the server writes to
 `players/advancements/<uuid>.json` and `players/stats/<uuid>.json`, or null on a server that keeps none.
 `version` is the version of this record (1); `data_version` is the world data version of the server that made it
-(5023 for 26.3). The other fields are a few of the compound's values, for a proxy that does not read NBT. While the
+(5141 for 26.4.1). The other fields are a few of the compound's values, for a proxy that does not read NBT. While the
 player is frozen, the reply also gives `"freeze_ticks_left"` beside the record: the ticks before the hand-over ends
 by itself, so that a proxy does not commit on the target too late for its release to come in time.
 
@@ -622,8 +620,10 @@ resources = ""               # the prepared game files; empty: resources/ here, 
 restart_on_crash = true
 
 [backups]
+path = "backups"             # backup folder: relative to the server folder, or an absolute path on another drive
 every = "6h"                 # automatic backups while the server runs: 30m, 6h, 1d...; "0" turns them off
 keep = 12                    # automatic backups kept (backups made by hand are never deleted)
+replaced_keep = 0            # replaced worlds kept in the backups folder (0: keep all)
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
@@ -726,7 +726,7 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
     TNT entity. Normal TNT priming and pushing unprimed TNT remain unaffected.
 
   (The legacy 1.21 tripwire string duper, MC-59471, was already patched by Mojang in 1.21.2 and does not exist in
-  26.3 or Horizon.)
+  26.4.1 or Horizon.)
 
   SMP preset that disables item dupers while keeping TNT entity dupers enabled (add `disable_tnt_duplication = true`
   to disable TNT dupers too):
@@ -751,11 +751,11 @@ typed: a file that sets one there and not under `[world]` still starts, the valu
 - **Changes without opening the file.** `horizon-server config set KEY=VALUE...` (the launcher's Servers
   page uses it) writes through `toml_edit`, checks the result as `server.toml` is checked, and writes nothing
   if a value is wrong. On a running server it sends what vanilla changes live through its console:
-  `difficulty`, `defaultgamemode` and `whitelist on|off`; `server.motd` and `server.max_players` go to the
-  game as the management protocol's `serversettings/motd/set` and `serversettings/max_players/set` do, so
-  the server list and the next logins use them at once; the backup settings apply at once because the
-  supervisor reads them each time. Everything else waits for the next start, and the command says which. A
-  hot reload of the view distance needs engine support and comes later.
+  `difficulty`, `defaultgamemode` and `whitelist on|off`; `server.motd`, `server.max_players`,
+  `server.view_distance` and `server.simulation_distance` go to the game as the management protocol's
+  `serversettings/.../set` do, so the server list, the next logins and the players who are online use them
+  at once; the backup settings apply at once because the supervisor reads them each time. Everything else
+  waits for the next start, and the command says which.
 - `server.properties`, `ops.json`, `whitelist.json`, `banned-*.json` and `world/` keep vanilla's names and
   formats. A vanilla server folder works as is, and so does going back to vanilla.
 
@@ -788,7 +788,8 @@ Planned:
 horizon-server prepare --server-jar PATH
 ```
 
-- Every command takes `--dir` (the server folder; default: the current folder).
+- Every command takes `--dir` (the server folder; default: the current folder) and `--backups-path`
+  (override `[backups] path` for this run; `HORIZON_BACKUPS_PATH` does the same).
 - While the server runs, management commands go through the control API, so the engine applies them as
   vanilla's console would and its lists stay right. While it's stopped, `op`, `deop`, `whitelist`, `ban`,
   `pardon`, `ban-ip` and `pardon-ip` edit the vanilla files directly with the same code the engine uses
@@ -841,19 +842,36 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 ## 7. Backups, updates and crash restart
 
 - **Backups.** The supervisor runs `save-off`, then `save-all flush`, then zips the world plus the vanilla
-  files and `server.toml` into `backups/<UTC time>-<name>.zip`, then runs `save-on`. Players stay online. Zip
+  files and `server.toml` into `<backups>/<UTC time>-<name>.zip`, then runs `save-on`. Players stay online. Zip
   works for everyone, Windows included. It runs on the `every` schedule, on demand and before an
   update. It keeps the last `keep` automatic backups and never deletes one made by hand (`auto` is the automatic
   backups' own name: a hand backup cannot take it). A backup is written
   to a temporary name and renamed when complete, so a crash never leaves a half-written backup that looks
-  finished. A stopped server is backed up straight from its files.
+  finished. A stopped server is backed up straight from its files. The backups folder is `backups/` by
+  default; `[backups] path` sets it to another folder, relative to the server folder or absolute (a second
+  drive). It must be outside the world and `.horizon`. Each server needs its own, and a
+  subfolder for each server works: a folder other than the plain `backups/` (also a link there or another
+  drive) remembers its server (`horizon-server.txt`), and another server is refused while that one exists. Changing the path leaves existing backups in the old
+  folder. `--backups-path DIR` on the command (or `HORIZON_BACKUPS_PATH`) overrides the configured path for
+  that run; the flag wins, and `horizon-server start` passes it to the server it starts.
 - **Restore.** `restore NAME` takes a file name, a unique prefix, or the name given to `backup` (the newest
-  with it). The server stops. The current world is moved to `backups/replaced-<time>/` (never deleted), the
-  backup is unpacked into a temporary folder and checked (`level.dat` is there), then moved in, and the server
-  starts again if it was running. One command, or one click with confirmation in the panel. `restore NAME
+  with it). The server stops. The current world is moved to `<backups>/replaced-<time>/` (never deleted unless
+  `backups.replaced_keep` is set), the backup is unpacked into a temporary folder and checked (`level.dat` is
+  there), then moved in, and the server starts again if it was running. One command, or one click with
+  confirmation in the panel. The worlds are swapped by renames inside the server folder, written down in
+  `.horizon/restore-swap.json` first: a restore that a crash or a power cut ends halfway is undone at the next
+  start (or the next `backup`, `restore`, `update` or `convert`). Every step is on the disk before the next
+  begins. Only then does the replaced world go to the
+  backups folder. If that is on another drive, it is copied and deleted here once the copy is whole and on that disk; if the
+  drive is full or gone, the replaced world stays in `.horizon/replaced-<time>/` and the server says so. The
+  world and the server folder must be on the same drive. `restore NAME
   --dimension minecraft:the_nether` (API: `dimension` in the body; MCP: `dimension`) brings back only that
   dimension's folder (`dimensions/<namespace>/<path>`), the same way, and leaves the other dimensions,
-  `level.dat` and the players as they are; the folder it replaces goes to `backups/replaced-<time>/`.
+  `level.dat` and the players as they are; the folder it replaces goes to `<backups>/replaced-<time>/`.
+  `backups.replaced_keep` (0 to 1000; 0 is the default and keeps all) deletes older `replaced-<time>/` folders
+  after a restore or rollback so they don't accumulate forever. Only folders with the mark a restore leaves in
+  them (`.horizon-restore`) are deleted, and none that holds another world: those an older version made stay, and
+  the server names them.
 - **Stopped game.** A `stop` that reaches the game in game, over RCON or through `horizon-server cmd` leaves the
   supervisor, control API and panel alive with no engine process; `stop` on the supervisor's own stdin (`run`, a
   hosting panel's console) still ends both, and while the game is stopped that stdin takes `start` and `stop`.
@@ -876,7 +894,7 @@ runtime or new dependency. Server-sent events can replace the polling later if a
      `<dir>/.horizon/dist/`;
   2. unpacks it into `<dir>/releases/<tag>`, beside the others, with its game files linked to
      `<dir>/game-files` as the installers do;
-  3. stops the game, backs up the world (`backups/<time>-before-<tag>.zip`), records the release in use in
+  3. stops the game, backs up the world (`<backups>/<time>-before-<tag>.zip`), records the release in use in
      `<dir>/previous` and points `<dir>/current` at the new one;
   4. checks that the new game loads on this system (`--help`), then starts it;
   5. waits for `Done` and a non-error status reply, for 300 s (`--timeout`). A legacy game without a control
@@ -884,8 +902,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 
   If the new game doesn't load, stops, or isn't up in time, the supervisor goes back by itself: `current`
   points at the release before, `previous` is left as it was, the world is put back from the backup (the
-  one the new game left is kept in `backups/replaced-<time>/`), and the game starts again on the old
-  release. `rollback` switches to `previous` by hand, through the same path (the world is backed up first
+  one the new game left is kept in `<backups>/replaced-<time>/`), and the game starts again on the old
+  release. This rollback works when the backups folder is on another filesystem from the world too.
+  `rollback` switches to `previous` by hand, through the same path (the world is backed up first
   and kept as it is). The supervisor keeps running as it was: the new `horizon-server` itself takes over
   the next time the server starts (`stop` and `start`, or the service's restart). A stopped server is
   switched and its new game checked to load; it starts on the new release next time. One install serves
@@ -911,9 +930,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
     vanilla's console command and answer `changed` and its lines),
     `GET metrics/prometheus` (Prometheus text);
   - built (server-admin): `GET config` (the token hidden), `PATCH config {changes}` (as `config set`;
-    not `engine.*`, `panel.*`, `api.*`, nor the RCON, query and management keys, so the API can't widen who
-    reaches the server or change what program runs), `DELETE backups?name=`, `GET backups/download?name=`
-    (the zip, streamed);
+    not `engine.*`, `panel.*`, `api.*`, `backups.path`, nor the RCON, query and management keys, so the
+    API can't widen who reaches the server, change what program runs or target its backup folder),
+    `DELETE backups?name=`, `GET backups/download?name=` (the zip, streamed);
   - built (server-admin): `GET events` (server-sent events: log lines, the phase, and the engine's typed join,
     leave, kick, chat and death events, which the supervisor fetches with `server-events SINCE` on the
     engine's control endpoint every 250 ms; JSON when the client doesn't ask for a stream).
@@ -1009,192 +1028,16 @@ runtime or new dependency. Server-sent events can replace the polling later if a
     `world/upgrade_finished` and `world/upgrade_failed` (a `reason` that names no server path). The
     supervisor polls the starting server's events, so they arrive before the server is up.
 
-## 9. Benchmark plan (bots against vanilla and Paper)
+## 9. Benchmark
 
-The goal is the published claim: "runs 50–100 players on hardware where vanilla struggles". It must be
-reproducible by anyone, and show the same gameplay on both sides.
+`tools/server_bench.py` starts each server (Horizon, vanilla, Paper, Fabric + Lithium, Pumpkin) fresh from the same
+`server.properties` (seed `12345`, view and simulation distance 10, offline, creative), waits for `Done`, lets
+`horizon-bots` join one a second, warms up, then records MSPT from each server's own `/tick query`, RSS, CPU, chunks
+per second and start time into a `horizon-server-benchmark` JSON report. Every Java server runs with the same
+`-Xms` and `-Xmx`, and a run with disconnects counts as failed.
 
-- **Servers:**
-  - Horizon (`horizon-server`);
-  - vanilla 26.3 (the owner's `server.jar`);
-  - Paper (a jar the owner downloads; Paper's defaults are kept, and noted as non-vanilla);
-  - optionally Fabric + Lithium (via the pinned `tools/benchmark-deps/mods.lock.json`).
+`horizon-bots` is a small Rust load client on `horizon-protocol`. Each behaviour (`idle`, `walk`, `explore`, `mixed`,
+`build`, `fight` and more, `horizon-bots --help`) is deterministic per bot from `--seed`. `--world DIR` benchmarks a
+fresh copy of a real world.
 
-  Java servers run on Java 25 with `-Xms` = `-Xmx` (the same heap for all, 4 GB by default), and the heap is
-  reported.
-- **Same conditions:**
-  - the same seed (`12345`) and a fresh world, plus a second pass on a pre-generated copy of the same world;
-  - `view-distance` 10 and `simulation-distance` 10;
-  - `online-mode=false` and the same `server.properties`;
-  - one server at a time on the same machine, with the bots on another machine on the LAN, or pinned to other
-    cores when they share one (the report records which).
-- **Bots:** `horizon-bots` (PR 5), a small Rust load client on `horizon-protocol`. It handles handshake,
-  offline login and configuration, accepts teleports, answers keep-alives and pings, acknowledges chunk
-  batches as vanilla's client does, and sends movement at 20 Hz. The bots play in creative and fly 24 blocks
-  above their spawn point: they never touch terrain, so they need no copy of the world, and no server can
-  refuse a move for walking into a block. (`build` bots change blocks, but only ones they place in the air.) Each behaviour is deterministic per bot from a seed:
-  - `idle`: hovers above spawn;
-  - `walk`: flies to random points within 48 blocks of spawn at sprint speed (5.6 blocks/s);
-  - `explore`: flies straight outwards at creative flying speed (22 blocks/s), which forces chunk generation;
-  - `mixed`: 60 % walk, 20 % explore, 20 % idle.
-  - `build`: a block log's and chat moderation's load. Each bot flies to its own spot over the spawn and there places
-    and breaks 2 blocks a second, moves a stack into or out of a chest every 20 s, chats every 10 s and sends `/msg`
-    to another bot every 30 s (`--build-rate`, `--chest-every`, `--chat-every`, `--msg-every`). The report counts the
-    block changes the server told the bots of (`block_changes`), and `server_bench.py` prints them a second.
-  - `fight`: survival bots (`gamemode=survival`, `force-gamemode=true`, `allow-flight=true`) that track the entities the server
-    sends, walk to the nearest living one and attack it every 5 ticks, vanilla's bare-hand cooldown; with `--pvp true` (the
-    default) they attack each other too, which needs `pvp=true` on the server. The report counts `attacks`.
-
-  For controlled chunk-pacing tests, use `--behaviour explore --ack-mode 64`: the bot sends exactly
-  one acknowledgement per completed chunk batch, requesting 64 chunks per tick. The default
-  `--ack-mode vanilla` keeps vanilla estimation. Unlike `flood-acks`, this option adds no
-  unsolicited acknowledgements. The summary records `ack_mode`.
-
-  A `build` behaviour (breaking and placing blocks) needs the bots to read terrain and comes later. Runs use
-  1, 10, 25, 50 and 100 bots, joining 1 per second. Bots are needed because 100 real vanilla clients can't run
-  on one machine.
-- **Measured** (once a second, for 5 minutes after the last bot joins, after a 1-minute warm-up):
-  - TPS and MSPT (average, P50/P95/P99), from each server's own `/tick query` (vanilla's
-    `ServerTickRateManager`; Horizon implements the same command and clock), so every server measures itself
-    the same way;
-  - RSS and CPU (process tree, `horizon_bench::rss_bytes`/`cpu_seconds`);
-  - chunk generation: chunks per second while the `explore` bots run, and time until each new bot has its
-    full view loaded;
-  - start time: cold and warm, to `Done`;
-  - bot-side: chunk arrival, keep-alive round trip, and disconnects (a run with disconnects is reported as
-    failed).
-- **Output.** `tools/server_bench.py` drives it: a fresh server per run from the same `server.properties`,
-  `Done`, the bots, a warm-up, then the measurement. It writes a `horizon-server-benchmark` JSON report (the
-  machine, commit, Java version, settings and every run) and prints a comparison table. Results are
-  published like the client benchmark, with the machine, the versions and the exact commands. TPS is derived
-  from `/tick query`'s average (20 while it fits in 50 ms), since the command reports times, not the rate.
-- **A copy of a real world.** `tools/server_bench.py --world DIR --clone-players --regions alternate --repeat 2`
-  gives every run a fresh copy of the world folder `DIR` (never written), gives the bots the saved data of the
-  world's most recently active players (`tools/world_players.py`: player data is private, so the tool refuses a
-  folder inside the repository), starts the warm-up once every bot holds its chunks, and reports that load time,
-  the ticks that split or merged regions and any landings. Regions off and on alternate, in the opposite
-  order every second round. `--behaviour roam` walks the bots on foot in survival; a dead bot respawns
-  (`--no-respawn` of `horizon-bots` keeps one dead). `tools/regions_world_check.py` is the scripted real-world check
-  (teleports typed by players, a long run, a save and a restart).
-- **Published results.** The comparison against vanilla, Paper, Fabric + Lithium and Pumpkin is
-  [performance/server-benchmarks.md](performance/server-benchmarks.md). `tools/server_bench.py` reruns it.
-- **First run (PR 5,** on a busy shared Mac mini, so the numbers are noisy). With 1 bot Horizon ticks in
-  3.5 ms against vanilla's 11.2 ms and uses 1.6 GB against 3.6 GB. At 10 and 25 `mixed` bots Horizon falls
-  to about 10 TPS where vanilla keeps 20, and at 50 both land at about 15 TPS. The work isn't equal yet:
-  - Vanilla pulls fast players back when it lags (`moved too quickly`), which Horizon never does, so
-    vanilla's `explore` bots generated less terrain.
-  - Vanilla's chunk sending yields under load.
-  - Horizon sent each nearby `walk` bot 1.5–4 times as many chunks.
-
-  Horizon sent 2–4 times the chunks per second in every multi-bot run.
-- **Equal-work run (2026-10-17,** `benchmarks/server-equal-work-2026-10-17/`, on the ThinkPad with the bots
-  on the Mac mini). Horizon now checks moves and paces chunks as vanilla does (arismoko/horizon#586), the bots wait for the
-  chunk they stand in, an `--explore-speed` pass keeps both servers at the same rate, and vanilla runs with
-  `gamerule locator_bar false` (Horizon had no locator bar when this ran; since arismoko/horizon#692, merged the same day,
-  it sends one to vanilla clients). Results:
-  - Memory: Horizon's RSS is 1.9 to 2.6 times smaller in every run (vanilla's heap is fixed at 4 GB).
-  - Walking near spawn: Horizon's tick is shorter with 1 and 10 bots (5.5 against 18.3 ms, 11.5 against
-    16.8), and longer with 25 and 50 (20.7 against 16.0, 31.4 against 20.5). Both keep 20 TPS up to 50.
-  - Exploring at the same rate: Horizon's tick is about half of vanilla's (13.5 against 29.2 ms at 10 bots,
-    20.2 against 37.0 at 25).
-  - At 100 bots: vanilla's watchdog stops it in every pass; Horizon runs at 9 to 11 TPS.
-
-  Two server costs were found and fixed on the way: every chunk section was encoded once per player (arismoko/horizon#623),
-  and every packet woke its connection's writer thread (arismoko/horizon#649). Together they took the 50-bot walking tick
-  from 281 ms to 31 ms. At 25 walking bots most of what remains is the engine's streaming and block entity
-  ticks, both of which grow with players (the README has the profile).
-- **Mixed bots, as installed (2026-10-18,** `benchmarks/server-mixed-2026-10-18/`, the first published
-  run for the working version). It used the v2026.10.18.15 release as `install.sh` installs it, against
-  vanilla 26.3, with 1, 10, 25 and 50 `mixed` bots and vanilla's default game rules on both (Horizon has
-  the locator bar now). The servers ran on the ThinkPad and the bots on the Mac mini. Results:
-  - Both kept 20 TPS in every run.
-  - Horizon's RSS was 3.7 to 5.2 times smaller (1.0 GB against 4.0 GB at 50).
-  - Horizon's average tick was shorter with 1, 10 and 25 bots (2.4 against 17.9 ms, 12.4 against 34.5,
-    24.0 against 31.6) and longer with 50 (35.2 against 29.7). Its P99 was lower at every count.
-  - Horizon also did more work: it kept up with the exploring bots, so it generated 1.9 to 2.9 times
-    the new terrain a second.
-- **Mixed bots, equal work (2026-10-18,** `benchmarks/server-equal-mixed-2026-10-18/`). This is the same
-  run with the load made equal. The explore bots fly at 0.8 blocks a second, so every bot follows the same
-  path on both servers and none waits for terrain. A 300-second warm-up lets both finish the bots' first
-  views before the measurement. `server_bench.py` now prints a work table that compares each count's chunks
-  a second across servers and flags a run that isn't equal. Horizon ran as `horizon-engine`, the server
-  build, installed from its archive. Results, on the ThinkPad again (the desktop didn't wake):
-  - The work was equal at 1 and 10 bots. At 25 the chunks sent a second were equal (158.6 against 157.6),
-    and vanilla still sent 2.5 more first-time chunks a second while it caught up.
-  - Tick: 1.8 against 11.3 ms at 1 bot, 4.7 against 34.3 at 10, 11.7 against 50.5 at 25 (vanilla 19.8 TPS).
-    At 50 Horizon ran at 23.8 ms. Vanilla's watchdog stopped its server 30 s after the last bot joined (a
-    60-second tick). This is one pass, to repeat on a bigger machine.
-  - Horizon's RSS was 4.1 to 4.9 times smaller (1.03 GB at 50).
-  - Served in full, vanilla's walking bots got 5400 to 6100 chunks each, against 640 to 1100 in the first
-    run. That is why vanilla held 50 bots there and not here.
-- **Four servers, equal work (2026-10-19,** `benchmarks/server-four-way-2026-10-19/`). The same load
-  against vanilla, Paper (build 205, its defaults except the connection throttle, which refused bots that
-  share an address) and vanilla on Fabric with Lithium. Horizon was release v2026.10.19, which spawns mobs
-  and ticks blocks around every player as vanilla does (arismoko/horizon#950, arismoko/horizon#931), so it now does vanilla's work away
-  from spawn too. Results, on the ThinkPad (the desktop didn't wake):
-  - The work was equal on all four at every count (chunks a second within 4 %).
-  - Horizon's RSS was 3.8 to 4.8 times smaller (0.72 to 1.11 GB). It started in 8.2 to 8.5 s, against
-    14.7 to 22.4 s for the Java servers. From 10 bots up it used the least CPU.
-  - Average tick: Paper was ahead of Horizon at every count (10.3 against 13.7 ms at 1 bot, 28.3 against
-    30.9 at 25, 46.9 against 47.8 at 50). Fabric + Lithium was ahead at 1 and 10 bots (12.5 and 20.2
-    against 13.7 and 22.9), behind at 25, and fell to 17.2 TPS at 50. Vanilla was slowest, and its
-    watchdog stopped it at 50.
-  - Horizon's P99 was the lowest from 10 bots up (73 ms at 50, against Paper's 110 and Fabric's 174), and
-    its worst single P99 the lowest at every count.
-- **Ownership.** perf-server-1 owns making the tick faster. This work only measures it, files what it finds,
-  and fixes startup, RAM and packaging.
-
-## 10. Working version for 2026-10-23
-
-Goal: `horizon-server` installs with one command, starts from a clean config, serves Horizon and vanilla 26.3
-clients, backs up and restores, has a CLI and a basic web panel, and has a first published benchmark against
-vanilla.
-
-**In:**
-
-1. `horizon-server` crate and binary, `horizon-server-files` (the vanilla files, moved out of the client
-   unchanged), `server.toml` with import, the CLI (`init`, `run`, `start`, `stop`, `status`, `cmd`, `op`,
-   `whitelist`, `backup`, `backups`, `restore`, `logs`), crash restart, and the engine status endpoint.
-2. `install.sh` and `install.ps1`, the Dockerfile, systemd and launchd units, `service install`, and the server
-   archive in the release.
-3. The web panel MVP: status, live TPS/MSPT/RAM/CPU, players, console, backups and login links.
-4. `horizon-bots` and `tools/server_bench.py`, with a first run against vanilla (1/10/25/50 bots, `mixed`)
-   published in `benchmarks/`: done, `benchmarks/server-mixed-2026-10-18/`, and with equal work
-   `benchmarks/server-equal-mixed-2026-10-18/` (section 9).
-5. Small engine fixes found on the way: logging refused logins (vanilla's lines).
-
-**Where it stands (2026-10-16):** items 1 to 4 are built and in review (section 11). What's left for the 23rd:
-run the Dockerfile and `install.ps1` once on a machine that has Docker and on Windows; publish a release
-that holds `horizon-server`, so the installers have something to install; a clean benchmark run on a quiet
-machine, then published in `benchmarks/`; and item 5.
-
-**Out (next):**
-
-- the Nether and End for remote players;
-- the headless engine and its RAM win;
-- a server-only prepare without a JDK;
-- a Windows service, hot reload, modpacks in the panel;
-
-Online mode works, so a public server can check accounts. An offline server should still run only on a
-LAN, a tailnet, or behind a whitelist.
-
-## 11. Pull requests
-
-In order, each one small and shippable alone:
-
-1. **This design** (docs only).
-2. **`horizon-server`**, stacked in three parts:
-   - a. The crate, the vanilla files moved out of the client unchanged (`horizon-server-files`),
-     `server.toml` with import, `init`, `run` (crash restart, clean stop on Ctrl-C and SIGTERM), and `op`
-     and `whitelist` for a stopped server: arismoko/horizon#551.
-   - b. The control API on 127.0.0.1 with its token, `start`, `stop`, `restart`, `status`, `cmd` and
-     `logs`, plus the engine status endpoint. That endpoint is about 30 additive lines in
-     `game/interface/dedicated/mod.rs` plus a new `game/interface/dedicated/status.rs`. perf-ticks-2's branches touch
-     `dedicated.rs` elsewhere (`listen: true`), so the edits don't overlap. It also makes the dedicated loop
-     record its tick times, so `/tick query` reports them: arismoko/horizon#552.
-   - c. Backups, restore and automatic backups: arismoko/horizon#553.
-3. **Install scripts, Docker and services** (`service install`), and `horizon-server` in the releases: arismoko/horizon#554.
-4. **Web panel MVP:** arismoko/horizon#555.
-5. **Bots and the first benchmark against vanilla:** arismoko/horizon#556.
-
-Each PR is stacked on the one before. Merging them in order keeps every step shippable alone.
+Results and how to run it again: [performance/server-benchmarks.md](performance/server-benchmarks.md).

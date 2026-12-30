@@ -81,6 +81,7 @@ impl GeneralTypesRegistrar for PartRegistrar {
                     required_features: required_features.iter().map(|&f| f.to_owned()).collect(),
                     push_reaction: crate::PushReaction::PushPull,
                     pickable: false,
+                    collidable: false,
                 });
             Ok(())
         })();
@@ -125,6 +126,41 @@ impl GeneralTypesRegistrar for PartRegistrar {
             return Err(Error::InvalidId);
         };
         declared.pickable = pickable;
+        Ok(())
+    }
+
+    fn set_general_entity_collidable(
+        &mut self,
+        path: &str,
+        collidable: bool,
+    ) -> Result<(), GeneralEntityRegistrationError> {
+        use GeneralEntityRegistrationError as Error;
+        if crate::__private::current_phase() != crate::__private::ModPhase::Registration {
+            self.refused.push(format!(
+                "mod {} configures a general entity type after the registry froze",
+                self.mod_id
+            ));
+            return Err(Error::Frozen);
+        }
+        let id = match self.owned_declaration_id(path) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return Err(Error::InvalidId);
+            }
+        };
+        let Some(declared) = self
+            .general_entity_types
+            .iter_mut()
+            .find(|declared| declared.id == id && declared.mod_id == self.mod_id)
+        else {
+            self.refused.push(format!(
+                "mod {} configures undeclared general entity type {id:?}",
+                self.mod_id
+            ));
+            return Err(Error::InvalidId);
+        };
+        declared.collidable = collidable;
         Ok(())
     }
 }
@@ -174,7 +210,10 @@ mod tests {
     pub(crate) fn general_entity_type_declarations_validate() {
         crate::__private::initialize().unwrap();
         let (_phase, mut registrar) = registrar();
+        // An unlisted mod may declare its own type.
         declare(&mut registrar, "robot", 0.8, 1.9, 8, 3, &[]).unwrap();
+        assert_eq!(registrar.general_entity_types.len(), 1);
+        assert!(registrar.refused.is_empty());
         // The path stays in the declaring mod's namespace.
         assert_eq!(
             declare(&mut registrar, "minecraft:creeper", 0.6, 1.7, 8, 3, &[]),
@@ -272,18 +311,6 @@ mod tests {
         );
         assert!(registrar.general_entity_types.is_empty());
         assert_eq!(registrar.refused.len(), 1);
-    }
-
-    /// A declaration from a mod the test inventory does not list stands: the
-    /// side check refuses only a listed non-both-side package, exactly as the
-    /// attribute registration's does.
-    #[test]
-    pub(crate) fn general_entity_types_unlisted_mod_declares() {
-        crate::__private::initialize().unwrap();
-        let (_phase, mut registrar) = registrar();
-        declare(&mut registrar, "robot", 0.8, 1.9, 8, 3, &[]).unwrap();
-        assert_eq!(registrar.general_entity_types.len(), 1);
-        assert!(registrar.refused.is_empty());
     }
 
     /// A mod's `Hooks::register` receives `&mut dyn Registrar`, and the
@@ -407,5 +434,36 @@ mod tests {
             Err(Error::Frozen)
         );
         assert!(registrar.general_entity_types[0].pickable);
+    }
+
+    #[test]
+    fn set_general_entity_collidable_opts_in_and_refuses_invalid() {
+        crate::__private::initialize().unwrap();
+        let (_scope, mut registrar) = registrar();
+        declare(&mut registrar, "chain", 0.25, 0.375, 1, i32::MAX, &[]).unwrap();
+        assert!(!registrar.general_entity_types[0].collidable);
+
+        assert_eq!(
+            registrar.set_general_entity_collidable("chain", true),
+            Ok(())
+        );
+        assert!(registrar.general_entity_types[0].collidable);
+
+        assert_eq!(
+            registrar.set_general_entity_collidable("missing", true),
+            Err(Error::InvalidId)
+        );
+        assert_eq!(
+            registrar.set_general_entity_collidable("foreign:chain", true),
+            Err(Error::InvalidId)
+        );
+        assert_eq!(registrar.refused.len(), 2);
+
+        let _world = PhaseOwner::scope(ModPhase::World);
+        assert_eq!(
+            registrar.set_general_entity_collidable("chain", false),
+            Err(Error::Frozen)
+        );
+        assert!(registrar.general_entity_types[0].collidable);
     }
 }

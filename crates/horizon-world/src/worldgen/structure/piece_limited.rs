@@ -217,7 +217,7 @@ pub fn assemble(
     context: &mut impl StartContext,
     pools: &Pools,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     chunk: ChunkPos,
     start: [i32; 3],
 ) -> Option<([i32; 3], Vec<PoolPiece>)> {
@@ -530,7 +530,7 @@ fn average_land(
         }
         x += step;
     }
-    let mut average = (n > 0).then(|| sum as f64 / n as f64);
+    let mut average = (n > 0).then_some(sum as f64 / n as f64);
     if average.is_none() {
         average = limits.max_y.or(limits.min_y).map(f64::from);
     }
@@ -679,7 +679,7 @@ struct Assembler<'a> {
     counted: &'a Counts,
     pools: &'a Pools,
     resources: &'a StructureResources,
-    bindings: &'a FeatureBlockBindings<'a>,
+    bindings: &'a FeatureBlockBindings,
     pieces: Vec<PoolPiece>,
     /// Per piece: the free space it was placed in, and its depth.
     states: Vec<(Rc<RefCell<Free>>, i32)>,

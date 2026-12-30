@@ -27,8 +27,14 @@ fn depart(game: &mut Game<'_>, id: u32, restart_waiting: bool) -> Vec3 {
     game.send_through_portal(id, entry);
     assert_eq!(game.portals.arrivals.len(), 1);
     if restart_waiting {
-        let saved = arrival_tag(&game.portals.arrivals[0]);
-        game.portals.arrivals[0] = arrival_from_tag(&saved).unwrap();
+        let (saved, ticket) = {
+            let waiting = &game.portals.arrivals[0];
+            (arrival_tag(waiting), waiting.ticket)
+        };
+        game.portals.arrivals[0] = Arrival {
+            ticket,
+            ..arrival_from_tag(&saved).unwrap()
+        };
     }
     game.enter_level(Dim::Nether).unwrap();
     let plan = game.portals.arrivals[0].plan;
@@ -189,7 +195,7 @@ pub(in crate::game) fn assert_tnt_blast(game: &mut Game<'_>, protected: bool) {
         at.y.floor() as i32,
         at.z.floor() as i32,
     );
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry;
     let portal = registry.default_state("minecraft:nether_portal").unwrap();
     let obsidian = registry.default_state("minecraft:obsidian").unwrap();
     let dirt = registry.default_state("minecraft:dirt").unwrap();
@@ -215,7 +221,7 @@ pub(in crate::game) fn assert_tnt_blast(game: &mut Game<'_>, protected: bool) {
     }
     game.world.set(x, y, z + 1, dirt).unwrap();
     let id = game.tnts[0].id;
-    game.portals.entities.insert(
+    game.portals.level.entities.insert(
         id,
         PortalState {
             cooldown: if protected { 0 } else { 300 },

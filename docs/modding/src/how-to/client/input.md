@@ -52,6 +52,10 @@ the rest:
   drop, the inventory and the hand swap act as they do for the key.
 - Sneak, sprint, attack and use toggle when their toggle option is on: `true` flips them and `false`
   does nothing, as `ToggleKeyMapping.setDown`.
+  `ClientHost::toggle_attack()` and `toggle_use()` read the Toggle Attack and Toggle Use options, and
+  `input_options()` has the sneak and sprint ones, so a mod knows whether its `false` will let go.
+  One case they do not show: while a controller's toggle-sneak holds sneak, `key.sneak` toggles even
+  with Toggle Crouch off, so `false` leaves it down.
 
 With a screen or overlay open, a click is dropped and a press holds nothing. Opening one lets go of every
 mapping a mod holds, as `KeyMapping.releaseAll` does; hold it again once the screen is closed.
@@ -69,6 +73,24 @@ physical key names (`key.keyboard.left.shift`) and mouse button names (`key.mous
 
 The game has no bare swing to add: in 26.3 a swing sends nothing of its own, and the attack mapping
 produces the swing and its packet.
+
+## Reading or changing movement keys without taking over sprint
+
+A `movement_input` listener takes over sprint: a final `sprint == false` holds it off, so even a
+listener that only reads the keys stops double-tap sprint. Listen to `movement_input_v2` instead
+when you don't mean to decide sprinting. Its `sprint` is the sprint key, which the game reads as
+vanilla does, and `hold_sprint_off` (false to start with) stops sprinting for the tick.
+
+```rust,ignore
+// Jump whenever the player walks forward on the ground; sprint is left alone.
+fn movement_input_v2(&self, host: &dyn ClientHost, event: &mut MovementInputV2Event) {
+    if event.forward_key && self.auto_jump(host) {
+        event.jump = true;
+    }
+}
+```
+
+`auto_jump` stands for the mod's own test.
 
 ## Shaping gameplay controller sticks (native)
 

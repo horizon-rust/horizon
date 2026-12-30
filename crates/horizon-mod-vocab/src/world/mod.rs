@@ -11,6 +11,7 @@ pub(crate) mod biome_key;
 pub(crate) mod biome_modifier;
 pub(crate) mod biome_region;
 pub(crate) mod biome_source;
+pub(crate) mod carrier_mass;
 pub(crate) mod chunk_generator;
 pub(crate) mod chunk_refusal;
 pub(crate) mod clip;
@@ -32,9 +33,11 @@ pub(crate) mod feature_type;
 pub(crate) mod game_rule_value;
 pub(crate) mod generate_refusal;
 pub(crate) mod item_use_refusal;
+pub(crate) mod placement_modifier_type;
 pub(crate) mod profiling;
 pub(crate) mod random;
 pub(crate) mod regen_refusal;
+pub(crate) mod region_exchange;
 pub(crate) mod structure_refusal;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
@@ -68,6 +71,7 @@ pub(crate) mod server_reload;
 pub mod snapshots;
 pub(crate) mod startup_progress;
 pub(crate) mod structure_candidate;
+pub(crate) mod structure_placement_type;
 pub(crate) mod structure_template;
 pub(crate) mod structure_type;
 // hidden: a module of game-side types; mods use their re-exports

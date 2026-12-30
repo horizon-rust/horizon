@@ -60,7 +60,7 @@ When Horizon needs something from the engine, the platform exposes it as public 
 
 ## Engine
 
-Vanilla Minecraft: Java Edition 26.3, and nothing else.
+Vanilla Minecraft: Java Edition 26.4.1, and nothing else.
 
 - **Belongs:** gameplay, world data and generation, block behaviour, mobs, items, commands, the network
   protocol, rendering, sound, vanilla's screens, saves, the integrated and dedicated servers. It also holds
@@ -338,8 +338,8 @@ build `horizon-official` and ship it as `horizon-client`, the name the launcher 
 native mods runs the client SDK's fixed executable, which calls `horizon_official::register()` too: the SDK build
 links the official parts into it from the game library's own build (`tools/prebuilt_game.py`, `api_route`), and its
 start check fails a client executable without them or a server one with them. The dedicated server build
-(`horizon-engine`) stays horizon-client's, with no Horizon part. horizon-client's own executable, the one
-`cargo run -p horizon-client`, the harnesses and horizon-plain build, has none either. The first part that moved this way is the
+(`horizon-engine`) stays horizon-client's, with no Horizon part. The platform executable built by
+`cargo run -p horizon-game` is also named `horizon-client`. It starts without the official registrations. The first part that moved this way is the
 "I'm playing" ping (`horizon-heartbeat`).
 
 ## Platform registries
@@ -634,7 +634,7 @@ gives every crate its layer. It fails when:
 - a crate has no layer;
 - a dependency goes up a layer and neither `allowed` lists it nor `optional` lists it as an optional dependency;
 - an `optional` entry's dependency is no longer optional (one mandatory declaration, for any target or as a build
-  dependency, is enough);
+  dependency, is enough), or a default feature of its crate turns it on;
 - a pull request adds an entry to `allowed` or `optional` for a crate that already had a layer (a crate newly split
   out of another may carry the old crate's exceptions, and an `allowed` entry may move to `optional`);
 - shipped code depends on a tool;
@@ -661,7 +661,11 @@ fails when:
 
 - `loops.json` removes, reorders or changes an entry, changes another top-level field, or adds an entry without `--allow-added`;
 - `internals.json` loses an entry `tools/mod_api_removed_internals.txt` does not list, or that file lists an entry the
-  tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal;
+  tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal. Methods
+  split into a file of their own below a lower crate's type stay listed under it when
+  `crates/horizon-mod-api-gen/internals.txt` names the type there (`horizon_client_render::gfx::part::Renderer`), if
+  their signatures take every name from `use super::*`; the failure suggests that line where it may help, instead of a
+  removal listing;
 - a path a native mod could declare without a kind gains a second kind (a method beside a field of the same name): its
   kind-less declarations stop resolving (`E_INTERNAL_AMBIGUOUS`), with or without `--allow-added`. Without
   `--allow-added`, any other difference fails too; with it, added and changed entries are listed and pass:
@@ -716,7 +720,7 @@ Those three edges are `allowed` rows like the launcher's other engine dependenci
 `horizon-mod-package`'s registry index validates shader packages with `horizon-shader-api`, behind the optional
 `index` feature (the portable crates take `horizon-mod-package` without it). That edge is the one `optional` row:
 it excuses the layer check and the portable check only while the dependency stays optional, so making it mandatory
-fails both.
+or adding `index` to the default features fails both.
 
 ## Built-in addresses
 
@@ -754,6 +758,7 @@ Horizon's own and third-party addresses (Horizon layer):
 | `cosmetics2.playhorizon.dev` | cosmetics, emotes, presence | `horizon-addresses` (#12993) |
 | `playhorizon.dev/perf`, `playhorizon.dev/api/perf/captures` | the performance viewer Open shows a saved capture in, and the upload behind Share (`HORIZON_PERF_VIEWER`, `HORIZON_PERF_CAPTURES` override them) | `horizon-addresses`, used by `horizon-perf-share` |
 | `telemetry.playhorizon.dev` | opt-in telemetry, the "I'm playing" ping, benchmark uploads | `horizon-addresses` (#12993) |
+| `players.playhorizon.dev` | the launcher's "N playing now" count, read only | `horizon-addresses` |
 | `stun.cloudflare.com`, `stun.l.google.com` | Play with Friends NAT discovery | `horizon-addresses` (#12993) |
 | `afri-network.co.za` | the withdrawn partner server, so the game can remove the entry it added | `horizon-addresses` |
 | `horizon-rust.github.io/horizon-mods`, `github.com/horizon-rust/horizon-mods` | the mod registry index and files: a build of this repository alone asks the player for a registry | `horizon-mods/src/index*.rs`, `cargo-horizon-mod` |

@@ -124,7 +124,7 @@ pub fn main() -> Result<()> {
         return Err("usage: block_entity_render_fixture RESOURCES INPUTS TEXTURES OUTPUT".into());
     };
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let item_data = crate::test_resources::item_data(
         root,
         horizon_world::native_load_context::DataLoadOrigin::ClientPreload,
@@ -400,9 +400,11 @@ pub fn main() -> Result<()> {
             },
             skull: &|_| None,
             glyph: &|c| atlas.glyph_cell(c),
-            glyphs: atlas.font.epoch(),
+            glyphs: (atlas.font.epoch(), horizon_client::lang::generation()),
             font: Some(&atlas.font),
             dynamic_visible: None,
+            submission: None,
+            simple_from: 0,
         };
         let mut verts = Vec::new();
         renderer.render_block(&scene, pos, state, Mat4::IDENTITY, packed, &mut verts);

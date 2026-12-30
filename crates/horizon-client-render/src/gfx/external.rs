@@ -14,6 +14,7 @@
 //! terrain seen from the light. Vanilla's path never asks, so it never computes shadow
 //! visibility.
 
+use super::tune::Key;
 use glam::{Vec3, Vec4};
 use horizon_shader_api::stages::GROUP;
 
@@ -146,6 +147,14 @@ pub trait ExternalPipeline: Send + std::any::Any {
         _camera: glam::DVec3,
     ) {
     }
+    /// Before a frame that draws its terrain and can be timed: picks whether the solid layers
+    /// take their depth pre-pass. Returns the mark `prepass_sample` gets this frame's GPU time
+    /// with, while the two ways are being compared.
+    fn tune_prepass(&mut self, _key: Key, _now: std::time::Instant) -> Option<u32> {
+        None
+    }
+    /// The GPU milliseconds of the frame `tune_prepass` marked.
+    fn prepass_sample(&mut self, _mark: u32, _ms: f32) {}
     /// The layers its terrain draws with this frame, in place of the engine's.
     fn terrain_layers(&self) -> Option<TerrainLayers<'_>> {
         None
@@ -153,6 +162,10 @@ pub trait ExternalPipeline: Send + std::any::Any {
     /// The layers its entities draw with this frame, in place of the engine's.
     fn entity_layers(&self) -> Option<EntityLayers<'_>> {
         None
+    }
+    /// Whether this pack opts into replacing the tiled End skybox.
+    fn replaces_end_sky(&self) -> bool {
+        false
     }
     /// Its sky in the world pass. False when it has none, for the engine's own.
     fn draw_sky(&self, _pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -180,6 +193,11 @@ pub trait ExternalPipeline: Send + std::any::Any {
     /// frame is written in `run_output`, after it. The default does nothing, for pipelines whose
     /// `capabilities` are None.
     fn run_post(&mut self, _post: WorldPost<'_>) {}
+    /// After a `run_post` with `WorldPost::taa`: what its last pass drew at the world's size,
+    /// for TAA to read, and the picture TAA's resolve is copied onto (`Capabilities::chain_resolve`).
+    fn taa_source(&self) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        None
+    }
     /// Its output, in the same frame after `run_post`: a pipeline whose `capabilities` are Some
     /// writes the frame to `output.screen` here, since the renderer then doesn't. The default
     /// writes nothing, for pipelines whose `capabilities` are None.
@@ -203,6 +221,8 @@ pub struct Refused {
 pub struct Capabilities {
     /// It draws a shadow map from the engine's shadow lists ([`ShadowView`]).
     pub shadow: bool,
+    /// Its shadow map can be reused between frames.
+    pub shadow_keepable: bool,
     /// Entities cast into that shadow map (`[shadow] entities_option`): they then draw no
     /// round shadow of vanilla's.
     pub entity_shadow: bool,
@@ -248,6 +268,14 @@ pub struct Capabilities {
     /// sub-pixel offset every frame and says it in `frame.jitter` (`[frame] jitter`), for the
     /// pack's own temporal pass; it doesn't resolve, upscale or keep a history for it.
     pub jitter: bool,
+    /// Its post passes read the motion guide (`[motion]`), which `WorldPost::motion` carries:
+    /// the renderer tracks the entities for it and poses them on the CPU.
+    pub motion: bool,
+    /// It has post passes and asks the player's TAA, and its upscaling, to resolve the picture
+    /// the last one draws (`[frame] antialiasing = "engine"`): on a frame TAA resolves, that pass draws
+    /// at the world's size and TAA's history becomes the picture (`ExternalPipeline::taa_source`).
+    /// `engine_upscale` is then set too, for the world's size; `engine_resolve` is not.
+    pub chain_resolve: bool,
 }
 
 /// What the renderer hands the pack's post stage (`ExternalPipeline::run_post`).
@@ -264,6 +292,11 @@ pub struct WorldPost<'a> {
     pub window: [u32; 2],
     /// The ray scene and the camera, when the game traces rays.
     pub scene: Option<(&'a RayScene, glam::DVec3)>,
+    /// The motion guide, of `size`, where `Capabilities::motion` asked for it.
+    pub motion: Option<&'a wgpu::TextureView>,
+    /// Where TAA resolves the last pass's picture this frame (`Capabilities::chain_resolve`): the
+    /// size of its resolve, which the picture then has.
+    pub taa: Option<[u32; 2]>,
 }
 
 /// What the renderer hands the pack's output (`ExternalPipeline::run_output`).
@@ -510,6 +543,8 @@ pub struct SceneHand<'a> {
 pub struct EntityLayers<'a> {
     pub entities: &'a wgpu::RenderPipeline,
     pub retained: &'a wgpu::RenderPipeline,
+    /// `retained`, blended: the sections holding sign text.
+    pub retained_text: &'a wgpu::RenderPipeline,
     /// `entities` writing the colour alone (the same pipeline without `[entity] surface`).
     pub colour: &'a wgpu::RenderPipeline,
     /// The first-person hand's colour-only pipeline, and the overlay format it was built in.
@@ -531,6 +566,14 @@ pub struct EntityLayers<'a> {
 }
 
 impl EntityLayers<'_> {
+    /// As the retained sections draw: `blended` ones take the blending pipeline.
+    pub fn for_retained(mut self, blended: bool) -> Self {
+        if blended {
+            self.retained = self.retained_text;
+        }
+        self
+    }
+
     /// As drawn after the entities, where the pass has the colour target alone: the
     /// translucent items and particles.
     pub fn colour_only(self) -> Self {
@@ -565,6 +608,8 @@ pub struct Near<'a> {
     pub base: u32,
     pub quads: u32,
     pub origin: [f32; 3],
+    /// Packed UV step and fade, shared with the regular terrain draw.
+    pub section_w: f32,
 }
 
 /// Sets the pipeline of the entity stream's ordinary quads, or of the `retained` block

@@ -250,7 +250,28 @@ fn a_slot_written_outside_a_click_is_one_set_slot_at_the_next_sync() {
 fn a_menus_items_are_replaced_in_one_packet_without_reopening() {
     with_game(|game| {
         let rx = watched_guest(game);
-        let window = open(game, 1, "shop", MenuReplace::CloseFirst);
+        let api = |stack: &ItemStack| stack.clone().try_into_api().unwrap();
+        let hundred = ItemStack::new("minecraft:stone", 100);
+        let host: &mut dyn ServerHost = game;
+        let window = host
+            .open_menu(
+                123,
+                1,
+                mod_api::Text::literal("shop"),
+                vec![Some(api(&hundred))],
+                MenuReplace::CloseFirst,
+            )
+            .unwrap()
+            .unwrap();
+        let packets = sent(&rx);
+        let opened = packets
+            .iter()
+            .find_map(|packet| match packet {
+                C::ContainerSetContent(content) => Some(content),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{packets:?}"));
+        assert_eq!(opened.items[0].as_ref().map(|item| item.count), Some(100));
         let stone = ItemStack::new("minecraft:stone", 3);
         let cursor = ItemStack::new("minecraft:dirt", 2);
         game.lan
@@ -260,7 +281,6 @@ fn a_menus_items_are_replaced_in_one_packet_without_reopening() {
             .guests
             .update(0, |g| g.carried = Some(cursor.clone()));
         sent(&rx);
-        let api = |stack: &ItemStack| stack.clone().try_into_api().unwrap();
         let host: &mut dyn ServerHost = game;
         // Two stacks, then enough empty slots to be cut at the menu's nine.
         let mut items = vec![None, Some(api(&stone))];
@@ -290,6 +310,75 @@ fn a_menus_items_are_replaced_in_one_packet_without_reopening() {
         assert!(content.carried.is_some(), "the cursor is sent with it");
         let host: &mut dyn ServerHost = game;
         assert!(host.menu(123, window).is_some(), "still the open menu");
+    });
+}
+
+/// A count above the item's limit is only shown: the client gets the number, and take-all,
+/// shift-click and a mod's own transaction get no more than the real stack.
+#[test]
+#[ignore = "daily"]
+fn a_shown_menu_count_is_never_a_stack_count() {
+    with_game(|game| {
+        let rx = watched_guest(game);
+        let stone = ItemStack::new("minecraft:stone", 9999)
+            .try_into_api()
+            .unwrap();
+        let host: &mut dyn ServerHost = game;
+        let window = host
+            .open_menu(
+                123,
+                1,
+                mod_api::Text::literal("shop"),
+                vec![Some(stone.clone())],
+                MenuReplace::CloseFirst,
+            )
+            .unwrap()
+            .unwrap();
+        let count_sent = |packets: &[C]| {
+            packets.iter().find_map(|packet| match packet {
+                C::ContainerSetContent(content) => {
+                    Some(content.items[0].as_ref().map(|item| item.count))
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(count_sent(&sent(&rx)), Some(Some(9999)));
+        // PICKUP, then QUICK_MOVE: the click is the mod's to answer, and the menu goes back.
+        for input in [0, 1] {
+            game.lan_guest_packet(
+                1,
+                S::ContainerClick(play::ContainerClick {
+                    container: window,
+                    state: 1,
+                    slot: 0,
+                    button: 0,
+                    input,
+                    changed: Vec::new(),
+                    carried: None,
+                }),
+            );
+            assert_eq!(count_sent(&sent(&rx)), Some(Some(9999)));
+        }
+        let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+        assert_eq!(guest.carried, None);
+        assert!(guest.inventory.iter().all(Option::is_none));
+        assert_eq!(guest.native_menu[0].as_ref().map(|s| s.count), Some(64));
+        let resource = mod_api::ItemResource::of(&stone);
+        let host: &mut dyn ServerHost = game;
+        let menu = host.menu(123, window).unwrap();
+        let slot = ItemPlace::MenuSlot { menu, slot: 0 };
+        let taken =
+            host.transaction(|host, tx| Ok::<_, ()>(slot.extract(host, tx, &resource, 9999)));
+        assert_eq!(taken, Ok(64));
+        game.lan.as_mut().unwrap().hub.sync_containers(&game.world);
+        let cleared = sent(&rx);
+        assert!(
+            cleared.iter().any(|packet| matches!(
+                packet,
+                C::ContainerSetSlot(set) if set.slot == 0 && set.item.is_none()
+            )),
+            "{cleared:?}"
+        );
     });
 }
 
@@ -323,12 +412,26 @@ fn each_menu_items_refusal_has_its_own_name_and_sends_nothing() {
             Err(MenuItemsRefusal::NoPlayer)
         );
         let mut too_many = api(ItemStack::new("minecraft:stone", 1));
-        too_many.set_count(65).unwrap();
+        too_many.set_count(10000).unwrap();
         assert_eq!(
             host.menu_set_items(123, window, vec![Some(too_many)]),
             Err(MenuItemsRefusal::Stack(StackWriteError::CountExceeded {
-                maximum: 64
+                maximum: 9999
             }))
+        );
+        let mut malformed = api(ItemStack::new("minecraft:stone", 100));
+        malformed
+            .set_components(
+                [(
+                    horizon_core::nbt::JavaString::from("minecraft:max_stack_size"),
+                    horizon_core::nbt::Tag::Int(-1),
+                )]
+                .into(),
+            )
+            .unwrap();
+        assert_eq!(
+            host.menu_set_items(123, window, vec![Some(malformed)]),
+            Err(MenuItemsRefusal::Stack(StackWriteError::InvalidMaximum))
         );
         assert!(sent(&rx).is_empty(), "nothing was sent");
         assert_eq!(
@@ -336,6 +439,17 @@ fn each_menu_items_refusal_has_its_own_name_and_sends_nothing() {
             before,
             "nothing was changed"
         );
+        let mut most = api(ItemStack::new("minecraft:stone", 1));
+        most.set_count(9999).unwrap();
+        {
+            let host: &mut dyn ServerHost = game;
+            assert_eq!(host.menu_set_items(123, window, vec![Some(most)]), Ok(()));
+        }
+        let packets = sent(&rx);
+        let C::ContainerSetContent(content) = &packets[0] else {
+            panic!("{packets:?}");
+        };
+        assert_eq!(content.items[0].as_ref().map(|item| item.count), Some(9999));
         game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(client, "MenuItemsRefusalTest").unwrap();
@@ -402,12 +516,15 @@ fn a_menu_opened_in_place_sends_no_close_returns_the_cursor_and_ignores_the_old_
             vec![stone]
         );
         assert_eq!(g.menu.as_ref().map(|m| (m.window, m.size)), Some((2, 18)));
-        assert_eq!(
-            game.lan.as_ref().unwrap().hub.native_menu_events,
-            vec![NativeMenuEvent::Closed {
-                uuid: 123,
-                window: 1
-            }],
+        assert!(
+            matches!(
+                game.lan.as_ref().unwrap().hub.native_menu_events.as_slice(),
+                [NativeMenuEvent::Closed {
+                    uuid: 123,
+                    window: 1,
+                    ..
+                }]
+            ),
             "the old menu closed on the server"
         );
 
@@ -878,12 +995,15 @@ fn a_mod_menu_opened_in_place_sends_no_close_and_still_closes_the_old_menu() {
             vec![stone]
         );
         assert_eq!(g.menu.as_ref().map(|m| (m.window, m.size)), Some((2, 9)));
-        assert_eq!(
-            game.lan.as_ref().unwrap().hub.native_menu_events,
-            vec![NativeMenuEvent::Closed {
-                uuid: 123,
-                window: 1
-            }],
+        assert!(
+            matches!(
+                game.lan.as_ref().unwrap().hub.native_menu_events.as_slice(),
+                [NativeMenuEvent::Closed {
+                    uuid: 123,
+                    window: 1,
+                    ..
+                }]
+            ),
             "the old menu closed on the server"
         );
 
@@ -1002,4 +1122,126 @@ fn menu_clicks_map_to_the_inventory_below() {
     assert_eq!(native_menu_inventory_slot(54, 90), None);
     assert_eq!(native_menu_inventory_slot(54, -999), None);
     assert_eq!(native_menu_inventory_slot(9, 9), Some(9));
+}
+
+/// A block's menu opened in the guest's own turn (a mod opening it from their click) shows
+/// their inventory from its first packet on.
+#[test]
+#[ignore = "daily"]
+fn a_block_menu_opened_in_the_guests_turn_shows_their_own_items() {
+    use crate::game::lan_actions::MenuOpen;
+    with_game(|game| {
+        let rx = watched_guest(game);
+        let conn = game.lan.as_ref().unwrap().hub.guests[0].conn;
+        let barrel = game.pack.assets.registry.default_state("minecraft:barrel");
+        let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
+        chunk.set(1, 64, 1, barrel.unwrap().0);
+        game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+        let items = horizon_client::containers::BlockEntity::Chest(vec![None; 27]);
+        game.world.block_entities.insert((1, 64, 1), items);
+        game.inventory[5] = Some(ItemStack::new("minecraft:dirt", 4));
+        game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+            guest.inventory[5] = Some(ItemStack::new("minecraft:stone", 9));
+        });
+        sent(&rx);
+        let opened = game.as_guest(conn, |game| {
+            game.open_block_menu(conn, (1, 64, 1)) == MenuOpen::Opened
+        });
+        assert_eq!(opened, Some(true));
+        let packets = sent(&rx);
+        let content = packets
+            .iter()
+            .find_map(|packet| match packet {
+                C::ContainerSetContent(content) if content.container != 0 => Some(content),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{packets:?}"));
+        // The barrel's 27, the inventory's 27, then the hotbar.
+        let shown = content.items[27 + 27 + 5].as_ref().map(|item| item.count);
+        assert_eq!(shown, Some(9), "their own stone, not the host's dirt");
+        assert_eq!(
+            game.inventory[5].as_ref().map(|stack| stack.count),
+            Some(4),
+            "the host has theirs back"
+        );
+    });
+}
+
+/// A close can arrive after another menu has reused the same window number. The
+/// old contents are observable, but neither old slots nor the number can edit the new menu.
+#[test]
+#[ignore = "daily"]
+fn a_close_reads_its_own_final_slots_after_the_window_number_wraps() {
+    use mod_api::{Hooks, MenuClosedEvent, MenuItemsRefusal, ModEntry};
+    use std::sync::Mutex;
+
+    type Counts = Vec<Option<u32>>;
+    struct Watch(Arc<Mutex<Vec<Counts>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Watch {
+        fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
+            let (uuid, window) = (event.uuid, event.window);
+            assert!(host.closed_menu_contents(uuid + 1, window).is_none());
+            assert!(host.closed_menu_contents(uuid, window + 1).is_none());
+            assert!(host.menu(uuid, window).is_none());
+            let live = host.player(uuid).and_then(|p| p.container_menu(host));
+            assert_ne!(live.and_then(|m| m.container_id(host)), Some(window));
+            host.close_menu(uuid);
+            assert_eq!(
+                host.menu_set_items(uuid, window, Vec::new()),
+                Err(MenuItemsRefusal::NotOpen)
+            );
+            let items = host.closed_menu_contents(uuid, window).unwrap();
+            assert_eq!(host.closed_menu_contents(uuid, window).unwrap(), items);
+            let counts = items
+                .iter()
+                .map(|s| s.as_ref().map(|stack| stack.count()))
+                .collect();
+            self.0.lock().unwrap().push(counts);
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let watch = ModEntry::new("trade", Box::new(Watch(seen.clone())));
+    mod_platform::testing::with_mods(vec![watch].into(), || {
+        with_game(|game| {
+            let _rx = watched_guest(game);
+            let first = open(game, 1, "trade", MenuReplace::CloseFirst);
+            let old = game.menu(123, first).unwrap();
+            let stone = |n| ItemStack::new("minecraft:stone", n);
+            game.menu_set_items(123, first, vec![None, Some(stone(3)), Some(stone(9999))])
+                .unwrap();
+            assert!(game.closed_menu_contents(123, first).is_none());
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.container_closed(1, first);
+            // ServerPlayer.nextContainerCounter wraps after window 100.
+            hub.update_guest(1, |g| g.next_window = 100).unwrap();
+            let next = open(game, 1, "next", MenuReplace::CloseFirst);
+            assert_eq!(next, first);
+            game.menu_set_items(123, next, vec![None, Some(stone(7))])
+                .unwrap();
+
+            let slot = ItemPlace::MenuSlot { menu: old, slot: 1 };
+            let resource = ItemResource::of(&stone(1).try_into_api().unwrap());
+            let host: &mut dyn ServerHost = game;
+            let taken =
+                host.transaction(|host, tx| Ok::<_, ()>(slot.extract(host, tx, &resource, 64)));
+            assert_eq!(taken, Ok(0));
+            game.run_native_menu_events();
+            assert!(game.closed_menu_contents(123, first).is_none());
+            assert_eq!(game.menu_slot(old, 1), None);
+            let current = game.menu(123, next).unwrap();
+            assert_eq!(game.menu_slot(current, 1), Some(Some(stone(7))));
+            game.close_menu(123);
+            game.run_native_menu_events();
+            assert!(game.closed_menu_contents(123, next).is_none());
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    vec![None, Some(3), Some(64), None, None, None, None, None, None],
+                    vec![None, Some(7), None, None, None, None, None, None, None],
+                ]
+            );
+        });
+    });
 }

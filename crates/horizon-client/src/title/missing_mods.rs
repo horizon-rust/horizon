@@ -5,7 +5,7 @@
 //! (`Game::open_world`), since a `mod_mismatch` listener may resolve a mod first; this screen only
 //! shows what is left and records the choice.
 use super::*;
-use crate::save::level_mods::{self, MissingMod};
+use crate::save::level_mods::{self, MissingMod, Plain};
 
 #[cfg(test)]
 #[path = "missing_mods_tests.rs"]
@@ -37,17 +37,21 @@ fn entry(m: &MissingMod) -> String {
             &[&label, &level_mods::affected_kinds(m)],
         );
     }
+    if m.unknown() {
+        return lang::tr("horizon.missing_mods.left_out", &[&m.id]);
+    }
     let label = if m.saved_version.is_empty() {
         lang::tr("horizon.missing_mods.entry_unknown", &[&m.id])
     } else {
         lang::tr("horizon.missing_mods.entry", &[&m.id, &m.saved_version])
     };
     let kinds = level_mods::affected_kinds(m);
-    if kinds.is_empty() {
+    let line = if kinds.is_empty() {
         label
     } else {
         lang::tr("horizon.missing_mods.entry_kinds", &[&label, &kinds])
-    }
+    };
+    level_mods::with_plain(line, m.plain)
 }
 
 /// Whether the list has a mod whose content opening loses: no longer loaded, or loaded at another
@@ -62,8 +66,20 @@ fn has_changed(mods: &[MissingMod]) -> bool {
 }
 
 /// The prompt's description: what opening does to a missing mod's content, what a changed
-/// version may do, or both when the list has each.
+/// version may do, or both when the list has each; for a world that doesn't say its mods, that.
 fn description(mods: &[MissingMod]) -> String {
+    if mods.iter().all(MissingMod::unknown) {
+        return lang::get("horizon.missing_mods.unknown_description");
+    }
+    // Every mod that would lose content has a vanilla stand-in for all of it.
+    if loses_content(mods)
+        && mods
+            .iter()
+            .filter(|m| m.loses_content())
+            .all(|m| m.plain == Plain::All)
+    {
+        return lang::get("horizon.missing_mods.plain_description");
+    }
     lang::get(match (loses_content(mods), has_changed(mods)) {
         (true, true) => "horizon.missing_mods.mixed_description",
         (true, false) => "horizon.missing_mods.description",
@@ -356,6 +372,7 @@ impl Title {
         self.poll_realms();
         self.poll_onboarding(std::time::Instant::now());
         self.poll_account();
+        self.prefetch_server_pings(crate::auth::current().is_some(), super::account_status());
         self.poll_optimize();
         if !self.backup_shown.get() {
             return;

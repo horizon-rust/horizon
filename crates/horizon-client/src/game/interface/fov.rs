@@ -113,7 +113,13 @@ impl Game<'_> {
         let fx = &self.screen_fx;
         let portal = fx.o_portal + partial * (fx.portal - fx.o_portal);
         let scale = self.screen_effect_scale();
-        let intensity = portal.max(self.nausea_blend(partial)) * (scale * scale);
+        let mut nausea = self.nausea_blend(partial);
+        if nausea > 0.0 && scale > 0.0 {
+            nausea = self
+                .ask_nausea_distortion(mod_api::NauseaDistortion::Spin, nausea)
+                .unwrap_or(0.0);
+        }
+        let intensity = portal.max(nausea) * (scale * scale);
         spinning_effect_matrix(intensity, fx.spinning_time + partial * fx.spinning_speed)
     }
     /// What `AbstractClientPlayer.getFieldOfViewModifier` reads.
@@ -157,10 +163,9 @@ impl Game<'_> {
             valid_fov_modifier(modifier, base)
         });
         let target = self.zoomed_fov_target(target);
-        let snap_eye_height =
-            cfg!(feature = "horizon-extras") && self.settings.extras.pvp.tweaks.sneak_snap;
+        let snap_eye_height = self.pvp_options().tweaks.sneak_snap;
         horizon_client::mobs::anim::set_legacy_crouch_pose(
-            cfg!(feature = "horizon-extras") && self.settings.extras.pvp.tweaks.legacy_crouch_pose,
+            self.pvp_options().tweaks.legacy_crouch_pose,
         );
         // A server's spectator camera on another entity: its eye height,
         // and its own field-of-view modifier when it is a player (vanilla's
@@ -301,18 +306,29 @@ impl Game<'_> {
         }
         horizon_client::lod::ZoomAim::new(
             self.yaw,
+            self.pitch,
             self.fov_degrees(1.0, camera),
             self.zoom_magnification(camera),
         )
     }
     /// `Camera.calculateHudFov`: the first-person hand's field of view.
     pub(super) fn hud_fov_degrees(&self, partial: f32, camera: [f64; 3]) -> f32 {
-        self.view.calculate_hud_fov(
+        let vanilla = self.view.calculate_hud_fov(
             partial,
             self.fov_effect_scale(),
             self.death_time(),
             self.camera_fluid(camera),
-        )
+        );
+        if self.player.is_none() {
+            return vanilla;
+        }
+        let mut degrees = vanilla;
+        self.native_compute_hand_fov(partial, &mut degrees);
+        if degrees.is_finite() && (1.0..=179.0).contains(&degrees) {
+            degrees
+        } else {
+            vanilla
+        }
     }
     /// The pose `GameRenderer.renderLevel` multiplies into the projection:
     /// `bobHurt`, then `bobView` with the View Bobbing option.

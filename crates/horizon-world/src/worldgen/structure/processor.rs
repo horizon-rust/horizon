@@ -6,14 +6,14 @@ use horizon_core::{
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc};
 use {
-    super::{BlockInfo, Mirror, Rotation, StructureResources, StructureTemplate},
+    super::{BlockInfo, EntityInfo, Mirror, Rotation, StructureResources, StructureTemplate},
     horizon_core::bounding_box::BoundingBox,
 };
 use {
     crate::{
         fluid::FluidKind,
         heightmap::HeightmapType,
-        registry::BlockStateId,
+        registry::{BlockStateId, StateSet},
         worldgen::{
             DecodeError,
             block_feature::FeatureBlockBindings,
@@ -294,7 +294,7 @@ pub enum Processor {
     Nop,
     BlockIgnore(BTreeSet<String>),
     BlockRot {
-        rottable: Option<Arc<BTreeSet<BlockStateId>>>,
+        rottable: Option<Arc<StateSet>>,
         integrity: f32,
     },
     Gravity {
@@ -302,7 +302,7 @@ pub enum Processor {
         offset: i32,
     },
     Rule(Vec<Rule>),
-    Protected(Arc<BTreeSet<BlockStateId>>),
+    Protected(Arc<StateSet>),
     Capped {
         delegate: Box<Processor>,
         limit: IntProvider,
@@ -468,7 +468,7 @@ impl Pick {
         Ok(Self {
             block: value["block"]
                 .as_str()
-                .map(|b| super::super::tags::identifier(b).map(|i| i.to_string()))
+                .map(super::super::tags::identifier)
                 .ok_or(DecodeError::Field("pick block"))??,
             picks: value["picks"]
                 .as_array()
@@ -519,7 +519,7 @@ impl Pick {
                     Tag::String(v.as_str().into())
                 })
                 .collect();
-            nbt.get_or_insert_with(Default::default)
+            nbt.get_or_insert_default()
                 .insert(list.key.as_str().into(), Tag::List(values));
         }
         BlockInfo {
@@ -563,7 +563,7 @@ impl CountCap {
                 .iter()
                 .map(|b| {
                     let b = b.as_str().ok_or(DecodeError::Field("blocks"))?;
-                    Ok(super::super::tags::identifier(b)?.to_string())
+                    super::super::tags::identifier(b)
                 })
                 .collect::<Result<_, DecodeError>>()?,
             min: count("min")?,
@@ -680,8 +680,8 @@ impl SpawnerMobs {
 /// defines holds no blocks.
 fn holder_set(
     value: &Value,
-    bindings: &FeatureBlockBindings<'_>,
-) -> Result<Arc<BTreeSet<BlockStateId>>, DecodeError> {
+    bindings: &FeatureBlockBindings,
+) -> Result<Arc<StateSet>, DecodeError> {
     let lookup = super::super::block_feature::BlockSetLookup {
         bindings,
         unknown_tags_empty: true,
@@ -737,7 +737,7 @@ impl Processor {
     fn decode(
         value: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         let kind = value["processor_type"]
             .as_str()
@@ -826,8 +826,8 @@ impl Processor {
                     .map(|(from, to)| {
                         let to = to.as_str().ok_or(DecodeError::Field("blocks"))?;
                         Ok((
-                            super::super::tags::identifier(from)?.to_string(),
-                            super::super::tags::identifier(to)?.to_string(),
+                            super::super::tags::identifier(from)?,
+                            super::super::tags::identifier(to)?,
                         ))
                     })
                     .collect::<Result<_, DecodeError>>()?,
@@ -862,7 +862,7 @@ impl Processor {
                 value, resources, bindings,
             )?)),
             "horizon:flood_air" => {
-                Self::FloodAir(Box::new(sea_level::FloodAir::decode(resources.registry)?))
+                Self::FloodAir(Box::new(sea_level::FloodAir::decode(&resources.registry)?))
             }
             "horizon:waterlog" => Self::Waterlog,
             "horizon:waterlog_in_world_water" => Self::WaterlogInWorldWater,
@@ -885,7 +885,7 @@ impl ProcessorList {
     pub fn decode(
         json: &str,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         // Lists name lists (a pillar's, Lithostitched's): a cycle of names
         // is refused rather than followed.
@@ -902,7 +902,7 @@ impl ProcessorList {
     fn decode_at(
         json: &str,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         let value: Value = serde_json::from_str(json)?;
         let value = match &value {
@@ -1060,7 +1060,7 @@ fn process_block<W: PlacementContext>(
     info: BlockInfo,
     settings: &mut PlaceSettings<'_>,
 ) -> ProcessResult {
-    let registry = resources.registry;
+    let registry = &resources.registry;
     let name = |id: BlockStateId| registry.state(id).map(|s| s.name.as_str()).unwrap_or("");
     Ok(match processor {
         Processor::Nop => Some(info),
@@ -1248,21 +1248,21 @@ fn process_block<W: PlacementContext>(
         Processor::StairPillar(p) => return p.process(world, resources, info, settings),
         Processor::FloodAir(p) => return p.process(world, info),
         Processor::Waterlog => {
-            return sea_level::Waterlog::process(world, resources.registry, info, settings);
+            return sea_level::Waterlog::process(world, &resources.registry, info, settings);
         }
         Processor::KeepWorldBlock(p) => {
-            return p.process(world, resources.registry, info, settings);
+            return p.process(world, &resources.registry, info, settings);
         }
         Processor::WaterlogInWorldWater => {
             return sea_level::WaterlogInWorldWater::process(
                 world,
-                resources.registry,
+                &resources.registry,
                 info,
                 settings,
             );
         }
         Processor::MineshaftSkyView => {
-            return sea_level::MineshaftSkyView::process(world, resources.registry, info);
+            return sea_level::MineshaftSkyView::process(world, &resources.registry, info);
         }
         Processor::Pick(pick) => match name(info.state) == pick.block {
             true => {
@@ -1304,7 +1304,7 @@ fn block_age(
     settings: &mut PlaceSettings<'_>,
     resources: &StructureResources,
 ) -> Option<BlockInfo> {
-    let registry = resources.registry;
+    let registry = &resources.registry;
     let state = registry.state(info.state)?.clone();
     let default = |n: &str| registry.default_state(n).unwrap();
     let with_props = |n: &str| {
@@ -1416,7 +1416,7 @@ fn process_infos<W: PlacementContext>(
         let mut current = Some(BlockInfo {
             pos,
             state: info.state,
-            nbt: info.nbt.clone(),
+            nbt: info.nbt.cloned().map(Box::new),
         });
         let processors = settings.processors.clone();
         for processor in processors {
@@ -1427,7 +1427,7 @@ fn process_infos<W: PlacementContext>(
         }
         if let Some(value) = current {
             processed.push(value);
-            original.push(info.clone());
+            original.push(info.to_info());
         }
     }
     let processors = settings.processors.clone();
@@ -1509,7 +1509,7 @@ pub fn place_in_world<W: FeatureWorld + PlacementContext>(
         .unwrap_or(0) as usize,
     };
     let has_entities = !settings.ignore_entities && !template.entities.is_empty();
-    if (template.palettes()[palette].blocks().is_empty() && !has_entities)
+    if (template.palettes()[palette].blocks().len() == 0 && !has_entities)
         || template.size.iter().any(|s| *s < 1)
     {
         return Ok(false);
@@ -1617,110 +1617,126 @@ pub fn place_in_world<W: FeatureWorld + PlacementContext>(
     Ok(true)
 }
 
-/// StructureTemplate.placeEntities: each saved entity moved, turned and
-/// mirrored with the template, its NBT handed to the world.
+/// StructureTemplate.placeEntities: the [`placed_entity`] data of each entity in the bounding
+/// box, handed to the world.
 fn place_entities<W: PlacementContext>(
     world: &mut W,
     template: &StructureTemplate,
     position: [i32; 3],
     settings: &PlaceSettings<'_>,
 ) -> Result<(), PlacementQueryError> {
-    let (mirror, rotation, pivot) = (settings.mirror, settings.rotation, settings.pivot);
     for e in &template.entities {
-        let b = StructureTemplate::transform(e.block_pos, mirror, rotation, pivot);
-        let block_pos = [b[0] + position[0], b[1] + position[1], b[2] + position[2]];
+        let block_pos = placed_block_pos(e, position, settings);
         if settings
             .bounding_box
             .is_some_and(|bb| !bb.is_inside(block_pos))
         {
             continue;
         }
-        let r = StructureTemplate::transform_vec(e.pos, mirror, rotation, pivot);
-        let pos = [
-            r[0] + f64::from(position[0]),
-            r[1] + f64::from(position[1]),
-            r[2] + f64::from(position[2]),
-        ];
-        let mut nbt = e.nbt.clone();
-        nbt.insert(
-            "Pos".into(),
-            Tag::List(pos.iter().map(|v| Tag::Double(v.to_bits())).collect()),
-        );
-        nbt.remove(&"UUID".into());
-        if nbt.contains_key(&"block_pos".into()) {
-            nbt.insert("block_pos".into(), Tag::IntArray(block_pos.to_vec()));
-        }
-        for (key, i) in [("TileX", 0), ("TileY", 1), ("TileZ", 2)] {
-            if nbt.contains_key(&key.into()) {
-                nbt.insert(key.into(), Tag::Int(block_pos[i]));
-            }
-        }
-        // Entity.rotate + Entity.mirror on the yaw (defaulting missing Rotation to [0.0, 0.0]).
-        let wrap = |a: f32| {
-            let a = a % 360.0;
-            if a >= 180.0 {
-                a - 360.0
-            } else if a < -180.0 {
-                a + 360.0
-            } else {
-                a
-            }
-        };
-        let mut rot = match nbt.get(&"Rotation".into()).cloned() {
-            Some(Tag::List(existing)) => existing,
-            _ => vec![Tag::Float(0.0f32.to_bits()), Tag::Float(0.0f32.to_bits())],
-        };
-        let yaw = rot
-            .first()
-            .and_then(|tag| match tag {
-                Tag::Float(bits) => Some(wrap(f32::from_bits(*bits))),
-                _ => None,
-            })
-            .unwrap_or(0.0);
-        let rotated = match rotation {
-            Rotation::Clockwise180 => yaw + 180.0,
-            Rotation::Counterclockwise90 => yaw + 270.0,
-            Rotation::Clockwise90 => yaw + 90.0,
-            Rotation::None => yaw,
-        };
-        let mirrored = match mirror {
-            Mirror::FrontBack => -yaw,
-            Mirror::LeftRight => 180.0 - yaw,
-            Mirror::None => yaw,
-        };
-        let new_yaw = rotated + mirrored - yaw;
-        if let Some(first) = rot.first_mut() {
-            *first = Tag::Float(new_yaw.to_bits());
-        } else {
-            rot.push(Tag::Float(new_yaw.to_bits()));
-            rot.push(Tag::Float(0.0f32.to_bits()));
-        }
-        nbt.insert("Rotation".into(), Tag::List(rot));
-        // HangingEntity.rotate then HangingEntity.mirror: rotate first, then
-        // apply mirror's rotation on the rotated direction.
-        if let Some(&Tag::Byte(f)) = nbt.get(&"Facing".into()) {
-            nbt.insert(
-                "Facing".into(),
-                Tag::Byte(turn_facing_3d(f, mirror, rotation)),
-            );
-        }
-        let is_painting = matches!(
-            nbt.get(&"id".into()),
-            Some(Tag::String(id))
-                if matches!(id.to_string_lossy().as_str(), "minecraft:painting" | "painting")
-        );
-        if is_painting && let Some(&Tag::Byte(f)) = nbt.get(&"facing".into()) {
-            nbt.insert(
-                "facing".into(),
-                Tag::Byte(turn_facing_2d(f, mirror, rotation)),
-            );
-        }
-        if settings.finalize_entities {
-            nbt.insert("horizon:finalize".into(), Tag::Byte(1));
-        }
-        world.add_entity(nbt)?;
+        world.add_entity(placed_entity(e.clone(), position, settings))?;
     }
     Ok(())
+}
+
+/// The block position of `e` in a template placed at `position`; Java's int addition wraps.
+fn placed_block_pos(e: &EntityInfo, position: [i32; 3], settings: &PlaceSettings<'_>) -> [i32; 3] {
+    let b = StructureTemplate::transform(
+        e.block_pos,
+        settings.mirror,
+        settings.rotation,
+        settings.pivot,
+    );
+    std::array::from_fn(|i| b[i].wrapping_add(position[i]))
+}
+
+/// The NBT of an entity saved with a template, moved, turned and mirrored with it.
+pub fn placed_entity(e: EntityInfo, position: [i32; 3], settings: &PlaceSettings<'_>) -> Compound {
+    let (mirror, rotation, pivot) = (settings.mirror, settings.rotation, settings.pivot);
+    let block_pos = placed_block_pos(&e, position, settings);
+    let r = StructureTemplate::transform_vec(e.pos, mirror, rotation, pivot);
+    let pos = [
+        r[0] + f64::from(position[0]),
+        r[1] + f64::from(position[1]),
+        r[2] + f64::from(position[2]),
+    ];
+    let mut nbt = e.nbt;
+    nbt.insert(
+        "Pos".into(),
+        Tag::List(pos.iter().map(|v| Tag::Double(v.to_bits())).collect()),
+    );
+    nbt.remove(&"UUID".into());
+    if nbt.contains_key(&"block_pos".into()) {
+        nbt.insert("block_pos".into(), Tag::IntArray(block_pos.to_vec()));
+    }
+    for (key, i) in [("TileX", 0), ("TileY", 1), ("TileZ", 2)] {
+        if nbt.contains_key(&key.into()) {
+            nbt.insert(key.into(), Tag::Int(block_pos[i]));
+        }
+    }
+    // Entity.rotate + Entity.mirror on the yaw (defaulting missing Rotation to [0.0, 0.0]).
+    let wrap = |a: f32| {
+        let a = a % 360.0;
+        if a >= 180.0 {
+            a - 360.0
+        } else if a < -180.0 {
+            a + 360.0
+        } else {
+            a
+        }
+    };
+    let mut rot = match nbt.get(&"Rotation".into()).cloned() {
+        Some(Tag::List(existing)) => existing,
+        _ => vec![Tag::Float(0.0f32.to_bits()), Tag::Float(0.0f32.to_bits())],
+    };
+    let yaw = rot
+        .first()
+        .and_then(|tag| match tag {
+            Tag::Float(bits) => Some(wrap(f32::from_bits(*bits))),
+            _ => None,
+        })
+        .unwrap_or(0.0);
+    let rotated = match rotation {
+        Rotation::Clockwise180 => yaw + 180.0,
+        Rotation::Counterclockwise90 => yaw + 270.0,
+        Rotation::Clockwise90 => yaw + 90.0,
+        Rotation::None => yaw,
+    };
+    let mirrored = match mirror {
+        Mirror::FrontBack => -yaw,
+        Mirror::LeftRight => 180.0 - yaw,
+        Mirror::None => yaw,
+    };
+    let new_yaw = rotated + mirrored - yaw;
+    if let Some(first) = rot.first_mut() {
+        *first = Tag::Float(new_yaw.to_bits());
+    } else {
+        rot.push(Tag::Float(new_yaw.to_bits()));
+        rot.push(Tag::Float(0.0f32.to_bits()));
+    }
+    nbt.insert("Rotation".into(), Tag::List(rot));
+    // HangingEntity.rotate then HangingEntity.mirror: rotate first, then
+    // apply mirror's rotation on the rotated direction.
+    if let Some(&Tag::Byte(f)) = nbt.get(&"Facing".into()) {
+        nbt.insert(
+            "Facing".into(),
+            Tag::Byte(turn_facing_3d(f, mirror, rotation)),
+        );
+    }
+    let is_painting = matches!(
+        nbt.get(&"id".into()),
+        Some(Tag::String(id))
+            if matches!(id.to_string_lossy().as_str(), "minecraft:painting" | "painting")
+    );
+    if is_painting && let Some(&Tag::Byte(f)) = nbt.get(&"facing".into()) {
+        nbt.insert(
+            "facing".into(),
+            Tag::Byte(turn_facing_2d(f, mirror, rotation)),
+        );
+    }
+    if settings.finalize_entities {
+        nbt.insert("horizon:finalize".into(), Tag::Byte(1));
+    }
+    nbt
 }
 
 fn rotation_steps(rotation: Rotation) -> usize {
@@ -1734,12 +1750,11 @@ fn rotation_steps(rotation: Rotation) -> usize {
 
 /// A 3D data value (2 north, 3 south, 4 west, 5 east) rotated then mirrored.
 fn turn_facing_3d(f: i8, mirror: Mirror, rotation: Rotation) -> i8 {
-    if !(2..=5).contains(&f) {
-        return f;
-    }
     // Clockwise order: north (2), east (5), south (3), west (4).
     let cw = [2, 5, 3, 4];
-    let idx = cw.iter().position(|&d| d == f).unwrap_or(0);
+    let Some(idx) = cw.iter().position(|&d| d == f) else {
+        return f;
+    };
     let rotated = cw[(idx + rotation_steps(rotation)) % 4];
 
     match (mirror, rotated) {
@@ -1756,10 +1771,8 @@ fn turn_facing_2d(f: i8, mirror: Mirror, rotation: Rotation) -> i8 {
     if !(0..=3).contains(&f) {
         return f;
     }
-    // Clockwise order for 2D values: south (0), west (1), north (2), east (3).
-    let cw = [0, 1, 2, 3];
-    let idx = cw.iter().position(|&d| d == f).unwrap_or(0);
-    let rotated = cw[(idx + rotation_steps(rotation)) % 4];
+    // The 2D values are already in clockwise order.
+    let rotated = ((f as usize + rotation_steps(rotation)) % 4) as i8;
 
     match (mirror, rotated) {
         (Mirror::LeftRight, 0) => 2,
@@ -1861,7 +1874,7 @@ mod tests {
         let bindings = FeatureBlockBindings::with_tags(&registry, BTreeSet::new(), &tags).unwrap();
         assert_eq!(
             *holder_set(&json!(["#minecraft:logs", 19, false, {}]), &bindings).unwrap(),
-            BTreeSet::from([BlockStateId(3)])
+            StateSet::from([BlockStateId(3)])
         );
         assert!(
             holder_set(&json!(["#minecraft:missing", null]), &bindings)

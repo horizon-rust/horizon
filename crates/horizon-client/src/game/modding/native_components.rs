@@ -96,6 +96,38 @@ impl Game<'_> {
             prototype.get(component)?,
         ))
     }
+    /// `Item.getDefaultAttributeModifiers(slot)`: item type `item`'s prototype
+    /// `minecraft:attribute_modifiers` list, filtered to `slot`, as API entries. None for an
+    /// item the registry does not hold.
+    pub(super) fn item_default_attribute_modifiers(
+        &self,
+        item: mod_api::ItemKey,
+        slot: mod_api::EquipmentSlot,
+    ) -> Option<Vec<mod_api::ItemAttributeModifier>> {
+        let item = mod_api::__private::item_key_id(item)?;
+        let info = self.items().get(item)?;
+        Some(horizon_client::item_attributes::modifiers_for_slot(
+            &info.modifiers,
+            slot,
+        ))
+    }
+    /// `damage` after `stack`'s enchantments, for a blow at no particular target
+    /// ([`super::enchant_effects::untargeted_enchanted_damage`]). Draws from a copy of the level
+    /// random. None for an item the registry does not hold.
+    pub(in crate::game) fn item_modify_damage(
+        &self,
+        stack: &ItemStack,
+        damage: f32,
+    ) -> Option<f32> {
+        self.items().get(&stack.item)?;
+        let effective = self.item_combat_stack(stack);
+        Some(super::enchant_effects::untargeted_enchanted_damage(
+            self.active_enchantment_definitions(),
+            &effective,
+            &self.world.random,
+            damage,
+        ))
+    }
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. API
     /// @API:item_components@.
@@ -415,7 +447,10 @@ impl Game<'_> {
     }
 
     /// Motion `(fall_distance, is_flying)` of a target entity for enchantment requirements.
-    fn enchantment_target_motion(&self, target: super::commands::Target) -> Option<(f64, bool)> {
+    pub(super) fn enchantment_target_motion(
+        &self,
+        target: super::commands::Target,
+    ) -> Option<(f64, bool)> {
         use super::commands::Target;
         match target {
             Target::Player => self
@@ -679,7 +714,7 @@ impl Game<'_> {
     ) -> u32 {
         super::enchant_effects::repair_from_xp(
             &world_stations!(self).enchantments,
-            Some(world_items!(self)),
+            world_items!(self),
             stack,
             points,
             &mut self.world.random,
@@ -1187,3 +1222,6 @@ fn song_info_from_tag(id: mod_api::Identifier, tag: &Tag) -> Option<mod_api::Juk
 #[cfg(test)]
 #[path = "native_components/jukebox_song_tests.rs"]
 mod jukebox_song_tests;
+#[cfg(test)]
+#[path = "native_components/stack_attribute_read_tests.rs"]
+mod stack_attribute_read_tests;

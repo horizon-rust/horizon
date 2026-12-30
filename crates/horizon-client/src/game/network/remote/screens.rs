@@ -29,16 +29,10 @@ impl Game<'_> {
             r.lang = Arc::new(lang.map().clone());
         }
     }
-    /// A server's chest-like menu (`MenuType.GENERIC_9xN`): its rows and title.
+    /// A server's chest-like menu (`MenuType.GENERIC_9xN`, `JUKEBOX`): its rows and title.
     pub(super) fn remote_chest_menu_body(&self) -> Option<(usize, horizon_client::text::Text)> {
         let r = self.remote.as_ref()?;
-        let rows = r
-            .menu
-            .as_ref()?
-            .1
-            .strip_prefix("minecraft:generic_9x")?
-            .parse()
-            .ok()?;
+        let rows = horizon_client::containers::chest_menu_rows(&r.menu.as_ref()?.1)?;
         Some((
             rows,
             r.menu_title
@@ -57,6 +51,43 @@ impl Game<'_> {
     }
     pub(super) fn remote_respawn_body(&mut self) {
         self.send(S::ClientCommand(play::ClientCommand { action: 0 }));
+    }
+    /// The death screen opens over the world (`DeathScreen`).
+    pub(super) fn open_remote_death_screen_body(&mut self) {
+        self.close_dialogs();
+        self.set_screen(Screen::Dead);
+        self.ui.death_confirm = None;
+        self.capture(false);
+    }
+    /// `Gui.tick`: a dead local player with no screen open gets
+    /// `Gui.setScreen(null)`, which opens the death screen, or asks for the
+    /// respawn at once (`LocalPlayer.respawn`) when the server hides it. A
+    /// player who joins dead, killed while away, hears its health but no death
+    /// packet. The level loading screen, a dialog, a book, the sign editor and
+    /// the prompts are screens too: the death screen waits for them to close.
+    pub(super) fn tick_remote_dead_player_body(&mut self) -> Result<()> {
+        let dead = self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.health.dead_or_dying());
+        let screen_open = self.screen != Screen::Playing
+            || self.remote_screen_up()
+            || self.dialog_open()
+            || self.book.is_some()
+            || self.sign_edit.is_some()
+            || self.command_prompt.is_some()
+            || self.link_prompt.is_some()
+            || self.code_of_conduct.is_some()
+            || self.server_packs.prompt.is_some();
+        if !dead || screen_open || self.replay.playing() {
+            return Ok(());
+        }
+        if self.remote.as_ref().is_none_or(|r| r.show_death_screen) {
+            self.open_remote_death_screen();
+            Ok(())
+        } else {
+            self.respawn_player()
+        }
     }
 
     /// A connection's screen is over the world: connecting, reconfiguring, or
@@ -79,6 +110,19 @@ impl Game<'_> {
             return false;
         }
         let (w, h) = (batch.width, batch.height);
+        // `level_loading_screen`: the load's screen is narrated but not drawn.
+        if loading && r.reconfiguring.is_none() && r.level_load.screen_hidden() {
+            let progress = self
+                .integrated
+                .as_ref()
+                .map(|i| i.load_view())
+                .filter(|v| v.has_progress())
+                .map(|v| v.server_progress());
+            horizon_client::widgets::begin_screen(|| {
+                super::super::screen_info::level_loading(progress, &super::super::screen_info::tr)
+            });
+            return false;
+        }
         if let Some(since) = r.reconfiguring {
             // ServerReconfigScreen narrates its title.
             horizon_client::widgets::begin_screen(|| {
@@ -190,6 +234,14 @@ impl Game<'_> {
             }
         })
     }
+    /// `remote_loading`, with a screen to draw: false while `level_loading_screen` hides it.
+    pub(in crate::game) fn remote_loading_drawn(&self) -> bool {
+        self.remote_loading()
+            && !self
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.level_load.screen_hidden() && r.reconfiguring.is_none())
+    }
     /// `ServerReconfigScreen`: a vertical layout of cells padded by 10, the
     /// title (9 high) over Disconnect (150 x 20), centred. The title's and the
     /// button's top left corners.
@@ -297,14 +349,14 @@ impl Game<'_> {
     /// Status for `horizon-ctl status`.
     /// The other players' entities in the level and their names (their
     /// profiles', which outlive the player list's entries).
-    pub(super) fn remote_player_names_body(&self) -> Vec<(u32, String)> {
+    pub(super) fn remote_player_names_body(&self) -> Vec<(u32, &str)> {
         let Some(r) = self.remote.as_ref() else {
             return Vec::new();
         };
         r.level_players
             .iter()
             .filter(|(_, uuid)| **uuid != r.profile)
-            .filter_map(|(id, uuid)| Some((*id as u32, r.level_player_name(*id, uuid)?.to_owned())))
+            .filter_map(|(id, uuid)| Some((*id as u32, r.level_player_name(*id, uuid)?)))
             .collect()
     }
     /// `ClientClockManager.tick`: the clock moves on by the game time that

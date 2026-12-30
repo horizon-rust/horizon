@@ -10,6 +10,7 @@ fn snapshot(key: Key, revision: u64, quads: usize) -> StaticSectionSnapshot {
         section: key,
         origin: [key[0] * 16, -64 + key[1] * 16, key[2] * 16],
         revision,
+        blended: false,
         entities: 1,
         vertices: vec![<Vertex as bytemuck::Zeroable>::zeroed(); quads * 4].into(),
     }
@@ -164,6 +165,49 @@ fn the_store_s_cap_is_a_binding_and_the_custom_data_s_24_bits() {
     assert_eq!(largest_store(&limits), MOST_QUADS * 4);
     limits.max_buffer_size = 1 << 20;
     assert_eq!(largest_store(&limits), 5957 * 4);
+}
+
+#[test]
+fn a_sustained_free_tail_shrinks_without_moving_a_live_section() {
+    let mut slots = Slots::new(8 * FIRST_STORE, 16 * FIRST_STORE);
+    let mut usage = StoreUsage::default();
+    let quarter = FIRST_STORE / 4;
+    slots.alloc(A, quarter, |_| true).unwrap();
+    slots.alloc(B, quarter, |_| true).unwrap();
+    slots.alloc(EDGE, 7 * FIRST_STORE, |_| true).unwrap();
+    slots.free(A);
+    // EDGE still pins the end for this window, even if it leaves on the next frame.
+    assert!(!usage.shrink(&mut slots, |_, _| true));
+    slots.free(EDGE);
+    for _ in 1..2 * SHRINK_FRAMES - 1 {
+        assert!(!usage.shrink(&mut slots, |_, _| true));
+    }
+    assert!(usage.shrink(&mut slots, |_, _| true));
+    assert_eq!(slots.capacity, FIRST_STORE);
+    assert_eq!(slots.first(B), Some(quarter));
+    // The hole and the remaining tail both take new sections, then the store can grow again.
+    assert_eq!(slots.alloc(A, quarter, |_| true), Some(0));
+    assert_eq!(slots.alloc(EDGE, 2 * quarter, |_| true), Some(2 * quarter));
+    assert_eq!(slots.alloc(FAR, 4, |_| true), Some(FIRST_STORE));
+    assert_eq!(slots.first(B), Some(quarter));
+}
+
+#[test]
+fn a_refused_shrink_leaves_the_whole_store_available() {
+    // An empty store can return to its initial size even if that saves less than half.
+    let grown = FIRST_STORE + FIRST_STORE / 2;
+    let mut slots = Slots::new(grown, grown);
+    let mut usage = StoreUsage::default();
+    for _ in 0..SHRINK_FRAMES {
+        assert!(!usage.shrink(&mut slots, |_, _| false));
+    }
+    assert_eq!(slots.alloc(A, grown, |_| false), Some(0));
+    slots.free(A);
+    for _ in 1..SHRINK_FRAMES {
+        assert!(!usage.shrink(&mut slots, |_, _| true));
+    }
+    assert!(usage.shrink(&mut slots, |_, _| true));
+    assert_eq!(slots.capacity, FIRST_STORE);
 }
 
 #[test]

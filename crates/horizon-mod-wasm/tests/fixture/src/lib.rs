@@ -52,6 +52,15 @@ impl Hooks for Mod {
         predicted_use::entity_interact(host, event)
     }
 
+    #[listener(packets = "ping")]
+    fn client_packet_body(
+        &self,
+        _: &mut dyn mod_api::ClientHost,
+        event: &mut mod_api::ClientPacketBodyEvent<'_>,
+    ) {
+        assert_eq!(event.packet.id.path(), "ping");
+    }
+
     fn client_packet_send(
         &self,
         _: &dyn mod_api::ClientHost,
@@ -78,6 +87,10 @@ impl Hooks for Mod {
         host: &dyn mod_api::ClientHost,
         event: &mut mod_api::TickTargetMillisEvent,
     ) {
+        if event.millis == -3.0 {
+            event.millis = objectives::client_score(host) as f32;
+            return;
+        }
         if event.millis == -2.0 {
             event.millis = strict_math_checks::check_vectors() as f32;
             return;
@@ -291,6 +304,9 @@ impl Hooks for Mod {
         runtime_environment::started(host);
         capability_registration::started(host);
         creative_catalog::server_started(host);
+        if host.is_loaded("scoreboard_probe") {
+            objectives::server_started(host);
+        }
         if host.is_loaded("datapack_fixture") {
             datapack::read(host);
         }
@@ -306,8 +322,10 @@ impl Hooks for Mod {
         mod_api::Flow::Continue
     }
 
-    fn blocks(&self, _: &mod_api::RegistrationContext, event: &mut mod_api::BlocksEvent<'_>) {
-        part_state::blocks(event);
+    fn blocks(&self, cx: &mod_api::RegistrationContext, event: &mut mod_api::BlocksEvent<'_>) {
+        if cx.mods().get(part_state::PROBE).is_some() {
+            part_state::blocks(event);
+        }
     }
 
     fn register(&self, registrar: &mut dyn mod_api::Registrar, cx: &mod_api::RegistrationContext) {
@@ -320,7 +338,9 @@ impl Hooks for Mod {
         predicted_use::register(registrar);
         cauldron::register(registrar);
         tick_reply::register(registrar);
-        part_state::register(registrar);
+        if cx.mods().get(part_state::PROBE).is_some() {
+            part_state::register(registrar);
+        }
         registrar.register_custom_stat("steps").unwrap();
         if cx.mods().get("wasm_storage_attempt_observer").is_some() {
             storage_attempts::register(registrar);

@@ -34,6 +34,8 @@ pub(crate) struct Snapshot {
     collided: Vec<(WireState, u32)>,
     /// Block name → default state id.
     defaults: Vec<(u32, u32)>,
+    /// Mod block name → its template's.
+    templates: Vec<(u32, u32)>,
 }
 
 /// The snapshot's string table while it is written: indexes each new string.
@@ -96,6 +98,12 @@ pub(crate) fn capture(registry: &BlockRegistry, flags: &[(bool, bool)]) -> Snaps
         .iter()
         .map(|(name, id)| (strings.get(name.as_str()), id.0))
         .collect();
+    let templates = registry
+        .data
+        .templates
+        .iter()
+        .map(|(name, template)| (strings.get(name), strings.get(template)))
+        .collect();
     Snapshot {
         strings: strings.strings,
         states,
@@ -103,6 +111,7 @@ pub(crate) fn capture(registry: &BlockRegistry, flags: &[(bool, bool)]) -> Snaps
         ids,
         collided,
         defaults,
+        templates,
     }
 }
 
@@ -114,6 +123,7 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
         ids,
         collided,
         defaults,
+        templates,
     } = snapshot;
     if states.is_empty()
         || states.len() > i32::MAX as usize
@@ -197,20 +207,19 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
             return Err(invalid("cached registry defaults duplicate a name"));
         }
     }
+    let templates = templates
+        .into_iter()
+        .map(|(name, template)| Ok(((*at(name)?).clone(), (*at(template)?).clone())))
+        .collect::<io::Result<_>>()?;
     let flags = flags.iter().map(|f| (f & 1 != 0, f & 2 != 0)).collect();
     Ok((
-        BlockRegistry {
-            mod_worker_resource: std::sync::OnceLock::new(),
-            code_block_owners: std::sync::OnceLock::new(),
-            structure_block_entity_transform: std::sync::OnceLock::new(),
-            data: std::sync::Arc::new(super::data::Data {
-                states,
-                ids: id_map,
-                collided: collided_map,
-                defaults: default_map,
-            }),
-            saved_states: Default::default(),
-        },
+        BlockRegistry::from_data(std::sync::Arc::new(super::data::Data {
+            states,
+            ids: id_map,
+            collided: collided_map,
+            defaults: default_map,
+            templates,
+        })),
         flags,
     ))
 }

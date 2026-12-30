@@ -130,8 +130,8 @@ fn a_chest_cart_broken_by_a_player_angers_the_piglins_that_see_them() {
             .bool_at(horizon_client::gamerules::vanilla::ENTITY_DROPS)
     );
     let at = Vec3::new(8.5, 64.0, 8.5);
-    game.carts.push(Minecart::new(1, CartKind::Chest, at));
-    game.carts.push(Minecart::new(2, CartKind::Chest, at));
+    game.carts.push(Minecart::new(901, CartKind::Chest, at));
+    game.carts.push(Minecart::new(902, CartKind::Chest, at));
     // A creative hit discards the cart: nothing drops, no one is angered.
     assert!(game.hurt_cart_result(0, 0.0, true, false, CartHit::player()));
     assert!(game.dropped.is_empty());
@@ -152,7 +152,7 @@ fn a_chest_cart_broken_by_a_player_angers_the_piglins_that_see_them() {
     );
     calm(&mut game, piglin);
     // A player's own hit that breaks it does.
-    game.carts.push(Minecart::new(3, CartKind::Chest, at));
+    game.carts.push(Minecart::new(903, CartKind::Chest, at));
     assert!(game.hurt_cart_result(0, 100.0, false, false, CartHit::player()));
     assert!(game.carts.is_empty());
     let m = &game.mobs[piglin];
@@ -203,4 +203,54 @@ fn a_tnt_cart_primed_by_the_player_blasts_as_theirs() {
             .map(|(kind, id)| (kind.to_owned(), id)),
         Some(("minecraft:player_explosion".to_owned(), own))
     );
+}
+
+/// `MinecartTNT.destroy` chooses a short fuse with two nextInt(20) calls.
+/// The first two nextLongs of Entity.random already made the UUID, even
+/// when Entity.load replaced it with a saved one.
+#[test]
+#[ignore = "daily"]
+fn a_tnt_carts_fuse_follows_its_constructor_uuid_draws() {
+    use horizon_client::{entity_nbt, lan::playerdata::uuid_ints, random_source::repeat_seeds};
+
+    let mut resources = None;
+    let mut game = game_with_player(&mut resources);
+    let keys = [(0, 0)].into_iter().collect();
+    let ignite = |game: &mut Game<'_>| {
+        assert!(game.hurt_cart_result(0, 100.0, false, true, CartHit::default()));
+        game.carts[0].fuse
+    };
+    // 26.4.1 LegacyRandomSource with the clock omitted. Mth.createInsecureUUID
+    // produces this UUID from the first stream, then nextInt(20) gives 6, 9, 6, 15.
+    let generated = uuid_ints(0xe96869c4_48d34f4e_9f51a938_3a58c3da);
+    for (suffix, expected, transfer) in [
+        (" {UUID:[I;0,0,0,2]}", [0, 0, 0, 2], true),
+        ("", generated, false),
+    ] {
+        let command = format!("summon minecraft:tnt_minecart 8.5 64 8.5{suffix}");
+        assert!(repeat_seeds(0, || game.run_command(&command)));
+        let id = game.carts[0].id;
+        let (_, saved) = game.save_cart(0, &keys).unwrap();
+        assert_eq!(entity_nbt::uuid(&saved), Some(expected));
+        assert_eq!(ignite(&mut game), 15);
+
+        // Reading the old data into the same object unprimes the cart but
+        // does not rewind its random. A second hit uses the next two rolls.
+        game.carts.update(0, |cart| cart.load(&saved).unwrap());
+        assert_eq!(ignite(&mut game), 21);
+
+        // Loading from disk and teleporting across dimensions both construct
+        // another object. With uniquifier 8682522807148014 it rolls 15, 5.
+        let state = transfer.then(|| game.take_transferred_entity_state(id));
+        game.carts.remove(0);
+        game.forget_entity(id);
+        let id = repeat_seeds(1, || {
+            game.load_cart_transferred(saved, Some(expected), "minecraft:tnt_minecart", state)
+        })
+        .unwrap();
+        assert_eq!(game.uuid_for(id), expected);
+        assert_eq!(ignite(&mut game), 20);
+        game.carts.remove(0);
+        game.forget_entity(id);
+    }
 }

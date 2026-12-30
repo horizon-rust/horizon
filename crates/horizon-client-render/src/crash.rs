@@ -478,6 +478,26 @@ pub fn drawn_item_details() -> Vec<(String, String)> {
     })
 }
 
+/// Recovery replaces the active adapter and can push the original warning out of the
+/// report's log tail. Keep the first loss of this run and the most recent later one.
+pub(crate) fn record_device_loss(driver: &str, reason: wgpu::DeviceLostReason, message: &str) {
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    let key = if SEEN.swap(true, Ordering::Relaxed) {
+        "Latest graphics device loss"
+    } else {
+        "First graphics device loss"
+    };
+    let time = Local::now().format("%H:%M:%S%.3f").to_string();
+    set_detail(
+        key,
+        format!(
+            "{time} {} ({reason:?}: {})",
+            one_line(driver),
+            one_line(message)
+        ),
+    );
+}
+
 /// The report's details: Horizon's and the machine's, then what the game set as it ran. A dedicated
 /// server renders nothing: it leaves out the render settings it read from options.txt.
 pub fn system_details(side: &str) -> Vec<(String, String)> {
@@ -981,6 +1001,19 @@ pub fn install(home: PathBuf, side: &'static str) {
             );
         }
     }));
+}
+
+/// Ends the game with `message` without unwinding the caller, whose values can't be dropped
+/// any more (a surface whose GPU never answers would panic again, which aborts before the world
+/// is saved). It panics on a worker thread instead: the hook (`install`) saves the report and
+/// the world, and exits with code 101. Returns only where no such hook is installed.
+pub fn end_from_worker(message: String) {
+    let worker = std::thread::Builder::new()
+        .name("horizon-worker-fatal".into())
+        .spawn(move || panic!("{message}"));
+    if let Ok(worker) = worker {
+        let _ = worker.join();
+    }
 }
 
 /// Vanilla's debug crash (`key.debug.crash` held for ten seconds): the error `main` gets back,

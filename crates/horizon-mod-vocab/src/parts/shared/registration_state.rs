@@ -27,23 +27,27 @@ pub(crate) struct Installed {
     pub(crate) entity_tick_each: Vec<Option<Box<str>>>,
     pub(crate) biome_modifiers: Vec<BiomeModifierDeclaration>,
     pub(crate) biome_regions: Vec<BiomeRegionDeclaration>,
+    pub(crate) mod_registries: HashMap<String, horizon_mod_runtime::registry_keys::Names>,
     pub(crate) datapack_registries:
         Vec<crate::world::datapack_registry::DatapackRegistryDeclaration>,
     pub(crate) registry_keys: horizon_mod_runtime::registry_keys::Requests,
     pub(crate) effects: OnceLock<horizon_mod_runtime::registry_keys::Effects>,
     pub(crate) resolved_block_entity_types: OnceLock<horizon_mod_runtime::registry_keys::Names>,
-    pub(crate) fluids: OnceLock<horizon_mod_runtime::registry_keys::Names>,
+    pub(crate) fluids: OnceLock<horizon_mod_runtime::registry_keys::Fluids>,
     pub(crate) resolved_items: OnceLock<horizon_mod_runtime::registry_keys::Names>,
     pub(crate) resolved_game_events: OnceLock<horizon_mod_runtime::registry_keys::Names>,
     pub(crate) resolved_entity_types: OnceLock<horizon_mod_runtime::registry_keys::Names>,
     pub(crate) resolved_menus: std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,
-    pub(crate) resolved_blocks: OnceLock<horizon_mod_runtime::block_definitions::Blocks>,
+    pub(crate) resolved_blocks: OnceLock<Arc<horizon_mod_runtime::block_definitions::Blocks>>,
     pub(crate) particles: OnceLock<horizon_mod_runtime::registry_keys::Particles>,
     /// The ticket controllers the mods registered; a [`TicketController`]'s slot indexes it.
     pub(crate) controllers: Vec<ControllerInfo>,
+    pub(crate) mod_hooks: HashMap<&'static str, ModHookRoute>,
     pub(crate) arm_poses: Vec<crate::client::arm_pose::PoseInfo>,
     pub(crate) structure_types: Vec<crate::world::structure_type::StructureTypeInfo>,
     pub(crate) structure_candidates: Vec<crate::world::structure_candidate::StructureCandidateInfo>,
+    pub(crate) structure_placement_types:
+        Vec<crate::world::structure_placement_type::StructurePlacementTypeDeclaration>,
     pub(crate) dimensions: Vec<crate::world::dimension::DimensionInfo>,
     pub(crate) preset_spawn_centers: Vec<(Box<str>, Arc<dyn crate::PresetSpawnCenter>)>,
     pub(crate) chunk_generators: Vec<crate::world::chunk_generator::ChunkGeneratorInfo>,
@@ -53,6 +57,8 @@ pub(crate) struct Installed {
     pub(crate) biome_mapper_types: Vec<crate::world::biome_source::BiomeMapperTypeInfo>,
     pub(crate) density_function_types: Vec<crate::world::density_function::DensityFunctionTypeInfo>,
     pub(crate) feature_types: Vec<crate::world::feature_type::FeatureTypeInfo>,
+    pub(crate) placement_modifier_types:
+        Vec<crate::world::placement_modifier_type::PlacementModifierTypeDeclaration>,
     pub(crate) holder_set_types: Vec<crate::world::holder_set_type::HolderSetTypeInfo>,
     /// Loading warnings, by owning mod id, in registration order.
     pub(crate) warnings: Vec<(String, crate::LoadingMessage)>,

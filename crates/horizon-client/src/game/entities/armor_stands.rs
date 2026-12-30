@@ -12,7 +12,7 @@ use horizon_client::{
     entities::ArmorStand,
     items::ItemStack,
     mesher::Vertex,
-    mobs::{Mob, Part, Species, Who, anim::Poses},
+    mobs::{Mob, Part, Species, Who, anim::Poses, skin::Retained},
     trims::{TrimOverride, TrimRegistry, TrimTexture},
 };
 use horizon_core::{
@@ -21,8 +21,9 @@ use horizon_core::{
     random::RandomSource,
 };
 use horizon_world::attributes::{Modifier, Operation};
+use mod_api::HiddenParts;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::Arc,
 };
 pub(super) const TYPE_ID: &str = "minecraft:armor_stand";
@@ -175,6 +176,12 @@ pub(super) struct ArmorStandAssets {
     pub trims: TrimRegistry,
     /// The resources the trim textures are made from.
     pub root: ResourceSource,
+    /// Differs for every load: draws kept from another one are stale.
+    generation: u64,
+}
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 impl ArmorStandAssets {
     pub fn load(
@@ -275,6 +282,7 @@ impl ArmorStandAssets {
             trim_overrides,
             trims: TrimRegistry::load(root),
             root: root.to_owned(),
+            generation: next_generation(),
         }
     }
     /// Trim data of reloaded resources (the models stay).
@@ -283,6 +291,7 @@ impl ArmorStandAssets {
         self.trim_overrides = fresh.trim_overrides;
         self.trims = fresh.trims;
         self.root = fresh.root;
+        self.generation = fresh.generation;
     }
     /// `TrimTextureKey`: the trim texture of `stack` on its humanoid
     /// layer (`humanoid` or `humanoid_leggings`), if it has a trim.
@@ -311,7 +320,6 @@ pub(super) fn worn_equipment_layers<'a>(
     items: &horizon_client::items::Items,
     assets: &'a ArmorStandAssets,
 ) -> horizon_client::mobs::render::WornArmor<'a> {
-    use horizon_client::mobs::Species;
     use horizon_items::equipment::{ARMOR, BODY, LEGS, SLOT_NAMES};
     if m.extra.equipment.is_empty() {
         return Default::default();
@@ -339,6 +347,8 @@ pub(super) fn worn_equipment_layers<'a>(
         // The effective stack: spawned equipment (`equip_stack`) keeps the
         // plain item here, its trim and enchantments only in the gear store.
         let stack = horizon_client::mobs::finalize::item_stack(m, slot)?;
+        let index = ARMOR.iter().position(|&s| s == slot)?;
+        let stack = horizon_client::mobs::render::drawn_armor(index, &stack).into_owned();
         let asset = horizon_client::item_sync::equippable(&stack, items)
             .filter(|e| e.slot == SLOT_NAMES[slot])
             .and_then(|e| e.asset_id)?;
@@ -471,6 +481,23 @@ impl Game<'_> {
             let Some((item, stack)) = item else {
                 continue;
             };
+            // A mod's appearance for the slot (`render_worn_appearance`).
+            let index = match worn_slot {
+                Worn::Chest => 1,
+                Worn::Legs => 2,
+                Worn::Feet => 3,
+                _ => 0,
+            };
+            let replaced = horizon_client::mobs::render::shown_appearance()
+                .is_some()
+                .then(|| {
+                    let worn = stack.cloned().unwrap_or_else(|| ItemStack::new(item, 1));
+                    horizon_client::mobs::render::drawn_armor(index, &worn).into_owned()
+                });
+            let (item, stack) = match &replaced {
+                Some(drawn) => (&*drawn.item, Some(drawn)),
+                None => (item, stack),
+            };
             if shown.hides(worn_slot, Drawn::Base) {
                 continue;
             }
@@ -595,6 +622,8 @@ impl Game<'_> {
     /// goes into an atlas trim slot, a free one, else the least recently
     /// drawn. Reuse the completed preparation while the requests and atlas stay the same.
     pub(super) fn prepare_trims(&mut self) {
+        // What mods' appearances drew with a trim last frame.
+        let appearance_trims = horizon_client::mobs::render::take_appearance_trims();
         let assets = &self.armor_stand_assets;
         let items = self.items();
         let mut wanted: Vec<TrimTexture> = Vec::new();
@@ -652,7 +681,10 @@ impl Game<'_> {
                 };
                 (Some(stack), layer)
             });
-        for (stack, layer) in stacks.chain(preview) {
+        let replaced = appearance_trims
+            .iter()
+            .map(|(stack, legs)| (Some(stack), if *legs { "leggings" } else { "" }));
+        for (stack, layer) in stacks.chain(preview).chain(replaced) {
             // Only a trimmed stack needs a sprite: asking any other for its asset decoded
             // its components every frame.
             let Some(stack) = stack.filter(|s| s.extra.as_ref().is_some_and(|e| e.trim.is_some()))
@@ -683,13 +715,22 @@ impl Game<'_> {
         );
     }
     /// An armor stand is living too: its `minecraft:scale` attribute sizes its box and its
-    /// model. False when `id` is no armor stand.
-    pub(super) fn armor_stand_attributes(&mut self, id: u32, scale: Option<f64>) -> bool {
+    /// model, and its `minecraft:camera_distance` holds a detached view off it. False when
+    /// `id` is no armor stand.
+    pub(super) fn armor_stand_attributes(
+        &mut self,
+        id: u32,
+        scale: Option<f64>,
+        camera_distance: Option<f64>,
+    ) -> bool {
         let Some(stand) = self.armor_stands.iter_mut().find(|a| a.id == id) else {
             return false;
         };
         if let Some(scale) = scale {
             stand.scale = scale as f32;
+        }
+        if let Some(distance) = camera_distance {
+            stand.camera_distance = distance;
         }
         true
     }
@@ -741,22 +782,21 @@ impl Game<'_> {
             binding: self.collision,
             subject: None,
         };
-        if !scene.unobstructed(bounds).unwrap_or(false)
-            || self
-                .armor_stands
-                .iter()
-                .any(|o| overlaps(o.bounds(), bounds))
-        {
+        // `level.getEntities(null, box).isEmpty()`: no entity in it, the player included.
+        if !scene.unobstructed(bounds).unwrap_or(false) || self.entity_in(b) {
             return None;
         }
         Some((pos, stand))
     }
+    /// `ArmorStandItem.useOn`: a stand where it fits. Under a block, or where anything is in
+    /// the way, is its FAIL, which ends the click, so the off hand gets no turn.
     pub(super) fn place_armor_stand(&mut self, hit: &super::Hit, stack: &ItemStack) -> bool {
         if &*stack.item != "minecraft:armor_stand" {
             return false;
         }
         let Some((pos, mut stand)) = self.armor_stand_spawn(hit, stack) else {
-            return false;
+            self.use_failed = true;
+            return true;
         };
         // EntityType.create(.., tryMoveDown, movedUp): the new stand falls onto what is under it,
         // up to two blocks (a bottom slab, the block under replaced grass).
@@ -1475,7 +1515,16 @@ impl Game<'_> {
             }
             return Ok(());
         }
+        // `Entity.rideTick`: a passenger ticks from rest, then its vehicle
+        // seats it (`position_riders`). Before the mods hear of the tick: a
+        // velocity they set in it counts.
+        // A stand whose vehicle is gone rides nothing (`ServerLevel.tick`).
         let id = self.armor_stands[i].id;
+        let vehicle = self.armor_stands[i].vehicle;
+        let riding = vehicle.is_some_and(|v| self.passenger_object_present(v));
+        if riding && self.armor_stands[i].velocity != Vec3::ZERO {
+            self.armor_stands[i].velocity = Vec3::ZERO;
+        }
         let ticks = self.native_tick_pre_one(round, id, "minecraft:armor_stand");
         // The Pre hook had `&mut self` and may have added or moved an
         // obstacle: the pass's grid and rest answer predate it, so drop
@@ -1506,6 +1555,8 @@ impl Game<'_> {
         {
             return Ok(());
         }
+        #[cfg(feature = "state-digest")]
+        self.trace_dispatch(&self.armor_stands[i], riding);
         // Advance the phase only for a live, uncanceled stand tick. This
         // counter alone does not change the stand's network state.
         self.armor_stands
@@ -1536,12 +1587,26 @@ impl Game<'_> {
         // touches the stand every tick, and a resting stand whose network
         // state was already sent would be marked dirty again and again.
         let mut effect_sync_id: Option<u32> = None;
+        let freezing_effect = self.armor_stands[i].has_effect("minecraft:freezing");
+        let freezing_tick = if freezing_effect {
+            let a = &self.armor_stands[i];
+            let frozen = self
+                .persist
+                .raw
+                .get(&a.id)
+                .map_or(0, crate::game::boats::saved_ticks_frozen);
+            frozen < horizon_client::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE
+                && self.stand_can_freeze(a)
+        } else {
+            false
+        };
         {
             let a = &self.armor_stands[i];
             if (a.health > 0.0 && a.air_supply < 300)
                 || a.hurt_time > 0
                 || a.health <= 0.0
                 || a.effects_will_tick()
+                || freezing_tick
             {
                 // The max health a healing effect clamps to this tick:
                 // `LivingEntity.getMaxHealth()` off the stand's live map
@@ -1598,6 +1663,8 @@ impl Game<'_> {
                 } else {
                     return Ok(());
                 };
+                // FreezingMobEffect applies before the duration counts down, even on
+                // its last tick. Remember that increment for the block walk below.
                 let a = &mut self.armor_stands[i];
                 // Air below the max refills by 4 a tick (`increaseAirSupply`), in
                 // water too: a stand is in `#can_breathe_under_water`, so it never
@@ -1640,25 +1707,29 @@ impl Game<'_> {
         if let Some(id) = effect_sync_id {
             self.sync_stand_effect_modifiers(id, None);
         }
+        // LivingEntity.tick: detectEquipmentUpdates runs after baseTick and before aiStep, so
+        // what a Pre hook put on counts for this move.
+        self.collect_stand_equipment(i);
         // ArmorStand.travel: a marker or a NoGravity stand does not move.
         // The pass's grid holds the boxes that stop a stand's move (a
         // living shulker, a boat, a happy ghast held still), gathered at
-        // the first stand that travels; a server's stand rides nothing
-        // (`vehicle` is set on a server's client only), but mobs can ride
-        // it (`/ride`): `isPassengerOfSameVehicle` leaves those riders out.
+        // the first stand that travels; mobs can ride it (`/ride`):
+        // `isPassengerOfSameVehicle` leaves those riders out.
         let travels = !self.armor_stands[i].marker && !self.armor_stands[i].no_gravity;
         if travels && pass.obstacles.is_none() {
             pass.obstacles = Some(self.stand_entity_collisions());
         }
         // A stand whose last tick changed nothing, and whose surroundings are as they were,
         // changes nothing again: see `StandRestKey`.
-        let rest_key = {
+        let rest_key = if freezing_effect {
+            None
+        } else {
             let free = *pass
                 .obstacle_free
                 .get_or_insert_with(|| !self.stand_obstacles_exist());
             self.stand_rest_key(i, free)
         };
-        if rest_key.is_some() && rest_key == self.armor_stands[i].rest {
+        if !riding && rest_key.is_some() && rest_key == self.armor_stands[i].rest {
             {
                 let a = &self.armor_stands[i];
                 if a.previous != a.position || a.previous_yaw != a.yaw || !a.speed_instance {
@@ -1724,12 +1795,13 @@ impl Game<'_> {
                 a.fall_flying = false;
             }
         }
-        let (world, registry, facts, collision, climbing) = (
+        let (world, registry, facts, collision, climbing, movement) = (
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.res.facts(),
             self.collision,
             world_climbing!(self),
+            world_movement!(self),
         );
         let mut scene = horizon_client::collisions::SceneCollisions {
             world,
@@ -1770,6 +1842,7 @@ impl Game<'_> {
         if let Some(step) = a.tick_move_looking(
             &mut scene,
             facts,
+            Some(movement),
             climbing,
             medium,
             Some(self.border.geometry()),
@@ -1779,6 +1852,7 @@ impl Game<'_> {
         ) {
             // LivingEntity.aiStep: `travel` first, then the blocks' push.
             a.tick_settle(medium, step);
+            a.slime_step_on(world, facts, movement);
             a.push_by_bubble_column_over(world, registry, facts, collision, |pos| tops.push(pos));
         }
         let section_step = (a.id, a.previous, a.position);
@@ -1794,7 +1868,8 @@ impl Game<'_> {
         self.armor_stands[i].apply_honey_slide(&self.world, self.res.facts());
         self.armor_stands[i].stick_in_blocks(&self.world, self.res.facts());
         let a = &mut self.armor_stands[i];
-        if in_water {
+        // `LivingEntity.rideTick` forgets the fall after the tick.
+        if in_water || riding {
             a.enchantment_fall_distance = 0.0;
         } else {
             a.enchantment_fall_distance += (a.previous.y - a.position.y).max(0.0);
@@ -1830,7 +1905,7 @@ impl Game<'_> {
         let saved = ["minecraft:on_fire", "minecraft:in_fire"]
             .map(|damage| self.saved_refuses_damage(id, damage, false));
         let tags = world_items!(self);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let block_registries = &self.pack.block_registries;
         let hooks = &self.damage_hooks;
         if let Some(damage_type) = self.armor_stands[i].environment_tick_with_hook(
@@ -1866,7 +1941,7 @@ impl Game<'_> {
         }
         // Thawing and powder snow act on the stand whatever its key: a stand they touched
         // is not at rest.
-        loud |= self.armor_stand_powder_snow_tick(i);
+        loud |= self.armor_stand_powder_snow_tick(i, freezing_tick);
         // `LivingEntity.tick`, after `aiStep`: the glide count follows the flag.
         {
             let a = &mut self.armor_stands[i];
@@ -1878,7 +1953,7 @@ impl Game<'_> {
         }
         // This tick started from `rest_key` and, loud or not, may have left the stand at the
         // same key: then every phase above is a fixed point there.
-        let after = if !loud && pass.dead.len() == dead_before {
+        let after = if !freezing_effect && !loud && pass.dead.len() == dead_before {
             let free = pass.obstacle_free.unwrap_or(false);
             self.stand_rest_key(i, free)
         } else {
@@ -1973,6 +2048,28 @@ impl Game<'_> {
                 .add_vector(Vec3::new(xd / dd * 4.0, 0.2, zd / dd * 4.0));
         }
     }
+    pub(in crate::game) fn stand_can_freeze(&self, a: &ArmorStand) -> bool {
+        // LivingEntity.canFreeze checks both the type's current data pack
+        // tags and freeze-immune wearables in any armor slot, including body.
+        let immune = self
+            .res
+            .items()
+            .item_tags
+            .get("minecraft:freeze_immune_wearables");
+        a.fire_ticks <= 0
+            && !self.entity_type_is("minecraft:immune_to_freezing", "minecraft:armor_stand")
+            && ![
+                horizon_items::equipment::HEAD,
+                horizon_items::equipment::CHEST,
+                horizon_items::equipment::LEGS,
+                horizon_items::equipment::FEET,
+                horizon_items::equipment::BODY,
+            ]
+            .into_iter()
+            .filter_map(|slot| a.equipment.get(slot))
+            .any(|stack| immune.is_some_and(|tag| tag.contains(&*stack.item)))
+    }
+
     /// Powder snow's `PowderSnowBlock.entityInside` for armor stand `i`, then
     /// `LivingEntity.aiStep`'s freezing step. Both run after the stand's
     /// `baseTick` fire and its block ignition (`environment_tick`), as
@@ -1982,10 +2079,10 @@ impl Game<'_> {
     ///   stand reaching into snow with its head freezes and is put out,
     ///   measured against the server);
     /// - a burning stand melts that snow (`runBefore(EXTINGUISH)`:
-    ///   `destroyBlock` under `mobGriefing`, a stand being no player), and
-    ///   EXTINGUISH's `clearFire` puts it out;
+    ///   `destroyBlock` under `mobGriefing`, a stand being no player) or takes
+    ///   a level out of a cauldron, and EXTINGUISH's `clearFire` puts it out;
     /// - FREEZE adds a tick (up to `getTicksRequiredToFreeze`) while the stand
-    ///   can freeze; otherwise it thaws by two. A fire block (`CLEAR_FREEZE`)
+    ///   can freeze; Freezing also holds off thawing by two. A fire block (`CLEAR_FREEZE`)
     ///   or lava (`igniteForTicks`) clears the freeze first, so it ends at 0.
     ///
     /// A marker or `NoGravity` stand has `noPhysics`, so no block reaches it
@@ -1993,7 +2090,7 @@ impl Game<'_> {
     /// `TicksFrozen` is its loaded tag's, as its `Air` is. Freeze damage needs
     /// nothing here: `ArmorStand.hurtServer` ignores it. True when the stand was in snow or
     /// frozen, a tick that is not a fixed point (see `stand_rest_key`).
-    fn armor_stand_powder_snow_tick(&mut self, i: usize) -> bool {
+    fn armor_stand_powder_snow_tick(&mut self, i: usize, freezing_tick: bool) -> bool {
         let facts = self.res.facts();
         let a = &self.armor_stands[i];
         let snow = if Entity::no_physics(a, a.no_physics) {
@@ -2003,50 +2100,47 @@ impl Game<'_> {
                 &*facts.get(self.world.block(p.x, p.y, p.z)).name == "minecraft:powder_snow"
             })
         };
-        if !snow.is_empty() {
-            if a.fire_ticks > 0
-                && self
-                    .ui
-                    .rules
-                    .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
-            {
-                for &pos in &snow {
-                    self.powder_snow_melt_nonplayer(pos);
-                }
+        let put_out_by = if a.fire_ticks > 0 && !Entity::no_physics(a, a.no_physics) {
+            let registry = &self.pack.assets.registry;
+            let fall = a.enchantment_fall_distance;
+            horizon_client::block_contact::put_out_by(
+                a.previous,
+                a.position,
+                a.bounds(),
+                fall,
+                |p| registry.state(self.world.block(p.x, p.y, p.z)),
+            )
+        } else {
+            Vec::new()
+        };
+        if !put_out_by.is_empty() {
+            let at = [a.position.x, a.position.y, a.position.z];
+            self.armor_stands[i].fire_ticks = 0;
+            for pos in put_out_by {
+                self.put_out_by_block(pos);
             }
-            let a = &mut self.armor_stands[i];
-            a.fire_ticks = a.fire_ticks.min(0);
+            self.extinguish_sound(at);
         }
         let a = &self.armor_stands[i];
         let id = a.id;
-        let frozen = self
+        let saved_frozen = self
             .persist
             .raw
             .get(&id)
             .map_or(0, crate::game::boats::saved_ticks_frozen);
+        let frozen = if freezing_tick {
+            saved_frozen
+                .wrapping_add(1)
+                .min(horizon_client::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE)
+        } else {
+            saved_frozen
+        };
         let in_snow = !snow.is_empty();
-        if !in_snow && frozen == 0 {
+        if !in_snow && frozen == 0 && !freezing_tick {
             return false;
         }
         let cleared = a.freeze_cleared_by_blocks(&self.world, self.res.facts());
-        // ArmorStand inherits LivingEntity.canFreeze: not a spectator, not a
-        // `#immune_to_freezing` type (armor_stand is not), and no
-        // `#freeze_immune_wearables` piece in an armor slot (the body's too).
-        let immune = self
-            .res
-            .items()
-            .item_tags
-            .get("minecraft:freeze_immune_wearables");
-        let can_freeze = ![
-            horizon_items::equipment::HEAD,
-            horizon_items::equipment::CHEST,
-            horizon_items::equipment::LEGS,
-            horizon_items::equipment::FEET,
-            horizon_items::equipment::BODY,
-        ]
-        .into_iter()
-        .filter_map(|slot| a.equipment.get(slot))
-        .any(|stack| immune.is_some_and(|tag| tag.contains(&*stack.item)));
+        let can_freeze = self.stand_can_freeze(a);
         // Java's int arithmetic wraps at the ends.
         let next = if cleared {
             0
@@ -2054,9 +2148,14 @@ impl Game<'_> {
             frozen
                 .wrapping_add(1)
                 .min(horizon_client::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE)
+        } else if can_freeze && a.has_effect("minecraft:freezing") {
+            frozen
         } else {
             frozen.wrapping_sub(2).max(0)
         };
+        if next == saved_frozen {
+            return false;
+        }
         let horizon_core::nbt::Tag::Compound(map) = self
             .persist
             .raw
@@ -2135,6 +2234,27 @@ impl Game<'_> {
             .iter()
             .any(|t| tags.get(*t).is_some_and(|s| s.contains(&**name)))
         });
+        // `BrittleIceBlock.stepOn`: an armor stand is a living entity.
+        let brittle = self
+            .pack
+            .assets
+            .registry
+            .state(self.world.block(p.x, p.y, p.z))
+            .is_some_and(|s| s.name == "minecraft:brittle_ice");
+        if brittle
+            && !self
+                .res
+                .items()
+                .entity_type_tags
+                .get("minecraft:does_not_break_brittle_ice")
+                .is_some_and(|kinds| kinds.contains("minecraft:armor_stand"))
+            && self
+                .ui
+                .rules
+                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
+        {
+            self.brittle_ice_step(p)?;
+        }
         for chance in [landed.then_some(3), Some(100)].into_iter().flatten() {
             let egg = self
                 .pack
@@ -2190,6 +2310,11 @@ impl Game<'_> {
                         on_fire: stand.fire_ticks > 0,
                         baby: false,
                         position: Some([stand.position.x, stand.position.y, stand.position.z]),
+                        custom_name: stand
+                            .custom_name
+                            .as_ref()
+                            .map(|n| horizon_client::scoreboard::component_tag(&n.component())),
+                        custom_data: self.custom_data_of(super::commands::Target::Stand(stand.id)),
                         ..horizon_world::loot::LootEntity::new("minecraft:armor_stand")
                     },
                     origin: Some([stand.position.x, stand.position.y, stand.position.z]),
@@ -2211,8 +2336,7 @@ impl Game<'_> {
                 .into_iter()
                 .map(|(stack, at)| (stack, at, 0))
                 .collect(),
-            10,
-            |_| None,
+            |_, _| None,
         );
     }
     /// `entity_damaged_detail` for a stand `id` hit by `damage_type` from `causing`.
@@ -2792,6 +2916,8 @@ impl Game<'_> {
     ) -> impl FnMut(&ArmorStand, &mut Vec<Vertex>) + '_ {
         // The stands' models posed on the GPU path (`mobs::skin`), when it runs this frame.
         let skinning = self.skinning();
+        let epoch = skinning.then(|| self.stand_epoch());
+        let hooks = self.stand_hooks();
         move |a, out| {
             if self.hides_as_camera(a.id) {
                 return;
@@ -2822,7 +2948,16 @@ impl Game<'_> {
             ) else {
                 return;
             };
-            let culling = self.sighted_decision(sight, || self.entity_cull_decision(a, alpha));
+            // Asked before the cull: a mod may light a stand that terrain hides. None for a
+            // stand only the ray scene reaches, which has no outline on screen.
+            let outline = self.stand_outline(a.id).filter(|_| sight.camera);
+            let culling = self.sighted_decision(sight, || {
+                if outline.is_some() {
+                    super::entity_culling::EntityCullDecision::Bypass
+                } else {
+                    self.entity_cull_decision(a, alpha)
+                }
+            });
             if culling.hides_entity() {
                 return;
             }
@@ -2839,8 +2974,8 @@ impl Game<'_> {
                 0.0
             };
             // LivingEntityRenderer.submit scales by `state.scale` before setupRotations.
-            let base = glam::Mat4::from_translation(p.as_vec3())
-                * glam::Mat4::from_scale(glam::Vec3::splat(a.scale))
+            // `setupRotations` without the position: what kept draws are posed under.
+            let local = glam::Mat4::from_scale(glam::Vec3::splat(a.scale))
                 * glam::Mat4::from_rotation_y(
                     (180.0 - a.render_yaw(alpha as f32) + wobble).to_radians(),
                 )
@@ -2853,42 +2988,377 @@ impl Game<'_> {
             let probe = a.light_probe(alpha, |x, y, z| self.world.light(x, y, z));
             let light = self.world.light(probe[0], probe[1], probe[2]);
             let packed = a.render_light(light);
-            let skinned = if skinning {
+            let at = p.as_vec3();
+            // Simplify Decorations Past: past it the hands are empty.
+            let far = self.distant_entities.borrow_mut().is_far(
+                a.id,
+                p.length_squared(),
+                self.settings.horizon.simple_distant_decorations,
+            );
+            let frame = super::native_stand_draw::StandFrame {
+                partial: alpha as f32,
+                camera,
+                light: packed,
+                model: glam::Mat4::from_translation(at) * local,
+            };
+            let hidden = self.mod_stand_pre(&hooks, a, frame, out);
+            let drawn = hidden.is_some();
+            let _appearance = drawn
+                .then(|| self.mod_stand_appearance(a, alpha as f32))
+                .flatten();
+            // A name no part of the model has refuses the model, as a mob's does.
+            let hidden = hidden
+                .as_ref()
+                .filter(|hidden| hidden.is_empty() || self.stand_has_parts(a, hidden));
+            // Where the body model starts and ends, among the vertices and the posed jobs.
+            let body_start = out.len();
+            let mut body_end = (body_start, 0);
+            let skinned = if let Some(hidden) = hidden
+                && let Some(epoch) = &epoch
+            {
                 let mut models = self.skin_models.borrow_mut();
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
-                let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                self.armor_stand_vertices(a, base, packed, Some(&mut skin), out);
+                let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame)
+                    .with_bounds(self.needs_skinned_bounds());
+                body_end = self.kept_armor_stand(
+                    a,
+                    (at, local),
+                    packed,
+                    far,
+                    hidden,
+                    epoch,
+                    &mut skin,
+                    out,
+                );
                 Some((mark, skin.bounds))
             } else {
-                self.armor_stand_vertices(a, base, packed, None, out);
+                if let Some(hidden) = hidden {
+                    body_end =
+                        self.armor_stand_vertices(a, frame.model, packed, far, hidden, None, out);
+                }
                 None
             };
+            if drawn {
+                let parts = hooks
+                    .reads_parts()
+                    .then(|| self.stand_posed_parts(a, hidden))
+                    .flatten();
+                self.mod_stand_post(&hooks, a, parts, frame, out);
+            }
+            if let Some(rgb) = outline {
+                let drawn = StandOutline {
+                    entity_start,
+                    body_start,
+                    body_end,
+                    first_job: skinned.map(|((first, _, _), _)| first),
+                };
+                self.mark_stand_outline(a, rgb, drawn, out);
+                // LivingEntityRenderer.getRenderType: an invisible glowing body still draws
+                // its outline, never its picture.
+                if a.invisible
+                    && !a.marker
+                    && let Some(hidden) = hidden
+                {
+                    let mut silhouette = Vec::new();
+                    self.armor_stand_silhouette(a, frame.model, packed, hidden, &mut silhouette);
+                    self.mark_outline(&silhouette, rgb);
+                }
+            }
             if culling.rays_only() {
                 self.ray_only(out, entity_start);
-            } else if !self.tracked_entity_glowing(a.id) {
+            } else if outline.is_none() {
                 self.culled_for_rays(|| self.cull_skinned(out, entity_start, skinned));
             }
         }
     }
+    /// The colour the stand's glowing outline is drawn in (`Entity.isCurrentlyGlowing`, its
+    /// team's colour), then what mods made of it.
+    fn stand_outline(&self, id: u32) -> Option<u32> {
+        let vanilla = self
+            .tracked_entity_glowing(id)
+            .then(|| super::glowing::team_color(self.stand_team(id)));
+        self.entity_outline(id, TYPE_ID, vanilla)
+    }
+
+    /// Copies what stand `a` drew into the outline pass: the vertices in `out` and the
+    /// posed jobs. ArmorStandRenderer.getRenderType: a marker's body model affects no outline,
+    /// its layers do.
+    fn mark_stand_outline(&self, a: &ArmorStand, rgb: u32, drawn: StandOutline, out: &[Vertex]) {
+        let StandOutline {
+            entity_start,
+            body_start,
+            body_end,
+            first_job,
+        } = drawn;
+        if a.marker {
+            self.mark_outline(&out[entity_start..body_start], rgb);
+            self.mark_outline(&out[body_end.0..], rgb);
+        } else {
+            self.mark_outline(&out[entity_start..], rgb);
+        }
+        if let Some(first) = first_job {
+            let first = if a.marker { body_end.1 } else { first };
+            let color = horizon_client::mobs::render::abgr(rgb);
+            self.skin_frame.borrow_mut().outline_since(first, color);
+        }
+    }
+
+    /// The body model of an invisible stand, for its outline.
+    fn armor_stand_silhouette(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        packed: u32,
+        hidden: &HiddenParts,
+        out: &mut Vec<Vertex>,
+    ) {
+        let (Some(model), Some(wood)) = (
+            self.stand_model(a),
+            self.gui.atlas.sprites.get("entity/armorstand/armorstand"),
+        ) else {
+            return;
+        };
+        let (_, drawn) = stand_poses(a, model, hidden);
+        horizon_client::mobs::render::put(
+            &mut None,
+            model,
+            base,
+            &drawn,
+            [wood.u0, wood.v0, wood.u1, wood.v1],
+            0.0,
+            0xFFFF_FFFF,
+            packed,
+            0,
+            out,
+        );
+    }
+
     /// `ArmorStandRenderer.submit` for stand `a` under `base` (its
     /// `setupRotations`): the body, the hand and head items, the armour and
     /// the wings, at packed light `packed`. With `skin`, the stand's own models
     /// (body and armour) are posed on the GPU; items and wings stay here.
+    /// Returns where the body model ends: among `out`'s vertices and `skin`'s jobs.
     fn armor_stand_vertices(
         &self,
         a: &ArmorStand,
         base: glam::Mat4,
         packed: u32,
+        // Simplify Decorations Past: empty hands.
+        far: bool,
+        // The parts a mod's `render_living_pre` hid.
+        hidden: &HiddenParts,
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
+        out: &mut Vec<Vertex>,
+    ) -> (usize, usize) {
+        use horizon_client::mobs::render::part_matrix;
+        let Some(model) = self.stand_model(a) else {
+            return (
+                out.len(),
+                skin.as_ref().map_or(0, |skin| skin.frame.jobs.len()),
+            );
+        };
+        let (poses, drawn) = stand_poses(a, model, hidden);
+        self.armor_stand_body(a, base, &drawn, packed, &mut skin, out);
+        let body_end = (
+            out.len(),
+            skin.as_ref().map_or(0, |skin| skin.frame.jobs.len()),
+        );
+        if stand_holds_items(a) {
+            self.armor_stand_items(
+                a,
+                &|name| part_matrix(model, base, &poses, name, 0.0),
+                packed,
+                far,
+                skin.as_deref_mut(),
+                out,
+            );
+        }
+        self.armor_stand_armor(a, base, packed, &mut skin, out);
+        self.armor_stand_wings(a, base, packed, out);
+        body_end
+    }
+
+    /// The stand's body model, when it and its texture are there to draw.
+    fn stand_model(&self, a: &ArmorStand) -> Option<&Arc<Part>> {
+        let assets = &self.armor_stand_assets;
+        self.gui
+            .atlas
+            .sprites
+            .contains_key("entity/armorstand/armorstand")
+            .then_some(())?;
+        (if a.small { &assets.small } else { &assets.main }).as_ref()
+    }
+
+    /// Whether the stand's model has every part `hidden` names; one it lacks is reported once.
+    fn stand_has_parts(&self, a: &ArmorStand, hidden: &HiddenParts) -> bool {
+        use horizon_client::mobs::render::{hide_parts, report_unknown_hidden_part};
+        let Some(model) = self.stand_model(a) else {
+            return true;
+        };
+        let mut poses = Poses::pooled();
+        poses.reset(model);
+        hide_parts(&mut poses, hidden, false)
+            .inspect_err(|name| report_unknown_hidden_part(TYPE_ID, name))
+            .is_ok()
+    }
+
+    /// The stand's humanoid parts as its model drew them, for the mods' layers and post hook: the
+    /// arms of a stand without `ShowArms` keep their pose and read as not visible, as in vanilla.
+    /// None when its model didn't draw (`hidden` is None).
+    fn stand_posed_parts(
+        &self,
+        a: &ArmorStand,
+        hidden: Option<&HiddenParts>,
+    ) -> Option<mod_api::PosedParts> {
+        let (mut poses, _) = stand_poses(a, self.stand_model(a)?, &HiddenParts::default());
+        for name in hidden?.names() {
+            poses.visible(name, false);
+        }
+        if !a.show_arms {
+            poses.visible("left_arm", false);
+            poses.visible("right_arm", false);
+        }
+        horizon_client::mobs::render::posed_parts(&poses)
+    }
+
+    /// `armor_stand_vertices` on the GPU path: the body and the armour are
+    /// posed once and pushed again until something they are drawn from changes.
+    /// Held and head items, and the wings, are drawn each frame.
+    /// Returns where the body model ends, as `armor_stand_vertices` does.
+    fn kept_armor_stand(
+        &self,
+        a: &ArmorStand,
+        // Camera-relative position, and `setupRotations` without it.
+        (at, local): (glam::Vec3, glam::Mat4),
+        packed: u32,
+        far: bool,
+        hidden: &HiddenParts,
+        epoch: &StandEpoch,
+        skin: &mut horizon_client::mobs::skin::Skin,
+        out: &mut Vec<Vertex>,
+    ) -> (usize, usize) {
+        let base = glam::Mat4::from_translation(at) * local;
+        let Some(model) = self.stand_model(a) else {
+            return (out.len(), skin.frame.jobs.len());
+        };
+        let mut draws = self.stand_draws.borrow_mut();
+        let kept = match draws.entry(a.id) {
+            Entry::Occupied(e) if e.get().key.matches(a, local, packed, hidden, epoch) => {
+                e.into_mut()
+            }
+            entry => {
+                let fresh = self.keep_armor_stand(a, model, local, packed, hidden, epoch, skin);
+                entry.insert_entry(fresh).into_mut()
+            }
+        };
+        // A kept draw doesn't resolve its armour again: ask here so a mod's trims stay loaded.
+        if kept.key.appearance.is_some() {
+            for slot in 2..=5 {
+                if let Some(stack) = &a.equipment[slot] {
+                    let _ = horizon_client::mobs::render::drawn_armor(5 - slot, stack);
+                }
+            }
+        }
+        // A model the GPU path cannot take draws into `out`, so is drawn anew each frame.
+        let Some((body, armor)) = &kept.draws else {
+            return self.armor_stand_vertices(a, base, packed, far, hidden, Some(skin), out);
+        };
+        skin.replay(body, at);
+        let body_end = (out.len(), skin.frame.jobs.len());
+        if stand_holds_items(a) {
+            let place = glam::Mat4::from_translation(at);
+            let anchor = |name: &str| {
+                let i = STAND_ANCHORS.iter().position(|&n| n == name)?;
+                kept.anchors[i].map(|m| place * m)
+            };
+            self.armor_stand_items(a, &anchor, packed, far, Some(&mut *skin), out);
+        }
+        skin.replay(armor, at);
+        if kept.wings {
+            self.armor_stand_wings(a, base, packed, out);
+        }
+        body_end
+    }
+
+    fn keep_armor_stand(
+        &self,
+        a: &ArmorStand,
+        model: &Arc<Part>,
+        local: glam::Mat4,
+        packed: u32,
+        hidden: &HiddenParts,
+        epoch: &StandEpoch,
+        skin: &mut horizon_client::mobs::skin::Skin,
+    ) -> StandDraw {
+        use horizon_client::mobs::render::part_matrix;
+        let (poses, drawn) = stand_poses(a, model, hidden);
+        let mut unposed = Vec::new();
+        let body = skin.record(|skin| {
+            let skin = &mut Some(skin);
+            self.armor_stand_body(a, local, &drawn, packed, skin, &mut unposed);
+        });
+        let armor = skin.record(|skin| {
+            self.armor_stand_armor(a, local, packed, &mut Some(skin), &mut unposed);
+        });
+        let mut wings = Vec::new();
+        self.armor_stand_wings(a, local, packed, &mut wings);
+        StandDraw {
+            wings: !wings.is_empty(),
+            key: StandKey::new(a, local, packed, hidden, epoch),
+            draws: unposed.is_empty().then_some((body, armor)),
+            anchors: STAND_ANCHORS.map(|name| {
+                stand_holds_items(a)
+                    .then(|| part_matrix(model, local, &poses, name, 0.0))
+                    .flatten()
+            }),
+        }
+    }
+
+    /// Lets go of kept draws no frame will push again: all of them without the
+    /// GPU path, the removed stands' once they pile up.
+    pub(in crate::game) fn prune_stand_draws(&self) {
+        let mut draws = self.stand_draws.borrow_mut();
+        if !self.skinning() || self.armor_stands.is_empty() {
+            *draws = Default::default();
+        } else if draws.len() > self.armor_stands.len() * 2 + 16 {
+            let ids: HashSet<u32> = self.armor_stands.iter().map(|a| a.id).collect();
+            draws.retain(|id, _| ids.contains(id));
+        }
+    }
+
+    /// What every kept stand draw was made from, besides the stand itself.
+    fn stand_epoch(&self) -> StandEpoch {
+        StandEpoch {
+            assets: self.armor_stand_assets.generation,
+            atlas: self.gui.atlas.revision,
+            sprites: self.gui.atlas.sprites.len(),
+            trims: self.trim_slots.generation,
+            items: std::ptr::from_ref(self.res.items()) as usize,
+            cit: self
+                .pack
+                .item_renderer
+                .cit
+                .as_ref()
+                .map_or(0, |cit| std::ptr::from_ref(cit) as usize),
+            models: self.skin_models.borrow().generation(),
+        }
+    }
+
+    fn armor_stand_body(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        poses: &Poses,
+        packed: u32,
+        skin: &mut Option<&mut horizon_client::mobs::skin::Skin>,
         out: &mut Vec<Vertex>,
     ) {
         use horizon_client::mobs::render::put;
-        let assets = &self.armor_stand_assets;
         let sprites = &self.gui.atlas.sprites;
         let uv_of = |name: &str| sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         // A texture's OptiFine emissive overlay. The lock is read per lookup and let go:
-        // `wings_geometry` below reads it too.
+        // `wings_geometry` reads it too.
         let glow_of = |texture: &str| {
             let emissive = self
                 .res
@@ -2901,45 +3371,17 @@ impl Game<'_> {
         let Some(wood) = uv_of("entity/armorstand/armorstand") else {
             return;
         };
-        let Some(model) = (if a.small { &assets.small } else { &assets.main }) else {
+        let Some(model) = self.stand_model(a) else {
             return;
         };
-        let mut poses = Poses::pooled();
-        poses.reset(model);
-        // ArmorStandModel.setupAnim: the stand's pose and part visibility.
-        apply_pose(&mut poses, &a.pose);
-        // Item layers pose from the hidden arms too (`visible` only skips drawing).
-        let need_items =
-            a.equipment[0].is_some() || a.equipment[1].is_some() || a.equipment[5].is_some();
-        let mut posed_buf = Option::<horizon_client::mobs::anim::PooledPoses>::None;
-        let has_hidden = !a.show_arms || a.no_base_plate;
-        if need_items && has_hidden {
-            let p = posed_buf.get_or_insert_with(Poses::pooled);
-            p.copy_from(&poses);
-        }
-        let mut hide = |name: &str| {
-            if poses.has(name) {
-                let pose = poses.get(name);
-                pose[6] = 0.0;
-                pose[7] = 0.0;
-                pose[8] = 0.0;
-            }
-        };
-        if !a.show_arms {
-            hide("left_arm");
-            hide("right_arm");
-        }
-        if a.no_base_plate {
-            hide("base_plate");
-        }
         // LivingEntityRenderer.submit: an invisible stand has no body render type, but its
         // layers (held items, custom head, armour) are submitted all the same.
         if !a.invisible {
             put(
-                &mut skin,
+                skin,
                 model,
                 base,
-                &poses,
+                poses,
                 wood,
                 0.0,
                 0xFFFF_FFFF,
@@ -2950,10 +3392,10 @@ impl Game<'_> {
             if let Some(glow) = glow_of("entity/armorstand/armorstand") {
                 let full = horizon_client::mobs::render::FULL_BRIGHT;
                 put(
-                    &mut skin,
+                    skin,
                     model,
                     base,
-                    &poses,
+                    poses,
                     glow,
                     0.0,
                     0xFFFF_FFFF,
@@ -2963,12 +3405,33 @@ impl Game<'_> {
                 );
             }
         }
-        if need_items {
-            let item_poses: &Poses = posed_buf.as_deref().unwrap_or(&poses);
-            self.armor_stand_items(a, model, base, item_poses, packed, skin.as_deref_mut(), out);
-        }
-        // HumanoidArmorLayer: head, chest, legs, feet. One pose map for every layer
-        // (`reset` keeps its capacity), borrowed from the pool only when worn.
+    }
+
+    /// HumanoidArmorLayer: head, chest, legs, feet, and their trims.
+    fn armor_stand_armor(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        packed: u32,
+        skin: &mut Option<&mut horizon_client::mobs::skin::Skin>,
+        out: &mut Vec<Vertex>,
+    ) {
+        use horizon_client::mobs::render::put;
+        let assets = &self.armor_stand_assets;
+        let sprites = &self.gui.atlas.sprites;
+        let uv_of = |name: &str| sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
+        // A texture's OptiFine emissive overlay. The lock is read per lookup and let go:
+        // `wings_geometry` reads it too.
+        let glow_of = |texture: &str| {
+            let emissive = self
+                .res
+                .mob_data()
+                .emissive
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            emissive.overlay(texture).and_then(uv_of)
+        };
+        // One pose map for every layer (`reset` keeps its capacity), borrowed from the pool only when worn.
         let mut layer_poses = Option::<horizon_client::mobs::anim::PooledPoses>::None;
         for (slot, layer, worn) in [
             (5usize, "helmet", "head"),
@@ -2976,9 +3439,11 @@ impl Game<'_> {
             (3, "leggings", "legs"),
             (2, "boots", "feet"),
         ] {
-            let Some(stack) = &a.equipment[slot] else {
+            let Some(worn_stack) = &a.equipment[slot] else {
                 continue;
             };
+            let drawn = horizon_client::mobs::render::drawn_armor(5 - slot, worn_stack);
+            let stack: &ItemStack = &drawn;
             // HumanoidArmorLayer.renderArmorPiece: the stack's own
             // `equippable`, drawn when it has an asset and is worn in its slot.
             let Some(asset) = horizon_client::item_sync::equippable(stack, self.res.items())
@@ -3007,7 +3472,12 @@ impl Game<'_> {
                 .props
                 .get(&stack.item)
                 .and_then(|p| p.glint);
-            let has_trim = stack.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some();
+            let trim = assets
+                .trim_texture(&asset, kind, stack)
+                .and_then(|t| uv_of(&t.sprite()));
+            // A mod's trim no pack has leaves the glint on the armour.
+            let has_trim = stack.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some()
+                && (trim.is_some() || horizon_client::mobs::render::shown_appearance().is_none());
             let (overlay, trim_overlay) = horizon_client::mobs::render::armor_glint_overlays(
                 stack.has_foil(item_glint),
                 has_trim,
@@ -3029,7 +3499,7 @@ impl Game<'_> {
                     continue;
                 }
                 put(
-                    &mut skin,
+                    skin,
                     part,
                     base,
                     lp,
@@ -3043,7 +3513,7 @@ impl Game<'_> {
                 // The layer's OptiFine emissive overlay, full bright without the glint.
                 if let Some(glow) = glow_of(texture) {
                     put(
-                        &mut skin,
+                        skin,
                         part,
                         base,
                         lp,
@@ -3058,12 +3528,9 @@ impl Game<'_> {
             }
             // EquipmentLayerRenderer: the trim layer over the armour, with
             // the glint when the stack has foil.
-            if let Some(trim) = assets
-                .trim_texture(&asset, kind, stack)
-                .and_then(|t| uv_of(&t.sprite()))
-            {
+            if let Some(trim) = trim {
                 put(
-                    &mut skin,
+                    skin,
                     part,
                     base,
                     lp,
@@ -3076,6 +3543,15 @@ impl Game<'_> {
                 );
             }
         }
+    }
+
+    fn armor_stand_wings(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        packed: u32,
+        out: &mut Vec<Vertex>,
+    ) {
         // WingsLayer: ArmorStandRenderer adds it after the armour layers. A stand
         // never crouches or glides, so its wings rest folded.
         self.wings_geometry(
@@ -3120,7 +3596,15 @@ impl Game<'_> {
             * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0))
             * glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.501, 0.0));
         let mut verts = Vec::new();
-        self.armor_stand_vertices(&stand, base, 240 | 240 << 8, None, &mut verts);
+        self.armor_stand_vertices(
+            &stand,
+            base,
+            240 | 240 << 8,
+            false,
+            &HiddenParts::default(),
+            None,
+            &mut verts,
+        );
         // ARMOR_STAND_ANGLE: rotationXYZ(0.43633232, 0, PI).
         let gui =
             glam::Mat4::from_translation(glam::Vec3::new((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0))
@@ -3134,6 +3618,153 @@ impl Game<'_> {
         super::perspective::emit_preview(batch, quads, glints, [x0, y0, x1, y1]);
     }
 }
+/// What one stand drew this frame (`Game::mark_stand_outline`).
+struct StandOutline {
+    /// Its first vertex, its body model's first, and where the body ends: among the vertices
+    /// and the posed jobs.
+    entity_start: usize,
+    body_start: usize,
+    body_end: (usize, usize),
+    /// Its first posed job, on the GPU path.
+    first_job: Option<usize>,
+}
+
+/// A stand's posed body and armour (`Game::kept_armor_stand`).
+pub(in crate::game) struct StandDraw {
+    key: StandKey,
+    /// Body and armour; none when the GPU path could not take them.
+    draws: Option<(Retained, Retained)>,
+    /// `STAND_ANCHORS` under the matrix without the position.
+    anchors: [Option<glam::Mat4>; 3],
+    /// Whether the chest item draws wings.
+    wings: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct StandEpoch {
+    assets: u64,
+    atlas: u64,
+    sprites: usize,
+    trims: u64,
+    items: usize,
+    cit: usize,
+    models: u32,
+}
+
+/// Everything a kept draw depends on.
+#[derive(PartialEq)]
+struct StandKey {
+    local: [u32; 16],
+    pose: [[u32; 3]; 6],
+    packed: u32,
+    flags: [bool; 6],
+    /// Feet, legs, chest, head.
+    worn: [Option<ItemStack>; 4],
+    /// What a mod's `render_worn_appearance` replaced in it.
+    appearance: Option<std::sync::Arc<mod_api::WornAppearance>>,
+    /// The parts a mod hid; none when it hid nothing.
+    hidden: Option<HiddenParts>,
+    epoch: StandEpoch,
+}
+
+impl StandKey {
+    fn flags(a: &ArmorStand) -> [bool; 6] {
+        [
+            a.small,
+            a.show_arms,
+            a.no_base_plate,
+            a.invisible,
+            a.equipment[0].is_some(),
+            a.equipment[1].is_some(),
+        ]
+    }
+
+    fn new(
+        a: &ArmorStand,
+        local: glam::Mat4,
+        packed: u32,
+        hidden: &HiddenParts,
+        epoch: &StandEpoch,
+    ) -> Self {
+        Self {
+            local: local.to_cols_array().map(f32::to_bits),
+            pose: a.pose.map(|p| p.map(f32::to_bits)),
+            packed,
+            flags: Self::flags(a),
+            worn: std::array::from_fn(|i| a.equipment[i + 2].clone()),
+            appearance: horizon_client::mobs::render::shown_appearance(),
+            hidden: (!hidden.is_empty()).then_some(*hidden),
+            epoch: *epoch,
+        }
+    }
+
+    fn matches(
+        &self,
+        a: &ArmorStand,
+        local: glam::Mat4,
+        packed: u32,
+        hidden: &HiddenParts,
+        epoch: &StandEpoch,
+    ) -> bool {
+        self.packed == packed
+            && self.epoch == *epoch
+            && self
+                .hidden
+                .as_ref()
+                .map_or(hidden.is_empty(), |kept| kept == hidden)
+            && self.local == local.to_cols_array().map(f32::to_bits)
+            && self.pose == a.pose.map(|p| p.map(f32::to_bits))
+            && self.flags == Self::flags(a)
+            && (0..4).all(|i| self.worn[i] == a.equipment[i + 2])
+            && self.appearance == horizon_client::mobs::render::shown_appearance()
+    }
+}
+
+/// The parts items hang from.
+const STAND_ANCHORS: [&str; 3] = ["right_arm", "left_arm", "head"];
+
+/// Whether a hand or the head holds an item.
+fn stand_holds_items(a: &ArmorStand) -> bool {
+    a.equipment[0].is_some() || a.equipment[1].is_some() || a.equipment[5].is_some()
+}
+
+/// `ArmorStandModel.setupAnim`: the poses items hang from, and the poses the
+/// body draws with, its hidden parts scaled away (`visible` only skips drawing).
+/// The parts a mod hid (`by_mod`) only leave the body: items still hang from them.
+fn stand_poses(
+    a: &ArmorStand,
+    model: &Part,
+    by_mod: &HiddenParts,
+) -> (
+    horizon_client::mobs::anim::PooledPoses,
+    horizon_client::mobs::anim::PooledPoses,
+) {
+    let mut posed = Poses::pooled();
+    posed.reset(model);
+    apply_pose(&mut posed, &a.pose);
+    let mut drawn = Poses::pooled();
+    drawn.copy_from(&posed);
+    let mut hide = |name: &str| {
+        if drawn.has(name) {
+            let pose = drawn.get(name);
+            pose[6] = 0.0;
+            pose[7] = 0.0;
+            pose[8] = 0.0;
+        }
+    };
+    if !a.show_arms {
+        hide("left_arm");
+        hide("right_arm");
+    }
+    if a.no_base_plate {
+        hide("base_plate");
+    }
+    for name in by_mod.names() {
+        drawn.visible(name, false);
+    }
+    (posed, drawn)
+}
+
 /// The stand's slot (`ArmorStand::SLOTS` order) for an item whose
 /// `equippable` slot is `equip` (`SmithingScreen.updateArmorStandPreview`):
 /// worn in a head, chest, legs or feet slot, else (no `equippable`, or any
@@ -3173,15 +3804,6 @@ fn apply_pose(poses: &mut Poses, pose: &[[f32; 3]; 6]) {
             }
         }
     }
-}
-fn overlaps(a: Aabb, b: Aabb) -> bool {
-    let (a0, a1, b0, b1) = (
-        a.min_position(),
-        a.max_position(),
-        b.min_position(),
-        b.max_position(),
-    );
-    a0.x < b1.x && b0.x < a1.x && a0.y < b1.y && b0.y < a1.y && a0.z < b1.z && b0.z < a1.z
 }
 /// What `Equippable.swapWithEquipmentSlot` leaves once it has passed its
 /// checks: the piece worn in the slot, the hand, and the old piece bound for
@@ -3515,10 +4137,10 @@ impl Game<'_> {
     fn armor_stand_items(
         &self,
         a: &ArmorStand,
-        model: &Part,
-        base: glam::Mat4,
-        poses: &Poses,
+        // The posed matrix of a part by name (`STAND_ANCHORS`).
+        anchor: &dyn Fn(&str) -> Option<glam::Mat4>,
         light: u32,
+        far: bool,
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
         out: &mut Vec<Vertex>,
     ) {
@@ -3534,7 +4156,6 @@ impl Game<'_> {
             }
         };
         use horizon_assets::item_model::DisplayContext;
-        use horizon_client::mobs::render::part_matrix;
         let owner = super::item_draw::owner_at(
             [a.position.x, a.position.y, a.position.z],
             a.yaw,
@@ -3550,11 +4171,11 @@ impl Game<'_> {
             (0usize, false, DisplayContext::ThirdPersonRightHand),
             (1, true, DisplayContext::ThirdPersonLeftHand),
         ] {
-            let Some(stack) = &a.equipment[slot] else {
+            let Some(stack) = a.equipment[slot].as_ref().filter(|_| !far) else {
                 continue;
             };
             let arm = if left { "left_arm" } else { "right_arm" };
-            let Some(hand) = part_matrix(model, base, poses, arm, 0.0) else {
+            let Some(hand) = anchor(arm) else {
                 continue;
             };
             let pose = hand
@@ -3574,10 +4195,14 @@ impl Game<'_> {
             };
             submit(&state, pose, out);
         }
+        // A mod's appearance for the head slot (`render_worn_appearance`).
+        let head_stack = a.equipment[5]
+            .as_ref()
+            .map(|stack| horizon_client::mobs::render::drawn_armor(0, stack));
         // `CustomHeadLayer`: a worn skull draws the skull model.
-        if let Some(stack) = &a.equipment[5]
+        if let Some(stack) = head_stack.as_deref()
             && let Some(kind) = skull_kind(&stack.item)
-            && let Some(head) = part_matrix(model, base, poses, "head", 0.0)
+            && let Some(head) = anchor("head")
         {
             let pose = head * glam::Mat4::from_scale(glam::Vec3::splat(1.1875));
             let special = horizon_assets::item_model::SpecialModel {
@@ -3601,15 +4226,10 @@ impl Game<'_> {
                 tier: 0,
                 core: self.gui.atlas.core_models(),
             };
-            let profile = stack
-                .extra
-                .as_deref()
-                .and_then(|d| d.other.iter().find(|(k, _)| k == "minecraft:profile"))
-                .map(|(_, t)| self.skin_profiles.borrow_mut().head_profile_nbt(t))
-                .unwrap_or_else(|| std::sync::Arc::new(serde_json::Value::Null));
+            let profile = self.worn_head_profile(kind, stack);
             self.pack.item_renderer.submit_special(
                 &special,
-                &profile,
+                profile.as_deref().unwrap_or(&serde_json::Value::Null),
                 false,
                 pose,
                 &self.gui.atlas.sprites,
@@ -3619,10 +4239,10 @@ impl Game<'_> {
             return;
         }
         // A head item that is not worn armour.
-        if let Some(stack) = &a.equipment[5]
+        if let Some(stack) = head_stack.as_deref()
             && !horizon_client::item_sync::equippable(stack, self.res.items())
                 .is_some_and(|e| e.asset_id.is_some() && e.slot == "head")
-            && let Some(head) = part_matrix(model, base, poses, "head", 0.0)
+            && let Some(head) = anchor("head")
         {
             let pose = head
                 * glam::Mat4::from_translation(glam::Vec3::new(0.0, -0.25, 0.0))
@@ -3906,8 +4526,9 @@ mod layer_color_tests {
 mod worn_equipment_tests {
     use super::*;
     use horizon_client::items::Items;
-    use horizon_client::mobs::{MobType, Species};
+    use horizon_client::mobs::MobType;
     use horizon_core::nbt::Tag;
+    use horizon_items::equipment::CHEST;
 
     /// The equipment table the tests resolve against, built here: two assets
     /// with the same layers under different names, iron's three layer types
@@ -4069,7 +4690,6 @@ mod worn_equipment_tests {
     #[test]
     fn the_worn_texture_comes_from_the_stacks_equippable_asset() {
         let assets = assets();
-        use horizon_items::equipment::CHEST;
         let mut m = husk();
         let mut red = husk();
         red.extra.equipment.set(
@@ -4102,7 +4722,7 @@ mod worn_equipment_tests {
     /// `humanoid_baby` layers draw none (#20884).
     #[test]
     fn a_mobs_trimmed_armour_draws_the_trim_over_it_except_on_a_baby() {
-        use horizon_items::equipment::{CHEST, LEGS};
+        use horizon_items::equipment::LEGS;
         let assets = assets();
         let mut m = husk();
         let mut chest = worn("minecraft:iron_chestplate", "chest", Some("minecraft:iron"));
@@ -4140,7 +4760,6 @@ mod worn_equipment_tests {
     /// in the gear store: the trim still draws over the armour.
     #[test]
     fn a_spawned_mobs_store_only_trim_still_draws() {
-        use horizon_items::equipment::CHEST;
         let assets = assets();
         let mut m = husk();
         let chest = worn("minecraft:iron_chestplate", "chest", Some("minecraft:iron"));
@@ -4366,7 +4985,6 @@ fn loaded_stand_game<'a>(
     resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>,
 ) -> crate::game::Game<'a> {
     use horizon_client::motion::PlayerMotion;
-    use horizon_core::{geometry::Vec3, position::BlockPos};
 
     let mut game = crate::game::game_tests::tests::server_game(resources);
     game.build_registries();
@@ -5309,4 +5927,141 @@ mod stand_shulker_join_order_tests {
             a.velocity.y
         );
     }
+
+    /// Regression (#29308): a waiting stand joined before a TNT, which joined
+    /// before a later arrow. Vanilla ticks them in that join order, so the
+    /// projectile batch's drain must not tick the TNT ahead of the stand.
+    #[test]
+    #[ignore = "daily"]
+    fn tnt_joining_between_a_waiting_stand_and_a_later_arrow_ticks_after_the_stand() {
+        use mod_api::{EntityTickListenedEvent, EntityTickPreEvent, Flow, Hooks, ServerHost};
+        use std::sync::{Arc, Mutex};
+
+        struct TickOrder(Arc<Mutex<Vec<u32>>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for TickOrder {
+            fn entity_tick_listened(
+                &self,
+                _host: &mut dyn ServerHost,
+                event: &mut EntityTickListenedEvent,
+            ) {
+                event.listened = true;
+            }
+            fn entity_tick_pre(
+                &self,
+                _host: &mut dyn ServerHost,
+                event: &mut EntityTickPreEvent<'_>,
+            ) -> Flow {
+                self.0.lock().unwrap().push(event.entity);
+                Flow::Continue
+            }
+        }
+
+        let ticked = Arc::new(Mutex::new(Vec::new()));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "waiting_stand_tick_order",
+            Box::new(TickOrder(ticked.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            let mut resources = None;
+            let mut game = super::loaded_stand_game(&mut resources);
+            game.options.dedicated = Some(Vec::new());
+            assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
+            assert!(game.run_command("setblock 8 203 8 stone"));
+            // Join order: shulker, waiting stand A, TNT, waiting stand B, arrow.
+            assert!(
+                game.run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}")
+            );
+            assert!(game.run_command(
+                "summon minecraft:armor_stand 8.25 200.03 8.5 {Health:20f,Motion:[0.0d,-0.026d,0.0d]}"
+            ));
+            assert!(game.run_command("summon minecraft:tnt 4.5 200.0 4.5 {fuse:80,NoGravity:1b}"));
+            assert!(game.run_command(
+                "summon minecraft:armor_stand 8.75 200.03 8.5 {Health:20f,Motion:[0.0d,-0.026d,0.0d]}"
+            ));
+            assert!(game.run_command(
+                "summon minecraft:arrow 12.5 201.0 12.5 {NoGravity:1b,Motion:[0d,0d,0d]}"
+            ));
+            let shulker_join = game
+                .mobs
+                .iter()
+                .find(|m| m.species() == horizon_client::mobs::Species::Shulker)
+                .expect("the shulker")
+                .join;
+            let stand_a_join = game.armor_stands[0].join;
+            let tnt_join = game.tnts[0].join;
+            let stand_b_join = game.armor_stands[1].join;
+            let arrow_join = game.creatures.projectiles[0].join;
+            assert!(
+                shulker_join < stand_a_join
+                    && stand_a_join < tnt_join
+                    && tnt_join < stand_b_join
+                    && stand_b_join < arrow_join,
+                "join order: shulker {shulker_join:?}, stand A {stand_a_join:?}, tnt {tnt_join:?}, stand B {stand_b_join:?}, arrow {arrow_join:?}"
+            );
+            let late = game.late_armor_stand_joins();
+            assert!(
+                late.contains(&stand_a_join) && late.contains(&stand_b_join),
+                "the earlier shulker reaches both stands, so they wait for the mobs"
+            );
+            let (stand_a_id, tnt_id, stand_b_id, arrow_id) = (
+                game.armor_stands[0].id,
+                game.tnts[0].id,
+                game.armor_stands[1].id,
+                game.creatures.projectiles[0].id,
+            );
+            // The first tick has announced nothing yet; mark the summoned
+            // entities announced so the TNT and arrow take the early passes
+            // this test exercises.
+            game.ordered
+                .announce_through(horizon_client::join_seq::JoinSeq::MAX);
+            game.tick_world(true).unwrap();
+            let ticked = ticked.lock().unwrap();
+            let stand_a_at = ticked
+                .iter()
+                .position(|&id| id == stand_a_id)
+                .expect("the first waiting stand ticked");
+            let tnt_at = ticked
+                .iter()
+                .position(|&id| id == tnt_id)
+                .expect("the TNT ticked");
+            let stand_b_at = ticked
+                .iter()
+                .position(|&id| id == stand_b_id)
+                .expect("the second waiting stand ticked");
+            let arrow_at = ticked
+                .iter()
+                .position(|&id| id == arrow_id)
+                .expect("the later arrow ticked in the same tick");
+            assert!(
+                stand_a_at < tnt_at,
+                "the first waiting stand ticks before the TNT that joined after it: {ticked:?}"
+            );
+            assert!(
+                tnt_at < stand_b_at,
+                "the TNT ticks before the second waiting stand that joined after it: {ticked:?}"
+            );
+            assert!(
+                stand_b_at < arrow_at,
+                "the second waiting stand ticks before the arrow that joined after it: {ticked:?}"
+            );
+        });
+    }
 }
+
+#[cfg(test)]
+#[path = "armor_stands/dismount_tests.rs"]
+mod dismount_tests;
+
+#[cfg(test)]
+#[path = "armor_stands/riding_tests.rs"]
+mod riding_tests;
+
+#[cfg(test)]
+#[path = "armor_stands/glow_tests.rs"]
+mod glow_tests;
+
+#[cfg(test)]
+#[path = "armor_stands/worn_move_tests.rs"]
+mod worn_move_tests;

@@ -8,7 +8,9 @@
 //! includes itself. `#version` and `#extension` are taken out of the code and kept apart: the
 //! translation writes its own header.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::Macros;
 use crate::Pack;
@@ -94,7 +96,6 @@ pub fn preprocess(pack: &Pack, path: &str, macros: &Macros) -> Preprocessed {
         out: Preprocessed::default(),
         code: Vec::new(),
         texts: HashMap::new(),
-        file_index: HashMap::new(),
         tokens_left: MAX_TOKENS,
         stopped: false,
     };
@@ -106,7 +107,7 @@ pub fn preprocess(pack: &Pack, path: &str, macros: &Macros) -> Preprocessed {
             message: "`#if` without `#endif`: read to the end of the file".into(),
         });
     }
-    run.out.code = run.code.join("\n");
+    run.out.code = float_suffixes(&run.code.join("\n"));
     // `emit` pushes a code line and its origin together, so the counts agree by construction;
     // say so loudly if a future edit breaks that, rather than mapping errors to wrong lines.
     if let Some(message) = run.out.line_error() {
@@ -118,16 +119,22 @@ pub fn preprocess(pack: &Pack, path: &str, macros: &Macros) -> Preprocessed {
     run.out
 }
 
+/// Only the lexical work is shared. Each inclusion starts its own comment cursor and
+/// processes directives and macro calls in the including file's current environment.
+struct Source {
+    file: u16,
+    text: String,
+    comments: Vec<(usize, String)>,
+}
+
 struct Run<'p> {
     pack: &'p Pack,
     macros: Macros,
     conditionals: Conditionals,
     out: Preprocessed,
     code: Vec<String>,
-    /// Files already read: a guarded header is included many times.
-    texts: HashMap<String, Option<String>>,
-    /// Where each of `out.files` is, so that a pack with many files isn't searched per include.
-    file_index: HashMap<String, usize>,
+    /// Keep misses too; each inclusion still diagnoses its own source location.
+    texts: HashMap<String, Option<Rc<Source>>>,
     /// What is left of [`MAX_TOKENS`].
     tokens_left: usize,
     /// A limit was passed and diagnosed: nothing more is read, so one is reported once.
@@ -139,66 +146,76 @@ impl Run<'_> {
         if self.stopped {
             return;
         }
-        let cached = self
-            .texts
-            .entry(path.to_owned())
-            .or_insert_with(|| self.pack.read_text(path));
-        let Some(text) = cached.clone() else {
+        let cached = if let Some(source) = self.texts.get(path) {
+            source
+        } else {
+            let source = if let Some(raw) = self.pack.read_text(path) {
+                let Some(file) = file_slot(self.out.files.len()) else {
+                    self.stopped = true;
+                    return self.diagnose(
+                        from,
+                        &format!("more than {} files read", usize::from(u16::MAX) + 1),
+                    );
+                };
+                self.out.files.push(path.to_owned());
+                let (text, comments) = strip_comments(&raw);
+                Some(Rc::new(Source {
+                    file,
+                    text,
+                    comments,
+                }))
+            } else {
+                None
+            };
+            self.texts.entry(path.to_owned()).or_insert(source)
+        };
+        let Some(source) = cached.clone() else {
             return self.diagnose(from, &format!("can't find `{path}`"));
         };
-        let file = match self.file_index.get(path) {
-            Some(&i) => i,
-            None => {
-                self.out.files.push(path.to_owned());
-                self.file_index
-                    .insert(path.to_owned(), self.out.files.len() - 1);
-                self.out.files.len() - 1
-            }
-        };
-        let Some(file) = file_slot(file) else {
-            self.out.files.pop();
-            self.file_index.remove(path);
-            self.stopped = true;
-            return self.diagnose(
-                from,
-                &format!("more than {} files read", usize::from(u16::MAX) + 1),
-            );
-        };
-        let (text, comments) = strip_comments(&text);
-        let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
-        let mut comments = comments.into_iter().peekable();
+        let file = source.file;
+        let mut lines = source
+            .text
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .peekable();
+        let mut comments = source.comments.iter().peekable();
         let mut n = 0;
-        while n < lines.len() && !self.stopped {
+        while !self.stopped
+            && let Some(start) = lines.next()
+        {
             let first = n;
-            let mut line = lines[n].to_owned();
-            while line.ends_with('\\') && n + 1 < lines.len() {
-                line.pop();
-                n += 1;
-                line.push_str(lines[n]);
-            }
+            let mut line = Cow::Borrowed(start);
             n += 1;
+            while line.ends_with('\\')
+                && let Some(next) = lines.next()
+            {
+                line.to_mut().pop();
+                line.to_mut().push_str(next);
+                n += 1;
+            }
             // A macro call's arguments may span lines: they join the line the call starts on.
             if !line.trim_start().starts_with('#') && self.conditionals.active() {
                 let probe_origin = Origin {
                     file,
                     line: first as u32 + 1,
                 };
-                while n < lines.len()
-                    && n - first < MAX_CALL_LINES
-                    && !lines[n].trim_start().starts_with('#')
+                while n - first < MAX_CALL_LINES
+                    && lines
+                        .peek()
+                        .is_some_and(|l| !l.trim_start().starts_with('#'))
                 {
                     // The probe expands the line so far: it spends the stage budget too.
                     let allowed = self.tokens_left.min(MAX_LINE_TOKENS);
                     let budget = Budget::new(allowed);
-                    let unfinished = self.macros.unfinished_call(&line, &lines[n..], &budget);
+                    let unfinished = self.macros.unfinished_call(&line, lines.clone(), &budget);
                     if self.charge(&budget, allowed, probe_origin) {
                         return;
                     }
                     if !unfinished {
                         break;
                     }
-                    line.push(' ');
-                    line.push_str(lines[n]);
+                    line.to_mut().push(' ');
+                    line.to_mut().push_str(lines.next().unwrap());
                     n += 1;
                 }
             }
@@ -218,7 +235,7 @@ impl Run<'_> {
             }
             while let Some((_, comment)) = comments.next_if(|(at, _)| *at < n) {
                 if self.conditionals.active() {
-                    self.out.comments.push((origin, comment));
+                    self.out.comments.push((origin, comment.clone()));
                 }
             }
         }
@@ -404,6 +421,29 @@ fn strip_comments(text: &str) -> (String, Vec<(usize, String)>) {
     (out, comments)
 }
 
+/// `code` with `.0` inserted before a float suffix on an integer literal (`1f`, `0F`). GL drivers
+/// accept those as float literals, but naga's preprocessor lexer splits them into an integer and
+/// `f`; inserting the point keeps the value and makes naga read the suffix. Tokens with a point or
+/// exponent (`1.f`, `1.0f`, `1e2f`), hex digits (`0x1f`) and identifiers are already whole tokens
+/// and are left as they are, so the line count and line origins are unchanged.
+fn float_suffixes(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    for token in crate::macros::lex(code) {
+        if token.len() > 1
+            && token.as_bytes()[0].is_ascii_digit()
+            && token.ends_with(['f', 'F'])
+            && token[..token.len() - 1].bytes().all(|c| c.is_ascii_digit())
+        {
+            out.push_str(&token[..token.len() - 1]);
+            out.push_str(".0");
+            out.push_str(&token[token.len() - 1..]);
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,6 +491,40 @@ mod tests {
             ]
         );
         assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    }
+
+    #[test]
+    fn repeated_header_uses_each_inclusions_macros_and_live_comments() {
+        let p = run(&[
+            (
+                "program/final.fsh",
+                "#define MODE 1\n#include \"/mode\"\n#undef MODE\n#define MODE 2\n#include \"/mode\"",
+            ),
+            (
+                "mode",
+                "#if MODE == 1\n/*first*/\n#else\n/*second*/\n#error second\n#endif\nint x = MODE;",
+            ),
+        ]);
+        assert_eq!(
+            code_lines(&p),
+            [
+                ("int x = 1;", "mode:7".into()),
+                ("int x = 2;", "mode:7".into())
+            ]
+        );
+        let at = |line| Origin { file: 1, line };
+        assert_eq!(
+            p.comments,
+            [(at(2), "first".into()), (at(4), "second".into())]
+        );
+        assert_eq!(
+            p.diagnostics,
+            [Diagnostic {
+                origin: at(5),
+                message: "#error second".into()
+            }]
+        );
+        assert!(p.warnings.is_empty());
     }
 
     /// 8 includes per level for 8 levels would be 8^8 = 16.8 million lines; it stops at the limit.
@@ -709,6 +783,16 @@ mod tests {
         let p = run(&[("program/final.fsh", &src)]);
         assert_eq!(p.diagnostics.len(), 1, "{:?}", p.diagnostics);
         assert!(p.diagnostics[0].message.contains("lines"));
+    }
+
+    #[test]
+    fn float_suffix_on_an_integer_becomes_a_pointed_literal() {
+        let code = "float a = 1f; int b = 0x1f; vec3 c = vec3(0F, 2.f, 3e0f); float d = a1f;";
+        assert_eq!(
+            float_suffixes(code),
+            "float a = 1.0f; int b = 0x1f; vec3 c = vec3(0.0F, 2.f, 3e0f); float d = a1f;"
+        );
+        assert_eq!(float_suffixes("1f\n2f"), "1.0f\n2.0f");
     }
 
     #[test]

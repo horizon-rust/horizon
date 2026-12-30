@@ -125,6 +125,27 @@ fn a_registered_snowball_collision_keeps_the_actual_projectile_for_chorus_loot()
         dropped(game, "minecraft:chorus_flower");
     });
 }
+/// `SpeleothemBlock.onProjectileHit` is the icicle's too (26.4.1): a thrown trident faster than
+/// 0.6 breaks it, an arrow doesn't.
+#[test]
+#[ignore = "daily"]
+fn a_thrown_trident_breaks_an_icicle_and_an_arrow_does_not() {
+    with_game(|game| {
+        source(game, 4, 4, "icicle");
+        let mut hit = |kind| {
+            let mut p = Projectile::new(kind, Vec3::new(4.5, 200.5, 4.5), None);
+            p.arrow.as_mut().unwrap().hit_speed = 1.0;
+            game.projectile_breaks_block(&p, [4, 200, 4]);
+            game.run_command("execute if block 4 200 4 icicle")
+        };
+        assert!(hit(ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None
+        }));
+        assert!(!hit(ProjectileKind::Trident { critical: false }));
+    });
+}
 #[test]
 #[ignore = "daily"]
 fn denied_hits_other_blocks_and_direct_destroy_keep_their_drop_contracts() {
@@ -136,12 +157,7 @@ fn denied_hits_other_blocks_and_direct_destroy_keep_their_drop_contracts() {
         assert!(game.run_command("execute if block 4 200 4 chorus_flower"));
         assert!(game.dropped.is_empty());
         assert!(game.run_command("gamerule projectiles_can_break_blocks true"));
-        assert!(
-            game.ui
-                .rules
-                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
-        );
-        assert!(game.run_command("gamerule mob_griefing"));
+        assert!(game.run_command("gamerule mob_griefing false"));
         assert!(game.run_command(
             "summon pig 12.5 200 12.5 {UUID:[I;116,0,0,99],NoAI:1b,NoGravity:1b,Health:10f}"
         ));
@@ -193,7 +209,7 @@ fn default_drop_rng_continues_identically_with_table_sequence_or_level_fallback(
                 "loot_table/minecraft:blocks/gravel".to_owned(),
                 vec![serde_json::to_vec(&table).unwrap()],
             )];
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             // The level callback requires its catalog for the world lifetime.
             // These two fixture catalogs live only for this test process.
             let items: &'static horizon_client::items::Items = Box::leak(Box::new(

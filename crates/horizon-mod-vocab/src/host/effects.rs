@@ -1,5 +1,4 @@
 //! Host method declarations; access defaults and game forwarders are generated.
-#![allow(unused_variables)]
 use crate::*;
 /// The client host's methods of the `effects` area, implemented by the game and reached through [`crate::ClientHost`].
 #[horizon_mod_api_macros::host_area]
@@ -48,6 +47,14 @@ pub trait EffectsClientHost {
     /// A small local vanilla particle; caller should rate-limit emission.
     #[access(WorldOnly)]
     fn flame_particle(&mut self, at: [f64; 3], soul: bool);
+    /// Side: client.
+    /// Plays the item activation animation with `stack`, the one a totem of undying shows when it
+    /// saves the player (`GameRenderer.displayItemActivation`): the item spins up to the screen
+    /// and back for 40 ticks, replacing one already showing. Only the animation: no particles,
+    /// sound or rumble, and `item_activation` is not asked. False, with nothing shown, on a
+    /// server, with no local player, or for an empty stack.
+    #[access(WorldOnly)]
+    fn show_item_activation(&mut self, stack: &ItemStack) -> bool;
     /// Side: client.
     /// Plays `sound` for this player only (`SoundPlay`'s event: `minecraft:ui.button.click`,
     /// or a mod's own from its `assets/<id>/sounds.json`): nothing is sent to the server, and

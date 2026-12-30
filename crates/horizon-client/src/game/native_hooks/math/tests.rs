@@ -4,9 +4,9 @@ fn assert_platform_profile(actual: MathProfile) {
     // Independent literal expectations, including Windows ARM's precedence.
     #[cfg(target_arch = "aarch64")]
     assert_eq!(actual, MathProfile::Aarch64Fma);
-    #[cfg(all(windows, not(target_arch = "aarch64")))]
+    #[cfg(all(any(windows, target_os = "macos"), not(target_arch = "aarch64")))]
     assert_eq!(actual, MathProfile::CorrectlyRounded);
-    #[cfg(all(not(windows), not(target_arch = "aarch64")))]
+    #[cfg(all(not(any(windows, target_os = "macos")), not(target_arch = "aarch64")))]
     assert_eq!(actual, MathProfile::LibmRounding);
 }
 
@@ -61,7 +61,7 @@ fn compiled_wasm_loopback() {
     );
     assert!(loaded.refused.is_empty(), "{:?}", loaded.refused);
     loaded.initialize(&[info]).unwrap();
-    mod_platform::testing::with_mods(loaded.mods.into(), || {
+    mod_platform::testing::with_mods(loaded.into_mods().into(), || {
         crate::game::native_entity_refs::tests::with_game(|game| {
             let native = (game as &dyn Host).math_profile();
             assert_platform_profile(native);

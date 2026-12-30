@@ -3,6 +3,7 @@
 //! `ClientHost::send_spectator_teleport`).
 
 use super::{Game, Screen, remote::Remote};
+use horizon_core::equipment_slot::EquipmentSlot;
 use horizon_protocol::packets::play::{self, Serverbound as S};
 #[cfg(test)]
 use mod_api::prelude::*;
@@ -57,6 +58,16 @@ impl Game<'_> {
         remote.brand_received.then(|| remote.brand.clone())
     }
 
+    pub(super) fn native_should_hide_messages_from(&self, sender: u128) -> Option<bool> {
+        self.native_session()?;
+        Some(
+            sender != 0
+                && self.social_hides_with(sender, |id| {
+                    horizon_client::social::cached_player_blocked(id).unwrap_or(false)
+                }),
+        )
+    }
+
     /// The player list as the Tab overlay draws it ([`tab_list`]); None outside a logged-in
     /// client world.
     pub(super) fn native_client_tab_list(&self) -> Option<mod_api::ClientTabList> {
@@ -69,12 +80,103 @@ impl Game<'_> {
         ))
     }
 
+    /// The chat's retained messages as mods read them; None outside a logged-in client world.
+    pub(in crate::game) fn native_client_chat_messages(
+        &self,
+    ) -> Option<Vec<mod_api::ClientChatMessage>> {
+        self.native_session()?;
+        Some(
+            self.ui
+                .chat
+                .retained()
+                .map(|(id, added, text)| mod_api::ClientChatMessage::new(id, added, api_text(text)))
+                .collect(),
+        )
+    }
+
+    /// The whole player-info table in the overlay's order, listed or not; None outside a
+    /// logged-in client world.
+    pub(super) fn native_client_player_infos(&self) -> Option<Vec<mod_api::ClientPlayerInfo>> {
+        let remote = self.native_session()?;
+        let all: Vec<_> = remote.tab_players.values().cloned().collect();
+        let board = &self.score.board;
+        Some(
+            horizon_client::tab_list::ordered_players(&all, board)
+                .into_iter()
+                .map(|p| player_info(p, remote.is_listed(p.uuid), board))
+                .collect(),
+        )
+    }
+
+    /// One player's info entry; None for a UUID the table lacks.
+    pub(super) fn native_client_player_info(
+        &self,
+        uuid: u128,
+    ) -> Option<mod_api::ClientPlayerInfo> {
+        let remote = self.native_session()?;
+        let p = remote.tab_players.get(&uuid)?;
+        Some(player_info(p, remote.is_listed(uuid), &self.score.board))
+    }
+
+    /// The scoreboard sidebar as the HUD draws it ([`sidebar`]); None when no objective is in
+    /// the sidebar or outside a logged-in client world.
+    pub(super) fn native_client_sidebar(&self) -> Option<mod_api::ClientSidebar> {
+        self.native_session()?;
+        Some(sidebar(&self.score.board, self.sidebar_objective()?))
+    }
+
+    pub(super) fn client_scoreboard(&self) -> Option<mod_api::ClientScoreboard> {
+        self.native_session()?;
+        Some(self.score.client_snapshot())
+    }
+
+    /// Ask `tab_list_players` who the overlay lists. The answer is written back as list orders,
+    /// so the rows, faces and narration sort to it.
+    pub(in crate::game) fn modded_tab_players(
+        &self,
+        players: &mut Vec<horizon_client::tab_list::TabPlayer>,
+    ) {
+        if !mod_api::__private::listened(mod_api::HookId::TabListPlayers) {
+            return;
+        }
+        let board = &self.score.board;
+        let mut entries: Vec<_> = horizon_client::tab_list::ordered_players(players, board)
+            .into_iter()
+            .map(|p| {
+                let team = board.players_team(&p.name).map(|t| t.name.clone());
+                mod_api::TabListPlayer::new(tab_list_entry(p, board), team)
+            })
+            .collect();
+        self.native_tab_list_players(&mut entries);
+        let mut listed: std::collections::HashMap<_, _> =
+            players.drain(..).map(|p| (p.uuid, p)).collect();
+        players.extend(entries.iter().filter_map(|e| listed.remove(&e.player.uuid)));
+        let count = players.len() as i32;
+        for (at, p) in players.iter_mut().enumerate() {
+            p.list_order = count - at as i32;
+        }
+    }
+
     /// The locator bar's tracked waypoints ([`waypoints`]); None outside a logged-in
     /// client world.
     pub(super) fn native_client_waypoints(&self) -> Option<mod_api::ClientWaypoints> {
         self.native_session()?;
         Some(waypoints(&self.waypoints))
     }
+    /// What this client last told the server about the local player's movement. None
+    /// outside a logged-in client world, and until the world's first position has left.
+    pub(super) fn native_client_sent_movement(&self) -> Option<mod_api::ClientSentMovement> {
+        let ([x, y, z], (yaw, pitch), on_ground, sneak) =
+            self.native_session()?.sent_movement.get().read()?;
+        Some(mod_api::ClientSentMovement::new(
+            mod_api::Vec3::new(x, y, z),
+            yaw,
+            pitch,
+            on_ground,
+            sneak,
+        ))
+    }
+
     /// The local player's fishing hook: its position, whether a fish is biting, and whether
     /// it floats in open water. None when no hook is out or outside a logged-in client world.
     pub(super) fn native_client_fishing_hook(&self) -> Option<mod_api::ClientFishingHook> {
@@ -443,6 +545,61 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Sets the head pitch the local player's model is drawn with (`Entity.setXRot`, `% 360`
+    /// clamped to -90..90), leaving the look and the previous shown pitch alone.
+    pub(in crate::game) fn set_local_head_pitch(
+        &mut self,
+        pitch: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !pitch.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.extra.shown_head_pitch[0] =
+            Some((pitch % 360.0).clamp(-90.0, 90.0));
+        Ok(())
+    }
+
+    /// Sets the previous-frame head pitch the model is drawn from (`Entity.xRotO`), as given,
+    /// leaving the look and the current shown pitch alone.
+    pub(in crate::game) fn set_local_head_pitch_previous(
+        &mut self,
+        pitch: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !pitch.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.extra.shown_head_pitch[1] = Some(pitch);
+        Ok(())
+    }
+
+    /// The local player model's head yaw and the previous one; `None` outside a client world.
+    pub(in crate::game) fn local_head_yaw(&self) -> Option<[f32; 2]> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return None;
+        }
+        // Without a model yet, what `ensure_local_player_model` would build it with.
+        Some(
+            self.player_model
+                .as_ref()
+                .map_or([self.yaw; 2], |m| [m.head_yaw, m.previous_head_yaw]),
+        )
+    }
+
+    /// The head pitch the local player's model is drawn with and the previous one; `None`
+    /// outside a client world.
+    pub(in crate::game) fn local_head_pitch(&self) -> Option<[f32; 2]> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return None;
+        }
+        Some(
+            self.player_model
+                .as_ref()
+                .map_or([self.pitch, self.rope_rot_old.1], |m| m.posed_head_pitch()),
+        )
+    }
+
     /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping or
     /// touching the previous body yaw.
     pub(in crate::game) fn set_local_body_yaw(
@@ -498,6 +655,41 @@ impl Game<'_> {
         Some(self.inventory.clone())
     }
 
+    /// True when the entry at `index` has a parent chain reaching a root.
+    /// Results are memoized in `known` across one enumeration, so a deep
+    /// valid chain costs one walk in total, not one per node; a chain that
+    /// enters a cycle or an absent parent reaches no root. Used by both
+    /// local advancement reads so they agree on which ids are held.
+    fn advancement_chain_reaches_root(
+        tree: &horizon_client::advancements::Tree,
+        index: usize,
+        known: &mut std::collections::HashMap<usize, bool>,
+    ) -> bool {
+        let mut path = Vec::new();
+        let mut on_path = std::collections::HashSet::new();
+        let mut current = index;
+        let reaches = loop {
+            if let Some(known) = known.get(&current) {
+                break *known;
+            }
+            if !on_path.insert(current) {
+                break false;
+            }
+            path.push(current);
+            match tree.list[current].parent.as_deref() {
+                None => break true,
+                Some(parent) => match tree.find_id(parent) {
+                    Some(next) => current = next,
+                    None => break false,
+                },
+            }
+        };
+        for node in path {
+            known.insert(node, reaches);
+        }
+        reaches
+    }
+
     /// The local player's synced progress on advancement `id`, from the tree and
     /// progress the server sent this client, as the advancements screen reads
     /// them. None outside a logged-in client world and for an id the client
@@ -508,23 +700,48 @@ impl Game<'_> {
     ) -> Option<mod_api::AdvancementProgress> {
         self.native_session()?;
         let tree = &self.adv.tree;
-        let advancement = tree.get(&id.to_string())?;
+        let index = tree.find_id(&id.to_string())?;
+        let advancement = &tree.list[index];
         // A held child whose parent chain does not reach a root is not part of
-        // the tree the screen shows: treat it as unknown. Bounded so a cycle
-        // cannot loop forever.
-        let mut current = advancement;
-        for _ in 0..=tree.list.len() {
-            match current.parent.as_deref() {
-                None => {
-                    return Some(super::advancements::progress_snapshot(
-                        advancement,
-                        &self.adv.progress,
-                    ));
-                }
-                Some(parent) => current = tree.get(parent)?,
+        // the tree the screen shows: treat it as unknown.
+        if !Self::advancement_chain_reaches_root(tree, index, &mut Default::default()) {
+            return None;
+        }
+        Some(super::advancements::progress_snapshot(
+            advancement,
+            &self.adv.progress,
+        ))
+    }
+
+    /// The ids of the advancements this client holds, in tree order. None
+    /// outside a logged-in client world. A logged-in client that holds
+    /// nothing yet returns an empty list. Sends nothing.
+    pub(in crate::game) fn local_advancement_ids(&self) -> Option<Vec<mod_api::Identifier>> {
+        self.native_session()?;
+        let tree = &self.adv.tree;
+        let mut ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut known = std::collections::HashMap::new();
+        for advancement in &tree.list {
+            let Ok(id) = mod_api::Identifier::parse(&advancement.id) else {
+                continue;
+            };
+            if seen.contains(&id) {
+                continue;
+            }
+            // List an id only when the single-id read resolves that same
+            // canonical spelling to an entry reaching a root: a raw spelling
+            // the lookup cannot find (`:foo`), or one it resolves to a
+            // different entry, must not promise progress it cannot read.
+            let Some(index) = tree.find_id(&id.to_string()) else {
+                continue;
+            };
+            if Self::advancement_chain_reaches_root(tree, index, &mut known) {
+                seen.insert(id.clone());
+                ids.push(id);
             }
         }
-        None
+        Some(ids)
     }
 
     /// Two of the local player's 36 main inventory slots swapped, hotbar first
@@ -588,7 +805,7 @@ impl Game<'_> {
         true
     }
 
-    /// The local player's chest armor stack (armor slot 1, container slot 501), as worn by the
+    /// The local player's chest armor stack (armor slot 1, container slot 561), as worn by the
     /// local player; None outside a logged-in client world, and None when the chest armor slot
     /// is empty. It reads this window's own copy and sends nothing.
     pub(in crate::game) fn local_chest_armor(&self) -> Option<horizon_client::items::ItemStack> {
@@ -596,11 +813,29 @@ impl Game<'_> {
         self.armor[1].clone()
     }
 
+    /// The local player's stack in `slot` (`getItemBySlot`); None outside a logged-in client
+    /// world, for an empty slot and for the two slots a player has not.
+    pub(in crate::game) fn local_equipment(
+        &self,
+        slot: EquipmentSlot,
+    ) -> Option<horizon_client::items::ItemStack> {
+        self.native_session()?;
+        match slot {
+            EquipmentSlot::MainHand => self.held().cloned(),
+            EquipmentSlot::OffHand => self.offhand.clone(),
+            EquipmentSlot::Head => self.armor[0].clone(),
+            EquipmentSlot::Chest => self.armor[1].clone(),
+            EquipmentSlot::Legs => self.armor[2].clone(),
+            EquipmentSlot::Feet => self.armor[3].clone(),
+            EquipmentSlot::Body | EquipmentSlot::Saddle => None,
+        }
+    }
+
     /// Returns true when the open screen's menu maps the given inventory slot `s`
-    /// (and, when `require_chest` is set, the chest armor slot 501) the same way
+    /// (and, when `require_chest` is set, the chest armor slot 561) the same way
     /// the click path maps them, so a mod can test before clicking. `screen ==
     /// Screen::Inventory` alone is not enough: chest-like containers also open on
-    /// `Screen::Inventory` but use `container` (not `station`), and slot 501 is
+    /// `Screen::Inventory` but use `container` (not `station`), and slot 561 is
     /// not one of their slots. For a remote session the menu name comes from
     /// `remote_menu().1` (`"inventory"` when no menu is open); with no remote
     /// session there is no named local menu and this returns false. The creative
@@ -612,15 +847,15 @@ impl Game<'_> {
         }
         let name = self.remote_menu().1;
         Self::menu_slot_index(&name, s).is_some()
-            && (!require_chest || Self::menu_slot_index(&name, 501).is_some())
+            && (!require_chest || Self::menu_slot_index(&name, 561).is_some())
     }
 
-    /// Swap the local player's chest armor (container slot 501) with an inventory slot `slot`
+    /// Swap the local player's chest armor (container slot 561) with an inventory slot `slot`
     /// (0..36) using pickup clicks, as a player dragging the chest armor would. True when the
     /// swap was made (the chest armor stack changed); false, with nothing changed, outside a
     /// logged-in client world, for a slot past the 36, for a spectator, while the hand holds a
     /// stack, or when the creative screen or a non-inventory container (chest, furnace, crafting
-    /// table, etc.) is open — chest armor slot 501 is clickable only while the player's own
+    /// table, etc.) is open — chest armor slot 561 is clickable only while the player's own
     /// inventory menu is active. Both slots are checked against the same menu mapping the click
     /// path uses before the first click, so there is no cursor drift. Horizon's default mode
     /// (integrated singleplayer and multiplayer) runs over `remote`, so each click goes out as
@@ -641,7 +876,7 @@ impl Game<'_> {
         }
         let before = self.armor[1].clone();
         let swapped = self.click_inventory_slot(s, 0, horizon_client::menu::Input::Pickup)
-            && self.click_inventory_slot(501, 0, horizon_client::menu::Input::Pickup)
+            && self.click_inventory_slot(561, 0, horizon_client::menu::Input::Pickup)
             && (self.carried.is_none()
                 || self.click_inventory_slot(s, 0, horizon_client::menu::Input::Pickup));
         swapped && self.armor[1] != before
@@ -682,6 +917,24 @@ impl Game<'_> {
                 .player
                 .as_ref()
                 .is_some_and(|player| player.ground.on_ground)
+    }
+
+    /// For a client mod: `Entity.fallDistance` of the local player. None outside a logged-in
+    /// client world.
+    pub(super) fn local_fall_distance(&self) -> Option<f64> {
+        self.native_session()?;
+        Some(self.player.as_ref()?.fall_distance)
+    }
+
+    /// For a client mod: `Entity.resetFallDistance` of the local player. Whether there is one.
+    pub(super) fn reset_local_fall_distance(&mut self) -> bool {
+        if self.native_session().is_none() {
+            return false;
+        }
+        self.player
+            .as_mut()
+            .map(|p| p.fall_distance = 0.0)
+            .is_some()
     }
 
     /// Existing local frame counters; None outside a logged-in client world.
@@ -846,6 +1099,37 @@ fn dialog_view(dialog: &horizon_client::dialog::Dialog) -> mod_api::ClientDialog
     mod_api::ClientDialogView::new(text(&dialog.title), body, inputs, buttons)
 }
 
+/// A text too deep for the API reads as its plain words rather than dropping the entry.
+pub(super) fn api_text(text: &horizon_client::text::Text) -> mod_api::Text {
+    use super::api_values::TryIntoApi;
+    text.try_into_api()
+        .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
+}
+
+/// One player-info entry, listed or not.
+fn player_info(
+    p: &horizon_client::tab_list::TabPlayer,
+    listed: bool,
+    board: &horizon_client::scoreboard::Scoreboard,
+) -> mod_api::ClientPlayerInfo {
+    mod_api::ClientPlayerInfo::new(tab_list_entry(p, board), listed, p.list_order, p.show_hat)
+}
+
+/// One listed player as mods are told of them.
+fn tab_list_entry(
+    p: &horizon_client::tab_list::TabPlayer,
+    board: &horizon_client::scoreboard::Scoreboard,
+) -> mod_api::ClientTabListEntry {
+    mod_api::ClientTabListEntry::new(
+        p.name.clone(),
+        p.uuid,
+        // `GameType.byId`: an id it lacks is survival.
+        mod_api::GameMode::from_id(p.game_mode).unwrap_or(mod_api::GameMode::Survival),
+        p.latency,
+        api_text(&horizon_client::tab_list::name_for_display(p, board)),
+    )
+}
+
 /// `PlayerTabOverlay`'s list: the overlay's own order and cap (`tab_list::sorted_players`) and
 /// names (`tab_list::name_for_display`), so the read cannot drift from what is drawn.
 fn tab_list(
@@ -854,28 +1138,31 @@ fn tab_list(
     header: Option<&horizon_client::text::Text>,
     footer: Option<&horizon_client::text::Text>,
 ) -> mod_api::ClientTabList {
-    use super::api_values::TryIntoApi;
-    use horizon_client::tab_list::{name_for_display, sorted_players};
-    // A text too deep for the API reads as its plain words rather than dropping the entry.
-    let text = |text: &horizon_client::text::Text| {
-        text.try_into_api()
-            .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
-    };
+    use horizon_client::tab_list::sorted_players;
+    let text = api_text;
     let entries = sorted_players(players, board)
         .into_iter()
-        .map(|p| {
-            mod_api::ClientTabListEntry::new(
-                p.name.clone(),
-                p.uuid,
-                // `GameType.byId`: an id it lacks is survival.
-                mod_api::GameMode::from_id(p.game_mode).unwrap_or(mod_api::GameMode::Survival),
-                p.latency,
-                text(&name_for_display(p, board)),
-            )
-        })
+        .map(|p| tab_list_entry(p, board))
         .collect();
     mod_api::ClientTabList::new(entries, header.map(text), footer.map(text))
 }
+
+/// `Hud.displayScoreboardSidebar`'s title and lines (`hud_overlays::sidebar_contents`, which the
+/// HUD draws from), so the read cannot drift from what is drawn.
+fn sidebar(
+    board: &horizon_client::scoreboard::Scoreboard,
+    objective: &horizon_client::scoreboard::Objective,
+) -> mod_api::ClientSidebar {
+    let (title, lines) = horizon_client::hud_overlays::sidebar_contents(board, objective);
+    let lines = lines
+        .iter()
+        .map(|line| {
+            mod_api::ClientSidebarLine::new(api_text(&line.name), api_text(&line.score), line.value)
+        })
+        .collect();
+    mod_api::ClientSidebar::new(api_text(&title), lines)
+}
+
 /// `ClientWaypointManager`'s table: the tracked waypoints in the order the server sent them,
 /// so the read cannot drift from what the bar holds.
 fn waypoints(waypoints: &horizon_client::locator_bar::ClientWaypoints) -> mod_api::ClientWaypoints {
@@ -925,6 +1212,19 @@ fn player_skins(skins: &[(u128, String, bool, bool)]) -> mod_api::ClientPlayerSk
 pub(super) mod tests {
     use super::super::native_entity_refs::tests::with_client_game;
     use super::*;
+    use crate::game::Screen;
+    use horizon_client::items::ItemStack;
+
+    fn plain(text: &mod_api::Text) -> String {
+        let own = match &text.content {
+            mod_api::text::TextContent::Literal(words) => words.as_str(),
+            _ => "",
+        };
+        text.children
+            .iter()
+            .map(plain)
+            .fold(own.to_owned(), |all, c| all + &c)
+    }
 
     /// A pre-join server dialog reads with its title, body, typed input
     /// kinds and button labels; no logged-in session is involved in the read.
@@ -932,16 +1232,6 @@ pub(super) mod tests {
     fn a_server_dialog_reads_with_typed_input_kinds() {
         use horizon_client::dialog::{Body, Button, Control, Dialog, Input, Kind};
         use horizon_client::text::Text as EngineText;
-        fn plain(text: &mod_api::Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
-        }
         let button = |label: &str| Button {
             label: EngineText::literal(label),
             tooltip: None,
@@ -1014,7 +1304,7 @@ pub(super) mod tests {
         team.suffix = serde_json::json!(" *");
         board.add_to_team("Alex", "red");
         let mut named = TabPlayer::new(1, "Steve");
-        named.display_name = Some(serde_json::json!({"text": "Captain"}));
+        named.display_name = Some(serde_json::json!({"text": "Captain"}).into());
         named.latency = 42;
         let teamed = TabPlayer::new(2, "Alex");
         let mut watcher = TabPlayer::new(3, "Bob");
@@ -1034,16 +1324,6 @@ pub(super) mod tests {
             ["Zed", "Steve", "Alex", "Bob"],
             "list order, then spectators last"
         );
-        fn plain(text: &mod_api::Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
-        }
         assert_eq!(plain(&list.entries[1].display), "Captain");
         assert_eq!(list.entries[1].latency, 42);
         assert_eq!(list.entries[1].uuid, 1);
@@ -1167,21 +1447,10 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn title_and_boss_bar_reads_follow_what_the_server_sent() {
         use horizon_core::nbt::Tag;
-        use horizon_protocol::packets::play::{self, Clientbound as C};
+        use horizon_protocol::packets::play::Clientbound as C;
 
         fn s(text: &str) -> Tag {
             Tag::String(text.into())
-        }
-
-        fn plain(text: &mod_api::Text) -> String {
-            let own = match &text.content {
-                mod_api::text::TextContent::Literal(words) => words.as_str(),
-                _ => "",
-            };
-            text.children
-                .iter()
-                .map(plain)
-                .fold(own.to_owned(), |all, c| all + &c)
         }
 
         with_client_game(|game| {
@@ -1242,6 +1511,62 @@ pub(super) mod tests {
         });
     }
 
+    /// The sidebar's title, order, cap, names and scores, as `client_sidebar` reads them.
+    #[test]
+    fn the_sidebar_reads_as_the_hud_draws_it() {
+        use horizon_client::scoreboard::{NumberFormat, RenderType, Scoreboard};
+        let mut board = Scoreboard::default();
+        board.add_objective(
+            "kills",
+            "dummy",
+            serde_json::json!("Kills"),
+            RenderType::Integer,
+            false,
+            None,
+        );
+        let kills = |board: &Scoreboard| board.objective("kills").unwrap().clone();
+        board.add_team("red").prefix = serde_json::json!("[R] ");
+        board.add_to_team("alex", "red");
+        board.set("alex", "kills", 7);
+        board.set("Bob", "kills", 7);
+        board.set("Steve", "kills", 9);
+        board.set("#hidden", "kills", 99);
+        let zed = board.score_mut("Zed", "kills");
+        zed.value = 1;
+        zed.display = Some(serde_json::json!("Captain"));
+        zed.number_format = Some(NumberFormat::Fixed(serde_json::json!("first")));
+        let read = sidebar(&board, &kills(&board));
+        assert_eq!(plain(&read.title), "Kills");
+        let lines: Vec<_> = read
+            .lines
+            .iter()
+            .map(|l| (plain(&l.name), plain(&l.score), l.value))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (String::from("Steve"), String::from("9"), 9),
+                (String::from("[R] alex"), String::from("7"), 7),
+                (String::from("Bob"), String::from("7"), 7),
+                (String::from("Captain"), String::from("first"), 1),
+            ],
+            "highest first, ties by name ignoring case, hidden holders left out"
+        );
+        board.objective_mut("kills").unwrap().number_format = Some(NumberFormat::Blank);
+        for i in 0..20 {
+            board.set(&format!("p{i:02}"), "kills", 100 - i);
+        }
+        let read = sidebar(&board, &kills(&board));
+        assert_eq!(read.lines.len(), 15, "the HUD draws 15");
+        assert_eq!(plain(&read.lines[0].name), "p00");
+        assert_eq!(
+            plain(&read.lines[0].score),
+            "",
+            "a blank format draws no score"
+        );
+        assert_eq!(read.lines[0].value, 100);
+    }
+
     /// The fishing hook a client reads is the local player's own, and its bite follows
     /// what the server sent.
     #[test]
@@ -1249,7 +1574,7 @@ pub(super) mod tests {
     fn fishing_hook_read_follows_the_local_players_bobber() {
         use horizon_protocol::{
             entity_data::{Value, serializer},
-            packets::play::{self, Clientbound as C},
+            packets::play::Clientbound as C,
         };
 
         with_client_game(|game| {
@@ -1388,7 +1713,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn lectern_read_follows_the_tracked_block_entity() {
         use horizon_client::containers::{BlockEntity, Lectern};
-        use horizon_client::items::ItemStack;
 
         with_client_game(|game| {
             let pos = BlockPos::new(3, 64, -2);
@@ -1539,6 +1863,42 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn message_filter_follows_social_interactions_and_connection() {
+        with_client_game(|game| {
+            let sender = 0x1111_2222_3333_4444_5555_6666_7777_8888;
+            assert_eq!(
+                game.client_session().should_hide_messages_from(sender),
+                None
+            );
+            let _server = logged_client(game);
+            game.social.hidden.extend([sender, 42, 0]);
+            assert_eq!(
+                game.client_session().should_hide_messages_from(sender),
+                Some(true)
+            );
+            assert_eq!(
+                game.client_session().should_hide_messages_from(42),
+                Some(false)
+            );
+            assert_eq!(
+                game.client_session().should_hide_messages_from(0),
+                Some(false)
+            );
+            game.social.hidden.remove(&sender);
+            assert_eq!(
+                game.client_session().should_hide_messages_from(sender),
+                Some(false)
+            );
+            game.remote.as_mut().unwrap().logged_in = false;
+            assert_eq!(
+                game.client_session().should_hide_messages_from(sender),
+                None
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn the_server_brand_reads_what_the_server_sent() {
         with_client_game(|game| {
             assert_eq!(game.client_session().client_server_brand(), None);
@@ -1665,14 +2025,12 @@ pub(super) mod tests {
     }
 
     /// `swap_chest_armor` with a remote session and no container open: `remote_menu().1` is
-    /// `"inventory"`, slot 501 maps there, so the swap succeeds and moves the chest armor to
+    /// `"inventory"`, slot 561 maps there, so the swap succeeds and moves the chest armor to
     /// slot 0. Ignored in unit tests: `with_client_game` needs `HORIZON_TEST_RESOURCES`
     /// (daily job only).
     #[ignore = "daily"]
     #[test]
     fn swap_chest_armor_moves_armor_to_slot_0_with_remote_no_menu() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             // No container open: remote_menu() is (0, "inventory").
@@ -1708,8 +2066,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_chest_armor_refuses_on_creative_screen() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             let stack = ItemStack::new("minecraft:diamond_chestplate", 1);
@@ -1720,7 +2076,7 @@ pub(super) mod tests {
             let carried_before = game.carried.clone();
             assert!(
                 !game.swap_chest_armor(0),
-                "creative screen: refuses (no slot-501 menu)"
+                "creative screen: refuses (no slot-561 menu)"
             );
             assert_eq!(game.armor[1], Some(stack), "chest armor unchanged");
             assert_eq!(game.carried, carried_before, "carried unchanged");
@@ -1728,13 +2084,12 @@ pub(super) mod tests {
     }
 
     /// With a chest (or any container) open on the remote, `remote_menu().1` is not
-    /// `"inventory"` and slot 501 is not in that menu, so `swap_chest_armor`
+    /// `"inventory"` and slot 561 is not in that menu, so `swap_chest_armor`
     /// must refuse before any click, leaving armor and carried untouched.
     /// Ignored in unit tests: `with_client_game` needs `HORIZON_TEST_RESOURCES` (daily job only).
     #[ignore = "daily"]
     #[test]
     fn swap_chest_armor_refuses_with_chest_open() {
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             let stack = ItemStack::new("minecraft:diamond_chestplate", 1);
@@ -1750,7 +2105,7 @@ pub(super) mod tests {
     }
 
     /// `can_click_menu_slot` accepts a remote server with no menu open: `remote_menu().1` is
-    /// `"inventory"`, and both an inventory slot and the armor slot 501 map in it.
+    /// `"inventory"`, and both an inventory slot and the armor slot 561 map in it.
     #[ignore = "daily"]
     #[test]
     fn can_click_menu_slot_accepts_remote_without_menu() {
@@ -1759,13 +2114,13 @@ pub(super) mod tests {
             game.remote.as_mut().unwrap().menu.set(None);
             assert!(game.can_click_menu_slot(0, false), "inventory slot maps");
             assert!(
-                game.can_click_menu_slot(501, true),
+                game.can_click_menu_slot(561, true),
                 "armor slot maps (chest requirement met)"
             );
         });
     }
 
-    /// `can_click_menu_slot` rejects a remote server with a non-inventory menu open: slot 501
+    /// `can_click_menu_slot` rejects a remote server with a non-inventory menu open: slot 561
     /// does not map in a furnace menu, so neither an inventory slot nor the armor slot map
     /// when the chest requirement is applied.
     #[ignore = "daily"]
@@ -1780,10 +2135,10 @@ pub(super) mod tests {
                 .set(Some((1, "minecraft:furnace".to_owned())));
             assert!(
                 !game.can_click_menu_slot(0, true),
-                "furnace: slot 0 refused (armor slot 501 absent)"
+                "furnace: slot 0 refused (armor slot 561 absent)"
             );
             assert!(
-                !game.can_click_menu_slot(501, true),
+                !game.can_click_menu_slot(561, true),
                 "furnace: armor slot refused"
             );
         });
@@ -1796,7 +2151,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn can_click_menu_slot_refuses_creative_menu() {
-        use crate::game::Screen;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Creative;
@@ -1807,7 +2161,7 @@ pub(super) mod tests {
                 "creative: hotbar slot refused"
             );
             assert!(
-                !game.can_click_menu_slot(501, true),
+                !game.can_click_menu_slot(561, true),
                 "creative: armor slot refused"
             );
         });
@@ -1818,8 +2172,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_inventory_slots_swaps_distinct_items() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Inventory;
@@ -1850,8 +2202,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_inventory_slots_same_item_type_documented() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Inventory;
@@ -1881,8 +2231,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     #[test]
     fn swap_inventory_slots_refuses_without_screen() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             game.screen = Screen::Inventory;
@@ -1905,7 +2253,8 @@ pub(super) mod tests {
     #[test]
     fn send_use_item_on_refuses_face_above_5() {
         with_client_game(|game| {
-            let _server = logged_client(game);
+            let _server = crate::game::remote::tests::connect_menu_test(game);
+            crate::game::remote::tests::spawn_menu_test(game);
             assert!(
                 !game.send_use_item_on([0, 0, 0], 6, false),
                 "face 6 refused"
@@ -2031,14 +2380,172 @@ pub(super) mod tests {
         });
     }
 
+    /// The shown head pitch: what the model is posed with and the reads give, holding across a
+    /// turn of the view and gone at the next client tick, the look itself never written.
+    #[ignore = "daily"]
+    #[test]
+    fn local_head_pitch_is_drawn_without_turning_the_look() {
+        use mod_api::LocalRotationError;
+        with_client_game(|game| {
+            assert_eq!(game.local_head_yaw(), None, "no client world");
+            assert_eq!(game.local_head_pitch(), None, "no client world");
+            assert_eq!(
+                game.set_local_head_pitch(10.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            assert_eq!(
+                game.set_local_head_pitch_previous(10.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            let _server = logged_client(game);
+            assert_eq!(game.local_head_pitch(), None, "no local player");
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::ZERO,
+                )
+                .unwrap(),
+            );
+            game.yaw = 15.0;
+            game.pitch = -30.0;
+            game.rope_rot_old = (1.0, 2.0);
+            assert_eq!(game.local_head_yaw(), Some([15.0, 15.0]));
+            assert_eq!(game.local_head_pitch(), Some([-30.0, 2.0]));
+
+            assert_eq!(game.set_local_head_pitch(400.0), Ok(()));
+            assert_eq!(game.local_head_pitch(), Some([40.0, 2.0]), "% 360");
+            assert_eq!(game.set_local_head_pitch(120.0), Ok(()));
+            assert_eq!(game.set_local_head_pitch_previous(135.0), Ok(()));
+            assert_eq!(game.local_head_pitch(), Some([90.0, 135.0]));
+            for bad in [f32::NAN, f32::INFINITY] {
+                assert_eq!(
+                    game.set_local_head_pitch(bad),
+                    Err(LocalRotationError::NotFinite)
+                );
+                assert_eq!(
+                    game.set_local_head_pitch_previous(bad),
+                    Err(LocalRotationError::NotFinite)
+                );
+            }
+            assert_eq!(game.local_head_pitch(), Some([90.0, 135.0]));
+            assert_eq!(game.local_rotation(), Some([15.0, -30.0]));
+            assert_eq!(game.rope_rot_old, (1.0, 2.0));
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!((model.head_pitch, model.previous_head_pitch), (-30.0, 2.0));
+
+            game.turn_player(0.0, 40.0);
+            assert_ne!(game.pitch, -30.0, "the view turned");
+            assert_eq!(game.local_head_pitch(), Some([90.0, 135.0]), "still held");
+
+            let look = game.pitch;
+            game.tick_player_model();
+            assert_eq!(game.local_head_pitch(), Some([look, 90.0]), "eased back");
+            game.tick_player_model();
+            assert_eq!(game.local_head_pitch(), Some([look, look]));
+        });
+    }
+
+    /// The player-info reads: every entry past the overlay's 80, unlisted ones included, and
+    /// one by UUID, following the server's updates and removals.
+    #[ignore = "daily"]
+    #[test]
+    fn player_info_reads_every_entry_listed_or_not() {
+        use horizon_protocol::packets::play;
+        use play::Clientbound as C;
+        with_client_game(|game| {
+            assert_eq!(game.client_player_infos(), None, "no client world");
+            assert_eq!(game.client_player_info(1), None, "no client world");
+            let _server = logged_client(game);
+            assert_eq!(game.client_player_infos(), Some(Vec::new()));
+            // Add 100 players and list all but the last.
+            let entries = (1..=100u128)
+                .map(|uuid| play::PlayerInfo {
+                    uuid,
+                    name: Some(format!("p{uuid:03}")),
+                    listed: Some(uuid != 100),
+                    latency: Some(5),
+                    ..Default::default()
+                })
+                .collect();
+            game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                actions: 1 | 8 | 16,
+                entries,
+            }))
+            .unwrap();
+            assert_eq!(game.client_tab_list().unwrap().entries.len(), 80);
+            let all = game.client_player_infos().unwrap();
+            assert_eq!(all.len(), 100);
+            assert_eq!(all.iter().filter(|p| p.listed).count(), 99);
+            let names: Vec<_> = all.iter().map(|p| p.player.name.clone()).collect();
+            let sorted: Vec<_> = (1..=100).map(|i| format!("p{i:03}")).collect();
+            assert_eq!(names, sorted, "the overlay's order");
+            let drawn: Vec<_> = game.client_tab_list().unwrap().entries;
+            assert!(drawn.iter().eq(all.iter().map(|p| &p.player).take(80)));
+            let hidden = game.client_player_info(100).unwrap();
+            assert!(!hidden.listed);
+            assert_eq!(hidden.player.name, "p100");
+            assert_eq!(hidden.player.latency, 5);
+            assert_eq!(game.client_player_info(101), None);
+
+            game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                actions: 64 | 128,
+                entries: vec![play::PlayerInfo {
+                    uuid: 100,
+                    list_order: Some(3),
+                    show_hat: Some(true),
+                    ..Default::default()
+                }],
+            }))
+            .unwrap();
+            let moved = game.client_player_info(100).unwrap();
+            assert_eq!((moved.list_order, moved.show_hat), (3, true));
+            assert_eq!(game.client_player_infos().unwrap()[0].player.uuid, 100);
+
+            game.handle_packet(C::PlayerInfoRemove(play::PlayerInfoRemove {
+                uuids: vec![100],
+            }))
+            .unwrap();
+            assert_eq!(game.client_player_info(100), None);
+            assert_eq!(game.client_player_infos().unwrap().len(), 99);
+        });
+    }
+
+    #[ignore = "daily"]
+    #[test]
+    fn local_equipment_reads_each_slot_from_its_own_place() {
+        use horizon_core::equipment_slot::EquipmentSlot as Slot;
+        with_client_game(|game| {
+            let _server = logged_client(game);
+            let stack = |item: &str| Some(ItemStack::new(item, 1));
+            game.selected = 2;
+            game.inventory[2] = stack("minecraft:stick");
+            game.offhand = stack("minecraft:shield");
+            game.armor = [
+                stack("minecraft:iron_helmet"),
+                stack("minecraft:iron_chestplate"),
+                stack("minecraft:iron_leggings"),
+                None,
+            ];
+            let read = |slot| game.local_equipment(slot).map(|s| s.item.to_string());
+            assert_eq!(read(Slot::MainHand).as_deref(), Some("minecraft:stick"));
+            assert_eq!(read(Slot::OffHand).as_deref(), Some("minecraft:shield"));
+            assert_eq!(read(Slot::Head).as_deref(), Some("minecraft:iron_helmet"));
+            assert_eq!(
+                read(Slot::Chest).as_deref(),
+                Some("minecraft:iron_chestplate")
+            );
+            assert_eq!(read(Slot::Legs).as_deref(), Some("minecraft:iron_leggings"));
+            assert_eq!(read(Slot::Feet), None, "nothing worn");
+            assert_eq!(read(Slot::Body), None);
+        });
+    }
+
     /// `local_chest_armor` returns `None` when the chest armor slot is empty and `Some`
-    /// when occupied; `local_selected_slot`, `local_rotation` and the `local_is_*` reads
+    /// when occupied; `local_selected_slot` and `local_rotation`
     /// work on a logged-in client.
     #[ignore = "daily"]
     #[test]
     fn local_chest_armor_and_local_reads_smoke() {
-        use crate::game::Screen;
-        use horizon_client::items::ItemStack;
         with_client_game(|game| {
             let _server = logged_client(game);
             assert_eq!(game.local_chest_armor(), None, "empty chest armor slot");
@@ -2065,11 +2572,6 @@ pub(super) mod tests {
                 Some([12.5, -30.0]),
                 "rotation reads the live view angles"
             );
-            let _ground = game.local_is_on_ground();
-            let _flying = game.local_is_flying();
-            let _swimming = game.local_is_swimming();
-            let _fall_flying = game.local_is_fall_flying();
-            game.screen = Screen::Inventory;
         });
     }
 
@@ -2077,13 +2579,47 @@ pub(super) mod tests {
     /// partial with the packet's real obtained date, and complete; unknown,
     /// orphan, removed, and reset-away ids read `None`, as does a read with
     /// no logged-in client world. A snapshot already read does not change
-    /// when later progress arrives.
+    /// when later progress arrives. `local_advancement_ids` lists exactly
+    /// the ids that progress read answers `Some` for, in tree order, `None`
+    /// before login and an empty list while logged in before the tree
+    /// arrives; orphans and cycles stay out of both reads.
     #[test]
     #[ignore = "daily"]
     fn local_advancement_progress_reads_the_synced_tree() {
+        use horizon_client::advancements::{Advancement, Tree};
         use horizon_protocol::packets::play::{
             Advancement as WireAdvancement, Clientbound, UpdateAdvancements,
         };
+        use std::sync::Arc;
+        fn listed_matches_progress(game: &Game<'_>, extra: &[mod_api::Identifier]) {
+            let listed = game
+                .local_advancement_ids()
+                .expect("logged-in enumeration returns a list");
+            for id in &listed {
+                assert!(
+                    game.local_advancement_progress(id).is_some(),
+                    "listed id {id} must read Some through local_advancement_progress"
+                );
+            }
+            for advancement in &game.adv.tree.list {
+                if let Ok(id) = mod_api::Identifier::parse(&advancement.id) {
+                    let held = game.local_advancement_progress(&id).is_some();
+                    assert_eq!(
+                        listed.contains(&id),
+                        held,
+                        "enumeration and the single-id read must agree on {id}"
+                    );
+                }
+            }
+            for id in extra {
+                let held = game.local_advancement_progress(id).is_some();
+                assert_eq!(
+                    listed.contains(id),
+                    held,
+                    "enumeration and the single-id read must agree on {id}"
+                );
+            }
+        }
         fn wire(id: &str, parent: Option<&str>, requirements: Vec<Vec<&str>>) -> WireAdvancement {
             WireAdvancement {
                 id: id.to_owned(),
@@ -2105,9 +2641,20 @@ pub(super) mod tests {
         with_client_game(|game| {
             // No logged-in client world yet.
             assert_eq!(game.local_advancement_progress(&two_step), None);
+            assert_eq!(game.local_advancement_ids(), None);
             let _server = logged_client(game);
             // Logged in, but no tree sent yet: unknown, not not-started.
             assert_eq!(game.local_advancement_progress(&two_step), None);
+            assert_eq!(game.local_advancement_ids(), Some(Vec::new()));
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
             game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
                 reset: true,
                 added: vec![
@@ -2156,6 +2703,21 @@ pub(super) mod tests {
             assert!(!fresh.done);
             assert_eq!(game.local_advancement_progress(&orphan), None);
             assert_eq!(game.local_advancement_progress(&missing), None);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![two_step.clone(), untouched.clone()]),
+                "held and untouched ids list in tree order; the orphan stays out"
+            );
+            let held_list = game.local_advancement_ids().unwrap();
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
             // Completing the last group flips done; the earlier snapshot stays.
             game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
                 reset: false,
@@ -2188,6 +2750,25 @@ pub(super) mod tests {
                 show: false,
             });
             assert_eq!(game.local_advancement_progress(&two_step), None);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![untouched.clone()]),
+                "a removal drops the id from the next list"
+            );
+            assert_eq!(
+                held_list,
+                vec![two_step.clone(), untouched.clone()],
+                "a list already read does not change when a later removal arrives"
+            );
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
             // Give `untouched` obtained progress so the reset has something to clear.
             game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
                 reset: false,
@@ -2227,6 +2808,110 @@ pub(super) mod tests {
             );
             assert_eq!(after_reset.completed_requirements, 0);
             assert!(!after_reset.done);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![untouched.clone()]),
+                "a reset lists only the replacement tree's ids"
+            );
+            listed_matches_progress(
+                game,
+                &[
+                    two_step.clone(),
+                    untouched.clone(),
+                    orphan.clone(),
+                    missing.clone(),
+                ],
+            );
+
+            // A cycle present in a locally loaded tree: both ids stay out,
+            // the bounded walk returns, and the single-id read agrees.
+            let cycle_a = mod_api::Identifier::parse("testmod:cycle_a").unwrap();
+            let cycle_b = mod_api::Identifier::parse("testmod:cycle_b").unwrap();
+            let mut cycle = Tree::default();
+            for (id, parent) in [
+                ("testmod:cycle_a", "testmod:cycle_b"),
+                ("testmod:cycle_b", "testmod:cycle_a"),
+            ] {
+                let index = cycle.list.len();
+                cycle.by_id.insert(id.to_owned(), index);
+                cycle.list.push(Advancement {
+                    id: id.to_owned(),
+                    parent: Some(parent.to_owned()),
+                    display: None,
+                    criteria: Vec::new(),
+                    requirements: vec![vec!["done".into()]],
+                    rewards: Default::default(),
+                });
+            }
+            game.adv.tree = Arc::new(cycle);
+            assert_eq!(game.local_advancement_progress(&cycle_a), None);
+            assert_eq!(game.local_advancement_progress(&cycle_b), None);
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(Vec::new()),
+                "a parent cycle is excluded from the list"
+            );
+            listed_matches_progress(game, &[cycle_a, cycle_b]);
+
+            // Raw spellings arriving as a packet: a bare id and its canonical
+            // twin list once, and a spelling the progress lookup cannot find
+            // (`:foo`) stays out instead of promising an unreadable id.
+            game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
+                reset: true,
+                added: vec![
+                    wire("example", None, vec![vec!["done"]]),
+                    wire("minecraft:example", None, vec![vec!["done"]]),
+                    wire(":foo", None, vec![vec!["done"]]),
+                ],
+                removed: Vec::new(),
+                progress: Vec::new(),
+                show: false,
+            }))
+            .unwrap();
+            let example = mod_api::Identifier::parse("minecraft:example").unwrap();
+            let foo = mod_api::Identifier::parse("minecraft:foo").unwrap();
+            assert_eq!(
+                game.local_advancement_ids(),
+                Some(vec![example.clone()]),
+                "the bare and canonical spellings list once; `:foo` stays out"
+            );
+            assert!(game.local_advancement_progress(&example).is_some());
+            assert_eq!(game.local_advancement_progress(&foo), None);
+            listed_matches_progress(game, &[example, foo]);
+
+            // The same pair arriving as a packet never enters the tree.
+            game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
+                reset: true,
+                added: vec![
+                    wire(
+                        "testmod:cycle_a",
+                        Some("testmod:cycle_b"),
+                        vec![vec!["done"]],
+                    ),
+                    wire(
+                        "testmod:cycle_b",
+                        Some("testmod:cycle_a"),
+                        vec![vec!["done"]],
+                    ),
+                ],
+                removed: Vec::new(),
+                progress: Vec::new(),
+                show: false,
+            }))
+            .unwrap();
+            assert_eq!(
+                game.local_advancement_progress(
+                    &mod_api::Identifier::parse("testmod:cycle_a").unwrap()
+                ),
+                None
+            );
+            assert_eq!(
+                game.local_advancement_progress(
+                    &mod_api::Identifier::parse("testmod:cycle_b").unwrap()
+                ),
+                None
+            );
+            assert_eq!(game.local_advancement_ids(), Some(Vec::new()));
         });
     }
 

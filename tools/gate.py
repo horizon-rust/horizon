@@ -14,7 +14,9 @@ script, oracle or probe is new or changed since the merge base with
 listed with --known-failures may still fail (they fail on the integration
 branch too); any other failing harness fails the gate. CI runs the
 same Rust and Python checks; the harnesses are the part CI cannot run.
-The result is written to .local/gate.json.
+The result in .local/gate.json records the final HEAD (commit) and worktree
+state (final_dirty). changed_during_run flags a difference in either value
+since the start. The legacy dirty flag also covers a changed checkout.
 """
 
 import argparse
@@ -53,6 +55,11 @@ def head():
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
 
 
+def worktree_state():
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True)
+    return head(), bool(status.stdout)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-parity", action="store_true", help="skip the vanilla harnesses")
@@ -64,7 +71,7 @@ def main():
     args = parser.parse_args()
     logs = ROOT / ".local" / "gate"
     logs.mkdir(parents=True, exist_ok=True)
-    commit, dirty = head(), bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip())
+    initial = worktree_state()
     results = []
     passed = True
     for name, command in steps(args):
@@ -74,7 +81,7 @@ def main():
         if name == "vanilla harnesses":
             # Stream the runner's own progress; it keeps per-harness logs.
             run_id = uuid.uuid4().hex
-            subprocess.run(command, cwd=ROOT, env=dict(os.environ, PARITY_RUN_ID=run_id))
+            runner = subprocess.run(command, cwd=ROOT, env=dict(os.environ, PARITY_RUN_ID=run_id))
             summary = ROOT / ".local/parity-runner/last-run.json"
             finished = json.loads(summary.read_text()) if summary.exists() else {}
             if finished.get("run") != run_id:
@@ -86,7 +93,11 @@ def main():
                 new = sorted(name for name in failing if name not in known and name.split("#")[0] not in known)  # shards
                 if failing:
                     print(f"Failing harnesses: {', '.join(sorted(failing))}; new: {', '.join(new) or 'none'}")
-                status = 1 if new else 0
+                # Status 1 can be explained by listed harness failures. Other exits are runner errors.
+                runner_error = runner.returncode not in (0, 1) or (runner.returncode == 1 and not failing)
+                if runner_error:
+                    print(f"tools/parity.py runner exited with status {runner.returncode}")
+                status = int(bool(new) or runner_error)
         else:
             with log.open("w") as stream:
                 status = subprocess.run(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT).returncode
@@ -100,7 +111,11 @@ def main():
                 print(f"Full log: {log}")
             break
         print(f"ok ({seconds}s)")
-    RESULT.write_text(json.dumps({"commit": commit, "dirty": dirty, "passed": passed, "quick": args.quick,
+    commit, final_dirty = worktree_state()
+    changed = (commit, final_dirty) != initial
+    # Older supervisors trust a clean result at HEAD even if some checks ran on a different commit.
+    RESULT.write_text(json.dumps({"commit": commit, "dirty": final_dirty or changed, "final_dirty": final_dirty,
+                                  "changed_during_run": changed, "passed": passed, "quick": args.quick,
                                   "parity": not (args.quick or args.no_parity), "steps": results,
                                   "finished": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
     print("Gate passed." if passed else "Gate failed.")

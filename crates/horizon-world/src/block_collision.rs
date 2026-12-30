@@ -87,8 +87,8 @@ impl<E: std::fmt::Display> std::fmt::Display for CollisionQueryError<E> {
 }
 impl<E: std::error::Error + 'static> std::error::Error for CollisionQueryError<E> {}
 
-pub struct BlockCollisionRegistry<'r> {
-    cached: Arc<CachedCollisionRegistry<'r>>,
+pub struct BlockCollisionRegistry {
+    cached: Arc<CachedCollisionRegistry>,
     dynamic: HashMap<BlockStateId, DynamicSupport>,
     contextual: HashMap<BlockStateId, ContextualRule>,
     /// Per state: 1 a shape reaching out of its cell, 2 a moving piston, 4 always empty, 8 a
@@ -96,15 +96,15 @@ pub struct BlockCollisionRegistry<'r> {
     scan_flags: Vec<u8>,
     /// Piston and piston-head states for moving-piston collision; None in
     /// registries without pistons.
-    pistons: Option<PistonBlockBindings<'r>>,
+    pistons: Option<PistonBlockBindings>,
 }
 enum ContextualRule {
     Scaffolding(ScaffoldingCollision),
     Liquid(LiquidCollision),
     PowderSnow,
 }
-impl<'r> BlockCollisionRegistry<'r> {
-    pub fn new(cached: Arc<CachedCollisionRegistry<'r>>) -> io::Result<Self> {
+impl BlockCollisionRegistry {
+    pub fn new(cached: Arc<CachedCollisionRegistry>) -> io::Result<Self> {
         let mut dynamic = HashMap::new();
         let mut contextual = HashMap::new();
         let mut scan_flags = Vec::with_capacity(cached.registry().len());
@@ -125,7 +125,9 @@ impl<'r> BlockCollisionRegistry<'r> {
                 );
             } else if let Some(rule) = LiquidCollision::from_state(state)? {
                 contextual.insert(id, ContextualRule::Liquid(rule));
-            } else if state.name == "minecraft:powder_snow" {
+            } else if cached.registry().template(&state.name) == "minecraft:powder_snow"
+                && cached.cached_shape(id)?.is_none()
+            {
                 contextual.insert(id, ContextualRule::PowderSnow);
             }
             let mut declared_collision = false;
@@ -161,8 +163,7 @@ impl<'r> BlockCollisionRegistry<'r> {
                     | (u8::from(full_cube) << 5),
             );
             if cached.cached_shape(id)?.is_none()
-                && let Some(rule) =
-                    DynamicSupport::from_state(cached.registry().state(id).unwrap())?
+                && let Some(rule) = DynamicSupport::of(cached.registry(), id)?
             {
                 dynamic.insert(id, rule);
             }
@@ -176,7 +177,7 @@ impl<'r> BlockCollisionRegistry<'r> {
             pistons,
         })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
+    pub fn registry(&self) -> &BlockRegistry {
         self.cached.registry()
     }
     /// Whether `state`'s block takes its shapes from its block entity
@@ -205,10 +206,10 @@ impl<'r> BlockCollisionRegistry<'r> {
             .map_err(CollisionQueryError::Context)
     }
     /// The piston states behind `PistonMovingBlockEntity.getCollisionShape`.
-    pub fn pistons(&self) -> Option<&PistonBlockBindings<'r>> {
+    pub fn pistons(&self) -> Option<&PistonBlockBindings> {
         self.pistons.as_ref()
     }
-    pub fn cached_shapes(&self) -> &CachedCollisionRegistry<'r> {
+    pub fn cached_shapes(&self) -> &CachedCollisionRegistry {
         &self.cached
     }
     /// Immutable cursor-filter metadata, prepared once for this registry.

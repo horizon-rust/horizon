@@ -72,6 +72,7 @@ MAX_DIFF_LINES = 120
 MAX_LISTED = 40
 ROOT_MARK = "<repository>"
 REMOVED = "tools/mod_api_removed_internals.txt"
+DECLARED = "crates/horizon-mod-api-gen/internals.txt"
 NOTE_UPDATES = "tools/mod_api_hook_notes_updates.txt"
 # Files the generator writes into the output folder that are not output: phase timings (and incremental-*/ or, from
 # older builds, interfaces-*/, its cache).
@@ -155,13 +156,24 @@ GUEST_HANDLER_PARAM = re.compile(r"std\s*::\s*sync\s*::\s*Arc\s*<\s*dyn\s+crate\
 # A plain handler trait registered in the vocab with handler!(dyn Trait, ..); generic forms
 # (ResourceHandler<ItemResource>) are followed by <, not matched here.
 HANDLER_REGISTRATION = re.compile(r"handler!\(\s*dyn\s+([A-Za-z_]\w*)\s*[,)]")
+# A provider-generic handler registered in the vocab, as the generator spaces it without spaces:
+# handler!(dyn ItemCapabilityProvider<dyn ItemStorage>, ..) is a new capability on an existing handler.
+PROVIDER_REGISTRATION = re.compile(
+    r"handler!\(\s*dyn\s+((?:Block|Item|Entity)CapabilityProvider)<\s*dyn\s+([A-Za-z_]\w*)"
+)
 
 
 def read_text(path, root_marks):
     """A file's text with each source folder's path replaced, so two worktrees' outputs compare."""
     text = path.read_bytes().decode("utf-8", errors="replace")
-    for mark in root_marks:
-        text = text.replace(str(mark), ROOT_MARK)
+    for mark in map(str, root_marks):
+        if "\\" in mark:
+            # A Windows path in a Rust string (`#[path = "C:\\horizon\\crates/..."]`) has its backslashes doubled.
+            # Only a drive's root ends in one itself, so the separator is left to the rest of the path.
+            root = re.escape(mark.rstrip("\\").replace("\\", "\\\\"))
+            text = re.sub(root + r'(\\\\[^"\n]*)',
+                          lambda found: ROOT_MARK + found[1].replace("\\\\", "/"), text)
+        text = text.replace(mark, ROOT_MARK)
     return text
 
 
@@ -486,7 +498,7 @@ def guest_wire_without_held_additions(guest, base):
         return None, set()
     arms = {arm[0].partition(" ")[0]: arm for arm in GUEST_ARM.finditer(guest, dispatch)}
     old_ids = {arm[0].partition(" ")[0] for arm in GUEST_ARM.finditer(base, max(0, base.find(GUEST_DISPATCH)))}
-    remove = []
+    edits = []
     for name in added:
         key, _, signature = name.removeprefix("held-").partition("#")
         owner, method = key.rsplit("::", 1)
@@ -494,7 +506,7 @@ def guest_wire_without_held_additions(guest, base):
             return None, set()
         number = held_export_id(key)
         arm = arms.pop(number, None)
-        if number in old_ids or not arm:
+        if not arm:
             return None, set()
         receiver = re.match(r"\d+ => \{ let receiver = crate::wire::guest::handler::<dyn (.+?)>"
                             r"\(input\.take\(\)\?\)\?; ", arm[0])
@@ -508,13 +520,25 @@ def guest_wire_without_held_additions(guest, base):
         start += len(header)
         end = guest.find("\n", start)
         # The final brace on this line closes the impl, not the last function.
-        match = re.compile(r"(?:\A|(?<=\}))fn " + re.escape(method) + r"\(.*?\}(?=fn \w+\(|\}\Z)").search(
-            guest[start:end])
+        method_re = re.compile(r"(?:\A|(?<=\}))fn " + re.escape(method) + r"\(.*?\}(?=fn \w+\(|\}\Z)")
+        match = method_re.search(guest[start:end])
         if not match or HOST_IMPORT.findall(match[0]) != [name] or "w.put(&self.0);" not in match[0]:
             return None, set()
-        remove.extend([(start + match.start(), start + match.end()), arm.span()])
-    for start, end in sorted(remove, reverse=True):
-        guest = guest[:start] + guest[end:]
+        if number in old_ids:
+            # Wiring an existing held unsupported stub keeps its exact signature and export arm.
+            base_start = base.find(header) + len(header)
+            base_end = base.find("\n", base_start)
+            base_match = method_re.search(base[base_start:base_end])
+            stub = f'{{ crate::wire::guest::unsupported("{key}") }}'
+            if (not base_match or not base_match[0].endswith(stub)
+                    or match[0].partition(" { ")[0] != base_match[0].partition(" { ")[0]):
+                return None, set()
+            edits.append((start + match.start(), start + match.end(), base_match[0]))
+        else:
+            edits.append((start + match.start(), start + match.end(), ""))
+            edits.append((arm.start(), arm.end(), ""))
+    for start, end, replacement in sorted(edits, reverse=True):
+        guest = guest[:start] + replacement + guest[end:]
     return guest, added
 
 
@@ -617,7 +641,18 @@ def registered_handler_traits(root):
     return set(HANDLER_REGISTRATION.findall(path.read_text(encoding="utf-8", errors="replace")))
 
 
-def guest_wire_without_handlers(guest, base, taken):
+def registered_provider_forms(root):
+    """Provider-generic handler forms the vocab registers with handler! under root, compacted."""
+    if root is None:
+        return set()
+    path = Path(root) / "crates/horizon-mod-vocab/src/wire/wire_handlers.rs"
+    if not path.is_file():
+        return set()
+    return {f"crate::{provider}<dyncrate::{trait}>"
+            for provider, trait in PROVIDER_REGISTRATION.findall(path.read_text(encoding="utf-8", errors="replace"))}
+
+
+def guest_wire_without_handlers(guest, base, taken, providers=()):
     """The head's guest wire with the handler traits it adds removed, and the names of those traits.
 
     A handler is a mod's object the game calls back (`Arc<dyn Trait>`, `handler!` in the vocab); a mod hands one over
@@ -630,7 +665,9 @@ def guest_wire_without_handlers(guest, base, taken):
     signature, not a position, so no other arm moves; the records an arm names go with it, and the caller compares the
     retained records by rank, as for an added call."""
     added = (set(GUEST_HANDLER_VIEW.findall(guest)) - set(GUEST_HANDLER_VIEW.findall(base))) & taken
-    if not added:
+    compact_guest, compact_base = guest.replace(" ", ""), base.replace(" ", "")
+    added_providers = {form for form in providers if form in compact_guest and form not in compact_base}
+    if not added and not added_providers:
         return guest, added
     guest = GUEST_HANDLER_VIEW.sub(lambda line: "" if line[1] in added else line[0], guest)
     guest = GUEST_HANDLER_LOAD.sub(lambda line: "" if line[1] in added else line[0], guest)
@@ -656,10 +693,11 @@ def guest_wire_without_handlers(guest, base, taken):
         # The provider-generic forms of an added trait, as the generator spaces them: a block's, an
         # item's, and an entity's, whose context follows the handler.
         compact = text.replace(" ", "")
-        return any(form.format(trait) in compact for trait in added
-                   for form in ("crate::BlockCapabilityProvider<dyncrate::{}>",
-                                "crate::ItemCapabilityProvider<dyncrate::{}>",
-                                "crate::EntityCapabilityProvider<dyncrate::{},"))
+        return any(form in compact for form in added_providers) or any(
+            form.format(trait) in compact for trait in added
+            for form in ("crate::BlockCapabilityProvider<dyncrate::{}>",
+                         "crate::ItemCapabilityProvider<dyncrate::{}>",
+                         "crate::EntityCapabilityProvider<dyncrate::{},"))
 
     arms = [arm for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0))
             if ((handler := GUEST_HANDLER_ARM.match(arm[0])) and handler[1] in added)
@@ -669,7 +707,7 @@ def guest_wire_without_handlers(guest, base, taken):
     guest = remove_added_held_impls(guest)
     guest = "".join(line for line in guest.splitlines(keepends=True)
                     if not names_added_provider(line))
-    return guest, added
+    return guest, added | added_providers
 
 
 def records_in_order(guest):
@@ -1019,7 +1057,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             roles = Path(head_root) / "crates/horizon-mod-vocab/src/wire/traits"
             existing = handlers_taken_by_calls(base, set(HOST_IMPORT.findall(base)))
             taken.update(name for name in existing if (roles / f"{name}.export").is_file())
-        head, handlers = guest_wire_without_handlers(head, base, taken)
+        head, handlers = guest_wire_without_handlers(head, base, taken, registered_provider_forms(head_root))
         head, base, calls = guest_wire_without_calls(head, base)
         if head is None:
             return nothing
@@ -1174,6 +1212,43 @@ def removed_internals(internals, listed, head_keys):
     return accepted, failing, stale
 
 
+MEMBER = re.compile(r"((\w+)::(?:\w+::)*)(\w+)(?:<.*>)?::(\w+)")
+IMPL_BLOCK = re.compile(r"^impl\b([^{;]*)\{\n(.*?)^\}", re.MULTILINE | re.DOTALL)
+
+
+def moved_methods(failing, root):
+    """The internals.txt lines that may keep `failing`'s methods: a module right below the type's has an `impl` with a
+    method of that name, takes its names from there and has no type of that name itself. The game crate's methods are
+    listed under their own module, so they have none."""
+    wanted = {}
+    # A type that is gone itself has no path left to list its methods under.
+    gone = {path.partition("<")[0] for path, kind, _ in failing if kind != "method"}
+    for path, kind, _ in failing:
+        match = MEMBER.fullmatch(path)
+        if (kind == "method" and match and match.group(2) != "horizon_client"
+                and match.group(1) + match.group(3) not in gone):
+            wanted.setdefault(match.group(2), []).append((match.group(1), match.group(3), match.group(4)))
+    lines = set()
+    for crate, methods in wanted.items():
+        source = Path(root) / "crates" / crate.replace("_", "-") / "src"
+        for file in source.rglob("*.rs"):
+            parts = file.relative_to(source).with_suffix("").parts
+            module = "::".join((crate, *(parts[:-1] if parts[-1] in ("lib", "mod") else parts))) + "::"
+            text = file.read_text(encoding="utf-8")
+            if not re.search(r"^use super::\*;", text, re.MULTILINE):
+                continue
+            for header, body in IMPL_BLOCK.findall(text):
+                for home, owner, name in methods:
+                    if (module.rpartition("::")[0].rpartition("::")[0] + "::" == home
+                            and not re.search(rf"\b(?:struct|enum|union|type) {owner}\b", text) and not re.search(r"\bfor\b", header)
+                            and re.search(rf"(?:^|[\s>:]){owner}\b", header)
+                            and re.search(rf"^    (?:\w+(?:\([^)]*\))? )*fn {name}\b", body, re.MULTILINE)):
+                        lines.add(module + owner)
+    if lines:
+        lines.difference_update((Path(root) / DECLARED).read_text(encoding="utf-8").splitlines())
+    return sorted(lines)
+
+
 def summary(files_added, files_removed, diffs, max_lines=MAX_DIFF_LINES, max_listed=MAX_LISTED, internals=None,
             accepted=(), stale=(), ambiguous=()):
     """The report as a list of lines. `internals` is internals_diff's result, or None when internals.json is the
@@ -1325,6 +1400,10 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
         if failing:
             print(f"An internal a native mod may declare is removed only when {REMOVED} lists its path "
                   "(`path  #issue`).")
+            moved = moved_methods(failing, head_root or ROOT)
+            if moved:
+                print(f"If the methods only moved to a file of their own, do not list them as removed: this may keep "
+                      f"them, in {DECLARED}\n  " + "\n  ".join(moved))
         if ambiguous:
             print("A path a native mod could declare without a kind now has several kinds (E_INTERNAL_AMBIGUOUS): "
                   "give the new member another name.")

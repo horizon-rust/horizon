@@ -148,13 +148,14 @@ fn tick_goals(game: &mut super::super::Game<'_>, index: usize) {
 /// The same tick with a player view lent, as a server's mob tick lends a
 /// guest's, and the identity captured beside it — what a goal resolves
 /// (arismoko/horizon#1077): the real guest's uuid and entity id, never a scan per read. A
-/// lent view with no identity is a fake player's: nothing resolves.
+/// lent view with no identity is a fake player's: nothing resolves. Answers the events the tick
+/// left for the game.
 fn tick_goals_as(
     game: &mut super::super::Game<'_>,
     index: usize,
     player: Option<horizon_client::mobs::PlayerView>,
     identity: Option<([i32; 4], u32)>,
-) {
+) -> Vec<mobs::MobEvent> {
     // The native-authoritative side, whose mob tick builds the goal host.
     game.options.dedicated = Some(Vec::new());
     let mut mobs = game.mobs.lift();
@@ -185,6 +186,7 @@ fn tick_goals_as(
     }
     game.mobs
         .restore(mobs, horizon_client::join_seq::RestoreOrder::SurvivorsFirst);
+    events
 }
 
 /// The events of one mob's goal, in order.
@@ -576,6 +578,7 @@ fn view_player(at: [f64; 3]) -> horizon_client::mobs::PlayerView {
         legs: None,
         feet: None,
         armor_cover: 0.0,
+        mob_visibility: Vec::new(),
         invisible: false,
         spectator: false,
         hidden: false,
@@ -668,6 +671,7 @@ fn a_screens_entity_registers_no_mod_goals() {
 #[test]
 #[ignore = "daily"]
 fn a_goal_jump_goes_through_the_jump_control_input() {
+    static GOAL_READ: Mutex<Option<bool>> = Mutex::new(None);
     struct Jumper;
     impl Goal for Jumper {
         fn flags(&self) -> GoalFlags {
@@ -681,6 +685,9 @@ fn a_goal_jump_goes_through_the_jump_control_input() {
         }
         fn start(&mut self, cx: &mut GoalContext<'_>) {
             cx.jump();
+        }
+        fn tick(&mut self, cx: &mut GoalContext<'_>) {
+            *GOAL_READ.lock().unwrap() = cx.mob().living().is_jumping(cx.host());
         }
     }
     struct Jumpers;
@@ -703,17 +710,18 @@ fn a_goal_jump_goes_through_the_jump_control_input() {
         zombie(game, 82, [3.5, 65.0, 3.5]);
         game.mobs[0].ai.goals.clear();
         mobs::part_goals::attach(&mut game.mobs[0]);
-        tick_goals(game, 0);
-        // The goal asked the jump control, not its output: the production
-        // `jump_control_tick` assigns the output from this wish.
-        assert!(game.mobs[0].ai.jump, "the goal set the control's input");
-        assert!(!game.mobs[0].ai.jumping, "not its output");
-        game.mobs[0].jump_control_tick();
-        assert!(
-            game.mobs[0].ai.jumping,
-            "the control jumps on the mob's next own tick"
-        );
-        assert!(!game.mobs[0].ai.jump, "the wish is consumed");
+        let living = game.living(game.entity(82).unwrap()).unwrap();
+        // Mob.serverAiStep ticks goals before JumpControl.tick. The request
+        // made on start sets the flag for one step on both host views.
+        for (queued, jumping) in [(true, false), (false, true), (false, false)] {
+            tick_goals(game, 0);
+            assert_eq!(game.mobs[0].ai.jump, queued);
+            assert_eq!(game.mobs[0].ai.jumping, jumping);
+            assert_eq!(GOAL_READ.lock().unwrap().take(), Some(jumping));
+            assert!(!living.set_is_jumping(game, !jumping));
+            assert_eq!(living.is_jumping(game), Some(jumping));
+            game.mobs[0].jump_control_tick();
+        }
     });
 }
 
@@ -824,6 +832,103 @@ fn set_target_refuses_what_the_write_handle_refuses() {
             Some(Who::Player),
             "a refused player target does not replace the stored one"
         );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_goal_picks_spots_with_the_mobs_random_and_navigation() {
+    use mod_api::RandomPos;
+    with_game(|game| {
+        let mut chunk = crate::chunk::Chunk::empty(0, 0);
+        chunk.lit = true;
+        game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        for x in 3..=13 {
+            for z in 3..=13 {
+                game.world.set(x, 64, z, stone).unwrap();
+            }
+        }
+        zombie(game, 73, [8.5, 65.0, 8.5]);
+        let mut mob = game.mobs.pop().unwrap();
+        let world = game.mob_world_base(&[]);
+        let mut backend = super::GoalCx {
+            m: &mut mob,
+            w: &world,
+            host: game,
+            blows: None,
+        };
+        let mut cx = GoalContext::new(&mut backend);
+        let east = [18.5, 65.0, 8.5];
+        let flight = |fly_height| RandomPos::AirTowards {
+            target: east,
+            fly_height,
+            max_radians: 0.0,
+        };
+        cx.random().set_seed(1);
+        assert_eq!(cx.random_pos(RandomPos::Land, -1, 0), None);
+        assert_eq!(cx.random_pos(RandomPos::Default, 2, i32::MAX), None);
+        assert_eq!(cx.random_pos(flight(i32::MAX), 0, 1), None);
+        let invalid_cone = RandomPos::DefaultTowards {
+            target: east,
+            max_radians: f64::INFINITY,
+        };
+        assert_eq!(cx.random_pos(invalid_cone, 3, 0), None);
+        // Squaring either horizontal component would overflow the bearing.
+        let far = [1e200, 65.0, 1e200];
+        for kind in [
+            RandomPos::DefaultTowards {
+                target: far,
+                max_radians: 0.0,
+            },
+            RandomPos::DefaultAway(far),
+            RandomPos::LandTowards(far),
+            RandomPos::LandAway(far),
+            RandomPos::AirTowards {
+                target: far,
+                fly_height: 2,
+                max_radians: 0.0,
+            },
+        ] {
+            assert_eq!(cx.random_pos(kind, 3, 0), None);
+        }
+        assert_eq!(
+            cx.random_pos(RandomPos::LandAway([f64::NAN; 3]), 3, 0),
+            None
+        );
+        // java.util.Random(1), after no draws.
+        assert_eq!(cx.random().next_int(), -1155869325);
+
+        // A uniformly lit floor gives every candidate the same score. For
+        // ten Java draws of (nextInt(7), nextInt(1), nextInt(7)), the first
+        // offset is (1, 0, -2) and the next nextInt() is -985540886.
+        for kind in [RandomPos::Default, RandomPos::Land] {
+            cx.random().set_seed(1);
+            assert_eq!(cx.random_pos(kind, 3, 0), Some([9.5, 65.0, 6.5]));
+            assert_eq!(cx.random().next_int(), -985540886);
+        }
+        for kind in [
+            RandomPos::LandTowards(east),
+            RandomPos::DefaultTowards {
+                target: east,
+                max_radians: 0.0,
+            },
+        ] {
+            cx.random().set_seed(1);
+            assert!(cx.random_pos(kind, 3, 0).unwrap()[0] > 8.5);
+        }
+        for kind in [RandomPos::DefaultAway(east), RandomPos::LandAway(east)] {
+            cx.random().set_seed(1);
+            assert!(cx.random_pos(kind, 3, 0).unwrap()[0] < 8.5);
+        }
+        // A valid search can still return no candidate above the build height.
+        assert_eq!(cx.random_pos(flight(1000), 0, 0), None);
+        assert_eq!(cx.random_pos(flight(2), 0, 0), Some([8.5, 67.0, 8.5]));
     });
 }
 
@@ -1206,6 +1311,102 @@ fn goal_delta_movement_reads_sets_adds_moves_and_refuses_non_finite() {
             game.mobs[0].position.y > 65.0,
             "mob rose above the floor after leap: {:?}",
             game.mobs[0].position
+        );
+    });
+}
+
+/// A mod goal deals its mob's own blow from inside the mob's tick, where the mob's handle is held
+/// out: a mob target loses the zombie's 3.0, the player the tick sees gets the same hit, and the
+/// mob itself, a target it may not attack and a stale handle are refused.
+#[test]
+#[ignore = "daily"]
+fn a_goal_strikes_with_the_ticking_mobs_own_blow() {
+    static TARGET: Mutex<Option<EntityRef>> = Mutex::new(None);
+    static ANSWERS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    struct Strike;
+    impl Goal for Strike {
+        fn flags(&self) -> GoalFlags {
+            GoalFlags::MOVE
+        }
+        fn name(&self) -> &'static str {
+            "Strike"
+        }
+        // Never starts: each tick asks afresh and strikes once.
+        fn can_use(&mut self, cx: &mut GoalContext<'_>) -> bool {
+            if let Some(target) = TARGET.lock().unwrap().take() {
+                let struck = cx.attack(LivingRef::new(target));
+                ANSWERS.lock().unwrap().push(struck);
+            }
+            false
+        }
+    }
+    struct Strikers;
+    #[mod_api::horizon_part]
+    impl EntityPart for Strikers {
+        fn register_goals(&self, goals: &mut GoalRegistrar<'_>) {
+            goals.add_goal(2, Strike);
+        }
+    }
+    struct StrikeMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for StrikeMod {
+        fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+            r.entity_part("minecraft:zombie", Strikers);
+        }
+    }
+    mod_platform::__private::install(vec![ModEntry::new("strikers", Box::new(StrikeMod))].into());
+    crate::game::api_values::install_parts(&[ModEntry::new("strikers", Box::new(StrikeMod))])
+        .unwrap();
+    with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        let mut chunk = crate::chunk::Chunk::empty(0, 0);
+        chunk.lit = true;
+        game.world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+        zombie(game, 95, [3.5, 65.0, 3.5]);
+        mob_of(game, 96, "minecraft:pig", [4.5, 65.0, 3.5]);
+        mob_of(game, 97, "minecraft:ghast", [12.5, 65.0, 12.5]);
+        for mob in game.mobs.iter_mut() {
+            mob.ai.goals.clear();
+            mob.ai.targets.clear();
+        }
+        mobs::part_goals::attach(&mut game.mobs[0]);
+        let health = |game: &super::super::Game<'_>, id| {
+            game.mobs.iter().find(|m| m.id == id).unwrap().health
+        };
+        let (pig, ghast) = (health(game, 96), health(game, 97));
+        let epoch = game.entity(96).unwrap().epoch();
+        let stale = EntityRef::new(mod_api::WorldEpoch::new(epoch.get() + 1), 96);
+        for (target, struck) in [
+            (stale, false),
+            (EntityRef::new(epoch, 95), false),
+            (EntityRef::new(epoch, 97), false),
+            (EntityRef::new(epoch, 96), true),
+        ] {
+            *TARGET.lock().unwrap() = Some(target);
+            // A selector asks for new goals every other tick.
+            for _ in 0..2 {
+                game.world.game_time += 1;
+                game.tick_mobs().unwrap();
+            }
+            assert_eq!(ANSWERS.lock().unwrap().pop(), Some(struck), "{target:?}");
+            let want = if struck { pig - 3.0 } else { pig };
+            assert_eq!(health(game, 96), want, "after {target:?}");
+        }
+        assert_eq!(health(game, 97), ghast);
+        let struck = game.living(game.entity(96).unwrap()).unwrap();
+        assert_eq!(
+            struck.last_attacker(game).map(|attacker| attacker.id()),
+            Some(95)
+        );
+        *TARGET.lock().unwrap() = Some(EntityRef::new(epoch, 5000));
+        let view = view_player([4.5, 65.0, 3.5]);
+        let events = tick_goals_as(game, 0, Some(view), Some(([1, 2, 3, 4], 5000)));
+        assert_eq!(ANSWERS.lock().unwrap().pop(), Some(true));
+        assert!(
+            events
+                .iter()
+                .any(|event| format!("{event:?}").contains("AttackPlayer(3.0")),
+            "{events:?}"
         );
     });
 }

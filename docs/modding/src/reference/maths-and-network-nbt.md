@@ -36,7 +36,7 @@ returning machine/vendor/OS identification:
 - `LibmRounding`: platform libm for all seven.
 - `CorrectlyRounded`: only `sin`, `cos` and `log` use the correctly rounded path;
   `tan`, `exp`, `log10` and `pow` still use platform libm. This is the
-  selection on Windows other than AArch64.
+  selection on Windows and macOS other than AArch64.
 - `Aarch64Fma`: fdlibm with fused multiply-adds for `sin` and `cos`, fdlibm for
   `log` and `log10`, and the Rust `libm` crate for `tan`, `exp` and `pow`.
   Those last three are not advertised as StrictMath. This branch wins on all
@@ -50,6 +50,28 @@ correctly rounded or FMA operations it needs, or explicitly report that it canno
 reproduce the profile. The read does not extend `strict_math`'s supported operations
 or promise universal HotSpot equality. Native reads allocate nothing; wasm uses the
 ordinary generated four-byte enum response and import machinery.
+
+## SNBT text
+
+Use `mod_api::parse_snbt` and `mod_api::to_snbt` to read and write a tag without a host.
+For example, a mod can read a config value before it has a world.
+
+```rust
+use mod_api::{Tag, parse_snbt, to_snbt};
+
+let data = parse_snbt("{weight:3s,slots:[I;0,2]}").unwrap();
+assert_eq!(data.get("weight"), Some(&Tag::Short(3)));
+assert_eq!(to_snbt(&data), "{slots:[I;0,2],weight:3s}");
+```
+
+The reader accepts one value with surrounding whitespace. A scalar, a list or a
+typed array can be the root too. On failure, `error.cursor()` gives the byte
+offset in the original UTF-8 input. `error.key()` and `error.args()` give the
+translation key and its arguments. Lists, compounds and built-in calls share a
+limit of 512 nested levels.
+
+The writer uses the game's compact `Tag.toString` format. Use network NBT when
+you need to preserve values such as NaN payloads that SNBT cannot express.
 
 ## Network NBT
 

@@ -1,8 +1,10 @@
 //! Horizon's optional extras (minimap, lighting, inventory tools): their
 //! settings, kept in `horizon-extras.txt` next to `options.txt` so that file
-//! stays exactly vanilla's, and the logic behind them. Every extra is off by
-//! default; see `docs/extras.md`. Horizon's own switches outside the Extras page
-//! (No AI, Agent Control) are kept here too.
+//! stays exactly vanilla's, and the logic behind them.
+//! Message indicators, pack splash overrides, smooth zoom, zoom sensitivity
+//! adjustment, LOD zoom detail, keystroke click counts and splitscreen names
+//! default on. See `docs/extras.md` for their parent features and other defaults.
+//! Horizon's own switches outside the Extras page (No AI, Agent Control) live here too.
 use horizon_optifine::better_grass::Mode as BetterGrassMode;
 use std::{collections::VecDeque, fs, path::Path};
 
@@ -17,6 +19,7 @@ const EMOTE_KEY: &str = "emoteKey";
 const FULLBRIGHT_KEY: &str = "fullbrightKey";
 const BETTER_GRASS_KEY: &str = "betterGrass";
 const OLD_EMOTE_LINE: &str = "key_key.emote";
+const OLD_BETTER_GRASS_LINE: &str = "horizonBetterGrass";
 
 /// The minimap's sizes in GUI pixels, and its zooms in blocks per pixel.
 pub const MINIMAP_SIZES: [(u8, &str); 3] = [(64, "Small"), (96, "Medium"), (128, "Large")];
@@ -145,10 +148,9 @@ pub struct Extras {
     pub spyglass_polar_look: bool,
     /// Far terrain a zoom magnifies is planned finer, so a spyglass does not
     /// show the coarse cells it was given for an unzoomed screen
-    /// (`lod::Aim`). Costs far tiles while the zoom is held and gives them
+    /// (`lod::ZoomAim`). Costs far tiles while the zoom is held and gives them
     /// back after, and does nothing at all unless far terrain is on
-    /// (`lodDistance`) and the view is actually zoomed. Off by default until
-    /// a measurement shows the extra tiles land while the zoom is still held.
+    /// (`lodDistance`) and the view is actually zoomed. On by default.
     pub lod_zoom_detail: bool,
     /// The FPS counter and keystrokes extras are official mods now: their
     /// old settings stay here, kept as they were.
@@ -225,6 +227,9 @@ pub struct Extras {
     /// cursor and/or weathers with rust (`titleBannerMode`). Off by default: vanilla's title
     /// banner stays static clean stone.
     pub title_banner_mode: TitleBannerMode,
+    /// Animate the resource and shader reload overlay (`reloadAnimation`).
+    /// Off by default, keeping vanilla's calm static fade.
+    pub reload_animation: bool,
     /// The built-in music tracks the Music page turned off (sound ids): they
     /// leave every pool they play in (`musicOff`, empty by default: vanilla's
     /// random selection).
@@ -259,7 +264,7 @@ impl Default for Extras {
             zoom_smooth: true,
             zoom_sensitivity: true,
             spyglass_polar_look: false,
-            lod_zoom_detail: false,
+            lod_zoom_detail: true,
             fps: false,
             fps_corner: Corner::TopLeft,
             fps_lows: false,
@@ -292,6 +297,7 @@ impl Default for Extras {
             splitscreen_names: true,
             wheel_cycles_settings: false,
             title_banner_mode: TitleBannerMode::Off,
+            reload_animation: false,
             music_off: Vec::new(),
             music_page: false,
             three_d_skin_layers: false,
@@ -469,6 +475,7 @@ impl Extras {
                         e.title_banner_mode = mode;
                     }
                 }
+                "reloadAnimation" => e.reload_animation = flag(e.reload_animation),
                 "titleBannerParallax" => {
                     e.title_banner_mode = if flag(e.title_banner_mode.tilt()) {
                         TitleBannerMode::Tilt
@@ -494,6 +501,7 @@ impl Extras {
                 }
             }
         }
+        e.pvp.switched_off(text);
         e
     }
     pub fn serialize(&self) -> String {
@@ -555,6 +563,10 @@ impl Extras {
             bool_text(self.macos_shift_hotbar_scroll_fix),
             self.title_banner_mode.key(),
         );
+        text.push_str(&format!(
+            "reloadAnimation:{}\n",
+            bool_text(self.reload_animation)
+        ));
         text.push_str(&format!("{EMOTE_KEY}:{}\n", self.emote_key));
         text.push_str(&format!("{FULLBRIGHT_KEY}:{}\n", self.fullbright_key));
         text.push_str(&format!("shaderPackKey:{}\n", self.shader_pack_key));
@@ -590,7 +602,7 @@ impl Extras {
             self.emote_key = value.to_owned();
         }
         if line(own, BETTER_GRASS_KEY).is_none()
-            && let Some(value) = line(options_txt, "horizonBetterGrass")
+            && let Some(value) = line(options_txt, OLD_BETTER_GRASS_LINE)
         {
             let value = value.trim();
             let value = value
@@ -604,6 +616,12 @@ impl Extras {
                 _ => BetterGrassMode::Auto,
             };
         }
+    }
+    /// Whether `options.txt` has a line [`Self::read_old_options`] reads: saving the options drops it.
+    pub fn in_old_options(options_txt: &str) -> bool {
+        const OLD: [&str; 3] = [SKIN_LAYERS_KEY, OLD_EMOTE_LINE, OLD_BETTER_GRASS_LINE];
+        let mut lines = options_txt.lines().filter_map(|l| l.split_once(':'));
+        lines.any(|(key, _)| OLD.contains(&key.trim()))
     }
     /// Binds an extra key `name` (`SHADER_PACK_KEY`, `HUD_EDITOR_KEY`); false for
     /// another name (a vanilla mapping).
@@ -625,7 +643,7 @@ impl Extras {
         if *self == Self::default() && stores_default && !path.exists() {
             return Ok(());
         }
-        fs::write(path, text)
+        horizon_core::settings_file::write(&path, &text)
     }
 }
 
@@ -741,6 +759,8 @@ pub enum Item {
     /// A spyglass look keeps its sideways screen speed near the poles
     /// (`spyglass_polar_look::yaw_scale`).
     SpyglassPolarLook,
+    /// Plans finer far-terrain (LOD) tiles inside an active zoom cone.
+    LodZoomDetail,
     Fullbright,
     DynamicLights,
     HideBlockParticles,
@@ -765,17 +785,24 @@ pub enum Item {
     PackBrowser,
     /// Idle behaviour for the 3D title banner (`Off`, `Tilt`, `Rust`, `Both`).
     TitleBannerMode,
+    /// Animate the resource and shader reload overlay (`reloadAnimation`).
+    ReloadAnimation,
     /// On the PvP & HUD page (`pvp::rows`).
     Pvp(crate::pvp::Opt),
 }
 /// The Extras page: headers (language keys) and items.
 pub fn rows() -> Vec<Result<Item, &'static str>> {
-    use Item::*;
     // Fullbright, Dynamic lights and Hide block-break particles change the picture: they
     // are on the graphics screen's Quality page (`graphics_ui::rows`), not here. The Cosmetics
     // group comes last, from the cosmetics' own section (`pages::Place::Extras`) while they are
     // offered.
-    vec![
+    rows_for(crate::pack_browser::available())
+}
+
+/// [`rows`] parameterized by whether a pack browser provider is registered.
+pub(crate) fn rows_for(pack_browser_available: bool) -> Vec<Result<Item, &'static str>> {
+    use Item::*;
+    let mut out = vec![
         Err("horizon.extras.header.look"),
         Ok(SpyglassPolarLook),
         // The own name tag's row (horizon-name-tag, a section: `horizon_hooks::pages`).
@@ -794,15 +821,20 @@ pub fn rows() -> Vec<Result<Item, &'static str>> {
         Ok(MusicPage),
         Err("horizon.extras.header.menus"),
         Ok(WheelCyclesSettings),
-        Ok(PackBrowser),
-        Ok(TitleBannerMode),
-    ]
+    ];
+    if pack_browser_available {
+        out.push(Ok(PackBrowser));
+    }
+    out.push(Ok(TitleBannerMode));
+    out.push(Ok(ReloadAnimation));
+    out
 }
 impl Item {
     /// The language key of the caption (`horizon.*`, assets/horizon/lang).
     pub fn caption_key(self) -> &'static str {
         match self {
             Item::SpyglassPolarLook => "horizon.extras.spyglass_polar_look",
+            Item::LodZoomDetail => "horizon.extras.lod_zoom_detail",
             Item::Fullbright => "horizon.extras.fullbright",
             Item::DynamicLights => "horizon.extras.dynamic_lights",
             Item::HideBlockParticles => "horizon.extras.hide_block_particles",
@@ -819,6 +851,7 @@ impl Item {
             Item::WheelCyclesSettings => "horizon.extras.wheel_cycles_settings",
             Item::PackBrowser => "horizon.extras.pack_browser",
             Item::TitleBannerMode => "horizon.extras.title_banner_mode",
+            Item::ReloadAnimation => "horizon.extras.reload_animation",
             Item::Pvp(o) => o.caption_key(),
         }
     }
@@ -826,6 +859,7 @@ impl Item {
     pub fn description_key(self) -> &'static str {
         match self {
             Item::SpyglassPolarLook => "horizon.extras.spyglass_polar_look.tooltip",
+            Item::LodZoomDetail => "horizon.extras.lod_zoom_detail.tooltip",
             Item::Fullbright => "horizon.extras.fullbright.tooltip",
             Item::DynamicLights => "horizon.extras.dynamic_lights.tooltip",
             Item::HideBlockParticles => "horizon.extras.hide_block_particles.tooltip",
@@ -842,6 +876,7 @@ impl Item {
             Item::WheelCyclesSettings => "horizon.extras.wheel_cycles_list_settings.tooltip",
             Item::PackBrowser => "horizon.extras.pack_browser.tooltip",
             Item::TitleBannerMode => "horizon.extras.title_banner_mode.tooltip",
+            Item::ReloadAnimation => "horizon.extras.reload_animation.tooltip",
             Item::Pvp(o) => o.description_key(),
         }
     }
@@ -858,6 +893,7 @@ impl Item {
     pub fn caption(self) -> &'static str {
         match self {
             Item::SpyglassPolarLook => "Spyglass look at the poles",
+            Item::LodZoomDetail => "LOD zoom detail",
             Item::Fullbright => "Fullbright",
             Item::DynamicLights => "Dynamic lights",
             Item::HideBlockParticles => "Hide block-break particles",
@@ -874,29 +910,26 @@ impl Item {
             Item::WheelCyclesSettings => "Scroll wheel changes settings",
             Item::PackBrowser => "Resource pack browser",
             Item::TitleBannerMode => "3D title banner",
+            Item::ReloadAnimation => "Reload animation",
             Item::Pvp(o) => o.caption(),
         }
     }
     /// The switch this setting belongs to: it does nothing while that is off.
     pub fn parent(self) -> Option<Item> {
         use Item::*;
-        Some(match self {
-            UiSoundReserve => return None,
-            ChatIndicator => ChatAnimation,
-            Pvp(o) => return o.parent().map(Pvp),
-            Fullbright | DynamicLights | HideBlockParticles | ShaderPackKey | AutoReconnect
-            | NoAi | AgentControl | ReproKeys | Splitscreen | ChatAnimation
-            | WheelCyclesSettings | MusicPage | PackBrowser | TitleBannerMode
-            | SpyglassPolarLook => {
-                return None;
-            }
-        })
+        match self {
+            Pvp(o) => o.parent().map(Pvp),
+            _ => None,
+        }
     }
     /// The English description: the fallback of [`Item::description_text`].
     pub fn description(self) -> &'static str {
         match self {
             Item::SpyglassPolarLook => {
                 "Looking up or down with a spyglass, the horizontal look gets slower as cos(pitch): this speeds it up by 1/cos(pitch), up to 8× (from 82.8°), so the picture moves sideways about as far as at the horizon. The turn also rolls the picture faster at those angles. Off, the look is vanilla's."
+            }
+            Item::LodZoomDetail => {
+                "Refines distant terrain tiles inside a spyglass or zoom view while zoomed. Uses extra far-terrain tiles while zooming and releases them afterward."
             }
             Item::Fullbright => "Show blocks and entities at full light, even in dark areas.",
             Item::DynamicLights => {
@@ -943,6 +976,9 @@ impl Item {
             Item::TitleBannerMode => {
                 "Leave the title screen idle for a minute and see how a Rust Edition does things. Off, the banner stays static."
             }
+            Item::ReloadAnimation => {
+                "Animate the resource and shader reload screen instead of a static fade. Off keeps vanilla's calm fade."
+            }
         }
     }
     /// The frame-time cost the main switch of an extra shows.
@@ -953,6 +989,7 @@ impl Item {
             Item::UiSoundReserve => Some(Cost::None),
             Item::MusicPage => Some(Cost::None),
             Item::DynamicLights => Some(Cost::Low),
+            Item::LodZoomDetail => Some(Cost::Low),
             Item::ChatAnimation => Some(Cost::None),
             Item::HideBlockParticles
             | Item::AutoReconnect
@@ -960,7 +997,8 @@ impl Item {
             | Item::WheelCyclesSettings
             | Item::SpyglassPolarLook
             | Item::PackBrowser
-            | Item::TitleBannerMode => Some(Cost::None),
+            | Item::TitleBannerMode
+            | Item::ReloadAnimation => Some(Cost::None),
             _ => None,
         }
     }
@@ -968,6 +1006,7 @@ impl Item {
     pub fn switch(self, e: &Extras) -> Option<bool> {
         Some(match self {
             Item::SpyglassPolarLook => e.spyglass_polar_look,
+            Item::LodZoomDetail => e.lod_zoom_detail,
             Item::Fullbright => e.fullbright,
             Item::DynamicLights => e.dynamic_lights,
             Item::HideBlockParticles => e.hide_block_particles,
@@ -982,6 +1021,7 @@ impl Item {
             Item::Splitscreen => e.splitscreen,
             Item::WheelCyclesSettings => e.wheel_cycles_settings,
             Item::PackBrowser => e.pack_browser,
+            Item::ReloadAnimation => e.reload_animation,
             Item::Pvp(o) => return o.switch(&e.pvp),
             Item::ShaderPackKey | Item::TitleBannerMode => return None,
         })
@@ -1003,6 +1043,7 @@ impl Item {
     pub fn cycle(self, e: &mut Extras, back: bool) {
         match self {
             Item::SpyglassPolarLook => e.spyglass_polar_look = !e.spyglass_polar_look,
+            Item::LodZoomDetail => e.lod_zoom_detail = !e.lod_zoom_detail,
             Item::Fullbright => e.fullbright = !e.fullbright,
             Item::DynamicLights => e.dynamic_lights = !e.dynamic_lights,
             Item::HideBlockParticles => e.hide_block_particles = !e.hide_block_particles,
@@ -1018,6 +1059,7 @@ impl Item {
             Item::WheelCyclesSettings => e.wheel_cycles_settings = !e.wheel_cycles_settings,
             Item::PackBrowser => e.pack_browser = !e.pack_browser,
             Item::TitleBannerMode => e.title_banner_mode = e.title_banner_mode.step(back),
+            Item::ReloadAnimation => e.reload_animation = !e.reload_animation,
             Item::Pvp(o) => o.cycle(&mut e.pvp, back),
             Item::ShaderPackKey => {}
         }
@@ -1038,6 +1080,22 @@ mod tests {
 
     /// An official mod gets its own extra's written keys, as the extra read them; any other
     /// mod, and a key the file lacks, gets nothing.
+    #[test]
+    fn lod_zoom_detail_defaults_on_and_toggles() {
+        let mut e = Extras::default();
+        assert!(e.lod_zoom_detail);
+        assert_eq!(Item::LodZoomDetail.switch(&e), Some(true));
+        Item::LodZoomDetail.cycle(&mut e, false);
+        assert!(!e.lod_zoom_detail);
+        assert_eq!(Item::LodZoomDetail.switch(&e), Some(false));
+        Item::LodZoomDetail.cycle(&mut e, false);
+        assert!(e.lod_zoom_detail);
+        assert!(!Extras::parse("lodZoomDetail:false\n").lod_zoom_detail);
+        assert!(Extras::parse("lodZoomDetail:true\n").lod_zoom_detail);
+        assert!(Extras::parse("").lod_zoom_detail);
+        assert!(e.serialize().contains("lodZoomDetail:true\n"));
+    }
+
     #[test]
     fn moved_settings_are_the_calling_mods_written_keys() {
         let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -1170,6 +1228,17 @@ mod tests {
         );
         Item::TitleBannerMode.cycle(&mut e, true);
         assert_eq!(e.title_banner_mode, TitleBannerMode::Rust);
+        assert!(!d.reload_animation);
+        assert_eq!(Item::ReloadAnimation.switch(&e), Some(false));
+        Item::ReloadAnimation.cycle(&mut e, false);
+        assert!(e.reload_animation);
+        assert_eq!(Item::ReloadAnimation.switch(&e), Some(true));
+        let serialized = e.serialize();
+        assert!(serialized.contains("reloadAnimation:true\n"));
+        assert!(Extras::parse(&serialized).reload_animation);
+        assert!(Extras::parse("reloadAnimation:true\n").reload_animation);
+        Item::ReloadAnimation.cycle(&mut e, true);
+        assert!(!e.reload_animation);
         e.macos_shift_hotbar_scroll_fix = true;
         assert_eq!(Extras::parse(&e.serialize()), e);
     }
@@ -1384,7 +1453,6 @@ mod tests {
             lateral_px: f64,
             vertical_px: f64,
             roll_deg: f64,
-            forwards: [f32; 3],
         }
 
         let look = |pitch: f32, on: bool| LookOptions {
@@ -1430,39 +1498,15 @@ mod tests {
                 lateral_px: lateral.tan() / (tan_half * aspect) * (W / 2.0),
                 vertical_px: vertical.tan() / tan_half * (H / 2.0),
                 roll_deg: roll.to_degrees(),
-                forwards: forward_1,
             }
         };
 
         let pitches = [0.0f32, 45.0, 60.0, 80.0, 82.82, 89.0, 89.9, 90.0];
-        let mut table = String::from(
-            "pitch | factor | yaw_deg base | yaw_deg on | lateral_px base | lateral_px on | roll_deg base | roll_deg on\n",
-        );
-        let mut forwards_table = String::from("pitch | forwards base | forwards on\n");
         let mut sideways = Vec::new();
         for pitch in pitches {
             let off = measure(pitch, look(pitch, false), (100.0, 0.0));
             let on = measure(pitch, look(pitch, true), (100.0, 0.0));
             let factor = yaw_scale(pitch, true);
-            table += &format!(
-                "{pitch} | {factor} | {:.4} | {:.4} | {:.2} | {:.2} | {:.4} | {:.4}\n",
-                off.rotation.y_rot,
-                on.rotation.y_rot,
-                off.lateral_px,
-                on.lateral_px,
-                off.roll_deg,
-                on.roll_deg,
-            );
-            forwards_table += &format!(
-                "{pitch} | {:.4},{:.4},{:.4} | {:.4},{:.4},{:.4}\n",
-                off.forwards[0],
-                off.forwards[1],
-                off.forwards[2],
-                on.forwards[0],
-                on.forwards[1],
-                on.forwards[2],
-            );
-
             // Off, a look built as it was before this option existed - the scale at vanilla's
             // 1.0 - turns exactly the same way, bit for bit.
             let legacy = measure(
@@ -1506,7 +1550,7 @@ mod tests {
                 sideways.push((pitch, factor, on.lateral_px));
             }
             if pitch >= 89.9 {
-                assert!(!on.lateral_px.is_nan() && on.lateral_px.is_finite());
+                assert!(on.lateral_px.is_finite());
                 assert_eq!(factor, MAX, "pitch {pitch}");
             }
         }
@@ -1527,6 +1571,11 @@ mod tests {
                 "pitch {pitch}: {px} px sideways against {horizon} at the horizon"
             );
         }
-        println!("{table}{forwards_table}");
+    }
+
+    #[test]
+    fn pack_browser_row_follows_provider_availability() {
+        assert!(!rows_for(false).contains(&Ok(Item::PackBrowser)));
+        assert!(rows_for(true).contains(&Ok(Item::PackBrowser)));
     }
 }

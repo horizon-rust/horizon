@@ -41,7 +41,15 @@ impl Launcher {
             Some(a) => (
                 Some(a.uuid.clone()),
                 a.name.clone(),
-                (Tone::Live, tr("Microsoft account · online servers too")),
+                match self.auth_status.get(&a.uuid) {
+                    Some(status)
+                        if cfg!(target_os = "macos")
+                            && status.state == account::session::State::SignInRequired =>
+                    {
+                        (Tone::Off, tr(status.label()))
+                    }
+                    _ => (Tone::Live, tr("Microsoft account · online servers too")),
+                },
             ),
             None => (
                 None,
@@ -122,9 +130,10 @@ impl Launcher {
         } else {
             detail.into_any_element()
         };
-        // Adding an account is the mockup's white button; signing one in again, the code and
-        // the waiting keep their own buttons.
-        let button: Option<AnyElement> = if configured && idle && self.sign_in_target.is_none() {
+        // Adding an account is the mockup's white button; signing one in again, the code,
+        // the waiting and a needed restart keep their own buttons.
+        let adds = idle && self.sign_in_target.is_none() && !self.sign_in_needs_restart();
+        let button: Option<AnyElement> = if configured && adds {
             Some(
                 keyboard(
                     div()

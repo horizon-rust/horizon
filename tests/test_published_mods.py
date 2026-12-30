@@ -104,6 +104,23 @@ class PublishedModsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("1 published native mods checked, 0 broken by this change.", out)
 
+    def test_new_mod_error_without_a_primary_span_is_reported(self):
+        self.publish("stale")
+        self.publish("hurt")
+        stale = self.error("stale", "old break")
+        hurt = json.loads(self.error("hurt", "unwinding panics are not supported without std"))
+        hurt["message"]["spans"] = []
+
+        def check(workspace, target):
+            output = stale + json.dumps(hurt) + "\n" if workspace.name == "head" else stale
+            return 101, output, ""
+
+        code, out = self.run_main(check)
+        self.assertEqual(code, 1)
+        self.assertIn("hurt compiled before this change and doesn't now:\n"
+                      "    unwinding panics are not supported without std\n", out)
+        self.assertIn("Broken before this change already: stale\n", out)
+
     def test_mods_that_compile_pass_without_the_base(self):
         self.publish("fine")
         asked = []
@@ -144,7 +161,131 @@ class PublishedModsTests(unittest.TestCase):
         mod = {"id": "fine", "url": "https://example.invalid/mod", "sha256": "0" * 64}
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"other")), \
                 self.assertRaisesRegex(SystemExit, "not the file"):
-            published_mods.download(mod, self.packages)
+            published_mods.download(mod, self.packages, limit=100)
+
+    def test_a_download_reads_no_further_than_the_limit(self):
+        class Body(io.BytesIO):
+            asked = []
+
+            def read(self, size=-1):
+                self.asked.append(size)
+                return super().read(size)
+
+        for length, kept in ((8, True), (9, False), (1000, False)):
+            with self.subTest(length=length), mock.patch.object(Body, "asked", []):
+                data = b"x" * length
+                mod = {"id": "big", "url": "https://example.invalid/mod", "sha256": hashlib.sha256(data).hexdigest()}
+                with mock.patch("urllib.request.urlopen", return_value=Body(data)), \
+                        contextlib.redirect_stderr(io.StringIO()) as said:
+                    path = published_mods.download(mod, self.packages, limit=8)
+                self.assertEqual(path, self.packages / f"{mod['sha256']}.hmod" if kept else None)
+                self.assertEqual(said.getvalue(), "" if kept else "big: https://example.invalid/mod is over 8 bytes\n")
+                self.assertEqual(Body.asked, [9])
+
+    def test_a_cached_package_over_the_limit_is_not_read(self):
+        data = b"x" * 9
+        mod = {"id": "big", "url": "https://example.invalid/mod", "sha256": hashlib.sha256(data).hexdigest()}
+        (self.packages / f"{mod['sha256']}.hmod").write_bytes(data)
+        self.assertIsNotNone(published_mods.download(mod, self.packages, limit=9))
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read")), \
+                mock.patch("urllib.request.urlopen", side_effect=OSError):
+            self.assertIsNone(published_mods.download(mod, self.packages, limit=8))
+
+    def test_the_run_itself_has_the_download_limit(self):
+        self.publish("big")
+        package = self.packages / f"{self.mods[0]['sha256']}.hmod"
+        published = package.read_bytes()
+        package.unlink()
+        with mock.patch.object(published_mods, "MAX_BYTES", len(published) - 1), \
+                mock.patch("urllib.request.urlopen", side_effect=lambda *_, **__: io.BytesIO(published)), \
+                contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaisesRegex(SystemExit, "big"):
+            self.run_main(lambda *_: self.fail("compiled"), "--download-only")
+        self.assertIn(f"is over {len(published) - 1} bytes", said.getvalue())
+        self.assertFalse(package.exists())
+
+    def test_a_package_that_unpacks_to_too_much_is_refused_before_a_file_is_written(self):
+        package = self.work / "bomb.hmod"
+        with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("src/lib.rs", b"0" * 1000)
+            archive.writestr("src/more.rs", b"0" * 1000)
+        into = self.work / "unpacked"
+        for limit, value in (("MAX_BYTES", 1999), ("MAX_FILES", 1)):
+            with self.subTest(limit), mock.patch.object(published_mods, limit, value), \
+                    self.assertRaisesRegex(SystemExit, "bomb.hmod: over"):
+                published_mods.unpack(package, into)
+            self.assertFalse(into.exists())
+        with mock.patch.multiple(published_mods, MAX_BYTES=2000, MAX_FILES=2):
+            published_mods.unpack(package, into)
+        self.assertEqual(sorted(path.name for path in (into / "src").iterdir()), ["lib.rs", "more.rs"])
+
+    def test_prepared_manifest_keeps_the_tables_around_a_standalone_workspace(self):
+        manifest = self.work / "Cargo.toml"
+        manifest.write_text(
+            '[package]\nname = "standalone"\nversion = "1.0.0"\n'
+            '[dependencies]\n'
+            '[workspace] # This mod originally shipped as its own workspace.\n'
+            'exclude = [\n    "notes",\n]\n'
+            '[workspace.metadata]\nsource = "published"\n'
+            '[features]\ndefault = []\n',
+            encoding="utf-8",
+        )
+
+        published_mods.prepare(manifest, self.work, [])
+
+        prepared = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        self.assertNotIn("workspace", prepared)
+        self.assertEqual(prepared["dependencies"], {})
+        self.assertEqual(prepared["features"], {"default": []})
+
+    def test_a_manifest_is_prepared_however_its_tables_are_spelled(self):
+        library = self.work / "library/Cargo.toml"
+        library.parent.mkdir()
+        library.write_text('[package]\nname = "mod-library"\n')
+        manifest = self.work / "user/Cargo.toml"
+        manifest.parent.mkdir()
+        package = '[package]\nname = "user"\n'
+        crates = Path("/tree/crates")
+        api = {"horizon-mod-api": {"path": f"{crates}/horizon-mod-api"}}
+        path = '{ path = "../sdk/crates/horizon-mod-api" }'
+        needed = {"library": {"path": "../library", "package": "mod-library"}}
+        for name, text, dependencies in (
+            ("inline workspace", f"workspace = {{ members = [] }}\n{package}", {}),
+            ("dotted workspace", f'workspace.members = [\n    "a",\n]\nworkspace.resolver = "3"\n{package}', {}),
+            ("quoted workspace", f'{package}["workspace"]\n', {}),
+            ("sub-table", f'{package}[dependencies.horizon-mod-api]\npath = "../sdk/crates/horizon-mod-api"\n', api),
+            ("spaced header", f"{package}[ dependencies ]\nhorizon-mod-api = {path}\n", api),
+            ("inline table", f"dependencies = {{ horizon-mod-api = {path} }}\n{package}", api),
+            ("dotted keys", f"dependencies.horizon-mod-api = {path}\n{package}", api),
+            ("no dependencies", package, {}),
+        ):
+            with self.subTest(name):
+                manifest.write_text(text)
+                published_mods.prepare(manifest, crates, ["library"])
+                self.assertEqual(tomllib.loads(manifest.read_text(encoding="utf-8")),
+                                 {"package": {"name": "user"}, "dependencies": dependencies | needed})
+
+    def test_a_prepared_manifest_keeps_every_value(self):
+        manifest = self.work / "Cargo.toml"
+        text = r'''
+[package]
+name = "values"
+description = """
+Two lines, a "quote", a \\ and
+[workspace]
+é \U0001F600 \u007F"""
+[package.metadata]
+"a key.with dots" = [1, -2.5, true, false, inf]
+"" = [2026-12-27, 2026-12-27T10:00:00Z, 10:00:00, [], {}]
+[[bin]]
+name = "one"
+[[bin]]
+name = "two"
+[target.'cfg(unix)'.dependencies]
+serde = { version = "1", features = ["derive"] }
+'''
+        manifest.write_text(text, encoding="utf-8")
+        published_mods.prepare(manifest, self.work, [])
+        self.assertEqual(tomllib.loads(manifest.read_text(encoding="utf-8")), tomllib.loads(text))
 
     def test_the_download_step_replaces_a_changed_cached_package_and_compiles_nothing(self):
         self.publish("fine")

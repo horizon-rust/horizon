@@ -869,10 +869,114 @@ fn server_reload_retains_listeners_for_other_hooks() {
 
 #[test]
 #[ignore = "daily"]
+fn mod_tag_lookups_follow_successful_server_bindings() {
+    use mod_api::{
+        BlockTagLookup, DataPackFilesEvent, FluidTagLookup, HostSide, ItemTagLookup, ServerHost,
+        Tags, TagsUpdatedEvent,
+    };
+
+    struct Probe(Arc<Mutex<Vec<ItemTagLookup>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Probe {
+        fn data_pack_files(&self, _: &mut dyn ServerHost, event: &mut DataPackFilesEvent<'_>) {
+            let values = if self.0.lock().unwrap().is_empty() {
+                r#"["minecraft:stick","minecraft:coal","minecraft:stick"]"#
+            } else {
+                r#"["minecraft:stick","probe:missing"]"#
+            };
+            event.files.push((
+                "tags/probe:item/values".into(),
+                format!(r#"{{"values":{values}}}"#).into_bytes(),
+            ));
+            for kind in ["item", "block", "fluid"] {
+                event.files.push((
+                    format!("tags/probe:{kind}/optional"),
+                    br#"{"values":[{"id":"probe:missing","required":false}]}"#.to_vec(),
+                ));
+            }
+        }
+        fn tags_updated(&self, host: HostSide<'_>, _: &mut TagsUpdatedEvent) {
+            let HostSide::Server(host) = host else {
+                panic!("expected server publication");
+            };
+            let tags = host.tags();
+            let key = |name| tags.key(&Identifier::parse(name).unwrap()).unwrap();
+            let optional = key("probe:optional");
+            assert_eq!(tags.lookup_items(optional), ItemTagLookup::Members(vec![]));
+            assert_eq!(
+                tags.lookup_blocks(optional),
+                BlockTagLookup::Members(vec![])
+            );
+            assert_eq!(
+                tags.lookup_fluids(optional),
+                FluidTagLookup::Members(vec![])
+            );
+            assert_eq!(
+                tags.lookup_items(key("probe:never")),
+                ItemTagLookup::Missing
+            );
+            self.0
+                .lock()
+                .unwrap()
+                .push(tags.lookup_items(key("probe:values")));
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new("probe", Box::new(Probe(seen.clone())))].into(),
+        || {
+            with_game(|game| {
+                let root = tempfile::tempdir().unwrap();
+                let id = Identifier::parse("probe:values").unwrap();
+                let key = Tags::key(game, &id).unwrap();
+                assert_eq!(game.lookup_items(key), ItemTagLookup::Unavailable);
+                game.load_world(request(root.path())).unwrap();
+                let stick = mod_api::__private::item_key("minecraft:stick").unwrap();
+                let coal = mod_api::__private::item_key("minecraft:coal").unwrap();
+                let ordered = ItemTagLookup::Members(vec![stick, coal]);
+                let check = |tags: &dyn Tags| {
+                    assert_eq!(tags.lookup_items(key), ordered);
+                    assert_eq!(tags.items(key), Some(vec![stick, coal]));
+                    assert_eq!(tags.is_in_tag(stick, key), Some(true));
+                };
+                check(game);
+                assert!(game.item_tag_names().unwrap().contains(&id));
+
+                // A region borrows the server's published tables, never its session lock.
+                let mut worker = crate::game::regions::tests::spare_game(game);
+                assert_eq!(worker.lookup_items(key), ItemTagLookup::Unavailable);
+                worker.copy_world_settings_from(game);
+                worker.regions.worker = true;
+                check(&worker.block_tables());
+                worker.with_level(|_, level, _| check(mod_api::LevelHost::tags(level)));
+
+                assert!(game.run_command("reload"));
+                worker.copy_world_settings_from(game);
+                assert_eq!(
+                    worker.block_tables().lookup_items(key),
+                    ItemTagLookup::Missing
+                );
+                worker.with_level(|_, level, _| {
+                    assert_eq!(
+                        mod_api::LevelHost::tags(level).lookup_items(key),
+                        ItemTagLookup::Missing
+                    );
+                });
+                assert_eq!(game.lookup_items(key), ItemTagLookup::Missing);
+                assert_eq!(Tags::items(game, key), Some(vec![]));
+                assert!(!game.item_tag_names().unwrap().contains(&id));
+                assert_eq!(*seen.lock().unwrap(), [ordered, ItemTagLookup::Missing]);
+            });
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn server_completion_reads_published_data_without_world_access_on_first_open() {
-    use mod_api::__private::{ModPhase, PhaseOwner};
+    use mod_api::__private::{ModPhase, PhaseOwner, contain_phase_refusals};
     use mod_api::{HostSide, TagsUpdateCause, TagsUpdatedEvent};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     struct Probe(Arc<Mutex<Vec<TagsUpdateCause>>>);
     #[mod_api::__subscriptions]
@@ -882,14 +986,8 @@ fn server_completion_reads_published_data_without_world_access_on_first_open() {
                 panic!("a data load is the server's");
             };
             assert!(!host.recipes_of_type("minecraft:smelting").is_empty());
-            let refused =
-                catch_unwind(AssertUnwindSafe(|| host.level("minecraft:overworld"))).unwrap_err();
-            let text = refused
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| refused.downcast_ref::<&str>().copied())
-                .unwrap();
-            assert!(text.contains("Reloading"), "{text}");
+            let refused = contain_phase_refusals(|| host.level("minecraft:overworld")).unwrap_err();
+            assert_eq!(refused.phase, ModPhase::Reloading);
             self.0.lock().unwrap().push(event.cause);
         }
     }

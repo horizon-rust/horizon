@@ -106,7 +106,7 @@ mod tests {
             game.options.dedicated = Some(Vec::new());
             game.install_live_features();
             load_ring(game, [0, 0]);
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             game.world.set(0, 63, 0, grass).unwrap();
@@ -194,7 +194,7 @@ mod tests {
             game.options.dedicated = Some(Vec::new());
             game.install_live_features();
             load_ring(game, [0, 0]);
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             game.world.set(0, 63, 0, grass).unwrap();
             let level = game.level(game.dim.id()).unwrap();
@@ -207,9 +207,10 @@ mod tests {
             let trunk = game.world.block(0, 64, 0);
             assert_eq!(&*game.res.facts().get(trunk).name, "minecraft:oak_log");
 
-            // `minecraft:trees_plains` has a biome filter -> refused as BiomeFilter.
+            // `minecraft:ore_dirt` always reaches its biome filter -> refused as BiomeFilter
+            // (`minecraft:trees_plains` mostly rolls no tree before it).
             assert_eq!(
-                game.level_place_placed_feature(level, "minecraft:trees_plains", [0, 64, 0]),
+                game.level_place_placed_feature(level, "minecraft:ore_dirt", [0, 64, 0]),
                 Err(PlaceFeatureRefusal::BiomeFilter)
             );
 

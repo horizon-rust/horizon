@@ -28,7 +28,7 @@ mod vanilla_order;
 
 pub use args::{
     Arg, ArgType, CustomArgument, CustomArgumentKind, CustomCompletionAction, CustomSuggestion,
-    Registries, modify_custom_completions,
+    Registries, RegistryIds, modify_custom_completions,
 };
 use horizon_client_core::text::Text;
 
@@ -173,7 +173,7 @@ impl<'a> Reader<'a> {
                     self.cursor += c.len_utf8();
                 }
             }
-            None => self.cursor += 1,
+            None => {}
         }
     }
     #[inline]
@@ -189,7 +189,8 @@ impl<'a> Reader<'a> {
                 c
             }
             None => {
-                self.cursor += 1;
+                // Nothing to read: the cursor stays at the end, on a char
+                // boundary, so `remaining` and `read_token` still work.
                 '\0'
             }
         }
@@ -419,6 +420,12 @@ pub enum Suggests {
     /// SuggestionProviders.ASK_SERVER: the server completes the node
     /// (ClientSuggestionProvider.customSuggestion); nothing locally.
     AskServer,
+    /// Like `AskServer`, but for a node the client itself switched to
+    /// asking the server (`from_packet`'s registry arguments): the node's
+    /// local completions stay as the fallback the server's reply merges
+    /// into. A node the server itself marked `ask_server` keeps plain
+    /// `AskServer`, so names the server hides or filters stay hidden.
+    AskServerLocal,
     /// TagCommand: the tags of the parsed `targets` (`getTags`), which only
     /// the server can resolve; the answer comes as the server's reply.
     EntityTags,
@@ -870,7 +877,10 @@ impl Suggests {
             Suggests::Whitelisted => {
                 builder.suggest_matching(reg.whitelisted.iter().map(String::as_str))
             }
-            Suggests::Nothing | Suggests::AskServer | Suggests::EntityTags => {}
+            Suggests::Nothing
+            | Suggests::AskServer
+            | Suggests::AskServerLocal
+            | Suggests::EntityTags => {}
         }
     }
 }
@@ -1058,23 +1068,26 @@ impl Dispatcher {
         for action in ["start", "stop"] {
             let action_node = d.literal(command, action);
             d.executes(action_node, PROFILER_COMMAND);
-            for side in ["client", "server"] {
-                let side = d.literal(action_node, side);
-                d.executes(side, PROFILER_COMMAND);
-                if action == "start" {
+            let client = d.literal(action_node, "client");
+            let server = d.literal(action_node, "server");
+            d.executes(client, PROFILER_COMMAND);
+            d.executes(server, PROFILER_COMMAND);
+            if action == "start" {
+                for parent in [action_node, client, server] {
                     for gpu in PROFILER_GPU {
-                        let gpu = d.literal(side, gpu);
+                        let gpu = d.literal(parent, gpu);
                         d.executes(gpu, PROFILER_COMMAND);
                     }
-                }
-            }
-            if action == "start" {
-                for gpu in PROFILER_GPU {
-                    let gpu = d.literal(action_node, gpu);
-                    d.executes(gpu, PROFILER_COMMAND);
+                    let detail = d.literal(parent, "detailed");
+                    d.executes(detail, PROFILER_COMMAND);
+                    let seconds =
+                        d.argument(detail, "seconds", ArgType::Integer { min: 1, max: 60 });
+                    d.executes(seconds, PROFILER_COMMAND);
                 }
             }
         }
+        let compare = d.literal(command, "compare");
+        d.executes(compare, PROFILER_COMMAND);
         let status = d.literal(command, "status");
         d.executes(status, PROFILER_COMMAND);
         for action in ["open", "share"] {
@@ -1387,7 +1400,10 @@ impl Dispatcher {
             }
             // EntityTags is a server-side provider; only a received
             // AskServer node can send a request from the client tree.
-            ask |= matches!(self.nodes[child].suggests, Some(Suggests::AskServer));
+            ask |= matches!(
+                self.nodes[child].suggests,
+                Some(Suggests::AskServer | Suggests::AskServerLocal)
+            );
             let mut builder = SuggestionsBuilder::new(truncated, start);
             match &self.nodes[child].kind {
                 NodeKind::Literal(l) => {
@@ -1396,7 +1412,26 @@ impl Dispatcher {
                     }
                 }
                 NodeKind::Argument { ty, name } => match &self.nodes[child].suggests {
-                    Some(provider) => provider.suggest(&mut builder, reg, &parse.context),
+                    Some(provider) => {
+                        provider.suggest(&mut builder, reg, &parse.context);
+                        // An ask-server registry argument still completes
+                        // locally: its own candidates (vanilla entries, the
+                        // mirrored synced registry) stay as the fallback when
+                        // the server's reply is empty or never arrives.
+                        if matches!(provider, Suggests::AskServerLocal)
+                            && matches!(
+                                ty,
+                                ArgType::Res(_)
+                                    | ArgType::ResKey(_)
+                                    | ArgType::ResOrTag(_)
+                                    | ArgType::ResOrTagKey(_)
+                                    | ArgType::ResourceOrId(_)
+                                    | ArgType::ServerLootTable
+                            )
+                        {
+                            ty.suggest(&mut builder, reg, context, name);
+                        }
+                    }
                     None => ty.suggest(&mut builder, reg, context, name),
                 },
                 NodeKind::Root => {}

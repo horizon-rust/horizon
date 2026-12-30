@@ -21,14 +21,18 @@ use super::{Over, Played, Replay};
 use crate::motion::PlayerMotion;
 use crate::sprint::Keys;
 use codec::{R, Result, W};
-use horizon_core::geometry::Vec3;
+use horizon_core::geometry::{Aabb, Vec3};
 use std::io::{Read, Write};
 
 /// The layout of the file. A build writes `FORMAT` and reads `LEGACY_FORMAT..=FORMAT`.
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 11;
 const LEGACY_FORMAT: u32 = 7;
 /// Added the fight and its participants; the last format without effects in a status.
 const FIGHT_FORMAT: u32 = 8;
+/// Added effects in a status; the last format with Riptide levels in launches.
+const EFFECTS_FORMAT: u32 = 9;
+/// Added launch strength; the last format without mod box entries.
+const STRENGTH_FORMAT: u32 = 10;
 
 const MAGIC: &[u8; 8] = b"HZACWIN\0";
 
@@ -46,7 +50,7 @@ pub enum Op {
     Used(i32),
     BlockUsed(i32),
     Judged(i32, Option<(f32, bool)>),
-    Launched(u8, bool),
+    Launched(f64, bool),
     Released,
     Changed(u64, Change),
     Wore(Worn),
@@ -81,7 +85,7 @@ impl Op {
             Self::Used(sequence) => record.used(*sequence),
             Self::BlockUsed(sequence) => record.block_used(*sequence),
             Self::Judged(sequence, slowed) => record.judged(*sequence, *slowed),
-            Self::Launched(level, lift) => record.launched(*level, *lift),
+            Self::Launched(strength, lift) => record.launched(*strength, *lift),
             Self::Released => record.released(),
             Self::Changed(tick, change) => record.changed(*tick, *change),
             Self::Wore(worn) => record.wore(worn.clone()),
@@ -159,9 +163,9 @@ impl Op {
             }
             Self::Clear => w.u8(12),
             Self::Lost => w.u8(13),
-            Self::Launched(level, lift) => {
+            Self::Launched(strength, lift) => {
                 w.u8(14);
-                w.u8(*level);
+                w.f64(*strength);
                 w.bool(*lift);
             }
             Self::Released => w.u8(15),
@@ -205,7 +209,14 @@ impl Op {
             11 => Self::Teleported(r.three()?, r.bool()?, r.opt(R::bool)?),
             12 => Self::Clear,
             13 => Self::Lost,
-            14 => Self::Launched(r.u8()?, r.bool()?),
+            14 => {
+                let strength = if r.launch_strength() {
+                    r.f64()?
+                } else {
+                    super::launch::stock_strength(r.u8()?)
+                };
+                Self::Launched(strength, r.bool()?)
+            }
             15 => Self::Released,
             16 => Self::Judged(r.i32()?, r.opt(|r| Ok((r.f32()?, r.bool()?)))?),
             17 => Self::Lag(super::LagCredit {
@@ -345,8 +356,9 @@ pub struct Excuse<K = String> {
     pub previous: [f64; 3],
     /// The player's own entity.
     pub own: i32,
-    /// Still on its loading screen; a firework attached to it; the server's glide flag; its
-    /// riptide spin's ticks.
+    /// Still on its loading screen; a firework that excuses it ([`excuse::Firework`]); gliding as
+    /// the server counts it (its flag, or a landing the client may not know of yet); its riptide
+    /// spin's ticks.
     pub loading: bool,
     pub firework: bool,
     pub fall_flying: bool,
@@ -471,6 +483,8 @@ pub struct Step {
     pub ops: Vec<Op>,
     pub turn: Turn,
     pub sync: Sync,
+    /// Solid boxes the mod types supplied for this player in this turn, after stack filtering.
+    pub mod_boxes: Vec<Aabb>,
     /// The server's copy of the player whole ([`codec::put_body`]), where the turn made a replay
     /// anew from it.
     pub server: Option<Vec<u8>>,
@@ -507,6 +521,14 @@ pub fn put_step(w: &mut W, step: &Step) {
     w.u64(step.turned.plays);
     w.len(step.played.len());
     step.played.iter().for_each(|p| codec::put_played(w, p));
+    if !step.mod_boxes.is_empty() {
+        w.u8(5);
+        w.len(step.mod_boxes.len());
+        for b in &step.mod_boxes {
+            w.three(b.min_position().components());
+            w.three(b.max_position().components());
+        }
+    }
 }
 
 /// The excuse of the step before it.
@@ -951,6 +973,7 @@ fn get_timeline(r: &mut R, template: &codec::Attributes) -> Result<Timeline> {
                     ops,
                     turn,
                     sync,
+                    mod_boxes: Vec::new(),
                     server,
                     over,
                     turned,
@@ -966,6 +989,23 @@ fn get_timeline(r: &mut R, template: &codec::Attributes) -> Result<Timeline> {
             }
             3 => timeline.combat_events.push(get_combat_event(r)?),
             4 => timeline.combatants.push(get_combatants(r)?),
+            5 => {
+                let step = timeline
+                    .steps
+                    .last_mut()
+                    .ok_or("mod boxes without a step")?;
+                for _ in 0..r.count()? {
+                    let lo = r.three()?;
+                    let hi = r.three()?;
+                    if !(0..3).all(|i| lo[i].is_finite() && hi[i].is_finite() && lo[i] < hi[i]) {
+                        return Err("invalid mod box".into());
+                    }
+                    step.mod_boxes.push(Aabb::new(
+                        Vec3::new(lo[0], lo[1], lo[2]),
+                        Vec3::new(hi[0], hi[1], hi[2]),
+                    ));
+                }
+            }
             k => return Err(format!("no step entry {k}")),
         }
     }
@@ -1072,6 +1112,8 @@ pub struct Window {
     pub steps: Vec<u8>,
     /// Read from a format 7 or 8 file: its statuses carry no effects, and it is written as 8.
     pub legacy_status: bool,
+    /// Read from a format 7..9 file: its launches carry stock Riptide levels, not strengths.
+    pub legacy_launch: bool,
 }
 
 impl Window {
@@ -1081,6 +1123,8 @@ impl Window {
         w.0.extend_from_slice(MAGIC);
         w.u32(if self.legacy_status {
             FIGHT_FORMAT
+        } else if self.legacy_launch {
+            EFFECTS_FORMAT
         } else {
             FORMAT
         });
@@ -1142,7 +1186,8 @@ impl Window {
         gz.finish()
     }
 
-    /// A file's bytes read back. Supports formats v7 and v8 (legacy) and v9 (current).
+    /// Reads formats v7 and v8 (legacy), v9 (launch levels), v10 (launch strengths)
+    /// and v11 (per-turn mod collision boxes).
     pub fn from_bytes(file: &[u8]) -> Result<Self> {
         let mut bytes = Vec::new();
         flate2::read::GzDecoder::new(file)
@@ -1239,18 +1284,25 @@ impl Window {
                 changes,
             },
             steps,
-            legacy_status: format < FORMAT,
+            legacy_status: format < EFFECTS_FORMAT,
+            legacy_launch: format < STRENGTH_FORMAT,
         })
     }
 
     /// The steps, their attributes read onto `template` (a new body's).
     pub fn steps(&self, template: &codec::Attributes) -> Result<Vec<Step>> {
-        get_steps(&mut R::of(&self.steps, self.legacy_status), template)
+        get_steps(
+            &mut R::of(&self.steps, self.legacy_status).with_legacy_launch(self.legacy_launch),
+            template,
+        )
     }
 
     /// The full timeline (movement steps, combat events, and nearby combatant snapshots).
     pub fn timeline(&self, template: &codec::Attributes) -> Result<Timeline> {
-        get_timeline(&mut R::of(&self.steps, self.legacy_status), template)
+        get_timeline(
+            &mut R::of(&self.steps, self.legacy_status).with_legacy_launch(self.legacy_launch),
+            template,
+        )
     }
 }
 
@@ -1262,97 +1314,14 @@ pub trait Scene {
     fn state(&self, block: &BlockName) -> Option<u32>;
     fn set(&mut self, at: [i32; 3], state: u32);
     /// One client tick of `body` with these keys and sprinting, as `Game::guest_replay` plays it:
-    /// the push out of a wall the body is in (`motion::closest_space`) read from the blocks first,
-    /// then `MotionWorld::replayed_tick`.
-    fn run(&mut self, body: &mut PlayerMotion, keys: Keys, sprinting: bool) -> crate::Result<()>;
-}
-
-/// A [`Scene`] of the test data's blocks and movement code, with no block but the window's.
-#[cfg(test)]
-pub(crate) mod test_scene {
-    use super::{BlockName, Scene};
-    use crate::motion::{MotionWorld, PlayerMotion};
-    use crate::sprint::Keys;
-    use crate::test_fixtures::Vanilla;
-    use crate::{chunk::Chunk, world::World};
-    use horizon_core::geometry::Vec3;
-    use horizon_world::registry::BlockStateId;
-
-    pub struct FixtureScene {
-        pub f: &'static Vanilla,
-        pub world: World,
-    }
-
-    impl FixtureScene {
-        pub fn new(f: &'static Vanilla) -> Self {
-            let air = f
-                .assets
-                .registry
-                .default_state("minecraft:air")
-                .expect("air");
-            Self {
-                f,
-                world: World::new(air, 0),
-            }
-        }
-    }
-
-    impl Scene for FixtureScene {
-        fn body(&self, at: Vec3) -> PlayerMotion {
-            PlayerMotion::new(&self.f.motion, at).expect("a new body")
-        }
-
-        fn state(&self, (name, properties): &BlockName) -> Option<u32> {
-            let p: Vec<(&str, &str)> = properties
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            let registry = &self.f.assets.registry;
-            registry
-                .id_by_properties(name, &p)
-                .or_else(|| p.is_empty().then(|| registry.default_state(name)).flatten())
-                .map(|s| s.0)
-        }
-
-        fn set(&mut self, [x, y, z]: [i32; 3], state: u32) {
-            if !self.world.loaded(x, z) {
-                let mut chunk = Chunk::empty(x >> 4, z >> 4);
-                chunk.lit = true;
-                self.world
-                    .chunks
-                    .insert((x >> 4, z >> 4), std::sync::Arc::new(chunk));
-            }
-            let _ = self.world.set(x, y, z, BlockStateId(state as _));
-        }
-
-        fn run(
-            &mut self,
-            body: &mut PlayerMotion,
-            keys: Keys,
-            sprinting: bool,
-        ) -> crate::Result<()> {
-            let f = self.f;
-            body.nudge = crate::motion::closest_space::closest_space_nudge(
-                body,
-                &self.world,
-                &f.suffocation,
-            );
-            MotionWorld {
-                entities: &[],
-                player: body,
-                scene: &mut self.world,
-                assets: &f.assets,
-                collision_binding: &f.collision,
-                resources: &f.motion,
-                health: &f.motion.health,
-                tag_items: None,
-                block_registries: None,
-                loop_context: crate::test_resources::server_loop_context(),
-                damage_hooks: &crate::health::DamageHooks::NONE,
-            }
-            .replayed_tick(keys, sprinting)
-        }
-    }
+    /// use the turn's mod boxes for both `motion::closest_space` and `MotionWorld::replayed_tick`.
+    fn run(
+        &mut self,
+        body: &mut PlayerMotion,
+        keys: Keys,
+        sprinting: bool,
+        mod_boxes: &[Aabb],
+    ) -> crate::Result<()>;
 }
 
 /// One turn played again: what it made live and what it makes now.
@@ -1365,7 +1334,8 @@ pub struct Again {
     pub now_turned: Turned,
     pub live_played: Vec<Played>,
     pub now_played: Vec<Played>,
-    /// Whether the game excused it live, and whether it does now (from what it read live).
+    /// Whether it counted against no one (excused, or a glide's), live and now (from what the
+    /// game read live).
     pub live_excused: bool,
     pub now_excused: bool,
     /// Its excuse's lists were cut: the surroundings' verdict now is the one given live.
@@ -1413,14 +1383,14 @@ pub fn play(
     let template = scene.body(Vec3::ZERO);
     let steps = window.steps(&template.attributes)?;
     let mut record = codec::get_record(
-        &mut R::of(&k.record, window.legacy_status),
+        &mut R::of(&k.record, window.legacy_status).with_legacy_launch(window.legacy_launch),
         &template.attributes,
     )?;
     let mut server = scene.body(Vec3::ZERO);
     codec::get_body(&mut R::of(&k.server, window.legacy_status), &mut server)?;
     let mut replay = match &k.replay {
         Some(bytes) => Some(Box::new(codec::get_replay(
-            &mut R::of(bytes, window.legacy_status),
+            &mut R::of(bytes, window.legacy_status).with_legacy_launch(window.legacy_launch),
             scene.body(Vec3::ZERO),
         )?)),
         None => None,
@@ -1481,21 +1451,29 @@ pub fn play(
             &mut replay,
             &server,
             step.turn,
-            |body: &mut PlayerMotion, keys, sprinting| scene.run(body, keys, sprinting),
+            |body: &mut PlayerMotion, keys, sprinting| {
+                scene.run(body, keys, sprinting, &step.mod_boxes)
+            },
         );
         let n = usize::try_from(now_turned.plays).unwrap_or(usize::MAX);
         let now_played = replay.as_deref().map_or(Vec::new(), |r| {
             r.ticks.iter().rev().take(n).rev().copied().collect()
         });
-        let live_excused = step.excuse.as_ref().is_some_and(|e| e.excused);
+        // A glide's turn counts against no one, as an excused one ([`excuse::Judged`]).
+        let live_excused = step
+            .excuse
+            .as_ref()
+            .zip(step.over.as_ref())
+            .is_some_and(|(e, over)| e.excused || excuse::glide(over, e.fall_flying));
         let now_excused = match (&now, &step.excuse) {
             (Some(over), Some(e)) => {
                 let around = || verdict.surroundings(e);
-                excuse::excuses(over, e.loading, e.firework, e.fall_flying, around)
+                excuse::glide(over, e.fall_flying)
+                    || excuse::excuses(over, e.loading, e.firework, false, around)
             }
             _ => false,
         };
-        // As the game does with a turn it excuses.
+        // As the game does.
         if now_excused && let Some(replay) = replay.as_deref_mut() {
             replay.excuse();
         }
@@ -1513,4 +1491,94 @@ pub fn play(
         });
     }
     Ok(again)
+}
+
+/// A [`Scene`] of the test data's blocks and movement code, with no block but the window's.
+#[cfg(test)]
+pub(crate) mod test_scene {
+    use super::{Aabb, BlockName, Scene};
+    use crate::motion::{MotionWorld, PlayerMotion};
+    use crate::sprint::Keys;
+    use crate::test_fixtures::Vanilla;
+    use crate::{chunk::Chunk, world::World};
+    use horizon_core::geometry::Vec3;
+    use horizon_world::registry::BlockStateId;
+
+    pub struct FixtureScene {
+        pub f: &'static Vanilla,
+        pub world: World,
+    }
+
+    impl FixtureScene {
+        pub fn new(f: &'static Vanilla) -> Self {
+            let air = f
+                .assets
+                .registry
+                .default_state("minecraft:air")
+                .expect("air");
+            Self {
+                f,
+                world: World::new(air, 0),
+            }
+        }
+    }
+
+    impl Scene for FixtureScene {
+        fn body(&self, at: Vec3) -> PlayerMotion {
+            PlayerMotion::new(&self.f.motion, at).expect("a new body")
+        }
+
+        fn state(&self, (name, properties): &BlockName) -> Option<u32> {
+            let p: Vec<(&str, &str)> = properties
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let registry = &self.f.assets.registry;
+            registry
+                .id_by_properties(name, &p)
+                .or_else(|| p.is_empty().then(|| registry.default_state(name)).flatten())
+                .map(|s| s.0)
+        }
+
+        fn set(&mut self, [x, y, z]: [i32; 3], state: u32) {
+            if !self.world.loaded(x, z) {
+                let mut chunk = Chunk::empty(x >> 4, z >> 4);
+                chunk.lit = true;
+                self.world
+                    .chunks
+                    .insert((x >> 4, z >> 4), std::sync::Arc::new(chunk));
+            }
+            let _ = self.world.set(x, y, z, BlockStateId(state as _));
+        }
+
+        fn run(
+            &mut self,
+            body: &mut PlayerMotion,
+            keys: Keys,
+            sprinting: bool,
+            mod_boxes: &[Aabb],
+        ) -> crate::Result<()> {
+            let f = self.f;
+            body.nudge = crate::motion::closest_space::closest_space_nudge(
+                body,
+                &self.world,
+                &f.suffocation,
+                mod_boxes,
+            );
+            MotionWorld {
+                entities: mod_boxes,
+                player: body,
+                scene: &mut self.world,
+                assets: &f.assets,
+                collision_binding: &f.collision,
+                resources: &f.motion,
+                health: &f.motion.health,
+                tag_items: None,
+                block_registries: None,
+                loop_context: crate::test_resources::server_loop_context(),
+                damage_hooks: &crate::health::DamageHooks::NONE,
+            }
+            .replayed_tick(keys, sprinting)
+        }
+    }
 }

@@ -1,8 +1,10 @@
-//! Synchronous mod-block contacts from the server's simulation code.
+//! Synchronous block contacts from the simulation and local movement prediction.
 use crate::health::DamageLevel;
+use horizon_core::geometry::Vec3;
 use horizon_core::position::BlockPos;
 use horizon_world::{
     level::{InsideWrite, LandingWrite},
+    native_load_context::LoopContext,
     registry::BlockStateId,
 };
 use std::{
@@ -312,6 +314,51 @@ fn cauldron_filled_shape(
         // The content.
         px(2.0, 4.0, 2.0, 14.0, top, 14.0),
     ]
+}
+
+/// The powder snow and layered cauldrons that put out a burning entity whose box, `bounds` at `to`,
+/// came from `from`: each runs its `runBefore(EXTINGUISH)` first. Only those of the first step
+/// (`InsideBlockEffectApplier.StepBasedCollector`) that holds one: the fire is out after it.
+pub fn put_out_by<'a>(
+    from: horizon_core::geometry::Vec3,
+    to: horizon_core::geometry::Vec3,
+    bounds: horizon_core::geometry::Aabb,
+    fall_distance: f64,
+    block: impl Fn(BlockPos) -> Option<&'a horizon_world::chunk::BlockState>,
+) -> Vec<BlockPos> {
+    let eps = f64::from(1.0e-5_f32);
+    let end = bounds.deflate(horizon_core::geometry::Vec3::new(eps, eps, eps));
+    let start = bounds.move_by(from.subtract(to));
+    let mut found: Vec<BlockPos> = Vec::new();
+    let mut found_at = None;
+    let _ =
+        horizon_core::geometry::sweep_intersected_blocks(from, to, end, 1_000_000, |p, step| {
+            if step >= 16 || found_at.is_some_and(|at| at != step) {
+                return false;
+            }
+            let Some(state) = block(p).filter(|state| {
+                matches!(
+                    state.name.as_str(),
+                    "minecraft:powder_snow"
+                        | "minecraft:water_cauldron"
+                        | "minecraft:powder_snow_cauldron"
+                )
+            }) else {
+                return true;
+            };
+            let inside = match entity_inside_shape(&state.name, &state.properties, fall_distance, p)
+            {
+                InsideShape::Full => true,
+                InsideShape::Empty => false,
+                InsideShape::Boxes(boxes) => start.collided_along_vector(to.subtract(from), &boxes),
+            };
+            if inside && !found.contains(&p) {
+                found_at = Some(step);
+                found.push(p);
+            }
+            true
+        });
+    found
 }
 
 /// One entity kind's view of `Entity.checkInsideBlocks`: what the walk needs from the
@@ -791,6 +838,106 @@ pub fn sweep_movement_segments<E>(
     Ok(())
 }
 
+/// What a block does to a fall that passes through it, for [`FallBreak::along`].
+#[derive(Clone, Copy, Default)]
+pub struct FallCell {
+    /// In `#minecraft:fall_damage_resetting` (`Entity.onInsideBlock`).
+    pub resets: bool,
+    /// The water's box (`FluidState.getAABB`), if it holds water.
+    pub water: Option<horizon_core::geometry::Aabb>,
+}
+impl FallCell {
+    /// The box of a fluid `height` deep at `at`, as `Fluid.getAABB` adds it up (in `float`).
+    pub fn fluid_box(at: BlockPos, height: f32) -> horizon_core::geometry::Aabb {
+        use horizon_core::geometry::{Aabb, Vec3};
+        let (x, y, z) = (f64::from(at.x), f64::from(at.y), f64::from(at.z));
+        let top = f64::from(at.y as f32 + height);
+        Aabb::new(Vec3::new(x, y, z), Vec3::new(x + 1.0, top, z + 1.0))
+    }
+}
+
+/// What along an entity's move breaks its fall. Since 26.4 `Entity.applyEffectsFromBlocks` walks
+/// the blocks of the move (`checkInsideBlocks`) before it updates and checks the fall, so water or
+/// a cobweb first reached in the landing tick still counts, however thin the water is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FallBreak {
+    /// `Entity.onInsideBlock`: the entity's centre passed through a resetting block, which forgets
+    /// the fall before this move's drop is added.
+    pub reset: bool,
+    /// `EntityFluidInteraction.visitedFluidDuringMovement(water)`: the box touched water, which
+    /// zeroes the fall after this move's drop is added.
+    pub water: bool,
+}
+impl FallBreak {
+    /// The water part of [`Self::along`] for an item or primed TNT. Water
+    /// counts even if the entity ends the move in air.
+    pub fn touches_water(
+        world: &crate::world::World,
+        facts: &crate::blocks::BlockFacts,
+        movement: horizon_world::entity_move::MovementRecord,
+        bounds_at: impl Fn(Vec3) -> horizon_core::geometry::Aabb,
+    ) -> bool {
+        use crate::blocks::Fluid;
+        let (lo, hi) = moving_cells(bounds_at(movement.from), bounds_at(movement.to));
+        if !may_hold_near(world, lo, hi, |s| facts.get(s).fluid == Fluid::Water) {
+            return false;
+        }
+        Self::along(movement, bounds_at, |at| {
+            let state = facts.get(world.block(at.x, at.y, at.z));
+            if state.fluid != Fluid::Water {
+                return FallCell::default();
+            }
+            let above = facts.get(world.block(at.x, at.y.wrapping_add(1), at.z));
+            let height = if above.fluid == Fluid::Water {
+                1.0
+            } else {
+                f32::from(state.fluid_level) / 9.0
+            };
+            FallCell {
+                resets: false,
+                water: Some(FallCell::fluid_box(at, height)),
+            }
+        })
+        .water
+    }
+
+    /// `Entity.checkInsideBlocks` over `movement`, for the fall alone.
+    pub fn along(
+        movement: horizon_world::entity_move::MovementRecord,
+        bounds_at: impl Fn(horizon_core::geometry::Vec3) -> horizon_core::geometry::Aabb,
+        mut cell: impl FnMut(BlockPos) -> FallCell,
+    ) -> Self {
+        use horizon_core::geometry::{Vec3, VoxelShape, sweep_intersected_blocks};
+        let inset = f64::from(1.0e-5_f32);
+        let mut out = Self::default();
+        let mut visited = Vec::new();
+        let _ =
+            sweep_movement_segments::<std::convert::Infallible>(movement, |from, to, budget| {
+                let start = bounds_at(from);
+                let deflated = bounds_at(to).deflate(Vec3::new(inset, inset, inset));
+                let mut iterations = 0;
+                let _ = sweep_intersected_blocks(from, to, deflated, 1_000_000, |at, iteration| {
+                    if iteration >= budget {
+                        return false;
+                    }
+                    iterations = iteration;
+                    let found = cell(at);
+                    if (found.resets || found.water.is_some()) && !visited.contains(&at) {
+                        visited.push(at);
+                        out.reset |=
+                            found.resets && VoxelShape::block().clip(from, to, at).is_some();
+                        out.water |= found.water.is_some_and(|water| {
+                            start.collided_along_vector(to.subtract(from), &[water])
+                        });
+                    }
+                    true
+                });
+                Ok(iterations + 1)
+            });
+        out
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Contact<'a> {
     pub entity: i32,
@@ -799,11 +946,21 @@ pub struct Contact<'a> {
     pub position: BlockPos,
 }
 
+/// The accepted step edits. Only the server can receive a damage request.
+pub struct StepEffects {
+    pub velocity: Vec3,
+    pub stuck: Vec3,
+    pub damage: f32,
+}
+
 /// Where the contacts are answered: the game binds these to the hooks of the block
 /// parts, and says which block states have a part for each.
 pub struct Hooks {
     /// `Block.stepOn` for a mod block, in the dimension.
     pub step_on: fn(&str, Contact<'_>),
+    pub step_listens: fn(BlockStateId) -> bool,
+    pub step_parts:
+        fn(&str, bool, Contact<'_>, mod_api::WorldEpoch, mod_api::SweptEntity, Vec3) -> StepEffects,
     pub any_inside: fn() -> bool,
     pub inside_listens: fn(BlockStateId) -> bool,
     pub pass_listens: fn(BlockStateId) -> bool,
@@ -895,7 +1052,7 @@ pub fn in_level<R>(dimension: Option<&'static str>, f: impl FnOnce() -> R) -> R 
     in_scope(dimension.map(LevelScope::Server), f)
 }
 
-/// Scope the local player's inside walk without authorizing server contacts.
+/// Scope predicted block contacts without authorizing server contacts.
 pub fn in_client_level<R>(dimension: &'static str, f: impl FnOnce() -> R) -> R {
     in_scope(Some(LevelScope::Client(dimension)), f)
 }
@@ -923,6 +1080,30 @@ pub fn step_on(block: &str, contact: Contact<'_>) {
     }
 }
 
+/// `Block.stepOn` parts of the selected state, before the inside walk. Unlike the
+/// server notification these can also be attached to a vanilla block. Don't build
+/// the snapshot for a state nobody listens to.
+pub fn step_parts(
+    context: &LoopContext,
+    contact: Contact<'_>,
+    body: impl FnOnce() -> (mod_api::SweptEntity, Vec3),
+) -> Option<StepEffects> {
+    let (dimension, client) = inside_level()?;
+    let hooks = HOOKS.get()?;
+    if !(hooks.step_listens)(contact.state) {
+        return None;
+    }
+    // A client connected to a vanilla server has no matching movement mods.
+    // As with powder snow, only an open, matching world has a prediction epoch.
+    let epoch = mod_api::WorldEpoch::new(context.prediction_epoch?);
+    let (body, stuck) = body();
+    let mut effects = (hooks.step_parts)(dimension, client, contact, epoch, body, stuck);
+    if client {
+        effects.damage = 0.0;
+    }
+    Some(effects)
+}
+
 /// The authoritative dimension of the current thread's server contacts.
 pub fn current_level() -> Option<&'static str> {
     match LEVEL.get() {
@@ -931,12 +1112,17 @@ pub fn current_level() -> Option<&'static str> {
     }
 }
 
-/// The player's inside walk runs on both sides, unlike other contact hooks.
+/// The step and inside contacts run on both sides.
 pub(crate) fn inside_level() -> Option<(&'static str, bool)> {
     match LEVEL.get()? {
         LevelScope::Server(dimension) => Some((dimension, false)),
         LevelScope::Client(dimension) => Some((dimension, true)),
     }
+}
+
+/// Whether a stationary entity on this state still needs its step callback.
+pub fn step_listens(state: BlockStateId) -> bool {
+    HOOKS.get().is_some_and(|hooks| (hooks.step_listens)(state))
 }
 
 /// Whether a part of the block `state` answers `fall_on`.

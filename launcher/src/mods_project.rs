@@ -108,12 +108,15 @@ const TABS: [(Tab, &str); 3] = [
 /// The open project page.
 pub(super) struct Opened {
     pub(super) project: Project,
+    /// The project is as its source has it. Not yet for one opened from the installed list,
+    /// which keeps no versions or loaders: how well it runs is not judged until then.
+    looked_up: bool,
     request: u64,
     tab: Tab,
     details: Option<Result<Arc<Details>, String>>,
     versions: Option<Result<Arc<[ProjectVersion]>, String>>,
     pub(super) pack_review: Option<Result<browser::installed::PackReview, String>>,
-    version_list: cull::Cull,
+    pub(super) version_list: cull::Cull,
     checked_versions: HashMap<String, horizon_port_pack::check::Verdict>,
     /// The gallery image shown large.
     shot: usize,
@@ -159,6 +162,21 @@ impl Browse {
         )
     }
 
+    /// Whether the open project is as its source has it.
+    pub(super) fn looked_up(&self) -> bool {
+        self.open.as_ref().is_none_or(|open| open.looked_up)
+    }
+
+    /// The open project as its source has it, in place of what the installed list kept of it.
+    fn load_project(&mut self, request: u64, project: Project) -> bool {
+        let open = self.open.as_mut().filter(|o| o.request == request);
+        open.is_some_and(|open| {
+            open.project = project;
+            open.looked_up = true;
+            true
+        })
+    }
+
     fn load_versions(&mut self, request: u64, versions: Result<Vec<ProjectVersion>, String>) {
         if let Some(open) = self.open.as_mut().filter(|o| o.request == request) {
             open.versions = Some(versions.map(Arc::from));
@@ -170,6 +188,7 @@ impl Browse {
 
 /// What the background sends this module.
 pub(super) enum Loaded {
+    Project(u64, Box<Project>),
     Details((SourceId, String), Result<Arc<Details>, String>),
     Versions(u64, Result<Vec<ProjectVersion>, String>),
     PackReview(u64, Result<browser::installed::PackReview, String>),
@@ -231,8 +250,104 @@ impl FilterSections {
     }
 }
 
+/// Why nothing of `source` loads: this launcher has no way to ask it.
+fn unavailable(source: SourceId) -> String {
+    match source {
+        SourceId::CurseForge => tr(browser::CURSEFORGE_UNAVAILABLE).into(),
+        _ => trf("{source} isn't set up.", &[("source", source.label())]),
+    }
+}
+
+/// What an opened page asks its project's source for.
+struct PageRequest {
+    request: u64,
+    looked_up: bool,
+    needs_review: bool,
+    everything: bool,
+}
+
+impl PageRequest {
+    /// Loads the page of `project` from `source`, sending each part as it is there. A source that
+    /// is missing or fails sends its error for every part, so none of them stays loading.
+    fn load(
+        &self,
+        source: Option<Box<dyn browser::Source>>,
+        project: Project,
+        send: &dyn Fn(Loaded),
+    ) {
+        let key = (project.source, project.id.clone());
+        let found = source
+            .ok_or_else(|| unavailable(project.source))
+            .and_then(|source| {
+                if self.looked_up {
+                    return Ok((source, project));
+                }
+                let mut found = source.project(&project.id)?;
+                // Modrinth lists some data packs as mods.
+                if project.kind == PackKind::DataPack {
+                    found = found.as_datapack();
+                }
+                send(Loaded::Project(self.request, Box::new(found.clone())));
+                Ok((source, found))
+            });
+        let (source, p) = match found {
+            Ok(found) => found,
+            Err(error) => {
+                send(Loaded::Details(key, Err(error.clone())));
+                if self.needs_review {
+                    send(Loaded::PackReview(self.request, Err(error.clone())));
+                }
+                send(Loaded::Versions(self.request, Err(error)));
+                return;
+            }
+        };
+        send(Loaded::Details(key, source.details(&p).map(Arc::new)));
+        let versions = source.versions(&p);
+        if self.needs_review {
+            let review = versions
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|versions| {
+                    browser::installed::review_resource_pack(
+                        &*source,
+                        &p,
+                        versions,
+                        self.everything,
+                    )
+                });
+            send(Loaded::PackReview(self.request, review));
+        }
+        let v = versions.map(|versions| {
+            let home = backend::game_home();
+            versions
+                .into_iter()
+                .map(|version| {
+                    let verdict = version.file().and_then(|file| {
+                        (p.kind == PackKind::Mod)
+                            .then(|| java::cached(&home, file))
+                            .flatten()
+                            .map(|check| check.verdict)
+                    });
+                    ProjectVersion { version, verdict }
+                })
+                .collect()
+        });
+        send(Loaded::Versions(self.request, v));
+    }
+}
+
 impl Launcher {
     pub(super) fn mods_loaded(&mut self, loaded: Loaded) {
+        let loaded = match loaded {
+            Loaded::Project(request, project) => {
+                if self.mods.browse.load_project(request, (*project).clone()) {
+                    self.check_opened(&project);
+                    self.mods_check(vec![*project]);
+                }
+                return;
+            }
+            loaded => loaded,
+        };
         let b = &mut self.mods.browse;
         fn open<'a>(b: &'a mut Browse, key: &(SourceId, String)) -> Option<&'a mut Opened> {
             b.open
@@ -240,6 +355,7 @@ impl Launcher {
                 .filter(|o| (o.project.source, &o.project.id) == (key.0, &key.1))
         }
         match loaded {
+            Loaded::Project(..) => {}
             Loaded::Details(key, d) => {
                 b.details_cache.insert(key.clone(), d.clone());
                 if let Some(o) = open(b, &key) {
@@ -288,10 +404,10 @@ impl Launcher {
         let tx = self.mods.tx.clone();
         let p = project.clone();
         std::thread::spawn(move || {
-            let Some(source) = browser::source(p.source) else {
-                return;
-            };
-            let d = source.details(&p).map(Arc::new);
+            let d = browser::source(p.source)
+                .ok_or_else(|| unavailable(p.source))
+                .and_then(|source| source.details(&p))
+                .map(Arc::new);
             let _ = tx.send(Event::Loaded(Loaded::Details(key, d)));
         });
     }
@@ -314,7 +430,13 @@ impl Launcher {
 
     /// Opens a project's page and asks its source for the rest of it.
     pub(super) fn mods_open(&mut self, project: Project) {
-        let key = (project.source, project.id.clone());
+        self.mods_open_page(project, true);
+    }
+
+    /// Opens a project's page; `looked_up` is off for one that is only what the installed list
+    /// kept, which is looked up at its source first.
+    pub(super) fn mods_open_page(&mut self, project: Project, looked_up: bool) {
+        self.mods_back_home = false;
         let tx = self.mods.tx.clone();
         let p = project.clone();
         let needs_review = self.mods.needs_pack_review(&p);
@@ -325,39 +447,17 @@ impl Launcher {
         std::thread::spawn(move || {
             let _game = (p.source == SourceId::Horizon)
                 .then(|| horizon_launcher::game_shader_api::for_home(&instance_home));
-            let Some(source) = browser::source(p.source) else {
-                return;
+            let page = PageRequest {
+                request,
+                looked_up,
+                needs_review,
+                everything,
             };
-            let d = source.details(&p).map(Arc::new);
-            let _ = tx.send(Event::Loaded(Loaded::Details(key.clone(), d)));
-            let versions = source.versions(&p);
-            if needs_review {
-                let review = versions
-                    .as_ref()
-                    .map_err(String::clone)
-                    .and_then(|versions| {
-                        browser::installed::review_resource_pack(&*source, &p, versions, everything)
-                    });
-                let _ = tx.send(Event::Loaded(Loaded::PackReview(request, review)));
-            }
-            let v = versions.map(|versions| {
-                let home = backend::game_home();
-                versions
-                    .into_iter()
-                    .map(|version| {
-                        let verdict = version.file().and_then(|file| {
-                            (p.kind == PackKind::Mod)
-                                .then(|| java::cached(&home, file))
-                                .flatten()
-                                .map(|check| check.verdict)
-                        });
-                        ProjectVersion { version, verdict }
-                    })
-                    .collect()
+            page.load(browser::source(p.source), p, &|loaded| {
+                let _ = tx.send(Event::Loaded(loaded));
             });
-            let _ = tx.send(Event::Loaded(Loaded::Versions(request, v)));
         });
-        self.mods.browse.open = Some(Opened::new(project, request));
+        self.mods.browse.open = Some(Opened::new(project, request, looked_up));
     }
 
     /// The image of `url` at `size`: ready on disk, loading in the background, or unavailable
@@ -906,19 +1006,28 @@ impl Launcher {
             )),
             None => self.mods.support(&p),
         };
+        // Nothing is said of how it runs until its source answered, nor when that failed.
+        let unknown = !o.looked_up && review.is_none();
+        let lookup_failed = !o.looked_up && matches!(o.details, Some(Err(_)));
         let color = match support {
+            _ if unknown => t.muted,
             Support::Works => t.success,
             Support::Partial(_) => t.warn,
             Support::No(_) => t.muted,
         };
+        let back_home = self.mods_back_to_home();
         let back = button(
             "mods-back",
-            format!("← {}", tr("Back to results")),
+            if back_home {
+                format!("← {}", tr("Installed mods"))
+            } else {
+                format!("← {}", tr("Back to results"))
+            },
             Kind::Secondary,
             &t,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.mods.browse.open = None;
+            this.mods_close_project();
             cx.notify();
         }));
         let details = o.details.clone();
@@ -965,8 +1074,8 @@ impl Launcher {
         let icon = self.mods_icon(&p, 72., 0.);
         let busy = self.mods.busy.as_ref().map(|b| b.0.clone());
         let installed = self.mods.entry(&p).is_some();
-        let checking = review_pending || self.mods.checking(&p);
-        let mut action = div().flex().items_center().gap(px(8.)).child(
+        let checking = unknown || review_pending || self.mods.checking(&p);
+        let verdict = (!lookup_failed || review_failed).then(|| {
             caps(if checking {
                 tr("Checking")
             } else {
@@ -975,8 +1084,9 @@ impl Launcher {
                     .unwrap_or_else(|| tr(support.label()))
             })
             .flex_none()
-            .text_color(color),
-        );
+            .text_color(color)
+        });
+        let mut action = div().flex().items_center().gap(px(8.)).children(verdict);
         if busy.as_deref() == Some(p.id.as_str()) {
             action = action.child(caps(tr("Installing")).text_color(t.accent));
         } else if installed {
@@ -1065,7 +1175,7 @@ impl Launcher {
                     })),
             );
         }
-        if let Some(why) = support.reason() {
+        if let Some(why) = support.reason().filter(|_| !unknown) {
             page = page.child(
                 text(theme::UI)
                     .text_color(t.ink_soft)
@@ -1082,7 +1192,7 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods_open(project.clone());
+                    this.mods_reopen(project.clone());
                     cx.notify();
                 })),
             );
@@ -1111,12 +1221,15 @@ impl Launcher {
         if let Some(Ok(d)) = &details {
             // For Java instances, prefer the dependencies of the version the instance will
             // actually install once versions have loaded, enriching names from `d.dependencies`.
-            let effective_deps: Vec<Dependency> = if let (Some(target), Some(Ok(list))) =
+            let java_deps: Vec<Dependency>;
+            let effective_deps = if let Some(about) = self.mods.about(&p) {
+                about.dependencies.as_slice()
+            } else if let (Some(target), Some(Ok(list))) =
                 (self.mods.java.as_ref(), versions.as_ref())
             {
                 let raw: Vec<browser::Version> = list.iter().map(|v| v.version.clone()).collect();
                 if let Some(picked) = target.pick(p.kind, &raw) {
-                    picked
+                    java_deps = picked
                         .dependencies
                         .iter()
                         .map(|dep| {
@@ -1130,18 +1243,21 @@ impl Launcher {
                             }
                             dep
                         })
-                        .collect()
+                        .collect();
+                    &java_deps[..]
                 } else {
-                    d.dependencies.clone()
+                    &d.dependencies[..]
                 }
             } else {
-                d.dependencies.clone()
+                &d.dependencies[..]
             };
-            if !effective_deps.is_empty() {
+            if !effective_deps.is_empty() && (p.source != SourceId::Horizon || tab != Tab::Versions)
+            {
                 page = page.child(self.mods_dependencies_section(
                     p.source,
-                    &effective_deps,
-                    installed,
+                    effective_deps,
+                    !installed && support.installable(),
+                    None,
                     cx,
                 ));
             }
@@ -1204,6 +1320,9 @@ impl Launcher {
                             ));
                         }
                         row = row.child(install);
+                    } else if let Some(why) = &c.blocked {
+                        row =
+                            row.child(text(theme::CAPTION).text_color(t.muted).child(why.clone()));
                     }
                     section = section.child(row);
                 }
@@ -1249,77 +1368,102 @@ impl Launcher {
                 Some(Ok(d)) if d.gallery.is_empty() => centered(tr("No gallery images."), &t),
                 Some(Ok(d)) => self.mods_gallery(&d.gallery, shot, cx),
             },
-            Tab::Versions => match &versions {
-                None => centered(tr("Loading…"), &t),
-                Some(Err(e)) => notice(e.clone(), &t),
-                Some(Ok(list)) => version_list.column(
-                    &self.content_scroll.handle,
-                    list.len().min(browser::horizon::fit::VISIBLE_VERSIONS),
-                    8.,
-                    |_| false,
-                    |i| {
-                        let v = &list[i].version;
-                        let file = v.file();
-                        let mut detail = vec![
-                            v.published.get(..10).unwrap_or_default().to_string(),
-                            v.loaders.join(", "),
-                        ];
-                        let games: Vec<&str> = v
-                            .game_versions
-                            .iter()
-                            .rev()
-                            .take(4)
-                            .map(String::as_str)
-                            .collect();
-                        detail.push(games.join(", "));
-                        if let Some(f) = file {
-                            detail.push(format!("{} · {:.1} MB", f.name, f.size as f64 / 1e6));
-                        }
-                        if let Some(report) = self.mods.about(&p).and_then(|a| a.report(v)) {
-                            detail.insert(0, report.target.clone());
-                            let title = format!("{} {}", p.title, v.number);
-                            let report = report.clone();
-                            let row = index_row(
-                                i + 1,
-                                v.number.clone(),
-                                Some(detail.join(" · ").into_any_element()),
-                                Some(
-                                    caps(report.verdict.label())
-                                        .text_color(t.muted)
-                                        .into_any_element(),
-                                ),
-                                &t,
-                            );
-                            return keyboard(div().id(("mods-release-fit", i)), &t)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(t.surface))
-                                .child(row)
-                                .on_click(move |_, window, cx| {
-                                    drop(window.prompt(
-                                        gpui::PromptLevel::Info,
-                                        &title,
-                                        Some(&report.details()),
-                                        &[tr("Close")],
-                                        cx,
-                                    ));
-                                })
-                                .into_any_element();
-                        }
-                        index_row(
-                            i + 1,
-                            v.number.clone(),
-                            Some(detail.join(" · ").into_any_element()),
-                            list[i].verdict.as_ref().map(|verdict| {
-                                caps(tr(verdict.label()))
-                                    .text_color(t.muted)
+            Tab::Versions => {
+                match &versions {
+                    None => centered(tr("Loading…"), &t),
+                    Some(Err(e)) => notice(e.clone(), &t),
+                    Some(Ok(list)) => version_list.column(
+                        &self.content_scroll.handle,
+                        list.len().min(browser::horizon::fit::VISIBLE_VERSIONS),
+                        8.,
+                        |_| false,
+                        |i| {
+                            let v = &list[i].version;
+                            let file = v.file();
+                            let mut detail = vec![
+                                v.published.get(..10).unwrap_or_default().to_string(),
+                                v.loaders.join(", "),
+                            ];
+                            let games: Vec<&str> = v
+                                .game_versions
+                                .iter()
+                                .rev()
+                                .take(4)
+                                .map(String::as_str)
+                                .collect();
+                            detail.push(games.join(", "));
+                            if let Some(f) = file {
+                                detail.push(format!("{} · {:.1} MB", f.name, f.size as f64 / 1e6));
+                            }
+                            let report = self.mods.about(&p).and_then(|a| a.report(v));
+                            let row = if let Some(report) = report.filter(|_| v.blocked.is_none()) {
+                                detail.insert(0, report.target.clone());
+                                let title = format!("{} {}", p.title, v.number);
+                                let report = report.clone();
+                                let row = index_row(
+                                    i + 1,
+                                    v.number.clone(),
+                                    Some(detail.join(" · ").into_any_element()),
+                                    Some(
+                                        caps(report.verdict.label())
+                                            .text_color(t.muted)
+                                            .into_any_element(),
+                                    ),
+                                    &t,
+                                );
+                                keyboard(div().id(("mods-release-fit", i)), &t)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.surface))
+                                    .child(row)
+                                    .on_click(move |_, window, cx| {
+                                        drop(window.prompt(
+                                            gpui::PromptLevel::Info,
+                                            &title,
+                                            Some(&report.details()),
+                                            &[tr("Close")],
+                                            cx,
+                                        ));
+                                    })
                                     .into_any_element()
-                            }),
-                            &t,
-                        )
-                        .into_any_element()
-                    },
-                ),
-            },
+                            } else {
+                                index_row(
+                                    i + 1,
+                                    v.number.clone(),
+                                    Some(detail.join(" · ").into_any_element()),
+                                    list[i].verdict.as_ref().map(|verdict| {
+                                        caps(tr(verdict.label()))
+                                            .text_color(t.muted)
+                                            .into_any_element()
+                                    }),
+                                    &t,
+                                )
+                                .into_any_element()
+                            };
+                            if p.source != SourceId::Horizon {
+                                return row;
+                            }
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(row)
+                                .children(v.blocked.as_ref().map(|why| {
+                                    text(theme::UI).text_color(t.danger).child(why.clone())
+                                }))
+                                .children((!v.dependencies.is_empty()).then(|| {
+                                    self.mods_dependencies_section(
+                                        p.source,
+                                        &v.dependencies,
+                                        false,
+                                        Some(i),
+                                        cx,
+                                    )
+                                }))
+                                .into_any_element()
+                        },
+                    ),
+                }
+            }
         };
         Some(page.child(body))
     }
@@ -1329,7 +1473,8 @@ impl Launcher {
         &self,
         source: SourceId,
         deps: &[Dependency],
-        project_installed: bool,
+        can_install: bool,
+        release: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
@@ -1338,7 +1483,7 @@ impl Launcher {
             (DependencyKind::Optional, t.muted),
             (DependencyKind::Incompatible, t.danger),
         ];
-        let has_uninstalled_required = !project_installed
+        let has_uninstalled_required = can_install
             && deps.iter().any(|d| {
                 d.kind == DependencyKind::Required && !self.dependency_is_installed(source, &d.id)
             });
@@ -1359,9 +1504,6 @@ impl Launcher {
             for dep in deps.iter().filter(|d| d.kind == kind) {
                 let is_installed = self.dependency_is_installed(source, &dep.id);
                 let label = dep.name.as_deref().unwrap_or(&dep.id).to_owned();
-                let provider = (source == SourceId::Horizon)
-                    .then(|| browser::horizon::known_project(&dep.id))
-                    .flatten();
                 let mut chip = plate(&t)
                     .flex()
                     .items_center()
@@ -1384,16 +1526,19 @@ impl Launcher {
                     };
                     chip = chip.child(blocks::badge(status_label, status_color, &t));
                 }
-                if let Some(provider) = provider {
-                    let dep_id = SharedString::from(format!("mods-dep-{}", dep.id));
+                if source == SourceId::Horizon && dep.name.is_some() {
+                    let id = dep.id.clone();
+                    let dep_id = SharedString::from(format!("mods-dep-{release:?}-{id}"));
                     list = list.child(
                         keyboard(chip.id(dep_id), &t)
                             .cursor_pointer()
                             .hover(|s| s.border_color(t.accent))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.check_opened(&provider);
-                                this.mods_open(provider.clone());
-                                cx.notify();
+                                if let Some(provider) = browser::horizon::known_project(&id) {
+                                    this.check_opened(&provider);
+                                    this.mods_open(provider);
+                                    cx.notify();
+                                }
                             })),
                     );
                 } else {
@@ -1508,9 +1653,10 @@ impl Launcher {
 }
 
 impl Opened {
-    fn new(project: Project, request: u64) -> Self {
+    fn new(project: Project, request: u64, looked_up: bool) -> Self {
         Self {
             project,
+            looked_up,
             request,
             tab: Tab::Description,
             details: None,

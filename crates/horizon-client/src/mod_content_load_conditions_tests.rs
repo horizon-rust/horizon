@@ -129,6 +129,39 @@ fn code_only_mods_with_registered_conditions_reuse_their_root() {
     assert_eq!(roots[0], roots[1]);
 }
 
+/// A content root, new or used again, reads a folder it only links to from the base's data file.
+#[test]
+fn a_content_root_reads_the_folders_it_links_to_from_the_base_file() {
+    use horizon_core::prepared_files;
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    for folder in ["data/minecraft/recipe", "assets", "worldgen/structure"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    let recipe = "data/minecraft/recipe/stick.json";
+    fs::write(base.join("horizon-resources.json"), b"{}").unwrap();
+    fs::write(base.join(recipe), b"{}").unwrap();
+    prepared_files::write(&base).unwrap();
+    // Only the data file still has the first bytes, so a read from the disk shows.
+    fs::write(base.join(recipe), b"disk").unwrap();
+    let inventory =
+        horizon_mod_package::enabled::EnabledMods::new([("codeonly".into(), mod_api::Side::Both)]);
+    for start in ["new", "used again"] {
+        let root = super::super::resource_root_with_conditions(
+            &base,
+            Path::new(""),
+            &[],
+            &scratch.path().join("cache"),
+            &inventory,
+            &LoadConditions::new(["codeonly"]),
+        )
+        .unwrap();
+        assert_ne!(root, base);
+        let read = prepared_files::read(&root.join(recipe)).unwrap();
+        assert_eq!(read, b"{}", "{start}");
+    }
+}
+
 #[test]
 fn conditional_base_tag_does_not_gate_later_accepted_layers() {
     let base = r#"{"neoforge:conditions":[{"type":"neoforge:mod_loaded","modid":"code_only"}],"values":["minecraft:stone"]}"#;
@@ -185,6 +218,8 @@ fn tags_merge_without_repeats() {
         merged["values"],
         serde_json::json!(["minecraft:stone", "ruby:ruby_block", "minecraft:stone"])
     );
+    // The first is vanilla's own.
+    assert_eq!(merged[super::VANILLA_ENTRIES], 1);
 }
 
 #[test]
@@ -355,7 +390,7 @@ fn terrain_root(mods: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, PathBuf
     ] {
         fs::write(base.join(name), text).unwrap();
     }
-    for name in ["noises", "densities", "settings", "world_presets"] {
+    for name in ["noises", "densities", "settings", "world_presets", "biomes"] {
         fs::write(base.join(format!("worldgen/{name}.json")), "{}").unwrap();
     }
     let mods: Vec<ContentMod> = mods
@@ -436,6 +471,28 @@ fn a_mods_unreadable_density_function_is_left_out_alone() {
         warnings.iter().any(|w| w.starts_with("mod broken:")),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn a_mods_broken_worldgen_file_is_left_out_alone() {
+    let broken = |kind: &str, text: &'static str| (format!("data/broken/{kind}/b.json"), text);
+    let files = [
+        broken("worldgen/biome", "[]"),
+        broken("worldgen/template_pool", r#"{"horizon:add_to":"alpha:a"}"#),
+        broken("neoforge/biome_modifier", "{}"),
+        broken("neoforge/structure_modifier", "{}"),
+    ];
+    let files = files.each_ref().map(|(name, text)| (name.as_str(), *text));
+    let good = [("data/alpha/worldgen/biome/a.json", "{}")];
+    let (_scratch, root, warnings) = terrain_root(&[("alpha", &good), ("broken", &files)]);
+    let biomes = bundle(&root, "biomes");
+    assert_eq!(biomes.keys().collect::<Vec<_>>(), ["alpha:a"]);
+    for (file, _) in files {
+        let named = warnings
+            .iter()
+            .any(|w| w.starts_with(&format!("mod broken: {file}: ")));
+        assert!(named, "{file}: {warnings:?}");
+    }
 }
 
 /// A jar may ship files under `minecraft`: its terrain must not reach

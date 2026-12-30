@@ -174,7 +174,10 @@ mod tests {
         with_probe(|game, log| {
             let pos = [0, 64, 0];
             game.set_mode_id(0);
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 3.5)).unwrap());
+            let mut player = PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 3.5)).unwrap();
+            // Off the ground a dig takes five times as long.
+            player.ground.on_ground = true;
+            game.player = Some(player);
             game.world.chunks.insert(
                 (0, 0),
                 Arc::new(Chunk::with_layout(0, 0, game.world.layout())),
@@ -186,12 +189,14 @@ mod tests {
                 .default_state("minecraft:dirt")
                 .unwrap();
             game.world.set(pos[0], pos[1], pos[2], dirt).unwrap();
-            game.tick_hit.set(Some(Some(Hit {
-                pos,
-                face: [0, 1, 0],
-                point: [0.5, 65.0, 0.5],
-                inside: false,
-            })));
+            game.crosshair
+                .block
+                .set(crate::game::client_targeting::Pick::Fixed(Some(Hit {
+                    pos,
+                    face: [0, 1, 0],
+                    point: [0.5, 65.0, 0.5],
+                    inside: false,
+                })));
 
             // Start digging dirt bare-handed (per-tick progress = 1/15 = 0.0666...):
             // start -> -1, tick 1 -> 0 (0.066), tick 2 -> 1 (0.133), then stop -> -1.

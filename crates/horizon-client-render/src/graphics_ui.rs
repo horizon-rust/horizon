@@ -7,16 +7,18 @@
 use crate::{
     gfx::EffectiveOutput,
     graphics::{
-        EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
-        HdrMode, HdrSetup as Setup, LeafCullingMode, Overlay, Pacing, ParallelTickMode,
-        ParticleCullingMode, PresentMode, Preset, RayTracingMode, SIMPLE_DISTANT_STEPS,
-        TerrainPipelineMode, Upscaling,
+        EntityCullingMode, FarDetail, FrameGeneration, GraphicsApi, HdrLook, HdrMode,
+        HdrSetup as Setup, LOD_DISK_CACHE_STEPS, LeafCullingMode, Overlay, Pacing,
+        ParallelTickMode, ParticleCullingMode, PresentMode, Preset, RayTracingMode,
+        SIMPLE_DECORATION_STEPS, SIMPLE_DISTANT_MOBS_STEPS, SIMPLE_DISTANT_STEPS,
+        TerrainPipelineMode, Upscaling, lod_disk_cache_label,
     },
     graphics_style::Cost,
     lang,
     options_ui::{Event, Page as OptionsPage},
+    resource_source::{LeafCullingSupport, LeafOverride},
     settings::{Opt, Settings},
-    settings_shell::{self as shell, Group, Output, Row, Screen, Sheet, Value},
+    settings_shell::{self as shell, Group, Output, Row, Screen, Segments, Sheet, Value},
     text::Text,
 };
 
@@ -57,6 +59,7 @@ fn os_limit() -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,
+    Display,
     Quality,
     Performance,
     /// Shader packs, either kind (`shader_pack_list`), and what they cost.
@@ -67,8 +70,9 @@ pub enum Page {
     Benchmark,
 }
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::General,
+        Page::Display,
         Page::Quality,
         Page::Performance,
         Page::Shaders,
@@ -79,6 +83,7 @@ impl Page {
     pub fn name(self) -> &'static str {
         match self {
             Page::General => "General",
+            Page::Display => "Display",
             Page::Quality => "Quality",
             Page::Performance => "Performance",
             Page::Shaders => "Shaders",
@@ -87,14 +92,35 @@ impl Page {
             Page::Benchmark => benchmark::NAME,
         }
     }
+    /// The page list, search headings and narrator all use this same title.
+    fn title(self, groups: &[Group<Item>], s: &Settings) -> String {
+        if self == Page::Advanced {
+            let changed = DEFAULTS.with(|defaults| {
+                groups
+                    .iter()
+                    .flat_map(|group| &group.rows)
+                    .filter(|r| r.live && r.id.advanced_changed(s, defaults))
+                    .count()
+            });
+            if changed > 0 {
+                return Text::option_name_value(
+                    Text::literal(lang::get(self.name())),
+                    Text::tr("%s changed", &[&changed]),
+                )
+                .plain();
+            }
+        }
+        lang::get(self.name())
+    }
     /// What the page holds, in the strip while no setting is pointed at.
     pub fn about(self) -> &'static str {
         match self {
-            Page::General => "How far you see, the window and the HUD.",
-            Page::Quality => "The sky and weather, lighting, textures and the image.",
-            Page::Performance => "Chunk loading, culling and power use.",
+            Page::General => "The preset, how far you see, the window and the frame rate.",
+            Page::Display => "Frame timing, the resolution and the HUD.",
+            Page::Quality => "The sky, lighting, plants, water, textures and effects.",
+            Page::Performance => "Power use, distant detail, culling and simpler blocks.",
             Page::Shaders => "Shader packs, Horizon's and shaders/ folder ones, and their options.",
-            Page::Advanced => "How frames reach the screen, and the performance overlay.",
+            Page::Advanced => "Chunk loading, culling and the renderer.",
             Page::Hdr => "Brighter-than-white output on an HDR display.",
             Page::Benchmark => benchmark::ABOUT,
         }
@@ -105,23 +131,17 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum H {
     Preset,
+    /// Vanilla's Fullscreen and Exclusive Fullscreen as one choice ([`Window`]).
+    Window,
     LodDistance,
     FarDetail,
-    CaveCulling,
-    GpuCulling,
+    LodDiskCache,
     EntityCulling,
     EntityCullingPrecheck,
     ParticleCulling,
     LeafCulling,
     OpaqueIce,
     GreedyMeshing,
-    CacheShulkerBoxes,
-    CacheSigns,
-    CacheDecoratedPots,
-    CacheBells,
-    CacheChests,
-    CacheBanners,
-    CacheCopperGolemStatues,
     ChunkUpdates,
     UploadBudget,
     Sky,
@@ -130,8 +150,12 @@ pub enum H {
     AnimatedTextures,
     DitherCutoutMips,
     SimpleDistantChunks,
+    SimpleDistantLighting,
+    SimpleDistantDecorations,
+    SimpleDistantMobs,
     PresentMode,
     Pacing,
+    LowLatency,
     Workers,
     ParallelTick,
     Overlay,
@@ -161,7 +185,47 @@ pub enum H {
     GraphicsApi,
     /// Preferred solid-terrain pipeline (`Graphics::terrain_pipeline`): Auto, MDI or Mesh Shaders.
     TerrainPipeline,
-    TranslucentBatching,
+}
+
+/// How the game's window fills the screen: vanilla's Fullscreen and Exclusive Fullscreen, whose
+/// four combinations are three windows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Window {
+    Windowed,
+    Borderless,
+    Exclusive,
+}
+impl Window {
+    const ALL: [Self; 3] = [Self::Windowed, Self::Borderless, Self::Exclusive];
+    fn of(s: &Settings) -> Self {
+        match (s.fullscreen, s.file.bool("exclusiveFullscreen")) {
+            (false, _) => Self::Windowed,
+            (true, false) => Self::Borderless,
+            (true, true) => Self::Exclusive,
+        }
+    }
+    /// Windowed leaves which fullscreen F11 goes to as it was.
+    fn set(self, s: &mut Settings) {
+        s.fullscreen = self != Self::Windowed;
+        if s.fullscreen {
+            let exclusive = crate::options_file::V::Bool(self == Self::Exclusive);
+            s.file.set("exclusiveFullscreen", exclusive);
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Windowed => "Windowed",
+            Self::Borderless => "Borderless",
+            Self::Exclusive => "Exclusive",
+        }
+    }
+    fn about(self) -> &'static str {
+        match self {
+            Self::Windowed => "The game runs in a window.",
+            Self::Borderless => "Fills the screen, and switching to another app is instant.",
+            Self::Exclusive => "Fullscreen takes the display over, at the mode below.",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,18 +275,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
             vec![
                 (
                     "Preset",
-                    vec![
-                        h(
-                            H::Preset,
-                            None,
-                            "Sets the options below together. Changing one makes it Custom.",
-                        ),
-                        v(
-                            Opt::Preset,
-                            None,
-                            "Vanilla's own preset: sets only vanilla's options, as Minecraft does.",
-                        ),
-                    ],
+                    vec![h(
+                        H::Preset,
+                        None,
+                        "Sets options on every page together. Changing one makes it Custom.",
+                    )],
                 ),
                 (
                     "Distance",
@@ -237,175 +294,82 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Medium,
                             "Coarse distant terrain in local worlds.",
                         ),
-                        h(
-                            H::FarDetail,
-                            Medium,
-                            "Reduced draws far terrain coarser, for GPUs it slows down.",
-                        ),
-                        h(
-                            H::SimpleDistantChunks,
-                            Medium,
-                            "Farther chunks lose small plants and see-through leaves.",
-                        ),
                         v(
                             Opt::SimulationDistance,
                             Medium,
                             "How far mobs, crops and machines keep working. CPU time.",
-                        ),
-                        v(Opt::Gamma, None, "Brightens dark places."),
-                    ],
-                ),
-                (
-                    "Display",
-                    vec![
-                        v(Opt::GuiScale, None, "Size of menus and the HUD."),
-                        v(Opt::Fullscreen, None, "Fills the screen (borderless)."),
-                        v(
-                            Opt::ExclusiveFullscreen,
-                            None,
-                            "Fullscreen takes the display over, at the mode below.",
-                        ),
-                        v(
-                            Opt::ExclusiveMode,
-                            None,
-                            "The display mode exclusive fullscreen uses. Applies when you leave.",
-                        ),
-                        v(
-                            Opt::Vsync,
-                            None,
-                            "Waits for the display's refresh: no tearing, a little latency.",
-                        ),
-                        v(
-                            Opt::MaxFps,
-                            None,
-                            "Caps frames per second; a cap saves power and heat.",
-                        ),
-                        v(
-                            Opt::InactivityFps,
-                            None,
-                            "Lowers the frame rate when minimised, or idle too.",
-                        ),
-                    ],
-                ),
-                (
-                    "Interface",
-                    vec![
-                        v(Opt::MenuBlur, Low, "Blurs the world behind menus."),
-                        v(Opt::AttackIndicator, None, "Shows attack cooldown."),
-                        v(Opt::Autosave, None, "Shows when the world saves."),
-                        v(
-                            Opt::FovEffects,
-                            None,
-                            "How much speed, sprinting and status effects change the field of view.",
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        (
-            Page::Quality,
-            vec![
-                (
-                    "Sky and weather",
-                    vec![
-                        v(
-                            Opt::Clouds,
-                            Low,
-                            "Cloud layer: off, flat (fast) or 3D (fancy).",
-                        ),
-                        v(Opt::CloudRange, Low, "How far clouds reach, in chunks."),
-                        h(H::Sky, Low, "Draws the sky, sun, moon and stars."),
-                        h(
-                            H::Fog,
-                            None,
-                            "Distance fog. Off shows the edge of the loaded world.",
-                        ),
-                        h(H::Weather, High, "Draws rain and snow."),
-                        v(
-                            Opt::WeatherRadius,
-                            Medium,
-                            "How far rain and snow fall around you.",
-                        ),
-                        v(Opt::Particles, Medium, "How many particles effects spawn."),
-                        e(crate::extras::Item::HideBlockParticles, None),
-                    ],
-                ),
-                (
-                    "Lighting and entities",
-                    vec![
-                        v(
-                            Opt::SmoothLighting,
-                            Low,
-                            "Soft shadows in corners. Costs chunk building time only.",
-                        ),
-                        v(
-                            Opt::BiomeBlend,
-                            Low,
-                            "Blends grass and water colours across biomes when building chunks.",
                         ),
                         v(
                             Opt::EntityDistance,
                             Medium,
                             "How far away mobs and items are drawn, as a share of normal.",
                         ),
-                        v(
-                            Opt::EntityShadows,
-                            Low,
-                            "Round shadows under mobs and items.",
-                        ),
-                        v(Opt::Vignette, None, "Darkens the screen's edges."),
-                        v(Opt::ChunkFade, None, "Fades newly loaded chunks in."),
-                        e(crate::extras::Item::DynamicLights, Low),
-                        e(crate::extras::Item::Fullbright, None),
                     ],
                 ),
                 (
-                    "Textures",
+                    "Screen",
                     vec![
-                        v(
-                            Opt::Mipmaps,
+                        h(
+                            H::Window,
                             None,
-                            "Smaller copies of block textures for distant terrain: less shimmer.",
+                            "A window, or fullscreen: borderless, or taking the display over.",
                         ),
                         v(
-                            Opt::TextureFiltering,
-                            Low,
-                            "How textures are sampled: sharper at a slant with Anisotropic.",
+                            Opt::ExclusiveMode,
+                            None,
+                            "The display mode exclusive fullscreen uses. Applies when you leave.",
+                        ),
+                        v(Opt::GuiScale, None, "Size of menus and the HUD."),
+                        v(Opt::Gamma, None, "Brightens dark places."),
+                        v(
+                            Opt::MaxFps,
+                            None,
+                            "Caps frames per second; a cap saves power and heat.",
                         ),
                         v(
-                            Opt::MaxAnisotropy,
-                            Low,
-                            "How far Anisotropic filtering goes. Higher is sharper at a slant.",
+                            Opt::Vsync,
+                            None,
+                            "Waits for the display's refresh: no tearing, a little latency.",
                         ),
-                        v(
-                            Opt::CutoutLeaves,
-                            Medium,
-                            "Leaves with see-through gaps. Off draws them solid.",
-                        ),
-                        v(
-                            Opt::BetterGrass,
-                            Low,
-                            "horizon.options.better_grass.tooltip",
-                        ),
-                        v(
-                            Opt::ImprovedTransparency,
-                            Medium,
-                            "Sorts water and glass more exactly behind each other.",
+                    ],
+                ),
+            ],
+        ),
+        (
+            Page::Display,
+            vec![
+                (
+                    "Frame rate",
+                    vec![
+                        h(
+                            H::PresentMode,
+                            None,
+                            "How frames reach the screen while VSync is off.",
                         ),
                         h(
-                            H::AnimatedTextures,
-                            Low,
-                            "Animates water, lava, fire and other moving textures.",
+                            H::Pacing,
+                            None,
+                            "Efficient sleeps until the next frame; Precise spins, like vanilla.",
                         ),
                         h(
-                            H::DitherCutoutMips,
-                            Low,
-                            "Keeps fine plants in high-res packs from fading far away.",
+                            H::LowLatency,
+                            None,
+                            "Less input lag, but slightly less even frames when the GPU is busy.",
+                        ),
+                        v(
+                            Opt::InactivityFps,
+                            None,
+                            "Lowers the frame rate when minimised, or idle too.",
+                        ),
+                        h(
+                            H::FrameGeneration,
+                            Medium,
+                            "Shows a made-up frame between each two real ones: smoother, a little more lag.",
                         ),
                     ],
                 ),
                 (
-                    "Image",
+                    "Resolution",
                     vec![
                         h(
                             H::ResolutionScale,
@@ -442,11 +406,128 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             None,
                             "F2 screenshots at this many times the game's resolution. Higher takes longer.",
                         ),
+                    ],
+                ),
+                (
+                    "Interface",
+                    vec![
+                        v(Opt::MenuBlur, Low, "Blurs the world behind menus."),
+                        v(Opt::AttackIndicator, None, "Shows attack cooldown."),
+                        v(Opt::Autosave, None, "Shows when the world saves."),
                         h(
-                            H::FrameGeneration,
-                            Medium,
-                            "Shows a made-up frame between each two real ones: smoother, a little more lag.",
+                            H::Overlay,
+                            None,
+                            "Frame rate and frame times over the game, with a graph.",
                         ),
+                    ],
+                ),
+            ],
+        ),
+        (
+            Page::Quality,
+            vec![
+                (
+                    "Sky and weather",
+                    vec![
+                        h(H::Sky, Low, "Draws the sky, sun, moon and stars."),
+                        v(
+                            Opt::Clouds,
+                            Low,
+                            "Cloud layer: off, flat (fast) or 3D (fancy).",
+                        ),
+                        v(Opt::CloudRange, Low, "How far clouds reach, in chunks."),
+                        h(
+                            H::Fog,
+                            None,
+                            "Distance fog. Off shows the edge of the loaded world.",
+                        ),
+                        h(H::Weather, High, "Draws rain and snow."),
+                        v(
+                            Opt::WeatherRadius,
+                            Medium,
+                            "How far rain and snow fall around you.",
+                        ),
+                    ],
+                ),
+                (
+                    "Lighting",
+                    vec![
+                        v(
+                            Opt::SmoothLighting,
+                            Low,
+                            "Soft shadows in corners. Costs chunk building time only.",
+                        ),
+                        e(crate::extras::Item::DynamicLights, Low),
+                        e(crate::extras::Item::Fullbright, None),
+                        v(
+                            Opt::EntityShadows,
+                            Low,
+                            "Round shadows under mobs and items.",
+                        ),
+                    ],
+                ),
+                (
+                    "Plants and water",
+                    vec![
+                        v(
+                            Opt::CutoutLeaves,
+                            Medium,
+                            "Leaves with see-through gaps. Off draws them solid.",
+                        ),
+                        v(
+                            Opt::BetterGrass,
+                            Low,
+                            "horizon.options.better_grass.tooltip",
+                        ),
+                        v(
+                            Opt::BiomeBlend,
+                            Low,
+                            "Blends grass and water colours across biomes when building chunks.",
+                        ),
+                        v(
+                            Opt::ImprovedTransparency,
+                            Medium,
+                            "Sorts water and glass more exactly behind each other.",
+                        ),
+                    ],
+                ),
+                (
+                    "Textures",
+                    vec![
+                        h(
+                            H::AnimatedTextures,
+                            Low,
+                            "Animates water, lava, fire and other moving textures.",
+                        ),
+                        v(
+                            Opt::Mipmaps,
+                            None,
+                            "Smaller copies of block textures for distant terrain: less shimmer.",
+                        ),
+                        v(
+                            Opt::TextureFiltering,
+                            Low,
+                            "How textures are sampled: sharper at a slant with Anisotropic.",
+                        ),
+                        v(
+                            Opt::MaxAnisotropy,
+                            Low,
+                            "How far Anisotropic filtering goes. Higher is sharper at a slant.",
+                        ),
+                        h(
+                            H::DitherCutoutMips,
+                            Low,
+                            "Keeps fine plants in high-res packs from fading far away.",
+                        ),
+                    ],
+                ),
+                (
+                    "Effects",
+                    vec![
+                        v(Opt::Particles, Medium, "How many particles effects spawn."),
+                        e(crate::extras::Item::HideBlockParticles, None),
+                        v(Opt::ChunkFade, None, "Fades newly loaded chunks in."),
+                        v(Opt::Vignette, None, "Darkens the screen's edges."),
                     ],
                 ),
             ],
@@ -455,48 +536,47 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
             Page::Performance,
             vec![
                 (
-                    "Chunk loading",
+                    "Power",
+                    vec![h(
+                        H::BatteryMode,
+                        None,
+                        "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
+                    )],
+                ),
+                (
+                    "Distant terrain",
                     vec![
-                        v(
-                            Opt::ChunkBuilder,
-                            Low,
-                            "Which chunk rebuilds wait for the frame: none, nearby or yours.",
+                        h(
+                            H::FarDetail,
+                            Medium,
+                            "Reduced draws far terrain coarser, for GPUs it slows down.",
                         ),
                         h(
-                            H::ChunkUpdates,
-                            Low,
-                            "Meshed sections uploaded per frame. Lower is smoother while loading.",
+                            H::SimpleDistantChunks,
+                            Medium,
+                            "Farther chunks lose small plants and see-through leaves.",
                         ),
                         h(
-                            H::UploadBudget,
-                            Low,
-                            "Mesh data sent to the GPU per frame. Lower is smoother while loading.",
+                            H::SimpleDistantLighting,
+                            Medium,
+                            "Farther chunks are lit flat, without soft shading, for more FPS.",
                         ),
                         h(
-                            H::Workers,
-                            None,
-                            "Threads that generate, light and mesh chunks. Next start.",
+                            H::SimpleDistantDecorations,
+                            Medium,
+                            "Far signs lose text, frames and armor stands items (not maps), banners freeze.",
                         ),
                         h(
-                            H::ParallelTick,
-                            Saves,
-                            "Shares your world's tick among threads. Auto: only while that is faster.",
+                            H::SimpleDistantMobs,
+                            Medium,
+                            "Far mobs animate less. Far mobs and players show no armor or held items.",
                         ),
+                        e(crate::extras::Item::LodZoomDetail, Low),
                     ],
                 ),
                 (
                     "Culling",
                     vec![
-                        h(
-                            H::CaveCulling,
-                            Saves,
-                            "Skips terrain hidden behind closed sections. Off costs a lot.",
-                        ),
-                        h(
-                            H::GpuCulling,
-                            Saves,
-                            "Culls nearby terrain on the GPU: less CPU at high render distance, more GPU.",
-                        ),
                         h(
                             H::EntityCulling,
                             None,
@@ -508,15 +588,15 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             "Skips particles outside the view, below one pixel or behind terrain.",
                         ),
                         h(
-                            H::EntityCullingPrecheck,
-                            Saves,
-                            "Runs the mob AABB precheck after this many loaded mobs. Zero disables it.",
-                        ),
-                        h(
                             H::LeafCulling,
                             Saves,
                             "Draws or drops leaf faces inside canopies. Off keeps vanilla's fancy leaves.",
                         ),
+                    ],
+                ),
+                (
+                    "Simpler blocks",
+                    vec![
                         h(
                             H::OpaqueIce,
                             Saves,
@@ -528,54 +608,6 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             "Merges matching opaque cube faces when Smooth Lighting is Off and Blend is 0.",
                         ),
                     ],
-                ),
-                (
-                    "Block Entities",
-                    vec![
-                        h(
-                            H::CacheShulkerBoxes,
-                            Saves,
-                            "Reuses settled boxes; lid movement stays animated.",
-                        ),
-                        h(
-                            H::CacheSigns,
-                            Saves,
-                            "Reuses sign text until text, light, or font changes.",
-                        ),
-                        h(
-                            H::CacheDecoratedPots,
-                            Saves,
-                            "Reuses still pots; break wobble and sherd changes redraw.",
-                        ),
-                        h(
-                            H::CacheBells,
-                            Saves,
-                            "Reuses still bells; ringing stays animated.",
-                        ),
-                        h(
-                            H::CacheChests,
-                            Saves,
-                            "Reuses closed chests; moving lids stay animated.",
-                        ),
-                        h(
-                            H::CacheBanners,
-                            Saves,
-                            "Reuses poles; flags and pattern layers still update.",
-                        ),
-                        h(
-                            H::CacheCopperGolemStatues,
-                            Saves,
-                            "Reuses statue geometry until its block state changes.",
-                        ),
-                    ],
-                ),
-                (
-                    "Power",
-                    vec![h(
-                        H::BatteryMode,
-                        None,
-                        "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
-                    )],
                 ),
             ],
         ),
@@ -606,18 +638,51 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
             Page::Advanced,
             vec![
                 (
-                    "Frames",
+                    "Chunk loading",
                     vec![
-                        h(
-                            H::PresentMode,
-                            None,
-                            "How frames reach the screen while VSync is off.",
+                        v(
+                            Opt::ChunkBuilder,
+                            Low,
+                            "Which chunk rebuilds wait for the frame: none, nearby or yours.",
                         ),
                         h(
-                            H::Pacing,
-                            None,
-                            "Efficient sleeps until the next frame; Precise spins, like vanilla.",
+                            H::ChunkUpdates,
+                            Low,
+                            "Meshed sections uploaded per frame. Lower is smoother while loading.",
                         ),
+                        h(
+                            H::UploadBudget,
+                            Low,
+                            "Mesh data sent to the GPU per frame. Lower is smoother while loading.",
+                        ),
+                        h(
+                            H::Workers,
+                            None,
+                            "Threads that generate, light and mesh chunks. Next start.",
+                        ),
+                        h(
+                            H::LodDiskCache,
+                            None,
+                            "Disk limit per dimension in your own worlds. Applies on the next world load.",
+                        ),
+                        h(
+                            H::ParallelTick,
+                            Saves,
+                            "Shares your world's tick among threads. Auto: only while that is faster.",
+                        ),
+                    ],
+                ),
+                (
+                    "Culling",
+                    vec![h(
+                        H::EntityCullingPrecheck,
+                        Saves,
+                        "Runs the mob AABB precheck after this many loaded mobs. Zero disables it.",
+                    )],
+                ),
+                (
+                    "Renderer",
+                    vec![
                         h(
                             H::GraphicsApi,
                             None,
@@ -628,20 +693,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Saves,
                             "Solid terrain draw path: Auto picks the fastest on your GPU. Next start.",
                         ),
-                        h(
-                            H::TranslucentBatching,
-                            Saves,
-                            "Water and glass in one buffer: fewer draw calls, a bit more VRAM. Next start.",
-                        ),
                     ],
-                ),
-                (
-                    "Overlay",
-                    vec![h(
-                        H::Overlay,
-                        None,
-                        "Frame rate and frame times over the game, with a graph.",
-                    )],
                 ),
             ],
         ),
@@ -712,12 +764,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
     if cfg!(target_os = "macos") {
         for (_, groups) in &mut pages {
             for (_, rows) in groups {
-                rows.retain(|r| {
-                    !matches!(
-                        r.item,
-                        Item::Horizon(H::GraphicsApi | H::TranslucentBatching | H::GpuCulling,)
-                    )
-                });
+                rows.retain(|r| !matches!(r.item, Item::Horizon(H::GraphicsApi)));
             }
         }
     }
@@ -822,9 +869,6 @@ fn description(
         {
             "Set up for your display. Leave on Auto unless it looks wrong."
         }
-        (Item::Horizon(H::GpuCulling), _) if s.horizon.gpu_culling == GpuCullingMode::Auto => {
-            "Auto: tries it where your CPU limits the frame, keeps it if frames get faster."
-        }
         (Item::Horizon(H::TerrainPipeline), _) => {
             match displayed_pipeline(s.horizon.terrain_pipeline) {
                 TerrainPipelineMode::Auto => {
@@ -841,6 +885,7 @@ fn description(
                 }
             }
         }
+        (Item::Horizon(H::Window), _) => Window::of(s).about(),
         (Item::Horizon(H::EntityCulling), _) => match s.horizon.entity_culling {
             EntityCullingMode::Off => "No entity occlusion culling.",
             EntityCullingMode::Synchronous => "CPU occlusion test runs this frame.",
@@ -913,6 +958,30 @@ impl H {
                     .unwrap_or(UPLOAD_STEPS.len() - 1);
                 Some(i as f32 / (UPLOAD_STEPS.len() - 1) as f32)
             }
+            H::SimpleDistantLighting => {
+                let steps = SIMPLE_DISTANT_STEPS.iter();
+                let i = steps
+                    .take_while(|&&d| d < g.simple_distant_lighting)
+                    .count();
+                Some(i as f32 / (SIMPLE_DISTANT_STEPS.len() - 1) as f32)
+            }
+            H::SimpleDistantChunks => {
+                let steps = SIMPLE_DISTANT_STEPS.iter();
+                let i = steps.take_while(|&&d| d < g.simple_distant_chunks).count();
+                Some(i as f32 / (SIMPLE_DISTANT_STEPS.len() - 1) as f32)
+            }
+            H::SimpleDistantDecorations => {
+                let steps = SIMPLE_DECORATION_STEPS.iter();
+                let i = steps
+                    .take_while(|&&d| d < g.simple_distant_decorations)
+                    .count();
+                Some(i as f32 / (SIMPLE_DECORATION_STEPS.len() - 1) as f32)
+            }
+            H::SimpleDistantMobs => {
+                let steps = SIMPLE_DISTANT_MOBS_STEPS.iter();
+                let i = steps.take_while(|&&d| d < g.simple_distant_mobs).count();
+                Some(i as f32 / (SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as f32)
+            }
             H::LodDistance => {
                 let i = LOD_STEPS
                     .iter()
@@ -942,6 +1011,11 @@ impl H {
             H::ChunkUpdates => Some(64),
             H::EntityCullingPrecheck => Some(32),
             H::UploadBudget => Some((UPLOAD_STEPS.len() - 1) as u32),
+            H::SimpleDistantChunks | H::SimpleDistantLighting => {
+                Some((SIMPLE_DISTANT_STEPS.len() - 1) as u32)
+            }
+            H::SimpleDistantDecorations => Some((SIMPLE_DECORATION_STEPS.len() - 1) as u32),
+            H::SimpleDistantMobs => Some((SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as u32),
             H::Workers => Some(max_workers()),
             H::ResolutionScale => Some(30),
             H::TargetFps => Some(42),
@@ -971,23 +1045,16 @@ impl H {
     fn label(self, s: &Settings, out: &EffectiveOutput) -> Text {
         let g = &s.horizon;
         match self {
-            H::Preset => labelled("Horizon Preset", g.preset.label()),
+            H::Preset => labelled("Preset", g.preset.label()),
+            H::Window => labelled("Window", Window::of(s).label()),
             H::LodDistance => match g.lod_distance {
                 0 => labelled("LOD Distance", "Off"),
                 n => labelled("LOD Distance", lang::tr("%s chunks", &[&n])),
             },
             H::FarDetail => labelled("Far Detail", g.far_detail.label()),
-            H::CaveCulling => labelled("Cave Culling", on_off(g.cave_culling)),
-            // Greyed out where it isn't offered (`Item::blocked`): Off, as it is there, while
-            // the saved value waits.
-            H::GpuCulling => labelled(
-                "GPU Culling",
-                if crate::graphics::gpu_culling_offer().reason().is_none() {
-                    g.gpu_culling.label()
-                } else {
-                    GpuCullingMode::Off.label()
-                },
-            ),
+            H::LodDiskCache => {
+                labelled("LOD Disk Cache", lod_disk_cache_label(g.lod_disk_cache_mib))
+            }
             H::EntityCulling => labelled("Entity Culling", g.entity_culling.label()),
             H::EntityCullingPrecheck => labelled(
                 "Entity Culling Precheck",
@@ -1002,15 +1069,6 @@ impl H {
             H::OpaqueIce => labelled("Opaque Ice", on_off(g.opaque_ice)),
             H::GreedyMeshing => labelled("Greedy Meshing", on_off(g.greedy_meshing)),
             H::ParallelTick => labelled("Parallel Tick", g.parallel_tick.label()),
-            H::CacheShulkerBoxes => labelled("Shulker Boxes", on_off(g.cache_shulker_boxes)),
-            H::CacheSigns => labelled("Signs", on_off(g.cache_signs)),
-            H::CacheDecoratedPots => labelled("Decorated Pots", on_off(g.cache_decorated_pots)),
-            H::CacheBells => labelled("Bells", on_off(g.cache_bells)),
-            H::CacheChests => labelled("Chests", on_off(g.cache_chests)),
-            H::CacheBanners => labelled("Banners", on_off(g.cache_banners)),
-            H::CacheCopperGolemStatues => {
-                labelled("Copper Golem Statues", on_off(g.cache_copper_golem_statues))
-            }
             H::ChunkUpdates => match g.chunk_updates {
                 0 => labelled("Chunk Updates", "Unlimited"),
                 n => labelled("Chunk Updates", lang::tr("%s per frame", &[&n])),
@@ -1027,9 +1085,21 @@ impl H {
             H::Weather => labelled("Weather", on_off(g.weather)),
             H::AnimatedTextures => labelled("Animated Textures", on_off(g.animated_textures)),
             H::DitherCutoutMips => labelled("Distant Plant Dither", on_off(g.dither_cutout_mips)),
+            H::SimpleDistantLighting => match g.simple_distant_lighting {
+                0 => labelled("Simplify Lighting Past", "Never"),
+                n => labelled("Simplify Lighting Past", lang::tr("%s chunks", &[&n])),
+            },
             H::SimpleDistantChunks => match g.simple_distant_chunks {
-                0 => labelled("Simple Distant Chunks", "Off"),
-                n => labelled("Simple Distant Chunks", lang::tr("%s chunks", &[&n])),
+                0 => labelled("Simplify Chunks Past", "Never"),
+                n => labelled("Simplify Chunks Past", lang::tr("%s chunks", &[&n])),
+            },
+            H::SimpleDistantDecorations => match g.simple_distant_decorations {
+                0 => labelled("Simplify Decorations Past", "Never"),
+                n => labelled("Simplify Decorations Past", lang::tr("%s blocks", &[&n])),
+            },
+            H::SimpleDistantMobs => match g.simple_distant_mobs {
+                0 => labelled("Simplify Mobs Past", "Never"),
+                n => labelled("Simplify Mobs Past", lang::tr("%s blocks", &[&n])),
             },
             H::PresentMode => labelled("Present Mode", g.present_mode.label()),
             H::Pacing => labelled(
@@ -1039,6 +1109,7 @@ impl H {
                     Pacing::Precise => "Precise",
                 },
             ),
+            H::LowLatency => labelled("Low Latency", on_off(g.low_latency)),
             H::Workers => match g.workers {
                 0 => labelled(
                     "Worker Threads",
@@ -1108,11 +1179,6 @@ impl H {
                 },
             ),
             // Greyed out where the device can't (`Item::blocked`): Off, as it is there, while
-            // the saved value waits for a device that can.
-            H::TranslucentBatching => labelled(
-                "Translucent Batching",
-                on_off(g.translucent_batching && crate::graphics::translucent_batching_offered()),
-            ),
             H::Overlay => labelled(
                 "Performance Overlay",
                 match g.overlay {
@@ -1131,6 +1197,22 @@ impl H {
             H::UploadBudget => {
                 g.upload_budget_kib =
                     UPLOAD_STEPS[(v * (UPLOAD_STEPS.len() - 1) as f32).round() as usize]
+            }
+            H::SimpleDistantChunks => {
+                let i = (v * (SIMPLE_DISTANT_STEPS.len() - 1) as f32).round() as usize;
+                g.simple_distant_chunks = SIMPLE_DISTANT_STEPS[i]
+            }
+            H::SimpleDistantLighting => {
+                let i = (v * (SIMPLE_DISTANT_STEPS.len() - 1) as f32).round() as usize;
+                g.simple_distant_lighting = SIMPLE_DISTANT_STEPS[i]
+            }
+            H::SimpleDistantDecorations => {
+                let i = (v * (SIMPLE_DECORATION_STEPS.len() - 1) as f32).round() as usize;
+                g.simple_distant_decorations = SIMPLE_DECORATION_STEPS[i]
+            }
+            H::SimpleDistantMobs => {
+                let i = (v * (SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as f32).round() as usize;
+                g.simple_distant_mobs = SIMPLE_DISTANT_MOBS_STEPS[i]
             }
             H::LodDistance => {
                 g.lod_distance = LOD_STEPS[(v * (LOD_STEPS.len() - 1) as f32).round() as usize]
@@ -1163,13 +1245,18 @@ impl H {
             select_preset(s, preset);
             return;
         }
+        if self == H::Window {
+            step(&Window::ALL, Window::of(s), back).set(s);
+            return;
+        }
         let g = &mut s.horizon;
         match self {
             H::FarDetail => {
                 g.far_detail = step(&[FarDetail::Full, FarDetail::Reduced], g.far_detail, back)
             }
-            H::CaveCulling => g.cave_culling = !g.cave_culling,
-            H::GpuCulling => g.gpu_culling = step(&GpuCullingMode::ALL, g.gpu_culling, back),
+            H::LodDiskCache => {
+                g.lod_disk_cache_mib = step(&LOD_DISK_CACHE_STEPS, g.lod_disk_cache_mib, back)
+            }
             H::EntityCulling => {
                 g.entity_culling = step(&EntityCullingMode::ALL, g.entity_culling, back)
             }
@@ -1179,22 +1266,10 @@ impl H {
             H::LeafCulling => {
                 g.leaf_culling = step(&LeafCullingMode::ALL, g.leaf_culling, back);
             }
-            H::SimpleDistantChunks => {
-                g.simple_distant_chunks = step(&SIMPLE_DISTANT_STEPS, g.simple_distant_chunks, back)
-            }
             H::OpaqueIce => g.opaque_ice = !g.opaque_ice,
             H::GreedyMeshing => g.greedy_meshing = !g.greedy_meshing,
             H::ParallelTick => {
                 g.parallel_tick = step(&ParallelTickMode::ALL, g.parallel_tick, back)
-            }
-            H::CacheShulkerBoxes => g.cache_shulker_boxes = !g.cache_shulker_boxes,
-            H::CacheSigns => g.cache_signs = !g.cache_signs,
-            H::CacheDecoratedPots => g.cache_decorated_pots = !g.cache_decorated_pots,
-            H::CacheBells => g.cache_bells = !g.cache_bells,
-            H::CacheChests => g.cache_chests = !g.cache_chests,
-            H::CacheBanners => g.cache_banners = !g.cache_banners,
-            H::CacheCopperGolemStatues => {
-                g.cache_copper_golem_statues = !g.cache_copper_golem_statues
             }
             H::Sky => g.sky = !g.sky,
             H::Fog => g.fog = !g.fog,
@@ -1261,7 +1336,7 @@ impl H {
                     back,
                 );
             }
-            H::TranslucentBatching => g.translucent_batching = !g.translucent_batching,
+            H::LowLatency => g.low_latency = !g.low_latency,
             H::Pacing => {
                 g.pacing = match g.pacing {
                     Pacing::Efficient => Pacing::Precise,
@@ -1306,8 +1381,7 @@ fn set_hdr(g: &mut crate::graphics::Graphics, hdr: HdrMode) {
 
 fn set_graphics_api(s: &mut Settings, api: GraphicsApi) {
     s.horizon.api = api;
-    s.horizon.watchdog_api = None;
-    s.horizon.watchdog_driver = None;
+    s.horizon.clear_api_holds();
     s.file.set_name(
         "preferredGraphicsBackend",
         match api {
@@ -1323,21 +1397,13 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "preset" => H::Preset,
         "lodDistance" => H::LodDistance,
         "farDetail" => H::FarDetail,
-        "caveCulling" => H::CaveCulling,
-        "gpuCulling" => H::GpuCulling,
+        "lodDiskCacheMiB" => H::LodDiskCache,
         "entityCulling" => H::EntityCulling,
         "entityCullingPrecheck" => H::EntityCullingPrecheck,
         "particleCulling" => H::ParticleCulling,
         "leafCulling" => H::LeafCulling,
         "opaqueIce" => H::OpaqueIce,
         "greedyMeshing" => H::GreedyMeshing,
-        "blockEntityCacheShulkerBoxes" => H::CacheShulkerBoxes,
-        "blockEntityCacheSigns" => H::CacheSigns,
-        "blockEntityCacheDecoratedPots" => H::CacheDecoratedPots,
-        "blockEntityCacheBells" => H::CacheBells,
-        "blockEntityCacheChests" => H::CacheChests,
-        "blockEntityCacheBanners" => H::CacheBanners,
-        "blockEntityCacheCopperGolemStatues" => H::CacheCopperGolemStatues,
         "chunkUpdates" => H::ChunkUpdates,
         "uploadBudgetKiB" => H::UploadBudget,
         "sky" => H::Sky,
@@ -1346,8 +1412,12 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "animatedTextures" => H::AnimatedTextures,
         "ditherCutoutMips" => H::DitherCutoutMips,
         "simpleDistantChunks" => H::SimpleDistantChunks,
+        "simpleDistantLighting" => H::SimpleDistantLighting,
+        "simpleDistantDecorations" => H::SimpleDistantDecorations,
+        "simpleDistantMobs" => H::SimpleDistantMobs,
         "presentMode" => H::PresentMode,
         "framePacing" => H::Pacing,
+        "lowLatency" => H::LowLatency,
         "workers" => H::Workers,
         "parallelTick" => H::ParallelTick,
         "overlay" => H::Overlay,
@@ -1370,7 +1440,6 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "shadowCache" => H::ShadowCache,
         "rayTracing" => H::RayTracing,
         "graphicsApi" => H::GraphicsApi,
-        "batchTranslucent" => H::TranslucentBatching,
         _ => return None,
     })
 }
@@ -1409,7 +1478,8 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
     let parsed = crate::graphics::Graphics::parse(
         &others.chain([line.as_str()]).collect::<Vec<_>>().join("\n"),
     );
-    if !parsed.serialize().lines().any(|l| l == line) {
+    // Auto is the default, which the file leaves out.
+    if line != "forceGpuCulling:auto" && !parsed.serialize().lines().any(|l| l == line) {
         return Err(invalid());
     }
     match key {
@@ -1465,13 +1535,49 @@ impl Item {
     fn available(self) -> bool {
         !matches!(self, Item::Vanilla(o) if !o.available())
     }
+    /// The player can still change this choice even when it has no effect.
+    fn inactive(self, s: &Settings, out: &EffectiveOutput) -> Option<&'static str> {
+        match self {
+            Item::Vanilla(Opt::TextureFiltering | Opt::MaxAnisotropy)
+                if out.no_anisotropy && s.file.int("textureFiltering") == 2 =>
+            {
+                Some("This GPU and graphics API limit anisotropy to 1x. Try RGSS.")
+            }
+            Item::Horizon(H::DynamicResolution | H::TargetFps) if out.no_gpu_timer => {
+                Some("Requires a GPU and graphics API with timing support.")
+            }
+            Item::Horizon(H::DynamicResolution | H::TargetFps)
+                if s.horizon.resolution_scale >= 100 =>
+            {
+                Some("Set Resolution Scale below 100%.")
+            }
+            Item::Horizon(H::TargetFps) if !s.horizon.dynamic_resolution => {
+                Some("Turn on Dynamic Resolution.")
+            }
+            Item::Horizon(H::UpscalingSharpness) if out.pack_lights && !out.pack_sharpens => {
+                Some("Turn off shaders or use a pack that allows sharpening.")
+            }
+            Item::Horizon(H::UpscalingSharpness) if !s.horizon.taa => {
+                Some("Set Anti-aliasing to TAA, then choose an Upscaling mode.")
+            }
+            Item::Horizon(H::UpscalingSharpness) if s.horizon.upscaling == Upscaling::Native => {
+                Some("Choose an Upscaling mode other than Native.")
+            }
+            Item::Horizon(H::FarDetail) | Item::Extra(crate::extras::Item::LodZoomDetail)
+                if s.horizon.lod_distance == 0 =>
+            {
+                Some("Turn up LOD Distance.")
+            }
+            Item::Horizon(H::ShadowCache) => {
+                crate::shader_ui::shadow_cache_reason(out.cacheable_shadows)
+            }
+            _ => None,
+        }
+    }
     /// Why a control can't be used now: HDR needs a device that draws its frame
     /// (`EffectiveOutput::hdr_frame_supported`), its saved mode waiting for one that can; its
     /// On requires an offered output, while Auto can also be chosen on a reporting SDR
-    /// display. Brightness controls need HDR output active; saved values wait for it. Translucent Batching switches where the device can batch
-    /// (`graphics::translucent_batching_offered`), its saved value waiting for one that can,
-    /// and GPU Culling only where it is offered (`graphics::gpu_culling_offer`), with the
-    /// reason it isn't. Look has nothing to pick where the running shader pack lights the
+    /// display. Brightness controls need HDR output active; saved values wait for it. Look has nothing to pick where the running shader pack lights the
     /// world, and UI Brightness nothing to change where HDR output shows a `shaders/` pack's
     /// picture, the HUD in it, at paper white.
     pub(crate) fn blocked(self, s: &Settings, out: &EffectiveOutput) -> Option<&'static str> {
@@ -1528,29 +1634,59 @@ impl Item {
                     "The shader pack lights the world. Pick it under Shaders."
                 })
             }
-            Item::Horizon(H::TranslucentBatching)
-                if !crate::graphics::translucent_batching_offered() =>
-            {
-                Some("Your GPU or graphics API doesn't support it.")
-            }
             Item::Horizon(H::EntityCullingPrecheck)
                 if s.horizon.entity_culling != EntityCullingMode::Asynchronous =>
             {
                 Some("Only applies to asynchronous entity culling.")
             }
-            Item::Horizon(H::GpuCulling) => crate::graphics::gpu_culling_offer().reason(),
             // VideoSettingsScreen.tick: Max Anisotropy only works with Anisotropic filtering.
             Item::Vanilla(Opt::MaxAnisotropy) if s.file.int("textureFiltering") != 2 => {
                 Some("Only with Anisotropic texture filtering.")
             }
-            Item::Horizon(H::LeafCulling)
-                if s.packs_override_leaves
-                    .unwrap_or_else(|| !s.horizon.vanilla_models(&s.resource_packs)) =>
-            {
-                Some("Only with the default resource pack.")
-            }
+            Item::Horizon(H::LeafCulling) => match &s.leaf_culling_support {
+                Some(LeafCullingSupport::Blocked { reason, .. }) => Some(match reason {
+                    LeafOverride::Model => "horizon.graphics.leaves.model",
+                    LeafOverride::Texture => "horizon.graphics.leaves.texture",
+                    LeafOverride::Filter => "horizon.graphics.leaves.filter",
+                    LeafOverride::ConnectedTextures => "horizon.graphics.leaves.connected",
+                    LeafOverride::Unreadable => "horizon.graphics.leaves.unreadable",
+                }),
+                None if !s.horizon.vanilla_models(&s.resource_packs) => {
+                    Some("horizon.graphics.leaves.unchecked")
+                }
+                _ => None,
+            },
             _ => None,
         }
+    }
+    /// Compare editable settings to their defaults before formatting their values.
+    fn advanced_changed(self, s: &Settings, defaults: &Settings) -> bool {
+        let (g, d) = (&s.horizon, &defaults.horizon);
+        match self {
+            Item::Vanilla(Opt::ChunkBuilder) => {
+                s.prioritize_chunk_updates != defaults.prioritize_chunk_updates
+            }
+            Item::Horizon(H::ChunkUpdates) => g.chunk_updates != d.chunk_updates,
+            Item::Horizon(H::UploadBudget) => g.upload_budget_kib != d.upload_budget_kib,
+            Item::Horizon(H::Workers) => g.workers != d.workers,
+            Item::Horizon(H::EntityCullingPrecheck) => {
+                g.entity_culling_precheck != d.entity_culling_precheck
+            }
+            Item::Horizon(H::LodDiskCache) => g.lod_disk_cache_mib != d.lod_disk_cache_mib,
+            Item::Horizon(H::GraphicsApi) => g.api != d.api,
+            Item::Horizon(H::TerrainPipeline) => g.terrain_pipeline != d.terrain_pipeline,
+            _ => self.switch(s) != self.switch(defaults),
+        }
+    }
+    /// Whether it has a default to say: a value of its own that doesn't name the others
+    /// (the preset), nor what this display offers (the exclusive mode).
+    fn has_default(self) -> bool {
+        !matches!(
+            self,
+            Item::Horizon(H::Preset | H::HdrCalibrate | H::ShaderPacks)
+                | Item::Vanilla(Opt::ExclusiveMode)
+                | Item::Benchmark(_)
+        )
     }
     /// A value stepped between `<` `>`: not a tick box, a slider or a press.
     fn steps(self, s: &Settings) -> bool {
@@ -1565,16 +1701,8 @@ impl Item {
     pub fn switch(self, s: &Settings) -> Option<bool> {
         let g = &s.horizon;
         Some(match self {
-            Item::Horizon(H::CaveCulling) => g.cave_culling,
             Item::Horizon(H::OpaqueIce) => g.opaque_ice,
             Item::Horizon(H::GreedyMeshing) => g.greedy_meshing,
-            Item::Horizon(H::CacheShulkerBoxes) => g.cache_shulker_boxes,
-            Item::Horizon(H::CacheSigns) => g.cache_signs,
-            Item::Horizon(H::CacheDecoratedPots) => g.cache_decorated_pots,
-            Item::Horizon(H::CacheBells) => g.cache_bells,
-            Item::Horizon(H::CacheChests) => g.cache_chests,
-            Item::Horizon(H::CacheBanners) => g.cache_banners,
-            Item::Horizon(H::CacheCopperGolemStatues) => g.cache_copper_golem_statues,
             Item::Horizon(H::Sky) => g.sky,
             Item::Horizon(H::Fog) => g.fog,
             Item::Horizon(H::Weather) => g.weather,
@@ -1582,14 +1710,10 @@ impl Item {
             Item::Horizon(H::DynamicResolution) => g.dynamic_resolution,
             Item::Horizon(H::DitherCutoutMips) => g.dither_cutout_mips,
             Item::Horizon(H::BatteryMode) => g.battery,
+            Item::Horizon(H::LowLatency) => g.low_latency,
             Item::Horizon(H::ShadowCache) => g.shadow_cache,
-            Item::Horizon(H::TranslucentBatching) => {
-                g.translucent_batching && crate::graphics::translucent_batching_offered()
-            }
             Item::Vanilla(Opt::Vsync) => s.vsync,
             Item::Extra(e) => return e.switch(&s.extras),
-            Item::Vanilla(Opt::Fullscreen) => s.fullscreen,
-            Item::Vanilla(Opt::ExclusiveFullscreen) => s.file.bool("exclusiveFullscreen"),
             Item::Vanilla(Opt::SmoothLighting) => s.smooth_lighting,
             Item::Vanilla(Opt::EntityShadows) => s.entity_shadows,
             Item::Vanilla(Opt::Vignette) => s.vignette,
@@ -1655,10 +1779,20 @@ impl Item {
             Item::Extra(_)
                 | Item::Horizon(
                     H::Preset
+                        | H::Window
+                        | H::ResolutionScale
+                        | H::DynamicResolution
+                        | H::TargetFps
+                        | H::Antialiasing
+                        | H::Upscaling
+                        | H::UpscalingSharpness
                         | H::Overlay
                         | H::ScreenshotQuality
                         | H::Pacing
+                        | H::LowLatency
                         | H::PresentMode
+                        | H::SimpleDistantChunks
+                        | H::SimpleDistantLighting
                         | H::Workers
                         | H::ParallelTick
                         | H::FrameGeneration
@@ -1667,12 +1801,11 @@ impl Item {
                         | H::RayTracing
                         | H::GraphicsApi
                         | H::TerrainPipeline
-                        | H::TranslucentBatching
+                        | H::SimpleDistantDecorations
+                        | H::SimpleDistantMobs
                 )
                 | Item::Vanilla(
                     Opt::GuiScale
-                        | Opt::Fullscreen
-                        | Opt::ExclusiveFullscreen
                         | Opt::ExclusiveMode
                         | Opt::Vsync
                         | Opt::MaxFps
@@ -1684,7 +1817,6 @@ impl Item {
                         | Opt::Autosave
                         | Opt::AttackIndicator
                         | Opt::BetterGrass
-                        | Opt::FovEffects
                 )
         );
         if !presetless {
@@ -1711,13 +1843,47 @@ impl Item {
     }
 }
 
-/// Whether a setting is on the screen now: Upscaling only while TAA is, which does it.
+/// Whether a setting is on the screen now: Upscaling only while TAA is, which does it, and the
+/// exclusive mode only where it applies.
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
         Item::Horizon(H::Upscaling) => s.horizon.taa,
+        Item::Vanilla(Opt::ExclusiveMode) => Window::of(s) == Window::Exclusive,
         Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
+}
+/// Whether the setting `item` belongs to, the one over it, is on: `None` for one that belongs to
+/// none. While it is off its row is folded away, and the search still finds it.
+fn parent_on(item: Item, s: &Settings) -> Option<bool> {
+    let g = &s.horizon;
+    Some(match item {
+        // Both are listed only while they apply (`shown`).
+        Item::Vanilla(Opt::ExclusiveMode) | Item::Horizon(H::Upscaling) => true,
+        Item::Horizon(H::UpscalingSharpness) => g.taa && g.upscaling != Upscaling::Native,
+        Item::Horizon(H::TargetFps) => g.dynamic_resolution,
+        Item::Vanilla(Opt::CloudRange) => s.clouds != "false",
+        Item::Vanilla(Opt::WeatherRadius) => g.weather,
+        // VideoSettingsScreen.tick's rule, as `Item::blocked` has it.
+        Item::Vanilla(Opt::MaxAnisotropy) => s.file.int("textureFiltering") == 2,
+        Item::Horizon(H::HdrCalibrate) => g.hdr != HdrMode::Off,
+        _ if hdr_brightness(item) => g.hdr != HdrMode::Off,
+        _ => return None,
+    })
+}
+/// HDR's settings with a group of their own, which don't sit under its row.
+fn hdr_brightness(item: Item) -> bool {
+    matches!(
+        item,
+        Item::Horizon(
+            H::HdrBlackLevel
+                | H::HdrPeak
+                | H::HdrPaperWhite
+                | H::HdrUiBrightness
+                | H::HdrColorBoost
+                | H::HdrLook
+        )
+    )
 }
 /// A control's label as its name and its value ("Render Distance" and "12 chunks").
 fn parts(item: Item, s: &Settings, out: &EffectiveOutput) -> (String, Option<String>) {
@@ -1728,6 +1894,65 @@ fn parts(item: Item, s: &Settings, out: &EffectiveOutput) -> (String, Option<Str
 /// and why it can't be used now.
 fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
     let item = setting.item;
+    let (name, value) = value(item, s, out);
+    let blocked = item.blocked(s, out).map(|why| {
+        if item == Item::Horizon(H::LeafCulling)
+            && let Some(LeafCullingSupport::Blocked { pack, .. }) = &s.leaf_culling_support
+        {
+            if pack.starts_with("server/") {
+                return lang::tr(why, &[&lang::get("resourcePack.server.name")]);
+            }
+            return lang::tr(why, &[&pack.strip_prefix("file/").unwrap_or(pack)]);
+        }
+        let reason = lang::get(why);
+        if item == Item::Horizon(H::EntityCullingPrecheck) {
+            let page = lang::get(Page::Performance.name());
+            let setting = lang::get("Entity Culling");
+            format!("{reason} ({page} → {setting})")
+        } else {
+            reason
+        }
+    });
+    let default = (blocked.is_none() && item.has_default())
+        .then(|| DEFAULTS.with(|d| self::value(item, d, out).1));
+    let about = lang::get(setting.text);
+    let chosen = if item == Item::Horizon(H::GraphicsApi)
+        && s.horizon.api == GraphicsApi::Auto
+        && (!s.horizon.lost_drivers.is_empty() || s.horizon.watchdog_api.is_some())
+        && let Some(api) = out.api
+    {
+        lang::tr("horizon.graphics.crash_switch", &[&api.label()])
+    } else if item == Item::Vanilla(Opt::RenderDistance) && s.render_distance > 48 {
+        lang::tr(MESH_MEMORY, &[&estimated_mesh_memory_gb(s.render_distance)])
+    } else {
+        lang::get(description(item, s, out, setting.text))
+    };
+    let parent = parent_on(item, s);
+    let mut row = Row {
+        sub: parent.is_some() && !hdr_brightness(item),
+        folded: parent == Some(false),
+        agent_id: match item {
+            Item::Vanilla(opt) => opt.agent_id(),
+            _ => None,
+        },
+        chosen: (chosen != about).then_some(chosen),
+        ..Row::new(item, name, value)
+            .about(about)
+            .cost(setting.cost)
+            .blocked(blocked)
+            .inactive(item.inactive(s, out))
+    };
+    if let Some(value) = default {
+        row.default = Row {
+            value,
+            ..Row::new(item, String::new(), Value::Note)
+        }
+        .value_text();
+    }
+    row
+}
+/// `item`'s name and its value, as its control shows it.
+fn value(item: Item, s: &Settings, out: &EffectiveOutput) -> (String, Value) {
     let (name, value) = parts(item, s, out);
     let value = match (item.switch(s), item.slider(s)) {
         (Some(on), _) => Value::Switch(on),
@@ -1738,34 +1963,80 @@ fn row(setting: Setting, s: &Settings, out: &EffectiveOutput) -> Row<Item> {
         },
         _ => value.map_or(Value::Press, Value::Choice),
     };
-    let about = lang::get(setting.text);
-    let chosen = if item == Item::Vanilla(Opt::RenderDistance) && s.render_distance > 48 {
-        lang::tr(MESH_MEMORY, &[&estimated_mesh_memory_gb(s.render_distance)])
-    } else {
-        lang::get(description(item, s, out, setting.text))
-    };
-    Row {
-        agent_id: match item {
-            Item::Vanilla(opt) => opt.agent_id(),
-            _ => None,
-        },
-        chosen: (chosen != about).then_some(chosen),
-        ..Row::new(item, name, value)
-            .about(about)
-            .cost(setting.cost)
-            .blocked(item.blocked(s, out).map(lang::get))
+    (name, value)
+}
+thread_local! {
+    /// What a fresh `options.txt` and `horizon-graphics.txt` have, for the strip to say.
+    static DEFAULTS: Settings = Settings::default();
+}
+/// The presets side by side, each saying what it sets the costliest options to.
+fn preset_segments(s: &Settings, out: &EffectiveOutput) -> Segments {
+    const SHOWN: [Item; 5] = [
+        Item::Vanilla(Opt::RenderDistance),
+        Item::Horizon(H::LodDistance),
+        Item::Vanilla(Opt::Clouds),
+        Item::Vanilla(Opt::Particles),
+        Item::Vanilla(Opt::EntityDistance),
+    ];
+    let choices = PRESETS.map(|preset| {
+        let mut set = s.clone();
+        select_preset(&mut set, preset);
+        let about = SHOWN.map(|item| item.label(&set, out).plain()).join(", ");
+        (lang::get(preset.label()), about)
+    });
+    Segments {
+        choices: choices.into(),
+        picked: PRESETS.iter().position(|&p| p == s.horizon.preset),
     }
 }
+/// The rows that show every choice side by side, and those choices: the preset, the GUI scales this
+/// window has room for (Auto first) and the window.
+fn segments(
+    item: Item,
+    s: &Settings,
+    framebuffer: [i32; 2],
+    out: &EffectiveOutput,
+) -> Option<Segments> {
+    match item {
+        Item::Horizon(H::Preset) => Some(preset_segments(s, out)),
+        Item::Horizon(H::Window) => Some(Segments {
+            choices: Window::ALL
+                .map(|w| (lang::get(w.label()), lang::get(w.about())))
+                .into(),
+            picked: Window::ALL.iter().position(|&w| w == Window::of(s)),
+        }),
+        Item::Vanilla(Opt::GuiScale) => {
+            let max = crate::window::calculate_scale(framebuffer, 0, s.force_unicode) as u32;
+            let choices = (0..=max).map(|scale| match scale {
+                0 => Text::tr("options.guiScale.auto", &[]).plain(),
+                n => n.to_string(),
+            });
+            let about = lang::get("Size of menus and the HUD.");
+            Some(Segments {
+                choices: choices.map(|c| (c, about.clone())).collect(),
+                picked: (s.gui_scale <= max).then_some(s.gui_scale as usize),
+            })
+        }
+        _ => None,
+    }
+}
+/// The presets to pick; Custom is what any other mix is.
+const PRESETS: [Preset; 5] = [
+    Preset::FullPerformance,
+    Preset::Performance,
+    Preset::Balanced,
+    Preset::Quality,
+    Preset::Ultra,
+];
 
 /// The vanilla rows `options.txt` keeps as it read them, not in `Settings`' own fields.
-const FILE_KEYS: [&str; 4] = [
+const FILE_KEYS: [&str; 3] = [
     "exclusiveFullscreen",
     "textureFiltering",
     "maxAnisotropyBit",
-    "fovEffectScale",
 ];
 
-/// What the screen's rows read from the settings: what Undo puts back (`GraphicsScreen::undo`),
+/// What the screen's rows read from the settings: what its rows change,
 /// and what changes beside the screen (fullscreen, the language, the display's modes). A test
 /// changes every row and checks this reads the change.
 fn read(s: &Settings) -> impl std::fmt::Debug + '_ {
@@ -1813,11 +2084,12 @@ fn read(s: &Settings) -> impl std::fmt::Debug + '_ {
 }
 
 /// Horizon's graphics screen on the settings shell (`settings_shell`): its pages and rows from
-/// [`rows`], what pressing them does, and Undo.
+/// [`rows`], and what pressing them does.
 #[derive(Default)]
 pub struct GraphicsScreen {
     /// The window's size in pixels, which a vanilla row's step can need (the fullscreen
-    /// resolution): the options screen sets it before each input.
+    /// resolution) and the GUI scales to pick from do: the options screen sets it before each
+    /// input and draw.
     pub(crate) framebuffer: [i32; 2],
     /// The output of the renderer the settings are drawn for (`OptionsUi::draw_background`), handed in
     /// each time the screen is reached.
@@ -1836,8 +2108,6 @@ impl Screen for GraphicsScreen {
         use crate::graphics as g;
         let offers = (
             self.output,
-            g::translucent_batching_offered(),
-            g::gpu_culling_offer(),
             g::mesh_pipeline_offer(),
             g::mesh_pipeline_auto_pick(),
             // What the OS reports, not whether it reports something: a reason that changes without a
@@ -1848,36 +2118,43 @@ impl Screen for GraphicsScreen {
             read(s),
             s.fullbright_held,
             &s.running_pack,
-            s.packs_override_leaves,
+            &s.leaf_culling_support,
             offers,
+            self.framebuffer,
             self.benchmark.as_ref().map(std::sync::Arc::as_ptr),
         ))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<Page, Item>> {
-        let sheet = |(page, groups): (Page, Vec<(&'static str, Vec<Setting>)>)| Sheet {
-            id: page,
-            name: lang::get(page.name()),
-            about: lang::get(page.about()),
-            // What the machine is doing is no setting of this screen: when the OS itself limits
-            // the machine, the page that sells power use says what, before the player blames a
-            // switch for it.
-            warning: (page == Page::Performance)
-                .then(os_limit)
-                .flatten()
-                .map(lang::get),
-            groups: groups
+        let sheet = |(page, groups): (Page, Vec<(&'static str, Vec<Setting>)>)| {
+            let groups: Vec<_> = groups
                 .into_iter()
                 .map(|(name, settings)| Group {
                     name,
                     rows: settings
                         .into_iter()
                         .filter(|r| shown(r.item, s))
-                        .map(|r| row(r, s, &self.output))
+                        .map(|r| Row {
+                            segments: segments(r.item, s, self.framebuffer, &self.output),
+                            ..row(r, s, &self.output)
+                        })
                         .collect(),
                 })
-                .collect(),
-            listed: true,
-            heading: None,
+                .collect();
+            Sheet {
+                id: page,
+                name: page.title(&groups, s),
+                about: lang::get(page.about()),
+                // What the machine is doing is no setting of this screen: when the OS itself limits
+                // the machine, the page that sells power use says what, before the player blames a
+                // switch for it.
+                warning: (page == Page::Performance)
+                    .then(os_limit)
+                    .flatten()
+                    .map(lang::get),
+                groups,
+                listed: true,
+                heading: None,
+            }
         };
         rows()
             .into_iter()
@@ -1912,6 +2189,15 @@ impl Screen for GraphicsScreen {
             }
         }
     }
+    fn pick(&mut self, s: &mut Settings, item: Item, index: usize) -> Vec<Output> {
+        match item {
+            Item::Horizon(H::Preset) => select_preset(s, PRESETS[index]),
+            Item::Horizon(H::Window) => Window::ALL[index].set(s),
+            Item::Vanilla(Opt::GuiScale) => s.gui_scale = index as u32,
+            _ => {}
+        }
+        vec![Output::Event(Event::Changed)]
+    }
     fn slide(&mut self, s: &mut Settings, item: Item, position: f32) {
         item.set_slider(s, position, &self.output);
     }
@@ -1926,65 +2212,15 @@ impl Screen for GraphicsScreen {
             ]
         })
     }
-    fn undoes(&self) -> bool {
-        true
-    }
-    /// What this screen edits back to what it was when the screen opened: Horizon's graphics
-    /// settings and the vanilla options on its rows. Not the other options (the narrator, or
-    /// one `horizon-ctl options-set` changed meanwhile), nor fullscreen, which F11 and the
-    /// window manager change.
-    fn undo(&mut self, s: &mut Settings, b: &Settings) -> Vec<Output> {
-        s.horizon = s.horizon.undone_to(&b.horizon);
-        s.render_distance = b.render_distance;
-        s.simulation_distance = b.simulation_distance;
-        s.gamma = b.gamma;
-        s.gui_scale = b.gui_scale;
-        s.vsync = b.vsync;
-        s.max_fps = b.max_fps;
-        s.inactivity_fps_limit = b.inactivity_fps_limit.clone();
-        s.menu_blur = b.menu_blur;
-        s.extras.fullbright = b.extras.fullbright;
-        s.extras.dynamic_lights = b.extras.dynamic_lights;
-        s.extras.hide_block_particles = b.extras.hide_block_particles;
-        s.attack_indicator = b.attack_indicator;
-        s.autosave_indicator = b.autosave_indicator;
-        s.clouds = b.clouds.clone();
-        s.cloud_range = b.cloud_range;
-        s.weather_radius = b.weather_radius;
-        s.particles = b.particles;
-        s.smooth_lighting = b.smooth_lighting;
-        s.biome_blend = b.biome_blend;
-        s.entity_distance = b.entity_distance;
-        s.entity_shadows = b.entity_shadows;
-        s.vignette = b.vignette;
-        s.chunk_fade = b.chunk_fade;
-        s.mipmap_levels = b.mipmap_levels;
-        s.cutout_leaves = b.cutout_leaves;
-        s.better_grass = b.better_grass_mode();
-        s.improved_transparency = b.improved_transparency;
-        s.prioritize_chunk_updates = b.prioritize_chunk_updates;
-        // Presets set it beside the options above.
-        s.graphics_preset = b.graphics_preset.clone();
-        for key in FILE_KEYS {
-            if let Some(value) = b.file.get(key) {
-                s.file.set(key, value.clone());
-            }
-        }
-        s.file.fullscreen_resolution = b.file.fullscreen_resolution.clone();
-        Vec::new()
-    }
-    /// Calibration can change what Undo puts back, as a row does.
-    fn changes(&self, outputs: &[Output]) -> bool {
-        let calibrates = outputs.contains(&Output::Push(OptionsPage::HdrCalibration));
-        calibrates || shell::changes_settings(outputs)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
+        bundled_text::bundled,
         graphics_style as style,
+        hud::{HudAtlas, HudBatch},
         settings_shell::{Columns, Hosted, Shell, Target},
     };
     use winit::keyboard::KeyCode as K;
@@ -2046,6 +2282,90 @@ mod tests {
         ui.set_focus(Some(Target::Row(item)));
     }
 
+    fn advanced_title(s: &Settings) -> String {
+        GraphicsScreen::default()
+            .sheets(s)
+            .into_iter()
+            .find(|page| page.id == Page::Advanced)
+            .unwrap()
+            .name
+    }
+
+    #[test]
+    fn advanced_counts_only_changes_the_player_can_edit() {
+        let mut s = Settings::default();
+        s.horizon.entity_culling_precheck = 0;
+        s.horizon.entity_culling = EntityCullingMode::Synchronous;
+        assert_eq!(advanced_title(&s), "Advanced");
+        s.horizon.entity_culling = EntityCullingMode::Asynchronous;
+        assert_eq!(advanced_title(&s), "Advanced: 1 changed");
+    }
+
+    #[test]
+    fn advanced_counts_saved_changes_and_opens_from_its_narrated_tab() {
+        use crate::widgets;
+        let mut s = Settings::default();
+        let mut ui = ui();
+        let mut batch = HudBatch::scratch([1200, 1000]);
+        let size = (batch.width, batch.height);
+        let upload = Item::Horizon(H::UploadBudget);
+        assert!(!ui.listed(&s, size).iter().any(|(_, id)| *id == upload));
+        s.horizon.entity_culling = EntityCullingMode::Asynchronous;
+        let mut tab = |s: &Settings, expected: &str| {
+            widgets::set_narrating(true);
+            widgets::begin_screen(|| widgets::ScreenInfo::new("video", "Video"));
+            ui.draw_test_frame(
+                s,
+                &mut batch,
+                &crate::hud::test_atlas(),
+                (-1.0, -1.0),
+                true,
+                None,
+                &mut |_, _| {},
+            );
+            widgets::end_frame(widgets::generation() + 1);
+            let narration = widgets::take_last_narration();
+            widgets::set_narrating(false);
+            let button = narration
+                .items
+                .iter()
+                .find(|n| {
+                    matches!(&n.what, widgets::What::Button { message, active: true }
+                    if message == expected)
+                })
+                .unwrap_or_else(|| panic!("missing narrated tab {expected}"));
+            assert!(
+                widgets::last_targets()
+                    .iter()
+                    .any(|t| t.rect == button.rect)
+            );
+            button.rect
+        };
+        tab(&s, "Advanced");
+        s.horizon.entity_culling_precheck = 0;
+        tab(&s, "Advanced: 1 changed");
+        s.horizon.upload_budget_kib = 4096;
+        let [x, y, ..] = tab(&s, "Advanced: 2 changed");
+        assert_eq!(
+            ui.click(&mut s, (x + 2.0, y + 2.0), size, false, false, false),
+            [CLICK]
+        );
+        assert!(ui.listed(&s, size).contains(&(Page::Advanced, upload)));
+        assert_eq!(s.horizon.upload_budget_kib, 4096);
+    }
+
+    #[test]
+    fn search_reveals_advanced_from_general() {
+        let s = Settings::default();
+        let mut ui = ui();
+        ui.set_search("upload budget");
+        assert_eq!(
+            ui.listed(&s, SIZE),
+            [(Page::Advanced, Item::Horizon(H::UploadBudget))]
+        );
+        assert_eq!(ui.current_page(&s, SIZE), Some(Page::Advanced));
+    }
+
     #[test]
     fn one_screen_holds_every_video_setting_once_with_a_short_description() {
         let all = items();
@@ -2088,11 +2408,20 @@ mod tests {
             );
             ui.listed(s, SIZE)
         };
-        // Upscaling shows only with TAA, off by default.
+        // Upscaling shows only with TAA, off by default, the exclusive mode only in exclusive
+        // fullscreen, and Target FPS and Upscaling Sharpness only with what they belong to.
         let on = |page| -> Vec<(Page, Item)> {
             items()
                 .into_iter()
-                .filter(|(p, i)| *p == page && *i != Item::Horizon(H::Upscaling))
+                .filter(|(p, i)| {
+                    let hidden = [
+                        Item::Horizon(H::Upscaling),
+                        Item::Horizon(H::UpscalingSharpness),
+                        Item::Horizon(H::TargetFps),
+                        Item::Vanilla(Opt::ExclusiveMode),
+                    ];
+                    *p == page && !hidden.contains(i)
+                })
                 .collect()
         };
         assert_eq!(settings(&mut ui, &s), on(Page::General));
@@ -2100,29 +2429,24 @@ mod tests {
         assert!(ui.scroll_amount() > 0.0);
         let [x, y, w, h] = Columns::of(SIZE.0, SIZE.1).page(1);
         assert_eq!(press(&mut ui, &mut s, (x + w / 2.0, y + h / 2.0)), [CLICK]);
-        assert_eq!(settings(&mut ui, &s), on(Page::Quality));
+        assert_eq!(settings(&mut ui, &s), on(Page::Display));
         assert_eq!(ui.scroll_amount(), 0.0);
-        assert_eq!(ui.current_page(&s, SIZE), Some(Page::Quality));
+        assert_eq!(ui.current_page(&s, SIZE), Some(Page::Display));
         // Groups sit apart: each name follows the gap under the panel before it.
         let (lines, _) = ui.lines_at(&s, SIZE);
-        let names: Vec<_> = (0..lines.len())
-            .filter(|&i| lines[i].group.is_some())
-            .collect();
+        let names: Vec<_> = lines.iter().filter(|l| l.group.is_some()).collect();
         assert!(names.len() > 1);
         for pair in names.windows(2) {
-            let rows = lines[pair[0] + 1..pair[1]]
-                .iter()
-                .filter(|l| l.setting.is_some())
-                .count();
-            let panel = rows as f32 * style::ROW;
+            let (_, panel) = pair[0].group.unwrap();
             assert_eq!(
-                lines[pair[1]].y,
-                lines[pair[0]].y + style::GROUP_ROW + panel + style::GROUP_GAP
+                pair[1].y,
+                pair[0].y + style::GROUP_ROW + panel + style::GROUP_GAP
             );
         }
         // Opened at a page (Advanced..., the HDR key), it shows that page.
         let mut ui = Ui::default();
         ui.show(Page::Hdr);
+        s.horizon.hdr = HdrMode::On;
         assert_eq!(settings(&mut ui, &s), on(Page::Hdr));
     }
 
@@ -2143,8 +2467,8 @@ mod tests {
         assert!((cols.bottom - cols.top) / style::ROW >= 5.0);
         let [x, y, w, h] = cols.page(Page::ALL.len() - 1);
         assert!(y >= 0.0 && x + w <= size.0);
-        // Undo, over Done, stays clear of the page list.
-        assert!(cols.button(1)[1] >= y + h);
+        // Done stays clear of the page list.
+        assert!(cols.button(0)[1] >= y + h);
         ui.click(
             &mut s,
             (x + w / 2.0, y + h / 2.0),
@@ -2185,19 +2509,13 @@ mod tests {
         ui.set_search("tearing");
         let found = ui.listed(&s, SIZE);
         assert!(found.iter().any(|(_, i)| *i == Item::Vanilla(Opt::Vsync)));
-        // Both presets answer "preset"; Horizon's own, named apart from vanilla's, answers its name.
         ui.set_search("preset");
         let found = ui.listed(&s, SIZE);
         let general = |item| (Page::General, item);
         assert!(found.contains(&general(Item::Horizon(H::Preset))));
-        assert!(found.contains(&general(Item::Vanilla(Opt::Preset))));
-        ui.set_search("horizon preset");
-        assert_eq!(ui.listed(&s, SIZE), [general(Item::Horizon(H::Preset))]);
-        ui.set_search("fov");
-        assert_eq!(
-            ui.listed(&s, SIZE),
-            [general(Item::Vanilla(Opt::FovEffects))]
-        );
+        // The window choice answers what vanilla calls it.
+        ui.set_search("fullscreen");
+        assert_eq!(ui.listed(&s, SIZE), [general(Item::Horizon(H::Window))]);
         ui.set_search("hdr");
         let hdr = Page::ALL
             .iter()
@@ -2213,39 +2531,6 @@ mod tests {
         assert!(listed.len() < items().len() && listed.iter().all(|(p, _)| *p == Page::Hdr));
         assert_eq!(ui.scroll_amount(), 0.0);
         assert_eq!(ui.current_page(&s, SIZE), Some(Page::Hdr));
-    }
-
-    #[test]
-    fn undo_appears_after_changes_and_puts_back_what_the_screen_opened_with() {
-        let mut s = Settings::default();
-        let mut ui = ui();
-        let undo = Columns::of(SIZE.0, SIZE.1).button(1);
-        let at = |[x, y, ..]: [f32; 4]| (x + 2.0, y + 2.0);
-        // Nothing changed: Undo does nothing.
-        assert!(press(&mut ui, &mut s, at(undo)).is_empty());
-        let fog = row(&mut ui, &s, Item::Horizon(H::Fog));
-        assert_eq!(press(&mut ui, &mut s, at(fog)), [CLICK, CHANGED]);
-        let sky = row(&mut ui, &s, Item::Horizon(H::Sky));
-        press(&mut ui, &mut s, at(sky));
-        assert!(!s.horizon.fog && !s.horizon.sky && ui.changed());
-        // F11 and another option meanwhile: Undo leaves them as they are.
-        s.fullscreen = true;
-        s.chat_opacity = 0.25;
-        assert_eq!(press(&mut ui, &mut s, at(undo)), [CLICK, CHANGED]);
-        assert!(s.horizon.fog && s.horizon.sky && !ui.changed());
-        assert!(s.fullscreen);
-        assert_eq!(s.chat_opacity, 0.25);
-        // Calibration counts as a change too.
-        ui.screen.output = offering(true, None);
-        s.horizon.hdr = HdrMode::On;
-        let calibrate = row(&mut ui, &s, Item::Horizon(H::HdrCalibrate));
-        press(&mut ui, &mut s, at(calibrate));
-        assert!(ui.changed());
-        // From the keyboard: Undo puts it back and goes away.
-        ui.set_focus(Some(Target::Undo));
-        assert_eq!(key(&mut ui, &mut s, K::Enter), [CLICK, CHANGED]);
-        assert!(!ui.screen.output.requests_hdr(s.horizon.hdr) && !ui.changed());
-        assert_eq!(ui.focused(), Some(Target::Done));
     }
 
     #[test]
@@ -2313,23 +2598,11 @@ mod tests {
         assert!(!ui.scroller_held());
     }
 
-    /// The rows only vanilla's Video Settings had work here as they do there: its preset
-    /// applies its distances (`Options.applyGraphicsPreset`), Max Anisotropy waits for
-    /// Anisotropic filtering, Exclusive Fullscreen is a tick box of `options.txt`.
+    /// The rows only vanilla's Video Settings had work here as they do there: Max Anisotropy waits
+    /// for Anisotropic filtering.
     #[test]
     fn vanilla_video_rows_work_on_the_graphics_screen() {
         let mut s = Settings::default();
-        let preset = Item::Vanilla(Opt::Preset);
-        preset.set_slider(&mut s, 0.0, &NONE);
-        assert_eq!(
-            (s.graphics_preset.as_str(), s.render_distance, s.cloud_range),
-            ("fast", 8, 32)
-        );
-        preset.set_slider(&mut s, 2.0 / 3.0, &NONE);
-        assert_eq!(
-            (s.graphics_preset.as_str(), s.render_distance, s.cloud_range),
-            ("fabulous", 32, 128)
-        );
         let anisotropy = Item::Vanilla(Opt::MaxAnisotropy);
         let filtering = Item::Vanilla(Opt::TextureFiltering);
         while s.file.int("textureFiltering") == 2 {
@@ -2340,16 +2613,85 @@ mod tests {
             filtering.cycle(&mut s, false, FB, &NONE);
         }
         assert!(anisotropy.blocked(&s, &NONE).is_none());
-        let exclusive = Item::Vanilla(Opt::ExclusiveFullscreen);
-        assert_eq!(exclusive.switch(&s), Some(false));
-        exclusive.cycle(&mut s, false, FB, &NONE);
-        assert_eq!(exclusive.switch(&s), Some(true));
-        assert!(s.file.bool("exclusiveFullscreen"));
         // The graphics extras switch their own setting.
         let lights = Item::Extra(crate::extras::Item::DynamicLights);
         lights.cycle(&mut s, false, FB, &NONE);
         assert!(s.extras.dynamic_lights);
         assert_eq!(lights.switch(&s), Some(true));
+    }
+
+    /// A setting shows under the one it belongs to while that is on; a search finds it either way.
+    #[test]
+    fn a_settings_own_settings_show_while_it_is_on_or_searched_for() {
+        let mut s = Settings::default();
+        let mut ui = ui();
+        let mut listed = |s: &Settings, page, item, search: &str| {
+            ui.show(page);
+            ui.set_search(search);
+            ui.listed(s, SIZE).contains(&(page, item))
+        };
+        let radius = Item::Vanilla(Opt::WeatherRadius);
+        let target = Item::Horizon(H::TargetFps);
+        let peak = Item::Horizon(H::HdrPeak);
+        assert!(listed(&s, Page::Quality, radius, ""));
+        assert!(!listed(&s, Page::Display, target, ""));
+        assert!(!listed(&s, Page::Hdr, peak, ""));
+        s.horizon.weather = false;
+        s.horizon.dynamic_resolution = true;
+        s.horizon.hdr = HdrMode::Auto;
+        assert!(!listed(&s, Page::Quality, radius, ""));
+        assert!(listed(&s, Page::Quality, radius, "rain"));
+        assert!(listed(&s, Page::Display, target, ""));
+        assert!(listed(&s, Page::Hdr, peak, ""));
+    }
+
+    /// One row steps through vanilla's two fullscreen switches, and shows the exclusive mode only
+    /// where it applies.
+    #[test]
+    fn the_window_row_sets_both_of_vanillas_fullscreen_options() {
+        let mut s = Settings::default();
+        let mode = Item::Vanilla(Opt::ExclusiveMode);
+        let reads = |s: &Settings| (s.fullscreen, s.file.bool("exclusiveFullscreen"));
+        for (fullscreen, exclusive) in [(true, false), (true, true), (false, true), (true, false)] {
+            Item::Horizon(H::Window).cycle(&mut s, false, FB, &NONE);
+            assert_eq!(reads(&s), (fullscreen, exclusive));
+            assert_eq!(shown(mode, &s), fullscreen && exclusive);
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_preset_a_gui_scale_or_a_window_picks_it() {
+        let atlas = crate::hud::test_atlas();
+        let mut s = Settings::default();
+        let mut ui = ui();
+        let mut batch = HudBatch::scratch([2560, 960]);
+        let size = (batch.width, batch.height);
+        let mut widget = |ui: &mut Ui, s: &Settings, label: &str| {
+            ui.draw_test_frame(
+                s,
+                &mut batch,
+                &atlas,
+                (0.0, 0.0),
+                true,
+                None,
+                &mut |_, _| {},
+            );
+            crate::widgets::end_frame(crate::widgets::generation() + 1);
+            let labelled = crate::widgets::last_labelled();
+            let found = labelled.iter().find(|w| w.label == label);
+            found.map(|w| (w.x + w.w / 2.0, w.y + w.h / 2.0))
+        };
+        let ultra = widget(&mut ui, &s, "Preset: Ultra").expect("every preset shows");
+        let pressed = ui.click(&mut s, ultra, size, false, false, false);
+        assert_eq!(pressed, [CLICK, CHANGED]);
+        assert_eq!((s.horizon.preset, s.render_distance), (Preset::Ultra, 24));
+        // 2560x960 has room for GUI scales up to 4 (240 GUI pixels high each).
+        let scales = segments(Item::Vanilla(Opt::GuiScale), &s, [2560, 960], &NONE).unwrap();
+        assert_eq!((scales.choices.len(), scales.picked), (5, Some(0)));
+        ui.screen.pick(&mut s, Item::Vanilla(Opt::GuiScale), 3);
+        assert_eq!((s.gui_scale, s.horizon.preset), (3, Preset::Ultra));
+        ui.screen.pick(&mut s, Item::Horizon(H::Window), 1);
+        assert!(s.fullscreen && !s.file.bool("exclusiveFullscreen"));
     }
 
     #[test]
@@ -2405,13 +2747,13 @@ mod tests {
         let mut s = Settings::default();
         let mut ui = ui();
         // General's last row, against the bottom of the view, then Up: the row over it.
-        let last = Item::Vanilla(Opt::Autosave);
+        let last = Item::Vanilla(Opt::Vsync);
         row(&mut ui, &s, last);
         focus_on(&mut ui, last);
         key(&mut ui, &mut s, K::ArrowUp);
-        let indicator = Item::Vanilla(Opt::AttackIndicator);
-        assert_eq!(ui.focused_row(), Some(indicator));
-        assert!(ui.in_view(&s, SIZE, indicator));
+        let over = Item::Vanilla(Opt::MaxFps);
+        assert_eq!(ui.focused_row(), Some(over));
+        assert!(ui.in_view(&s, SIZE, over));
         // Left leaves the plate.
         key(&mut ui, &mut s, K::ArrowLeft);
         assert_eq!(ui.focused_row(), None, "{:?}", ui.focused());
@@ -2441,8 +2783,8 @@ mod tests {
                 ui.focused() == Some(target)
             })
         };
-        // Tab reaches the page list; Enter opens Performance and Tab goes on into it.
-        assert!(tab_to(&mut ui, &mut s, Target::Page(Page::Performance)));
+        // Tab reaches the page list; Enter opens Advanced and Tab goes on into it.
+        assert!(tab_to(&mut ui, &mut s, Target::Page(Page::Advanced)));
         assert_eq!(key(&mut ui, &mut s, K::Enter), [CLICK]);
         let chunk_updates = Item::Horizon(H::ChunkUpdates);
         assert!(tab_to(&mut ui, &mut s, Target::Row(chunk_updates)) && ui.changes_value());
@@ -2490,6 +2832,173 @@ mod tests {
         assert!(listed(&s, fullbright));
     }
 
+    #[test]
+    fn auto_explains_the_active_backend_after_a_graphics_crash_until_reselected() {
+        let mut s = Settings::default();
+        s.horizon.lost_drivers.push("Dx12 gpu".into());
+        let output = EffectiveOutput {
+            api: Some(GraphicsApi::OpenGl),
+            ..NONE
+        };
+        let setting = rows()
+            .into_iter()
+            .flat_map(|(_, groups)| groups)
+            .flat_map(|(_, rows)| rows)
+            .find(|r| r.item == Item::Horizon(H::GraphicsApi))
+            .unwrap();
+        lang::scoped(lang::Language::load(&[], "en_us"), || {
+            assert_eq!(
+                super::row(setting, &s, &output).chosen.as_deref(),
+                Some("Horizon switched to OpenGL after graphics crashes.")
+            );
+            set_graphics_api(&mut s, GraphicsApi::Auto);
+            assert!(super::row(setting, &s, &output).chosen.is_none());
+        });
+    }
+
+    #[test]
+    fn inactive_video_switch_still_takes_focus_and_explains_itself() {
+        use crate::widgets;
+        let mut s = Settings::default();
+        s.horizon.dynamic_resolution = true;
+        let mut ui = ui();
+        let item = Item::Horizon(H::DynamicResolution);
+        row(&mut ui, &s, item);
+        let mut batch = HudBatch::scratch([1280, 720]);
+        let size = (batch.width, batch.height);
+        let at = ui.point_at(&s, size, item);
+        widgets::set_narrating(true);
+        widgets::begin_screen(|| widgets::ScreenInfo::new("video", "Video"));
+        ui.draw_test_frame(
+            &s,
+            &mut batch,
+            &crate::hud::test_atlas(),
+            at,
+            true,
+            None,
+            &mut |_, _| {},
+        );
+        widgets::end_frame(widgets::generation() + 1);
+        let narration = widgets::take_last_narration();
+        widgets::set_narrating(false);
+        let entry = narration
+            .items
+            .iter()
+            .find(|n| n.hovered == Some(true))
+            .unwrap();
+        let hint = entry.hint.as_deref().unwrap();
+        assert!(
+            hint.contains("Inactive") && hint.contains("below 100%"),
+            "{hint}"
+        );
+        assert!(widgets::last_targets().iter().any(|t| t.rect == entry.rect));
+        ui.click(&mut s, at, size, false, false, false);
+        assert!(!s.horizon.dynamic_resolution);
+        assert!(ui.tab_reaches(&s, SIZE, item));
+        focus_on(&mut ui, item);
+        key(&mut ui, &mut s, K::Enter);
+        assert!(s.horizon.dynamic_resolution);
+    }
+
+    fn video_row(s: &Settings, output: EffectiveOutput, item: Item) -> Row<Item> {
+        GraphicsScreen {
+            output,
+            ..Default::default()
+        }
+        .sheets(s)
+        .into_iter()
+        .flat_map(|sheet| sheet.groups)
+        .flat_map(|group| group.rows)
+        .find(|row| row.id == item)
+        .unwrap()
+    }
+
+    #[test]
+    fn unsupported_anisotropy_explains_the_limit_and_allows_switching_to_rgss() {
+        let mut s = Settings::default();
+        s.file
+            .set("textureFiltering", crate::options_file::V::Int(2));
+        let unsupported = EffectiveOutput {
+            no_anisotropy: true,
+            ..NONE
+        };
+        let filtering = Item::Vanilla(Opt::TextureFiltering);
+        let slider = Item::Vanilla(Opt::MaxAnisotropy);
+        for item in [filtering, slider] {
+            let row = video_row(&s, unsupported, item);
+            assert!(row.live);
+            assert!(row.why.unwrap().contains("1x"));
+            assert!(video_row(&s, NONE, item).why.is_none());
+        }
+        filtering.cycle(&mut s, true, FB, &unsupported);
+        assert_eq!(s.file.int("textureFiltering"), 1);
+        assert!(video_row(&s, unsupported, filtering).why.is_none());
+        assert!(!video_row(&s, unsupported, slider).live);
+    }
+
+    #[test]
+    fn inactive_video_rows_can_be_edited_before_they_take_effect() {
+        let mut s = Settings::default();
+        s.horizon.dynamic_resolution = true;
+        s.horizon.shadow_cache = true;
+        let find = |s: &Settings, item| video_row(s, NONE, item);
+        let dynamic = Item::Horizon(H::DynamicResolution);
+        let target = Item::Horizon(H::TargetFps);
+        let sharp = Item::Horizon(H::UpscalingSharpness);
+        let zoom = Item::Extra(crate::extras::Item::LodZoomDetail);
+        let shadow = Item::Horizon(H::ShadowCache);
+        for item in [
+            dynamic,
+            target,
+            sharp,
+            zoom,
+            shadow,
+            Item::Horizon(H::FarDetail),
+        ] {
+            let row = find(&s, item);
+            assert!(row.live && row.why.is_some(), "{item:?}");
+            if matches!(
+                item,
+                Item::Horizon(H::DynamicResolution | H::ShadowCache) | Item::Extra(_)
+            ) {
+                assert_eq!(row.value, Value::Switch(true));
+                assert!(row.tag.is_some());
+            }
+        }
+        assert!(find(&s, Item::Horizon(H::LodDiskCache)).why.is_none());
+        shadow.cycle(&mut s, false, FB, &NONE);
+        assert!(!s.horizon.shadow_cache);
+        target.set_slider(&mut s, 1.0, &NONE);
+        assert!(s.horizon.dynamic_resolution);
+        assert_eq!(s.horizon.target_fps, 240);
+        s.horizon.resolution_scale = 125;
+        assert!(find(&s, dynamic).why.is_some());
+        Item::Horizon(H::ResolutionScale).set_slider(&mut s, 0.0, &NONE);
+        assert!(find(&s, dynamic).why.is_none() && find(&s, target).why.is_none());
+        let mut untimed = NONE;
+        untimed.no_gpu_timer = true;
+        assert!(dynamic.inactive(&s, &untimed).is_some());
+        assert!(target.inactive(&s, &untimed).is_some());
+        dynamic.cycle(&mut s, false, FB, &NONE);
+        assert!(find(&s, target).why.is_some());
+        s.horizon.taa = true;
+        assert!(find(&s, sharp).why.is_some());
+        Item::Horizon(H::Upscaling).cycle(&mut s, false, FB, &NONE);
+        assert!(find(&s, sharp).why.is_none());
+        let mut pack = NONE.with_pack(true);
+        assert!(sharp.inactive(&s, &pack).is_some());
+        assert!(shadow.inactive(&s, &pack).is_some());
+        pack.pack_sharpens = true;
+        pack.cacheable_shadows = true;
+        assert!(sharp.inactive(&s, &pack).is_none());
+        assert!(shadow.inactive(&s, &pack).is_none());
+        assert!(shadow.inactive(&s, &pack.shown(false)).is_some());
+        Item::Horizon(H::LodDistance).set_slider(&mut s, 1.0, &NONE);
+        for item in [zoom, Item::Horizon(H::FarDetail)] {
+            assert!(find(&s, item).why.is_none());
+        }
+    }
+
     /// The strip says what a row does, what its chosen value does where that differs, and why a
     /// greyed row can't be used; the search finds a row by what it does.
     #[test]
@@ -2512,16 +3021,15 @@ mod tests {
         assert!(!precheck.live);
         assert_eq!(
             precheck.why.as_deref(),
-            Some("Only applies to asynchronous entity culling.")
+            Some("Only applies to asynchronous entity culling. (Performance → Entity Culling)")
         );
         let calibrate = find(&s, Item::Horizon(H::HdrCalibrate));
         assert_eq!(calibrate.value, Value::Press);
     }
 
-    /// Every change a press or a slide makes, the stamp reads (`read`: the rows are built again),
-    /// and Undo puts back, but for fullscreen, which F11 changes too.
+    /// Every change a press or a slide makes, the stamp reads (`read`: the rows are built again).
     #[test]
-    fn every_change_a_row_makes_is_stamped_and_undone() {
+    fn every_change_a_row_makes_is_stamped() {
         let mut screen = GraphicsScreen {
             framebuffer: FB,
             output: NONE,
@@ -2547,10 +3055,6 @@ mod tests {
             // `read` and not the stamp, which also reads what other tests offer meanwhile.
             let reads = |s: &Settings| format!("{:?}", read(s));
             assert_ne!(reads(&s), reads(&default), "{item:?}");
-            if item != Item::Vanilla(Opt::Fullscreen) {
-                screen.undo(&mut s, &default);
-                assert_eq!(reads(&s), reads(&default), "{item:?}");
-            }
         }
     }
 
@@ -2646,19 +3150,21 @@ mod tests {
     #[test]
     fn presets_set_vanilla_and_horizon_options() {
         let mut s = Settings::default();
+        // The anti-aliasing and the resolution are the player's: no preset sets them, and
+        // changing them keeps the preset.
+        (s.horizon.taa, s.horizon.upscaling) = (true, Upscaling::Quality);
+        (s.horizon.resolution_scale, s.horizon.dynamic_resolution) = (85, true);
         Item::Horizon(H::Preset).cycle(&mut s, false, [854, 480], &NONE);
         assert_eq!(s.horizon.preset, Preset::FullPerformance);
         assert_eq!(s.render_distance, 6);
         assert_eq!(s.clouds, "false");
-        assert_eq!(s.horizon.resolution_scale, 75);
         assert_eq!(s.horizon.entity_culling, EntityCullingMode::Asynchronous);
-        assert!(s.horizon.opaque_ice && s.horizon.cache_chests);
+        assert!(s.horizon.opaque_ice);
         // The next one puts back what only Full Performance lowers.
         Item::Horizon(H::Preset).cycle(&mut s, false, [854, 480], &NONE);
         assert_eq!(s.horizon.preset, Preset::Performance);
         assert_eq!(s.render_distance, 8);
-        assert_eq!(s.horizon.resolution_scale, 100);
-        assert!(!s.horizon.opaque_ice && s.horizon.cache_chests);
+        assert!(!s.horizon.opaque_ice);
         // Any quality change leaves the preset.
         Item::Vanilla(Opt::Clouds).cycle(&mut s, false, [854, 480], &NONE);
         assert_eq!(s.horizon.preset, Preset::Custom);
@@ -2668,12 +3174,16 @@ mod tests {
         assert_eq!(s.horizon.preset, Preset::Ultra);
         // Ultra keeps the optimizations that leave the picture as it is, and no others.
         assert_eq!(s.horizon.entity_culling, EntityCullingMode::Asynchronous);
-        assert_eq!(s.horizon.gpu_culling, GpuCullingMode::Auto);
-        assert_eq!((s.horizon.lod_distance, s.horizon.fxaa), (128, true));
+        assert_eq!((s.horizon.lod_distance, s.horizon.opaque_ice), (128, false));
+        let g = &s.horizon;
+        assert_eq!((g.resolution_scale, g.dynamic_resolution), (85, true));
         assert_eq!(
-            (s.horizon.resolution_scale, s.horizon.opaque_ice),
-            (100, false)
+            (g.fxaa, g.taa, g.upscaling),
+            (false, true, Upscaling::Quality)
         );
+        Item::Horizon(H::Antialiasing).cycle(&mut s, false, [854, 480], &NONE);
+        Item::Horizon(H::ResolutionScale).set_slider(&mut s, 1.0, &NONE);
+        assert_eq!(s.horizon.preset, Preset::Ultra);
     }
 
     #[test]
@@ -2870,33 +3380,14 @@ mod tests {
             assert_eq!(s.horizon.entity_culling_precheck, initial);
         }
 
-        for (code, expected) in [
-            ("en_us", "Only applies to asynchronous entity culling."),
-            ("de_de", "Nur für asynchrones Objekt-Culling."),
-            (
-                "es_es",
-                "Solo se aplica a la oclusión asíncrona de entidades.",
-            ),
-            (
-                "fr_fr",
-                "S'applique uniquement à l'occlusion asynchrone des entités.",
-            ),
-            ("pl_pl", "Dotyczy tylko asynchronicznego pomijania bytów."),
-            (
-                "ru_ru",
-                "Применяется только при асинхронном отсечении сущностей.",
-            ),
-            ("tr_tr", "Yalnızca eşzamansız varlık elemesine uygulanır."),
-            (
-                "uk_ua",
-                "Застосовується лише для асинхронного відсікання сутностей.",
-            ),
-            ("zh_cn", "仅适用于异步实体剔除。"),
+        let reason = "Only applies to asynchronous entity culling.";
+        for code in [
+            "en_us", "de_de", "es_es", "fr_fr", "pl_pl", "ru_ru", "tr_tr", "uk_ua", "zh_cn",
         ] {
             let (shown, missed) = lang::scoped(lang::Language::load(&[], code), || {
                 lang::get(item.blocked(&s, &NONE).unwrap())
             });
-            assert_eq!(shown, expected, "{code}");
+            assert_eq!(shown, bundled(code, reason), "{code}");
             assert!(missed.is_empty(), "{code}: {missed:?}");
         }
 
@@ -2916,116 +3407,6 @@ mod tests {
         assert_eq!(s.horizon.entity_culling_precheck, 512);
     }
 
-    /// Translucent Batching: a switch on the Advanced page, on by default, no part of a
-    /// preset, and greyed out, reading Off, where the device can't batch.
-    #[test]
-    fn translucent_batching_is_an_advanced_switch_where_the_device_can() {
-        let item = Item::Horizon(H::TranslucentBatching);
-        let page = items()
-            .into_iter()
-            .find(|(_, i)| *i == item)
-            .map(|(p, _)| p);
-        if cfg!(target_os = "macos") {
-            // Metal draws flat: never offered, so not shown.
-            assert_eq!(page, None);
-            return;
-        }
-        assert_eq!(page, Some(Page::Advanced));
-        let mut s = Settings::default();
-        s.horizon.preset = Preset::Balanced;
-        let mut ui = ui();
-        // Where the device can't, the saved On reads Off, and neither a click nor Enter
-        // after it does anything: no sound, no change, no save.
-        crate::graphics::offer_translucent_batching(false);
-        assert!(item.blocked(&s, &NONE).is_some());
-        assert_eq!(item.label(&s, &NONE).plain(), "Translucent Batching: Off");
-        assert_eq!(item.switch(&s), Some(false));
-        let r = row(&mut ui, &s, item);
-        let point = (r[0] + 4.0, r[1] + 4.0);
-        assert!(press(&mut ui, &mut s, point).is_empty());
-        focus_on(&mut ui, item);
-        assert!(key(&mut ui, &mut s, K::Enter).is_empty());
-        assert!(s.horizon.translucent_batching);
-        // Where it can, a click switches it and keeps the preset.
-        crate::graphics::offer_translucent_batching(true);
-        assert_eq!(item.label(&s, &NONE).plain(), "Translucent Batching: On");
-        assert_eq!(item.switch(&s), Some(true));
-        assert_eq!(press(&mut ui, &mut s, point), [CLICK, CHANGED]);
-        assert!(!s.horizon.translucent_batching);
-        assert_eq!(item.label(&s, &NONE).plain(), "Translucent Batching: Off");
-        assert_eq!(s.horizon.preset, Preset::Balanced);
-        // No preset sets it.
-        for on in [false, true] {
-            s.horizon.translucent_batching = on;
-            for preset in Preset::ALL {
-                crate::graphics::apply_preset(preset, &mut s);
-                assert_eq!(s.horizon.translucent_batching, on, "{preset:?}");
-            }
-        }
-    }
-
-    /// GPU Culling: Off, On or Auto right after Cave Culling, off by default, and greyed out
-    /// with its reason, reading Off, wherever it isn't offered.
-    #[test]
-    fn gpu_culling_steps_off_on_auto_where_it_is_offered() {
-        use crate::graphics::GpuCullingOffer;
-        let item = Item::Horizon(H::GpuCulling);
-        let at = |item| items().into_iter().position(|(_, i)| i == item);
-        if cfg!(target_os = "macos") {
-            // Metal draws no count the GPU wrote: never offered, so not shown.
-            assert_eq!(at(item), None);
-            return;
-        }
-        let i = at(item).unwrap();
-        assert_eq!(items()[i].0, Page::Performance);
-        assert_eq!(at(Item::Horizon(H::CaveCulling)), Some(i - 1));
-        let mut s = Settings::default();
-        assert_eq!(item.switch(&s), None);
-        assert_eq!(s.horizon.gpu_culling, GpuCullingMode::Off);
-        s.horizon.preset = Preset::Balanced;
-        s.horizon.gpu_culling = GpuCullingMode::On;
-        // Where it isn't offered, the saved On reads Off, and neither a click nor Enter after
-        // it does anything.
-        for offer in [
-            GpuCullingOffer::Unsupported,
-            GpuCullingOffer::Software,
-            GpuCullingOffer::OutOfMemory,
-            GpuCullingOffer::Dx12,
-            GpuCullingOffer::DeviceLost,
-        ] {
-            crate::graphics::offer_gpu_culling(offer);
-            assert!(offer.reason().is_some());
-            assert_eq!(item.blocked(&s, &NONE), offer.reason());
-            assert_eq!(item.label(&s, &NONE).plain(), "GPU Culling: Off");
-            let mut ui = ui();
-            let r = row(&mut ui, &s, item);
-            assert!(press(&mut ui, &mut s, (r[0] + 4.0, r[1] + 4.0)).is_empty());
-            focus_on(&mut ui, item);
-            assert!(key(&mut ui, &mut s, K::Enter).is_empty());
-            assert_eq!(s.horizon.gpu_culling, GpuCullingMode::On, "{offer:?}");
-        }
-        // Where it is, it steps through its three values and leaves the preset.
-        crate::graphics::offer_gpu_culling(GpuCullingOffer::Offered);
-        assert_eq!(item.blocked(&s, &NONE), None);
-        for label in ["Auto", "Off", "On"] {
-            item.cycle(&mut s, false, FB, &NONE);
-            assert_eq!(
-                item.label(&s, &NONE).plain(),
-                format!("GPU Culling: {label}")
-            );
-            assert_eq!(
-                crate::graphics::Graphics::parse(&s.horizon.serialize()).gpu_culling,
-                s.horizon.gpu_culling
-            );
-        }
-        item.cycle(&mut s, true, FB, &NONE);
-        assert_eq!(s.horizon.gpu_culling, GpuCullingMode::Off);
-        assert_eq!(s.horizon.preset, Preset::Custom);
-        // Auto says what it does.
-        s.horizon.gpu_culling = GpuCullingMode::Auto;
-        assert!(description(item, &s, &NONE, "").starts_with("Auto: "));
-    }
-
     #[test]
     fn opaque_ice_toggles_and_round_trips() {
         let mut s = Settings::default();
@@ -3042,7 +3423,7 @@ mod tests {
         assert_eq!(item.switch(&s), Some(false));
         assert!(!crate::graphics::Graphics::parse(&s.horizon.serialize()).opaque_ice);
 
-        // It sits with the other culling switches on the Performance page.
+        // Opaque ice stays on Performance because it changes how ice looks.
         let group = rows()
             .into_iter()
             .flat_map(|(page, groups)| groups.into_iter().map(move |(_, b)| (page, b)))
@@ -3080,44 +3461,9 @@ mod tests {
             .unwrap();
         assert_eq!(culling.0, Page::Performance);
         let block: Vec<Item> = culling.1.iter().map(|r| r.item).collect();
-        for h in [
-            H::CaveCulling,
-            H::EntityCulling,
-            H::ParticleCulling,
-            H::LeafCulling,
-        ] {
+        for h in [H::EntityCulling, H::ParticleCulling, H::LeafCulling] {
             assert!(block.contains(&Item::Horizon(h)), "{h:?}");
         }
-        // The block-entity caches are the group after it, in this order.
-        let groups: Vec<(&str, Vec<Item>)> = rows()
-            .into_iter()
-            .find(|(page, _)| *page == Page::Performance)
-            .unwrap()
-            .1
-            .into_iter()
-            .map(|(name, rows)| (name, rows.iter().map(|r| r.item).collect()))
-            .collect();
-        let at = groups
-            .iter()
-            .position(|(name, _)| *name == "Culling")
-            .unwrap();
-        assert_eq!(
-            groups[at + 1],
-            (
-                "Block Entities",
-                [
-                    H::CacheShulkerBoxes,
-                    H::CacheSigns,
-                    H::CacheDecoratedPots,
-                    H::CacheBells,
-                    H::CacheChests,
-                    H::CacheBanners,
-                    H::CacheCopperGolemStatues,
-                ]
-                .map(Item::Horizon)
-                .to_vec()
-            )
-        );
 
         // The description names what the picked mode does.
         for mode in LeafCullingMode::ALL {
@@ -3139,41 +3485,52 @@ mod tests {
         assert_eq!(s.horizon.leaf_culling, LeafCullingMode::Hidden);
         assert_eq!(s.horizon.preset, Preset::Custom);
 
-        // A custom resource pack blocks leaf culling and explains why.
+        // A custom pack is held off until the loader has checked it.
         s.resource_packs = vec!["vanilla".into(), "faithful.zip".into()];
         assert_eq!(
             item.blocked(&s, &NONE),
-            Some("Only with the default resource pack.")
+            Some("horizon.graphics.leaves.unchecked")
         );
         let before_mode = s.horizon.leaf_culling;
         item.cycle(&mut s, false, FB, &NONE);
         assert_eq!(s.horizon.leaf_culling, before_mode);
-        let screen_row = GraphicsScreen::default()
-            .sheets(&s)
-            .into_iter()
-            .flat_map(|sh| sh.groups)
-            .flat_map(|g| g.rows)
-            .find(|row| row.id == item)
-            .unwrap();
+        let leaf_row = |s: &Settings| {
+            lang::scoped(lang::Language::load(&[], "en_us"), || {
+                GraphicsScreen::default()
+                    .sheets(s)
+                    .into_iter()
+                    .flat_map(|sh| sh.groups)
+                    .flat_map(|g| g.rows)
+                    .find(|row| row.id == item)
+                    .unwrap()
+            })
+            .0
+        };
+        let screen_row = leaf_row(&s);
         assert!(!screen_row.live);
         assert_eq!(
             screen_row.why.as_deref(),
-            Some("Only with the default resource pack.")
+            Some("Waiting for the leaf checks on your resource packs.")
         );
 
         // A non-leaf custom pack unblocks leaf culling once inspected.
-        s.packs_override_leaves = Some(false);
+        s.leaf_culling_support = Some(LeafCullingSupport::Compatible);
         assert_eq!(item.blocked(&s, &NONE), None);
 
         // A leaf-overriding pack blocks leaf culling even if local ids look vanilla.
         s.resource_packs = vec!["vanilla".into()];
-        s.packs_override_leaves = Some(true);
+        s.leaf_culling_support = Some(LeafCullingSupport::Blocked {
+            pack: "file/Autumn.zip".into(),
+            reason: LeafOverride::Model,
+        });
+        let row = leaf_row(&s);
+        assert!(!row.live);
         assert_eq!(
-            item.blocked(&s, &NONE),
-            Some("Only with the default resource pack.")
+            row.why.as_deref(),
+            Some("Autumn.zip changes leaf models or block states.")
         );
 
-        s.packs_override_leaves = None;
+        s.leaf_culling_support = None;
         assert_eq!(item.blocked(&s, &NONE), None);
     }
 
@@ -3325,7 +3682,11 @@ mod tests {
                                 let text = description(row.item, &s, &NONE, row.text);
                                 lang::get(text);
                                 lang::get(row.cost.label());
-                                if let Some(why) = row.item.blocked(&s, &NONE) {
+                                if let Some(why) = row
+                                    .item
+                                    .blocked(&s, &NONE)
+                                    .or_else(|| row.item.inactive(&s, &NONE))
+                                {
                                     lang::get(why);
                                 }
                                 if let Item::Horizon(h) = row.item {
@@ -3342,21 +3703,16 @@ mod tests {
                 "No settings match.",
                 "Undo",
                 "Done",
-                "Only with the default resource pack.",
+                "horizon.graphics.leaves.model",
+                "horizon.graphics.leaves.texture",
+                "horizon.graphics.leaves.filter",
+                "horizon.graphics.leaves.connected",
+                "horizon.graphics.leaves.unreadable",
+                "horizon.graphics.leaves.unchecked",
                 MESH_MEMORY,
+                "%s changed",
             ] {
                 lang::get(text);
-            }
-            // Every reason GPU Culling's switch can give, whatever this device offers.
-            use crate::graphics::GpuCullingOffer as O;
-            for offer in [
-                O::Unsupported,
-                O::Software,
-                O::OutOfMemory,
-                O::Dx12,
-                O::DeviceLost,
-            ] {
-                lang::get(offer.reason().unwrap());
             }
         });
         // `labelled` also looks up values that are already words in the language ("An") or
@@ -3396,22 +3752,28 @@ mod tests {
         s.horizon.resolution_scale = 75;
         for (code, leaf, scale) in [
             ("en_us", "Leaf Culling: Hollow", "Resolution Scale: 75%"),
-            (
-                "fr_fr",
-                "Occlusion feuillage : Creux",
-                "Échelle de résolution : 75 %",
-            ),
-            ("zh_cn", "树叶剔除：镂空", "渲染比例：75%"),
             // Value first.
             ("en_ud", "Hollow :Leaf Culling", "Resolution Scale: 75%"),
-        ] {
+        ]
+        .map(|(code, leaf, scale)| (code, leaf.to_owned(), scale.to_owned()))
+        .into_iter()
+        .chain(
+            [("fr_fr", " : ", " %"), ("zh_cn", "：", "%")].map(|(code, colon, percent)| {
+                let text = |key| bundled(code, key);
+                (
+                    code,
+                    format!("{}{colon}{}", text("Leaf Culling"), text("Hollow")),
+                    format!("{}{colon}75{percent}", text("Resolution Scale")),
+                )
+            }),
+        ) {
             let (shown, _) = lang::scoped(lang::Language::load(&[&Vanilla], code), || {
                 (
                     Item::Horizon(H::LeafCulling).label(&s, &NONE).plain(),
                     Item::Horizon(H::ResolutionScale).label(&s, &NONE).plain(),
                 )
             });
-            assert_eq!(shown, (leaf.into(), scale.into()), "{code}");
+            assert_eq!(shown, (leaf, scale), "{code}");
         }
     }
     /// Leaf Culling, Frame Generation and Shadow Cache came with English captions only (#1927).
@@ -3421,48 +3783,7 @@ mod tests {
         s.horizon.leaf_culling = LeafCullingMode::Hollow;
         s.horizon.entity_culling = EntityCullingMode::Asynchronous;
         s.horizon.particle_culling = ParticleCullingMode::Asynchronous;
-        for (code, leaf, entity, leaf_text, particle, particle_text) in [
-            (
-                "de_de",
-                "Laub-Culling: Hohl",
-                "Objekt-Culling: Asynchron",
-                "Lässt Flächen zwischen Blättern weg: schneller, aber Lücken sind durchsichtig.",
-                "Partikel-Culling: Asynchron",
-                "Überspringt Partikel außerhalb des Bildes, unterhalb eines Pixels oder hinter Terrain und entlastet den Render-Thread.",
-            ),
-            (
-                "pl_pl",
-                "Pomijanie liści: Puste",
-                "Pomijanie bytów: Asynchroniczne",
-                "Pomija ściany między liśćmi: szybciej, ale luki są przezroczyste.",
-                "Pomijanie cząsteczek: Asynchroniczne",
-                "Pomija cząsteczki poza ekranem, mniejsze niż piksel i zasłonięte przez teren, odciążając wątek renderowania.",
-            ),
-            (
-                "uk_ua",
-                "Відсікання листя: Порожнє",
-                "Відсік. сутностей: Асинхронно",
-                "Прибирає грані між листям: швидше, але прогалини прозорі.",
-                "Відсікання частинок: Асинхронно",
-                "Пропускає частинки поза екраном, менші за піксель і закриті місцевістю, зменшуючи роботу потоку рендерингу.",
-            ),
-            (
-                "zh_cn",
-                "树叶剔除: 镂空",
-                "实体剔除: 异步",
-                "省略树叶之间的面：更快，但缝隙会透视。",
-                "粒子剔除: 异步",
-                "跳过屏幕外、小于一个像素和被地形遮挡的粒子，减少渲染线程的工作量。",
-            ),
-            (
-                "fr_fr",
-                "Occlusion feuillage: Creux",
-                "Occlusion des entités: Asynchrone",
-                "Supprime les faces entre feuilles : plus rapide, mais on voit à travers les trous.",
-                "Occlusion des particules: Asynchrone",
-                "Ignore les particules hors écran, trop petites ou masquées par le terrain avec moins de travail sur le thread de rendu.",
-            ),
-        ] {
+        for code in ["de_de", "pl_pl", "uk_ua", "zh_cn", "fr_fr"] {
             let (shown, _) = lang::scoped(lang::Language::load(&[], code), || {
                 let item = |h| Item::Horizon(h);
                 (
@@ -3473,14 +3794,18 @@ mod tests {
                     lang::get(description(item(H::ParticleCulling), &s, &NONE, "")),
                 )
             });
+            let text = |key| bundled(code, key);
+            let label = |name, value| format!("{}: {}", text(name), text(value));
             assert_eq!(
                 shown,
                 (
-                    leaf.into(),
-                    entity.into(),
-                    leaf_text.into(),
-                    particle.into(),
-                    particle_text.into(),
+                    label("Leaf Culling", "Hollow"),
+                    label("Entity Culling", "Asynchronous"),
+                    text("Drops faces between leaves: faster, but gaps look through."),
+                    label("Particle Culling", "Asynchronous"),
+                    text(
+                        "Skips offscreen, subpixel and terrain-hidden particles with less render-thread work."
+                    ),
                 ),
                 "{code}"
             );
@@ -3585,6 +3910,8 @@ mod tests {
         // Changing a presetless setting keeps the preset; a preset-controlled one marks Custom.
         set_key(&mut s, "shadowCache", "false").unwrap();
         assert!(!s.horizon.shadow_cache);
+        set_key(&mut s, "simpleDistantDecorations", "16").unwrap();
+        assert_eq!(s.horizon.simple_distant_decorations, 16);
         assert_eq!(s.horizon.preset, Preset::Performance);
         set_key(&mut s, "fog", "false").unwrap();
         assert!(!s.horizon.fog);
@@ -3608,10 +3935,12 @@ mod tests {
         assert!(s.horizon.hdr_failed_start.is_none());
         assert!(s.horizon.safe_start.is_none());
 
+        s.horizon.lost_drivers.push("driver".into());
         s.horizon.watchdog_api = Some(GraphicsApi::OpenGl);
         s.horizon.watchdog_driver = Some("driver".into());
         set_key(&mut s, "graphicsApi", "vulkan").unwrap();
         assert_eq!(s.horizon.api, GraphicsApi::Vulkan);
+        assert!(s.horizon.lost_drivers.is_empty());
         assert!(s.horizon.watchdog_api.is_none());
         assert!(s.horizon.watchdog_driver.is_none());
         assert_eq!(s.file.name("preferredGraphicsBackend"), "vulkan");
@@ -3636,7 +3965,6 @@ mod tests {
 
     #[test]
     fn render_distance_warns_about_mesh_memory_past_48_chunks() {
-        use crate::hud::{HudAtlas, HudBatch};
         let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
             "/nonexistent".into(),
         ))
@@ -3676,6 +4004,68 @@ mod tests {
             assert!(warning.contains("~4 GB"), "{warning}");
             assert!(warning.contains("LOD-Weite"), "{warning}");
         });
+    }
+
+    #[test]
+    fn lod_zoom_detail_is_in_distant_terrain_settings_not_extras_page() {
+        let distant = rows()
+            .into_iter()
+            .find(|(page, _)| *page == Page::Performance)
+            .and_then(|(_, groups)| {
+                groups
+                    .into_iter()
+                    .find(|(name, _)| *name == "Distant terrain")
+                    .map(|(_, items)| items)
+            })
+            .expect("Distant terrain group on Performance page");
+        assert!(
+            distant
+                .iter()
+                .any(|s| s.item == Item::Extra(crate::extras::Item::LodZoomDetail))
+        );
+        assert!(
+            !crate::extras::rows()
+                .into_iter()
+                .any(|r| r == Ok(crate::extras::Item::LodZoomDetail))
+        );
+    }
+
+    #[test]
+    fn lod_disk_cache_is_in_advanced_chunk_loading() {
+        let loading = rows()
+            .into_iter()
+            .find(|(page, _)| *page == Page::Advanced)
+            .and_then(|(_, groups)| {
+                groups
+                    .into_iter()
+                    .find(|(name, _)| *name == "Chunk loading")
+                    .map(|(_, items)| items)
+            })
+            .expect("Chunk loading group on Advanced page");
+        assert!(
+            loading
+                .iter()
+                .any(|s| s.item == Item::Horizon(H::LodDiskCache))
+        );
+        assert_eq!(graphics_key_item("lodDiskCacheMiB"), Some(H::LodDiskCache));
+        let mut forced = Settings::default();
+        set_key(&mut forced, "forceGpuCulling", "false").unwrap();
+        set_key(&mut forced, "forceGpuCulling", "auto").unwrap();
+        assert_eq!(
+            forced.horizon.gpu_culling,
+            Settings::default().horizon.gpu_culling
+        );
+        // `options-set` takes every choice, the default too.
+        let mut s = Settings::default();
+        for (value, mib) in [
+            ("2048", 2048),
+            ("512", 512),
+            ("0", 0),
+            ("unlimited", u32::MAX),
+        ] {
+            set_key(&mut s, "lodDiskCacheMiB", value).expect(value);
+            assert_eq!(s.horizon.lod_disk_cache_mib, mib);
+        }
     }
 }
 

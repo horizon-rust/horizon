@@ -4,7 +4,11 @@
 //! which mods were left out and why.
 use super::Bundle;
 use crate::i18n::trf;
-use horizon_platform::mod_package::dependencies::Dependency;
+use horizon_platform::mod_package::{
+    dependencies::{from_manifest, Dependency},
+    manifest::Side,
+    Manifest,
+};
 use std::collections::BTreeSet;
 
 /// Why a mod was left out of a build.
@@ -20,8 +24,9 @@ pub enum Why {
     Unfit(String),
     /// It was made for a newer build: what the player reads about it.
     Newer(String),
-    /// The build tried it, and its compile failed.
-    DidNotBuild,
+    /// The build tried it and stopped: what the player reads about it. None in a build kept from
+    /// a launcher that didn't say why.
+    DidNotBuild(Option<String>),
 }
 
 /// A mod left out of a build.
@@ -64,7 +69,8 @@ impl LeftOut {
                 "{name} was left out of this build: {why}. It comes back when this instance is updated to the version it was made for.",
                 &[("name", &self.id), ("why", line.trim_end_matches('.'))],
             ),
-            Why::DidNotBuild => super::fit::did_not_build(&self.id),
+            Why::DidNotBuild(Some(why)) => why.clone(),
+            Why::DidNotBuild(None) => super::fit::did_not_build(&self.id),
         }
     }
 
@@ -76,7 +82,7 @@ impl LeftOut {
             Why::Needs(other) => ("needs", Some(other)),
             Why::Unfit(line) => ("unfit", Some(line)),
             Why::Newer(line) => ("newer", Some(line)),
-            Why::DidNotBuild => ("did-not-build", None),
+            Why::DidNotBuild(why) => ("did-not-build", why.as_ref()),
         };
         serde_json::json!({"id": self.id, "version": self.version, "why": why, "with": with})
     }
@@ -91,11 +97,86 @@ impl LeftOut {
                 "needs" => Why::Needs(with()?),
                 "unfit" => Why::Unfit(with()?),
                 "newer" => Why::Newer(with()?),
-                "did-not-build" => Why::DidNotBuild,
+                "did-not-build" => Why::DidNotBuild(with()),
                 _ => Why::OtherVersion,
             },
         })
     }
+}
+
+/// A retry must not leave out a new dependent behind an earlier world warning.
+/// Keep only the required edges, never a second copy of the packages.
+#[derive(Default)]
+pub(super) struct Requirements(std::cell::OnceCell<BTreeSet<(String, String)>>);
+
+impl Requirements {
+    pub(super) fn check<'a>(&self, mods: impl Iterator<Item = &'a Manifest>) -> Result<(), String> {
+        let mut edges = BTreeSet::new();
+        for m in mods {
+            for dep in from_manifest(&m.dependencies, Side::Client) {
+                if !dep.optional {
+                    edges.insert((m.id.clone(), dep.id));
+                }
+            }
+        }
+        if let Err(now) = self.0.set(edges) {
+            if self.0.get() != Some(&now) {
+                return Err(crate::held_update::changed().into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A native patch can transitively depend on a failed mod through a Wasm
+/// library outside the hashed build inputs. Never share that executable with
+/// an instance where the library has different required dependencies.
+pub(super) fn cross_target_key(mods: &[&Manifest], side: Side) -> Option<String> {
+    let mut edges = BTreeSet::new();
+    for manifest in mods.iter().filter(|m| m.wasm.is_some()) {
+        for dep in from_manifest(&manifest.dependencies, side) {
+            if !dep.optional {
+                edges.insert(format!("{}>{}", manifest.id, dep.id));
+            }
+        }
+    }
+    (!edges.is_empty()).then(|| edges.into_iter().collect::<Vec<_>>().join(","))
+}
+
+/// World guards and joint resolution must include Wasm and content dependents,
+/// even though their crates do not appear in the native link graph.
+pub(super) fn affected(left: &[LeftOut], mods: &[&Manifest], side: Side) -> Vec<LeftOut> {
+    if left.is_empty() {
+        return vec![];
+    }
+    let gone = left.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+    let deps = mods
+        .iter()
+        .map(|m| (m.id.as_str(), from_manifest(&m.dependencies, side)))
+        .collect::<Vec<_>>();
+    let needs = deps
+        .iter()
+        .map(|(id, ds)| {
+            (
+                *id,
+                ds.iter()
+                    .filter(|d| !d.optional)
+                    .map(|d| d.id.as_str())
+                    .collect(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let more = needing(&gone, &needs)
+        .into_iter()
+        .filter_map(|(id, needed)| {
+            let m = mods.iter().find(|m| m.id == id)?;
+            Some(LeftOut {
+                id,
+                version: m.version.clone(),
+                why: Why::Needs(needed),
+            })
+        });
+    left.iter().cloned().chain(more).collect()
 }
 
 /// `left` and, after them, every mod of `mods` that needs one of them (not optionally),
@@ -248,7 +329,7 @@ mod tests {
         let kept = with_dependents_kept(&unfit, &mods, |id| id == "addon");
         assert_eq!(kept, unfit);
         // What a build's record keeps reads back the same.
-        let did_not_build = LeftOut::new(&other, Why::DidNotBuild);
+        let did_not_build = LeftOut::new(&other, Why::DidNotBuild(Some("It broke.".into())));
         for l in left.iter().chain([&did_not_build]) {
             assert_eq!(LeftOut::from_json(&l.to_json()).as_ref(), Some(l));
         }

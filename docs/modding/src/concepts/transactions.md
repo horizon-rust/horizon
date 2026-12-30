@@ -15,6 +15,11 @@ fn update(host: &mut dyn ServerHost) -> Result<(), ()> {
 }
 ```
 
+To move between two loaded levels, use the dedicated
+[paired slot transfer](../how-to/world/machine-menu-data.md#transfer-between-two-loaded-levels).
+It opens its own root transaction so the local energy charge and both inventory
+changes succeed or fail together.
+
 ## Commit and rollback
 
 - Writes apply immediately, so subsequent steps in the transaction see them.
@@ -37,6 +42,7 @@ The journal covers writes through capability handlers to these storages:
 |---|---|
 | Block entity | Item slots, saved compound, custom name and attachments |
 | Hopper | Cooldown |
+| Decorated pot | Saved tag, including the held stack's provenance identity |
 | Cauldron | Block state |
 | Composter | Block state and composter-local random stream; fill feedback, game events and maturation scheduling wait for outer commit |
 | World fluid pickup and placement | Block state, and a block entity the new block removes |

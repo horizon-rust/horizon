@@ -16,7 +16,7 @@ impl Game<'_> {
     pub(in crate::game) fn projectile_attack(&self, shot: &Projectile) -> Attack {
         let mut attack = match shot.owner {
             Some(Who::Player) => self
-                .player_entity_id_by_connection(shot.guest)
+                .thrower_entity_id(shot.guest)
                 .map_or_else(Attack::default, |entity| self.attack_of(entity)),
             Some(Who::Mob(entity)) => self.attack_of(entity as i32),
             None => Attack::default(),
@@ -36,6 +36,10 @@ impl Game<'_> {
     /// The actual direct projectile's family and saved weapon, also for explicit damage sources.
     pub(in crate::game) fn set_projectile_attack(attack: &mut Attack, shot: &Projectile) {
         attack.projectile = Some(shot.id as i32);
+        attack.projectile_entity = Some((
+            shot.entity_type(),
+            [shot.position.x, shot.position.y, shot.position.z],
+        ));
         attack.projectile_is_large_fireball =
             matches!(shot.kind, ProjectileKind::LargeFireball { .. });
         attack.projectile_is_arrow = matches!(
@@ -188,12 +192,12 @@ impl Game<'_> {
         let victim = if let Some(dragon) = self.dragon_part_owner_id(victim) {
             dragon
         } else if victim >= crate::game::dragon::CRYSTAL_IDS {
-                self.crystals
-                    .get((victim - crate::game::dragon::CRYSTAL_IDS) as usize)
-                    .map_or(victim, |crystal| crystal.id)
-            } else {
-                victim
-            };
+            self.crystals
+                .get((victim - crate::game::dragon::CRYSTAL_IDS) as usize)
+                .map_or(victim, |crystal| crystal.id)
+        } else {
+            victim
+        };
         let enchanted =
             self.evaluate_weapon_damage(weapon, attacker.map(|id| (id, victim)), ctx, base);
         if trident {
@@ -249,16 +253,20 @@ impl Game<'_> {
             };
             let (direct, is_direct) = match &m.last_direct {
                 // A command or mod's explicit direct entity, which the damage type cannot name.
-                Some(Some(kind)) if source.as_ref().is_some_and(|s| s.kind == *kind) => {
-                    (source.clone(), None)
+                // Equal entity types do not imply equal score holders.
+                Some(Some(kind)) => {
+                    let holder = m.last_direct_holder.as_deref();
+                    let same = holder.map(|(_, same)| *same);
+                    let mut direct = source
+                        .as_ref()
+                        .filter(|s| same != Some(false) && s.kind == *kind)
+                        .cloned()
+                        .unwrap_or_else(|| LootEntity::new(kind));
+                    direct.scores = holder
+                        .map(|(name, _)| self.holder_scores(name))
+                        .unwrap_or_default();
+                    (Some(direct), same)
                 }
-                Some(Some(kind)) => (
-                    Some(LootEntity {
-                        kind: kind.clone(),
-                        ..LootEntity::default()
-                    }),
-                    Some(false),
-                ),
                 Some(None) => (None, Some(source.is_none())),
                 None => match projectile_entity(d.kind) {
                     Some(kind) => (
@@ -294,6 +302,7 @@ impl Game<'_> {
             world_seed: self.level.seed,
             raid_at: self.raid_at_mob(m),
             custom_data: Some(self.mob_custom_data(m)),
+            scores: self.known_scores(crate::game::commands::Target::Mob(m.id)),
         };
         let raider = horizon_client::mobs::raider::is_raider(m.species());
         let to_stack = |stack: &horizon_world::loot::LootStack| {
@@ -305,6 +314,13 @@ impl Game<'_> {
         };
         // LootContextParams.ORIGIN of a death: the mob's position.
         let place = self.loot_place_at([m.position.x, m.position.y, m.position.z], None);
+        // The enchantments that change an equipment drop's chance read the attacker's.
+        let attacker_place = death
+            .damage
+            .as_ref()
+            .and_then(|damage| damage.source.as_ref()?.position)
+            .map(|at| self.loot_place_at(at, None))
+            .unwrap_or_default();
         let hurt = accepted.as_ref().map(|hit| hit.source()).or_else(|| {
             source.map(|(damage_type, causing)| {
                 let mut hit = death_hurt_source(damage_type, causing);
@@ -316,21 +332,20 @@ impl Game<'_> {
             .as_ref()
             .filter(|_| mod_api::__private::listened(mod_api::HookId::EnchantedEntityLoot))
             .zip(self.effect_living_ref(Some(m.id as i32)));
-        let (items, skulls) = horizon_world::loot::with_native_loot_place(place, || {
-            let rolled = match enchanted_loot {
-                Some((source, entity)) => {
-                    let mut rolls =
-                        crate::game::loot_rolls::ListenedRolls::new(self, entity, source);
-                    drops::roll_death(m, &death, &mut rolls)
-                }
-                None => {
-                    let mut rolls = drops::PlainRolls {
-                        sequences: &mut self.rand_sequences,
-                        level_random: &mut self.world.random,
-                    };
-                    drops::roll_death(m, &death, &mut rolls)
-                }
-            };
+        let rolled = horizon_world::loot::with_native_loot_place(place, || match enchanted_loot {
+            Some((source, entity)) => {
+                let mut rolls = crate::game::loot_rolls::ListenedRolls::new(self, entity, source);
+                drops::roll_death(m, &death, &mut rolls)
+            }
+            None => {
+                let mut rolls = drops::PlainRolls {
+                    sequences: &mut self.rand_sequences,
+                    level_random: &mut self.world.random,
+                };
+                drops::roll_death(m, &death, &mut rolls)
+            }
+        });
+        let (items, skulls) = horizon_world::loot::with_native_loot_place(attacker_place, || {
             let Some(hurt) = &hurt else {
                 return drops::finish_death(m, &death, rolled, None);
             };
@@ -481,7 +496,7 @@ impl Game<'_> {
         };
         let experience =
             experience.map(|reward| self.living_experience_drop(m.id, &kind, player_uuid, reward));
-        self.drop_death_items(&dying, stacks, 10, |_| None);
+        self.drop_death_items(&dying, stacks, |_, _| None);
         if let Some(amount) = experience {
             self.spawn_orbs(pos, amount as u32);
         }

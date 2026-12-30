@@ -38,6 +38,25 @@ class HostFallbackTests(unittest.TestCase):
         with mock.patch.object(os, "getloadavg", lambda: (1.0, 2.0, 3.0), create=True):
             self.assertEqual(profile.load_average(), (1.0, 2.0, 3.0))
 
+    @unittest.skipUnless(os.name == "nt", "exercises the native Windows profiler subprocess")
+    def test_gameplay_decode_reports_both_phases_without_load_average(self):
+        with tempfile.TemporaryDirectory() as name:
+            scratch = Path(name)
+            resources = scratch / "resources"
+            resources.mkdir()
+            binary = scratch / "probe.cmd"
+            binary.write_bytes(b'@echo off\r\nif "%~2"=="validate" (echo phase_ms=5) else (echo phase_ms=2)\r\n'
+                               b'echo total_ms=8\r\n')
+            tool = ROOT / "tools" / "profile_gameplay_decode.py"
+            result = subprocess.run([sys.executable, tool, "--binary", binary, "--resources", resources,
+                                     "--repeats", "1"], cwd=scratch, capture_output=True, encoding="utf-8", timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["load_averages_before_after"], [None, None])
+            for mode, phase in (("validate", 5.0), ("typed", 2.0)):
+                self.assertEqual(report["metrics"][mode]["phase_ms"]["samples"], [phase])
+                self.assertEqual(report["metrics"][mode]["total_ms"]["samples"], [8.0])
+
     def test_run_without_wait4_omits_rusage_measurements(self):
         class FakePopen:
             def __init__(self, argv, stdout=None, stderr=None):
@@ -72,6 +91,29 @@ class HostFallbackTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as raised:
                 profile.run(Path("fixture"), Path("resources"), "deferred")
         self.assertIn("FATAL_DIAGNOSTIC", str(raised.exception))
+
+
+class PeakRssUnitTests(unittest.TestCase):
+    """`ru_maxrss` is bytes on macOS and KiB on Linux; the report is KiB on both (#29905)."""
+
+    def run_with_peak(self, platform, ru_maxrss):
+        class FakePopen:
+            def __init__(self, argv, stdout=None, stderr=None):
+                self.pid = 4242
+                self.returncode = None
+                stdout.write("phase_ms=1.5\ntotal_ms=3.25\n")
+                stdout.flush()
+
+        usage = mock.Mock(ru_utime=0.5, ru_stime=0.25, ru_maxrss=ru_maxrss)
+        with mock.patch.object(os, "wait4", lambda pid, options: (pid, 0, usage), create=True), \
+                mock.patch.object(os, "waitstatus_to_exitcode", lambda status: 0, create=True), \
+                mock.patch.object(profile.sys, "platform", platform), \
+                mock.patch.object(profile.subprocess, "Popen", FakePopen):
+            return profile.run(Path("fixture"), Path("resources"), "deferred")["peak_rss_kib"]
+
+    def test_the_same_64_mib_peak_reads_as_65536_kib_on_macos_and_linux(self):
+        self.assertEqual(self.run_with_peak("darwin", 64 * 1024 * 1024), 65536)
+        self.assertEqual(self.run_with_peak("linux", 64 * 1024), 65536)
 
 
 SENTINEL = "SENTINEL_REPORT_MUST_NOT_CHANGE\n"

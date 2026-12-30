@@ -79,6 +79,9 @@ pub trait MobLevel {
         pickup_delay: u32,
         thrower: Option<[i32; 4]>,
     ) -> Option<u32>;
+    /// A stack split off an existing stack: give the copy its own provenance
+    /// identity when this level tracks one (a no-op without a provenance host).
+    fn rekey_copied_stack(&mut self, _stack: &mut ItemStack) {}
     /// The dropped item entity `id`, if it is still in the level.
     fn item_entity_mut(&mut self, id: u32) -> Option<&mut ItemEntity>;
     /// `Entity.getUUID` of a mob, made up for a new one.
@@ -101,7 +104,7 @@ pub trait MobLevel {
     /// `LivingEntity.onItemPickup`: the thrower's advancement trigger.
     fn on_item_pickup(&mut self, mob: usize, item: &ItemEntity);
     /// `LivingEntity.take`: the pickup animation toward the mob `collector`.
-    fn take(&mut self, collector: u32, item: ItemEntity);
+    fn take(&mut self, collector: u32, amount: u32, item: ItemEntity);
     /// `Entity.discard` of item entity `index`: it leaves the level.
     fn discard_item(&mut self, index: usize) -> ItemEntity;
     /// `LivingEntity.onEquipItem`'s game event for the mob `id`: EQUIP, or UNEQUIP.
