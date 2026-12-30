@@ -54,6 +54,90 @@ fn capture(game: &mut Game<'_>, running: bool) -> BTreeMap<String, u64> {
 
 #[test]
 #[ignore = "daily"]
+fn bell_and_pot_animation_lifetimes_ignore_profiler_and_end_on_remote_unload() {
+    use horizon_client::block_entity_anim::WobbleStyle;
+
+    fn sequence(game: &mut Game<'_>, recording: bool) -> (Vec<(i32, bool, f32)>, (bool, bool)) {
+        let bell = [8, 80, 8];
+        let pot = [9, 80, 8];
+        game.world
+            .chunks
+            .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+        game.load_ticking_neighbourhood(0, 0);
+        let bell_state = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:bell")
+            .unwrap();
+        let pot_state = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:decorated_pot")
+            .unwrap();
+        game.world
+            .set(bell[0], bell[1], bell[2], bell_state)
+            .unwrap();
+        game.world.set(pot[0], pot[1], pot[2], pot_state).unwrap();
+        game.world.block_entities.insert(
+            (bell[0], bell[1], bell[2]),
+            BlockEntity::for_block("minecraft:bell").unwrap(),
+        );
+        game.world.block_entities.insert(
+            (pot[0], pot[1], pot[2]),
+            BlockEntity::for_block("minecraft:decorated_pot").unwrap(),
+        );
+        game.world.game_time = 200;
+        game.block_entity_event(bell, 1, 2);
+        game.block_entity_event(pot, 1, 0);
+
+        horizon_client::spans::record_for_chart(recording);
+        let mut trace = Vec::new();
+        for age in 0_i64..8 {
+            game.world.game_time = 200 + age;
+            game.tick_block_entity_anims();
+            let bell_state = &game.be_anims.bells[&bell];
+            let wobble = &game.be_anims.pots[&pot];
+            assert_eq!(wobble.style, Some(WobbleStyle::Positive));
+            let progress = wobble.progress(game.world.game_time, 0.5);
+            assert_eq!(progress, (age as f32 + 0.5) / 7.0);
+            assert_eq!(bell_state.ticks, age as i32 + 1);
+            assert!(bell_state.shaking);
+            trace.push((bell_state.ticks, bell_state.shaking, progress));
+        }
+
+        // Exercise the same remote unload path used by ForgetLevelChunk.
+        let mut gone = horizon_client::fast_hash::FxHashSet::default();
+        gone.insert((0, 0));
+        assert_eq!(game.forget_remote_columns(&mut gone, true), [(0, 0)]);
+        game.tick_block_entity_anims();
+        let removed = (
+            !game.be_anims.bells.contains_key(&bell),
+            !game.be_anims.pots.contains_key(&pot),
+        );
+        let recorded_bell_span = horizon_client::spans::take_raw()
+            .iter()
+            .any(|span| span.name == "minecraft:bell");
+        assert_eq!(recorded_bell_span, recording);
+        horizon_client::spans::record_for_chart(false);
+        (trace, removed)
+    }
+
+    with_client_game(|game| {
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "BellPotProfilerFixture")
+            .unwrap();
+        let without_profiler = sequence(game, false);
+        let with_profiler = sequence(game, true);
+        assert_eq!(without_profiler, with_profiler);
+        assert_eq!(without_profiler.0.len(), 8);
+        assert_eq!(without_profiler.1, (true, true));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
     let mut output = Vec::new();
     with_client_game(|game| {

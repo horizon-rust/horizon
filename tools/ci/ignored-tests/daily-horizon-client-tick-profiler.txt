@@ -1,1 +1,2 @@
+horizon-client game::remote::tests::client_tick_profiler_tests::bell_and_pot_animation_lifetimes_ignore_profiler_and_end_on_remote_unload lib daily resources
 horizon-client game::remote::tests::client_tick_profiler_tests::client_tick_profiler_paths_match_recorded_vanilla_fixture lib daily resources
