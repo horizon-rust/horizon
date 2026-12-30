@@ -593,7 +593,7 @@ impl Game<'_> {
         let ticks = op["ticks"].as_u64().unwrap_or(0) as usize;
         let (mut nearest, mut followed, mut arrived) = (false, false, false);
         for i in 0..=ticks {
-            let (near, following, close) = self.harness_owner(|g| {
+            let (near, following, block_dist) = self.harness_owner(|g| {
                 let Some(super::commands::Target::Mob(baby_id)) = g.target_by_uuid(baby_uuid)
                 else {
                     return Err("hoglin follow: missing live baby".into());
@@ -622,13 +622,19 @@ impl Game<'_> {
                     && baby.ai.nav.is_in_progress()
                     && baby.ai.nav.speed_modifier == 0.6
                     && baby.ai.nav.path.as_ref().is_some_and(|p| p.target == block);
-                Ok((near, following, baby.distance_sqr(adult.position) <= 25.0))
+                let here = [
+                    baby.position.x.floor() as i32,
+                    baby.position.y.floor() as i32,
+                    baby.position.z.floor() as i32,
+                ];
+                let block_dist = (0..3).map(|i| (here[i] - block[i]).abs()).sum::<i32>();
+                Ok((near, following, block_dist))
             })?;
             nearest = near;
             if following {
                 followed = true;
             }
-            if followed && close {
+            if followed && !following && block_dist <= 4 {
                 arrived = true;
             }
             if i < ticks {

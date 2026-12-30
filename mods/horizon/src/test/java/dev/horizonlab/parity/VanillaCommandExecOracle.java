@@ -795,7 +795,11 @@ public final class VanillaCommandExecOracle {
                                     && target.getSpeedModifier() == 0.6F
                                     && target.getCloseEnoughDist() == 4;
                             if (following) followed = true;
-                            if (followed && baby.distanceToSqr(adult) <= 25.0) arrived = true;
+                            BlockPos here = baby.blockPosition(), there = adult.blockPosition();
+                            int blockDist = Math.abs(here.getX() - there.getX())
+                                    + Math.abs(here.getY() - there.getY())
+                                    + Math.abs(here.getZ() - there.getZ());
+                            if (followed && !following && blockDist <= 4) arrived = true;
                             if (i < ticks) tick();
                         }
                         var state = new JsonObject();
