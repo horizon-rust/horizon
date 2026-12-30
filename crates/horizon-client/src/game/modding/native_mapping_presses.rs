@@ -69,8 +69,12 @@ impl Game<'_> {
             self.toggles.0[slot].click();
         }
         // Once `click_mapping_over_chat` has clicked, the queue is its own: a plain click is
-        // dropped over the chat, as ever.
-        if !(self.hand_input.chat_click && self.only_chat_open()) {
+        // dropped over the chat, as ever. One made elsewhere ends that, so a chat opened again
+        // before the tick drops it with the rest.
+        if !self.only_chat_open() {
+            self.hand_input.chat_click = false;
+        }
+        if !self.hand_input.chat_click {
             self.queue_mapping_click(button);
         }
     }
@@ -346,6 +350,12 @@ mod tests {
             game.click_mapping_over_chat("key.attack").unwrap();
             game.click_mapping("key.use").unwrap();
             assert_eq!(tick(game), (0, 1), "only the click over the chat");
+            // Closed and opened again before the tick, the chat drops a plain click made between.
+            game.click_mapping_over_chat("key.attack").unwrap();
+            game.screen = Screen::Playing;
+            game.click_mapping("key.use").unwrap();
+            game.screen = Screen::Chat;
+            assert_eq!(tick(game), (0, 0));
             // A use the click started is let go on the next tick, the chat still open.
             game.inventory[0] = Some(ItemStack::new("minecraft:shield", 1));
             game.click_mapping_over_chat("key.use").unwrap();
