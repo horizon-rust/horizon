@@ -430,6 +430,35 @@ fn fluid_and_world_text_sort_is_stable_on_equal_distances() {
     assert_eq!(order, [3, 5, 1, 2, 4]);
 }
 
+/// Two glass items one behind the other: each writes depth, so the far one goes first, whatever
+/// order the game drew them in. A native pack's kinds follow their quads.
+#[test]
+fn translucent_items_draw_far_to_near() {
+    let quad = |layer: u32, z: f32| {
+        (0..4).map(move |_| Vertex {
+            pos: [0.0, 0.0, z],
+            layer,
+            ..geometry(1, false)[0]
+        })
+    };
+    let glass = TRANSLUCENT_ITEM_OVERLAY;
+    let entities: Vec<Vertex> = [(glass, -2.0), (0, -9.0), (glass, -5.0), (glass, -3.0)]
+        .into_iter()
+        .flat_map(|(layer, z)| quad(layer, z))
+        .collect();
+    let mut batch = EntityBatch::default();
+    let counts = batch.update(&entities, &[], &[], &[], false);
+    assert_eq!((counts[ORDINARY], counts[TRANSLUCENT_ITEMS]), (1, 3));
+    let zs = |batch: &EntityBatch| -> Vec<f32> {
+        batch.combined.iter().step_by(4).map(|v| v.pos[2]).collect()
+    };
+    assert_eq!(zs(&batch), [-9.0, -5.0, -3.0, -2.0]);
+    assert_eq!(batch.runs[TRANSLUCENT_ITEMS], [(2, 1), (3, 1), (0, 1)]);
+    // Improved transparency needs no order.
+    batch.update(&entities, &[], &[], &[], true);
+    assert_eq!(zs(&batch), [-9.0, -2.0, -5.0, -3.0]);
+}
+
 #[test]
 fn oit_entity_quads_are_a_last_material_only_when_on() {
     let quad = |layer: u32, x: f32| {
