@@ -1,3 +1,3 @@
-ids = ["method:EntityRef::pushes_local_player"]
+ids = ["handle:EntityRef::pushes_local_player"]
 why = "A client mod can ask whether an entity would push the local player, by the rule the client's own pushing applies, without copying it."
 migrate = "Additive. Call pushes_local_player on the client; it is None for a stale or unknown handle."
