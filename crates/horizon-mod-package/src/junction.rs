@@ -108,6 +108,25 @@ pub fn junction(target: &Path, at: &Path) -> std::io::Result<()> {
     made
 }
 
+/// A guarded launch must not reuse or replace another game's unguarded overlay.
+pub fn redirection_guard() -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessMitigationPolicy, ProcessRedirectionTrustPolicy,
+    };
+    let mut flags = 0u32;
+    // SAFETY: the current process handle is valid, and the policy is a DWORD of flags.
+    let ok = unsafe {
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessRedirectionTrustPolicy,
+            (&raw mut flags).cast(),
+            size_of_val(&flags),
+        )
+    };
+    // Older versions of Windows don't support the policy. Bit 0 enforces it, bit 1 only audits.
+    ok != 0 && flags & 1 != 0
+}
+
 /// RedirectionGuard can allow making a junction but refuse to follow it (#31938).
 /// Fall back only after removing our own junction. Never write through a link left behind.
 pub fn try_overlay_link(target: &Path, at: &Path) -> std::io::Result<bool> {

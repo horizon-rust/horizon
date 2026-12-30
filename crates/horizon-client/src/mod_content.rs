@@ -4610,6 +4610,12 @@ fn stamp(
         "horizon mod content 9".to_owned(),
         serde_json::to_string(inventory)?,
     ];
+    // Separate roots use the usual locks and pruning. A policy change isn't cache damage:
+    // another game can still be reading the root whose junctions this process can't open.
+    #[cfg(windows)]
+    if horizon_mod_package::junction::redirection_guard() {
+        parts.push("RedirectionGuard".into());
+    }
     // The path is not part of the build: the same game binary moved to another
     // path keeps the roots it built.
     let exe = std::env::current_exe()?;
