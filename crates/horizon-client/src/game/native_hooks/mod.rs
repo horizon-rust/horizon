@@ -89,9 +89,9 @@ use mod_api::{
     InsideEffects, InteractionAttempt, InteractionKey, ItemEntityRef, JsonAnimationType,
     LayerDefinition, LifecycleContext, LivingRef, LoadConditions, NoteBlockChange,
     ParticleProviders, PathComputationType, Placement, PlayerRef, PoiTypeExtensions,
-    RecipeBookCategory, ScreenId, ScreenOpening, ScreenshotImage, ServerReloadListeners,
-    ServerTickPhase, SpecialModelRenderers, TicketController, ToolUse, VillagerProfessions,
-    VillagerTypes, WorldPhase,
+    RecipeBookCategory, ResourcePackInfo, ScreenId, ScreenOpening, ScreenshotImage,
+    ServerReloadListeners, ServerTickPhase, SpecialModelRenderers, TicketController, ToolUse,
+    VillagerProfessions, VillagerTypes, WorldPhase,
 };
 use mod_api::{
     ActiveEffect, AttachmentStore, BlockClick, BlockUpdateFlags, BonemealSource, ChunkRef,
@@ -209,7 +209,6 @@ pub(in crate::game) use base::parse_recipe_fluid_ingredient;
 pub(in crate::game) use bounce_restitution::install_block_contact_hooks;
 pub(in crate::game) use client_gui_state::ToastHolds;
 pub(in crate::game) use client_toasts::ModToasts;
-pub(in crate::game) use fishing_medium::NativeFishingMedium;
 pub(in crate::game) use living_change_target::NativeHookHost;
 pub(in crate::game) use living_death::death_listened;
 pub(in crate::game) use resolve_player_skin::ActiveLocalPlayerSkin;

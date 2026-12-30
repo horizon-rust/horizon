@@ -562,7 +562,7 @@ impl MobTypes {
             flags.cannot_be_dismounted_by_item_usage = entity_type_tags
                 .get("minecraft:cannot_be_dismounted_by_item_usage")
                 .is_some_and(|members| members.contains(&id));
-            flags.apply_peaceful(t);
+            flags.apply_overrides(t);
             let passenger_attachments =
                 riders::parse_passenger_attachments(&t["passenger_attachments"]);
             let sound_overrides = entity_sounds::Sounds::load(&id, t)?;
@@ -5282,7 +5282,13 @@ impl Mob {
             // death sound: makeSound draws the voice pitch whenever there is a sound.
             let dead = !self.alive();
             // Wolf.getHurtSound: the armor's own sound when it takes the hit.
-            let sound = if absorbed {
+            let sound = if !dead
+                && !level
+                    .attack()
+                    .plays_hurt_sound(level.tags(), crate::health::source_damage_type(source))
+            {
+                ""
+            } else if absorbed {
                 "item.wolf_armor.damage"
             } else {
                 entity_sounds::voices(self)[if dead { 2 } else { 1 }]

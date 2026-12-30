@@ -1941,6 +1941,9 @@ impl Game<'_> {
     ) -> Result<()> {
         self.drain_entity_inside();
         laps.lap("creature_events");
+        // Carts held behind an earlier mob tick after it and before the
+        // ordered entities that joined after them.
+        self.tick_deferred_carts()?;
         self.ordered_before(super::ordered_tick::Batch::Projectiles)?;
         let late_cut = self.ordered.late_stand_cut();
         self.tick_projectiles_until(horizon_client::join_seq::JoinSeq::UNJOINED, late_cut, true)?;
@@ -10280,6 +10283,7 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let _appearance = self.mod_render_appearance(mob, false, alpha as f32);
             // The colour of its own model as a mod's `render_living_tint` gave it.
             let _tint = self.mod_render_tint(mob, false, alpha as f32);
             let _model_posed = self.mod_model_posed_scope(false);

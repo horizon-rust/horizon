@@ -11,6 +11,7 @@ pub(crate) mod client_folder;
 pub(crate) mod client_reload;
 pub(crate) mod client_session;
 pub(crate) mod closing_save;
+pub(crate) mod fishing_medium;
 // hidden: module of an API-owned HUD value; mods use the re-export
 #[doc(hidden)]
 pub mod contextual_bar;
@@ -22,6 +23,7 @@ pub(crate) mod entity_layers;
 pub(crate) mod entity_renderers;
 pub(crate) mod equipment_render;
 pub(crate) mod export;
+pub(crate) mod worn_appearance;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod extras;
@@ -87,6 +89,7 @@ pub(crate) mod screen;
 pub(crate) mod screen_action;
 pub(crate) mod screen_slot_refusal;
 pub(crate) mod screenshot;
+pub(crate) mod server_pack;
 pub(crate) mod skull_models;
 pub(crate) mod sound_effects;
 pub(crate) mod special_model_renderers;
@@ -104,4 +107,5 @@ pub(crate) mod spectator_shader;
 
 pub(crate) mod arm_pose;
 pub(crate) mod audio_stream;
+pub(crate) mod saved_servers;
 pub(crate) mod udp_socket;
