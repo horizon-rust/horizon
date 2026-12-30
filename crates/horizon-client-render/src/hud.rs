@@ -1,7 +1,7 @@
 //! 2D overlay: one atlas holding GUI sprites, the bitmap font, item and block
 //! textures, and a batch of textured quads in GUI pixels (vanilla's automatic
 //! GUI scale is applied when drawing).
-use crate::{Result, resource_source::ResourceSource};
+use crate::{Result, gfx::hud_coverage::Pipeline, resource_source::ResourceSource};
 use horizon_assets::animation::AnimationMetadata;
 use smallvec::SmallVec;
 use std::{
@@ -69,7 +69,6 @@ pub(crate) use image_decode::{claimed_size_png, grey_png};
 pub use image_decode::{decode, decode_bytes, decode_image_bytes, png_bytes_size};
 use image_decode::{decode_resource, png_size};
 pub(crate) use image_decode::{read_png, resample_rgba};
-pub use renderer::HudRenderer;
 use renderer::{GUI_ADDITIVE, GUI_INVERT, item_normal};
 #[cfg(test)]
 use renderer::{HudUniform, hud_pass_runs};
@@ -493,6 +492,21 @@ pub struct HudBatch {
         Option<std::sync::Arc<std::sync::Mutex<dynamic_textures::DynamicTextureGpuStore>>>,
 }
 
+impl HudBatch {
+    pub fn rect_uv(&mut self, x: f32, y: f32, w: f32, h: f32, r: Rect, color: u32) {
+        self.quad(
+            [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+            [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]],
+            color,
+        );
+    }
+
+    /// `GuiGraphicsExtractor.fill`: a solid rectangle on `RenderPipelines.GUI`.
+    pub fn fill(&mut self, atlas: &HudAtlas, x: f32, y: f32, w: f32, h: f32, color: u32) {
+        self.fill_with(atlas, [x, y, w, h], color, GuiFill::Alpha);
+    }
+}
+
 /// How a GUI scene overlay compares against the scene's opaque depth.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OverlayDepth {
@@ -654,6 +668,61 @@ impl Blend {
 pub struct EndPortalFill {
     pub sprites: [[f32; 4]; 2],
     pub game_time: f32,
+}
+
+pub struct HudRenderer {
+    pictures: HashMap<u64, pictures::GpuPicture>,
+    pack_sprite_animation: Option<pack_sprites::Animation>,
+    pack_sprite_upload_failed: bool,
+    dynamic_groups: HashMap<u32, (u64, wgpu::BindGroup)>,
+    dynamic_missing_group: Option<wgpu::BindGroup>,
+    pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
+    gpu_animator: Option<animate::HudGpuAnimator>,
+    animate_scratch: animate::AnimateScratch,
+    /// The shared atlas texture, for run-time glyph uploads.
+    pub atlas_texture: Option<wgpu::Texture>,
+    pipeline: Pipeline,
+    picture_pipeline: Pipeline,
+    /// `RenderPipelines.CROSSHAIR`.
+    invert_pipeline: Pipeline,
+    additive_pipeline: Pipeline,
+    alpha_add_pipeline: Pipeline,
+    alpha_subtract_pipeline: Pipeline,
+    depth_pipeline: Pipeline,
+    depth_picture_pipeline: Pipeline,
+    depth_overlay_pipeline: Pipeline,
+    through_walls_overlay_pipeline: Pipeline,
+    /// `RenderPipelines.GLINT` over a GUI model (`Blend::DepthGlint`).
+    depth_glint_pipeline: Pipeline,
+    vignette_pipeline: Pipeline,
+    end_portal_pipeline: Pipeline,
+    /// The layout of `group`, which the CIT glint pipelines share.
+    layout: wgpu::BindGroupLayout,
+    group: wgpu::BindGroup,
+    /// The pack's CIT enchantment glints, when it has any.
+    cit_glint: Option<cit_glint::CitGlintPass>,
+    uniform: wgpu::Buffer,
+    buffer: wgpu::Buffer,
+    format: wgpu::TextureFormat,
+    coverage: bool,
+    atlas_view: wgpu::TextureView,
+    /// The resource pack's text shader, when it has one that works.
+    pack_text: Option<pack_text::PackText>,
+    pack_text_grayscale: Option<pack_text::PackText>,
+    font_pages: Option<crate::font::FontPages>,
+    font_page_sampler: Option<wgpu::Sampler>,
+    font_page_generation: u64,
+    font_page_groups: Vec<(crate::font::PageKind, Option<wgpu::BindGroup>)>,
+    pack_gui: Option<pack_text::PackText>,
+    /// The resource pack's `position_tex_color`, when it has one that works, and its bind
+    /// group for each picture a `Blend::PackBlit` reads.
+    pack_blit: Option<pack_text::PackText>,
+    pack_blit_groups: HashMap<u64, wgpu::BindGroup>,
+    pub(crate) pack_item: Option<crate::gfx::core_models::Gui>,
+    item_pictures: item_pictures::Pictures,
+    /// Target pixels per window pixel: above 1 for a screenshot drawn larger than the
+    /// window (`Renderer::screenshot_quality`).
+    pub zoom: f32,
 }
 
 #[cfg(test)]

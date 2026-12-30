@@ -25,7 +25,7 @@ impl HudUniform {
         }
     }
 }
-use crate::gfx::hud_coverage::{self, Pipeline};
+use crate::gfx::hud_coverage;
 use crate::gfx::reuse::{side_by_side, together};
 
 pub(super) fn item_normal(normal: [f32; 3]) -> f32 {
@@ -54,60 +54,6 @@ pub(super) const GUI_ADDITIVE: wgpu::BlendState = wgpu::BlendState {
     alpha: GUI_ADD,
 };
 
-pub struct HudRenderer {
-    pub(super) pictures: HashMap<u64, pictures::GpuPicture>,
-    pub(super) pack_sprite_animation: Option<pack_sprites::Animation>,
-    pub(super) pack_sprite_upload_failed: bool,
-    pub(super) dynamic_groups: HashMap<u32, (u64, wgpu::BindGroup)>,
-    pub(super) dynamic_missing_group: Option<wgpu::BindGroup>,
-    pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
-    pub(super) gpu_animator: Option<animate::HudGpuAnimator>,
-    pub(super) animate_scratch: animate::AnimateScratch,
-    /// The shared atlas texture, for run-time glyph uploads.
-    pub atlas_texture: Option<wgpu::Texture>,
-    pub(super) pipeline: Pipeline,
-    pub(super) picture_pipeline: Pipeline,
-    /// `RenderPipelines.CROSSHAIR`.
-    pub(super) invert_pipeline: Pipeline,
-    pub(super) additive_pipeline: Pipeline,
-    pub(super) alpha_add_pipeline: Pipeline,
-    pub(super) alpha_subtract_pipeline: Pipeline,
-    pub(super) depth_pipeline: Pipeline,
-    pub(super) depth_picture_pipeline: Pipeline,
-    pub(super) depth_overlay_pipeline: Pipeline,
-    pub(super) through_walls_overlay_pipeline: Pipeline,
-    /// `RenderPipelines.GLINT` over a GUI model (`Blend::DepthGlint`).
-    pub(super) depth_glint_pipeline: Pipeline,
-    pub(super) vignette_pipeline: Pipeline,
-    pub(super) end_portal_pipeline: Pipeline,
-    /// The layout of `group`, which the CIT glint pipelines share.
-    pub(super) layout: wgpu::BindGroupLayout,
-    pub(super) group: wgpu::BindGroup,
-    /// The pack's CIT enchantment glints, when it has any.
-    pub(super) cit_glint: Option<cit_glint::CitGlintPass>,
-    pub(super) uniform: wgpu::Buffer,
-    pub(super) buffer: wgpu::Buffer,
-    pub(super) format: wgpu::TextureFormat,
-    pub(super) coverage: bool,
-    pub(super) atlas_view: wgpu::TextureView,
-    /// The resource pack's text shader, when it has one that works.
-    pub(super) pack_text: Option<pack_text::PackText>,
-    pub(super) pack_text_grayscale: Option<pack_text::PackText>,
-    pub(super) font_pages: Option<crate::font::FontPages>,
-    pub(super) font_page_sampler: Option<wgpu::Sampler>,
-    pub(super) font_page_generation: u64,
-    pub(super) font_page_groups: Vec<(crate::font::PageKind, Option<wgpu::BindGroup>)>,
-    pub(super) pack_gui: Option<pack_text::PackText>,
-    /// The resource pack's `position_tex_color`, when it has one that works, and its bind
-    /// group for each picture a `Blend::PackBlit` reads.
-    pub(super) pack_blit: Option<pack_text::PackText>,
-    pub(super) pack_blit_groups: HashMap<u64, wgpu::BindGroup>,
-    pub(crate) pack_item: Option<crate::gfx::core_models::Gui>,
-    pub(super) item_pictures: item_pictures::Pictures,
-    /// Target pixels per window pixel: above 1 for a screenshot drawn larger than the
-    /// window (`Renderer::screenshot_quality`).
-    pub zoom: f32,
-}
 impl HudRenderer {
     pub fn new(
         device: &wgpu::Device,

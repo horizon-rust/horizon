@@ -680,13 +680,6 @@ impl HudBatch {
         let [x0, y0, x1, y1] = clip.map(|v| (v * self.scale).max(0.0) as u32);
         Some([x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
     }
-    pub fn rect_uv(&mut self, x: f32, y: f32, w: f32, h: f32, r: Rect, color: u32) {
-        self.quad(
-            [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-            [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]],
-            color,
-        );
-    }
     pub fn sprite(&mut self, atlas: &HudAtlas, name: &str, x: f32, y: f32) {
         if let Some(r) = atlas.sprites.get(name).copied() {
             self.rect_uv(x, y, r.w as f32, r.h as f32, r, u32::MAX);
@@ -888,10 +881,6 @@ impl HudBatch {
             r.v1 = r.v0 + (r.v1 - r.v0) * h / th;
             self.rect_uv(x, y, w, h, r, u32::MAX);
         }
-    }
-    /// `GuiGraphicsExtractor.fill`: a solid rectangle on `RenderPipelines.GUI`.
-    pub fn fill(&mut self, atlas: &HudAtlas, x: f32, y: f32, w: f32, h: f32, color: u32) {
-        self.fill_with(atlas, [x, y, w, h], color, GuiFill::Alpha);
     }
 
     pub(super) fn fill_with(
