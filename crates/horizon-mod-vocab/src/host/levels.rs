@@ -23,6 +23,23 @@ pub trait LevelsHost {
 #[horizon_mod_api_macros::host_area]
 pub trait LevelsBackend {
     /// Side: server.
+    /// Preview a moving structure's mass, local center and inertia from its
+    /// selected cells in one read of an active or parked level. Loads no
+    /// chunks, reserves nothing and leaves the world unchanged. This does
+    /// not check whether the blocks can later be assembled.
+    ///
+    /// Select at most 4,096 non-air cells in at most 64 chunks. Each axis
+    /// spans at most 127 blocks from the minimum corner. Only the selected
+    /// cells count. Each is a uniform unit cube with the supplied mass of
+    /// its block type, including a fluid block if selected. Properties,
+    /// waterlogging and inventory contents add no separate mass.
+    #[access(WorldOnly)]
+    fn level_carrier_mass(
+        &self,
+        level: LevelRef,
+        selection: &CarrierSelection,
+    ) -> Result<CarrierMass, CarrierMassError>;
+    /// Side: server.
     /// Whether a resident entity or player intersects the box from `origin` (inclusive)
     /// to `origin + size` (exclusive) in this level, in place or parked. Includes spectators.
     /// Call from `server_tick` or a global `scheduled_task`. Loads nothing. An incomplete view
@@ -41,6 +58,19 @@ pub trait LevelsBackend {
     /// chunks, and calls no mod predicates. False on clients or for a stale/unavailable level.
     #[access(WorldOnly)]
     fn level_has_water_ticket(&self, level: LevelRef, pos: [i32; 3]) -> bool;
+    /// Side: server.
+    /// Where this End gateway points before travel starts. Use the entrance from
+    /// `player_teleport_end_gateway` to check the target before deciding to cancel.
+    /// Reads only the loaded entrance, even for an exit in another chunk. Does
+    /// not load chunks, start a search, place tickets or start a cooldown.
+    /// A gateway without a saved exit outside the End returns [`PortalError::NoExit`].
+    /// Use [`LevelRef::portal_destination`] for the landing once the exit is loaded.
+    #[access(WorldOnly)]
+    fn level_end_gateway_target(
+        &self,
+        level: LevelRef,
+        gateway: [i32; 3],
+    ) -> Result<EndGatewayTarget, PortalError>;
     /// Side: server.
     /// Where a non-player entity of box `size` (`[width, height]`), centred in the portal
     /// block at `portal_pos`, arrives. Reads loaded state only (in place or parked) without
@@ -379,13 +409,14 @@ pub trait LevelsBackend {
     #[access(WorldOnly)]
     fn chunk_heightmap(&self, chunk: ChunkRef, kind: Heightmap) -> Option<Vec<i16>>;
     /// Side: server.
-    /// When the saved chunk `pos` was last written to its region file, as the region header
-    /// stores it: whole seconds since the Unix epoch, which is what a map or backup mod compares
-    /// to know a chunk changed. A write still waiting for the region writer reads as the time of
+    /// Last saved write in whole seconds since the Unix epoch. Anvil uses the chunk's header
+    /// timestamp. Native storage checks the chunk index and reads the region file's modification
+    /// time (or now if unavailable), so a neighbour's write can make the chunk look newer.
+    /// A write still waiting for the region writer reads as the time of
     /// this call. None for a chunk the save does not hold (never saved, erased, or still being
     /// generated), a chunk outside the world, a stale handle and a client. Loaded chunks are
     /// answered from the file too, so a chunk edited since its last save reads as older than it
-    /// is. A read of the header in memory; the disk is touched only to open a region file once.
+    /// is. Anvil reads the header in memory after opening the region file once.
     /// Works for the level in place and for a parked one.
     #[access(WorldOnly)]
     fn level_saved_chunk_modified(&self, level: LevelRef, pos: [i32; 2]) -> Option<i64>;
@@ -526,6 +557,15 @@ pub trait LevelsBackend {
     /// world, never the player's, and never loads a column.
     #[access(WorldOnly)]
     fn level_block_state(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockState>;
+    /// Side: both.
+    /// Whether bone meal would work on the block at `pos` now
+    /// (`BonemealableBlock.isValidBonemealTarget`): young wheat yes, ripe wheat and stone no.
+    /// Asks the mods' `is_valid_bonemeal_target` hook too, and changes nothing. As in vanilla, a
+    /// client says no for a sapling, an azalea and a mushroom, which only a server can judge.
+    /// None for a position that isn't loaded, a stale, parked or viewed level, and in a listener
+    /// for a block change that a later one has already replaced.
+    #[access(WorldOnly)]
+    fn level_is_valid_bonemeal_target(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
     /// Preview a held tool's transformation without changing the block or stack. The existing
     /// block-tool hook fires with `simulated` true; listeners must not mutate the level in a
@@ -2047,8 +2087,9 @@ pub trait LevelsBackendMut {
     /// The ring around each chunk is generated for the features but not written. Returns how many
     /// chunks were replaced. Refusals are whole, checked before any chunk changes, and named by
     /// `RegenRefusal`: `Stale`, `Client`, `NotInPlace`, `NotLoaded` (a chunk is not loaded),
-    /// `NoGenerator` (the level has no generator of the engine's own) and `TooManyChunks` (over 64
-    /// a call; the generation runs on the server thread).
+    /// `NoGenerator` (the level has no engine generator or it could not generate a requested
+    /// chunk or a required neighbour) and `TooManyChunks` (over 64 distinct stored chunks per
+    /// call, since generation runs on the server thread).
     #[access(WorldOnly)]
     fn level_regenerate_chunks(
         &mut self,
@@ -2246,6 +2287,11 @@ pub trait LevelsBackendMut {
     /// that isn't ticking waits for it. True means queued, not handled. False for a block
     /// key no block has, a position outside the level's build height, a parked level, a stale
     /// handle or a client.
+    ///
+    /// Receive the event in `BlockPart::block_event` or, if the block passes
+    /// it on, in `BlockEntityPart::block_entity_event`. The server receives
+    /// both integers in full. Return `Some(true)` there to send the low byte of
+    /// each to the same hooks on nearby clients.
     #[access(WorldOnly)]
     fn level_block_event(
         &mut self,

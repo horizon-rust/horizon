@@ -1,6 +1,6 @@
 # The launcher's mod browser
 
-Search Horizon's registry and Modrinth for available packs; see how well each one runs before installing it, and install it with its checksum checked. This is item 16 of the roadmap and issue #577. The code is in
+Search Horizon's registry and Modrinth for available packs; see how well each one runs before installing it, and install it with its checksum checked. See issue #577. The code is in
 `launcher/src/browser.rs` and `launcher/src/browser/`.
 
 ## What it offers
@@ -256,7 +256,7 @@ Modrinth asks.
 
 CurseForge search and downloads through the mod browser are unavailable. The Mods page does not offer CurseForge;
 `browser::sources()` registers Modrinth and Horizon's registry, and `--source curseforge` reports it unavailable.
-Source IDs and the existing implementation remain for recognition of installed entries. A mod manifest can still pin a CurseForge file address; when needed, the launcher fetches that jar from the pinned address during installation or launch, checking its hash.
+The launcher still recognizes installed CurseForge entries by their source ID and validates their listing links. A mod manifest can still pin a CurseForge file address; when needed, the launcher fetches that jar from the pinned address during installation or launch, checking its hash.
 
 A local CurseForge modpack zip or installed instance can still be imported. Jars come from the player's
 installed instance or, when the same file is available by hash, Modrinth. A jar only CurseForge serves

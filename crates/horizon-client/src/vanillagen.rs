@@ -138,6 +138,8 @@ struct ResidentProto {
     terrain_chunk: ProtoChunk,
     saved_biomes: Option<SavedBiomeCells>,
     saved_noise_biomes: Option<Vec<PalettedContainer>>,
+    /// `Chunk::stand_in` of the chunk this becomes.
+    stand_in: bool,
     /// A saved chunk under upgrade: the structures it references as saved, which stay.
     old_structures: Option<StructureRefs>,
 }
@@ -179,6 +181,7 @@ impl ResidentProto {
         if let Some(saved) = &self.saved_biomes {
             saved.apply(&mut column);
         }
+        column.stand_in = self.stand_in;
         if let Some(saved) = &self.old_structures {
             keep_old_structures(&mut column, saved);
         }
@@ -252,7 +255,8 @@ fn add_default_block_entities(kinds: &[Option<&str>], out: &mut Chunk, raw: &mut
         }
         section.unpack(&mut states);
         for (i, &v) in states.iter().enumerate() {
-            let Some(id) = kind(v) else {
+            // `MovingPistonBlock.newBlockEntity` is null: only a moving block brings one.
+            let Some(id) = kind(v).filter(|id| *id != "minecraft:piston") else {
                 continue;
             };
             let i = i as i32;
@@ -1444,6 +1448,7 @@ impl ChunkGenerator for VanillaTerrain {
                     terrain_chunk: chunk,
                     saved_biomes: None,
                     saved_noise_biomes: None,
+                    stand_in: false,
                     old_structures: None,
                 })))
             }
@@ -1480,6 +1485,7 @@ impl ChunkGenerator for VanillaTerrain {
         // the region as ImposterProtoChunk(chunk, false).
         if let Some(VanillaProto::Ready(chunk)) = proto.downcast_mut::<VanillaProto>() {
             chunk.set_full();
+            chunk.stand_in = snapshot.stand_in;
         }
         Some(proto)
     }
@@ -1566,6 +1572,10 @@ impl ChunkGenerator for VanillaTerrain {
             .collect();
         let all_ready = taken.iter().all(|p| matches!(**p, VanillaProto::Ready(_)));
         if all_ready {
+            let stand_ins: Vec<bool> = taken
+                .iter()
+                .map(|p| matches!(&**p, VanillaProto::Ready(c) if c.stand_in))
+                .collect();
             let values: Vec<_> = taken
                 .into_iter()
                 .map(|p| match *p {
@@ -1613,17 +1623,20 @@ impl ChunkGenerator for VanillaTerrain {
             for (chunk, &[dx, dz]) in array.iter_mut().zip(&shifts) {
                 chunk.shift_chunks([-dx, -dz]);
             }
-            for ((((slot, chunk), saved_biomes), saved_noise_biomes), old_structures) in region
-                .iter_mut()
-                .zip(array)
-                .zip(saved_biomes)
-                .zip(saved_noise_biomes)
-                .zip(old_structures)
+            for (((((slot, chunk), saved_biomes), saved_noise_biomes), stand_in), old_structures) in
+                region
+                    .iter_mut()
+                    .zip(array)
+                    .zip(saved_biomes)
+                    .zip(saved_noise_biomes)
+                    .zip(stand_ins)
+                    .zip(old_structures)
             {
                 *slot = Box::new(VanillaProto::Ready(Box::new(ResidentProto {
                     terrain_chunk: chunk,
                     saved_biomes,
                     saved_noise_biomes,
+                    stand_in,
                     old_structures,
                 })));
             }
@@ -1781,8 +1794,14 @@ impl ChunkGenerator for VanillaTerrain {
             terrain_chunk,
             saved_biomes: None,
             saved_noise_biomes: None,
+            stand_in: false,
             old_structures: None,
         }))))
+    }
+    fn mark_stand_in(&self, proto: &mut Proto) {
+        if let Some(VanillaProto::Ready(chunk)) = proto.downcast_mut::<VanillaProto>() {
+            chunk.stand_in = true;
+        }
     }
     /// Restore saved blocks, biome cells and decoration state. Structure lookups
     /// use the current generator; completed Features decoration stays done.
@@ -1994,6 +2013,15 @@ impl ChunkGenerator for VanillaTerrain {
 #[cfg(test)]
 mod default_block_entity_tests {
     use super::*;
+
+    #[test]
+    fn a_moving_piston_block_gets_no_blank_block_entity() {
+        let mut out = Chunk::empty(0, 0);
+        out.set(1, 0, 1, 1);
+        let mut raw = vec![];
+        add_default_block_entities(&[None, Some("minecraft:piston")], &mut out, &mut raw);
+        assert!(out.block_entities.is_empty() && raw.is_empty());
+    }
 
     #[test]
     fn generated_blocks_get_their_block_entities() {

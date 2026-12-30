@@ -49,7 +49,6 @@ impl Game<'_> {
             self.renderer.as_ref(),
             None,
             self.settings.horizon.effective_api(),
-            self.settings.horizon.translucent_batching,
             self.settings.vsync,
             &self.settings.horizon,
             shader_packs::picked_pack_shape(&self.settings),
@@ -85,6 +84,17 @@ impl Game<'_> {
         {
             if let Err(e) = self.rebuild_renderer() {
                 log::warn!("Horizon: the renderer for 4x MSAA could not be made: {e}");
+            }
+            return;
+        }
+        // OpenGL's terrain is made without emissive overlays until there are some.
+        if self
+            .renderer
+            .as_mut()
+            .is_some_and(Renderer::take_emissive_rebuild)
+        {
+            if let Err(e) = self.rebuild_renderer() {
+                log::warn!("Horizon: the renderer for emissive overlays could not be made: {e}");
             }
             return;
         }

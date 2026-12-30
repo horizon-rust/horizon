@@ -136,7 +136,7 @@ ANDROID_CHECK = {".github/workflows/android-arm64.yml", ".github/workflows/ci.ym
                  "tools/ci/rust_changes.py", "tools/ci/rust-version"}
 ANDROID_CHECK_PREFIXES = ("crates/horizon-threads/", "crates/horizon-system/", "crates/horizon-client-input/",
                           "crates/horizon-client-render/", "crates/horizon-client/", "crates/horizon-client-lib/",
-                          "crates/horizon-client-debug/", ".cargo/", "third_party/")
+                          "crates/horizon-client-debug/", "crates/horizon-client-services/", ".cargo/", "third_party/")
 
 
 def needs_android(paths):
@@ -154,8 +154,8 @@ UNKNOWN_CHANGE = "Cargo.lock"
 def needs_tooling(changes):
     paths = [path for _, path in changes]
     return needs_rust(paths) or any(
-        path.startswith(("tools/", "tests/", ".github/", "docs/modding/", "roadmap/"))
-        or path in {"README.md", "ROADMAP.md", "docs/README.md"}
+        path.startswith(("tools/", "tests/", ".github/", "docs/modding/"))
+        or path in {"README.md", "docs/README.md"}
         # Tests check linked target existence, even when they do not read its contents.
         or status != "M"
         for status, path in changes

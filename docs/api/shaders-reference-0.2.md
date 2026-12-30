@@ -279,6 +279,8 @@ One corner of a block's surface, for `fn vertex(input: VertexInput) -> vec3<f32>
 | `fluid` | `u32` | As `MaterialInput.fluid`: 0 not a fluid, 1 water, 2 lava. |
 | `shaded_tint` | `vec4<f32>` | Only in a pack whose files name `shaded_tint`: the colour vanilla multiplies the texture by with the face's shade and ambient occlusion in it, `tint.rgb * shade * ao` as vanilla's vertex carries it (vanilla multiplies them at each corner in 8-bit integers, so it is within two steps of 255 of that product); alpha 1. Draw vanilla's colour with it; `tint`, `shade` and `ao` are for lighting faces yourself, and reading them from `MaterialInput` or `VertexInput` makes the world load again when the pack starts and terrain take a third again its memory. For the cost of reading those fields on a terrain hit, see `RayHit`. On `RayHit` it is linear light. Terrain hits interpolate the baked vertex colour, entity hits use `tint.rgb * shade` and keep their `tint`'s alpha, and misses return 0. |
 | `translucent` | `bool` | With `[vertex]`, whether this is the translucent terrain pass, including when drawing its shadow. True for stained glass and ice as well as water. |
+| `section_visibility` | `f32` | With `[vertex]`, the section's fade-in progress, 0..1, before the near-camera adjustment. 1 where no section is fading. The renderer still applies the usual fade. |
+| `quad_uv_center` | `vec3<f32>` | With `[vertex]`, xy is the average of the four original corner UVs, in the units of `uv`, and z is 1 when known. Available for solid terrain drawn from section pages and displacement grids, including their shadows. Direct vertex-buffer draws (including translucent terrain) have z = 0 and xy = 0. Test z before using xy. |
 
 Resources (bind group 3):
 
@@ -963,7 +965,7 @@ Helpers:
 
 ## Terrain shadow fragments
 
-A `file` under `[shadow]` supplies one standalone WGSL function, `fn shadow(input: ShadowInput) -> vec4<f32>`.
+A `file` under `[shadow]` supplies `fn shadow(input: ShadowInput) -> vec4<f32>`.
 Use `discard` to reject the fragment. Otherwise it writes depth. For translucent terrain its return value also
 writes `shadow_color` (linear RGB and pack-defined alpha). For solid and cutout terrain the value is ignored.
 Entity shadows and which displaced grid owns a point stay with the renderer.
@@ -973,7 +975,9 @@ Entity shadows and which displaced grid owns a point stay with the renderer.
 including forced opaque leaves and solid materials), and `transmission` (the usual shadow colour).
 `sprite.rgb` and `tint` are in vanilla's gamma. The engine decodes their product with a power of 2.2
 to obtain `transmission.rgb`. Return linear RGB. Alpha needs no colour conversion.
-The function has no frame, shared files, options, globals, additional functions or resource bindings.
+The file can also declare helper functions and named WGSL overrides matching pack options.
+`input.time` is `frame.time` in seconds, wrapping every hour. Reading it disables terrain shadow caching.
+No shared files, resource bindings, module variables, numeric override IDs or extra entry points.
 Omit `file` for the engine rules. Older 0.2 builds reject the key.
 
 ## The frame

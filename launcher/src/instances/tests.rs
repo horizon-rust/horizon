@@ -1003,6 +1003,21 @@ fn installation_edit_refuses_a_deleted_build_unless_a_download_is_ready() {
 }
 
 #[test]
+fn a_saved_last_run_that_cannot_be_a_time_is_left_out() {
+    let root = scratch("last-run");
+    let (home, data) = (root.join("home"), root.join("data"));
+    fs::create_dir_all(home.join(OWN).join("skyblock")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    for secs in [u64::MAX, i64::MAX as u64, 253_402_300_800] {
+        let text = format!(r#"{{"instances":{{"skyblock":{{"last_played":{secs}}}}}}}"#);
+        fs::write(data.join(FILE), text).unwrap();
+        let all = list_in(&home, &data);
+        assert_eq!(find_in(&all, "skyblock").unwrap().last_played, None);
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn play_time_adds_up_per_instance_and_survives_a_rename() {
     let root = scratch("play-time");
     let (home, data) = (root.join("home"), root.join("data"));
@@ -2208,4 +2223,24 @@ fn copied_registry_packs_and_a_manual_port_keep_their_pins() {
     }
     assert!(store.instances.is_empty());
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn duplicating_a_busy_instance_refuses_without_waiting_for_its_mods() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, data) = (root.path().join("home"), root.path().join("data"));
+    let source = create_in(&home, &data, "Source", None, None).unwrap();
+    let duplicate = || create_in(&home, &data, "Copy", Some(&source), None);
+    std::thread::scope(|scope| {
+        let guard = crate::browser::lock_home(&source.home).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = send.send(duplicate());
+        });
+        let result = receive.recv_timeout(Duration::from_secs(5));
+        drop(guard);
+        assert!(result.unwrap().is_err());
+    });
+    assert!(!list_in(&home, &data).iter().any(|i| i.name == "Copy"));
+    assert_eq!(duplicate().unwrap().name, "Copy");
 }

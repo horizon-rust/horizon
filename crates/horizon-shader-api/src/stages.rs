@@ -2001,6 +2001,7 @@ impl StageKind {
         );
         self.prelude_rays(
             false,
+            false,
             tracing,
             rays,
             false,
@@ -2052,6 +2053,7 @@ impl StageKind {
     fn prelude_rays(
         self,
         vertex: bool,
+        quad_uv: bool,
         tracing: Tracing,
         rays: bool,
         kept: bool,
@@ -2098,7 +2100,7 @@ impl StageKind {
         }
         let terrain = self.terrain();
         if self == StageKind::Vertex {
-            out += &crate::inputs::vertex_input(shaded, vertex);
+            out += &crate::inputs::vertex_input_with_uv(shaded, vertex, quad_uv);
         } else {
             out += &crate::inputs::declared(
                 self.input(),
@@ -2113,7 +2115,7 @@ impl StageKind {
         }
         if self == StageKind::Material {
             // The vertex stage's file joins the material's module (`compose`).
-            out += &crate::inputs::vertex_input(shaded, vertex);
+            out += &crate::inputs::vertex_input_with_uv(shaded, vertex, quad_uv);
             out += &DISPLACEMENT_INPUT.wgsl();
         }
         for r in self.resources() {
@@ -2646,7 +2648,7 @@ pub fn entry<'a>(
 }
 
 /// Advance over whitespace and WGSL comments, including nested block comments.
-fn skip_trivia(text: &str, mut at: usize) -> usize {
+pub(crate) fn skip_trivia(text: &str, mut at: usize) -> usize {
     while at < text.len() {
         let rest = text[at..].trim_start();
         at = text.len() - rest.len();
@@ -2676,22 +2678,36 @@ fn skip_trivia(text: &str, mut at: usize) -> usize {
 /// The names in WGSL `text` outside its comments (block comments nest), each with its byte
 /// offset, in order.
 pub(crate) fn identifiers(text: &str) -> Vec<(usize, &str)> {
-    let bytes = text.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    scan_identifiers(text, true)
+}
+
+/// Omit field selections and swizzles when renaming module declarations.
+pub(crate) fn scan_identifiers(text: &str, include_members: bool) -> Vec<(usize, &str)> {
+    let mut member = false;
     let mut names = Vec::new();
     let mut at = 0;
-    while at < bytes.len() {
+    while at < text.len() {
         at = skip_trivia(text, at);
-        if at == bytes.len() {
+        let mut chars = text[at..].char_indices();
+        let Some((_, first)) = chars.next() else {
             break;
-        }
-        if word(bytes[at]) {
-            let end = at + bytes[at..].iter().take_while(|b| word(**b)).count();
-            names.push((at, &text[at..end]));
+        };
+        // Match Naga's WGSL word boundaries. Consume digit-led runs as a unit
+        // so a numeric suffix like the f in 1f cannot be renamed as a helper.
+        let ident = first == '_' || unicode_ident::is_xid_start(first);
+        if ident || first.is_ascii_digit() {
+            let end = chars
+                .find(|&(_, c)| !unicode_ident::is_xid_continue(c))
+                .map_or(text.len(), |(offset, _)| at + offset);
+            if ident && (!member || include_members) {
+                names.push((at, &text[at..end]));
+            }
+            member = false;
             at = end;
         } else {
             // A character of any width: `at` stays on a boundary.
-            at += text[at..].chars().next().map_or(1, char::len_utf8);
+            member = first == '.';
+            at += first.len_utf8();
         }
     }
     names
@@ -2803,6 +2819,16 @@ fn texts_name<'a>(mut texts: impl Iterator<Item = &'a str>, names: &[&str]) -> b
             .iter()
             .any(|(_, name)| names.contains(name))
     })
+}
+
+/// Does the composed vertex/material module include the optional quad UV input?
+/// The prelude carries the pack-wide decision even if another file opted in.
+/// Match the checker's identifiers, so comments and longer names do not count.
+pub fn has_quad_uv_input(source: &str) -> bool {
+    texts_name(
+        std::iter::once(source),
+        &[crate::inputs::VERTEX_QUAD_UV.name],
+    )
 }
 
 /// Whether the files of `pack` name one of `names` anywhere outside a comment, dead code included.
@@ -3023,8 +3049,10 @@ pub(crate) fn compose_traced(
             &compose_traced(pack, kind, file, at, Build::default()).text,
             step,
         );
+    let quad_uv = m.vertex.is_some() && files_name(pack, &[crate::inputs::VERTEX_QUAD_UV.name]);
     let mut prelude = kind.prelude_rays(
         m.vertex.is_some(),
+        quad_uv,
         tracing,
         rays,
         kept,
@@ -3116,9 +3144,12 @@ pub(crate) fn compose_traced(
     };
     if kind == StageKind::Vertex && m.vertex.is_some() {
         // The checker packs the pass into a spare flag. The renderer specializes it.
-        let vertex = kind
-            .entries()
-            .replace(SHADED_TINT_ARGUMENT, "@shaded_tint@, (flags & 8u) != 0u");
+        let args = if quad_uv {
+            "@shaded_tint@, (flags & 8u) != 0u, 1.0, vec3<f32>(0.0)"
+        } else {
+            "@shaded_tint@, (flags & 8u) != 0u, 1.0"
+        };
+        let vertex = kind.entries().replace(SHADED_TINT_ARGUMENT, args);
         push("<entries>", &entries(&vertex));
     } else if kind == StageKind::Material && m.displacement.is_some() {
         push(

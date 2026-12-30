@@ -575,12 +575,8 @@ impl Game<'_> {
     /// modifiers. A map already there (commands, armor) is kept.
     fn init_sulfur_attribute_maps(&mut self) {
         for m in &mut self.mobs {
-            if m.species() == horizon_client::mobs::Species::SulfurCube
-                && m.extra.armor_attributes.is_none()
-                && let Some(mut map) = self.motion.attributes.create(&m.kind.id)
-            {
-                horizon_client::mobs::sulfur_cube::seed_saved_attributes(&mut map, m);
-                m.extra.armor_attributes = Some(Box::new(map));
+            if m.species() == horizon_client::mobs::Species::SulfurCube {
+                horizon_client::mobs::armor::ensure_map(m, &self.motion.attributes);
             }
         }
     }
@@ -1502,7 +1498,9 @@ impl Game<'_> {
                 Arc::make_mut(c).fresh = false;
             });
             self.world.chunks.remove_fresh(&key);
-            if spawn {
+            // A stand-in's saved chunk had its own, which are stored beside it: more would join
+            // them on every visit.
+            if spawn && !self.is_stand_in(key) {
                 self.spawn_generation_creatures(key.0, key.1);
             }
         }
@@ -1939,6 +1937,9 @@ impl Game<'_> {
     ) -> Result<()> {
         self.drain_entity_inside();
         laps.lap("creature_events");
+        // Carts held behind an earlier mob tick after it and before the
+        // ordered entities that joined after them.
+        self.tick_deferred_carts()?;
         self.ordered_before(super::ordered_tick::Batch::Projectiles)?;
         let late_cut = self.ordered.late_stand_cut();
         self.tick_projectiles_until(horizon_client::join_seq::JoinSeq::UNJOINED, late_cut, true)?;
@@ -4491,7 +4492,8 @@ impl Game<'_> {
                     mob,
                     distance,
                     modifier,
-                } => self.fall_to_passengers(mob, distance, modifier),
+                    source,
+                } => self.fall_to_passengers(mob, distance, modifier, source),
                 MobEvent::ShedScute { mob, at, pitch } => {
                     // The mob already checked `shouldDropLoot` (a baby, `mob_drops`).
                     // Armadillo.customServerAiStep: like an egg, the sound and
@@ -10216,7 +10218,11 @@ impl Game<'_> {
         };
         // An ordinary scene's bodies are posed ahead on the frame pool.
         let mut ahead = (skinning && !mob_packs.has_cem() && mod_api::__private::mods().is_empty())
-            .then(|| self.pose_mob_bodies(&view, &mob_packs))
+            .then(|| {
+                horizon_client::spans::time("eg_mob_pose", || {
+                    self.pose_mob_bodies(&view, &mob_packs)
+                })
+            })
             .flatten();
         move |mob, out| {
             let (visit, posed) = match ahead.as_mut().and_then(|ahead| ahead.take(mob.id)) {
@@ -10277,6 +10283,7 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let _appearance = self.mod_render_appearance(mob, false, alpha as f32);
             // The colour of its own model as a mod's `render_living_tint` gave it.
             let _tint = self.mod_render_tint(mob, false, alpha as f32);
             let _model_posed = self.mod_model_posed_scope(false);
@@ -12028,7 +12035,7 @@ mod tests {
             damage_hooks: &horizon_client::health::DamageHooks::NONE,
             block_registries: Some(&game.ui.registries),
         }
-        .cause_mount_fall(10.0, 1.0)
+        .cause_mount_fall(10.0, 1.0, horizon_world::block_landing::LandingDamage::Fall)
         .unwrap();
         assert!(
             damaged,

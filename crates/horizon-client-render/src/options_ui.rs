@@ -11,6 +11,9 @@ use std::time::Instant;
 
 pub use crate::settings::Opt;
 
+/// `CommonLinks.SYMLINK_HELP`, shared by the world and pack symlink warnings.
+pub const SYMLINK_HELP: &str = "https://aka.ms/MinecraftSymLinks";
+
 #[path = "options_ui_widgets.rs"]
 mod widgets;
 use crate::{
@@ -2740,6 +2743,12 @@ impl OptionsUi {
     pub fn video_open(&self) -> bool {
         self.page() == Page::Video || Self::graphics_page(self.page()).is_some()
     }
+    /// The preset picker stays unchanged until a player chooses a preset.
+    pub fn set_graphics_suggestion(&mut self, hint: crate::graphics_ui::PresetSuggestion) {
+        if horizon_extras() {
+            self.graphics.screen.suggestion = Some(hint);
+        }
+    }
     /// Where the graphics screen opens for `page`, if it is one of its pages.
     fn graphics_page(page: Page) -> Option<crate::graphics_ui::Page> {
         match page {
@@ -4533,7 +4542,8 @@ impl OptionsUi {
         key: winit::keyboard::KeyCode,
         text: Option<&str>,
     ) -> Vec<Event> {
-        self.key_modifiers(s, atlas, key, text, false)
+        let shift = self.modifiers & crate::mod_list::SHIFT != 0;
+        self.key_modifiers(s, atlas, key, text, shift)
     }
 
     /// Keys while the options are open, including Shift modifier state.
@@ -5155,6 +5165,11 @@ mod tests {
             ui.modifiers = 0;
             ui.key(&mut s, &atlas, K::KeyB, Some("b"));
             assert_eq!(searched(&ui), "air ąb", "AltGr+A types and selects nothing");
+            ui.modifiers = crate::mod_list::SHIFT;
+            ui.key(&mut s, &atlas, K::ArrowLeft, None);
+            ui.modifiers = 0;
+            ui.key(&mut s, &atlas, K::KeyX, Some("x"));
+            assert_eq!(searched(&ui), "air ąx", "Shift+Left selects one letter");
         }
     }
 
@@ -9191,7 +9206,7 @@ mod tests {
                     Item::Horizon(h) => format!("graphics:{h:?}"),
                     Item::Extra(e) => format!("extra:{e:?}"),
                     // Benchmark actions and measurements are not settings.
-                    Item::Benchmark(_) => continue,
+                    Item::Benchmark(_) | Item::SuggestedPreset => continue,
                 };
                 graphics_rows.insert(id.clone());
                 put(id, "Graphics");
@@ -9646,7 +9661,7 @@ mod tests {
         // 2. Horizon Graphics page through OptionsUi:
         // Tab onto ChunkUpdates slider, ArrowRight adjusts value, Space toggles can_change_value
         ui.show(Page::Graphics);
-        ui.graphics.show(crate::graphics_ui::Page::Performance);
+        ui.graphics.show(crate::graphics_ui::Page::Advanced);
         s.horizon.chunk_updates = 10;
         let chunk_updates = crate::graphics_ui::Item::Horizon(crate::graphics_ui::H::ChunkUpdates);
         ui.size = size;
