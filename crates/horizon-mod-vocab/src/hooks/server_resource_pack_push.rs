@@ -5,7 +5,7 @@ pub trait Hooks {
     /// in configuration or play; a world's integrated server too), before the game acts on it.
     /// `pack` is its id, `url` and `hash` what the server sent (`hash` may be empty),
     /// `required` whether the server requires it and `prompt` its message as plain text. A push
-    /// whose URL the game refuses is not asked about. Set `choice` to
+    /// whose URL the game refuses is not asked about. Return a
     /// [`ServerPackChoice`](crate::ServerPackChoice); `None` leaves the pack to the game and
     /// asks the next mod. No choice accepts a pack or answers the prompt. Client-side.
     #[hook(

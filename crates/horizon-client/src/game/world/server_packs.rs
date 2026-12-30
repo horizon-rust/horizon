@@ -462,6 +462,9 @@ impl Game<'_> {
         match self.mod_pack_choice(&p) {
             Some(ServerPackChoice::Skip)
                 if !p.required
+                    && !self.server_packs.prompt.as_ref().is_some_and(|open| {
+                        open.requests.iter().any(|(id, _, _)| *id == p.id)
+                    })
                     && !self.server_packs.packs.holds(
                         p.id,
                         &p.url,

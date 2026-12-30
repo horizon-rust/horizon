@@ -1989,12 +1989,13 @@ pub fn without_shaders(mut pack: Pack) -> io::Result<Pack> {
 }
 /// `[<overlay>/]assets/<namespace>/shaders/...` or `.../post_effect/...`.
 fn is_shader_file(name: &str) -> bool {
-    let mut parts = name.split('/');
-    if parts.next() != Some("assets") && parts.next() != Some("assets") {
-        return false;
-    }
-    parts.next();
-    matches!(parts.next(), Some("shaders" | "post_effect")) && parts.next().is_some()
+    let parts: Vec<&str> = name.split('/').collect();
+    // An overlay may itself be named `assets`: both places are looked at.
+    [0, 1].into_iter().any(|at| {
+        parts.len() > at + 3
+            && parts[at] == "assets"
+            && matches!(parts[at + 2], "shaders" | "post_effect")
+    })
 }
 /// The packs to apply for an options.txt `resourcePacks` list (bottom first).
 pub fn enabled(all: &[Pack], ids: &[String]) -> Vec<Pack> {
@@ -3704,6 +3705,8 @@ mod tests {
             "assets/minecraft/shaders/core/entity.fsh",
             "assets/demo/post_effect/blur.json",
             "later/assets/minecraft/shaders/core/entity.vsh",
+            // An overlay folder named `assets`.
+            "assets/assets/minecraft/shaders/core/entity.fsh",
         ];
         for name in kept.into_iter().chain(dropped) {
             let file = dir.path().join(name);
