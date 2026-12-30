@@ -520,7 +520,7 @@ impl Game<'_> {
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later_with_poi_claims(
                             &chunks,
-                            self.pack.assets.registry,
+                            &self.pack.assets.registry,
                             world_biomes!(self),
                             None,
                             Some(poi_claims.clone()),
@@ -597,6 +597,7 @@ impl Game<'_> {
                         return Ok(false);
                     }
                     self.check_portal_arrivals_saved()?;
+                    self.save_random_sequences();
                     if *retry_attachments {
                         self.save_level_attachments()?;
                     }
@@ -960,7 +961,7 @@ impl Game<'_> {
         let fence = self.regions.abandoned.as_deref();
         self.save.save_later_with_poi_claims(
             &chunks,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             world_biomes!(self),
             fence,
             Some(poi_claims),
