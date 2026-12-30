@@ -562,6 +562,8 @@ fn connect_to_play(game: &mut Game<'_>) -> horizon_protocol::connection::Connect
         .unwrap();
     local_rotation_tests::finish_login(&mut server);
     let remote = game.remote.as_mut().unwrap();
+    // What the play login sets: a mod's `send_packet` is refused before it.
+    remote.joined = true;
     remote.loaded_sent = true;
     remote.level_load.finish();
     game.screen = Screen::Playing;
