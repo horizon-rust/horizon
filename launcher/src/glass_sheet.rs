@@ -557,13 +557,13 @@ impl Launcher {
                     // Its own bar: a long tab (Installation's two pickers open) shows that it scrolls.
                     .child(self.sheet_scroll.wrap(pane, &self.theme).flex_1().min_w_0()),
             )
-            .child(foot)
+            .child(foot);
+        let sheet = crate::a11y::dialog("instance-sheet", sheet, tr("Edit instance"))
             .with_animation(
                 ElementId::named_usize("sheet-in", 0),
                 motion::eased(motion::POP),
                 |d, p| d.opacity(p),
             );
-        let sheet = crate::a11y::dialog("instance-sheet", sheet, tr("Edit instance"));
         Some(
             div()
                 .id("instance-sheet-layer")
