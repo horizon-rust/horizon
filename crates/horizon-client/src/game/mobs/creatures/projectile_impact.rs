@@ -3,14 +3,12 @@ use super::*;
 use horizon_client::mobs::Aim;
 
 impl Game<'_> {
-    pub(super) fn projectile_hit_landed(&mut self, p: &Projectile, hit: Hit) -> Result<()> {
-        // A crystal's hit slot is invalid once the impact destroys it. The
-        // far-owner path already captures its own impact before landing here.
-        let pearl_impact = (p.kind == ProjectileKind::EnderPearl
-            && p.owner.is_some()
-            && matches!(hit, Hit::Entity { who: Who::Mob(id), .. } if id >= crate::game::dragon::CRYSTAL_IDS)
-            && mod_api::__private::listened(mod_api::HookId::EnderPearlTeleport))
-        .then(|| self.pearl_impact(p.id, hit));
+    pub(super) fn resolve_projectile_contact(
+        &mut self,
+        p: &Projectile,
+        hit: Hit,
+        pearl_impact: Option<crate::game::native_projectiles::PearlImpact>,
+    ) -> Result<()> {
         // Projectile.onHitBlock: BlockState.onProjectileHit, for every
         // projectile (a wind charge out of the world's top has no face).
         if let Hit::Block { pos, at, face } = hit

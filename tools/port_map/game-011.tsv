@@ -117,7 +117,7 @@ Ocelot.OcelotAvoidEntityGoal.canUse	port	crates/horizon-client/src/mobs/tame.rs:
 Ocelot.OcelotAvoidEntityGoal.canContinueToUse	port	crates/horizon-client/src/mobs/tame.rs::OcelotAvoid::can_continue	`!isTrusting() && super`, the same guard as its canUse
 Ocelot.OcelotTemptGoal.canScare	port	crates/horizon-client/src/mobs/tame.rs::OcelotTempt::scared_unless_trusting	the tempt goal's canScare with a trusting ocelot's scare turned off
 AbstractFish.registerGoals	port	crates/horizon-client/src/mobs/aquatic.rs::register	panic, player avoidance and random swimming; gap: player: creative players do not scare fish (the avoid goal skips them, vanilla only skips spectators)
-AbstractFish.mobInteract	port	crates/horizon-client/src/game/mobs/creatures/interaction.rs::Game::interact_mob	a water bucket scoops the fish with its bucket data
+AbstractFish.mobInteract	port	crates/horizon-client/src/game/mobs/creatures/interaction.rs::Game::interact_with_target_mob	a water bucket scoops the fish with its bucket data
 AbstractFish.FishSwimGoal.canUse	inline	crates/horizon-client/src/mobs/aquatic.rs::register	Stroll::swimming(1.0, 40) is the random swim goal; fish never follow a leader so it always applies
 AbstractSchoolingFish.registerGoals	port	crates/horizon-client/src/mobs/aquatic.rs::register	FollowFlockLeader is registered for cod, salmon and tropical fish
 AbstractSchoolingFish.isFollower	port	crates/horizon-client/src/mobs/aquatic.rs::follows	its leader is alive, read by FishSwimGoal and FollowFlockLeader

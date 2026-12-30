@@ -11,13 +11,7 @@ struct MobHand {
 }
 
 impl Game<'_> {
-    /// Right click on a mob (Mob.interact / mobInteract), on the mob under the
-    /// crosshair or on the one a guest's interact packet named: returns true
-    /// when consumed.
-    pub(in crate::game) fn interact_mob(&mut self, target: Option<InteractTarget>) -> Result<bool> {
-        let Some(mut index) = self.mob_interaction_target(target) else {
-            return Ok(false);
-        };
+    pub(super) fn interact_with_target_mob(&mut self, mut index: usize) -> Result<bool> {
         // CamelHusk.interact: any click on it keeps it (`setPersistenceRequired`).
         horizon_client::mobs::camel::keep_on_interact(&mut self.mobs[index]);
         // PlayerInteractTrigger: the name tag as it was before it named the mob.
