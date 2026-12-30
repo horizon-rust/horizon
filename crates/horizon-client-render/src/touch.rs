@@ -24,7 +24,7 @@ pub use draw::label;
 pub use layout::{Control, Mode, Placement, Settings};
 
 use crate::gamepad::{Button, PadState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// A world touch held this long without dragging becomes a hold (mining, eating).
@@ -105,6 +105,8 @@ pub struct TouchControls {
     /// A world hold is active this tick, and whether it uses the item.
     pub holding: bool,
     pub holding_use: bool,
+    /// The game still has a tap to act on, so the next ones wait.
+    pub hold_taps: bool,
     /// A button was pressed; the game plays the click and clears it.
     pub clicked: bool,
     pub chat_requested: bool,
@@ -121,9 +123,10 @@ pub struct TouchControls {
     pending: PadState,
     /// Key or action presses for the game's key bindings: (token, down).
     key_events: Vec<(String, bool)>,
-    tap_aim: Option<[f32; 2]>,
-    /// A short world tap waiting for the game, with the finger's `held_use`.
-    pending_tap: Option<bool>,
+    /// Short world taps waiting for the game: where each landed, with the finger's `held_use`.
+    taps: VecDeque<([f32; 2], bool)>,
+    /// The one [`Self::poll_state`] aims at.
+    tap: Option<bool>,
     last_marker: Option<([f32; 2], Instant)>,
     last_sneak_tap: Option<Instant>,
     sprint_latched: bool,
@@ -363,7 +366,7 @@ impl TouchControls {
 
     /// The aim point of a world action: the crosshair, or where the finger is.
     fn aim_at(&self, point: [f32; 2]) -> [f32; 2] {
-        if self.settings.crosshair() || self.projectile_crosshair {
+        if self.crosshair() || self.projectile_crosshair {
             [0.5, 0.5]
         } else {
             point
@@ -382,6 +385,10 @@ impl TouchControls {
             return [0.0; 2];
         }
         if ended {
+            // The last position may come with the lift alone.
+            if let Some((_, at)) = self.fingers.get_mut(&id) {
+                *at = point;
+            }
             self.lift(id);
             return [0.0; 2];
         }
@@ -456,9 +463,8 @@ impl TouchControls {
             return;
         };
         if self.world_gestures() && !dragged && since.elapsed() < HOLD_DELAY {
-            self.tap_aim = Some(self.aim_at(start));
+            self.taps.push_back((self.aim_at(start), held_use));
             self.last_marker = Some((start, Instant::now()));
-            self.pending_tap = Some(held_use);
         }
     }
 
@@ -536,8 +542,8 @@ impl TouchControls {
         self.sprint_latched = false;
         self.pending = PadState::default();
         self.aim = None;
-        self.tap_aim = None;
-        self.pending_tap = None;
+        self.taps.clear();
+        self.tap = None;
         self.last_marker = None;
         self.holding_use = false;
         self.holding = false;
@@ -552,7 +558,7 @@ impl TouchControls {
     /// A tap never holds attack or use into the next tick: the game acts once
     /// at [`Self::aim`].
     pub fn take_tap(&mut self) -> Option<bool> {
-        self.pending_tap.take()
+        self.tap.take()
     }
 
     /// Key or action presses for the game's key bindings since the last call.
@@ -564,7 +570,13 @@ impl TouchControls {
     /// sets [`Self::aim`], [`Self::holding`] and [`Self::holding_use`].
     pub fn poll_state(&mut self) -> PadState {
         let mut state = self.state().merge(&std::mem::take(&mut self.pending));
-        self.aim = self.tap_aim.take();
+        if self.tap.is_none() && !self.hold_taps {
+            let tap = self.taps.pop_front();
+            self.aim = tap.map(|(at, _)| at);
+            self.tap = tap.map(|(_, held_use)| held_use);
+        } else {
+            self.aim = None;
+        }
         self.holding_use = false;
         self.holding = false;
         if !self.world_gestures() {
@@ -592,7 +604,9 @@ impl TouchControls {
             }
         }
         if let Some((point, committed, held_use)) = hold {
-            self.aim = Some(self.aim_at(point));
+            if committed || self.tap.is_none() {
+                self.aim = Some(self.aim_at(point));
+            }
             if committed {
                 self.holding = true;
                 self.holding_use = held_use;

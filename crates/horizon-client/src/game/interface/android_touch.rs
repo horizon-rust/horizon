@@ -220,8 +220,6 @@ impl Game<'_> {
         if [yaw, pitch] != [0.0; 2] {
             self.look_turn(yaw / 0.15, pitch / 0.15);
         }
-        let state = self.touch_play.controls.poll_state();
-        let tapped = self.touch_play.controls.take_tap().is_some();
         if self
             .touch_play
             .tapped
@@ -229,6 +227,10 @@ impl Game<'_> {
         {
             self.touch_play.tapped = None;
         }
+        // One tap a tick, so that each acts where it landed: the next one waits.
+        self.touch_play.controls.hold_taps = self.touch_play.tapped.is_some();
+        let state = self.touch_play.controls.poll_state();
+        let tapped = self.touch_play.controls.take_tap().is_some();
         // A tap still waiting for its tick keeps its aim, whatever finger comes next.
         if tapped || self.touch_play.tapped.is_none() {
             let point = self.touch_play.controls.aim;

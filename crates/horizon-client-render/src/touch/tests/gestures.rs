@@ -189,6 +189,34 @@ fn a_tap_aims_where_it_lands_and_a_drag_only_turns() {
 }
 
 #[test]
+fn each_of_two_quick_taps_aims_where_it_landed() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    for (id, at) in [(1, [0.6, 0.4]), (2, [0.3, 0.5])] {
+        t.update(id, at, true, false);
+        t.update(id, at, false, true);
+    }
+    t.poll_state();
+    assert_eq!((t.take_tap(), t.aim), (Some(false), Some([0.6, 0.4])));
+    // The tick that acts on the first one hasn't come yet.
+    t.hold_taps = true;
+    t.poll_state();
+    assert_eq!(t.take_tap(), None);
+    t.hold_taps = false;
+    t.poll_state();
+    assert_eq!((t.take_tap(), t.aim), (Some(false), Some([0.3, 0.5])));
+}
+
+#[test]
+fn a_shortcut_goes_by_where_the_finger_lifts() {
+    let mut t = TouchControls::default();
+    let pause = t.placement(Control::Pause).center;
+    t.update(1, pause, true, false);
+    t.update(1, [0.5, 0.5], false, true);
+    assert!(!t.poll_state().held(Button::Start));
+}
+
+#[test]
 fn the_attack_button_can_turn_the_camera_while_mining() {
     for enabled in [true, false] {
         let mut t = TouchControls::default();
