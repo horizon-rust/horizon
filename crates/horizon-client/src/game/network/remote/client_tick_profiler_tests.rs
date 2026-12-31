@@ -278,7 +278,7 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
 
         // Additional dispatch regressions outside the recorded oracle scenarios.
         // An extending piston facing empty space has just one moving head.
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         for (x, name) in [(4, "minecraft:beacon"), (5, "minecraft:potent_sulfur")] {
             game.world
                 .set(x, 80, 8, registry.default_state(name).unwrap())
@@ -305,8 +305,14 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
             ));
         });
         game.add_remote_ominous_item_spawner(12, [6.5, 81.0, 8.5]);
-        let sulfur = registry.default_state("minecraft:potent_sulfur").unwrap();
+        let sulfur = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:potent_sulfur")
+            .unwrap();
         for (time, state, visits) in [(4, "dry", 0), (5, "wet", 1)] {
+            let registry = &game.pack.assets.registry;
             let mut block = registry.state(sulfur).unwrap().clone();
             block
                 .properties

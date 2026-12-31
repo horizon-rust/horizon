@@ -26,6 +26,7 @@ use horizon_core::{
     geometry::Vec3,
     random::{LegacyRandom, LevelRandom, RandomSource},
 };
+use horizon_items::saved_items::drop_undecodable;
 use horizon_world::registry::BlockStateId;
 use std::collections::{HashMap, HashSet};
 
@@ -268,7 +269,8 @@ impl Game<'_> {
             self.mobs.push(mob);
             self.native_mobs_joined(i, false);
         }
-        for (tag, equipment, key) in loads {
+        for (mut tag, equipment, key) in loads {
+            drop_undecodable(&mut tag, &self.items().component_registry);
             if let Some(id) = self.load_mob(tag, None) {
                 // `nextSpawnData.getEquipment().ifPresent(mob::equip)`.
                 if let Some(table) = equipment {
@@ -421,7 +423,7 @@ impl Game<'_> {
                 &tag,
                 self.res.mob_types(),
                 0,
-                Some(self.pack.assets.registry),
+                Some(&self.pack.assets.registry),
             )?;
             let bounds = mob.bounds();
             let key = l.provisional_id();
@@ -687,7 +689,7 @@ impl Game<'_> {
             horizon_client::mobs::spawner::display_mob(
                 data,
                 self.res.mob_types(),
-                Some(self.pack.assets.registry),
+                Some(&self.pack.assets.registry),
             )
             .map(|mob| (data.entity.clone(), mob))
         } else {

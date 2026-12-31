@@ -523,7 +523,7 @@ impl Game<'_> {
                     let target = self.conduit_target(pos);
                     let world = &self.world;
                     let facts = self.res.facts();
-                    let registry = self.pack.assets.registry;
+                    let registry = &self.pack.assets.registry;
                     let is_water = |p: [i32; 3]| {
                         facts.get(world.block(p[0], p[1], p[2])).fluid
                             == horizon_client::blocks::Fluid::Water
@@ -642,7 +642,7 @@ impl Game<'_> {
         let check = {
             let world = &self.world;
             let facts = self.res.facts();
-            let registry = self.pack.assets.registry;
+            let registry = &self.pack.assets.registry;
             let frames = self
                 .res
                 .items()
@@ -1654,7 +1654,9 @@ mod content_chest_tests {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level("minecraft:overworld").unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
+            let crate_state = registry.default_state(CRATE).unwrap();
+            let copper_state = registry.default_state(COPPER).unwrap();
             let pot = [3, 64, 1];
             game.world
                 .set(3, 64, 1, registry.default_state(POT).unwrap())
@@ -1662,8 +1664,6 @@ mod content_chest_tests {
             game.block_entity_event(pot, 1, 0);
             game.tick_block_entity_anims();
             assert!(game.be_anims.pots.contains_key(&pot));
-            let crate_state = registry.default_state(CRATE).unwrap();
-            let copper_state = registry.default_state(COPPER).unwrap();
             for (pos, state) in [([1, 64, 1], crate_state), ([2, 64, 1], copper_state)] {
                 assert!(
                     game.level_set_block(level, pos, state, BlockUpdateFlags::NONE)
