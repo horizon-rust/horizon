@@ -1,5 +1,6 @@
-//! `horizon-android-setup --files DIR --apk APK [--check]`: everything the game needs, made on the
-//! phone. The app (`launcher/src/android.rs`) runs it as a child process and reads its standard output.
+//! `horizon-android-setup --files DIR --apk APK (--java-from URL | --check)`: everything the game
+//! needs, made on the phone. The app (`launcher/src/android.rs`) runs it as a child process and reads
+//! its standard output.
 //!
 //! 1. Minecraft's own files from Mojang: the version research-lock.json pins, each file checked
 //!    against its SHA-1. None of them is in the APK.
@@ -20,6 +21,7 @@ use fetch::{Checksum, Download, Fetcher};
 use serde_json::Value;
 use std::fs;
 use std::io::{BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,14 +30,11 @@ type Result<T> = std::result::Result<T, String>;
 
 const PACKAGES: &str = "https://piston-meta.mojang.com/v1/packages";
 const OBJECTS: &str = "https://resources.download.minecraft.net";
-/// AngelAuraMC's OpenJDK for Android, the runtime Amethyst (PojavLauncher's successor) installs.
-const JAVA: &str =
-    "https://github.com/AngelAuraMC/angelauramc-openjdk-build/releases/download/download_jre25";
 /// Where build.sh puts the version folder's files (the lock, the exporters' sources) in the APK.
 const BUNDLE: &str = "assets/setup/";
 
-/// This device's runtime: its file and SHA-256. It is a program, so a file its publisher
-/// replaced is refused until the new one is pinned here.
+/// This device's runtime below `--java-from`: its file and SHA-256. It is a program, so a file its
+/// publisher replaced is refused until the new one is pinned here.
 fn java_runtime(arch: &str) -> Option<(&'static str, &'static str)> {
     match arch {
         "aarch64" => Some((
@@ -72,12 +71,14 @@ fn main() -> ExitCode {
     }
     let mut files = None;
     let mut apk = None;
+    let mut java_from = None;
     let mut check = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--files") => files = args.next().map(PathBuf::from),
             Some("--apk") => apk = args.next().map(PathBuf::from),
+            Some("--java-from") => java_from = args.next().and_then(|url| url.into_string().ok()),
             Some("--check") => check = true,
             _ => {
                 say("error", &format!("unknown option {}", arg.display()));
@@ -96,7 +97,11 @@ fn main() -> ExitCode {
             _ => ExitCode::FAILURE,
         };
     }
-    match setup.run() {
+    let Some(java_from) = java_from else {
+        say("error", "--java-from URL is needed");
+        return ExitCode::from(2);
+    };
+    match setup.run(&java_from) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             say("error", &error);
@@ -137,7 +142,7 @@ impl Setup {
         Ok(horizon_prepare::check(&self.root, &self.resources)?.is_empty())
     }
 
-    fn run(&self) -> Result<()> {
+    fn run(&self, java_from: &str) -> Result<()> {
         // The sources afresh: an older app's must not stay among them.
         remove(&self.root.join("mods"))?;
         self.unpack(|_| true)?;
@@ -145,7 +150,7 @@ impl Setup {
         say("step", "minecraft");
         let version = self.minecraft_files(&fetcher)?;
         say("step", "java");
-        self.java_files(&fetcher)?;
+        self.java_files(&fetcher, java_from)?;
         say("step", "prepare");
         self.prepare(&version)?;
         say("step", "clean");
@@ -239,7 +244,7 @@ impl Setup {
         self.minecraft.join("server.jar")
     }
 
-    fn java_files(&self, fetcher: &Fetcher) -> Result<()> {
+    fn java_files(&self, fetcher: &Fetcher, from: &str) -> Result<()> {
         let progress = span(550.0, 620.0);
         let done = self.java.join("unpacked");
         // The first test build renamed the program; give it its name back.
@@ -255,7 +260,7 @@ impl Setup {
         let (name, sha256) =
             java_runtime(arch).ok_or_else(|| format!("no Java runtime for {arch} devices"))?;
         let archive = Download {
-            url: format!("{JAVA}/{name}"),
+            url: format!("{from}/{name}"),
             checksum: Checksum::Sha256(sha256.into()),
             path: self.work.join(name),
             size: None,
@@ -305,6 +310,7 @@ impl Setup {
             );
             let path = bin.join(name);
             fs::write(&path, script).map_err(|e| at(&path, e))?;
+            #[cfg(unix)]
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
                 .map_err(|e| at(&path, e))?;
         }
@@ -324,7 +330,13 @@ impl Setup {
             inputs: inputs.clone(),
             output: Some(self.resources.clone()),
         };
+        // The sounds come after the stamp that says the resources are ready, one at a time. So a
+        // setup stopped among them isn't taken for a finished one, the stamp waits for the last.
+        remove(&self.resources.join("assets/minecraft/sounds.json"))?;
         horizon_prepare::prepare_with_progress(&options, &log, &progress)?;
+        let stamp = self.resources.join(horizon_prepare::STAMP);
+        let made_by = fs::read(&stamp).map_err(|e| at(&stamp, e))?;
+        remove(&stamp)?;
         horizon_prepare::add_assets(
             "sounds",
             &self.root,
@@ -333,6 +345,7 @@ impl Setup {
             &inputs,
             &log,
         )?;
+        fs::write(&stamp, made_by).map_err(|e| at(&stamp, e))?;
         let lacking = horizon_prepare::check(&self.root, &self.resources)?;
         if lacking.is_empty() {
             Ok(())
