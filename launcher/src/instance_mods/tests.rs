@@ -1053,9 +1053,7 @@ fn answered_about_two_files(home: &Path) -> InstanceMods {
         fingerprint: "first".into(),
         ..InstanceMods::default()
     };
-    let asked = mods
-        .begin_wasm_check(home, "one")
-        .expect("nothing was asked yet");
+    let asked = mods.begin_wasm_check("one").expect("nothing was asked yet");
     assert_eq!(asked, ["horizon-mods/a.hmod", "horizon-mods/b.hmod"]);
     mods.refused
         .insert("horizon-mods/a.hmod".into(), "why".into());
@@ -1076,14 +1074,11 @@ fn a_switch_keeps_what_the_game_said_of_unchanged_files_until_it_answers_again()
     let dir = tempfile::tempdir().unwrap();
     let mut mods = answered_about_two_files(dir.path());
     // Nothing changed: nothing to ask.
-    assert_eq!(mods.begin_wasm_check(dir.path(), "one"), None);
+    assert_eq!(mods.begin_wasm_check("one"), None);
     // A switch changes the folder, not the files; a second may come before the answer.
     for fingerprint in ["switched off", "switched on"] {
         mods.fingerprint = fingerprint.into();
-        assert_eq!(
-            mods.begin_wasm_check(dir.path(), "one").map(|f| f.len()),
-            Some(2)
-        );
+        assert_eq!(mods.begin_wasm_check("one").map(|f| f.len()), Some(2));
         assert_eq!(shown(&mods), (true, true), "{fingerprint}");
     }
 }
@@ -1093,14 +1088,15 @@ fn what_the_game_said_of_a_replaced_or_removed_file_is_dropped_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut mods = answered_about_two_files(dir.path());
     std::fs::write(dir.path().join("horizon-mods/a.hmod"), b"another a").unwrap();
+    mods.list = read(dir.path(), false);
     mods.fingerprint = "a replaced".into();
-    mods.begin_wasm_check(dir.path(), "one");
+    mods.begin_wasm_check("one");
     assert_eq!(shown(&mods), (false, true));
 
     std::fs::remove_file(dir.path().join("horizon-mods/b.hmod")).unwrap();
     mods.list = read(dir.path(), false);
     mods.fingerprint = "b removed".into();
-    mods.begin_wasm_check(dir.path(), "one");
+    mods.begin_wasm_check("one");
     assert_eq!(shown(&mods), (false, false));
 }
 
@@ -1108,6 +1104,6 @@ fn what_the_game_said_of_a_replaced_or_removed_file_is_dropped_at_once() {
 fn what_one_game_said_is_not_shown_for_another() {
     let dir = tempfile::tempdir().unwrap();
     let mut mods = answered_about_two_files(dir.path());
-    mods.begin_wasm_check(dir.path(), "two");
+    mods.begin_wasm_check("two");
     assert_eq!(shown(&mods), (false, false));
 }

@@ -50,6 +50,14 @@ pub(super) struct ModRow {
     pub(super) required_by: Vec<String>,
     /// Required dependencies of this mod that are missing or disabled.
     pub(super) missing_deps: Vec<String>,
+    /// A Horizon mod's file as it was when the list was read: its size and time.
+    pub(super) stamp: Option<(u64, SystemTime)>,
+}
+
+/// The size and time of the file at `path`, which tell a replaced file from the one before.
+fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 impl ModRow {
@@ -229,26 +237,21 @@ impl InstanceMods {
     }
 
     /// The WebAssembly files to ask about, when the files or the game changed since the last ask.
-    fn begin_wasm_check(&mut self, home: &Path, version: &str) -> Option<Vec<String>> {
+    fn begin_wasm_check(&mut self, version: &str) -> Option<Vec<String>> {
         let about = (self.fingerprint.clone(), version.to_owned());
         if self.refused_for.as_ref() == Some(&about) {
             return None;
         }
         let same_game = matches!(&self.refused_for, Some((_, asked)) if asked == version);
         self.refused_for = Some(about);
-        let files: Vec<String> = self
+        let rows = self
             .list
             .iter()
-            .filter(|row| !row.missing && row.native_id().is_none() && row.file.ends_with(".hmod"))
-            .map(|row| row.file.clone())
-            .collect();
-        let now: HashMap<_, _> = files
-            .iter()
-            .filter_map(|file| {
-                let meta = std::fs::metadata(home.join(file)).ok()?;
-                Some((file.clone(), (meta.len(), meta.modified().ok()?)))
-            })
-            .collect();
+            .filter(|row| !row.missing && row.native_id().is_none() && row.file.ends_with(".hmod"));
+        let files = rows.clone().map(|row| row.file.clone()).collect();
+        let now = rows
+            .filter_map(|row| Some((row.file.clone(), row.stamp?)))
+            .collect::<HashMap<_, _>>();
         let before = std::mem::replace(&mut self.refused_files, now);
         // What was said of a file that is still the same, on the same game, stays up until the
         // new answer: clearing it would draw the file as ready for a moment.
@@ -454,6 +457,7 @@ fn read_reporting(
                         kind: None,
                         required_by: Vec::new(),
                         missing_deps: Vec::new(),
+                        stamp: None,
                     }
                 })
             })
@@ -475,6 +479,7 @@ fn read_reporting(
                     }
                 });
                 ModRow {
+                    stamp: stamp(&home.join(&e.file)),
                     file: e.file.clone(),
                     name: e.title.clone(),
                     version: e.number.clone(),
@@ -512,6 +517,7 @@ fn read_reporting(
                     .map(|p| ModKind::of(&p.manifest))
             };
             ModRow {
+                stamp: stamp(&home.join(&native.file)),
                 file: native.file.clone(),
                 name: native.id.clone(),
                 version: native.version.clone(),
@@ -795,7 +801,7 @@ impl Launcher {
         let Some(version) = self.selected().cloned() else {
             return;
         };
-        let Some(files) = self.instance_mods.begin_wasm_check(&home, &version) else {
+        let Some(files) = self.instance_mods.begin_wasm_check(&version) else {
             return;
         };
         let m = &mut self.instance_mods;
