@@ -86,8 +86,11 @@ impl NativeStateMemo {
 
 /// The running or finished native snapshot; serialize readers to avoid racing cache leases.
 pub(super) struct RouteMemo {
+    home: std::path::PathBuf,
     key: String,
-    result: Option<Result<native_mods::Routes, String>>,
+    /// While `pending`, the routes last found for this folder.
+    routes: native_mods::Routes,
+    pending: bool,
 }
 
 /// The update check for one instance and newer game, while it runs (`None`) and once it ended.
@@ -1210,34 +1213,55 @@ impl Launcher {
             self.settings.native_mods_allowed_at
         );
         let mut memo = self.mods.native_routes.borrow_mut();
-        if let Some(previous) = memo.as_ref() {
-            let Some(result) = &previous.result else {
-                return native_mods::Routes::default();
-            };
-            if previous.key == key {
-                return result.as_ref().ok().cloned().unwrap_or_default();
-            }
+        // A switch changes the key: the folder's last routes stay up while it is read again,
+        // so the other rows don't flicker.
+        let last = match memo.as_ref().filter(|memo| memo.home == home) {
+            Some(memo) => memo.routes.clone(),
+            None => native_mods::Routes::default(),
+        };
+        if memo
+            .as_ref()
+            .is_some_and(|memo| memo.pending || memo.key == key)
+        {
+            return last;
         }
         *memo = Some(RouteMemo {
+            home: home.clone(),
             key: key.clone(),
-            result: None,
+            routes: last.clone(),
+            pending: true,
         });
         drop(memo);
+        let read = home.clone();
         let work = cx.background_executor().spawn(async move {
-            native_mods::routes(&home, base.as_deref()).map_err(String::from)
+            native_mods::routes(&read, base.as_deref()).map_err(String::from)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                *this.mods.native_routes.borrow_mut() = Some(RouteMemo {
+                let mut memo = this.mods.native_routes.borrow_mut();
+                let mut routes = result.unwrap_or_default();
+                // A mod that is off isn't read: its last route stays, so turning it back on
+                // shows it at once instead of a guess.
+                if let Some(last) = memo.as_ref().filter(|memo| memo.home == home) {
+                    for (id, route) in &last.routes.mods {
+                        if !routes.mods.iter().any(|(read, _)| read == id) {
+                            routes.mods.push((id.clone(), route.clone()));
+                        }
+                    }
+                }
+                *memo = Some(RouteMemo {
+                    home,
                     key,
-                    result: Some(result),
+                    routes,
+                    pending: false,
                 });
+                drop(memo);
                 cx.notify();
             });
         })
         .detach();
-        native_mods::Routes::default()
+        last
     }
 
     /// What the chip and menu of native mod `mod_id` say: its glyph and colour, a headline and why,

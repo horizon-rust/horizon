@@ -732,3 +732,164 @@ fn a_java_instance_lists_its_jars_on_and_off() {
     assert!(read(&home, true).iter().all(|r| r.on));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Two installed native mods, the second also tracked by the browser, and native mods allowed.
+/// Their manifests can't be read as projects, so their routes are found without the network.
+fn two_native_mods() {
+    use horizon_launcher::browser::installed::{Entry, Installed};
+    use std::io::Write;
+
+    let home = instances::selected().home;
+    let folder = home.join(native_mods::INSTALLED);
+    std::fs::create_dir_all(&folder).unwrap();
+    for id in ["first", "second"] {
+        let pin = "a".repeat(40);
+        let manifest = format!(
+            "id = '{id}'\nname = '{id}'\nversion = '1.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n"
+        );
+        let file = std::fs::File::create(folder.join(format!("{id}.hmod"))).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        for (name, text) in [
+            ("horizon-mod.toml", manifest.as_str()),
+            ("Cargo.toml", "not a manifest"),
+            ("src/lib.rs", "pub fn hooks() {}\n"),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    std::fs::write(
+        home.join("horizon-mods.txt"),
+        "mod.first:true\nmod.second:true\n",
+    )
+    .unwrap();
+    let installed = Installed {
+        entries: vec![Entry {
+            source: SourceId::Horizon,
+            project: "second".into(),
+            slug: "second".into(),
+            title: "second".into(),
+            kind: horizon_launcher::browser::Kind::Mod,
+            version: "1".into(),
+            number: "1".into(),
+            file: format!("{}/second.hmod", native_mods::INSTALLED),
+            checksum: String::new(),
+            page: String::new(),
+            dependency: false,
+            verdict: None,
+            skipped: Vec::new(),
+            namespaces: Vec::new(),
+            required_deps: Vec::new(),
+            pinned_deps: Default::default(),
+        }],
+    };
+    std::fs::write(
+        home.join("mod-browser.json"),
+        serde_json::to_vec(&installed).unwrap(),
+    )
+    .unwrap();
+    let mut settings = backend::Settings::load();
+    settings.native_mods_allowed_at = Some(1);
+    settings.save().unwrap();
+}
+
+#[gpui::test]
+fn a_switch_keeps_the_native_routes_while_they_are_checked_again(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_ROUTES_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switch_keeps_the_native_routes_while_they_are_checked_again",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| this.native_routes(cx));
+    cx.run_until_parked();
+    let (home, before) = launcher.update(cx, |this, cx| {
+        assert_eq!(this.native_routes(cx).mods.len(), 2);
+        let home = this.mods.home();
+        let before = native_status::fingerprint(&home, None);
+        (home, before)
+    });
+    horizon_launcher::browser::java::set_enabled(&home, "second", false).unwrap();
+    // The window's copy of the folder's fingerprint is read again after a moment.
+    let changed = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        native_status::fingerprint(&home, None) != before
+    });
+    assert!(changed, "the switch never reached the fingerprint");
+    launcher.update(cx, |this, cx| {
+        assert_eq!(this.native_routes(cx).mods.len(), 2);
+    });
+}
+
+#[gpui::test]
+fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_PLATE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switch_puts_no_confirmation_on_the_page",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.entry.is_some())
+            .cloned()
+            .expect("the tracked mod is listed");
+        this.switch_mod(&row);
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+    });
+}
+
+#[gpui::test]
+fn a_switched_off_native_mod_keeps_its_route_for_when_it_returns(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_BACK_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switched_off_native_mod_keeps_its_route_for_when_it_returns",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| this.native_routes(cx));
+    cx.run_until_parked();
+    let (home, before) = launcher.update(cx, |this, cx| {
+        assert_eq!(this.native_routes(cx).mods.len(), 2);
+        let home = this.mods.home();
+        let before = native_status::fingerprint(&home, None);
+        (home, before)
+    });
+    horizon_launcher::browser::java::set_enabled(&home, "second", false).unwrap();
+    let changed = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        native_status::fingerprint(&home, None) != before
+    });
+    assert!(changed, "the switch never reached the fingerprint");
+    // The folder is read again without the mod that is now off.
+    launcher.update(cx, |this, cx| this.native_routes(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        let routes = this.native_routes(cx);
+        assert!(routes.mods.iter().any(|(id, _)| id == "second"));
+    });
+}

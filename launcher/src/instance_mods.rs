@@ -930,6 +930,9 @@ impl Launcher {
                 }
             }
         }
+        // A short confirmation is a toast at once: on the page, even until the next tick,
+        // it would push the list down and back.
+        self.mods_message_tick();
         self.mark_switched(!row.on, |r| r.file == row.file);
         self.instance_mods.invalidate();
     }
