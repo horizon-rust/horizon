@@ -55,7 +55,7 @@ pub use horizon_client_render::{
     pack_browser, pack_hooks, pack_palette, pack_screen, packs, pad_cursor, pad_glyph, par,
     particles, poi_sections, polytone_post, post_chain, potent_sulfur, preedit, providers, pvp,
     pvp_hud, random_source, report, resource_source, screen_draw, screen_effects, sculk,
-    section_mask, server_terrain, settings, shader_options, shader_pack_list, signs, skins, social,
+    section_mask, server_terrain, shader_options, shader_pack_list, signs, skins, social,
     sound_engine, sound_events, sound_preview, spans, split_layout, split_map, sprites,
     spyglass_polar_look, streaming, structure_block, tab_list, terrain_model, terrain_tiers,
     test_block, test_instance_block, testgen, title_edition, trims, ui, vault, weather, widgets,
@@ -68,6 +68,12 @@ pub use horizon_client_ui::{
     controller_ui, graphics_ui, mods_screen, multiline_edit, options_ui, pack_options_ui,
     radial_editor, radial_overlay, settings_shell, shader_ui, split_profiles, split_ui, touch,
 };
+
+/// The old `horizon_client::settings` path. `Opt` now lives in the UI crate.
+pub mod settings {
+    pub use horizon_client_render::settings::*;
+    pub use horizon_client_ui::options_ui::Opt;
+}
 pub mod attack_strength;
 pub mod attribute_updates;
 pub mod auto_jump;
