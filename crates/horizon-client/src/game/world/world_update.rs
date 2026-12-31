@@ -327,11 +327,15 @@ impl Game<'_> {
             dir, bobby, validate,
         ))
     }
+    fn in_drawn_world(&self) -> bool {
+        self.renderer.is_some() && self.player.is_some() && self.title.is_none()
+    }
+    fn wants_lod(&self) -> bool {
+        self.in_drawn_world() && self.far_terrain_choice().0 > 0
+    }
     pub(super) fn prepare_lod(&mut self) {
         self.service_integrated_lod_eviction();
-        let in_world = self.renderer.is_some() && self.player.is_some() && self.title.is_none();
-        let enabled = in_world && self.far_terrain_choice().0 > 0;
-        if !enabled {
+        if !self.wants_lod() {
             if self.lod.is_some() || self.lod_source_attempted || self.lod_request.is_some() {
                 // Turning far terrain off drops its tiles here, not through
                 // `Lod::removed`: that drop is the unload the pending
@@ -344,7 +348,7 @@ impl Game<'_> {
                 );
                 self.clear_lod();
             }
-            if in_world {
+            if self.in_drawn_world() {
                 // Far terrain is off in an already-entered world: toggling it
                 // on later must not start a world-entry first-load hold.
                 self.lod_first_load = false;
@@ -491,12 +495,14 @@ impl Game<'_> {
     /// The integrated handoff: the columns the single-player server changed
     /// in bulk without sending them, which far terrain still drew as this
     /// window last saw them, summarized again. Keep the latest edits in the
-    /// bounded handoff while waiting for the source. These columns aren't
+    /// bounded handoff until the next far terrain is made: it may still wait
+    /// for the last one to end, or for its source. These columns aren't
     /// resident, so the initial replay of loaded chunks can't recover them.
     fn apply_handoff_lod_edits(&mut self) {
         // Only the owner has the integrated server. A split-screen guest
         // updates in the same process while the owner's lookup is pending.
-        if self.integrated.is_some() && self.remote.is_some() && self.lod_request.is_none() {
+        let waiting = self.lod.is_none() && !self.lod_source_attempted && self.wants_lod();
+        if self.integrated.is_some() && self.remote.is_some() && !waiting {
             let changed = horizon_client::lan::handoff::take_changed(self.dim.id());
             if let Some(lod) = &mut self.lod {
                 for chunk in changed {
