@@ -796,12 +796,25 @@ fn normalize_prism_manifest(lock: &Lock, files: &GameFiles, mut manifest: Value)
 
 /// The pinned version JSON from the launcher's install. The launcher's copy wins over the
 /// cached one so the manifest matches the asset index installed alongside it.
-pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, String> {
+fn read_manifest(lock: &Lock, files: &GameFiles) -> Result<(Value, Vec<u8>), String> {
     let version = &lock.version;
     let destination = lock.directory.join("manifest.json");
     let source = &files.manifest;
-    if source.is_file() {
-        let manifest = read_json(source)?;
+    let parse = |path: &Path, bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .map_err(|e| e.to_string())
+            .and_then(pyjson::loads)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let hash = |bytes: &[u8]| crate::hex(&<sha1::Sha1 as sha2::Digest>::digest(bytes));
+    let cached = || {
+        crate::read(&destination)
+            .ok()
+            .filter(|b| lock.manifest_accepted(&hash(b)))
+    };
+    let (manifest, bytes) = if source.is_file() {
+        let bytes = crate::read(source)?;
+        let manifest = parse(source, &bytes)?;
         if files.prism.is_some() && prism_metadata(&manifest) {
             let manifest = normalize_prism_manifest(lock, files, manifest);
             if !manifest_pins_match(lock, &manifest) {
@@ -810,13 +823,8 @@ pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, S
                     source.display()
                 ));
             }
-            if !(destination.exists()
-                && read_json(&destination).is_ok_and(|cached| cached == manifest))
-            {
-                fs::create_dir_all(&lock.directory).map_err(|e| e.to_string())?;
-                write_json(&destination, &manifest)?;
-            }
-            return read_json(&destination);
+            let bytes = (pyjson::dumps(&manifest, &pyjson::INDENT2) + "\n").into_bytes();
+            return Ok((manifest, bytes));
         }
         let downloads = manifest.get("downloads");
         let sha1 = |side: &str| {
@@ -834,14 +842,14 @@ pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, S
                 source.display()
             ));
         }
-        let checksum = digest(source, "sha1")?;
+        let checksum = hash(&bytes);
         if !lock.manifest_accepted(&checksum) {
             // Another launcher's rewrite of Mojang's file (HMCL and PCL add their own fields to
             // the same jars, #1772), or one Mojang republished: Mojang's own copy saved as the
             // imported one is used instead.
             let pinned = lock.pin("manifest_sha1")?;
-            if !(destination.exists() && lock.manifest_accepted(&digest(&destination, "sha1")?)) {
-                return Err(format!(
+            let bytes = cached().ok_or_else(|| {
+                format!(
                     "{} is not a {version} version file Horizon knows (sha1 {checksum}): your \
                      launcher may have rewritten it, or Mojang republished it. Prepare from the \
                      Horizon launcher, which downloads Mojang's own, or save \
@@ -849,26 +857,40 @@ pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, S
                      and prepare again.",
                     source.display(),
                     destination.display()
-                ));
-            }
-        } else if !(destination.exists() && digest(&destination, "sha1")? == checksum) {
-            fs::create_dir_all(&lock.directory).map_err(|e| e.to_string())?;
-            fs::copy(source, &destination).map_err(|e| e.to_string())?;
+                )
+            })?;
+            (parse(&destination, &bytes)?, bytes)
+        } else {
+            (manifest, bytes)
         }
-    } else if !(destination.exists() && lock.manifest_accepted(&digest(&destination, "sha1")?)) {
-        return Err(format!(
-            "Missing {}. {}",
-            source.display(),
-            files.hint(version)
-        ));
-    }
-    let manifest = read_json(&destination)?;
+    } else {
+        let bytes = cached()
+            .ok_or_else(|| format!("Missing {}. {}", source.display(), files.hint(version)))?;
+        (parse(&destination, &bytes)?, bytes)
+    };
     let java = manifest
         .get("javaVersion")
         .and_then(|j| j.get("majorVersion"))
         .and_then(Value::as_i64);
     if java != Some(lock.java_major) {
         return Err("Manifest Java version does not match lock file".into());
+    }
+    Ok((manifest, bytes))
+}
+
+/// Asset commands may seed the offline cache, but must never replace a library set's
+/// manifest with the one that happens to accompany the asset index.
+pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, String> {
+    use std::io::Write;
+    let (manifest, bytes) = read_manifest(lock, files)?;
+    let path = lock.directory.join("manifest.json");
+    if !path.exists() {
+        fs::create_dir_all(&lock.directory).map_err(|e| e.to_string())?;
+        match fs::File::create_new(&path) {
+            Ok(mut file) => file.write_all(&bytes).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
     }
     Ok(manifest)
 }
@@ -1265,7 +1287,7 @@ pub fn import(
     log: Log,
 ) -> Result<(), String> {
     let files = game_files(minecraft, &lock.version).with(inputs, &lock.version);
-    let manifest = import_manifest(lock, &files)?;
+    let (manifest, bytes) = read_manifest(lock, &files)?;
     let client = import_copy(
         &files.client,
         &lock.directory.join("jars/client.jar"),
@@ -1322,7 +1344,9 @@ pub fn import(
         files.prism.is_some(),
         server_from_client,
         log,
-    )
+    )?;
+    // Only publish the version JSON once its jars and libraries are in place.
+    crate::write_if_changed(&lock.directory.join("manifest.json"), &bytes)
 }
 
 fn write_import_metadata(
@@ -1472,7 +1496,6 @@ pub(crate) fn reuse_verified(
             continue;
         };
         let mut files = vec![
-            source.join("manifest.json"),
             source.join("prepared.json"),
             source.join("jars/client.jar"),
             source.join("jars/server.jar"),
@@ -1480,6 +1503,7 @@ pub(crate) fn reuse_verified(
         ];
         files.extend(found.libraries);
         files.extend(client);
+        files.push(source.join("manifest.json"));
         for file in files.into_iter().filter(|file| file.is_file()) {
             let relative = file.strip_prefix(&source).map_err(|e| e.to_string())?;
             import_copy(
@@ -1623,7 +1647,12 @@ pub fn client_libraries(lock: &Lock, manifest: &Value) -> Result<Vec<PathBuf>, S
         if optional_and_absent(name, None, &library, sha1) {
             return Ok(None);
         }
-        if !library.exists() || digest(&library, "sha1")? != sha1 {
+        if !library.is_file() {
+            return Err(format!(
+                "Missing client library: {path}. Prepare again in the launcher or run horizon-prepare --prepare."
+            ));
+        }
+        if digest(&library, "sha1")? != sha1 {
             return Err(format!("Client dependency checksum changed: {path}"));
         }
         Ok(Some(library))
@@ -1815,6 +1844,96 @@ mod tests {
         assert!(reuse_imported(&fixture.target, &|_| {}).unwrap());
         assert!(read_json(&lock.directory.join("prepared.json")).is_ok());
         assert!(read_json(&lock.directory.join("reports/client-inventory.json")).is_ok());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_republished_asset_manifest_keeps_the_verified_libraries() {
+        let f = Imports::new();
+        let store = f.directory.join("store");
+        let source = store.join("versions/9.9/9.9.json");
+        let index = store.join("assets/indexes/7.json");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(index.parent().unwrap()).unwrap();
+        fs::write(&index, r#"{"objects":{}}"#).unwrap();
+        let index_hash = digest(&index, "sha1").unwrap();
+        let old = fs::read_to_string(f.imported(&f.source).join("manifest.json")).unwrap();
+        let new = old.replace("client.jar", "replacement.jar").replacen(
+            '{',
+            &format!(r#"{{"javaVersion":{{"majorVersion":25}},"assetIndex":{{"id":"7","sha1":"{index_hash}"}},"#),
+            1,
+        );
+        fs::write(&source, &new).unwrap();
+        let hash = digest(&source, "sha1").unwrap();
+        let pins = f.target.join("research-lock.json");
+        let text = fs::read_to_string(&pins).unwrap();
+        fs::write(
+            &pins,
+            text.replace(
+                r#""manifest_sha1""#,
+                &format!(r#""accepted_manifest_sha1":["{hash}"],"manifest_sha1""#),
+            ),
+        )
+        .unwrap();
+        let lock = Lock::read(&f.target).unwrap();
+        let cached = lock.directory.join("manifest.json");
+        let check = || {
+            // The launcher reuses a complete import, copies assets, then verifies without importing.
+            assert!(reuse_imported(&f.target, &|_| {}).unwrap());
+            crate::sounds::Assets::load(&f.target, None, Some(&store), &Inputs::default(), &|_| {})
+                .unwrap();
+            let found = verify(&lock).unwrap();
+            assert_eq!(
+                client_libraries(&lock, &found.manifest).unwrap(),
+                [lock.directory.join("libraries/client/client.jar")]
+            );
+        };
+        check();
+        // An older preparer stopped after publishing the new JSON. The sibling still has the old set.
+        fs::write(&cached, &new).unwrap();
+        check();
+        fs::remove_dir_all(&f.source).unwrap();
+        let install = || {
+            import(
+                &f.target,
+                &lock,
+                Some(&store),
+                &Inputs::default(),
+                None,
+                &|_| {},
+            )
+        };
+        assert!(install().unwrap_err().contains("replacement.jar"));
+        assert_eq!(fs::read_to_string(&cached).unwrap(), old);
+        // No sibling: the next preparation repairs the interrupted import from the install.
+        fs::write(&cached, &new).unwrap();
+        assert!(!reuse_imported(&f.target, &|_| {}).unwrap());
+        fs::create_dir_all(store.join("libraries")).unwrap();
+        fs::write(store.join("libraries/replacement.jar"), b"client library").unwrap();
+        install().unwrap();
+        fs::remove_dir_all(&store).unwrap();
+        assert!(reuse_imported(&f.target, &|_| {}).unwrap());
+        assert_eq!(fs::read_to_string(cached).unwrap(), new);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_missing_client_library_names_the_file_and_the_repair() {
+        let f = Imports::new();
+        let mut lock = Lock::read(&f.target).unwrap();
+        lock.directory = f.imported(&f.source);
+        let manifest = verify(&lock).unwrap().manifest;
+        let library = lock.directory.join("libraries/client/client.jar");
+        fs::remove_file(&library).unwrap();
+        let error = client_libraries(&lock, &manifest).unwrap_err();
+        assert!(
+            error.contains("Missing client library: client.jar") && error.contains("--prepare"),
+            "{error}"
+        );
+        fs::write(library, b"wrong bytes").unwrap();
+        assert!(client_libraries(&lock, &manifest)
+            .unwrap_err()
+            .contains("checksum changed"));
     }
 
     #[test]

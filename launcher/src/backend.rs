@@ -3070,7 +3070,7 @@ fn preparer(
     from: MinecraftFrom,
     log: &dyn Fn(String),
     stop: &prepare_job::Stop<'_>,
-) -> Result<(Command, PathBuf), String> {
+) -> Result<(Command, PathBuf, Option<PathBuf>), String> {
     set_prepare_step(PrepareStep::Files);
     // Deleted while the window was open: never the folder's OS error from the steps below.
     if !is_installed(tag) && !matches!(stop, prepare_job::Stop::Pending(_)) {
@@ -3197,16 +3197,28 @@ fn preparer(
             if !reused {
                 cmd.arg(jar);
             }
-            return Ok((cmd, minecraft));
+            return Ok((cmd, minecraft, None));
         }
         let mut cmd = Command::new(binary);
         with_java(&mut cmd, &java_home);
         cmd.current_dir(&dir).arg("--root").arg(&dir);
+        // Older preparers copy the asset folder's version JSON over the verified import,
+        // both in `sounds` and during extraction. Keep both commands on the reused manifest:
+        // two accepted releases of the same version can name different libraries (#32453).
+        let mut reused_manifest = None;
         if !reused {
             cmd.args(["--prepare", "--server-jar"]).arg(&jar);
+        } else if fs::read_to_string(dir.join(PREPARER_CRATE).join("src/main.rs"))
+            .is_ok_and(|source| source.contains("--version-json"))
+        {
+            let path = prepare::artifacts::Lock::read(&dir)?
+                .directory
+                .join("manifest.json");
+            cmd.arg("--version-json").arg(&path);
+            reused_manifest = Some(path);
         }
         cmd.arg("--minecraft-dir").arg(&minecraft);
-        return Ok((cmd, minecraft));
+        return Ok((cmd, minecraft, reused_manifest));
     }
     let mut cmd = Command::new(python.unwrap());
     with_java(&mut cmd, &java_home);
@@ -3216,7 +3228,7 @@ fn preparer(
         cmd.args(["--prepare", "--server-jar"]).arg(&jar);
     }
     cmd.arg("--minecraft-dir").arg(&minecraft);
-    Ok((cmd, minecraft))
+    Ok((cmd, minecraft, None))
 }
 
 /// Copies the pinned version's sounds from the player's own launcher install into the version's
@@ -3224,7 +3236,13 @@ fn preparer(
 /// install without them is a line in the log, never a failed preparation. The version's own
 /// preparer does it when it is not the launcher's and knows how; versions from before it read
 /// the sounds where the launcher's preparer puts them.
-fn sounds(tag: &str, minecraft: &Path, log: &dyn Fn(String), stop: &prepare_job::Stop<'_>) {
+fn sounds(
+    tag: &str,
+    minecraft: &Path,
+    reused_manifest: Option<&Path>,
+    log: &dyn Fn(String),
+    stop: &prepare_job::Stop<'_>,
+) {
     let dir = version_dir(tag);
     let own = prepare::sources_sha256(&dir.join(PREPARER_CRATE)).as_deref()
         == Some(prepare::SOURCES_SHA256);
@@ -3254,6 +3272,9 @@ fn sounds(tag: &str, minecraft: &Path, log: &dyn Fn(String), stop: &prepare_job:
                 .arg(&dir)
                 .arg("--minecraft-dir")
                 .arg(minecraft);
+            if let Some(path) = reused_manifest {
+                cmd.arg("--version-json").arg(path);
+            }
             Ok(cmd)
         }
         None => prepare_job::linked(&dir, minecraft),

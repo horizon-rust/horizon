@@ -1,0 +1,2 @@
+horizon-prepare artifacts::tests::a_missing_client_library_names_the_file_and_the_repair lib daily child-process
+horizon-prepare artifacts::tests::a_republished_asset_manifest_keeps_the_verified_libraries lib daily child-process
