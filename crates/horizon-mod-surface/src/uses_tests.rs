@@ -587,6 +587,34 @@ fn a_hook_fits_when_it_gains_an_argument_and_not_when_a_named_one_is_retyped() {
 }
 
 #[test]
+fn an_old_table_recovers_only_matching_versions_from_its_original_sdk() {
+    let original = base().build();
+    let mut target = base();
+    target.hooks[0].contract.version = 2;
+    let newer = target.build();
+    let plain = uses([("src/lib.rs", MOD)], &manifest(&["registries"]), &original).unwrap();
+    let mut table = plain.table("original");
+    assert!(!table.needs_hook_history(&original));
+    assert!(table.needs_hook_history(&newer));
+    let mut wrong = original.clone();
+    wrong
+        .hooks
+        .iter_mut()
+        .find(|h| h.id == "hook:player_logged_in")
+        .unwrap()
+        .hash = "other".into();
+    table.restore_hook_versions(&wrong);
+    assert!(table.needs_hook_history(&newer));
+    table.restore_hook_versions(&original);
+    assert!(!table.needs_hook_history(&newer));
+    table.restore_hook_versions(&newer);
+    assert_eq!(
+        words(fits(&table.entries, &newer)),
+        ["the hook `player_logged_in` is now version 2; this mod names version 1"]
+    );
+}
+
+#[test]
 fn a_hook_version_counts_only_when_the_manifest_names_one() {
     let mut target = base();
     target.hooks[0].contract.version = 2;
@@ -2596,4 +2624,34 @@ fn a_used_call_is_told_by_its_owner_too() {
     ] {
         assert!(!uses.may_use(unused), "{unused}");
     }
+}
+
+#[test]
+fn a_batch_keeps_verdicts_in_package_order_and_does_not_share_errors() {
+    let uses = scan(MOD);
+    let mut target = base();
+    target.traits[1].methods.clear();
+    let mut broken = uses.table("old");
+    broken
+        .entries
+        .retain(|entry| entry.id == "method:ServerHost::give_item");
+    let mut clean = uses.table("old");
+    clean
+        .entries
+        .retain(|entry| entry.id == "capability:registries");
+    assert!(!clean.entries.is_empty());
+    assert_eq!(
+        fits_batch(
+            [&broken.entries, &clean.entries],
+            &target.build(),
+            &BTreeMap::new(),
+        ),
+        [
+            Fit::DoesNotFit(vec![misfit(
+                "method:ServerHost::give_item",
+                Change::Removed
+            )]),
+            Fit::Fits
+        ]
+    );
 }

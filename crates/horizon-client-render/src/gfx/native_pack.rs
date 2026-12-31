@@ -80,6 +80,7 @@ pub struct NativePack {
     pub post: NativePost,
     /// With a sky stage, what of Minecraft's sky still draws over it (`[sky]`).
     pub vanilla_clouds: bool,
+    pub end_sky: bool,
     pub vanilla_sun: bool,
     pub vanilla_moon: bool,
     pub vanilla_stars: bool,
@@ -644,12 +645,17 @@ impl NativePack {
                     device,
                     terrain,
                     &frame,
-                    (&s.solid_materials, report.shadow_source.as_deref()),
+                    (
+                        &s.solid_materials,
+                        report.shadow_source.as_deref(),
+                        report.entity_shadow_source.as_deref(),
+                    ),
                     vertex,
                     constants,
                     grid,
                 )?;
                 shadow.entities = option_on(constants, s.entities_option.as_ref());
+                shadow.moving |= report.shadow_animated;
                 Ok::<_, String>(shadow)
             })
             .transpose()?;
@@ -679,6 +685,7 @@ impl NativePack {
             .as_ref()
             .and_then(|s| s.clouds.as_ref())
             .is_none_or(|c| c.shows(&report.manifest.options, constants));
+        let end_sky = report.sky.as_ref().is_some_and(|s| s.end_sky == Some(true));
         let vanilla_sun = keeps(|s| s.sun);
         let vanilla_moon = keeps(|s| s.moon);
         let vanilla_stars = keeps(|s| s.stars);
@@ -725,7 +732,7 @@ impl NativePack {
                 let scale = report.manifest.sky.as_ref().and_then(|s| s.scale);
                 NativeSky::new(
                     device,
-                    globals,
+                    (if end_sky { terrain.entities } else { globals }, end_sky),
                     (&frame, kept),
                     stage,
                     constants,
@@ -876,6 +883,7 @@ impl NativePack {
             entity,
             post,
             vanilla_clouds,
+            end_sky,
             vanilla_sun,
             vanilla_moon,
             vanilla_stars,
@@ -929,7 +937,10 @@ impl NativePack {
             t.begin(device, queue);
             t.recording()
         });
-        self.sky.is_some() && (timed || small) && sky_visible && frame.skybox
+        self.sky.is_some()
+            && (timed || small)
+            && sky_visible
+            && (frame.skybox || (frame.end_sky && self.end_sky))
     }
 
     /// Binds the water mirror the renderer drew this frame, and outside the title screen
@@ -1066,6 +1077,7 @@ impl NativePack {
         let chain_resolve = self.post.resolves_chain();
         Capabilities {
             shadow: self.shadow.is_some(),
+            shadow_keepable: self.frame.shadow_keepable,
             entity_shadow: self.shadow.as_ref().is_some_and(|s| s.entities),
             reflection: self.frame.reflects,
             reflection_full: self.frame.reflects && self.frame.reflection_full,

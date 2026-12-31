@@ -12,12 +12,7 @@ from tools.ci import nightly_set as ns
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 29, 12, tzinfo=timezone.utc)
-# Fixture accounts: the decision is by numeric ID, so each test login has one. Ludovic's real ID may not be filled in
-# yet (tools/ci/resolve_reviewer_ids.py), so tests use their own unless it is.
-LUDOVIC_ID = ns.OWNER_ID or 1
-ns.OWNER_ID = LUDOVIC_ID
-cc.ns.OWNER_ID = LUDOVIC_ID  # the script's own import of nightly_set
-IDS = {"ludovic111": LUDOVIC_ID, "kacpherek": 101, "rdbtcvs": 102, "levzzz5154": 104}
+IDS = {"member": 100, "kacpherek": 101, "rdbtcvs": 102, "levzzz5154": 104}
 
 
 def actor(login):
@@ -65,7 +60,8 @@ class Fake:
 
 def do(text, api=None, login="newcomer", reviewers=LIST, n=5):
     api = api or Fake()
-    return cc.run(api, cc.parse(text), actor(login), n, reviewers, NOW), api
+    with mock.patch.object(cc.ns, "COUNCIL_IDS", frozenset({IDS["member"]})):
+        return cc.run(api, cc.parse(text), actor(login), n, reviewers, NOW), api
 
 
 class ParseTests(unittest.TestCase):
@@ -116,6 +112,44 @@ class ClaimTests(unittest.TestCase):
                 do("/claim", api)
             self.assertEqual(api.calls, [], name)
 
+    def test_design_claim_needs_a_live_independent_approval_even_with_a_label(self):
+        import design_gate as gate
+        issue = dict(thread(), number=5, user={"id": 8, "login": "filer"}, title="mod API: read tiles",
+                     body="\n".join(f"### {q}\nSample" for q in gate.QUESTIONS), labels=[{"name": "design-approved"}])
+        api = Fake({5: issue})
+        api.repo = "example/repo"
+        reviewer = IDS["kacpherek"]
+        decision = gate.issue_decision(issue, [], {reviewer})
+        reply = {"body": f"/design approve {decision.token}", "user": {"id": reviewer, "type": "User"},
+                 "created_at": "t0", "updated_at": "t0"}
+        with mock.patch.object(gate, "Github") as github:
+            github.return_value.reviewers = {reviewer}
+            github.return_value.comments.return_value = []
+            with self.assertRaisesRegex(cc.Refused, "Design approval"):
+                do("/claim", api)
+            github.return_value.comments.return_value = [reply]
+            with self.assertRaisesRegex(cc.Refused, "Design approval"):
+                do("/claim", api, login="kacpherek")
+            self.assertEqual(api.calls, [])
+            do("/claim", api)
+            self.assertEqual(api.calls, [("assign", 5, "newcomer")])
+
+    def test_corrected_issue_can_be_claimed_unless_a_reviewer_held_it(self):
+        import design_gate as gate
+        issue = dict(thread(), number=5, user={"id": 8, "login": "filer"}, title="bug: read tiles",
+                     labels=[{"name": "needs-design"}])
+        api = Fake({5: issue})
+        api.repo = "example/repo"
+        with mock.patch.object(gate, "Github") as github:
+            github.return_value.reviewers = {101}
+            github.return_value.comments.return_value = [
+                {"body": "/design hold", "user": {"id": 101, "type": "User"}, "created_at": "t0", "updated_at": "t0"}]
+            with self.assertRaisesRegex(cc.Refused, "Design approval"):
+                do("/claim", api)
+            github.return_value.comments.return_value = []
+            do("/claim", api)
+            self.assertEqual(api.calls, [("assign", 5, "newcomer")])
+
     def test_already_yours(self):
         with self.assertRaisesRegex(cc.Refused, "already hold"):
             do("/claim", Fake({5: thread(holders=("NewComer",))}))
@@ -165,7 +199,7 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(len(asked), 3)
 
     def test_team_has_no_limit_unless_paused(self):
-        do("/claim", Fake(claims=50), login="ludovic111")
+        do("/claim", Fake(claims=50), login="member")
         do("/claim", Fake(claims=50), login="RdbtCVS")
         with self.assertRaises(cc.Refused):
             do("/claim", Fake(claims=50), login="rdbtCVS", reviewers=listing("rdbtCVS", "paused"))
@@ -198,7 +232,7 @@ class GraceTests(unittest.TestCase):
         with self.assertRaises(cc.Refused):
             do("/claim", api)
         with self.assertRaises(cc.Refused):
-            do("/claim", Fake({5: thread(age=timedelta(minutes=59))}), login="ludovic111")
+            do("/claim", Fake({5: thread(age=timedelta(minutes=59))}), login="member")
         self.assertEqual(api.calls, [])
 
     def test_refusal_text(self):
@@ -241,7 +275,7 @@ class UnclaimTests(unittest.TestCase):
 
     def test_someone_who_holds_nothing(self):
         with self.assertRaisesRegex(cc.Refused, "`ghost` doesn't hold"):
-            do("/unclaim @ghost", login="ludovic111")
+            do("/unclaim @ghost", login="member")
 
 
 def node(number=7, holders=("dev",), events=(), closing=(), state="OPEN"):

@@ -34,7 +34,6 @@ impl Launcher {
     /// The launcher's default resolution for screens that need a Horizon build without an instance.
     pub(crate) fn launcher_version(&self) -> Option<&String> {
         let version = horizon_launcher::nightly::latest_for(
-            instances::Channel::Nightly,
             &self.installed,
             self.settings.selected.as_deref(),
         )?;
@@ -81,7 +80,7 @@ impl Launcher {
     }
 
     pub(super) fn start_next_install(&mut self) {
-        if self.installing.is_some() || self.install_queue.is_empty() {
+        if self.picker.builds.busy() || self.installing.is_some() || self.install_queue.is_empty() {
             return;
         }
         let preparing = self
@@ -102,8 +101,6 @@ impl Launcher {
                         if !self.installed.contains(&release.tag) {
                             self.refresh_installed();
                         }
-                        self.stable_install
-                            .take_if(|stable| stable.tag == release.tag);
                         continue;
                     }
                     self.instance_install = Some(release.tag.clone());
@@ -123,42 +120,11 @@ impl Launcher {
         self.install_started = Some(Instant::now());
         self.bar = (0., 0.);
         clear_install_error_for(&mut self.install_error, &tag);
-        let generation = self.stable_generation;
-        let stable = self
-            .stable_install
-            .as_ref()
-            .is_some_and(|r| r.tag == release.tag);
         std::thread::spawn(move || {
-            let install = |r: &Release| {
-                backend::install(r, |p| {
-                    let _ = tx.send(Msg::Progress(r.tag.clone(), p));
-                })
-            };
-            if !stable {
-                let result = install(&release);
-                let _ = tx.send(Msg::Installed(tag, result));
-                return;
-            }
-            // Home's Stable update: one press, even when `nightly` moved on since the offer.
-            let (done, result) = horizon_launcher::nightly::install_stable(
-                release,
-                backend::releases_from_network,
-                |builds, next| {
-                    let _ = tx.send(Msg::Releases(
-                        generation,
-                        Ok(backend::ReleaseCatalog {
-                            builds,
-                            source: backend::ReleaseSource::Network,
-                        }),
-                    ));
-                    if let Some(next) = next {
-                        let _ = tx.send(Msg::StableRetry(next.clone()));
-                    }
-                },
-                |tag| backend::installed().iter().any(|t| t == tag),
-                install,
-            );
-            let _ = tx.send(Msg::Installed(done.tag, result));
+            let result = backend::install(&release, |p| {
+                let _ = tx.send(Msg::Progress(tag.clone(), p));
+            });
+            let _ = tx.send(Msg::Installed(tag, result));
         });
     }
 
@@ -343,7 +309,8 @@ impl Launcher {
                 .items_center()
                 .justify_center()
                 .bg(crate::glass_ui::scrim())
-                .child(
+                .child(crate::a11y::dialog(
+                    "build-import-card",
                     if t.glass {
                         crate::glass_ui::dialog_plate(horizon_theme::glass::radius::MODAL)
                     } else {
@@ -352,6 +319,7 @@ impl Launcher {
                             .rounded(px(16.))
                             .shadow_lg()
                     }
+                    .id("build-import-card")
                     .w(px(520.))
                     .p(px(28.))
                     .flex()
@@ -408,7 +376,8 @@ impl Launcher {
                                     })),
                                 ),
                         ),
-                ),
+                    tr("Import an unsigned build?"),
+                )),
         )
     }
 
@@ -461,14 +430,8 @@ impl Launcher {
     /// then `instance` (the run that crashed) starts once that ends well. False when the
     /// preparation didn't start (another job owns it, or the version is gone).
     pub(crate) fn prepare_again(&mut self, tag: String, instance: Option<String>) -> bool {
-        // The same guard `prepare_version` starts under, before the manifest is touched:
-        // an install of this version could still replace it, so a blocked recovery must
-        // leave its prepared resources (and manifest) unchanged.
-        if self.preparing
-            || self.installing.as_ref().is_some_and(|(install, _)| {
-                prepare_overlaps_install(&tag, &backend::prepared_in(&tag), install)
-            })
-        {
+        // A blocked recovery must leave the current preparation's manifest intact.
+        if self.preparation_busy(&tag) {
             return false;
         }
         let line = match backend::unprepare(&tag) {
@@ -514,15 +477,18 @@ impl Launcher {
         }
     }
 
+    fn preparation_busy(&self, tag: &str) -> bool {
+        self.picker.builds.busy()
+            || self.preparing
+            || self.installing.as_ref().is_some_and(|(install, _)| {
+                prepare_overlaps_install(tag, &backend::prepared_in(tag), install)
+            })
+    }
+
     /// [`Self::prepare`] for `tag` rather than the selected version. False when it didn't start:
     /// another job owns the preparation or its files, or the version is gone.
     pub(crate) fn prepare_version(&mut self, tag: String, from: backend::MinecraftFrom) -> bool {
-        if self.preparing
-            || self.installing.as_ref().is_some_and(|(install, _)| {
-                prepare_overlaps_install(&tag, &backend::prepared_in(&tag), install)
-            })
-            || !self.version_still_installed(&tag)
-        {
+        if self.preparation_busy(&tag) || !self.version_still_installed(&tag) {
             return false;
         }
         let minecraft = self
@@ -558,7 +524,7 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
-        if self.pending_build_import.is_some() {
+        if self.picker.builds.busy() || self.pending_build_import.is_some() {
             return;
         }
         self.reconcile_accounts();
@@ -631,6 +597,7 @@ impl Launcher {
         self.crash = None;
         self.client_stop_pressed = false;
         self.prepare_log.clear();
+        self.client_log_incomplete = false;
         self.client_started =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
         self.starting_client = Some(instance.id.clone());
@@ -802,6 +769,8 @@ impl Launcher {
     pub(crate) fn stop_client(&mut self) {
         if let Some(client) = &self.client {
             self.client_stop_pressed = true;
+            #[cfg(target_os = "android")]
+            horizon_launcher::android::stop_game();
             client.kill();
         }
     }
@@ -850,6 +819,7 @@ impl Launcher {
         self.client_stop_pressed = false;
         self.prepare_log.clear();
         // A little earlier than the spawn: file times can be coarse.
+        self.client_log_incomplete = false;
         self.client_started =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
         // What the resources lack (built-in packs, panorama, sounds), the registry's updates,
@@ -1041,7 +1011,7 @@ impl Launcher {
     pub(crate) fn reconcile_accounts(&mut self) {
         let saved = Accounts::load();
         if saved != self.accounts {
-            self.accounts = saved;
+            self.replace_accounts(saved);
             self.load_profile_heads();
         }
     }
