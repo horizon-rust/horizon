@@ -504,7 +504,7 @@ pub struct Guest {
     pub movement_this_tick: bool,
     /// Violation levels and the checks' state (the anticheat, when on).
     pub anticheat: horizon_anticheat::Player,
-    /// Vertical piston moves under this rider, allocated only on a lift.
+    /// Piston moves under this rider, allocated only on a lift.
     pub(super) lift: Option<Box<super::lifts::Lift>>,
     /// The client ticks the movement prediction plays again (only while it records).
     pub record: Option<Box<Record>>,

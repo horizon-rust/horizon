@@ -1,4 +1,4 @@
-//! A delayed rider can land on a lift after it has moved again. Keep the vertical moves
+//! A delayed rider can land on a lift after it has moved again. Keep the piston moves
 //! beneath each rider with the guest, so a region handoff takes just that rider's history.
 use super::{
     hub::{Hub, TickCtx},
@@ -11,6 +11,7 @@ use horizon_world::piston_shape::MovingPistonState;
 use std::collections::VecDeque;
 
 struct Sample {
+    // The local tick, or the last ping sent before a handoff if that clock was ahead.
     tick: u64,
     turn: u64,
     cell: [i32; 3],
@@ -27,8 +28,7 @@ pub(super) struct Lift {
 const MAX_SAMPLES: usize = 64;
 
 impl Lift {
-    /// Region clocks can differ at handoff. Age samples by turns with the guest,
-    /// keeping the original tick for replies to pings sent by the previous region.
+    /// Age samples by turns with the guest, independent of the two regions' clocks.
     pub(super) fn advance(&mut self) -> bool {
         self.turn += 1;
         while self
@@ -58,16 +58,8 @@ impl Hub {
         {
             return;
         }
-        let mut vertical = moving
-            .iter()
-            .filter(|(_, s)| matches!(s.direction, Direction::Up | Direction::Down))
-            .peekable();
-        if vertical.peek().is_none() {
-            return;
-        }
-
         // Index only the columns under feet, in short vertical sections. A distant farm
-        // costs one lookup per move and no storage, regardless of how many guests there are.
+        // costs at most two lookups per move and no storage.
         let mut riders: FxHashMap<[i32; 3], Vec<usize>> = FxHashMap::default();
         for (i, g) in self.guests.iter().enumerate() {
             if !self.here(g) || g.creative() || g.spectator() || g.fall_flying {
@@ -87,38 +79,58 @@ impl Hub {
         if riders.is_empty() {
             return;
         }
-        let tick = self.ticks;
-        for &(cell @ [x, y, z], state) in vertical {
-            let Some(indices) = riders.get(&[x, y >> 3, z]) else {
-                continue;
-            };
-            for &i in indices {
-                if (self.guests[i].position[1] - f64::from(y)).abs() > 8.0 {
-                    continue;
-                }
-                self.guests.update_nameless(i, |g| {
-                    let lift = g.lift.get_or_insert_with(|| {
-                        Box::new(Lift {
-                            level: g.dimension,
-                            turn: 0,
-                            samples: VecDeque::new(),
-                        })
-                    });
-                    if lift.level != g.dimension {
-                        lift.level = g.dimension;
-                        lift.samples.clear();
-                    }
-                    if lift.samples.len() == MAX_SAMPLES {
-                        lift.samples.pop_front();
-                    }
-                    lift.samples.push_back(Sample {
-                        tick,
-                        turn: lift.turn,
-                        cell,
-                        state,
-                    });
-                });
+        for &(cell @ [x, y, z], state) in moving {
+            if let Some(indices) = riders.get(&[x, y >> 3, z]) {
+                self.note_lift_at(indices, cell, state);
             }
+            if !matches!(state.direction, Direction::Up | Direction::Down) {
+                let [dx, _, dz] = state.movement_direction().normal();
+                if let Some(indices) = riders.get(&[x - dx, y >> 3, z - dz]) {
+                    self.note_lift_at(indices, cell, state);
+                }
+            }
+        }
+    }
+
+    fn note_lift_at(&mut self, indices: &[usize], cell: [i32; 3], state: MovingPistonState) {
+        let tick = self.ticks;
+        for &i in indices {
+            if (self.guests[i].position[1] - f64::from(cell[1])).abs() > 8.0 {
+                continue;
+            }
+            self.guests.update_nameless(i, |g| {
+                let lift = g.lift.get_or_insert_with(|| {
+                    Box::new(Lift {
+                        level: g.dimension,
+                        turn: 0,
+                        samples: VecDeque::new(),
+                    })
+                });
+                if lift.level != g.dimension {
+                    lift.level = g.dimension;
+                    lift.samples.clear();
+                }
+                // A rider straddling both ends of a slide appears in both columns.
+                if lift
+                    .samples
+                    .back()
+                    .is_some_and(|s| s.turn == lift.turn && s.cell == cell)
+                {
+                    return;
+                }
+                if lift.samples.len() == MAX_SAMPLES {
+                    lift.samples.pop_front();
+                }
+                // anticheat_ping waits for the new region to pass the last ping
+                // before sending another. Its old reply cannot cover this move.
+                let last = g.record.as_deref().and_then(|r| r.last_pinged());
+                lift.samples.push_back(Sample {
+                    tick: tick.max(last.unwrap_or_default()),
+                    turn: lift.turn,
+                    cell,
+                    state,
+                });
+            });
         }
     }
 
@@ -142,9 +154,7 @@ impl Hub {
             subject: None,
         };
         for s in lift.samples.iter().rev() {
-            // An outstanding reply from a faster region predates moves in this one.
-            let answer = heard.filter(|&t| t <= self.ticks || s.tick > self.ticks);
-            if answer.map_or(lift.turn - s.turn > lag, |seen| s.tick < seen) {
+            if heard.map_or(lift.turn - s.turn > lag, |seen| s.tick < seen) {
                 continue;
             }
             let [x, y, z] = s.cell;
@@ -153,11 +163,12 @@ impl Hub {
                 at[1] - f64::from(y),
                 at[2] - f64::from(z),
             ];
-            if dx + half <= 0.0
-                || dx - half >= 1.0
-                || dz + half <= 0.0
-                || dz - half >= 1.0
-                || !(-1.0..=2.5).contains(&dy)
+            let [mx, _, mz] = s.state.movement_direction().normal();
+            let over = |x: f64, z: f64| {
+                x + half > 0.0 && x - half < 1.0 && z + half > 0.0 && z - half < 1.0
+            };
+            if !(-1.0..=2.5).contains(&dy)
+                || !(over(dx, dz) || over(dx + f64::from(mx), dz + f64::from(mz)))
             {
                 continue;
             }

@@ -177,3 +177,91 @@ fn a_resumed_turn_sees_the_lift_move_in_the_next_tick() {
     hub.reset_region_shell();
     assert!(!hub.on_lift(0, at, &ctx));
 }
+
+#[test]
+fn the_previous_regions_reply_does_not_end_a_new_ride_when_the_clocks_meet() {
+    let Some(f) = fixture() else { return };
+    let (mut home, _rx) = hub_with_a_guest();
+    home.set_anticheat(quiet());
+    home.ticks = 50;
+    home.guests.update(0, |g| {
+        g.record.get_or_insert_default().pinged(50);
+    });
+    let mut peer = home.region_shell();
+    peer.ticks = 48;
+    peer.guests.extend(home.hand_guests(&[1]));
+    peer.note_lifts(&[descending(f)]);
+    assert!(peer.anticheat_pong(0, 50));
+
+    let mut world = scene(f, Yard::Bare, &mut Rng::new(1));
+    let mut next = 2;
+    let border = crate::worldborder::WorldBorder::default();
+    let mut ctx = make_ctx(&mut world, &mut next, &border);
+    ctx.collision = Some(&f.collision);
+    let at = [0.5, 64.0, 0.5];
+    for tick in 49..=51 {
+        peer.ticks = tick;
+        peer.anticheat_tick(20.0);
+        peer.anticheat_ping();
+        assert!(peer.on_lift(0, at, &ctx), "tick {tick}");
+    }
+    assert!(peer.anticheat_pong(0, 51));
+    assert!(!peer.on_lift(0, at, &ctx));
+}
+
+#[test]
+fn a_rider_landing_as_the_platform_slides_sideways_is_not_flagged() {
+    let Some(f) = fixture() else { return };
+    for (direction, extending, x, z) in [
+        (Direction::East, true, 21, 20),
+        (Direction::South, false, 20, 19),
+    ] {
+        let mut world = scene(f, Yard::Bare, &mut Rng::new(1));
+        let mut bench = Bench::new(f, &mut world, Vec3::new(20.5, 30.2, 20.5));
+        let mut moving = descending(f).1;
+        moving.direction = direction;
+        moving.extending = extending;
+        bench.world.moving_pistons.push(([x, 29, z], moving));
+        bench.serve(Vec::new());
+        bench.world.moving_pistons.clear();
+        bench.world.set(x, 29, z, moving.moved_state).unwrap();
+        bench.hub.anticheat_tick(20.0);
+        bench.serve(vec![
+            S::MovePlayerPos(play::MovePlayerPos {
+                x: 20.5,
+                y: 30.0,
+                z: 20.5,
+                flags: 1,
+            }),
+            S::ClientTickEnd(Empty),
+        ]);
+        assert_eq!(bench.kicked(), None);
+        assert_eq!(bench.level(Check::Ground), 0.0, "{direction:?}");
+    }
+}
+
+#[test]
+fn the_platform_is_forgotten_even_if_no_more_replies_arrive() {
+    let Some(f) = fixture() else { return };
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.set_anticheat(quiet());
+    hub.ticks = 10;
+    hub.guests.update(0, |g| {
+        let record = g.record.get_or_insert_default();
+        record.pinged(9);
+        assert!(record.pong(9, 9));
+    });
+    let mut world = scene(f, Yard::Bare, &mut Rng::new(1));
+    let mut next = 2;
+    let border = crate::worldborder::WorldBorder::default();
+    let mut ctx = make_ctx(&mut world, &mut next, &border);
+    ctx.collision = Some(&f.collision);
+    let at = [0.5, 64.0, 0.5];
+    hub.note_lifts(&[descending(f)]);
+    assert!(hub.on_lift(0, at, &ctx));
+    for _ in 0..100 {
+        hub.ticks += 1;
+        hub.anticheat_tick(20.0);
+    }
+    assert!(!hub.on_lift(0, at, &ctx));
+}
