@@ -397,7 +397,7 @@ impl Game<'_> {
         // no criteria, but `Advancement.CRITERIA_CODEC` refuses such a file, so no loaded tree
         // has one (`advancements::parse`).
     }
-    pub(super) fn save_advancements(&self) {
+    pub(super) fn save_advancements(&self, full: bool) {
         if self.adv.read_failed
             || !self.adv.loaded
             || self.remote.is_some()
@@ -412,7 +412,7 @@ impl Game<'_> {
             .adv
             .progress
             .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION);
-        if let Err(e) = super::stats::write_player_json(&path, &json) {
+        if let Err(e) = super::stats::write_advancements_fenced(&path, &json, None, full) {
             log::warn!("{e}");
         }
     }

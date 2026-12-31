@@ -6,6 +6,7 @@ impl Game<'_> {
         &self,
         host: &LanHost,
         guest: &horizon_client::lan::guest::Guest,
+        full: bool,
     ) {
         if guest.advancements_read_failed
             || !guest.placed
@@ -23,9 +24,8 @@ impl Game<'_> {
         let json = guest
             .advancements
             .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION);
-        if let Err(e) =
-            super::stats::write_player_json_fenced(&path, &json, self.regions.abandoned.as_deref())
-        {
+        let abandoned = self.regions.abandoned.as_deref();
+        if let Err(e) = super::stats::write_advancements_fenced(&path, &json, abandoned, full) {
             log::warn!("{e}");
         }
     }
@@ -46,11 +46,12 @@ impl Game<'_> {
         let Some(uuid) = self.records_uuid(host, guest.uuid) else {
             return;
         };
-        self.save_guest_advancements(host, guest);
+        self.save_guest_advancements(host, guest, true);
         if let Some(play) = host.play.get(&guest.conn) {
             play.stats.write_fenced(
                 &super::stats::player_json(&self.world_root, "stats", uuid),
                 self.regions.abandoned.as_deref(),
+                true,
             );
         }
     }

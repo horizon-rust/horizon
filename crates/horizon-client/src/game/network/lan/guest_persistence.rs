@@ -300,7 +300,7 @@ impl Game<'_> {
     }
     /// `PlayerList.saveAll`: statistics belong to each connected player's
     /// live record, independently of the dirty entries sent to their client.
-    pub(super) fn save_connected_guest_statistics(&self, host: &LanHost) {
+    pub(super) fn save_connected_guest_statistics(&self, host: &LanHost, full: bool) {
         for guest in &host.hub.guests {
             if self.region_abandoned()
                 || !guest.placed
@@ -316,6 +316,7 @@ impl Game<'_> {
                 play.stats.write_fenced(
                     &super::stats::player_json(&self.world_root, "stats", uuid),
                     self.regions.abandoned.as_deref(),
+                    full,
                 );
             }
         }

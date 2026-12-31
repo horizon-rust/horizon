@@ -373,14 +373,16 @@ impl Stats {
     /// `ServerStatsCounter.save`: written whole (`save::write_durable`), so a crash or a full disk
     /// leaves the old file; a failure is logged.
     pub fn write(&self, path: &Path) {
-        self.write_fenced(path, None);
+        self.write_fenced(path, None, true);
     }
     /// [`Self::write`], unless the game that writes is `abandoned` by the time the file would be replaced.
-    pub fn write_fenced(&self, path: &Path, abandoned: Option<&AtomicBool>) {
+    /// Only routine autosaves may leave statistics in the OS write cache.
+    pub fn write_fenced(&self, path: &Path, abandoned: Option<&AtomicBool>, full: bool) {
+        let autosave = (!full).then_some(Autosave::Stats);
         if !self.read_failed
-            && let Err(e) = write_player_json_fenced(path, &self.to_json(), abandoned)
+            && let Err(e) = write_player_json_io(path, &self.to_json(), abandoned, autosave)
         {
-            log::warn!("{e}");
+            log::warn!("{} is not saved: {e}", path.display());
         }
     }
     /// [`Self::write`], reporting why it failed. The old file is left as it was then.
@@ -390,7 +392,7 @@ impl Stats {
                 "statistics could not be loaded this session",
             ));
         }
-        write_player_json_io(path, &self.to_json(), None)
+        write_player_json_io(path, &self.to_json(), None, None)
     }
     /// The counters of a snapshot a mod hands over (`player_set_statistics`), read strictly: a JSON
     /// object with a `stats` object of type objects of whole numbers that fit an `i32`. Anything else is
@@ -412,25 +414,44 @@ impl Stats {
 /// A player's advancements or statistics file written whole (`save::write_durable`): a crash
 /// during the write leaves the old file, and a failure names the file.
 pub fn write_player_json(path: &Path, json: &serde_json::Value) -> Result<(), String> {
-    write_player_json_fenced(path, json, None)
+    write_player_json_io(path, json, None, None)
+        .map_err(|e| format!("{} is not saved: {e}", path.display()))
 }
-/// [`write_player_json`], unless the game that writes is `abandoned` by the time the file would be replaced.
-pub fn write_player_json_fenced(
+/// A routine autosave only replaces the advancement file if its current bytes differ.
+pub fn write_advancements_fenced(
     path: &Path,
     json: &serde_json::Value,
     abandoned: Option<&AtomicBool>,
+    full: bool,
 ) -> Result<(), String> {
-    write_player_json_io(path, json, abandoned)
+    let autosave = (!full).then_some(Autosave::Advancements);
+    write_player_json_io(path, json, abandoned, autosave)
         .map_err(|e| format!("{} is not saved: {e}", path.display()))
+}
+
+enum Autosave {
+    Stats,
+    Advancements,
 }
 
 fn write_player_json_io(
     path: &Path,
     json: &serde_json::Value,
     abandoned: Option<&AtomicBool>,
+    autosave: Option<Autosave>,
 ) -> std::io::Result<()> {
-    let text = serde_json::to_string_pretty(json).map_err(std::io::Error::other)?;
-    horizon_client::save::write_durable_fenced(path, text.as_bytes(), abandoned).map(|_| ())
+    let bytes = serde_json::to_vec_pretty(json).map_err(std::io::Error::other)?;
+    if let Some(Autosave::Stats) = autosave {
+        return horizon_client::save::write_buffered_fenced(path, &bytes, abandoned).map(|_| ());
+    }
+    if let Some(Autosave::Advancements) = autosave
+        && std::fs::symlink_metadata(path)
+            .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|current| current == bytes)
+    {
+        return Ok(());
+    }
+    horizon_client::save::write_durable_fenced(path, &bytes, abandoned).map(|_| ())
 }
 /// Read-only lookups (including offline queries) never move a player's files.
 pub fn read_stats_json(path: &Path) -> Option<serde_json::Value> {
@@ -647,6 +668,30 @@ mod tests {
     }
 
     #[test]
+    fn autosaved_statistics_replace_the_file_whole_and_respect_abandonment() {
+        let world =
+            std::env::temp_dir().join(format!("horizon-stats-autosave-{}", std::process::id()));
+        let path = player_json(&world, "stats", [1, 2, 3, 4]);
+        let mut stats = Stats::default();
+        stats.custom("jump", 4);
+        stats.write_fenced(&path, None, false);
+        let old = std::fs::read(&path).unwrap();
+        stats.custom("jump", 3);
+        stats.write_fenced(&path, Some(&AtomicBool::new(true)), false);
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+
+        let previous = world.join("previous");
+        std::fs::hard_link(&path, &previous).unwrap();
+        stats.write_fenced(&path, None, false);
+        assert_eq!(std::fs::read(previous).unwrap(), old);
+        assert_eq!(Stats::read(&path).get("custom", "minecraft:jump"), 7);
+        let saved = std::fs::read(&path).unwrap();
+        stats.try_write(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        std::fs::remove_dir_all(world).unwrap();
+    }
+
+    #[test]
     fn statistics_stay_unsaved_after_a_transient_read_failure() {
         let world = std::env::temp_dir().join(format!("horizon-stats-io-{}", std::process::id()));
         let path = player_json(&world, "stats", [1, 2, 3, 4]);
@@ -656,7 +701,8 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         let original = br#"{"stats":{"minecraft:custom":{"minecraft:jump":42}}}"#;
         std::fs::write(&path, original).unwrap();
-        guest.write_fenced(&path, None);
+        guest.write_fenced(&path, None, true);
+        guest.write_fenced(&path, None, false);
         let mut local = Stats::default();
         local.load_from(guest);
         local.write(&path);

@@ -408,9 +408,9 @@ mod waiting_owner_save_tests {
         let owner = &game.lan.as_ref().unwrap().hub.guests[0];
         assert!(!owner.placed, "the owner waits");
         assert_eq!(owner.position, left.position.unwrap(), "at their old place");
-        game.save_game_metadata(true).unwrap();
+        game.save_game_metadata(true, true).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), before);
-        game.save_game_metadata(false).unwrap();
+        game.save_game_metadata(false, false).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), before);
 
         // Placed, they are saved again.
@@ -419,7 +419,7 @@ mod waiting_owner_save_tests {
             g.placed = true;
             g.position = [12.5, 70.0, 3.5];
         });
-        game.save_game_metadata(true).unwrap();
+        game.save_game_metadata(true, true).unwrap();
         let now = Level::read(dir.path()).unwrap();
         assert_eq!(now.position, Some([12.5, 70.0, 3.5]));
         assert_eq!(now.xp_level, 31);
@@ -555,15 +555,15 @@ mod connected_statistics_save_exclusion_tests {
             .stats
             .add("used", "minecraft:diamond_sword", 1);
         host.hub.guests.update(0, |guest| guest.placed = false);
-        game.save_connected_guest_statistics(&host);
+        game.save_connected_guest_statistics(&host, true);
         assert!(!path.exists(), "not placed: no statistics file");
         host.hub.guests.update(0, |guest| guest.placed = true);
         host.hub.guests.update(0, |guest| guest.released = true);
-        game.save_connected_guest_statistics(&host);
+        game.save_connected_guest_statistics(&host, true);
         assert!(!path.exists(), "released: no statistics file");
         host.hub.guests.update(0, |guest| guest.released = false);
         let play = host.play.remove(&1).unwrap();
-        game.save_connected_guest_statistics(&host);
+        game.save_connected_guest_statistics(&host, true);
         assert!(!path.exists(), "no play record: no invented statistics");
         host.play.insert(1, play);
         game.lan = Some(host);
@@ -584,7 +584,7 @@ mod connected_statistics_save_exclusion_tests {
         assert!(granted);
         let advancements_path =
             super::super::stats::player_json(&game.world_root, "advancements", [0, 0, 0, 1]);
-        game.save_game_metadata(true).unwrap();
+        game.save_game_metadata(true, true).unwrap();
         assert!(
             path.exists(),
             "integrated save writes the guest's statistics"
@@ -599,7 +599,7 @@ mod connected_statistics_save_exclusion_tests {
         std::fs::remove_file(&advancements_path).unwrap();
         game.options.dedicated = Some(Vec::new());
         game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
-        game.save_game_metadata(true).unwrap();
+        game.save_game_metadata(true, true).unwrap();
         assert!(!path.exists(), "a client save writes no guest statistics");
         assert!(
             !advancements_path.exists(),
@@ -607,7 +607,7 @@ mod connected_statistics_save_exclusion_tests {
         );
         game.options.execution_role = crate::game::execution_role::ExecutionRole::DedicatedServer;
         let host = game.lan.take().unwrap();
-        game.save_game_metadata(true).unwrap();
+        game.save_game_metadata(true, true).unwrap();
         assert!(!path.exists(), "no hub: no substituted record");
         assert_eq!(
             host.play[&1].stats.get("used", "minecraft:diamond_sword"),

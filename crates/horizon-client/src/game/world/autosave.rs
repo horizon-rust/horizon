@@ -154,7 +154,8 @@ impl Game<'_> {
     /// `wait` makes this save synchronous: `level.dat` is written here, and a pending autosave
     /// write of it is waited for. The autosave queues the tag its tick built and lets the
     /// metadata writer put the file in place.
-    pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
+    /// Closing and control saves queue level.dat but still sync every player record.
+    pub(super) fn save_game_metadata(&mut self, wait: bool, full_records: bool) -> Result<()> {
         // A closing or control save also supersedes any deferred announcement.
         self.pending_autosave_notification = false;
         self.save.check_storage()?;
@@ -168,8 +169,8 @@ impl Game<'_> {
         self.save_wandering_trader();
         self.save_portal_arrivals(wait);
         if !self.keep_owner_files {
-            self.save_stats();
-            self.save_advancements();
+            self.save_stats(full_records);
+            self.save_advancements(full_records);
         }
         self.save_scoreboard();
         self.save_bossbars();
@@ -295,7 +296,7 @@ impl Game<'_> {
         if self.options.execution_role.is_logical_server()
             && let Some(host) = self.lan.as_ref()
         {
-            self.save_connected_guest_statistics(host);
+            self.save_connected_guest_statistics(host, full_records);
             for guest in host.hub.guests.iter() {
                 if host
                     .owner
@@ -305,7 +306,7 @@ impl Game<'_> {
                 {
                     continue;
                 }
-                self.save_guest_advancements(host, guest);
+                self.save_guest_advancements(host, guest, full_records);
             }
         }
         self.save_world_state();
@@ -371,7 +372,7 @@ impl Game<'_> {
         };
         // A chunk whose stored entities do not read holds up nobody who landed elsewhere.
         self.arrivals_saved_here(arrivals, region_round.unwrap_or(0));
-        startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
+        startup::quiet_time("save.metadata", || self.save_game_metadata(wait, wait))?;
         let players_finished =
             startup::quiet_time("save.players", || self.finish_player_autosaves(wait))
                 .inspect_err(|_| {
