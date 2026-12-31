@@ -22,6 +22,8 @@ pub trait LootHost: CommandHost {
     fn position_arg(&self, ctx: &Context, name: &str) -> Option<[f64; 3]>;
     /// Command source position.
     fn source_position(&self) -> [f64; 3];
+    /// Whether the named loot table exists in the world's loot registry.
+    fn has_loot_table(&self, table: &str) -> bool;
     /// Rolls an inline or named loot table for `loot.loot` / `loot.fish`.
     fn roll_table_loot(
         &mut self,
@@ -250,6 +252,9 @@ pub fn loot(host: &mut dyn LootHost, id: &str, ctx: &Context) -> R<i32> {
                     host.roll_table_loot(table, Some(&json), origin, held.as_ref(), keep_empty)?;
                 (drops, None)
             } else {
+                if !host.has_loot_table(table) {
+                    return Err(host.error("argument.resource_or_id.failed_to_parse", &[table]));
+                }
                 let held = if fishing {
                     tool_stack(host, ctx)?
                 } else {

@@ -74,6 +74,10 @@ impl LootHost for LootTargets<'_, '_> {
     fn source_position(&self) -> [f64; 3] {
         self.game.source_position()
     }
+    fn has_loot_table(&self, table: &str) -> bool {
+        let game = &*self.game;
+        world_items!(game).has_loot_table(table)
+    }
     fn roll_table_loot(
         &mut self,
         table: &str,

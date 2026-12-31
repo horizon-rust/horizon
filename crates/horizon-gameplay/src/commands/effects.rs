@@ -68,8 +68,9 @@ pub trait EffectsHost: CommandHost {
     ) -> bool;
     /// Removes all effects from the `index`th target; returns true if any were removed.
     fn clear_all_effects(&mut self, index: usize) -> bool;
-    /// Removes `effect` from the `index`th target; returns true if removed.
-    fn clear_effect(&mut self, index: usize, effect: &'static brewing::EffectDef) -> bool;
+    /// Removes every effect in `effects` from the `index`th target, reconciling
+    /// modifiers once after all removals; returns how many effects were removed.
+    fn clear_effects(&mut self, index: usize, effects: &[&'static brewing::EffectDef]) -> i32;
     /// Maximum level of enchantment `id`, or `None` if unknown.
     fn enchantment_max_level(&self, id: &str) -> Option<i32>;
     /// Full display name and whether `id` is a curse.
@@ -202,15 +203,7 @@ pub fn effect_clear(host: &mut dyn EffectsHost, ctx: &Context) -> R<i32> {
     for index in 0..count {
         let removed = match &effects {
             None => i32::from(host.clear_all_effects(index)),
-            Some(effects) => {
-                let mut n = 0;
-                for e in effects {
-                    if host.clear_effect(index, e) {
-                        n += 1;
-                    }
-                }
-                n
-            }
+            Some(effects) => host.clear_effects(index, effects),
         };
         tracker.track(index, removed);
     }

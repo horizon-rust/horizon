@@ -197,33 +197,46 @@ impl EffectsHost for EffectsTargets<'_, '_> {
             _ => false,
         }
     }
-    fn clear_effect(&mut self, index: usize, effect: &'static brewing::EffectDef) -> bool {
+    fn clear_effects(&mut self, index: usize, effects: &[&'static brewing::EffectDef]) -> i32 {
         let t = self.targets[index];
         match t {
-            Target::Player | Target::Guest(_) => self
-                .game
-                .for_player(t, |g| g.remove_player_effects(Some(effect.index)))
-                .unwrap_or(false),
-            Target::Mob(id) => self
-                .game
-                .mobs
-                .iter_mut()
-                .find(|m| m.id == id)
-                .is_some_and(|m| m.retain_effects(|x| x.id != namespaced(effect.id))),
+            Target::Player | Target::Guest(_) => effects
+                .iter()
+                .filter(|e| {
+                    self.game
+                        .for_player(t, |g| g.remove_player_effects(Some(e.index)))
+                        .unwrap_or(false)
+                })
+                .count() as i32,
+            Target::Mob(id) => {
+                let mut removed = 0;
+                for e in effects {
+                    if let Some(m) = self.game.mobs.iter_mut().find(|m| m.id == id)
+                        && m.retain_effects(|x| x.id != namespaced(e.id))
+                    {
+                        removed += 1;
+                    }
+                }
+                removed
+            }
             Target::Stand(id) => {
-                let name = namespaced(effect.id);
-                let removed = self
-                    .game
-                    .armor_stands
-                    .iter_mut()
-                    .find(|a| a.id == id)
-                    .is_some_and(|a| a.retain_effects(|x| x.id != name));
-                if removed {
+                let mut removed = 0;
+                for e in effects {
+                    let name = namespaced(e.id);
+                    if let Some(a) = self.game.armor_stands.iter_mut().find(|a| a.id == id)
+                        && a.retain_effects(|x| x.id != name)
+                    {
+                        removed += 1;
+                    }
+                }
+                // `LivingEntity.onEffectsRemoved`: reconcile modifiers once after all
+                // requested effects are removed so intermediate states cannot clamp health.
+                if removed != 0 {
                     self.game.sync_stand_effect_modifiers(id, None);
                 }
                 removed
             }
-            _ => false,
+            _ => 0,
         }
     }
     fn enchantment_max_level(&self, id: &str) -> Option<i32> {
