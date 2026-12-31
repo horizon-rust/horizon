@@ -324,6 +324,14 @@ impl Mods {
         self.installed = entries;
     }
 
+    pub(super) fn switch_java(&mut self, home: &Path, e: &installed::Entry, on: bool) {
+        let result = java_instance::set_on(home, e, on);
+        if result.is_ok() && !e.pinned_deps.is_empty() {
+            self.request_update_check();
+        }
+        self.message = result.transpose();
+    }
+
     pub(super) fn request_update_check(&mut self) {
         self.updates.clear();
         self.update_check += 1;
@@ -627,9 +635,6 @@ impl Mods {
     }
 
     fn reset_browse_context(&mut self) {
-        if matches!(&self.message, Some(Ok(line)) if self.report.as_ref() != Some(line)) {
-            self.message = None;
-        }
         self.everything = false;
         self.browse.filters = Default::default();
         self.reset_search();

@@ -440,20 +440,6 @@ impl Launcher {
         });
     }
 
-    pub(crate) fn switch_java_mod(
-        &mut self,
-        home: &Path,
-        entry: &installed::Entry,
-        on: bool,
-    ) -> Result<Option<String>, String> {
-        let warning = java_instance::set_on(home, entry, on)?;
-        // Renaming the jar changes its pins without changing the installed list.
-        if !entry.pinned_deps.is_empty() {
-            self.mods.request_update_check();
-        }
-        Ok(warning)
-    }
-
     /// Turns a Horizon mod the browser installed on or off, as the game's Options > Mods does;
     /// in a Java instance, renames its file.
     pub(crate) fn mods_switch(&mut self, e: &installed::Entry) {
@@ -463,17 +449,16 @@ impl Launcher {
             self.mods.message = Some(Err(tr("Wait for the current operation to finish.").into()));
             return;
         };
-        let switched = |on| {
-            format!(
-                "{} is {}. The game reads this when it starts.",
-                e.title,
-                if on { "on" } else { "off" }
-            )
-        };
         if self.mods.java.is_some() {
             let on = !java_instance::is_on(&home, e);
-            let result = self.switch_java_mod(&home, e, on);
-            self.mods.message = Some(result.map(|warning| warning.unwrap_or_else(|| switched(on))));
+            self.mods.switch_java(&home, e, on);
+            self.mods.message.get_or_insert_with(|| {
+                Ok(format!(
+                    "{} is {}. The game reads this when it starts.",
+                    e.title,
+                    if on { "on" } else { "off" }
+                ))
+            });
             return;
         }
         let Some(id) = horizon::mod_id(e) else {
@@ -493,7 +478,13 @@ impl Launcher {
         });
         self.mods.message = Some(match revoked.filter(|_| on) {
             Some(reason) => Err(format!("{} was taken down: {reason}", e.title)),
-            None => java::set_enabled(&home, id, on).map(|()| switched(on)),
+            None => java::set_enabled(&home, id, on).map(|()| {
+                format!(
+                    "{} is {}. The game reads this when it starts.",
+                    e.title,
+                    if on { "on" } else { "off" }
+                )
+            }),
         });
         self.recheck_held();
     }

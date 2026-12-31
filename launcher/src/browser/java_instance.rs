@@ -168,7 +168,7 @@ fn plan_with(
             pinned: HashMap::new(),
             resolving: Vec::new(),
         };
-        match planner.add(project.clone(), None, 0, false) {
+        match planner.add(project.clone(), None, 0) {
             Ok(()) => return Ok(planner.steps),
             Err(Planning::Fail(why)) => return Err(why),
             Err(Planning::Pin(id, pin)) => {
@@ -185,7 +185,7 @@ fn plan_with(
 fn held(home: &Path, installed: &Installed, except: &str) -> Pins {
     let mut pins = Pins::new();
     for e in &installed.entries {
-        if e.project == except || e.pinned_deps.is_empty() || !active_jar(home, e) {
+        if e.project == except || e.pinned_deps.is_empty() || !active(home, e) {
             continue;
         }
         for (id, version) in &e.pinned_deps {
@@ -250,7 +250,6 @@ impl Planner<'_> {
         project: Project,
         need: Option<Option<(String, String)>>,
         depth: usize,
-        keep_installed: bool,
     ) -> Result<(), Planning> {
         let dependency = need.is_some();
         let pin = need
@@ -316,25 +315,18 @@ impl Planner<'_> {
         let title = &project.title;
         let pinned = (version.pinned.iter()).map(|(id, v)| (id, Some((v.clone(), title.clone()))));
         let any = version.required.iter().map(|id| (id, None));
-        // An update keeps a disabled jar off. Record its new requirements, but
-        // only fetch missing dependencies, including further down that branch.
-        let keep = self.instance.filter(|(home, list)| {
-            keep_installed
-                || list
-                    .find(project.source, &project.id)
-                    .is_some_and(|e| !is_on(home, e))
+        // A disabled jar stays off. Save its requirements on the step without installing them.
+        let disabled = self.instance.is_some_and(|(home, list)| {
+            list.find(project.source, &project.id)
+                .is_some_and(|e| !is_on(home, e))
         });
-        for (id, pin) in pinned.chain(any) {
-            if keep.is_some_and(|(home, list)| {
-                list.find(project.source, id)
-                    .is_some_and(|e| active_jar(home, e) || !is_on(home, e))
-            }) {
-                continue;
+        if !disabled {
+            for (id, pin) in pinned.chain(any) {
+                let needed = source
+                    .project(id)
+                    .map_err(|e| format!("{title} needs {id}: {e}"))?;
+                self.add(needed, Some(pin), depth + 1)?;
             }
-            let needed = source
-                .project(id)
-                .map_err(|e| format!("{title} needs {id}: {e}"))?;
-            self.add(needed, Some(pin), depth + 1, keep.is_some())?;
         }
         self.resolving.pop();
         if let Some(by) = by {
@@ -400,13 +392,13 @@ pub fn is_on(home: &Path, entry: &Entry) -> bool {
     entry.kind != Kind::Mod || !off(home, entry).is_some_and(|o| o.is_file())
 }
 
-/// Only a jar the loader sees can hold a pin. It still loads if both names exist.
-fn active_jar(home: &Path, entry: &Entry) -> bool {
-    entry.kind == Kind::Mod && entry.path(home).is_some_and(|path| path.is_file())
+/// Only mods switch off. The loader sees an active jar even if both names exist.
+fn active(home: &Path, entry: &Entry) -> bool {
+    entry.kind != Kind::Mod || entry.path(home).is_some_and(|path| path.is_file())
 }
 
 /// Turns the mod `entry` on or off by renaming its file; it stays installed.
-/// A pin mismatch is a warning, not a reason to refuse the switch.
+/// Returns warnings for missing requirements and mismatched pins after enabling.
 pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let installed = Installed::load(home)?;
@@ -423,6 +415,21 @@ pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, St
     if !on {
         return Ok(None);
     }
+    let mut warnings = Vec::new();
+    let mut missing = Vec::new();
+    for id in &entry.required_deps {
+        match installed.find(entry.source, id) {
+            None => missing.push(id.as_str()),
+            Some(e) if is_on(home, e) && !active(home, e) => missing.push(&e.title),
+            _ => {}
+        }
+    }
+    if !missing.is_empty() {
+        warnings.push(trf(
+            "Missing required dependencies: {deps}",
+            &[("deps", &missing.join(", "))],
+        ));
+    }
     // Either end of the pin can be the mod just enabled. The pin stores only a
     // Modrinth version id, so show the installed version's display number.
     for other in &installed.entries {
@@ -433,19 +440,19 @@ pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, St
             let Some(pin) = holder.pinned_deps.get(&dep.project) else {
                 continue;
             };
-            if pin != &dep.version && active_jar(home, other) {
-                return Ok(Some(trf(
+            if pin != &dep.version && active(home, other) {
+                warnings.push(trf(
                     "{mod} needs a different version of {dep}. {version} is installed.",
                     &[
                         ("mod", &holder.title),
                         ("dep", &dep.title),
                         ("version", &dep.number),
                     ],
-                )));
+                ));
             }
         }
     }
-    Ok(None)
+    Ok((!warnings.is_empty()).then(|| warnings.join("\n")))
 }
 
 /// The instance page also switches jars the player installed by hand.
