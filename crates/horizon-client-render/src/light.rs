@@ -344,7 +344,155 @@ mod relight;
 mod scratch;
 
 #[cfg(test)]
-pub(crate) mod tests;
+pub(crate) mod tests {
+    include!("light/tests/mod.rs");
+
+    #[test]
+    #[ignore = "microbenchmark; run with --ignored --nocapture"]
+    fn benchmark_worker_light_results() {
+        use std::{hint::black_box, time::Instant};
+        let mut fixture = Chunk::empty(0, 0);
+        for (si, s) in fixture.sections.iter_mut().enumerate() {
+            let section = Arc::make_mut(s);
+            for i in 0..4096 {
+                section.set(i, ((i + si) % 16) as u32);
+            }
+            for i in 0..64 {
+                section.biomes.set(i, (i % 4) as u32);
+            }
+            section.light = Light::full(&[0x87; 4096]);
+        }
+        let h = HEIGHT as usize;
+        let sky: Vec<_> = (0..W * W * h).map(|i| (i % 16) as u8).collect();
+        let block: Vec<_> = (0..W * W * h).map(|i| ((i / 16) % 16) as u8).collect();
+        let packed: Vec<_> = sky.iter().zip(&block).map(|(s, b)| s << 4 | b).collect();
+        let mut old = fixture.clone();
+        let mut new = fixture.clone();
+        baseline_apply(&mut old, baseline_pack(&fixture, h, &sky, &block));
+        apply_lighting(
+            &mut new,
+            pack_lighting(SECTIONS, h, &packed, true, W, 16 * W + 16),
+        );
+        for (a, b) in old.sections.iter().zip(&new.sections) {
+            for i in 0..4096 {
+                assert_eq!(a.light(i), b.light(i));
+                assert_eq!(a.get(i), b.get(i));
+            }
+            for i in 0..64 {
+                assert_eq!(a.biomes.get(i), b.biomes.get(i));
+            }
+        }
+        for shared in [false, true] {
+            let mut times = [Vec::new(), Vec::new()];
+            for round in 0..11 {
+                for optimized in [round % 2 == 0, round % 2 != 0] {
+                    let mut current = fixture.clone();
+                    let held = shared.then(|| current.clone());
+                    // Warm up and detach for the uniquely-owned scenario.
+                    apply_lighting(
+                        &mut current,
+                        pack_lighting(SECTIONS, h, &packed, true, W, 16 * W + 16),
+                    );
+                    let started = Instant::now();
+                    for _ in 0..500 {
+                        let retained = shared.then(|| current.clone());
+                        if optimized {
+                            apply_lighting(
+                                black_box(&mut current),
+                                pack_lighting(
+                                    SECTIONS,
+                                    h,
+                                    black_box(&packed),
+                                    true,
+                                    W,
+                                    16 * W + 16,
+                                ),
+                            );
+                        } else {
+                            baseline_apply(
+                                black_box(&mut current),
+                                baseline_pack(
+                                    black_box(&fixture),
+                                    h,
+                                    black_box(&sky),
+                                    black_box(&block),
+                                ),
+                            );
+                        }
+                        black_box(retained);
+                        black_box(&current);
+                    }
+                    if round > 0 {
+                        times[usize::from(optimized)]
+                            .push(started.elapsed().as_secs_f64() * 1e6 / 500.0);
+                    }
+                    black_box(held);
+                }
+            }
+            for values in &mut times {
+                values.sort_by(f64::total_cmp);
+            }
+            println!(
+                "pack+apply shared={shared}: baseline {:.3} us optimized {:.3} us speedup {:.2}x",
+                times[0][5],
+                times[1][5],
+                times[0][5] / times[1][5]
+            );
+        }
+        let payload: usize = fixture.sections.iter().map(|s| s.heap_bytes()).sum();
+        println!(
+            "fixture heap payload {payload} bytes; old worker clones it plus 24 section Arcs; old application clones current payload and 98304 returned light bytes. New worker clones zero section payload; new application clones current payload only when shared."
+        );
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn benchmark_light_chunk() {
+        use std::time::Instant;
+        let t = tables();
+        let layout = ColumnLayout::VANILLA;
+        let mut chunks = Vec::new();
+        for cz in -1..=1 {
+            for cx in -1..=1 {
+                let mut c = Chunk::with_layout(cx, cz, layout);
+                for y in layout.min_y()..64 {
+                    for i in 0..256 {
+                        c.set(i & 15, y, i >> 4, STONE);
+                    }
+                }
+                for x in 2..14 {
+                    for z in 2..14 {
+                        c.set(x, 64, z, SLAB);
+                    }
+                }
+                c.set(8, 65, 8, TORCH);
+                c.set(4, 30, 4, TORCH);
+                chunks.push(c);
+            }
+        }
+        let region = [
+            [Some(&chunks[0]), Some(&chunks[1]), Some(&chunks[2])],
+            [Some(&chunks[3]), Some(&chunks[4]), Some(&chunks[5])],
+            [Some(&chunks[6]), Some(&chunks[7]), Some(&chunks[8])],
+        ];
+
+        for _ in 0..5 {
+            let _ = light_chunk(&region, &t, true);
+        }
+
+        let start = Instant::now();
+        let iters = 200;
+        for _ in 0..iters {
+            let _ = std::hint::black_box(light_chunk(std::hint::black_box(&region), &t, true));
+        }
+        let elapsed = start.elapsed();
+        println!(
+            "benchmark_light_chunk: {:?} total, {:.2} µs/chunk",
+            elapsed,
+            elapsed.as_micros() as f64 / iters as f64
+        );
+    }
+}
 
 pub(crate) use chunk_light::light_chunks_with_scratch;
 #[cfg(test)]
