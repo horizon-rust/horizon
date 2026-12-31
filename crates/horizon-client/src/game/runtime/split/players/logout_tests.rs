@@ -1,15 +1,17 @@
 //! A splitscreen player dropped while connected logs out as any other connection does: a mod
-//! hears `client_player_logging_out` for it. Prepared resources only.
+//! hears `client_player_logging_out` for it, on that player's seat. Prepared resources only.
 use super::super::{Guest, Split};
 use crate::game::{
     Audio, Game, Options, Progress, Screen, Settings, execution_role::ExecutionRole,
     load_resources, native_entity_refs::tests::run_fresh_cases,
 };
 use mod_api::{ClientHost, ClientPlayerLoggingOutEvent, Hooks, ModEntry};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-struct Probe(Arc<AtomicUsize>);
+/// The splitscreen seat that was active at each logout heard.
+type Heard = Arc<Mutex<Vec<usize>>>;
+
+struct Probe(Heard);
 
 #[mod_api::__subscriptions]
 impl Hooks for Probe {
@@ -18,7 +20,7 @@ impl Hooks for Probe {
         _: &mut dyn ClientHost,
         _: &mut ClientPlayerLoggingOutEvent,
     ) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.0.lock().unwrap().push(horizon_hooks::seat());
     }
 }
 
@@ -78,8 +80,8 @@ fn guest(seat: usize, name: &str) -> Guest<'static> {
     }
 }
 
-/// A split with a mod counting the logouts it hears, in a fresh process.
-fn with_split(case: &str, test: impl FnOnce(&mut Split<'static>, &AtomicUsize)) {
+/// A split with a mod noting the logouts it hears, in a fresh process.
+fn with_split(case: &str, test: impl FnOnce(&mut Split<'static>, &dyn Fn() -> Vec<usize>)) {
     if run_fresh_cases(
         &format!("game::split::players::logout_tests::{case}"),
         "HORIZON_SPLIT_LOGOUT_CASE",
@@ -87,13 +89,15 @@ fn with_split(case: &str, test: impl FnOnce(&mut Split<'static>, &AtomicUsize)) 
     ) {
         return;
     }
-    let heard = Arc::new(AtomicUsize::new(0));
+    let heard = Heard::default();
     let mods = vec![ModEntry::new(
         "split-logout",
         Box::new(Probe(heard.clone())),
     )];
     mod_platform::testing::with_mods(mods.into(), || {
-        test(&mut Split::new(connected("P1")), &heard);
+        test(&mut Split::new(connected("P1")), &|| {
+            heard.lock().unwrap().clone()
+        });
     });
 }
 
@@ -105,10 +109,11 @@ fn a_connected_guest_logs_out_when_p1_leaves() {
         |split, heard| {
             split.guests.push(guest(2, "P2"));
             split.host.leave_server(None).unwrap();
-            assert_eq!(heard.load(Ordering::Relaxed), 1, "P1's own logout");
+            assert_eq!(heard(), [0], "P1's own logout, on its seat");
             assert!(split.drop_out());
             assert!(split.guests.is_empty());
-            assert_eq!(heard.load(Ordering::Relaxed), 2, "the player P1 took along");
+            assert_eq!(heard(), [0, 1], "the player P1 took along, on its seat");
+            assert_eq!(horizon_hooks::seat(), 0, "P1's seat again");
         },
     );
 }
@@ -125,7 +130,8 @@ fn a_connected_guest_logs_out_when_its_game_fails() {
             split.guests.push(failed);
             assert!(split.drop_out());
             assert!(split.guests.is_empty());
-            assert_eq!(heard.load(Ordering::Relaxed), 1, "a failed player's game");
+            assert_eq!(heard(), [1], "a failed player's game, on its seat");
+            assert_eq!(horizon_hooks::seat(), 0, "P1's seat again");
         },
     );
 }

@@ -1,13 +1,14 @@
 //! A splitscreen player joining or leaving keeps the thread's parts and cauldron table, which
 //! every player's game on it reads. Prepared resources only.
 use crate::game::{
-    Audio, Game, Options, Progress, Screen, Settings, cauldron_interactions,
-    execution_role::ExecutionRole, load_resources, native_entity_refs::tests::run_fresh_cases,
+    Audio, Game, Options, Progress, Screen, Settings, execution_role::ExecutionRole,
+    load_resources, native_entity_refs::tests::run_fresh_cases,
 };
-use horizon_client::items::ItemStack;
+use horizon_client::{cauldron::Outcome, chunk::Chunk, items::ItemStack};
 use mod_api::{
-    Hooks, IsCombineRepairableEvent, ItemPart, LoopContext, ModEntry, Registrar,
-    RegistrationContext,
+    CauldronDecision, CauldronFire, CauldronPlan, CauldronUse, Hooks, Host, Interaction,
+    IsCombineRepairableEvent, ItemPart, LoopContext, ModEntry, RegisterCauldronInteractionEvent,
+    Registrar, RegistrationContext, ServerHost,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +24,18 @@ impl ItemPart for Part {
     }
 }
 
+/// What a stick does in a cauldron: a client asks only whether a mod has an answer there.
+struct Stir;
+
+impl Interaction for Stir {
+    fn decide(&self, _: &dyn Host, _: &CauldronUse) -> CauldronDecision {
+        CauldronDecision::Consume
+    }
+    fn fire(&self, _: &mut dyn ServerHost, _: &CauldronUse, _: &CauldronPlan) -> CauldronFire {
+        CauldronFire::Applied
+    }
+}
+
 struct Mod(Part);
 
 #[mod_api::__subscriptions]
@@ -30,6 +43,20 @@ impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         // By tag: these are the parts only a world's own table holds.
         r.item_part_tag("minecraft:planks", self.0.clone());
+    }
+    fn register_cauldron_interaction(
+        &self,
+        _: &RegistrationContext,
+        event: &mut RegisterCauldronInteractionEvent<'_>,
+    ) {
+        event
+            .interactions
+            .register(
+                mod_api::__private::block_key("minecraft:cauldron").unwrap(),
+                mod_api::__private::item_key("minecraft:stick").unwrap(),
+                Arc::new(Stir),
+            )
+            .unwrap();
     }
 }
 
@@ -90,8 +117,30 @@ fn asks(game: &Game<'_>, asked: &AtomicUsize) -> usize {
     asked.load(Ordering::Relaxed) - before
 }
 
+/// Where `place_cauldron` puts one.
+const CAULDRON: [i32; 3] = [0, 64, 0];
+
+fn place_cauldron(game: &mut Game<'_>) {
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    let id = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:cauldron")
+        .unwrap();
+    game.world.set(0, 64, 0, id).unwrap();
+}
+
+/// What `game` predicts for a stick used on the cauldron: `Pass` without the mod's answer.
+fn stick_on_cauldron(game: &Game<'_>) -> Outcome {
+    let stick = ItemStack::new("minecraft:stick", 1);
+    game.cauldron_outcome(CAULDRON, Some(&stick))
+}
+
 /// P1 in its world with the part resolved, in a fresh process.
-fn with_first_player(case: &str, test: impl FnOnce(&Game<'static>, &AtomicUsize)) {
+fn with_first_player(case: &str, test: impl FnOnce(&mut Game<'static>, &AtomicUsize)) {
     if run_fresh_cases(
         &format!("game::split::players::shared_parts_tests::{case}"),
         "HORIZON_SPLIT_PARTS_CASE",
@@ -108,10 +157,10 @@ fn with_first_player(case: &str, test: impl FnOnce(&Game<'static>, &AtomicUsize)
     .into();
     mod_platform::testing::with_mods(mods.clone(), || {
         crate::game::api_values::install_parts(&mods).unwrap();
-        let p1 = connected("P1", false);
+        let mut p1 = connected("P1", false);
         p1.resolve_parts().unwrap();
         assert_eq!(asks(&p1, &asked), 1, "P1 alone");
-        test(&p1, &asked);
+        test(&mut p1, &asked);
     });
 }
 
@@ -131,15 +180,17 @@ fn a_leaving_player_keeps_p1s_parts_and_cauldrons() {
     with_first_player(
         "a_leaving_player_keeps_p1s_parts_and_cauldrons",
         |p1, asked| {
+            place_cauldron(p1);
             let mut guest = connected("P2", true);
             guest.resolve_parts().unwrap();
-            let cauldrons = cauldron_interactions::snapshot();
+            assert_eq!(stick_on_cauldron(p1), Outcome::Consume, "with two players");
             guest.leave_server(None).unwrap();
-            assert_eq!(asks(p1, asked), 1, "after a player leaves");
-            assert!(
-                Arc::ptr_eq(&cauldrons, &cauldron_interactions::snapshot()),
-                "the cauldron table was replaced"
+            assert_eq!(
+                stick_on_cauldron(p1),
+                Outcome::Consume,
+                "the mod's cauldron answer, after a player leaves"
             );
+            assert_eq!(asks(p1, asked), 1, "the parts, after a player leaves");
         },
     );
 }
