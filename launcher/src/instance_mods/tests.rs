@@ -948,3 +948,95 @@ fn a_switched_off_native_mod_keeps_its_route_for_when_it_returns(cx: &mut gpui::
         assert!(routes.mods.iter().any(|(id, _)| id == "second"));
     });
 }
+
+#[gpui::test]
+fn a_mod_that_is_off_shows_no_route(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_OFF_ROUTE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_mod_that_is_off_shows_no_route",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.entry.is_some())
+            .cloned()
+            .expect("the tracked mod is listed");
+        assert_eq!(
+            row.route_chip_id(),
+            row.entry.as_ref().map(|e| e.project.as_str())
+        );
+        this.switch_mod(&row);
+        let off = (this.instance_mods.list.iter())
+            .find(|drawn| drawn.file == row.file)
+            .unwrap();
+        assert!(!off.on);
+        assert_eq!(off.route_chip_id(), None);
+    });
+}
+
+#[gpui::test]
+fn a_local_mod_switch_that_fails_says_so_without_moving_the_page(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_LOCAL_SWITCH_FAILED_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_local_mod_switch_that_fails_says_so_without_moving_the_page",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.native.is_some())
+            .cloned()
+            .expect("the untracked mod is listed");
+        let native = row.native.clone().unwrap();
+        let home = this.mods.home();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _lock = horizon_launcher::browser::try_lock_home(&home).unwrap();
+            held.send(()).unwrap();
+            let _ = is_done.recv();
+        });
+        is_held.recv().unwrap();
+        this.switch_native_mod(&native, row.on);
+        drop(done);
+        holder.join().unwrap();
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        assert_eq!(
+            crate::glass_toast::said().as_deref(),
+            Some(tr("Wait for the current operation to finish."))
+        );
+        let drawn = (this.instance_mods.list.iter())
+            .find(|drawn| drawn.file == row.file)
+            .unwrap();
+        assert_eq!(drawn.on, row.on);
+
+        // The switch itself fails too: the folder's list of mods can't be written.
+        let list = this.mods.home().join("horizon-mods.txt");
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        crate::glass_toast::say("something else");
+        this.switch_native_mod(&native, row.on);
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        assert_ne!(
+            crate::glass_toast::said().as_deref(),
+            Some("something else")
+        );
+    });
+}
