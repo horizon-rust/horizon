@@ -385,6 +385,37 @@ mod tests {
     }
 
     #[test]
+    fn a_device_lost_under_a_pending_frame_holds_nobody_up() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            device.on_uncaptured_error(Arc::new(|_| {}));
+            let queue = Queue::new(queue, true);
+            let frame = || Job {
+                head: Vec::new(),
+                encoder: device.create_command_encoder(&Default::default()),
+                surface: None,
+                after: None,
+            };
+            let lost = device.clone();
+            let mut losing = frame();
+            losing.after = Some(Box::new(move || lost.destroy()));
+            assert!(queue.submit_later(losing).is_ok());
+            queue.wait();
+            // The game may start another frame before it sees the loss, and quit with it pending.
+            assert!(queue.submit_frame(frame(), None, Some(&device)).is_ok());
+            drop(queue);
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the window's thread never came back");
+    }
+
+    #[test]
     fn writes_after_a_frame_on_the_thread_land_after_it() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
