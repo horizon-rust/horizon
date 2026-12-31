@@ -59,6 +59,8 @@ pub(super) struct MenuTouch {
     pressed: bool,
     /// What it landed on, once a frame has drawn the pointer there.
     landed: Option<Landing>,
+    /// A drag that ended before a frame had said what it landed on: from where, to where.
+    unplaced: Option<((f32, f32), (f32, f32))>,
     /// The second finger of a two-finger gesture.
     second: Option<Finger>,
     /// When the gesture's first finger landed (`TAP_TIME` runs from here).
@@ -117,6 +119,7 @@ impl MenuTouch {
                 self.primary_moved = false;
                 self.pressed = false;
                 self.landed = None;
+                self.unplaced = None;
                 vec![Intent::Move(at)]
             }
             (Some(_), None) => {
@@ -232,6 +235,9 @@ impl MenuTouch {
                 // A drag whose last move came before a frame had said what it holds.
                 vec![Intent::Press(start), Intent::Move(at), Intent::Release(at)]
             } else {
+                if clean && self.landed.is_none() {
+                    self.unplaced = Some((start, at));
+                }
                 Vec::new()
             };
         }
@@ -259,6 +265,19 @@ impl MenuTouch {
             vec![Intent::RightClick(midpoint(at, other.at))]
         } else {
             Vec::new()
+        }
+    }
+
+    /// The drag that waited for a frame, once one has said that no button is under it.
+    fn placed(&mut self) -> Vec<Intent> {
+        let Some(landed) = self.landed else {
+            return Vec::new();
+        };
+        match self.unplaced.take() {
+            Some((start, at)) if !landed.button => {
+                vec![Intent::Press(start), Intent::Move(at), Intent::Release(at)]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -304,6 +323,16 @@ impl Game<'_> {
         self.touch_intents(event_loop, intents);
     }
 
+    /// A quick drag of the last frame, now that it was drawn (`touch_cursor`).
+    pub(super) fn finish_menu_drag(&mut self, event_loop: &dyn EventLoopCtl) {
+        if !self.pad_in_menu() {
+            self.touch_menu.unplaced = None;
+            return;
+        }
+        let intents = self.touch_menu.placed();
+        self.touch_intents(event_loop, intents);
+    }
+
     /// The menu closed under a finger, or another device took over:
     /// release the held press so nothing stays clicked in play.
     pub(super) fn clear_menu_touch(&mut self, event_loop: &dyn EventLoopCtl) {
@@ -321,7 +350,8 @@ impl Game<'_> {
     ) {
         let touch = &mut self.touch_menu;
         let text = wanted == horizon_client::widgets::Cursor::Ibeam;
-        if touch.primary.is_some() && touch.second.is_none() && !touch.pressed {
+        let waits = touch.primary.is_some() && touch.second.is_none() && !touch.pressed;
+        if waits || touch.unplaced.is_some() {
             touch.landed = Some(Landing {
                 button: on_button,
                 text,
@@ -447,6 +477,27 @@ mod tests {
             touch.on_touch(1, TouchPhase::Ended, at(31.0, 0.0), now),
             vec![Intent::Release(at(31.0, 0.0))]
         );
+    }
+
+    #[test]
+    fn a_drag_quicker_than_a_frame_still_drags_but_presses_no_button() {
+        for button in [false, true] {
+            let mut touch = MenuTouch::default();
+            let now = Instant::now();
+            touch.on_touch(1, TouchPhase::Started, at(0.0, 0.0), now);
+            touch.on_touch(1, TouchPhase::Moved, at(20.0, 0.0), now);
+            let ended = touch.on_touch(1, TouchPhase::Ended, at(30.0, 0.0), now);
+            assert_eq!(ended, Vec::new());
+            assert_eq!(touch.placed(), Vec::new());
+            touch.landed = landing(button);
+            let drag = vec![
+                Intent::Press(at(0.0, 0.0)),
+                Intent::Move(at(30.0, 0.0)),
+                Intent::Release(at(30.0, 0.0)),
+            ];
+            assert_eq!(touch.placed(), if button { Vec::new() } else { drag });
+            assert_eq!(touch.placed(), Vec::new());
+        }
     }
 
     #[test]

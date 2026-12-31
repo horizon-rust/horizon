@@ -8,6 +8,7 @@ use horizon_client::android_gamepad::{self, Devices};
 use horizon_client::gamepad::{GlyphStyle, Pulse, platform};
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 const SOURCE_GAMEPAD: i32 = 0x0000_0401;
 const SOURCE_JOYSTICK: i32 = 0x0100_0010;
@@ -47,6 +48,8 @@ struct Pads {
     devices: Devices,
     /// The one the game was told about.
     current: Option<i32>,
+    /// [`watch`] runs.
+    watched: bool,
 }
 
 /// Lets the game vibrate the controller or the phone.
@@ -146,12 +149,54 @@ unsafe fn take(event: *const Event) -> bool {
         };
         if used && pads.current != Some(id) {
             pads.current = Some(id);
-            let (style, name) = describe(id).unwrap_or((GlyphStyle::Auto, String::new()));
+            let known = describe(id);
+            // One Android has no device for (another app's input) can't be asked after.
+            if known.is_some() && !std::mem::replace(&mut pads.watched, true) {
+                std::thread::spawn(watch);
+            }
+            let (style, name) = known.unwrap_or((GlyphStyle::Auto, String::new()));
             platform::connect(style, &name);
         }
         platform::set_state(pads.devices.state());
         true
     }
+}
+
+/// Lets go of everything once the current controller is gone. The queue has no event for that, and
+/// a stick held at that moment would go on walking.
+fn watch() {
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let current = {
+            let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
+            pads.watched = pads.current.is_some();
+            pads.current
+        };
+        let Some(id) = current else { return };
+        if !gone(id) {
+            continue;
+        }
+        let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
+        if pads.current == Some(id) {
+            pads.current = None;
+            pads.devices.clear();
+            platform::disconnect();
+        }
+    }
+}
+
+/// Whether Android no longer has the controller; `false` when it can't be asked.
+fn gone(id: i32) -> bool {
+    java::activity(|env, _| {
+        let device = env.call_static_method(
+            "android/view/InputDevice",
+            "getDevice",
+            "(I)Landroid/view/InputDevice;",
+            &[id.into()],
+        )?;
+        Ok(device.l()?.is_null())
+    })
+    .unwrap_or(false)
 }
 
 /// What Android's `InputDevice` says of the controller.

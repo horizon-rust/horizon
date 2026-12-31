@@ -176,6 +176,11 @@ impl Game<'_> {
             self.touch_play.controls.cancel(touch.id);
             return;
         }
+        if touch.phase == TouchPhase::Started {
+            // What a hold does is settled as the finger lands, maybe right after another slot
+            // was picked.
+            self.touch_sync_flags();
+        }
         let (started, ended) = match touch.phase {
             TouchPhase::Started => (true, false),
             TouchPhase::Moved => (false, false),
@@ -271,18 +276,21 @@ impl Game<'_> {
     }
 
     /// The direction from the eyes through `point` (0..1 of the surface); none for the middle,
-    /// where the view itself points.
+    /// where the view itself points, unless a finger there is what aims.
     fn touch_direction(&self, point: [f32; 2], size: [u32; 2]) -> Option<[f64; 3]> {
-        if point == [0.5, 0.5] {
+        if point == [0.5, 0.5] && !self.touch_hides_crosshair() {
             return None;
         }
+        let (yaw, pitch) = self
+            .spectated_camera_snapshot()
+            .map_or((self.yaw, self.pitch), |e| (e.y_rot, e.x_rot));
         let view = |pitch: f32| {
-            let v = horizon_world::view_direction::view_vector(pitch, self.yaw);
+            let v = horizon_world::view_direction::view_vector(pitch, yaw);
             [v.x, v.y, v.z]
         };
         let fov = self.fov_degrees(1.0, self.eye_position()?);
         let aspect = f64::from(size[0].max(1)) / f64::from(size[1].max(1));
-        let (forward, up) = (view(self.pitch), view(self.pitch - 90.0));
+        let (forward, up) = (view(pitch), view(pitch - 90.0));
         Some(screen_direction(forward, up, point, aspect, f64::from(fov)))
     }
 

@@ -699,7 +699,8 @@ impl Game<'_> {
         }
         horizon_client::spans::time("recover_device", || self.recover_device())?;
         self.observe_fullscreen();
-        self.sync_ime();
+        self.sync_ime(event_loop);
+        self.finish_menu_drag(event_loop);
         let now = Instant::now();
         let pointer = self
             .profile

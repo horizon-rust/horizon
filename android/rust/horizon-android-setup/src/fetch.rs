@@ -6,8 +6,8 @@ use sha2::Digest;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Files downloaded at a time: a version is thousands of small ones.
@@ -130,7 +130,7 @@ impl Fetcher {
     /// Downloads `files`, several at a time; `progress` gets the fraction of the bytes done.
     pub fn get_all(&self, files: &[Download], progress: &(dyn Fn(f32) + Sync)) -> Result<()> {
         let total: u64 = files.iter().filter_map(|f| f.size).sum::<u64>().max(1);
-        let (next, done, shown) = (AtomicUsize::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        let (next, done, shown) = (AtomicUsize::new(0), AtomicU64::new(0), Mutex::new(0));
         let stop = AtomicBool::new(false);
         let work = || -> Result<()> {
             while !stop.load(Ordering::Relaxed) {
@@ -143,9 +143,11 @@ impl Fetcher {
                 }
                 let size = file.size.unwrap_or(0);
                 let now = done.fetch_add(size, Ordering::Relaxed) + size;
-                // Each half percent once.
+                // Each half percent once, told while locked so that it never goes back.
                 let mark = now * 200 / total;
-                if shown.fetch_max(mark, Ordering::Relaxed) < mark {
+                let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+                if *shown < mark {
+                    *shown = mark;
                     progress(now as f32 / total as f32);
                 }
             }
