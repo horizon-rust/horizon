@@ -45,7 +45,7 @@ use horizon_world::{
 use mod_api::{
     self, BlockSide, Capability, ENTITY_AUTOMATION, EntityRef, ItemResource, ResourceHandler,
 };
-use std::{borrow::Cow, ops::ControlFlow, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 type Pos = (i32, i32, i32);
 
@@ -204,6 +204,10 @@ impl View {
             _ => Slots::Range(0..self.len()),
         }
     }
+    /// Whether every side reaches every slot, in order: the containers with no side rules.
+    fn plain(&self) -> bool {
+        matches!(self.kind, Kind::Generic | Kind::Hopper | Kind::Shulker)
+    }
     /// `Container.getMaxStackSize`: what one slot holds of any item, 1 for a chiseled
     /// bookshelf's books and a jukebox's disc, else vanilla's default.
     fn slot_limit(&self) -> u32 {
@@ -335,7 +339,7 @@ pub(super) struct Containers<'a> {
     behaviours: &'a Behaviours,
     items: &'a Items,
     loop_context: &'a horizon_world::native_load_context::LoopContext,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &'a horizon_world::registry::BlockRegistry,
     /// Brewing recipes, for what a brewing stand accepts (not needed for signals).
     brewing: Option<&'a horizon_client::brewing::Brewing>,
     /// The level's mobs, for the cat half of `ChestBlock.isChestBlockedAt`.
@@ -521,7 +525,43 @@ impl Containers<'_> {
             .filter(|s| s.count > 0)
     }
     fn is_empty(&self, view: &View) -> bool {
-        (0..view.len()).all(|i| self.get(view, i).is_none())
+        if matches!(view.kind, Kind::Composter(_)) {
+            return (0..view.len()).all(|i| self.get(view, i).is_none());
+        }
+        view.parts
+            .iter()
+            .all(|&part| self.part_stacks(part).all(|stack| stack.is_none()))
+    }
+    /// What [`Self::get`] answers for each slot of one block entity of a view, which is looked
+    /// up once and not for every slot. Not for a composter, whose slot is no block entity's.
+    fn part_stacks(&self, (pos, size): (Pos, usize)) -> impl Iterator<Item = Option<&ItemStack>> {
+        let slots = self
+            .world
+            .block_entities
+            .get(&pos)
+            .map_or(&[][..], |entity| entity.slots());
+        (0..size).map(move |i| slots.get(i)?.as_ref().filter(|s| s.count > 0))
+    }
+    /// Whether every slot of one block entity of a view holds a stack `full` accepts, given the
+    /// stack's [`Self::max_stack`]. A run of one item asks for its limit once.
+    fn part_is_full(&self, part: (Pos, usize), full: impl Fn(u32, u32) -> bool) -> bool {
+        let mut last: Option<(&Arc<str>, u32)> = None;
+        self.part_stacks(part).all(|stack| {
+            let Some(stack) = stack else {
+                return false;
+            };
+            let limit = match last {
+                Some((item, limit)) if stack.extra.is_none() && *item == stack.item => limit,
+                _ => {
+                    let limit = self.max_stack(stack);
+                    if stack.extra.is_none() {
+                        last = Some((&stack.item, limit));
+                    }
+                    limit
+                }
+            };
+            full(stack.count, limit)
+        })
     }
     /// `Container.canPlaceItem` (+ `canPlaceItemThroughFace` for furnaces) with slot `slot`
     /// empty: the item rule of the slot, whatever it holds now.
@@ -898,7 +938,7 @@ pub(super) fn container_signal(level: &mut super::GameLevel<'_>, pos: BlockPos) 
 /// block to the comparator.
 pub(super) fn shelf_signal(
     world: &World,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     state: BlockStateId,
     pos: BlockPos,
     direction: Direction,
@@ -949,7 +989,7 @@ impl Game<'_> {
             behaviours: self.res.behaviours(),
             items: self.items(),
             loop_context: &self.loop_context,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             brewing: Some(&self.stations().brewing),
             mobs: &self.mobs,
         }
@@ -2026,6 +2066,9 @@ impl Game<'_> {
         source: &View,
         hopper: &View,
     ) -> bool {
+        if source.plain() && self.inventory_is_empty(source) {
+            return false;
+        }
         let mut prepared = None;
         for slot in source.slots_for_face_iter(Some(Direction::Down)) {
             self.unpack_next_inventory_part(source, slot, &mut prepared);
@@ -2065,34 +2108,24 @@ impl Game<'_> {
     /// The alive container entities (`EntitySelector.CONTAINER_ENTITY_SELECTOR`: chest and
     /// hopper minecarts, chest boats) whose box meets the 1x1x1 box around `at`.
     fn container_entities_at(&self, at: [f64; 3]) -> Vec<u32> {
-        if self.carts.is_empty() && self.boats.is_empty() {
-            return Vec::new();
-        }
-        let meets = |b: horizon_core::geometry::Aabb| {
-            let (lo, hi) = (b.min_position(), b.max_position());
-            lo.x < at[0] + 0.5
-                && hi.x > at[0] - 0.5
-                && lo.y < at[1] + 0.5
-                && hi.y > at[1] - 0.5
-                && lo.z < at[2] + 0.5
-                && hi.z > at[2] - 0.5
-        };
+        let area = Aabb::new(
+            Vec3::new(at[0] - 0.5, at[1] - 0.5, at[2] - 0.5),
+            Vec3::new(at[0] + 0.5, at[1] + 0.5, at[2] + 0.5),
+        );
         let mut found: Vec<u32> = self
-            .carts
-            .iter()
-            .filter(|c| {
+            .carts_meeting(area)
+            .filter(|(_, c, _)| {
                 matches!(
                     c.kind,
                     super::minecarts::CartKind::Chest | super::minecarts::CartKind::Hopper
-                ) && meets(c.bounds())
+                )
             })
-            .map(|c| c.id)
+            .map(|(_, c, _)| c.id)
             .collect();
         found.extend(
-            self.boats
-                .iter()
-                .filter(|b| b.chest && meets(b.bounds()))
-                .map(|b| b.id),
+            self.boats_meeting(area)
+                .filter(|(_, b, _)| b.chest)
+                .map(|(_, b, _)| b.id),
         );
         found
     }
@@ -2522,50 +2555,62 @@ impl Game<'_> {
             self.dispenser_event(1001, key, 0);
             return Ok(());
         }
-        let target = offset(key, facing);
+        let slot_id = Some(slot as u16);
         let remaining = if dropper {
-            let side = facing.opposite();
-            let inserted = self.with_container_at(target, side, |game, into| match into {
-                ContainerTarget::View(into) => {
-                    let one = Self::one_of(&stack);
-                    let inserted = game.add_item(None, into, one, Some(side)).is_none();
-                    if inserted {
-                        game.view_changed(into);
-                    }
-                    ControlFlow::Continue(inserted)
-                }
-                ContainerTarget::Part(part) => {
-                    let at = [target.0, target.1, target.2];
-                    game.dropper_into_part(&part, &stack, at, &view, slot);
-                    ControlFlow::Break(())
-                }
-            });
-            match inserted {
-                Some(ControlFlow::Break(())) => {
-                    self.container_changed(key);
-                    return Ok(());
-                }
-                Some(ControlFlow::Continue(inserted)) => Some(ItemStack {
-                    count: stack.count - u32::from(inserted),
-                    ..stack
-                })
-                .filter(|s| s.count > 0),
-                None => self.dispense_default_in_level(key, facing, stack),
-            }
-        } else if self
-            .lan
-            .as_ref()
-            .is_some_and(|host| host.hub.provenance_on())
-        {
-            self.dispense_item_from(key, facing, stack, Some(slot as u16))?
+            let methods = self.dropper_methods();
+            self.run_dispense_methods(key, facing, stack, slot_id, &methods)?
         } else {
-            self.dispense_item(key, facing, stack)?
+            self.dispense_item_from(key, facing, stack, slot_id)?
         };
         if let Some(entry) = self.slot_mut_at(&view, slot) {
             *entry = remaining;
         }
         self.container_changed(key);
         Ok(())
+    }
+
+    /// `InsertIntoContainerDispenseBehavior.execute`: no destination passes
+    /// through, a destination that refuses the item stops the list silently.
+    pub(super) fn dispenser_insert(
+        &mut self,
+        pos: Pos,
+        facing: Direction,
+        stack: ItemStack,
+        slot: Option<u16>,
+    ) -> super::dispenser::DispenseResult {
+        use super::dispenser::{DispenseResult::*, shrink};
+        let target = offset(pos, facing);
+        let side = facing.opposite();
+        let result = self.with_container_at(target, side, |game, into| match into {
+            ContainerTarget::View(into) => {
+                if game
+                    .add_item(None, into, Self::one_of(&stack), Some(side))
+                    .is_some()
+                {
+                    return Stop(stack.clone());
+                }
+                game.view_changed(into);
+                Success(shrink(stack.clone()))
+            }
+            ContainerTarget::Part(part) => {
+                let (Some(slot), Some(view)) = (slot, game.containers().view(pos, false)) else {
+                    return Stop(stack.clone());
+                };
+                let slot = usize::from(slot);
+                // An earlier action can edit the stack before passing it on.
+                // Reserve from that remainder, including on a refused insert.
+                let Some(entry) = game.slot_mut_at(&view, slot) else {
+                    return Stop(stack.clone());
+                };
+                *entry = Some(stack.clone());
+                let at = [target.0, target.1, target.2];
+                game.dropper_into_part(&part, &stack, at, &view, slot);
+                // The transaction already updated the source. A commit callback
+                // may have changed it again before returning.
+                Success(game.containers().get(&view, slot).cloned())
+            }
+        });
+        result.unwrap_or(Pass(stack))
     }
 }
 
@@ -3140,6 +3185,96 @@ mod brewing_fuel_transfer_tests {
         });
     }
 
+    /// The full and empty checks of a hopper, a chest and a double chest, over stacks that are
+    /// short, full, past their limit, empty, or carry their own limit.
+    #[test]
+    #[ignore = "daily"]
+    fn full_and_empty_checks_follow_every_slots_own_limit() {
+        with_game(|game| {
+            let first = (4, 64, 4);
+            let second = (5, 64, 4);
+            let stack = |item: &str, count| Some(ItemStack::new(item, count));
+            let own_limit = |count| {
+                let mut stack = ItemStack::new("minecraft:stone", count);
+                stack.data_mut().set_other(
+                    "minecraft:max_stack_size",
+                    Some(horizon_core::nbt::Tag::Int(16)),
+                );
+                Some(stack)
+            };
+            // One slot's stack, whether a push finds the slot full, whether a pull does
+            // (`HopperBlockEntity.inventoryFull`: exactly full), and whether it is empty.
+            let cases = [
+                (None, false, false, true),
+                (stack("minecraft:stone", 0), false, false, true),
+                (stack("minecraft:stone", 63), false, false, false),
+                (stack("minecraft:stone", 64), true, true, false),
+                (stack("minecraft:stone", 65), true, false, false),
+                (stack("minecraft:ender_pearl", 15), false, false, false),
+                (stack("minecraft:ender_pearl", 16), true, true, false),
+                (stack("minecraft:diamond_sword", 1), true, true, false),
+                (own_limit(15), false, false, false),
+                (own_limit(16), true, true, false),
+                (own_limit(64), true, false, false),
+            ];
+            let full = || vec![stack("minecraft:stone", 64); 27];
+            for (held, takes_none, exactly_full, empty) in cases {
+                for slot in [0, 13, 26, 27, 53] {
+                    let (mut one, mut two) = (full(), full());
+                    let (mut bare_one, mut bare_two) = (vec![None; 27], vec![None; 27]);
+                    if slot < 27 {
+                        one[slot] = held.clone();
+                        bare_one[slot] = held.clone();
+                    } else {
+                        two[slot - 27] = held.clone();
+                        bare_two[slot - 27] = held.clone();
+                    }
+                    let double = View {
+                        parts: Parts::Two([(first, 27), (second, 27)]),
+                        kind: Kind::Generic,
+                        container: None,
+                    };
+                    let mut put = |one, two| {
+                        let entities = &mut game.world.block_entities;
+                        entities.insert(first, BlockEntity::Chest(one));
+                        entities.insert(second, BlockEntity::Chest(two));
+                    };
+                    put(one, two);
+                    assert_eq!(
+                        game.inventory_is_full(&double, Direction::Up),
+                        takes_none,
+                        "{held:?} in {slot}"
+                    );
+                    assert_eq!(game.hopper_is_stacked(&double), exactly_full, "{held:?}");
+                    let mut put = |one, two| {
+                        let entities = &mut game.world.block_entities;
+                        entities.insert(first, BlockEntity::Chest(one));
+                        entities.insert(second, BlockEntity::Chest(two));
+                    };
+                    put(bare_one, bare_two);
+                    assert_eq!(
+                        game.inventory_is_empty(&double),
+                        empty,
+                        "{held:?} in {slot}"
+                    );
+                    assert_eq!(game.containers().is_empty(&double), empty, "{held:?}");
+                }
+            }
+            // A half that is gone has no full slot, and nothing in it.
+            game.world
+                .block_entities
+                .insert(first, BlockEntity::Chest(full()));
+            game.world.block_entities.remove(&second);
+            let double = View {
+                parts: Parts::Two([(second, 27), (first, 27)]),
+                kind: Kind::Generic,
+                container: None,
+            };
+            assert!(!game.inventory_is_full(&double, Direction::Up));
+            assert!(!game.inventory_is_empty(&double));
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn an_idle_hopper_sleeps_and_wakes_for_what_it_could_take() {
@@ -3406,6 +3541,7 @@ mod item_column_tests {
             section_order: 0,
             no_gravity: false,
             health: 5,
+            destroyed: false,
             fire_ticks: 0,
             id,
             stack: ItemStack::new("minecraft:stone", 1),
@@ -3686,7 +3822,7 @@ mod capacity_tests {
             return;
         }
         let assets = horizon_client::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = horizon_client::blocks::BlockFacts::load(&root, registry).unwrap();
         let overlay = &horizon_world::loot::PackOverlay::NONE;
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
@@ -4584,7 +4720,7 @@ mod tests {
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             let hopper = (2, 65, 2);
             let chest = (2, 64, 2);
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry.clone();
             for (pos, block) in [(hopper, "minecraft:hopper"), (chest, "minecraft:chest")] {
                 game.world
                     .set(pos.0, pos.1, pos.2, registry.default_state(block).unwrap())
@@ -4748,7 +4884,7 @@ mod tests {
             // catcher has only an item entity over it.
             let (above, hopper, below) = ((2, 66, 2), (2, 65, 2), (2, 64, 2));
             let (dropper, catcher) = ((5, 64, 2), (8, 65, 2));
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             for (pos, block) in [
                 (above, "minecraft:chest"),
                 (hopper, "minecraft:hopper"),
@@ -4961,7 +5097,7 @@ mod can_take_tests {
                 behaviours: game.res.behaviours(),
                 items,
                 loop_context: &game.loop_context,
-                registry: game.pack.assets.registry,
+                registry: &game.pack.assets.registry,
                 brewing: None,
                 mobs: &[],
             }
@@ -5300,7 +5436,7 @@ mod stack_size_tests {
                 install_parts(&mods).unwrap();
                 let mut resources = None;
                 let mut game = server_game(&mut resources);
-                let registry = game.pack.assets.registry;
+                let registry = &game.pack.assets.registry;
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let unlit_furnace = registry.default_state("minecraft:furnace").unwrap();
                 let lit_furnace = {

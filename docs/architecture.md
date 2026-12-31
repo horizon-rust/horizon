@@ -81,7 +81,7 @@ paths, using the existing item-cell index and preserving the surviving entity's
 identity and age. `PrimedTnt.teleport` sets a live-only flag: its explosion ignores
 Nether portal resistance and does not destroy those blocks. Fresh TNT and TNT
 recreated from a chunk save use the ordinary calculator; `/data` updates of the
-same live TNT do not clear the flag, as in 26.3.
+same live TNT do not clear the flag, as in 26.4.1.
 Construction/join callback regressions also cover nested spawns and logically
 removed incoming or neighbouring items, before the native removal sweep.
 
@@ -108,6 +108,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-narrator` | Vanilla's narrator (`GameNarrator` over text2speech): platform speech on its own thread and screen-narration state |
 | `horizon-client-perf` | Performance captures, network transfer, overlay, profiler pie chart, and server health recording (`client_perf`, `perf_net`, `perf_overlay`, `profiler_chart`, `server_perf`), re-exported by `horizon-client-lib` at the same paths |
 | `horizon-client-render` | The client's world data, rendering and screens (chunks, meshing, light, streaming, `gfx`, HUD, menus, settings), modules that horizon-client re-exports under the same paths. Nothing in it reaches gameplay |
+| `horizon-client-services` | API text conversion, opening desktop files and URLs, client channel replies and the local chunk cache, re-exported by `horizon-client-lib` |
 | `horizon-splitscreen` | Splitscreen's window layouts and Setup map (`split_layout.rs`, `split_map.rs`), re-exported as `horizon_client::split_layout` and `split_map`. Engine layer for now, like its callers; the rest of splitscreen joins it and the crate becomes platform (spec #14206) |
 | `horizon-world` | Vanilla world data with no gameplay loop: NBT, regions, chunks, `datafix/`, `worldgen/`, `level/` (server-side block behaviour, ticks, redstone), entity physics, items, effects, food, damage |
 | `horizon-chunk-store` | Opaque chunk records over a `Vfs` (sector store); serialization and compression happen above it |

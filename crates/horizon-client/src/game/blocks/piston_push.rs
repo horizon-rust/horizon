@@ -374,7 +374,7 @@ impl Game<'_> {
         {
             let (world, registry, facts, collision) = (
                 &self.world,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 self.res.facts(),
                 self.collision,
             );
@@ -1340,6 +1340,9 @@ impl Game<'_> {
                 let from = self.tnts[i].position;
                 self.tnt_piston_block_effects(i, from);
             }
+            if let MoveWho::Entity(EntityHandle::Falling(i)) = target {
+                self.finish_falling_piston_move(i, before.min_position().y);
+            }
             if let MoveWho::Entity(EntityHandle::Projectile(i)) = target {
                 let at = self.creatures.projectiles[i].position;
                 self.projectile_piston_block_effects(i, at);
@@ -1435,10 +1438,10 @@ impl Game<'_> {
             self.restitute_piston(target, limited, resolved);
         }
         if let Some((i, from)) = tnt_from {
-            self.finish_tnt_piston_move(i, from, resolved);
+            self.finish_tnt_piston_move(i, from);
         }
         if let MoveWho::Entity(EntityHandle::Falling(i)) = target {
-            self.finish_falling_piston_move(i, resolved);
+            self.finish_falling_piston_move(i, before.min_position().y);
         }
         if let Some((i, from)) = projectile_from {
             self.projectile_piston_block_effects(i, from);
@@ -1476,7 +1479,7 @@ impl Game<'_> {
             let world = self.mob_world_base(&[]);
             let mut level = horizon_client::health::DamageLevel::lent(
                 &self.world,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 &mut lent,
                 Some(world_items!(self)),
                 Some(&self.pack.block_registries),

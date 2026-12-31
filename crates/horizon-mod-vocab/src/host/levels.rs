@@ -23,6 +23,23 @@ pub trait LevelsHost {
 #[horizon_mod_api_macros::host_area]
 pub trait LevelsBackend {
     /// Side: server.
+    /// Preview a moving structure's mass, local center and inertia from its
+    /// selected cells in one read of an active or parked level. Loads no
+    /// chunks, reserves nothing and leaves the world unchanged. This does
+    /// not check whether the blocks can later be assembled.
+    ///
+    /// Select at most 4,096 non-air cells in at most 64 chunks. Each axis
+    /// spans at most 127 blocks from the minimum corner. Only the selected
+    /// cells count. Each is a uniform unit cube with the supplied mass of
+    /// its block type, including a fluid block if selected. Properties,
+    /// waterlogging and inventory contents add no separate mass.
+    #[access(WorldOnly)]
+    fn level_carrier_mass(
+        &self,
+        level: LevelRef,
+        selection: &CarrierSelection,
+    ) -> Result<CarrierMass, CarrierMassError>;
+    /// Side: server.
     /// Whether a resident entity or player intersects the box from `origin` (inclusive)
     /// to `origin + size` (exclusive) in this level, in place or parked. Includes spectators.
     /// Call from `server_tick` or a global `scheduled_task`. Loads nothing. An incomplete view
@@ -41,6 +58,19 @@ pub trait LevelsBackend {
     /// chunks, and calls no mod predicates. False on clients or for a stale/unavailable level.
     #[access(WorldOnly)]
     fn level_has_water_ticket(&self, level: LevelRef, pos: [i32; 3]) -> bool;
+    /// Side: server.
+    /// Where this End gateway points before travel starts. Use the entrance from
+    /// `player_teleport_end_gateway` to check the target before deciding to cancel.
+    /// Reads only the loaded entrance, even for an exit in another chunk. Does
+    /// not load chunks, start a search, place tickets or start a cooldown.
+    /// A gateway without a saved exit outside the End returns [`PortalError::NoExit`].
+    /// Use [`LevelRef::portal_destination`] for the landing once the exit is loaded.
+    #[access(WorldOnly)]
+    fn level_end_gateway_target(
+        &self,
+        level: LevelRef,
+        gateway: [i32; 3],
+    ) -> Result<EndGatewayTarget, PortalError>;
     /// Side: server.
     /// Where a non-player entity of box `size` (`[width, height]`), centred in the portal
     /// block at `portal_pos`, arrives. Reads loaded state only (in place or parked) without
@@ -527,6 +557,15 @@ pub trait LevelsBackend {
     /// world, never the player's, and never loads a column.
     #[access(WorldOnly)]
     fn level_block_state(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockState>;
+    /// Side: both.
+    /// Whether bone meal would work on the block at `pos` now
+    /// (`BonemealableBlock.isValidBonemealTarget`): young wheat yes, ripe wheat and stone no.
+    /// Asks the mods' `is_valid_bonemeal_target` hook too, and changes nothing. As in vanilla, a
+    /// client says no for a sapling, an azalea and a mushroom, which only a server can judge.
+    /// None for a position that isn't loaded, a stale, parked or viewed level, and in a listener
+    /// for a block change that a later one has already replaced.
+    #[access(WorldOnly)]
+    fn level_is_valid_bonemeal_target(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
     /// Preview a held tool's transformation without changing the block or stack. The existing
     /// block-tool hook fires with `simulated` true; listeners must not mutate the level in a
@@ -669,14 +708,15 @@ pub trait LevelsBackend {
     /// `block_state`.
     #[access(WorldOnly)]
     fn level_fluid_flow(&self, level: LevelRef, pos: [i32; 3]) -> Option<Vec3>;
-    /// Side: server.
+    /// Side: both.
     /// The supplied state's block-local outline, collision or visual boxes at `pos`,
     /// with an empty context (`BlockState.getShape` / `getCollisionShape` / `getVisualShape`).
     /// The state need not be the block stored there; level-dependent shapes
     /// still read the real level. Pass `block_state(host, pos)` to query the
     /// state at that position. Interaction, occlusion and support shapes
-    /// are not exposed. Returns None on a client, for an unknown state, a stale
-    /// handle or a closed level. Collision errors return no boxes.
+    /// are not exposed. On a client it reads the level it shows or a viewed level,
+    /// with the client's own copy of the blocks. Returns None for an unknown state,
+    /// a stale handle or a closed level. Collision errors return no boxes.
     #[access(WorldOnly)]
     fn level_block_shape(
         &self,
@@ -2248,6 +2288,11 @@ pub trait LevelsBackendMut {
     /// that isn't ticking waits for it. True means queued, not handled. False for a block
     /// key no block has, a position outside the level's build height, a parked level, a stale
     /// handle or a client.
+    ///
+    /// Receive the event in `BlockPart::block_event` or, if the block passes
+    /// it on, in `BlockEntityPart::block_entity_event`. The server receives
+    /// both integers in full. Return `Some(true)` there to send the low byte of
+    /// each to the same hooks on nearby clients.
     #[access(WorldOnly)]
     fn level_block_event(
         &mut self,

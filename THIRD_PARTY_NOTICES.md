@@ -146,6 +146,8 @@ bound it cannot wrap past.
 The SPIR-V backend preserves unordered float inequality and switch fall-through past shared case
 labels. GLSL image atomics carry the previous texel value through the IR so writers can use the
 atomic result.
+The SPIR-V writer keeps explicit layouts on buffer types and their members, leaving offsets
+and strides off aggregates used only inside the shader.
 
 ## pp-rs
 
@@ -374,7 +376,7 @@ formulas of `pack_projection` and `shadow_ortho`) adapt the float arithmetic of
 `Matrix4f.rotation(Quaternionfc)`, `invertOrthonormal`, `invertGenericNonThis`, `invertAffine`,
 `setPerspective` and `setOrtho` from
 [JOML](https://github.com/JOML-CI/JOML/tree/faf9eef2511242122beb6055fe3da92daed214c5) 1.10.9, the
-library vanilla 26.3 uses, so that shader packs get the same matrices to the last bit. Changes:
+library vanilla 26.4.1 uses, so that shader packs get the same matrices to the last bit. Changes:
 ported to Rust; the pack_uniforms.rs functions drop JOML's property flags, and
 `pack_projection` works the formula in doubles. The copyright line and license notice also head
 both files.
