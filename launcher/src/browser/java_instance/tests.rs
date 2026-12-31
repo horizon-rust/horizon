@@ -332,6 +332,14 @@ fn a_disabled_mod_releases_the_update_and_its_held_label() {
     assert_eq!(offer().held_label(), None);
     assert_eq!(offer().number, "0.8.15");
 
+    set_on(home, &sodium, false).unwrap();
+    assert_eq!(
+        set_on(home, &iris, true).unwrap().as_deref(),
+        Some("Iris needs Sodium, which is off or missing.")
+    );
+    set_on(home, &iris, false).unwrap();
+    set_on(home, &sodium, true).unwrap();
+
     // Neither name, then both: only a loadable jar holds the pin.
     let jar = home.join(&iris.file);
     let disabled = home.join(format!("{}.disabled", iris.file));
@@ -362,8 +370,11 @@ fn a_disabled_mod_skips_its_dependencies_until_enabled_again() {
     let list = Installed::load(home).unwrap();
     let iris = list.lookup("Iris").unwrap();
     let warning = set_on(home, iris, true).unwrap().unwrap();
-    assert!(warning.contains("Missing required dependencies: lib"));
-    assert!(warning.contains("Iris needs a different version of Sodium. 0.8.15 is installed."));
+    assert_eq!(
+        warning,
+        "The launcher didn't install all the mods Iris needs. Check your mods folder.\n\
+         Iris needs a different version of Sodium. 0.8.15 is installed."
+    );
     let offer = offer_for(&fake, &t, home, &newer).unwrap().unwrap();
     assert_eq!(offer.label(), "Update to 0.8.14");
     install(&fake, &t, &sodium, home, NONE).unwrap();

@@ -398,7 +398,7 @@ fn active(home: &Path, entry: &Entry) -> bool {
 }
 
 /// Turns the mod `entry` on or off by renaming its file; it stays installed.
-/// Returns warnings for missing requirements and mismatched pins after enabling.
+/// Returns warnings for inactive or untracked requirements and mismatched pins after enabling.
 pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let installed = Installed::load(home)?;
@@ -416,18 +416,21 @@ pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, St
         return Ok(None);
     }
     let mut warnings = Vec::new();
-    let mut missing = Vec::new();
+    let mut untracked = false;
     for id in &entry.required_deps {
         match installed.find(entry.source, id) {
-            None => missing.push(id.as_str()),
-            Some(e) if is_on(home, e) && !active(home, e) => missing.push(&e.title),
+            None => untracked = true,
+            Some(e) if !active(home, e) => warnings.push(trf(
+                "{mod} needs {dep}, which is off or missing.",
+                &[("mod", &entry.title), ("dep", &e.title)],
+            )),
             _ => {}
         }
     }
-    if !missing.is_empty() {
+    if untracked {
         warnings.push(trf(
-            "Missing required dependencies: {deps}",
-            &[("deps", &missing.join(", "))],
+            "The launcher didn't install all the mods {mod} needs. Check your mods folder.",
+            &[("mod", &entry.title)],
         ));
     }
     // Either end of the pin can be the mod just enabled. The pin stores only a
