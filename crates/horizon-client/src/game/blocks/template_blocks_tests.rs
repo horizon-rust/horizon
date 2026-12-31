@@ -36,8 +36,10 @@ fn with_templates(templates: &[&str], test: impl FnOnce(&mut Game<'_>)) {
     let scratch = tempfile::tempdir().unwrap();
     let module = scratch.path().join("module");
     let blocks = module.join("data/bench/horizon/block");
+    let menus = module.join("data/bench/horizon/menu");
     let tags = module.join("data/minecraft/tags/block");
     std::fs::create_dir_all(&blocks).unwrap();
+    std::fs::create_dir_all(&menus).unwrap();
     std::fs::create_dir_all(&tags).unwrap();
     std::fs::write(
         module.join("horizon-mod.toml"),
@@ -50,7 +52,13 @@ fn with_templates(templates: &[&str], test: impl FnOnce(&mut Game<'_>)) {
             format!(r#"{{"template": "minecraft:{name}"}}"#),
         )
         .unwrap();
+        std::fs::write(
+            blocks.join(format!("own_{name}.json")),
+            format!(r#"{{"template": "minecraft:{name}", "menu": "bench:own"}}"#),
+        )
+        .unwrap();
     }
+    std::fs::write(menus.join("own.json"), r#"{"slots": 27}"#).unwrap();
     // `BaseRailBlock.isRail` asks the tag, which a mod's rail joins as in vanilla.
     let rails: Vec<_> = templates
         .iter()
@@ -139,6 +147,29 @@ fn property(game: &Game<'_>, name: &str) -> String {
     game.pack.assets.registry.state(state).unwrap().properties[name].clone()
 }
 
+/// A block that declares a menu opens it, not its template's, and takes nothing as its template.
+fn opens_its_own_menu(game: &mut Game<'_>, name: &str) {
+    place(game, &format!("bench:own_{name}"));
+    let state = game.world.block(AT[0], AT[1], AT[2]);
+    let menu = ModContainer {
+        slots: 27,
+        menu: Some("minecraft:generic_9x3".to_owned()),
+        ..Default::default()
+    };
+    game.world
+        .block_entities
+        .set_mod_containers([(state.0, Arc::new(menu))].into_iter().collect());
+    assert!(game.block_opens_menu_at(AT), "{name}");
+    assert!(click(game, None), "{name}");
+    assert_eq!(game.container, Some(KEY), "{name}");
+    assert!(game.station.is_none(), "{name}");
+    assert_eq!(game.world.block(AT[0], AT[1], AT[2]), state, "{name}");
+    game.close_container();
+    game.world
+        .block_entities
+        .set_mod_containers(Default::default());
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_content_block_opens_its_templates_menu() {
@@ -204,20 +235,7 @@ fn a_content_block_opens_its_templates_menu() {
         game.tick_craft_table();
         assert_eq!(game.craft_table, None, "a replaced table closes");
 
-        // A menu the block declares itself wins over its template's.
-        place(game, "bench:loom");
-        let state = game.world.block(AT[0], AT[1], AT[2]);
-        let menu = ModContainer {
-            slots: 27,
-            menu: Some("minecraft:generic_9x3".to_owned()),
-            ..Default::default()
-        };
-        game.world
-            .block_entities
-            .set_mod_containers([(state.0, Arc::new(menu))].into_iter().collect());
-        assert!(click(game, None));
-        assert_eq!(game.container, Some(KEY));
-        assert!(game.station.is_none());
+        opens_its_own_menu(game, "loom");
     });
 }
 
@@ -319,6 +337,16 @@ fn a_content_block_takes_what_its_template_takes() {
                 }
             }
         }
+        for name in names {
+            // These two open the storage they inherit, whatever menu they declare.
+            if !matches!(name, "chiseled_bookshelf" | "crafter") {
+                opens_its_own_menu(game, name);
+            }
+        }
+        place(game, "bench:own_chiseled_bookshelf");
+        let empty = game.world.block(AT[0], AT[1], AT[2]);
+        click(game, Some("minecraft:book"));
+        assert_eq!(game.world.block(AT[0], AT[1], AT[2]), empty);
     });
 }
 

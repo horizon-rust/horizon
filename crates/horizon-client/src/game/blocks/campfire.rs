@@ -15,7 +15,7 @@ const KIND: &str = "minecraft:campfire_cooking";
 
 pub(super) fn is_campfire(name: &str) -> bool {
     matches!(
-        horizon_client::block_entity_types::factory_block(name),
+        horizon_client::block_entity_types::factory_acts_as(name),
         "minecraft:campfire" | "minecraft:soul_campfire"
     )
 }

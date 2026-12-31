@@ -455,7 +455,7 @@ impl Game<'_> {
         }
         let hive = |state: BlockStateId| {
             matches!(
-                horizon_client::block_entity_types::factory_block(&facts.get(state).name),
+                horizon_client::block_entity_types::factory_acts_as(&facts.get(state).name),
                 "minecraft:beehive" | "minecraft:bee_nest"
             )
         };

@@ -51,7 +51,7 @@ impl Game<'_> {
     pub(super) fn composter_level(&self, pos: [i32; 3]) -> Option<i32> {
         let state = self.world.block(pos[0], pos[1], pos[2]);
         let s = self.pack.assets.registry.state(state)?;
-        if !is_composter(self.pack.assets.registry.template(&s.name)) {
+        if !is_composter(horizon_client::block_entity_types::acts_as(&s.name, self.pack.assets.registry.template(&s.name))) {
             return None;
         }
         s.properties.get("level")?.parse().ok()

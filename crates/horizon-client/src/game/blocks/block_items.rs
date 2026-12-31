@@ -246,7 +246,7 @@ impl Game<'_> {
                 .state(state)
                 .filter(|s| {
                     matches!(
-                        horizon_client::block_entity_types::factory_block(&s.name),
+                        horizon_client::block_entity_types::factory_acts_as(&s.name),
                         "minecraft:beehive" | "minecraft:bee_nest"
                     )
                 })

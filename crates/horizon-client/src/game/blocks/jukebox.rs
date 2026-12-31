@@ -408,7 +408,7 @@ impl Game<'_> {
     /// A jukebox, or a content block templated on it.
     fn is_jukebox(&self, state: horizon_world::registry::BlockStateId) -> bool {
         let name = &self.res.facts().get(state).name;
-        horizon_client::block_entity_types::factory_block(name) == "minecraft:jukebox"
+        horizon_client::block_entity_types::factory_acts_as(name) == "minecraft:jukebox"
     }
     /// Start a local record and send its registry name to guests.
     fn start_song(&mut self, pos: [i32; 3], song: &str) {

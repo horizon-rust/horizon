@@ -2069,7 +2069,7 @@ impl Game<'_> {
 }
 /// A lectern, or a content block templated on it.
 pub(super) fn is_lectern(name: &str) -> bool {
-    horizon_client::block_entity_types::factory_block(name) == "minecraft:lectern"
+    horizon_client::block_entity_types::factory_acts_as(name) == "minecraft:lectern"
 }
 /// `LecternBlock.getAnalogOutputSignal` and
 /// `LecternBlockEntity.getRedstoneSignal`: the state's `has_book` gates the
