@@ -161,9 +161,75 @@ impl Pacer {
     }
 }
 
+/// Whether a frame handed to the submit thread is waited for before the next one reads its
+/// input. While the GPU is the limit the thread saves nothing, and going on without that wait
+/// keeps one more frame queued: its input is older by a whole GPU frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EarlyWait {
+    on: bool,
+    /// Frames in a row that spoke against `on`.
+    against: u8,
+}
+
+impl EarlyWait {
+    /// Frames in a row it takes to change: one slow frame says nothing about the limit.
+    const FRAMES: u8 = 8;
+
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Takes in a frame that had `room` (its wait for the GPU and how long it was held back),
+    /// and the time the submit thread took for one, `submit`. Returns whether it changed.
+    ///
+    /// The early wait puts `submit` back into each frame, so it starts only where the room
+    /// covers that, and ends where the GPU no longer makes a frame wait.
+    pub fn frame(&mut self, room: Duration, submit: Duration) -> bool {
+        let needed = if self.on { Duration::ZERO } else { submit };
+        let gpu_limits = room > needed + Duration::from_secs_f32(NO_WAIT);
+        if gpu_limits == self.on {
+            self.against = 0;
+            return false;
+        }
+        self.against += 1;
+        if self.against < Self::FRAMES {
+            return false;
+        }
+        *self = Self {
+            on: gpu_limits,
+            against: 0,
+        };
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_are_waited_for_early_only_while_the_gpu_is_the_limit() {
+        let us = Duration::from_micros;
+        let submit = us(200);
+        let mut early = EarlyWait::default();
+        let mut feed = |room, frames| {
+            for _ in 0..frames {
+                early.frame(us(room), submit);
+            }
+            early.on()
+        };
+        // Less room than the submission takes: waiting for it would cost frame rate.
+        assert!(!feed(150, 100));
+        // One slow GPU frame changes nothing, a GPU-bound view does.
+        assert!(!feed(2000, 1));
+        assert!(!feed(0, 1));
+        assert!(feed(1200, 20));
+        // The submission is part of the frame now, so there is less room; it stays.
+        assert!(feed(150, 100));
+        assert!(feed(0, 1));
+        assert!(feed(150, 1));
+        assert!(!feed(0, 20));
+    }
 
     /// A GPU that takes `gpu` seconds a frame and a CPU that takes `cpu`, with one frame
     /// queued at most. Returns the mean frame time and the mean age of the input when its

@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Whether frames go to the submit thread, unless `HORIZON_SUBMIT_THREAD` says (`0` off, `1` on):
-/// on Linux, where it was measured faster (+32% FPS in a CPU-bound view on Vulkan, #5779). On
-/// macOS's Metal it stalled: offscreen at render distance 12, a tenth to a half of the frame rate
-/// with 20-180 ms p99 frames, against the same binary without it. Windows is not measured yet.
+/// on Linux and on Windows's Vulkan, where it was measured faster (+32% FPS in a CPU-bound view on
+/// Linux, #5779; +50% in a window on Windows, #32451). On macOS's Metal it stalled: offscreen at
+/// render distance 12, a tenth to a half of the frame rate with 20-180 ms p99 frames, against the
+/// same binary without it. Windows's Direct3D 12 is not measured yet.
 pub fn wanted() -> bool {
     wanted_for(wgpu::Backend::Vulkan)
 }
@@ -33,7 +34,8 @@ fn wanted_for_setting(backend: wgpu::Backend, setting: Option<&str>) -> bool {
     match setting {
         Some("0") => false,
         Some("1") => true,
-        _ => cfg!(target_os = "linux") && backend != wgpu::Backend::Gl,
+        _ if cfg!(target_os = "linux") => backend != wgpu::Backend::Gl,
+        _ => cfg!(windows) && backend == wgpu::Backend::Vulkan,
     }
 }
 
@@ -78,6 +80,8 @@ pub struct Queue {
     /// Nanoseconds the window's thread waited for the submit thread since the last
     /// [`take_waited`](Self::take_waited): the GPU or the display holding a frame back, not work.
     waited: AtomicU64,
+    /// Nanoseconds the submit thread took for its last frame.
+    worked: Arc<AtomicU64>,
     /// The submit thread gave a frame up (#13624) since the last [`take_lost`](Self::take_lost).
     lost: Arc<AtomicBool>,
     /// The section copies sent ahead of a frame did not land (#13624): see
@@ -100,6 +104,7 @@ impl Queue {
             pending: AtomicBool::new(false),
             landing: Mutex::new(None),
             waited: AtomicU64::new(0),
+            worked: Arc::default(),
             lost: Arc::new(AtomicBool::new(false)),
             copies_lost: Arc::new(AtomicBool::new(false)),
         };
@@ -111,10 +116,12 @@ impl Queue {
         let queue = this.queue.clone();
         let lost_frame = Arc::clone(&this.lost);
         let lost_copies = Arc::clone(&this.copies_lost);
+        let worked = Arc::clone(&this.worked);
         let spawned = std::thread::Builder::new()
             .name("Render submit".into())
             .spawn(move || {
                 for Sent { job, first, device } in job_rx {
+                    let started = Instant::now();
                     let device = device.as_ref();
                     // What goes ahead of the frame is submitted on its own, so the frame running
                     // out of video memory does not take it along. Skip the error scope when no
@@ -150,6 +157,8 @@ impl Queue {
                     if let Some(surface) = job.surface {
                         queue.present(surface);
                     }
+                    let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    worked.store(nanos, Ordering::Relaxed);
                     if done_tx.send(submission).is_err() {
                         break;
                     }
@@ -251,6 +260,10 @@ impl Queue {
     pub fn take_waited(&self) -> Duration {
         Duration::from_nanos(self.waited.swap(0, Ordering::Relaxed))
     }
+    /// How long the submit thread took to finish, submit and present its last frame.
+    pub fn worked(&self) -> Duration {
+        Duration::from_nanos(self.worked.load(Ordering::Relaxed))
+    }
     /// The submission of the frame [`submit_later`](Self::submit_later) took, once it is
     /// made; `None` if it was taken already.
     pub fn landed(&self) -> Option<wgpu::SubmissionIndex> {
@@ -317,8 +330,11 @@ mod tests {
         assert!(wanted_for_setting(wgpu::Backend::Gl, Some("1")));
         assert_eq!(
             wanted_for_setting(wgpu::Backend::Vulkan, None),
-            cfg!(target_os = "linux")
+            cfg!(any(target_os = "linux", windows))
         );
+        if cfg!(windows) {
+            assert!(!wanted_for_setting(wgpu::Backend::Dx12, None));
+        }
     }
 
     #[test]
