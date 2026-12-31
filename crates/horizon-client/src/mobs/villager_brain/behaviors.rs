@@ -442,7 +442,7 @@ impl B {
     }
 
     /// A trigger gate or raid sequence tries a child and immediately stops a OneShot.
-    fn trigger(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
+    pub(super) fn trigger(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
         let fired = self.try_start(m, cx);
         self.one_shot_stop();
         fired

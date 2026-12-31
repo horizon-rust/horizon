@@ -54,7 +54,7 @@ impl<T> Slot<T> {
     }
     /// Takes the value out (the slot reads absent until it is set again):
     /// lets a sensor refill the same allocation instead of cloning it.
-    fn take(&mut self) -> Option<T> {
+    pub(super) fn take(&mut self) -> Option<T> {
         self.ttl = NEVER;
         self.v.take()
     }
@@ -212,7 +212,7 @@ impl Memories {
     fn tick_by(&mut self, delta: i64) {
         self.tick_memories(delta, delta);
     }
-    fn tick_memories(&mut self, delta: i64, golem_delta: i64) {
+    pub(super) fn tick_memories(&mut self, delta: i64, golem_delta: i64) {
         self.home.tick_by(delta);
         self.job_site.tick_by(delta);
         self.potential_job_site.tick_by(delta);
@@ -245,7 +245,7 @@ impl Memories {
         self.last_worked_at_poi.tick_by(delta);
     }
     /// `Brain.pack`: the memories with a codec, which a rebuilt brain keeps.
-    fn pack(&self) -> Memories {
+    pub(super) fn pack(&self) -> Memories {
         Memories {
             home: self.home.clone(),
             job_site: self.job_site.clone(),
@@ -291,7 +291,7 @@ impl Act {
     }
     /// The bucket order of `HashMap<Activity, ...>` (16 buckets, the hash
     /// of the name; equal buckets keep the villager's insertion order).
-    fn slot(self) -> u8 {
+    pub(super) fn slot(self) -> u8 {
         match self {
             Act::Play => 0,
             Act::Core => 1,

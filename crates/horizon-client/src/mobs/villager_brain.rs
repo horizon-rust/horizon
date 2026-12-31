@@ -73,7 +73,7 @@ use profession_jobs::*;
 pub use profession_jobs::{apply_yield_job_site, poi_at, poi_of_state};
 use secondary::sense_secondary;
 use sensors::{FOLLOW_RANGE, find_closest, tick_sensors, visible_contains, visible_test};
-pub use sensors::{FOLLOW_RANGE, find_closest, tick_sensors, visible_contains, visible_test};
+pub use sensors::{bonemeal_grown, golem_detected};
 
 /// The scan rate of each sensor, in `BRAIN_PROVIDER` order.
 const SENSOR_RATES: [i64; 9] = [20, 20, 20, 20, 20, 20, 20, 40, 200];
