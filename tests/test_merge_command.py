@@ -404,6 +404,9 @@ class MergeGroupTests(unittest.TestCase):
         self.write("crates/items", '["type:AnimationError"]')
         self.base = self.commit()
         self.write("crates/items", '["type:AnimationError","variant:AnimationError::New"]')
+        self.write("tools/ci/api-lifecycle.json", json.dumps({"schema": 1, "groups": [{
+            "name": "Animation error", "owner": "Animation", "design": 123, "level": "preview",
+            "items": ["variant:AnimationError::New"]}]}))
         first = self.entry(self.commit(), number=4, head="b" * 40, bot_id=None)
         self.write(self.INSIDE, "unrelated edit")
         last = self.entry(self.commit(), parent=first.squash, bot_id=None)

@@ -44,6 +44,11 @@ import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
+if __name__ == "__main__" and not __package__:
+    import api_lifecycle
+else:
+    from tools.ci import api_lifecycle
+
 ROOT = Path(__file__).resolve().parents[2]
 NOTES = "crates/horizon-mod-vocab/changes"
 LAYOUTS_EXAMPLE = "crates/horizon-mod-api/examples/wire_layouts.rs"
@@ -215,7 +220,9 @@ def historical_surface(tool: str | os.PathLike[str] | Sequence[str], sha: str, w
 
 def unpack(sha: str, into: Path) -> None:
     fetch_commit(sha)
-    with subprocess.Popen(["git", "archive", sha, "crates", "tools/layering"],
+    # Older commits predate lifecycle checks. Git archive refuses a missing literal path.
+    policy = git("ls-tree", "--name-only", sha, "--", api_lifecycle.CATALOG).splitlines()
+    with subprocess.Popen(["git", "archive", sha, "crates", "tools/layering", *policy],
                           cwd=ROOT, stdout=subprocess.PIPE) as archive:
         subprocess.run(["tar", "-x", "-C", str(into)], stdin=archive.stdout, check=True)
     if archive.returncode != 0:
@@ -325,7 +332,8 @@ def store_layouts(store: Path, build=build_layouts, run_git=git) -> Path:
 
 
 # The gate's own code: a pull request that changes it is checked by the code it changes.
-GATE_PATHS = ("tools/ci/surface_report.py", "tools/ci/surface.toml", "tools/ci/mod_api_baseline.py", "crates/horizon-mod-surface/",
+GATE_PATHS = ("tools/ci/surface_report.py", "tools/ci/surface.toml", "tools/ci/api_lifecycle.py",
+              "tools/ci/mod_api_baseline.py", "crates/horizon-mod-surface/",
               "crates/horizon-stage/", LAYOUTS_EXAMPLE)
 WORKFLOW = ".github/workflows/ci.yml"
 
@@ -419,8 +427,35 @@ def api_keys(surface, calls):
         ("call", call["key"]) for call in calls.get("calls", [])}
 
 
-def api_growth(base, head, before, after):
-    return bool(api_keys(head, after) - api_keys(base, before))
+def lifecycle(tree, keys, previous):
+    """Only the first comparison may lack a catalog on its base."""
+    path = tree / api_lifecycle.CATALOG
+    if previous is None and not path.exists() and not path.is_symlink():
+        return keys, {}
+    rules = api_lifecycle.read(tree)
+    if errors := api_lifecycle.violations(keys, rules, previous):
+        raise ValueError("\n".join(errors))
+    return keys, rules
+
+
+def release_inventory(folder, commit, prior):
+    """Validate before indexing. A pre-policy SDK has no historical lifecycle baseline."""
+    def keys(directory, prefix=""):
+        surface = json.loads((directory / f"{prefix}surface.json").read_bytes())
+        calls = json.loads((directory / f"{prefix}calls.json").read_bytes())
+        result = api_keys(surface, calls)
+        if not result:
+            raise ValueError("empty SDK export")
+        return result
+
+    previous = None
+    if prior and git("ls-tree", "--name-only", prior, "--", api_lifecycle.CATALOG).strip():
+        previous = keys(folder.parent, "previous-"), api_lifecycle.catalog(git("show", f"{prior}:{api_lifecycle.CATALOG}"))
+    current = keys(folder)
+    rules = api_lifecycle.read(ROOT)
+    if errors := api_lifecycle.violations(current, rules, previous):
+        raise ValueError("\n".join(errors))
+    return api_lifecycle.inventory(current, rules, commit)
 
 
 def queued_growth(tool, base, head):
@@ -440,8 +475,8 @@ def queued_growth(tool, base, head):
             if not current:
                 raise ValueError(f"No SDK records exported at {sha}")
             if previous is not None:
-                result[sha] = bool(current - previous)
-            previous = current
+                result[sha] = bool(current - previous[0])
+            previous = lifecycle(source, current, previous)
     return result
 
 
@@ -494,11 +529,20 @@ def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path,
         return unchecked(gate_on, f"the head's horizon-stage cannot read the base surface ({last_line(diff.stderr)})")
     text = said + diff.stdout + diff.stderr
     old, new = (json.loads((work / f"{side}.json").read_text()) for side in ("base", "head"))
+    before, after = (json.loads((work / f"{side}-calls.json").read_text()) for side in ("base", "head"))
+    prior, current = api_keys(old, before), api_keys(new, after)
+    added = current - prior
     if output := os.environ.get("GITHUB_OUTPUT"):
-        calls = (json.loads((work / f"{side}-calls.json").read_text()) for side in ("base", "head"))
         with open(output, "a") as out:
-            print(f"api_growth={str(api_growth(old, new, *calls)).lower()}", file=out)
+            print(f"api_growth={str(bool(added)).lower()}", file=out)
     problems = new_api_problems(old, new, allowed_new(ROOT / "tools/ci/surface.toml"))
+    try:
+        _, rules = lifecycle(head, current, lifecycle(base, prior, None))
+        text += f"Lifecycle: {len(current)} SDK records and calls, {len(added)} new.\n"
+        for name in sorted({rules[k]["name"] for k in added}):
+            text += f"Preview: {name}\n"
+    except (OSError, ValueError) as error:
+        problems.append(f"Lifecycle: {error}")
     text += "".join(f"New API: {problem} (docs/design/mod-api/direction.md)\n" for problem in problems)
     return (0 if diff.returncode == 0 and not (gate_on and problems) else 1), text
 
@@ -548,6 +592,10 @@ def summary(text: str) -> str:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--release-inventory"]:
+        inventory = release_inventory(Path("dist"), os.environ["COMMIT"], os.environ.get("PREVIOUS"))
+        Path("lifecycle.json").write_text(json.dumps(inventory, sort_keys=True) + "\n")
+        return 0
     if sys.argv[1:2] == ["--queue-growth"]:
         growth = queued_growth(os.environ["HORIZON_STAGE_TOOL"], os.environ["BASE_SHA"], os.environ["HEAD_SHA"])
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
