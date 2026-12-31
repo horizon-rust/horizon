@@ -203,8 +203,6 @@ pub struct Streaming {
     /// Vanilla's decoration order around the player, and the centre and
     /// radius it was last ranked for.
     decoration_order: DecorationOrder,
-    /// The chunk each chunk's decoration waited for when last asked: most still wait for the same one.
-    decoration_waits: FxHashMap<(i32, i32), (i32, i32)>,
     order_area: Option<((i32, i32), i32)>,
     /// The chunk a thread waits for ([`Self::pump_generation`]).
     pumping: Option<(i32, i32)>,
@@ -493,7 +491,6 @@ impl Streaming {
             saving: 0,
             viewing: Default::default(),
             decoration_order: DecorationOrder::default(),
-            decoration_waits: Default::default(),
             order_area: None,
             pumping: None,
             queue_basis: Default::default(),
