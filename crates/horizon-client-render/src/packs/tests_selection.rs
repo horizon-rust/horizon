@@ -460,12 +460,8 @@ fn a_paletted_block_atlas_sprite_generates_its_pixels() {
             b"own"
         );
     }
-    // Editing a palette in place or adding a previously missing vanilla one invalidates the overlay.
+    // Editing a palette in place invalidates the overlay on its own rebuild.
     write(pack.join("assets/m/textures/palettes/p/blue.png"), &yellow);
-    write(
-        vanilla.join("assets/m/textures/palettes/p/late.png"),
-        &green,
-    );
     build_overlay(&vanilla, &packs, &out).unwrap();
     assert_eq!(
         crate::hud::decode_bytes(
@@ -474,6 +470,12 @@ fn a_paletted_block_atlas_sprite_generates_its_pixels() {
         .ok(),
         Some((2, 1, vec![255, 255, 0, 128, 200, 0, 0, 255]))
     );
+    // Adding a previously missing vanilla palette invalidates the overlay in a separate rebuild.
+    write(
+        vanilla.join("assets/m/textures/palettes/p/late.png"),
+        &green,
+    );
+    build_overlay(&vanilla, &packs, &out).unwrap();
     assert_eq!(
         crate::hud::decode_bytes(
             &fs::read(out.join("assets/minecraft/textures/block/base_late.png")).unwrap()
