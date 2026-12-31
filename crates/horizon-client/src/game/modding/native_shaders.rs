@@ -943,6 +943,31 @@ mod tests {
     }
 
     #[test]
+    fn editor_files_do_not_retry_a_refused_native_pack() {
+        use super::{NativeShaders, ScanAction, fingerprint, remember};
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path();
+        std::fs::write(pack.join(horizon_shader_api::MANIFEST),
+            "schema=1\nid='probe'\nname='Probe'\nversion='1'\napi='0.2'\n[[post]]\nfile='post.wgsl'\n").unwrap();
+        let stage = pack.join("post.wgsl");
+        std::fs::write(&stage, "broken").unwrap();
+        let mut state = NativeShaders::default();
+        let now = std::time::Instant::now();
+        let stamp = fingerprint(pack);
+        remember(pack, stamp, false);
+        std::fs::write(pack.join(".post.wgsl.swp"), "editing").unwrap();
+        assert_eq!(
+            state.reconcile_stamp(pack, fingerprint(pack), now),
+            ScanAction::CachedRefusal
+        );
+        std::fs::write(&stage, "changed").unwrap();
+        assert!(matches!(
+            state.reconcile_stamp(pack, fingerprint(pack), now),
+            ScanAction::Build { .. }
+        ));
+    }
+
+    #[test]
     fn stable_options_are_in_the_reload_signature_and_override_keeps_its_path() {
         use super::{NativeShaders, fingerprint};
         let dir =
