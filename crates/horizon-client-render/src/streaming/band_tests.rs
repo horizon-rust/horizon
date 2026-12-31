@@ -617,3 +617,45 @@ fn a_mod_load_holds_a_column_after_a_ticketless_command_probe() {
     streaming.purge_unknown_tickets();
     assert!(!streaming.has_unknown_ticket(key));
 }
+
+/// A level that repeats along Z every so many chunks.
+#[derive(Debug)]
+struct RepeatZ(i32);
+
+impl horizon_core::chunk_alias::ChunkAlias for RepeatZ {
+    fn stored(&self, cx: i32, cz: i32) -> [i32; 2] {
+        [cx, cz.rem_euclid(self.0)]
+    }
+    fn aliases_near(&self, cx: i32, cz: i32, reach: i32, out: &mut dyn FnMut([i32; 2])) {
+        for copy in [cz - self.0, cz + self.0] {
+            if (-reach..self.0 + reach).contains(&copy) {
+                out([cx, copy]);
+            }
+        }
+    }
+}
+
+/// On a level that repeats, the band moves to the stored chunks while pregeneration goes on asking
+/// about the ones it was told to load.
+#[test]
+fn a_band_in_a_repeated_part_of_a_level_is_swept() {
+    use horizon_core::chunk_alias::LevelAlias;
+    const PERIOD: i32 = 64;
+    let mut streaming = streamer(&Arc::new(NotingGenerator::default()), 3);
+    let mut world = World::new(BlockStateId(0), 0);
+    world.set_alias(LevelAlias::new(Some(Arc::new(RepeatZ(PERIOD)))));
+    let (z0, z1) = (PERIOD + 20, PERIOD + 22);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !(0..=2).all(|x| (z0..=z1).all(|z| streaming.is_swept(&world, x, z))) {
+        assert!(Instant::now() < deadline, "{:?}", streaming.stages());
+        streaming.set_band(Some(Band {
+            x0: 0,
+            x1: 2,
+            z0,
+            z1,
+            circle: None,
+        }));
+        let _ = streaming.update(&mut world);
+        streaming.wait(Duration::from_millis(1));
+    }
+}
