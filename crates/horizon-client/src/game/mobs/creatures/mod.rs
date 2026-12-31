@@ -666,13 +666,29 @@ impl Game<'_> {
         &mut self,
         events: &mut Vec<MobEvent>,
     ) -> Result<()> {
+        self.handle_mob_events_reusable_with(events, |_| {})
+    }
+
+    /// Observe the original queue index before each root event. Nested actions
+    /// run inside their parent and do not advance the index.
+    pub(in crate::game) fn handle_mob_events_reusable_with(
+        &mut self,
+        events: &mut Vec<MobEvent>,
+        before_root: impl FnMut(usize),
+    ) -> Result<()> {
         let mut actions = NormalMobActions::new(std::mem::take(events));
-        let result = self.handle_mob_events_pending(&mut actions);
+        let result = self.handle_mob_events_pending(&mut actions, before_root);
         *events = actions.root.events.into();
         result
     }
-    fn handle_mob_events_pending(&mut self, actions: &mut NormalMobActions) -> Result<()> {
+    fn handle_mob_events_pending(
+        &mut self,
+        actions: &mut NormalMobActions,
+        mut before_root: impl FnMut(usize),
+    ) -> Result<()> {
+        let total = actions.root.events.len();
         loop {
+            let root = actions.nested.is_empty();
             let frame = actions.nested.last_mut().unwrap_or(&mut actions.root);
             let Some(e) = frame.events.pop_front() else {
                 if actions.nested.pop().is_some() {
@@ -680,6 +696,9 @@ impl Game<'_> {
                 }
                 return Ok(());
             };
+            if root {
+                before_root(total - frame.events.len() - 1);
+            }
             // The block changes the event makes are its mob's (`block_changed_by`).
             let _cause = if horizon_world::level::change_cause::active() {
                 super::block_change_cause::mob_event_mob(&e)

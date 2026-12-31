@@ -17,6 +17,14 @@ fn tracked_entity_span_name(id: &str) -> Option<&'static str> {
     })
 }
 
+fn mob_span_name(m: &Mob, player: bool) -> Option<&'static str> {
+    if player {
+        return Some("minecraft:player");
+    }
+    let id = horizon_client::mobs::species::vanilla_id(m.kind.species);
+    (m.kind.id == id).then_some(id)
+}
+
 impl Game<'_> {
     /// The last `ClientboundPlayerAbilities` the server sent, on a client.
     pub(super) fn remote_abilities_body(&self) -> Option<&play::PlayerAbilities> {
@@ -305,6 +313,10 @@ impl Game<'_> {
             w.thundering
         };
         laps.lap("ct_mob_blocks");
+        // Only the profiler needs source ranges. Keep the shared event queue
+        // and its dispatch order, including splashes before the main mob pass.
+        let recording = horizon_client::spans::recording_here();
+        let mut batches = Vec::new();
         // The window's own player already splashes from its motion tick.
         let own = self.remote.as_ref().map(|r| r.entity_id);
         for i in 0..self.mobs.len() {
@@ -320,7 +332,17 @@ impl Game<'_> {
                 // only: ClientLevel draws addParticle, and playSeededSound
                 // drops Entity.playSound (the server broadcasts that).
                 if m.fluids.in_water && !was && !first && Some(m.id as i32) != own {
+                    let start = water_fx.len();
                     horizon_client::mobs::living::client_water_splash(m, &mut water_fx);
+                    if recording && water_fx.len() > start {
+                        let player = self
+                            .remote
+                            .as_ref()
+                            .is_some_and(|r| r.level_players.contains_key(&(m.id as i32)));
+                        if let Some(name) = mob_span_name(m, player) {
+                            batches.push((start..water_fx.len(), name));
+                        }
+                    }
                 }
                 m.first_tick = false;
             }
@@ -515,18 +537,11 @@ impl Game<'_> {
             if (!running && !player) || driven == Some(id) {
                 continue;
             }
-            let _span = if horizon_client::spans::recording_here() {
-                let type_id = if player {
-                    Some("minecraft:player")
-                } else {
-                    let vanilla_id =
-                        horizon_client::mobs::species::vanilla_id(self.mobs[i].kind.species);
-                    (self.mobs[i].kind.id == vanilla_id).then_some(vanilla_id)
-                };
-                type_id.map(horizon_client::spans::guard)
-            } else {
-                None
-            };
+            let name = recording
+                .then(|| mob_span_name(&self.mobs[i], player))
+                .flatten();
+            let _span = name.map(horizon_client::spans::guard);
+            let start = mob_fx.len();
             let animation = if player && self.mobs[i].extra.using_item > 0 {
                 let extra = &self.mobs[i].extra;
                 let slot = if extra.using_off_hand {
@@ -805,6 +820,11 @@ impl Game<'_> {
                 }
                 _ => {}
             }
+            if let Some(name) = name
+                && mob_fx.len() > start
+            {
+                batches.push((start..mob_fx.len(), name));
+            }
             let section_id = m.id;
             let section_to = m.position;
             self.native_client_mob_size_at(i);
@@ -911,7 +931,25 @@ impl Game<'_> {
             }
         }
         laps.lap("ct_items");
-        let _ = self.handle_mob_events_reusable(&mut mob_fx);
+        if batches.is_empty() {
+            let _ = self.handle_mob_events_reusable(&mut mob_fx);
+        } else {
+            // Keep one guard per emitting mob, including nested effects.
+            // Close it before the next batch, even when two ranges touch.
+            let _effects = horizon_client::spans::guard("ct_mob_fx");
+            let mut pending = batches.into_iter().peekable();
+            let mut active = None;
+            let mut end = 0;
+            let _ = self.handle_mob_events_reusable_with(&mut mob_fx, move |index| {
+                if index == end {
+                    drop(active.take());
+                }
+                if let Some((range, name)) = pending.next_if(|(range, _)| range.start == index) {
+                    end = range.end;
+                    active = Some(horizon_client::spans::guard(name));
+                }
+            });
+        }
         if let Some(r) = self.remote.as_mut() {
             r.tick_fluids = fluids;
             r.tick_rain = rain;

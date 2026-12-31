@@ -1,3 +1,4 @@
 horizon-client game::remote::tests::client_tick_profiler_tests::bell_and_pot_animation_lifetimes_ignore_profiler_and_end_on_remote_unload lib daily resources
 horizon-client game::remote::tests::client_tick_profiler_tests::client_tick_profiler_paths_match_recorded_vanilla_fixture lib daily resources
+horizon-client game::remote::tests::client_tick_profiler_tests::deferred_wither_smoke_resumes_each_tick_once lib daily resources
 horizon-client game::remote_projectiles::nested_spawn_tests::trails_resume_only_ticked_projectiles_and_lit_tnt lib daily resources

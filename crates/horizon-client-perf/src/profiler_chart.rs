@@ -164,6 +164,7 @@ impl FrameProfile {
                 | "ct_orbs"
                 | "ct_items"
                 | "ct_mob_events"
+                | "ct_mob_fx"
                 | "ct_objects"
                 | "ct_player"
                 | "ct_player_ride"
@@ -196,11 +197,14 @@ impl FrameProfile {
                     );
                     ("minecraft:firework_rocket", false)
                 }
-                // The second pass resumes the registered boat or projectile type.
+                // Deferred passes resume the registered type of their source.
                 name => (
                     name,
                     parent[i].is_none_or(|p| {
-                        !matches!(spans[p].name, "ct_boat_bubbles" | "ct_projectile_trails")
+                        !matches!(
+                            spans[p].name,
+                            "ct_boat_bubbles" | "ct_projectile_trails" | "ct_mob_fx"
+                        )
                     }),
                 ),
             };
@@ -659,6 +663,27 @@ mod tests {
             assert_eq!(visits.iter().filter(|&&s| s == name).count(), 1);
             assert!(sections.contains(&(name.into(), percent, percent)));
         }
+    }
+
+    #[test]
+    fn deferred_mob_effects_resume_the_source_under_entities() {
+        let spans = [
+            span("minecraft:wither", 1.0, 3),
+            span("minecraft:slime", 1.0, 3),
+            span("ct_mobs", 2.0, 2),
+            span("minecraft:wither", 3.0, 4),
+            span("minecraft:slime", 1.0, 4),
+            span("ct_mob_fx", 4.0, 3),
+            span("ct_mob_events", 6.0, 2),
+            span("entities", 8.0, 1),
+            span("tick", 8.0, 0),
+        ];
+        let mut profile = FrameProfile::default();
+        profile.add_frame(Duration::from_millis(8), &spans);
+        let sections = rows(&profile.times(&["tick", "entities"]));
+        assert!(sections.contains(&("minecraft:wither".into(), 50.0, 50.0)));
+        assert!(sections.contains(&("minecraft:slime".into(), 25.0, 25.0)));
+        assert!(sections.contains(&(UNSPECIFIED.into(), 25.0, 25.0)));
     }
 
     #[test]

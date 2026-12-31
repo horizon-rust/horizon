@@ -406,3 +406,50 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
         std::fs::write(path, format!("{contents}\n")).unwrap();
     }
 }
+
+#[test]
+#[ignore = "daily"]
+fn deferred_wither_smoke_resumes_each_tick_once() {
+    use horizon_client::particles::ParticleType;
+    with_client_game(|game| {
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "WitherProfilerFixture").unwrap();
+        game.load_ticking_neighbourhood(0, 0);
+        for id in [71, 72] {
+            game.spawn_entity(
+                id,
+                id as u128,
+                "minecraft:wither",
+                [8.5, 81.0, 8.5],
+                [0.0; 3],
+            );
+        }
+        game.particles.requested = Some(Vec::new());
+        let _ = horizon_client::spans::take_raw();
+        horizon_client::spans::record_for_chart(true);
+        {
+            let _entities = horizon_client::spans::guard("entities");
+            game.tick_remote_entities(true);
+        }
+        let raw = horizon_client::spans::take_raw();
+        horizon_client::spans::record_for_chart(false);
+        // Three heads per wither, one smoke request per head.
+        let requests = game.particles.requested.as_ref().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(p, _, _)| p.ty == ParticleType::Smoke)
+                .count(),
+            6
+        );
+        assert_eq!(paths(&raw)["root.entities.minecraft:wither"], 2);
+        let mut resumed = 0;
+        horizon_client::profiler_chart::FrameProfile::visit_sections(&raw, |_, span, start| {
+            if !start && span.name == "minecraft:wither" {
+                resumed += 1;
+            }
+            0
+        });
+        assert_eq!(resumed, 2);
+    });
+}
