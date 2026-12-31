@@ -406,8 +406,8 @@ fn free_position(
 /// A mob's feet, sampled either by a frame or by a tick consumer.
 #[derive(Clone, Copy)]
 pub struct PresentationPose<'a> {
-    previous: &'a Vec3,
-    current: &'a Vec3,
+    pub(super) previous: &'a Vec3,
+    pub(super) current: &'a Vec3,
 }
 
 impl PresentationPose<'_> {

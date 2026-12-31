@@ -22,9 +22,6 @@ fn move_up_to_above_solid(w: &MobWorld, mut p: [i32; 3], above: i32) -> [i32; 3]
     }
     p
 }
-/// `Mob.isWithinHome(BlockPos)`: `Vec3i.distSqr` in doubles, so no
-/// coordinate pair overflows, against the radius squared as a Java `int`
-/// (which wraps past 46 340, as vanilla's does).
 
 impl Mob {
     /// PathfinderMob.getWalkTargetValue.

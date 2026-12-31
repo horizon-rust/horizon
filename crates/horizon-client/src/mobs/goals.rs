@@ -326,6 +326,8 @@ pub use targeting::{
     HurtByTarget, NearestTarget, Prey, TargetState, refuses_attack_type, target_continue,
 };
 
+/// `Mob.isWithinHome(BlockPos)`: `Vec3i.distSqr` in doubles, so no
+/// coordinate pair overflows, against the radius squared as a Java `int`
 /// (which wraps past 46 340, as vanilla's does).
 pub fn within_home(c: [i32; 3], r: i32, p: [i32; 3]) -> bool {
     let d = |i: usize| f64::from(c[i]) - f64::from(p[i]);
@@ -336,7 +338,6 @@ pub fn within_home(c: [i32; 3], r: i32, p: [i32; 3]) -> bool {
 fn block_of(m: &Mob) -> [i32; 3] {
     m.position.components().map(jmath::floor_i32)
 }
-/// `MoveToBlockGoal`'s shared state: search, walk to and stay at a block.
 
 impl Mob {
     /// `Mob.isWithinHome(BlockPos.containing(at))`; true with no home.

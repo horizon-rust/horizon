@@ -269,6 +269,7 @@ impl Goal for TryFindWater {
     }
 }
 
+/// `MoveToBlockGoal`'s shared state: search, walk to and stay at a block.
 #[derive(Clone, Debug, Default)]
 pub struct MoveToBlock {
     pub speed: f64,
