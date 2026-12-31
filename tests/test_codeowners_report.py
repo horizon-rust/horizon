@@ -1,0 +1,49 @@
+"""Exercise the advisory report with local GitHub responses."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from tests.environment import bash_runs, workflow_bash
+
+BASH = workflow_bash()
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/codeowners-report.yml"
+
+
+@unittest.skipUnless(bash_runs(BASH, "jq --version"), "needs bash and jq")
+class CodeownersReportTests(unittest.TestCase):
+    def report(self, game='{"errors":[]}', registry='{"errors":[]}'):
+        import yaml
+
+        script = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["report"]["steps"][0]["run"]
+        curl = r"""
+curl() {
+  case "$*" in
+    *horizon-rust/horizon/codeowners/errors*) data=$GAME ;;
+    *horizon-rust/horizon-mods/codeowners/errors*) data=$REGISTRY ;;
+    *) return 22 ;;
+  esac
+  [[ -n "$data" ]] || return 22
+  printf '%s' "$data" > report.json
+}
+"""
+        with tempfile.TemporaryDirectory() as work:
+            result = subprocess.run([BASH, "-eo", "pipefail", "-c", curl + script], cwd=work,
+                                    env=dict(os.environ, GAME=game, REGISTRY=registry, GITHUB_STEP_SUMMARY="summary"),
+                                    capture_output=True, encoding="utf-8")
+            return result.returncode, (Path(work) / "summary").read_text(encoding="utf-8")
+
+    def test_bad_owner_names_the_repository_and_line(self):
+        self.assertEqual(self.report()[0], 0)
+        code, summary = self.report(registry='{"errors":[{"kind":"Unknown owner","line":8}]}')
+        self.assertEqual(code, 1)
+        self.assertIn("Unknown owner", summary.split("horizon-mods]")[1])
+        self.assertIn("Line 8", summary)
+
+    def test_unavailable_validation_still_checks_the_other_repository(self):
+        for game in ("", '{"message":"unavailable"}'):
+            code, summary = self.report(game=game)
+            self.assertEqual(code, 1)
+            self.assertIn("unavailable", summary)
+            self.assertIn("no errors", summary.split("horizon-mods]")[1])
