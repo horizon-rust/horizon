@@ -23,9 +23,9 @@ use super::{Game, Screen};
 use horizon_client::actions::Action;
 use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
-use horizon_client_render::touch::{TouchControls, projectile_crosshair, screen_direction};
+use horizon_client_ui::touch::{TouchControls, projectile_crosshair, screen_direction};
 #[cfg(target_os = "android")]
-use horizon_client_render::touch::{camera_delta, hotbar_slot};
+use horizon_client_ui::touch::{camera_delta, hotbar_slot};
 use std::collections::HashMap;
 use winit::event::MouseButton;
 #[cfg(target_os = "android")]
@@ -571,7 +571,7 @@ mod tests {
     use super::super::pad::parity_tests::{NoEventLoop, playing};
     use super::{Button, PadState, TOUCH_BUTTONS, touch_button_down};
     use horizon_client::motion::PlayerMotion;
-    use horizon_client_render::touch::{Mode, Settings, camera_delta, hotbar_slot};
+    use horizon_client_ui::touch::{Mode, Settings, camera_delta, hotbar_slot};
     use horizon_core::geometry::Vec3;
 
     fn touching(test: impl FnOnce(&mut Game)) {
