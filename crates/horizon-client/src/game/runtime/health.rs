@@ -1,5 +1,5 @@
 //! Server health: `/tps` (the server's TPS and tick times over 5 s, 15 s, 1 min, 5 min and 15 min, and each
-//! region's last tick) and `/mspt` (tick times from the last 5 s, 10 s and 1 min).
+//! region's last tick), `/mspt` (tick times from the last 5 s, 10 s and 1 min) and `/horizon` (its Horizon build).
 use super::Game;
 use horizon_client::text::Text;
 use std::collections::VecDeque;
@@ -235,6 +235,17 @@ impl Game<'_> {
         };
         self.system_message(tr("horizon.health.mspt.title", &[]));
         self.system_message(tr("horizon.health.mspt.values", &[&parts.join(", ")]));
+        Ok(1)
+    }
+
+    /// `/horizon`: the build this server runs, named as `horizon-server update` names it (`/version` is
+    /// vanilla's, and tells Minecraft's version alone). A name and a tag: nothing to translate.
+    pub(super) fn cmd_horizon(
+        &mut self,
+    ) -> std::result::Result<i32, horizon_client::command::CommandError> {
+        let build =
+            horizon_client::crash::release_tag().unwrap_or_else(horizon_client::crash::version);
+        self.system_message(Text::literal(format!("Horizon {build}")));
         Ok(1)
     }
 }

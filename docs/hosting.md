@@ -1211,8 +1211,9 @@ its tick; when two regions come within a few chunks of each other, they pause at
 absorbs the other. Nothing brings a region home on a timer (`resident_ticks`, which did, is gone: a `server.toml`
 that still sets it loads and ignores it).
 
-`/tps` (TPS and tick times, and each region's last tick) and `/mspt` are Horizon's own commands. A dedicated server
-always has them (operators only), whether or not `horizon-pregen` is on.
+`/tps` (TPS and tick times, and each region's last tick), `/mspt` and `/horizon` (the Horizon build the server runs;
+`/version` names Minecraft's version, as in vanilla) are Horizon's own commands. A dedicated server always has them
+(operators only), whether or not `horizon-pregen` is on.
 
 The environment variables still override it: `HORIZON_PARALLEL_TICK=0` keeps every tick serial, `HORIZON_REGIONS=0` or
 `HORIZON_REGION_THREADS=0` keep the older parallel tick without regions (`HORIZON_REGIONS=1` is what `enabled = true` sets).

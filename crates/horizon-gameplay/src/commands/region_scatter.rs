@@ -186,6 +186,7 @@ fn runs_at(id: &str, ctx: &Context) -> Runs {
         | "version"
         | "tps"
         | "mspt"
+        | "horizon"
         | "weather"
         | "gamerule"
         | "warden_spawn_tracker.clear"

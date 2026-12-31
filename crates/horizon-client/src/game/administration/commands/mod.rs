@@ -737,6 +737,7 @@ impl Game<'_> {
             "difficulty" => self.cmd_difficulty(ctx),
             "tps" => self.cmd_tps(),
             "mspt" => self.cmd_mspt(),
+            "horizon" => self.cmd_horizon(),
             "seed" => {
                 let seed = self.level.seed.to_string();
                 let value = Text::copyable(seed);
