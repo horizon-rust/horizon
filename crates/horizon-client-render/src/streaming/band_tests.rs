@@ -136,7 +136,7 @@ fn sweep(
                 "row {row} of strip {x0} never came: {:?}",
                 streaming.stages()
             );
-            if (x0..=x1).all(|x| streaming.is_lit(x, row)) {
+            if (x0..=x1).all(|x| streaming.is_swept(world, x, row)) {
                 row += 1;
                 continue;
             }
@@ -230,6 +230,38 @@ fn a_band_decorates_in_rank_order_with_any_number_of_workers() {
         assert_decorated_by_rank(&generator);
         let writes = area_writes(&generator);
         assert_eq!(expected.get_or_insert_with(|| writes.clone()), &writes);
+    }
+}
+
+/// A row lit before the band reached it is not done until what it decorates after it is, or the next
+/// strip would be decorated first.
+#[test]
+fn a_band_is_not_done_with_a_row_before_the_rows_after_it_are_decorated() {
+    horizon_threads::jobs::configure(3);
+    let generator = Arc::new(NotingGenerator::default());
+    let mut streaming = streamer(&generator, 3);
+    let mut world = World::new(BlockStateId(0), 0);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut hold = |z0, z1, done: &dyn Fn(&Streaming, &World) -> bool| {
+        let (x0, x1, circle) = (0, 0, None);
+        streaming.set_band(Some(Band {
+            x0,
+            x1,
+            z0,
+            z1,
+            circle,
+        }));
+        while !done(&streaming, &world) {
+            assert!(Instant::now() < deadline, "{:?}", streaming.stages());
+            let _ = streaming.update(&mut world);
+            streaming.wait(Duration::from_millis(5));
+        }
+    };
+    hold(0, 2, &|streaming, _| streaming.is_lit(0, 3));
+    hold(1, 3, &|streaming, world| streaming.is_swept(world, 0, 3));
+    let decorations = generator.decorations.lock().unwrap();
+    for x in -2..=2 {
+        assert!(decorations.contains(&(x, 5)), "column {x}");
     }
 }
 
