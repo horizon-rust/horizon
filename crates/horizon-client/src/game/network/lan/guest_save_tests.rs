@@ -341,7 +341,7 @@ mod owner_attachment_save_tests {
                 7,
             )
             .unwrap();
-        assert!(game.store_owner().is_some());
+        assert!(game.store_owner(false).is_some());
         assert_eq!(
             saved_value(&game),
             Some(7),
@@ -360,7 +360,7 @@ mod owner_attachment_save_tests {
                 9,
             )
             .unwrap();
-        game.store_owner();
+        game.store_owner(false);
         assert_eq!(saved_value(&game), Some(9));
     }
 }
@@ -370,6 +370,56 @@ mod waiting_owner_save_tests {
     use super::Owner;
     use horizon_client::{lan::playerdata, save::Level};
     use std::sync::Arc;
+
+    #[test]
+    #[ignore = "daily"]
+    fn integrated_owner_autosave_updates_statistics_without_rewriting_progress() {
+        use crate::game::{execution_role::ExecutionRole, stats::player_json};
+        use std::{
+            fs,
+            time::{Duration, SystemTime},
+        };
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let dir = tempfile::tempdir().unwrap();
+        game.world_root = dir.path().to_owned();
+        game.options.execution_role = ExecutionRole::IntegratedServer;
+        game.options.dedicated = Some(Vec::new());
+        game.level.player_uuid = Some([0, 0, 0, 1]);
+        game.advancement_tree();
+        let _rx = super::world_spawn_sync_tests::host_for(&mut game);
+        let host = game.lan.as_mut().unwrap();
+        host.owner = Some(Owner {
+            uuid: 1,
+            saved: None,
+        });
+        host.play.entry(1).or_default().stats.custom("jump", 4);
+        game.save_game_metadata(false, false).unwrap();
+        let adv = player_json(dir.path(), "advancements", [0, 0, 0, 1]);
+        let stats = player_json(dir.path(), "stats", [0, 0, 0, 1]);
+        let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(946684800);
+        fs::File::options()
+            .write(true)
+            .open(&adv)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        game.lan
+            .as_mut()
+            .unwrap()
+            .play
+            .get_mut(&1)
+            .unwrap()
+            .stats
+            .custom("jump", 3);
+        game.save_game_metadata(false, false).unwrap();
+        game.world_writes.flush().unwrap();
+        assert_eq!(fs::metadata(&adv).unwrap().modified().unwrap(), stamp);
+        assert_eq!(
+            crate::game::stats::Stats::read(&stats).get("custom", "minecraft:jump"),
+            7
+        );
+    }
 
     /// A world closed while its owner waits for the land around them (this fixture streams no
     /// terrain, so they wait for good) leaves the file they joined with as it was.
@@ -555,15 +605,15 @@ mod connected_statistics_save_exclusion_tests {
             .stats
             .add("used", "minecraft:diamond_sword", 1);
         host.hub.guests.update(0, |guest| guest.placed = false);
-        game.save_connected_guest_statistics(&host, true);
+        game.save_connected_guest_statistics(&host, true, None);
         assert!(!path.exists(), "not placed: no statistics file");
         host.hub.guests.update(0, |guest| guest.placed = true);
         host.hub.guests.update(0, |guest| guest.released = true);
-        game.save_connected_guest_statistics(&host, true);
+        game.save_connected_guest_statistics(&host, true, None);
         assert!(!path.exists(), "released: no statistics file");
         host.hub.guests.update(0, |guest| guest.released = false);
         let play = host.play.remove(&1).unwrap();
-        game.save_connected_guest_statistics(&host, true);
+        game.save_connected_guest_statistics(&host, true, None);
         assert!(!path.exists(), "no play record: no invented statistics");
         host.play.insert(1, play);
         game.lan = Some(host);

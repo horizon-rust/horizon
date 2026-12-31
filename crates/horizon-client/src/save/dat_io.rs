@@ -645,6 +645,48 @@ pub(super) fn stage_and_replace(
     })
 }
 
+/// The last advancement file this player synced in this game. Never transferred between games.
+#[derive(Default)]
+pub struct AdvancementSave(Mutex<Option<(PathBuf, Vec<u8>)>>);
+
+impl AdvancementSave {
+    pub fn write(
+        &self,
+        path: &Path,
+        json: &serde_json::Value,
+        abandoned: Option<&std::sync::atomic::AtomicBool>,
+        full: bool,
+    ) -> std::io::Result<()> {
+        let mut saved = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A failed folder sync can leave matching bytes visible after the rename.
+        let previous = saved.take();
+        let bytes = serde_json::to_vec_pretty(json).map_err(std::io::Error::other)?;
+        let unchanged = !full
+            && previous.is_some_and(|(file, old)| file == path && old == bytes)
+            && matches_on_disk(path, &bytes).unwrap_or(false);
+        if unchanged || write_durable_fenced(path, &bytes, abandoned)? {
+            *saved = Some((path.to_owned(), bytes));
+        }
+        Ok(())
+    }
+}
+
+fn matches_on_disk(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Read;
+    // A previous writer may already have passed its last abandonment check.
+    let turn = turn_at(path);
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let file = horizon_core::no_follow::open(fs::OpenOptions::new().read(true), path)?;
+    let mut current = Vec::with_capacity(bytes.len() + 1);
+    file.take(bytes.len() as u64 + 1)
+        .read_to_end(&mut current)?;
+    Ok(current == bytes)
+}
+
 /// Like [`write_durable_fenced`], but leave both file and directory writeback to the OS.
 /// The rename is atomic for readers, but a power loss can lose the file's contents.
 pub fn write_buffered_fenced(

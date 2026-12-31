@@ -189,7 +189,7 @@ pub use chunk_encode::{
 #[cfg(test)]
 use chunk_encode::{fresh_encode_is_canonical, nibbles, saved_block_entity, tick_list};
 pub use dat_io::{
-    Replaced, read_dat, read_player_dat, read_saved_dat, replace_file_fenced,
+    AdvancementSave, Replaced, read_dat, read_player_dat, read_saved_dat, replace_file_fenced,
     set_aside_player_json, set_aside_unreadable, try_read_dat, try_read_dat_with_bytes,
     upgrade_player_tag, write_buffered_fenced, write_dat, write_dat_checked, write_dat_durable,
     write_dat_fenced, write_dats_durable, write_durable, write_durable_fenced, write_durable_io,

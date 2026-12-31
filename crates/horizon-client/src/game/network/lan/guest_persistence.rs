@@ -300,9 +300,15 @@ impl Game<'_> {
     }
     /// `PlayerList.saveAll`: statistics belong to each connected player's
     /// live record, independently of the dirty entries sent to their client.
-    pub(super) fn save_connected_guest_statistics(&self, host: &LanHost, full: bool) {
+    pub(super) fn save_connected_guest_statistics(
+        &self,
+        host: &LanHost,
+        full: bool,
+        already_saved: Option<u128>,
+    ) {
         for guest in &host.hub.guests {
-            if self.region_abandoned()
+            if already_saved == Some(guest.uuid)
+                || self.region_abandoned()
                 || !guest.placed
                 || guest.released
                 || !guest.participates_in_player_simulation()
@@ -351,7 +357,7 @@ impl Game<'_> {
     /// The integrated server's owner into the world's player, for `Level::write`.
     /// Returns the owner's uuid and name when they were stored. The owner's guest record
     /// holds their live attachments; a save runs outside the owner's turn.
-    pub(super) fn store_owner(&mut self) -> Option<(u128, String)> {
+    pub(super) fn store_owner(&mut self, full: bool) -> Option<(u128, String)> {
         let uuid = self.lan.as_ref().and_then(|h| h.owner.as_ref())?.uuid;
         let (riding, dim, others) = self.lan.as_ref().and_then(|h| {
             let g = h.hub.online_players().find(|g| g.uuid == uuid)?;
@@ -382,7 +388,7 @@ impl Game<'_> {
                 playerdata::store(g, &mut game.level, vehicle);
             });
             let g = &host.hub.guests[i];
-            game.save_guest_records(host, g);
+            game.save_guest_records(host, g, full);
             Some(g.name.clone())
         })?;
         stored.map(|name| (uuid, name))

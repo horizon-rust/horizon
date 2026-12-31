@@ -195,7 +195,7 @@ impl Game<'_> {
         let stored_owner = if owner_saved {
             None
         } else {
-            self.store_owner()
+            self.store_owner(full_records)
         };
         // An owner still waiting for the land around them (`lan_guest_joined`) is not saved, like
         // any player who is not placed: the level has no position or level of theirs, and their
@@ -228,7 +228,15 @@ impl Game<'_> {
             self.world_writes.write(dat)?;
         }
         // PlayerEvent.SaveToFile for the owner, once level.dat is written.
+        let mut saved_stats = None;
         if let Some((uuid, name)) = stored_owner {
+            // With a listener, keep the second snapshot after the hook as well.
+            if !full_records
+                && !self.adv.tree.list.is_empty()
+                && !mod_api::__private::listened(mod_api::HookId::PlayerSaveToFile)
+            {
+                saved_stats = Some(uuid);
+            }
             let directory = horizon_client::lan::playerdata::directory(&self.world_root);
             self.native_player_save_to_file(uuid, &name, &directory);
         }
@@ -296,7 +304,7 @@ impl Game<'_> {
         if self.options.execution_role.is_logical_server()
             && let Some(host) = self.lan.as_ref()
         {
-            self.save_connected_guest_statistics(host, full_records);
+            self.save_connected_guest_statistics(host, full_records, saved_stats);
             for guest in host.hub.guests.iter() {
                 if host
                     .owner

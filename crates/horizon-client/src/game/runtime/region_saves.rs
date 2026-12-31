@@ -737,7 +737,7 @@ impl Game<'_> {
             return Ok(());
         }
         if let Some(host) = self.lan.as_ref() {
-            self.save_connected_guest_statistics(host, flush);
+            self.save_connected_guest_statistics(host, flush, None);
             for guest in host.hub.guests.iter() {
                 if !self.region_write_allowed() {
                     return Ok(());
@@ -842,6 +842,12 @@ mod tests {
                 mark(&adv);
                 game.save_region_players(false).unwrap();
                 assert_eq!(fs::metadata(&adv).unwrap().modified().unwrap(), stamp);
+
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                let handed = hub.hand_guests(&[12]);
+                hub.guests.extend(handed);
+                game.save_region_players(false).unwrap();
+                assert_ne!(fs::metadata(&adv).unwrap().modified().unwrap(), stamp);
 
                 // Restored from another save with the same length.
                 let older = String::from_utf8(first[1].clone())

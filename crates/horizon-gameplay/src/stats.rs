@@ -378,9 +378,8 @@ impl Stats {
     /// [`Self::write`], unless the game that writes is `abandoned` by the time the file would be replaced.
     /// Only routine autosaves may leave statistics in the OS write cache.
     pub fn write_fenced(&self, path: &Path, abandoned: Option<&AtomicBool>, full: bool) {
-        let autosave = (!full).then_some(Autosave::Stats);
         if !self.read_failed
-            && let Err(e) = write_player_json_io(path, &self.to_json(), abandoned, autosave)
+            && let Err(e) = write_player_json_io(path, &self.to_json(), abandoned, full)
         {
             log::warn!("{} is not saved: {e}", path.display());
         }
@@ -392,7 +391,7 @@ impl Stats {
                 "statistics could not be loaded this session",
             ));
         }
-        write_player_json_io(path, &self.to_json(), None, None)
+        write_player_json_io(path, &self.to_json(), None, true)
     }
     /// The counters of a snapshot a mod hands over (`player_set_statistics`), read strictly: a JSON
     /// object with a `stats` object of type objects of whole numbers that fit an `i32`. Anything else is
@@ -414,44 +413,22 @@ impl Stats {
 /// A player's advancements or statistics file written whole (`save::write_durable`): a crash
 /// during the write leaves the old file, and a failure names the file.
 pub fn write_player_json(path: &Path, json: &serde_json::Value) -> Result<(), String> {
-    write_player_json_io(path, json, None, None)
+    write_player_json_io(path, json, None, true)
         .map_err(|e| format!("{} is not saved: {e}", path.display()))
 }
-/// A routine autosave only replaces the advancement file if its current bytes differ.
-pub fn write_advancements_fenced(
-    path: &Path,
-    json: &serde_json::Value,
-    abandoned: Option<&AtomicBool>,
-    full: bool,
-) -> Result<(), String> {
-    let autosave = (!full).then_some(Autosave::Advancements);
-    write_player_json_io(path, json, abandoned, autosave)
-        .map_err(|e| format!("{} is not saved: {e}", path.display()))
-}
-
-enum Autosave {
-    Stats,
-    Advancements,
-}
-
 fn write_player_json_io(
     path: &Path,
     json: &serde_json::Value,
     abandoned: Option<&AtomicBool>,
-    autosave: Option<Autosave>,
+    durable: bool,
 ) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(json).map_err(std::io::Error::other)?;
-    if let Some(Autosave::Stats) = autosave {
-        return horizon_client::save::write_buffered_fenced(path, &bytes, abandoned).map(|_| ());
-    }
-    if let Some(Autosave::Advancements) = autosave
-        && std::fs::symlink_metadata(path)
-            .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
-        && std::fs::read(path).is_ok_and(|current| current == bytes)
-    {
-        return Ok(());
-    }
-    horizon_client::save::write_durable_fenced(path, &bytes, abandoned).map(|_| ())
+    let write = if durable {
+        horizon_client::save::write_durable_fenced
+    } else {
+        horizon_client::save::write_buffered_fenced
+    };
+    write(path, &bytes, abandoned).map(|_| ())
 }
 /// Read-only lookups (including offline queries) never move a player's files.
 pub fn read_stats_json(path: &Path) -> Option<serde_json::Value> {

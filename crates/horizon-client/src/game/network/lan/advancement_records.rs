@@ -25,8 +25,8 @@ impl Game<'_> {
             .advancements
             .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION);
         let abandoned = self.regions.abandoned.as_deref();
-        if let Err(e) = super::stats::write_advancements_fenced(&path, &json, abandoned, full) {
-            log::warn!("{e}");
+        if let Err(e) = guest.advancement_save.write(&path, &json, abandoned, full) {
+            log::warn!("{} is not saved: {e}", path.display());
         }
     }
     /// `PlayerAdvancements.save` and `ServerStatsCounter.save` of a network player.
@@ -34,6 +34,7 @@ impl Game<'_> {
         &self,
         host: &LanHost,
         guest: &horizon_client::lan::guest::Guest,
+        full: bool,
     ) {
         if !guest.placed
             || guest.released
@@ -46,12 +47,12 @@ impl Game<'_> {
         let Some(uuid) = self.records_uuid(host, guest.uuid) else {
             return;
         };
-        self.save_guest_advancements(host, guest, true);
+        self.save_guest_advancements(host, guest, full);
         if let Some(play) = host.play.get(&guest.conn) {
             play.stats.write_fenced(
                 &super::stats::player_json(&self.world_root, "stats", uuid),
                 self.regions.abandoned.as_deref(),
-                true,
+                full,
             );
         }
     }

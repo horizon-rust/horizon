@@ -10,7 +10,7 @@ use horizon_core::random::RandomSource;
 pub(super) use horizon_gameplay::stats::read_advancements_json;
 pub(super) use horizon_gameplay::stats::{
     Stats, load_advancements_json, locate_player_json, player_json, read_stats_json,
-    write_advancements_fenced, write_player_json,
+    write_player_json,
 };
 use horizon_gameplay::stats::{namespaced, phantom_group_size};
 use std::path::PathBuf;
