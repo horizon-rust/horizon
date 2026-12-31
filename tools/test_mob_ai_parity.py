@@ -518,7 +518,8 @@ def scenarios():
         # It gets up when they are back; the saved order (`sit`'s second value) never changes.
         add(f'{species}_owner_leaves_and_returns', 50, [
             'player 3.5 -60 0.5', f'mob minecraft:{species} 0.5 -60 0.5 0 {389 + i} persistent ownergone',
-            'owner 20 0 here', 'owner 30 0 gone', 'owner 42 0 here'])
+            'owner 20 0 here', 'owner 30 0 gone', 'owner 42 0 here'],
+            'difficulty=0' if species == 'parrot' else '')
     # A wet wolf (#2885): Wolf.aiStep starts the shake of a wet wolf standing still on the ground,
     # Wolf.tick plays its sound (two draws) the same tick and cancels it again in water or rain.
     add('wolf_shake', 200, ['fill 0 -61 0 0 -61 0 minecraft:water', 'mob minecraft:wolf 0.5 -61 0.5 0 183 persistent'])
