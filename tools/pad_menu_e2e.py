@@ -5033,7 +5033,9 @@ def pause_stick_handoff(args, name):
             check(tilt(1, 0.025) == (1, 0), f'first walk after pause, mouse={mouse}')
             check(tilt(1, 1) == (1, 1), f'first look after pause, mouse={mouse}')
             game.pad('start')
+            check(game.ctl('ui')['screen'] == 'paused', 'second pause did not open')
             game.pad('start')
+            check(game.ctl('ui')['screen'] == 'playing', 'failed to resume from the second pause')
             check(tilt(1, 1) == (0, 0), 'unchanged holds leaked out of pause')
             check(tilt(-1, -1) == (-1, -1), 'reversal after pause was lost')
     finally:
