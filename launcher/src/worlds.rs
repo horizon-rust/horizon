@@ -208,14 +208,13 @@ pub(crate) fn list_checked(home: &Path) -> Result<Vec<World>, String> {
 }
 
 fn checked_levels(path: &Path) -> Result<Option<(LevelFields, SystemTime)>, String> {
+    use horizon_platform::world::world_storage::NATIVE_LEVEL;
+
     // Native saves keep the actual metadata beside a level.dat guard.
     // A recoverable Anvil save may have only level.dat_old left.
     let mut level: Option<(LevelFields, SystemTime)> = None;
-    for file in [
-        horizon_platform::world::world_storage::NATIVE_LEVEL,
-        "level.dat",
-        "level.dat_old",
-    ] {
+    let mut has_native = false;
+    for file in [NATIVE_LEVEL, "level.dat", "level.dat_old"] {
         let dat = path.join(file);
         let failed = |e: io::Error| format!("{}: {e}", dat.display());
         let meta = match fs::symlink_metadata(&dat) {
@@ -227,12 +226,28 @@ fn checked_levels(path: &Path) -> Result<Option<(LevelFields, SystemTime)>, Stri
         if !meta.is_file() {
             return Err(failed(io::ErrorKind::InvalidData.into()));
         }
+        let skip = level
+            .as_ref()
+            .map_or(&[][..], |(fields, _)| fields.mods.as_slice());
+        let scanned = scan_level(&dat, true, skip).map_err(failed)?;
+        // A guard contains no mod list. Only a real native level can account for that save.
+        if scanned.native_guard && !has_native {
+            let kind = if file == NATIVE_LEVEL {
+                io::ErrorKind::InvalidData
+            } else {
+                io::ErrorKind::NotFound
+            };
+            return Err(format!(
+                "{}: {}",
+                path.join(NATIVE_LEVEL).display(),
+                io::Error::from(kind)
+            ));
+        }
         if let Some((fields, _)) = &mut level {
-            let backup = scan_level(&dat, false, &fields.mods).map_err(failed)?;
-            fields.merge_mods(backup);
+            fields.merge_mods(scanned);
         } else {
-            let fields = scan_level(&dat, true, &[]).map_err(failed)?;
-            level = Some((fields, meta.modified().unwrap_or(UNIX_EPOCH)));
+            has_native = file == NATIVE_LEVEL;
+            level = Some((scanned, meta.modified().unwrap_or(UNIX_EPOCH)));
         }
     }
     Ok(level)
@@ -342,6 +357,7 @@ struct LevelFields {
     hardcore: bool,
     ds_hardcore: bool,
     version: Option<String>,
+    native_guard: bool,
     mods: Vec<String>,
 }
 
@@ -389,23 +405,25 @@ fn scan_hardcore(cursor: &mut nbt::Cursor, id: u8) -> Result<bool, nbt::Error> {
     Ok(hardcore)
 }
 
-/// `Version.Name` of the compound at depth 2 the cursor is inside; a
-/// non-compound reads as no version.
-fn scan_version_name(cursor: &mut nbt::Cursor, id: u8) -> Result<Option<String>, nbt::Error> {
+/// The display name and native storage series marker in `Data.Version`.
+fn scan_version(cursor: &mut nbt::Cursor, id: u8) -> Result<(Option<String>, bool), nbt::Error> {
     if id != 10 {
         cursor.tag(id, 2)?;
-        return Ok(None);
+        return Ok((None, false));
     }
     cursor.compound(2)?;
     let mut name = None;
+    let mut native = false;
     while let Some((key, id)) = cursor.next_key()? {
         if key.is("Name") {
             name = text_of(&cursor.tag(id, 3)?);
+        } else if key.is("Series") {
+            native = text_of(&cursor.tag(id, 3)?).as_deref() == Some("horizon:native");
         } else {
             cursor.tag(id, 3)?;
         }
     }
-    Ok(name)
+    Ok((name, native))
 }
 
 /// The `Data` compound at depth 1 the cursor is inside, as the list shows
@@ -417,6 +435,7 @@ fn scan_data(cursor: &mut nbt::Cursor, id: u8) -> Result<LevelFields, nbt::Error
         return Ok(fields);
     }
     cursor.compound(1)?;
+    let (mut guard_version, mut native_series) = (false, false);
     while let Some((key, id)) = cursor.next_key()? {
         if key.is("LevelName") {
             fields.name = text_of(&cursor.tag(id, 2)?);
@@ -430,12 +449,16 @@ fn scan_data(cursor: &mut nbt::Cursor, id: u8) -> Result<LevelFields, nbt::Error
             // 26.3 keeps hardcore with the difficulty; either place counts,
             // so the two are kept apart and ORed by the caller.
             fields.ds_hardcore = scan_hardcore(cursor, id)?;
+        } else if key.is("version") {
+            guard_version = cursor.tag(id, 2)? == Tag::Int(0);
         } else if key.is("Version") {
-            fields.version = scan_version_name(cursor, id)?;
+            (fields.version, native_series) = scan_version(cursor, id)?;
         } else {
             cursor.tag(id, 2)?;
         }
     }
+    // Same pair as the game's save::is_native_guard, in either key order.
+    fields.native_guard = guard_version && native_series;
     Ok(fields)
 }
 

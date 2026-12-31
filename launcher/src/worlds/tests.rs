@@ -434,13 +434,35 @@ fn update_checks_include_the_mods_in_native_level_metadata() {
     let dir = home.join("saves/Mine");
     let native = dir.join(horizon_platform::world::world_storage::NATIVE_LEVEL);
     fs::rename(dir.join("level.dat"), &native).unwrap();
-    world(home, "Mine", vec![]);
+    world(
+        home,
+        "Mine",
+        vec![
+            ("version", Tag::Int(0)),
+            (
+                "Version",
+                Tag::compound([("Series", name("horizon:native"))]),
+            ),
+        ],
+    );
     let all = list_checked(home).unwrap();
     assert_eq!(all[0].mods, ["ores"]);
     fs::write(&native, b"damaged").unwrap();
     assert!(list_checked(home)
         .unwrap_err()
         .contains("level.horizon.dat"));
+    // The guard is valid NBT but has no mod inventory of its own.
+    fs::remove_file(&native).unwrap();
+    assert!(for_update(home, &["ores".into()])
+        .unwrap_err()
+        .contains(&native.display().to_string()));
+    assert_eq!(list(home).len(), 1);
+    fs::rename(dir.join("level.dat"), dir.join("level.dat_old")).unwrap();
+    assert!(list_checked(home).is_err());
+    // An ordinary world with the same version number needs no native file.
+    fs::remove_file(dir.join("level.dat_old")).unwrap();
+    world(home, "Mine", vec![("version", Tag::Int(0))]);
+    assert_eq!(list_checked(home).unwrap().len(), 1);
 }
 
 #[cfg(unix)]
