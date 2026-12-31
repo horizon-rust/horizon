@@ -610,16 +610,19 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// Reads `members` several at a time, in their order.
+    /// Reads `members` in their order, several at a time with a cache. Without one each is
+    /// compiled, which already uses every core, so they take turns.
     pub(crate) fn read_together(
         engine: &Engine,
         members: &[Member<'_>],
         cache: Option<&crate::module_cache::ModuleCache>,
     ) -> Vec<Result<Self, LinkError>> {
         let _timer = crate::load_times::timer(crate::load_times::Phase::Modules);
-        horizon_mod_package::manifest::run_together(members, |member| {
-            Self::read(engine, member, cache)
-        })
+        let read = |member: &Member<'_>| Self::read(engine, member, cache);
+        if cache.is_none() {
+            return members.iter().map(read).collect();
+        }
+        horizon_mod_package::manifest::run_together(members, read)
     }
 
     fn read(

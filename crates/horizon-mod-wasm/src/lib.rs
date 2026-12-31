@@ -1044,16 +1044,16 @@ pub fn load(std_member: &[u8], packages: Vec<WasmPackage>) -> Loaded {
 
 /// A group's memory, in MiB: the largest any member declares, else 1 GiB, within the instance's
 /// cap. A declaration above the cap refuses the group, naming it and both numbers.
-fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Refusal> {
+fn group_memory(manifests: &[&Manifest], cap_mib: u32) -> Result<u32, Refusal> {
     match manifests
         .iter()
-        .filter_map(|(_, manifest)| manifest.wasm_memory_mib)
+        .filter_map(|manifest| manifest.wasm_memory_mib)
         .max()
     {
         Some(declared_mib) if declared_mib > cap_mib => Err(Refusal::Memory {
             group: manifests
                 .iter()
-                .map(|(_, manifest)| manifest.id.as_str())
+                .map(|manifest| manifest.id.as_str())
                 .collect::<Vec<_>>()
                 .join("+"),
             declared_mib,
@@ -1183,13 +1183,31 @@ fn load_with_cache(
             return loaded;
         }
     };
+    // A group that asks for too much memory, or a start without groups, reads no modules.
+    let (mut fitting, mut memory) = (Vec::new(), Vec::new());
+    for group in groups {
+        let manifests: Vec<_> = group.iter().map(|&i| &packages[i].manifest).collect();
+        match group_memory(&manifests, memory_cap_mib) {
+            Ok(mib) => {
+                fitting.push(group);
+                memory.push(mib);
+            }
+            Err(why) => loaded
+                .refused
+                .extend(manifests.iter().map(|m| (m.id.clone(), why.clone()))),
+        }
+    }
+    let groups = fitting;
+    if groups.is_empty() {
+        return loaded;
+    }
     // Most groups are one mod and std, so reading the modules of one group at a time would leave
     // the other cores idle.
     let mut layouts = read_groups(&engine, std_member, &packages, &groups, cache).into_iter();
     let std_layout = layouts.next().expect("std is read first");
     // Each package belongs to at most one group. Take it when that group links.
     let mut packages: Vec<_> = packages.into_iter().map(Some).collect();
-    for indices in groups {
+    for (indices, memory_mib) in groups.into_iter().zip(memory) {
         // All of the group's, also past a bad one: the next group's follow.
         let mut read = vec![std_layout.clone()];
         read.extend(layouts.by_ref().take(indices.len()));
@@ -1211,23 +1229,15 @@ fn load_with_cache(
             .zip(&names)
             .map(|(&i, name)| (name.as_str(), &package(i).manifest))
             .collect();
-        let result = group_memory(&manifests, memory_cap_mib)
-            .and_then(|memory_mib| {
-                let used = group_uses(uses, manifests.iter().map(|(_, m)| m.id.as_str()));
-                read.into_iter()
-                    .collect::<Result<_, _>>()
-                    .map_err(Refusal::from_link)
-                    .and_then(|layouts| {
-                        WasmMod::instantiate_using(
-                            &engine,
-                            memory_mib,
-                            &members,
-                            layouts,
-                            used.as_ref(),
-                        )
-                    })
-                    .map_err(|why| unresolved_across_targets(why, &manifests, native, side))
+        let used = group_uses(uses, manifests.iter().map(|(_, m)| m.id.as_str()));
+        let result = read
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(Refusal::from_link)
+            .and_then(|layouts| {
+                WasmMod::instantiate_using(&engine, memory_mib, &members, layouts, used.as_ref())
             })
+            .map_err(|why| unresolved_across_targets(why, &manifests, native, side))
             .and_then(|mods| {
                 if mods.len() != indices.len() {
                     return Err(Refusal::Runtime("missing mod boundary exports".into()));
@@ -1636,15 +1646,12 @@ mod tests {
         let addon = declaring("addon", 'b', Some(1536));
         let plain = declaring("plain", 'c', None);
         let group = |members: &[&WasmPackage]| -> Result<u32, Refusal> {
-            let manifests: Vec<_> = members.iter().map(|p| ("member", &p.manifest)).collect();
+            let manifests: Vec<_> = members.iter().map(|p| &p.manifest).collect();
             group_memory(&manifests, 4096)
         };
         assert_eq!(group(&[&plain]).unwrap(), 1024);
         assert_eq!(group(&[&library, &addon, &plain]).unwrap(), 2048);
-        assert_eq!(
-            group_memory(&[("member", &plain.manifest)], 512).unwrap(),
-            512
-        );
+        assert_eq!(group_memory(&[&plain.manifest], 512).unwrap(), 512);
     }
 
     #[test]
@@ -1714,6 +1721,38 @@ mod tests {
                 why("other").contains("missing mod boundary exports"),
                 "{}",
                 why("other")
+            );
+        });
+    }
+
+    #[test]
+    fn a_start_without_a_group_that_fits_reads_no_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let std = wat::parse_str(r#"(module (@custom "dylink.0" "\01\04\00\00\00\00"))"#).unwrap();
+        let entries = |packages: Vec<WasmPackage>| {
+            let cache = module_cache::ModuleCache::new(dir.path().join("wasm"));
+            let loaded = load_with_cache(
+                &std,
+                packages,
+                &UsesById::new(),
+                Some(&cache),
+                1024,
+                horizon_mod_package::manifest::Side::Both,
+                &[],
+                &[],
+            );
+            assert!(loaded.members.is_empty());
+            std::fs::read_dir(dir.path().join("wasm")).unwrap().count()
+        };
+        assert_eq!(entries(Vec::new()), 0);
+        assert_eq!(entries(vec![declaring("big", 'a', Some(2048))]), 0);
+        crate::test_stack::on_guest_stack(|| {
+            let mut fits = declaring("fits", 'b', None);
+            fits.module = std.clone();
+            assert_eq!(
+                entries(vec![fits]),
+                1,
+                "std and the mod have the same bytes"
             );
         });
     }
