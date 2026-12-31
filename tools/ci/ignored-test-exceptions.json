@@ -795,7 +795,7 @@
     "package": "horizon-client-render",
     "target": "lib",
     "test": "light::tests::benchmark_light_chunk",
-    "path": "crates/horizon-client-render/src/light.rs",
+    "path": "crates/horizon-client-render/src/light/tests/mod.rs",
     "reason": "benchmark",
     "rationale": "Opt-in measurement, not an ordinary daily correctness check: benchmark. Run by hand on an idle machine with the optimized profile and its explicitly requested inputs; all assertions remain in the test."
   },
@@ -803,7 +803,7 @@
     "package": "horizon-client-render",
     "target": "lib",
     "test": "light::tests::benchmark_worker_light_results",
-    "path": "crates/horizon-client-render/src/light.rs",
+    "path": "crates/horizon-client-render/src/light/tests/mod.rs",
     "reason": "microbenchmark; run with --ignored --nocapture",
     "rationale": "Opt-in measurement, not an ordinary daily correctness check: microbenchmark; run with --ignored --nocapture. Run by hand on an idle machine with the optimized profile and its explicitly requested inputs; all assertions remain in the test."
   },
