@@ -1126,7 +1126,7 @@ mod trapdoor_tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let trapdoor = |open| {
                 registry
                     .id_by_properties(
