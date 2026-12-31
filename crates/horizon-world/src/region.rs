@@ -1365,7 +1365,10 @@ impl RegionFile {
     /// it since it last was synced. Without `durable`, left to [`sync_names`].
     fn sync_folder(&mut self, durable: bool) -> io::Result<()> {
         if !durable {
-            self.externals_written = false;
+            // Nor does the file stay open for its `.mcc` names: any handle's next sync finds this.
+            if std::mem::take(&mut self.externals_written) {
+                new_names().insert(self.path.clone());
+            }
             return Ok(());
         }
         // The file and its folders, outermost first: only these are looked
