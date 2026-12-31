@@ -297,8 +297,8 @@ impl Assets {
         target: PathBuf,
         log: Log,
     ) -> Result<Self, String> {
-        let (store, index, bytes) =
-            launcher_assets(lock, manifest, files, &target.join("asset-index.json"), log)?;
+        let cached = target.join("asset-index.json");
+        let (store, index, bytes) = launcher_assets(lock, manifest, files, &cached, log)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
         let objects = crate::pyjson::loads(text)?;
         let objects = objects
@@ -307,7 +307,10 @@ impl Assets {
             .ok_or_else(|| format!("{} has no objects", index.display()))?
             .to_vec();
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        crate::write_if_changed(&target.join("asset-index.json"), &bytes)?;
+        // A writer holding a different lock may have replaced the fallback since we read it.
+        if index != cached {
+            crate::write_if_changed(&cached, &bytes)?;
+        }
         Ok(Self {
             store,
             target,
@@ -651,6 +654,26 @@ mod tests {
             assert!(copy().is_err());
             assert_eq!(fs::read(cached).unwrap(), b"{");
         });
+    }
+
+    #[test]
+    fn read_only_cache_does_not_restore_an_older_fallback_index() {
+        let f = Fixture::new("newer-index");
+        let cached = f.run().unwrap().join("asset-index.json");
+        fs::remove_file(f.minecraft.join("assets/indexes/7.json")).unwrap();
+        // A different checksum triggers the warning just after reading the fallback.
+        let old = fs::read_to_string(&cached).unwrap() + "\n";
+        fs::write(&cached, old).unwrap();
+        let newer = r#"{"objects":{}}"#;
+        f.with_read_only_lock(|| {
+            sounds(&f.root, Some(&f.minecraft), &|line| {
+                if line.contains("asset index") {
+                    fs::write(&cached, newer).unwrap();
+                }
+            })
+            .unwrap();
+        });
+        assert_eq!(fs::read_to_string(cached).unwrap(), newer);
     }
 
     #[test]
