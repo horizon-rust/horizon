@@ -266,6 +266,7 @@ impl Game<'_> {
             match t {
                 Target::Crystal(id) => self.crystals.retain(|c| c.id != id),
                 Target::Dragon(id) => {
+                    self.score_destroyed_vehicle_once(id);
                     self.remove_resident_dragon(id);
                 }
                 Target::Boat(id) | Target::Cart(id) => {

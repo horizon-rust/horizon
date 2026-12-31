@@ -203,7 +203,8 @@ impl Game<'_> {
         | Target::Tnt(id)
         | Target::Falling(id)
         | Target::Rocket(id)
-        | Target::Trident(id) = t
+        | Target::Trident(id)
+        | Target::Hook(id) = t
         {
             self.score_destroyed_vehicle_once(id);
         }
