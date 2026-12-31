@@ -301,6 +301,52 @@ fn a_newer_fabric_file_does_not_make_a_preferred_quilt_release_look_held() {
     let _ = fs::remove_dir_all(&home);
 }
 
+fn disabled_iris(home: &Path) -> (Fake, Target, Entry, Entry) {
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    for version in ["0.8.13", "0.8.15"] {
+        fake.release("Sodium", Kind::Mod, version, &["1.21.1"], &["fabric"], &[]);
+    }
+    fake.release("Iris", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+    fake.versions.get_mut("Iris").unwrap()[0].pinned =
+        vec![("Sodium".into(), "Sodium@0.8.13".into())];
+    install(&fake, &t, &fake.project("Iris").unwrap(), home, NONE).unwrap();
+    let list = Installed::load(home).unwrap();
+    let iris = list.lookup("Iris").unwrap();
+    set_on(home, iris, false).unwrap();
+    (
+        fake,
+        t,
+        iris.clone(),
+        list.lookup("Sodium").unwrap().clone(),
+    )
+}
+
+#[test]
+fn a_disabled_mod_releases_the_update_and_its_held_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (fake, t, _, sodium) = disabled_iris(home);
+    let offer = offer_for(&fake, &t, home, &sodium).unwrap().unwrap();
+    assert_eq!(offer.held_label(), None);
+    assert_eq!(offer.number, "0.8.15");
+}
+
+#[test]
+fn a_disabled_mod_releases_the_install_until_enabled_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (fake, t, iris, _) = disabled_iris(home);
+    let sodium = fake.project("Sodium").unwrap();
+    let install_sodium = || install(&fake, &t, &sodium, home, NONE).unwrap().remove(0);
+    let newer = install_sodium();
+    assert_eq!(newer.number, "0.8.15");
+    set_on(home, &iris, true).unwrap();
+    let offer = offer_for(&fake, &t, home, &newer).unwrap().unwrap();
+    assert_eq!(offer.label(), "Update to 0.8.13");
+    assert_eq!(install_sodium().number, "0.8.13");
+}
+
 /// Iris pins one Sodium version (#25546): that one is installed, kept when it is there already,
 /// and put back over a newer one.
 #[test]

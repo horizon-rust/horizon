@@ -474,6 +474,7 @@
   "HIDE": "隐藏",
   "Hard": "困难",
   "Head": "头部",
+  "{mod} needs a different version of {dep}. {version} is installed.": "{mod} 需要其他版本的 {dep}。当前安装的版本为 {version}。",
   "Held at {version} by {mod}": "因 {mod} 的要求，版本固定为 {version}",
   "Help make Horizon faster and steadier?": "帮助 Horizon 变得更快更稳定？",
   "Hide": "隐藏",

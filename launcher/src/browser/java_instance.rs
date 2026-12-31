@@ -176,12 +176,15 @@ fn plan_with(
     }
 }
 
-/// The pins of the mods installed in `home`, but `except`'s (being installed again, its new
+/// The pins of the mods enabled in `home`, but `except`'s (being installed again, its new
 /// version brings its own).
 fn held(home: &Path, except: &str) -> Result<Pins, String> {
     let installed = Installed::load(home)?;
     let mut pins = Pins::new();
-    for e in installed.entries.iter().filter(|e| e.project != except) {
+    for e in &installed.entries {
+        if e.project == except || e.pinned_deps.is_empty() || !is_on(home, e) {
+            continue;
+        }
         for (id, version) in &e.pinned_deps {
             pins.entry(id.clone())
                 .or_insert_with(|| (version.clone(), e.title.clone()));
@@ -378,9 +381,11 @@ pub fn is_on(home: &Path, entry: &Entry) -> bool {
 }
 
 /// Turns the mod `entry` on or off by renaming its file; it stays installed.
-pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<(), String> {
+/// A pin mismatch is a warning, not a reason to refuse the switch.
+pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
-    if !Installed::load(home)?.entries.contains(entry) {
+    let installed = Installed::load(home)?;
+    if !installed.entries.contains(entry) {
         return Err(format!("{}: {}", entry.file, std::io::ErrorKind::NotFound));
     }
     if entry.kind != Kind::Mod {
@@ -389,13 +394,43 @@ pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<(), String> {
             entry.title
         ));
     }
-    switch_jar(home, &entry.file, on)
+    rename_jar(home, &entry.file, on)?;
+    if !on {
+        return Ok(None);
+    }
+    // Either end of the pin can be the mod just enabled. The pin stores only a
+    // Modrinth version id, so show the installed version's display number.
+    for other in &installed.entries {
+        if other.source != entry.source || other.project == entry.project {
+            continue;
+        }
+        for (holder, dep) in [(entry, other), (other, entry)] {
+            let Some(pin) = holder.pinned_deps.get(&dep.project) else {
+                continue;
+            };
+            if pin != &dep.version && is_on(home, other) && !installed::file_missing(home, other) {
+                return Ok(Some(trf(
+                    "{mod} needs a different version of {dep}. {version} is installed.",
+                    &[
+                        ("mod", &holder.title),
+                        ("dep", &dep.title),
+                        ("version", &dep.number),
+                    ],
+                )));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The instance page also switches jars the player installed by hand.
 pub fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     Installed::load(home)?;
+    rename_jar(home, file, on)
+}
+
+fn rename_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
     if !installed::in_folders(file)
         || !file.starts_with("mods/")
         || Path::new(file).components().count() != 2

@@ -921,7 +921,10 @@ impl Launcher {
                 // handler on it. Try once, like Forget missing does.
                 match horizon_launcher::browser::try_lock_home(&home) {
                     Some(_lock) => {
-                        self.mods.message = switch_jar(&home, &row.file, !row.on).err().map(Err);
+                        self.mods.message = match &row.entry {
+                            Some(e) => self.switch_java_mod(&home, e, !row.on).transpose(),
+                            None => switch_jar(&home, &row.file, !row.on).err().map(Err),
+                        };
                     }
                     None => {
                         self.mods.message =
