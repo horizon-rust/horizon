@@ -639,11 +639,12 @@ fn core_item_draws_translucent_quads() {
         })
     };
     // Far to near, as the batch sorts them: the pack's over the left half, a native one over the
-    // right half, the pack's again over all.
+    // right half, the pack's again over the left half and over all.
     let tagged = [1.0, CORE_ITEM_QUAD];
     let vertices = [
-        quad([-1.0, 0.0], 0.3, tagged),
-        quad([0.0, 1.0], 0.4, [0.0; 2]),
+        quad([-1.0, 0.0], 0.2, tagged),
+        quad([0.0, 1.0], 0.3, [0.0; 2]),
+        quad([-1.0, 0.0], 0.4, tagged),
         quad([-1.0, 1.0], 0.5, tagged),
     ]
     .concat();
@@ -655,10 +656,10 @@ fn core_item_draws_translucent_quads() {
         })
     };
     let buffer = init(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX);
-    let indices = init(
-        bytemuck::cast_slice(&[0_u32, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11]),
-        wgpu::BufferUsages::INDEX,
-    );
+    let indices: Vec<u32> = (0..4)
+        .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|corner| 4 * i + corner))
+        .collect();
+    let indices = init(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX);
     // Stands for the native pipeline: opaque blue.
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
@@ -737,7 +738,7 @@ fn core_item_draws_translucent_quads() {
     let pixels = readback(&frame, encoder).unwrap();
     let row = (SIZE / 2 * SIZE) as usize;
     let [left, right] = [SIZE / 4, SIZE * 3 / 4].map(|x| &pixels[(row + x as usize) * 4..][..3]);
-    for (got, want) in [(left, [0, 191, 0]), (right, [0, 128, 128])] {
+    for (got, want) in [(left, [0, 223, 0]), (right, [0, 128, 128])] {
         assert!(
             got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1),
             "{got:?} instead of {want:?}"
@@ -747,7 +748,8 @@ fn core_item_draws_translucent_quads() {
     if !test_gpu::require_support(oit::supported(device), "32-bit float blending") {
         return;
     }
-    // One of the pack's quads: half its green, whatever the wavelets hold of itself.
+    // The last two overlap on the left: the far one shows through the near one's half, so the
+    // sum is ordinary blending's. Without the transmittance stage both would show whole.
     models.prepare_translucent(2, &vertices[8..]);
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
     let [bounds, first, second] = [oit::BOUNDS_FORMAT, Rgba16Float, Rgba16Float]
@@ -785,13 +787,15 @@ fn core_item_draws_translucent_quads() {
         models.draw_translucent(&mut pass, Some(stage), &native, &frame.group);
     }
     let pixels = read_half_floats(device, queue, encoder, &sum);
-    let got = &pixels[(row + SIZE as usize / 2) * 4..][..4];
-    assert!(
-        got.iter()
-            .zip([0.0, 0.5, 0.0, 0.5])
-            .all(|(g, w)| (g - w).abs() < 0.005),
-        "{got:?} accumulated"
-    );
+    for (x, want) in [(SIZE / 4, 0.75), (SIZE * 3 / 4, 0.5)] {
+        let got = &pixels[(row + x as usize) * 4..][..4];
+        assert!(
+            got.iter()
+                .zip([0.0, want, 0.0, want])
+                .all(|(g, w)| (g - w).abs() < 0.005),
+            "{got:?} accumulated instead of {want}"
+        );
+    }
 }
 
 /// Inputs for one offscreen prepared instance. Fields stay named so the draw is not a long argument list.
