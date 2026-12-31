@@ -1,0 +1,2 @@
+# GPU chunk loading: one test, of the terrain program's proof.
+horizon-gpu-terrain program::tests::a_data_pack_that_changes_one_number_has_to_prove_its_terrain_anew lib daily resources
