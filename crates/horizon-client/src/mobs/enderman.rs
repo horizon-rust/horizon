@@ -307,8 +307,10 @@ pub fn after_hurt(m: &mut Mob, source: &Damage) {
     // A thrown potion's hit (`indirect_magic` with the potion as the direct
     // entity, `Mob::damage_by`) and a projectile it dodges leave
     // `Enderman.hurtServer` before the random chance:
-    // `repeatedlyTryToTeleport` replaces it.
-    if !dodges(m, source) && source.kind != super::DamageKind::IndirectMagic {
+    // `repeatedlyTryToTeleport` replaces it. `/damage` can deal `indirect_magic`
+    // with no direct entity: that one takes the chance.
+    let potion = source.kind == super::DamageKind::IndirectMagic && source.direct;
+    if !dodges(m, source) && !potion {
         teleport_chance(m, source);
     }
 }
@@ -671,6 +673,21 @@ mod tests {
             assert_eq!(seated.extra.counter2, 0, "no teleport while seated");
             assert!(!dodges(&seated, &Damage::of(kind)), "{kind:?}");
         }
+    }
+
+    /// `Enderman.hurtServer`: only a thrown potion skips the chance to teleport, not
+    /// `/damage <enderman> 1 indirect_magic`, which has no direct entity.
+    #[test]
+    fn indirect_magic_without_a_potion_can_teleport_an_enderman() {
+        let teleports = |source: Damage| {
+            let mut m = enderman();
+            (0..200).any(|_| {
+                after_hurt(&mut m, &source);
+                m.extra.counter2 != 0
+            })
+        };
+        assert!(teleports(Damage::of(DamageKind::IndirectMagic)));
+        assert!(!teleports(Damage::indirect_magic(None, [0.0; 3])));
     }
 
     /// Enderman.teleport(x, y, z) fails for a passenger (#4865: one in a boat

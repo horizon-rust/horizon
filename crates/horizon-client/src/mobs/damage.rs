@@ -477,13 +477,14 @@ impl Damage {
     /// has the exploding entity itself as its direct entity; kind and
     /// `attacker` alone cannot tell either from the same kind with neither,
     /// so those read [`Damage::direct`] alone (set by the falling-block
-    /// walk and the blast, and left false by `/damage` with no `by`/`cause`).
+    /// walk and the blast, and left false by `/damage` with no `by`/`cause`),
+    /// as `indirect_magic` does (set by [`Damage::indirect_magic`] and the fangs).
     pub fn has_direct_entity(&self) -> bool {
         if self.direct || self.is_projectile() {
             return true;
         }
         match self.kind {
-            DamageKind::Fireworks | DamageKind::IndirectMagic | DamageKind::Spit => true,
+            DamageKind::Fireworks | DamageKind::Spit => true,
             DamageKind::PlayerAttack
             | DamageKind::MaceSmash
             | DamageKind::Spear
