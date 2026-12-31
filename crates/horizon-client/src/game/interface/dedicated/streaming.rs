@@ -77,6 +77,7 @@ fn streaming_radius(dedicated: bool, has_guest: bool, render_distance: i32) -> i
 }
 
 impl Game<'_> {
+    /// Load the spawn area and find the world spawn as single player does,
     /// without keeping a player there. A dedicated server only finds the world
     /// spawn (MinecraftServer.setInitialSpawn): a player's spawn is found as
     /// one joins. However long the terrain takes, as vanilla waits; a stop ends the wait. In
