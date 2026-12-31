@@ -9,7 +9,9 @@ use horizon_mod_package::{
 };
 use mod_source::mod_uses::{ModInput, ReadError};
 use mod_surface::child::ChildEntry;
-use mod_surface::uses::{Built, ManifestFacts, Origin, USES_FILE, Uses, UsesTable, uses_contained};
+use mod_surface::uses::{
+    self, Built, ManifestFacts, Origin, USES_FILE, Uses, UsesTable, uses_contained,
+};
 use mod_surface::{Surface, leaf};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,7 +31,7 @@ pub(crate) fn surface_of(sdk: &PinnedSdk) -> Result<&Surface, String> {
 pub(crate) enum Scanned {
     /// What the mod uses of the surface.
     Uses(Uses),
-    /// The manifest requires one exact build (a bridge, module or state table).
+    /// The scan cannot describe a bridge, module or state table.
     Exact(String),
     /// The scan cannot judge the source (a computed `include!`, a file it does not read, more
     /// source than it reads, a file it cannot parse): why. The mod can still build without a table.
@@ -118,15 +120,67 @@ pub(crate) fn scan_for_sdk(
     scan_with_game(entry, root, surface, &game_fingerprints)
 }
 
-/// Compatibility evidence carried by a code package. Wasm packages may omit Cargo.toml,
-/// so only compare their table against a pin when the package actually carries one.
-pub(crate) fn package_hint(path: &Path) -> Option<String> {
+fn cargo_table(bytes: &[u8]) -> Option<toml::Table> {
+    toml::from_str(std::str::from_utf8(bytes).ok()?).ok()
+}
+
+/// What the tool cannot judge, even with a table. The launcher can try some patches.
+fn scan_limit(manifest: &Manifest, cargo: Option<&toml::Table>) -> Option<String> {
+    let n = manifest.native.as_ref()?;
+    let reason = if !n.state.is_empty() {
+        "[[native.state]]"
+    } else if manifest.internals.is_empty() && cargo.is_some_and(native::has_internals_dependency) {
+        "horizon-internals without declared internals"
+    } else {
+        let why = manifest.exact_build_reason()?;
+        return Some(format!(
+            "Cannot scan this mod because {why}. Plan to rebuild for each Nightly. The launcher may try eligible modules and INVOKE bridges on the same game version."
+        ));
+    };
+    Some(format!(
+        "Nightly compatibility: exact-build-only ({reason}). Rebuild for each Nightly."
+    ))
+}
+
+pub(crate) fn fits_limit(manifest: &Manifest, path: &Path) -> Option<String> {
+    manifest.native.as_ref()?;
+    let cargo = cargo_bytes(path);
+    scan_limit(manifest, cargo.as_deref().and_then(cargo_table).as_ref())
+}
+
+fn cargo_bytes(path: &Path) -> Option<Vec<u8>> {
+    if path.is_dir() {
+        crate::bounded::read(&path.join("Cargo.toml"), MAX_SOURCE_BYTES)
+            .ok()
+            .map(String::into_bytes)
+    } else {
+        Package::entry(path, "Cargo.toml", MAX_SOURCE_BYTES)
+            .ok()
+            .flatten()
+    }
+}
+
+fn missing_fingerprint(manifest: &Manifest, table: &UsesTable) -> Option<String> {
+    let n = manifest.native.as_ref()?;
+    // UsesTable::read sorts by id.
+    n.mixin
+        .iter()
+        .map(|m| uses::game_fn_id(&m.target))
+        .chain(n.r#loop.iter().map(|l| uses::game_loop_id(&l.name)))
+        .chain(
+            manifest
+                .internals
+                .iter()
+                .map(|i| uses::game_internal_id(i.kind.as_deref().unwrap_or("any"), &i.path)),
+        )
+        .find(|id| table.entries.binary_search_by(|e| e.id.cmp(id)).is_err())
+}
+
+pub(crate) fn package_hint(path: &Path, skipped: Option<String>) -> Option<String> {
     let bytes = Package::entry(path, MANIFEST, MAX_MANIFEST).ok()??;
     let manifest = Manifest::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
-    let cargo = Package::entry(path, "Cargo.toml", MAX_SOURCE_BYTES)
-        .ok()
-        .flatten();
-    let uses = Package::entry(path, USES_FILE, MAX_USES);
+    let cargo = cargo_bytes(path);
+    let uses = skipped.map_or_else(|| Package::entry(path, USES_FILE, MAX_USES), Err);
     compatibility_hint(
         &manifest,
         cargo.as_deref(),
@@ -139,9 +193,10 @@ pub(crate) fn compatibility_hint(
     cargo: Option<&[u8]>,
     uses: Result<Option<&[u8]>, &str>,
 ) -> Option<String> {
-    let cargo: Option<toml::Table> = cargo
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| toml::from_str(text).ok());
+    let cargo = cargo.and_then(cargo_table);
+    if let Some(reason) = scan_limit(manifest, cargo.as_ref()) {
+        return Some(reason);
+    }
     let native = manifest.native.as_ref();
     let pin = native.map(|n| n.horizon.as_str()).or_else(|| {
         cargo
@@ -156,74 +211,57 @@ pub(crate) fn compatibility_hint(
     if native.is_none() && manifest.wasm.is_none() {
         return None;
     }
-    // Match the launcher's same-game rules. Declared internals have fingerprints.
-    let exact = manifest.exact_build_reason().or_else(|| {
-        (manifest.internals.is_empty()
-            && cargo.as_ref().is_some_and(native::has_internals_dependency))
-        .then(|| "horizon-internals without declared internals".to_owned())
-    });
-    if let (Some(n), Some(reason)) = (native, exact) {
-        return Some(format!(
-            "Nightly compatibility: exact-build-only ({reason}). Pinned to Nightly build {}. Rebuild for each Nightly.",
-            n.horizon
-        ));
-    }
     let command = if native.is_some() {
         "cargo horizon-mod build"
     } else {
         "cargo horizon-mod build --wasm"
     };
-    let mut game_code = false;
-    let problem = match uses {
-        Err(error) => Some(format!("cannot read uses.json: {error}")),
-        Ok(None) => Some("missing uses.json".to_owned()),
+    let rebuild = |problem: &str| {
+        Some(format!(
+            "Compatibility evidence: {problem}. Compatibility with other builds is unknown. Rebuild the original project against its pinned SDK with `{command}`, then check the new package."
+        ))
+    };
+    let table = match uses {
+        Err(error) => return rebuild(&format!("uses.json unavailable: {error}")),
+        Ok(None) => return rebuild("missing uses.json"),
         Ok(Some(bytes)) => match UsesTable::read(bytes) {
-            Err(error) => Some(format!("invalid uses.json: {error}")),
-            Ok(table) if !revision(&table.made_for) => {
-                Some("invalid uses.json SDK revision".into())
-            }
-            Ok(table) if table.entries.is_empty() => {
-                return Some(format!(
-                    "Compatibility evidence: uses.json lists no API items. Compatibility with other builds is unknown. If the source uses the API, check the scan with `cargo horizon-mod check --uses` before rebuilding against the pinned SDK with `{command}`."
-                ));
-            }
-            Ok(table)
-                if table.entries.iter().any(|e| {
-                    e.id.is_empty()
-                        || !(matches!(e.hash.len(), 32 | 64)
-                            || e.id.starts_with("game:internal:") && e.hash.len() == 16)
-                        || !e
-                            .hash
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                }) =>
-            {
-                Some("invalid uses.json item or hash".into())
-            }
-            Ok(table) => {
-                game_code = table
-                    .entries
-                    .iter()
-                    .any(|e| mod_surface::uses::is_game_code_id(&e.id));
-                pin.filter(|&p| table.made_for != p).map(|p| {
-                    format!(
-                        "uses.json was made for SDK {}, but the package pins {p}",
-                        table.made_for
-                    )
-                })
-            }
+            Ok(table) => table,
+            Err(error) => return rebuild(&format!("invalid uses.json: {error}")),
         },
     };
-    if let Some(problem) = problem {
-        return Some(format!(
-            "Compatibility evidence: {problem}. Compatibility with other builds is unknown. Rebuild the original project against its pinned SDK with `{command}`, then check the new package."
+    if !revision(&table.made_for) {
+        return rebuild("invalid uses.json SDK revision");
+    }
+    if let Some(p) = pin.filter(|&p| table.made_for != p) {
+        return rebuild(&format!(
+            "uses.json was made for SDK {}, but the package pins {p}",
+            table.made_for
         ));
+    }
+    if let Some(id) = missing_fingerprint(manifest, &table) {
+        return rebuild(&format!("uses.json lacks the fingerprint for {id}"));
+    }
+    if table.entries.is_empty() {
+        return Some(format!(
+            "Compatibility evidence: uses.json lists no API items. Compatibility with other builds is unknown. If the source uses the API, check the scan with `cargo horizon-mod check --uses` before rebuilding against the pinned SDK with `{command}`."
+        ));
+    }
+    if table.entries.iter().any(|e| {
+        e.id.is_empty()
+            || !(matches!(e.hash.len(), 32 | 64)
+                || e.id.starts_with("game:internal:") && e.hash.len() == 16)
+            || !e
+                .hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        return rebuild("invalid uses.json item or hash");
     }
     if native.is_none() {
         return pin.is_none().then(|| "Compatibility evidence: no SDK pin to compare with uses.json. Check made_for against the original project.".into());
     }
-    if game_code || native::changes_game(manifest, cargo.as_ref()).is_some() {
-        return Some("Nightly compatibility: unknown. The launcher must check the mod's game-code fingerprints against the target build.".into());
+    if table.entries.iter().any(|e| uses::is_game_code_id(&e.id)) {
+        return Some("Nightly compatibility: unknown. The launcher checks game-code fingerprints against the target build.".into());
     }
     let Some(cargo) = cargo else {
         return Some("Nightly compatibility: unknown (could not read Cargo.toml).".into());
@@ -399,17 +437,32 @@ mod tests {
         );
         let internals =
             native_manifest("internals = [{ path = 'horizon_client::game::Game' }]", "");
+        let loops = native_manifest(
+            "",
+            "[[native.loop]]\nid='l'\nloop='block_entities.tick'\nhelper='src/l.rs'\nwith='MyLoop'\n",
+        );
+        let uses = crate::tests::usage_table(PIN);
+        for (manifest, missing) in [
+            (&mixin, "game:fn:Game::tick"),
+            (&loops, "game:loop:block_entities.tick"),
+            (&internals, "game:internal:any:horizon_client::game::Game"),
+        ] {
+            let hint =
+                compatibility_hint(manifest, Some(API_CARGO), Ok(Some(uses.as_bytes()))).unwrap();
+            assert!(
+                hint.contains(missing) && hint.contains("cargo horizon-mod build"),
+                "{hint}"
+            );
+        }
         let facade = format!(
             "{}\n[target.'cfg(unix)'.dependencies]\nengine = {{ package = 'horizon-internals', path = '.horizon/sdk/api/crates/horizon-internals' }}",
             std::str::from_utf8(API_CARGO).unwrap()
         );
-        let uses = crate::tests::usage_table(PIN);
         let internal = serde_json::json!({
             "schema": 1, "made_for": PIN,
             "entries": [{"id": "game:internal:any:horizon_client::game::Game", "hash": "c53f233eacb5389b"}]
         }).to_string();
         for (manifest, cargo, table) in [
-            (mixin, API_CARGO, uses.as_bytes()),
             (internals, facade.as_bytes(), internal.as_bytes()),
             (native_manifest("", ""), API_CARGO, internal.as_bytes()),
         ] {
@@ -431,6 +484,29 @@ mod tests {
             raw.contains("exact-build-only") && raw.contains("internals"),
             "{raw}"
         );
+    }
+
+    #[test]
+    fn only_state_rules_out_a_trial_among_the_unscanned_tables() {
+        for (table, trial) in [
+            (
+                "[[native.module]]\nid='m'\nfile='game.rs'\nname='helper'\nsource='src/m.rs'",
+                true,
+            ),
+            (
+                "[[native.bridge]]\nid='b'\nkind='INVOKE'\ntarget='game::tick'",
+                true,
+            ),
+            (
+                "[[native.state]]\nid='s'\ntarget='game::Game'\nty='u32'\ninitial='0'",
+                false,
+            ),
+        ] {
+            let hint =
+                compatibility_hint(&native_manifest("", table), Some(API_CARGO), Ok(None)).unwrap();
+            assert_eq!(hint.contains("exact-build-only"), !trial, "{hint}");
+            assert_eq!(hint.contains("may try"), trial, "{hint}");
+        }
     }
 
     #[test]

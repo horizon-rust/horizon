@@ -361,8 +361,8 @@ enum Subject {
 fn package_subject(path: &Path) -> Result<Subject, String> {
     let package = Package::read(path)?;
     let name = package.manifest.name.clone();
-    if let Some(why) = package.manifest.exact_build_reason() {
-        return Ok(Subject::NotApplicable(exact_text(&name, &why)));
+    if let Some(reason) = uses_table::fits_limit(&package.manifest, path) {
+        return Ok(Subject::NotApplicable(reason));
     }
     if package.manifest.native.is_none() && package.manifest.wasm.is_none() {
         return Ok(Subject::NotApplicable(content_text(&name)));
@@ -391,8 +391,8 @@ fn folder_subject(entry: ChildEntry, root: &Path) -> Result<Subject, String> {
     if parsed.native.is_none() && parsed.wasm.is_none() {
         return Ok(Subject::NotApplicable(content_text(&name)));
     }
-    if let Some(why) = parsed.exact_build_reason() {
-        return Ok(Subject::NotApplicable(exact_text(&name, &why)));
+    if let Some(reason) = uses_table::fits_limit(&parsed, root) {
+        return Ok(Subject::NotApplicable(reason));
     }
     let sdk = ensure_sdk(root)?;
     match uses_table::scan_for_sdk(entry, root, &sdk)? {
@@ -401,17 +401,15 @@ fn folder_subject(entry: ChildEntry, root: &Path) -> Result<Subject, String> {
             table: uses.table(sdk.build),
             wasm: None,
         }),
-        Scanned::Exact(why) => Ok(Subject::NotApplicable(exact_text(&name, &why))),
+        Scanned::Exact(why) => Ok(Subject::NotApplicable(format!(
+            "Cannot judge {name} because {why}."
+        ))),
         Scanned::Unread(why) => Err(why),
     }
 }
 
 fn content_text(name: &str) -> String {
     format!("{name} is a content mod, with no code to check against a build; `fits` doesn't apply.")
-}
-
-fn exact_text(name: &str, why: &str) -> String {
-    format!("{name} is made for exactly one build ({why}), so `fits` doesn't apply.")
 }
 
 /// `fits [<file.hmod>] [--build <name>]…`: one line per build (the current Nightly unless
@@ -594,7 +592,7 @@ pub(crate) fn closest<'s>(old: &Surface, new: &'s Surface, id: &str) -> Option<R
 
 /// What moving the pin from the build the mod is pinned to to `to` (the current Nightly when
 /// `None`) breaks in this mod, item by item with the lines that use it; printed before `update`
-/// repins: the build reported. A mod made for exactly one build is only named.
+/// repins: the build reported. Unscannable declarations are checked during the move.
 pub(crate) fn update_report(
     entry: ChildEntry,
     root: &Path,
@@ -619,12 +617,11 @@ pub(crate) fn update_report(
         }
     }
     let name = parsed.name.clone();
-    let exact_line = || {
-        println!("{name} is made for exactly one build; its declarations are checked as it moves.")
-    };
+    let skipped_line =
+        || println!("{name} has no scan to compare. Its declarations are checked as it moves.");
     // Known from the manifest: such a mod has no table to compare, so nothing is fetched for it.
     if parsed.exact_build_reason().is_some() {
-        exact_line();
+        skipped_line();
         return Ok(None);
     }
     let old = match ensure_sdk(root) {
@@ -644,7 +641,7 @@ pub(crate) fn update_report(
     let uses = match uses_table::scan_for_sdk(entry, root, &old)? {
         Scanned::Uses(uses) => uses,
         Scanned::Exact(_) => {
-            exact_line();
+            skipped_line();
             return Ok(None);
         }
         Scanned::Unread(why) => return Err(why),
@@ -829,22 +826,17 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
                 Ok(None)
             }
         }
-        Scanned::Exact(why) => {
-            println!(
-                "{} is made for exactly one build ({}; {why}); it has no uses.json.",
-                package.manifest.name, sdk.name
-            );
-            Ok(None)
-        }
+        Scanned::Exact(_) => Ok(None),
         Scanned::Unread(why) => Err(format!(
             "cannot produce uses.json: {why}. Fix the source scan issue, then run `cargo horizon-mod check` and rebuild."
         )),
     };
-    if let Ok(Some(table)) = &uses
+    if let Ok(table) = &uses
+        && package.manifest.native.is_some()
         && let Some(hint) = uses_table::compatibility_hint(
             &package.manifest,
             cargo_toml.as_deref(),
-            Ok(Some(table.as_bytes())),
+            Ok(table.as_deref().map(str::as_bytes)),
         )
     {
         eprintln!("{hint}");

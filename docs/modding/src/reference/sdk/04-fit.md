@@ -10,11 +10,11 @@ later build that kept every call it makes ([Wasm mods on a later build](02-surfa
 For another build of the same game version, the launcher checks each enabled native mod in this order:
 
 1. **Made for this build?** Then it is built, as always.
-2. **Exact by nature?** Native modules, bridges and state tables require the exact build. So does a dependency
-   on `horizon-internals` without any `[[internals]]` declarations.
+2. **Requires the exact build?** A `[[native.state]]` table or a dependency on `horizon-internals` without
+   any `[[internals]]` declarations requires the pinned build.
 3. **Does its package say what it uses?** A missing, unreadable or mismatched `uses.json` leaves compatibility
-   unknown. The launcher can try compiling an API-only mod. Mixins, loops and declared internals need matching
-   game-code fingerprints for every declaration.
+   unknown. The launcher can try compiling an API-only mod. It checks fingerprints for mixins, loops and
+   declared internals. A separate check can allow a trial build for eligible mixins, modules and `INVOKE` bridges.
 4. **Is every item it uses unchanged?** The launcher compares API entries with this build's `surface.json`:
    - the record exists, with the same hash, under every public path the mod writes it by;
    - a type keeps every trait impl it had;
@@ -38,7 +38,8 @@ contract, as for any library.
 ## `uses.json`
 
 `cargo horizon-mod build` packs `uses.json` beside `horizon-mod.toml` when it can scan the source against the pinned
-SDK. Native modules, bridges and state tables skip the scan, as do builds against the game checkout. The list holds
+SDK. The scan skips native modules, bridges and state tables. It also skips projects that depend directly on
+the enclosing game checkout's API crate. The list holds
 every surface item whose name occurs as an identifier in the mod's source or that its manifest names, then every
 item those items' signatures reference, transitively. A member counts only when its owner is reached, and a hook's
 name after a `.` is a method's, not the hook. How the scan reads source, and what it counts as doubt, is in

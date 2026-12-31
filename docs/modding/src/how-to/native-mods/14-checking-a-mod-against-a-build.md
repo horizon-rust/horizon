@@ -8,7 +8,8 @@ In a mod folder, `cargo horizon-mod` does this for you from the SDK it fetched i
   and prints what the mod uses: `Greeter uses 14 items of the API (6 hooks, 5 methods, 3 types). Made for
   nightly-2026-11-13 (afe471c).` With `--uses` it lists each item with the line that brought it in.
 - `cargo horizon-mod build` packs the list into the package as `uses.json`, with each item's fingerprint at the
-  pinned build. A native bridge, module or state table ties the mod to that build and skips the list.
+  pinned build. The tool cannot list or judge changes made by native bridges, modules or state tables.
+  Plan to rebuild these mods for each Nightly.
 - `cargo horizon-mod fits` says, one line per build, whether the mod fits the current Nightly, or each build
   `--build` names. `cargo horizon-mod fits greeter.hmod --build nightly-2026-11-20` asks the same of a package.
   It exits 0 when every build fits, 1 when one does not, and 2 when it cannot tell or the question does not
@@ -24,16 +25,17 @@ carries usable API records in `uses.json`. If the file is missing, invalid or fo
 wrong SDK, compatibility with other builds is unknown. Rebuild against the original project’s
 pinned SDK with `cargo horizon-mod build` (native) or
 `cargo horizon-mod build --wasm` (Wasm), then check the new package. Follow any source scan
-diagnostic even if the build succeeded. Projects in a game checkout need a published SDK
-outside the checkout to generate this file.
+diagnostic even if the build succeeded. Inside a game checkout, point `horizon-mod-api` at
+`.horizon/sdk/api/crates/horizon-mod-api` in your project to scan against the published SDK.
 
 An empty list means the scan found no API items. It cannot establish compatibility across
 builds. If your source uses the API, run `cargo horizon-mod check --uses` and investigate
 any missing items before rebuilding. Rebuilding unchanged source can produce the same empty list.
 
 On the same game version, the launcher can try compiling an API-only native mod without a usable list.
-For mixins, loops and declared internals, it checks game-code fingerprints as well as API items.
-A dependency on `horizon-internals` without any `[[internals]]` declarations requires the exact build.
+It may also try eligible mixins, modules and `INVOKE` bridges after checking the game code.
+A `[[native.state]]` table or a dependency on `horizon-internals` without any `[[internals]]` declarations
+requires the exact build.
 
 Some Wasm packages omit the SDK pin. In that case compare `made_for` with the original
 project's pin yourself. These hints leave the check's exit status and `--json` output unchanged.
