@@ -14,7 +14,7 @@ use horizon_client::{
 use horizon_core::geometry::Vec3;
 use horizon_gameplay::names::{self as gp, NamesHost};
 
-pub(super) use horizon_gameplay::names::{Marks, NameTagLayouts, TagStyle, name_component};
+pub(super) use horizon_gameplay::names::{Marks, NameTagLayouts, TagStyle};
 #[cfg(test)]
 pub(super) use horizon_gameplay::names::{NAME_TAG_UNIT, cosmetic_lift, name_tag_at};
 
