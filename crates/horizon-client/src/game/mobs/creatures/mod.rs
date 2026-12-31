@@ -6207,7 +6207,7 @@ impl Game<'_> {
             });
         }
         self.smoke_trails(trails);
-        self.dragon_breath_trails();
+        self.dragon_breath_trails(0);
         for pos in bubble_tops {
             self.bubble_column_particles(pos);
         }

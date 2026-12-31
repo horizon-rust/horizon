@@ -305,14 +305,30 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
             ));
         });
         game.add_remote_ominous_item_spawner(12, [6.5, 81.0, 8.5]);
-        for time in [4, 5] {
+        let sulfur = registry.default_state("minecraft:potent_sulfur").unwrap();
+        for (time, state, visits) in [(4, "dry", 0), (5, "wet", 1)] {
+            let mut block = registry.state(sulfur).unwrap().clone();
+            block
+                .properties
+                .insert("potent_sulfur_state".into(), state.into());
+            game.world
+                .set(5, 80, 8, registry.id(&block).unwrap())
+                .unwrap();
             game.world.game_time = time;
             let counts = capture(game, true);
             assert_eq!(
                 counts["root.tick.entities.minecraft:ominous_item_spawner"],
                 1
             );
-            for kind in ["beacon", "potent_sulfur", "piston"] {
+            assert_eq!(
+                counts
+                    .get("root.tick.blockEntities.minecraft:potent_sulfur")
+                    .copied()
+                    .unwrap_or(0),
+                visits,
+                "{state}"
+            );
+            for kind in ["beacon", "piston"] {
                 assert_eq!(
                     counts[&format!("root.tick.blockEntities.minecraft:{kind}")],
                     1

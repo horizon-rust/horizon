@@ -96,6 +96,40 @@ struct Case {
 }
 #[test]
 #[ignore = "daily"]
+fn trails_resume_only_ticked_projectiles_and_lit_tnt() {
+    crate::game::native_entity_refs::tests::with_client_game(|game| {
+        game.load_ticking_neighbourhood(0, 0);
+        projectile(game, 71);
+        spawn(game, "minecraft:small_fireball", 0, 72);
+        spawn(game, "minecraft:tnt", 0, 73);
+        spawn(game, "minecraft:tnt", 0, 74);
+        let _ = horizon_client::spans::take_raw();
+        horizon_client::spans::record_for_chart(true);
+        with_spawn(Point::Projectile, projectile, || {
+            game.tick_remote_projectiles(|_, at| at);
+        });
+        let frame = horizon_client::spans::take_raw();
+        horizon_client::spans::record_for_chart(false);
+        // Both bullets emit particles, but the nested spawn has no tick to resume.
+        // The two lit TNTs share one smoke pass after their individual ticks.
+        let mut counts = std::collections::BTreeMap::new();
+        horizon_client::profiler_chart::FrameProfile::visit_sections(&frame, |_, span, start| {
+            let pair = counts.entry(span.name).or_insert((0, 0));
+            if start {
+                pair.0 += 1;
+            } else {
+                pair.1 += 1;
+            }
+            0
+        });
+        assert_eq!(counts["minecraft:shulker_bullet"], (1, 1));
+        assert_eq!(counts["minecraft:small_fireball"], (1, 1));
+        assert_eq!(counts["minecraft:tnt"], (2, 1));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn remote_lift_restores_each_nested_spawn_without_ticking_it_early() {
     crate::game::native_entity_refs::tests::with_client_game(|game| {
         game.world.chunks.insert(

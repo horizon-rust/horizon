@@ -156,16 +156,29 @@ impl FrameProfile {
             // These client tick laps wrap vanilla sections in the raw capture.
             // Pass through their parent. Its inclusive time already covers the lap.
             let (name, start) = match spans[i].name {
-                "ct_entities" | "ct_block_entities" | "ct_displays" | "ct_mob_blocks"
-                | "ct_mobs" | "ct_orbs" | "ct_items" | "ct_mob_events" | "ct_objects"
-                | "ct_player" | "ct_player_ride" | "ct_player_move" | "ct_player_after"
-                | "ct_boat_bubbles" | "ct_own_rockets" => {
+                "ct_entities"
+                | "ct_block_entities"
+                | "ct_displays"
+                | "ct_mob_blocks"
+                | "ct_mobs"
+                | "ct_orbs"
+                | "ct_items"
+                | "ct_mob_events"
+                | "ct_objects"
+                | "ct_player"
+                | "ct_player_ride"
+                | "ct_player_move"
+                | "ct_player_after"
+                | "ct_boat_bubbles"
+                | "ct_projectile_trails"
+                | "ct_own_rockets" => {
                     node_of[i] = up;
                     continue;
                 }
                 // These disjoint intervals add time to an existing type without
                 // counting another entity tick. Keep their raw parents intact.
                 "ct_player_resume" => ("minecraft:player", false),
+                "ct_tnt_smoke" => ("minecraft:tnt", false),
                 "ct_item_splash" => ("minecraft:item", false),
                 "ct_fang_particles" => ("minecraft:evoker_fangs", false),
                 "ct_falling_air" => ("minecraft:falling_block", false),
@@ -182,10 +195,12 @@ impl FrameProfile {
                     );
                     ("minecraft:firework_rocket", false)
                 }
-                // Boat type names vary by hull. Only the second pass resumes them.
+                // The second pass resumes the registered boat or projectile type.
                 name => (
                     name,
-                    parent[i].is_none_or(|p| spans[p].name != "ct_boat_bubbles"),
+                    parent[i].is_none_or(|p| {
+                        !matches!(spans[p].name, "ct_boat_bubbles" | "ct_projectile_trails")
+                    }),
                 ),
             };
             node_of[i] = visit(up, &Span { name, ..spans[i] }, start);
@@ -637,6 +652,41 @@ mod tests {
             ("minecraft:evoker_fangs", 25.0),
         ] {
             assert_eq!(visits.iter().filter(|&&s| s == name).count(), 1);
+            assert!(sections.contains(&(name.into(), percent, percent)));
+        }
+    }
+
+    #[test]
+    fn smoke_and_trails_resume_only_their_own_types() {
+        let spans = [
+            span("minecraft:tnt", 1.0, 3),
+            span("minecraft:tnt", 1.0, 3),
+            span("ct_tnt_smoke", 2.0, 3),
+            span("minecraft:spectral_arrow", 1.0, 3),
+            span("minecraft:fireball", 2.0, 3),
+            span("minecraft:spectral_arrow", 2.0, 4),
+            span("minecraft:fireball", 1.0, 4),
+            span("ct_projectile_trails", 3.0, 3),
+            span("ct_objects", 10.0, 2),
+            span("entities", 10.0, 1),
+            span("tick", 10.0, 0),
+        ];
+        let mut profile = FrameProfile::default();
+        profile.add_frame(Duration::from_millis(10), &spans);
+        let mut visits = Vec::new();
+        FrameProfile::visit_sections(&spans, |_, section, start| {
+            if start {
+                visits.push(section.name);
+            }
+            0
+        });
+        let sections = rows(&profile.times(&["tick", "entities"]));
+        for (name, count, percent) in [
+            ("minecraft:tnt", 2, 40.0),
+            ("minecraft:spectral_arrow", 1, 30.0),
+            ("minecraft:fireball", 1, 30.0),
+        ] {
+            assert_eq!(visits.iter().filter(|&&s| s == name).count(), count);
             assert!(sections.contains(&(name.into(), percent, percent)));
         }
     }

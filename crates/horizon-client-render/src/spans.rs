@@ -24,7 +24,7 @@ thread_local! {
     static NOTES: RefCell<Vec<(f32, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The most spans a thread holds before they are taken ([`take_raw`]): a worker thread
+/// The most spans a non-chart thread holds before they are taken ([`take_raw`]): a worker thread
 /// that records spans (`lod_reduce`, `lt_*`) while they are on for every thread is never
 /// taken from, so it drops what it held instead of growing for as long as they stay on.
 const UNTAKEN_MAX: usize = 1 << 14;
@@ -182,7 +182,9 @@ fn nest_since(mark: usize, depth: u8) {
 fn push(span: Span) {
     let _ = SPANS.try_with(|s| {
         let mut s = s.borrow_mut();
-        if s.len() >= UNTAKEN_MAX {
+        // The chart drains every frame. Clearing mid-frame would also
+        // invalidate open lap marks and lose their earlier children.
+        if s.len() >= UNTAKEN_MAX && !CHART.try_with(Cell::get).unwrap_or(false) {
             s.clear();
         }
         s.push(span);
@@ -1062,6 +1064,28 @@ mod tests {
             (by_name("unmeasured").ms, by_name("unmeasured").cpu_ms),
             (8.0, None)
         );
+    }
+
+    #[test]
+    fn a_large_chart_frame_keeps_its_first_child_and_lap() {
+        std::thread::spawn(|| {
+            super::record_for_chart(true);
+            let mut laps = super::laps();
+            super::record_inside("minecraft:item", 1.0, None);
+            for _ in 0..super::UNTAKEN_MAX {
+                super::record_inside("minecraft:tnt", 1.0, None);
+            }
+            laps.lap("ct_objects");
+            let frame = super::take_raw();
+            super::record_for_chart(false);
+            assert_eq!(frame.len(), super::UNTAKEN_MAX + 2);
+            assert_eq!(frame[0].name, "minecraft:item");
+            assert_eq!(frame[0].depth, 1);
+            assert_eq!(frame.last().unwrap().name, "ct_objects");
+            assert!(super::take_raw().is_empty());
+        })
+        .join()
+        .unwrap();
     }
 
     /// A thread that records on its own keeps its spans with spans off, each with how many
