@@ -30,6 +30,14 @@ LINK = re.compile(r"^Design:[ \t]*#([1-9][0-9]{0,8})[ \t]*$", re.I | re.M)
 COMMAND = re.compile(r"/design (hold|mod|approve [a-f0-9]{16})")
 API_SIGNALS = {"mod API declaration", "capability or wire contract", "engine extension point"}
 TEST_FILE = re.compile(r"/(?:tests?|fixtures)(?:[/.]|_|$)|_tests\.rs$")
+BUNDLED_MANIFEST = re.compile(r"extras/mods/[^/]+/horizon-mod\.toml")
+BUNDLED_IDENTITY = re.compile(r"^(?:id\s*=|builtin\s*=\s*true\b)")
+REGISTRATION = re.compile(
+    r"\b(?:register_builtin(?:_mod)?|hooks::register|pack_browser::register)\s*\("
+    r"|(?:^|\[)\s*(?:\w+::)*BuiltinMod\s*\{"
+    r"|^(?:built|manifest_toml|entry)\s*:\s*(?:\w+::)+(?:BUILT|MANIFEST_TOML|entry)\b"
+    r"|(?:^|\[)\s*&(?:\w+::)+(?:HOOKS|PROVIDER)\b"
+)
 MARK = "<!-- horizon-design -->"
 ACTIONS_ID = 41898282
 GUIDE = "docs/design/mod-first.md"
@@ -78,11 +86,53 @@ def moved(f):
             and old.split("/src/")[0] == path.split("/src/")[0])
 
 
+def new_bundled_provider(files):
+    """A package can be added and wired into the executable in separate PRs."""
+    added, removed = set(), set()
+    for f in files:
+        path, status = f["filename"], f["status"]
+        if BUNDLED_MANIFEST.fullmatch(path):
+            if status == "removed":
+                continue
+            if status == "renamed" and BUNDLED_MANIFEST.fullmatch(f.get("previous_filename") or ""):
+                if f.get("changes") == 0:
+                    continue
+            elif status != "modified":
+                return True
+            owner, comment, pattern = path, "#", BUNDLED_IDENTITY
+        elif (path.startswith(("crates/horizon-official/src/", "crates/horizon-mod-host/src/"))
+              and path.endswith(".rs") and not TEST_FILE.search(path) and not moved(f)):
+            # Only cancel moves within the same crate. Removing an example or a server
+            # registration must not mask a new registration in the official client.
+            owner, comment, pattern = path.split("/src/")[0], "//", REGISTRATION
+        else:
+            continue
+        lines = (f.get("patch") or "").splitlines()
+        # A large diff can be missing or incomplete. A rename from outside the
+        # registration crate can bring in code even with zero line edits.
+        if not lines and status != "removed" and (status != "modified" or f.get("additions") != 0):
+            return True
+        additions = 0
+        for line in lines:
+            if not line.startswith(("+", "-")):
+                continue
+            additions += line[0] == "+"
+            code = line[1:].partition(comment)[0].strip()
+            if pattern.search(code):
+                entries = added if line[0] == "+" else removed
+                entries.add((owner, "".join(code.split())))
+        if additions < (f.get("additions") or 0):
+            return True
+    return bool(added - removed)
+
+
 def reasons(pr, files, growth=False):
     """Early signals for the issue/PR bot and queue. verify also has the actual SDK comparison."""
     found = set()
     if growth:
         found.add("new public SDK items or wire calls")
+    if new_bundled_provider(files):
+        found.add("new bundled provider")
     kinds = set(pr_labels.kind_of(pr.get("body"), pr.get("title"))) | labels(pr)
     # File splits often move whole modules under modding/. Ignore declarations moved verbatim.
     removed = {line[1:].strip() for f in files if f["filename"].endswith(".rs")
