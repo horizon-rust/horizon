@@ -31,13 +31,13 @@ impl Check {
     pub(crate) fn for_native(self) -> Option<Self> {
         (!self.mods.unfit.is_empty()
             || !self.mods.trials.is_empty()
-            || !self.mods.fitting.is_empty())
+            || !self.mods.fitting.is_empty()
+            || self.mods.earlier_releases().next().is_some())
         .then_some(self)
     }
 
     /// What moving `home` from `on` to `to` does. Workers only.
-    pub(crate) fn of(home: &Path, on: &str, to: &str) -> Result<Self, String> {
-        let mods = next_build::check(home, to)?;
+    pub(crate) fn from_mods(home: &Path, on: &str, to: &str, mods: Mods) -> Result<Self, String> {
         Ok(Check {
             on: on.to_owned(),
             to: to.to_owned(),
@@ -48,12 +48,7 @@ impl Check {
 
     /// The same move doing `mods` to them.
     fn with(&self, home: &Path, mods: Mods) -> Result<Self, String> {
-        Ok(Check {
-            on: self.on.clone(),
-            to: self.to.clone(),
-            worlds: at_stake(home, &mods)?,
-            mods,
-        })
+        Self::from_mods(home, &self.on, &self.to, mods)
     }
 }
 
@@ -84,18 +79,19 @@ pub struct Waiting {
 /// again right before it is there. When that can't be saved, the build must not be installed: they
 /// would move to it unasked.
 pub(crate) fn before_install(tag: &str) -> Result<(), String> {
-    let has_mods = |i: &Instance| {
-        // Hold on uncertainty too. The post-install check can then report Unknown
-        // or release the hold if the inventory is readable again.
-        next_build::inventory(&i.home).map_or(true, |(on, paths)| {
-            !paths.is_empty() && on.lines().any(|line| line.trim_end().ends_with("true"))
-        })
-    };
     instances::hold_followers(tag, has_mods).map_err(|e| {
         trf(
             "The new build wasn't installed: which build your instances stay on couldn't be saved. {error}",
             &[("error", &e)],
         )
+    })
+}
+
+pub(crate) fn has_mods(i: &Instance) -> bool {
+    // Hold on uncertainty too. The post-install check can then report Unknown
+    // or release the hold if the inventory is readable again.
+    next_build::inventory(&i.home).map_or(true, |(on, paths)| {
+        !paths.is_empty() && on.lines().any(|line| line.trim_end().ends_with("true"))
     })
 }
 
@@ -150,7 +146,7 @@ fn settle_with(check: impl Fn(&Path, &str) -> Result<Mods, String>) -> Vec<Waiti
 
 /// A missing build and an uncertain order need the player's backup-and-switch
 /// choice, even if all the mods would pass the normal check.
-fn check_order(on: &str, to: &str) -> Result<(), String> {
+pub(crate) fn check_order(on: &str, to: &str) -> Result<(), String> {
     if !instances::held_order(on, to).is_gt() && !backend::is_installed(on) {
         return Err(tr("This build may be older than the one you were playing.").into());
     }
@@ -207,14 +203,7 @@ fn judge(
     to: &str,
     check: impl Fn(&Path, &str) -> Result<Mods, String>,
 ) -> Result<Check, String> {
-    let mods = check(&i.home, to)?;
-    let worlds = at_stake(&i.home, &mods)?;
-    Ok(Check {
-        on: on.to_owned(),
-        to: to.to_owned(),
-        mods,
-        worlds,
-    })
+    Check::from_mods(&i.home, on, to, check(&i.home, to)?)
 }
 
 /// The worlds saved with a mod `mods` leaves out, or whose other version drops content.
@@ -228,29 +217,10 @@ fn at_stake(home: &Path, mods: &Mods) -> Result<Vec<World>, String> {
             .filter(|m| m.drops)
             .map(|m| m.id.clone()),
     );
-    saved_with(home, &ids)
-}
-
-/// The worlds in `home` saved with any of `ids`. Err when the saves can't be listed.
-fn saved_with(home: &Path, ids: &[String]) -> Result<Vec<World>, String> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(worlds::saved_with(&all_worlds(home)?, ids)
+    Ok(worlds::for_update(home, &ids)?
         .into_iter()
-        .map(|(world, _)| world.clone())
+        .filter(|world| ids.iter().any(|id| world.mods.contains(id)))
         .collect())
-}
-
-fn all_worlds(home: &Path) -> Result<Vec<World>, String> {
-    let saves = home.join("saves");
-    match std::fs::read_dir(&saves) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("{}: {e}", saves.display()));
-        }
-        _ => {}
-    }
-    Ok(worlds::list(home))
 }
 
 /// What the update does to the worlds at stake, naming the mods it leaves out of them.
@@ -291,6 +261,7 @@ fn forget_fitting(i: &Instance, mods: &Mods) -> Result<(), String> {
 /// still run before playing. A non-patch mod that needs a refused patch counts.
 fn nothing_new(i: &Instance, mods: &Mods) -> bool {
     mods.fitting.is_empty()
+        && mods.earlier_releases().next().is_none()
         && mods.trials.iter().all(|(id, _)| mods.patch(id))
         && mods
             .unfit
@@ -397,7 +368,7 @@ pub fn recover_missing(id: &str, on: &str, to: &str) -> Result<(), String> {
     {
         return Err(other_version(&instance));
     }
-    back_up(&instance.home, &all_worlds(&instance.home)?)?;
+    back_up(&instance.home, &worlds::list_checked(&instance.home)?)?;
     if !let_go(id, on, to, Some(Vec::new()))? {
         return Err(other_version(&instance));
     }
@@ -808,9 +779,13 @@ fn carry_out(
                     .collect();
                 !lost.is_empty() && !(agreed.names(&w.path) && agreed.covers(&w.path, &lost))
             };
-            let dropped = saved_with(home, &off).map_err(NotInstalled::Stopped)?;
-            let all = worlds::list(home);
-            if dropped.iter().any(unasked)
+            let all = if agreed.worlds().next().is_some() {
+                worlds::list_checked(home)
+            } else {
+                worlds::for_update(home, &off)
+            }
+            .map_err(NotInstalled::Stopped)?;
+            if all.iter().any(unasked)
                 || (agreed.worlds()).any(|path| !all.iter().any(|w| w.path == *path))
             {
                 return Err(NotInstalled::Changed(Box::new(mods.clone())));
@@ -901,7 +876,11 @@ pub fn headline(check: &Check) -> String {
     if !check.mods.trials.is_empty() {
         return trial_warning(&to);
     }
-    if check.mods.unfit.iter().any(|m| check.mods.untested(m)) {
+    if check.mods.unfit.iter().any(|m| check.mods.untested(m))
+        || (check.mods.fitting.is_empty()
+            && check.mods.unfit.is_empty()
+            && check.mods.earlier_releases().next().is_some())
+    {
         return trf("Move to {build}?", &[("build", &to)]);
     }
     let off = check.mods.unfit.len();
@@ -973,10 +952,12 @@ pub fn lines(w: &Waiting) -> Vec<String> {
 
 pub(crate) fn unchanged_lines(mods: &Mods) -> impl Iterator<Item = String> + '_ {
     mods.unchanged().map(|m| {
-        let status = if m.untested {
-            crate::native_mods::fit::untested()
+        let status = if let Some(game) = &m.earlier_game {
+            trf("Made for Minecraft {game}", &[("game", game)])
+        } else if m.untested {
+            crate::native_mods::fit::untested().into()
         } else {
-            tr("Fits this game")
+            tr("Fits this game").into()
         };
         format!("{}: {status} ({})", m.name, m.version)
     })

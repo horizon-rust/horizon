@@ -83,6 +83,27 @@ pub fn take_cursor() -> Cursor {
     CURSOR.replace(Cursor::Arrow)
 }
 
+/// A slider's position one step on: a step of its own, or a pixel of its `width` wide track.
+pub fn slider_step(pos: f32, steps: Option<u32>, width: f32, forward: bool) -> f32 {
+    if let Some(steps) = steps {
+        let steps = steps as f32;
+        let current = (pos * steps).round();
+        let next = if forward {
+            current + 1.0
+        } else {
+            current - 1.0
+        };
+        (next / steps).clamp(0.0, 1.0)
+    } else {
+        let delta = 1.0 / (width - 8.0).max(1.0);
+        if forward {
+            (pos + delta).min(1.0)
+        } else {
+            (pos - delta).max(0.0)
+        }
+    }
+}
+
 /// A labelled widget in GUI pixels (the coordinates screens take input in).
 #[derive(Clone, Debug)]
 pub struct Widget {
@@ -585,6 +606,11 @@ pub fn discard_control(mark: (usize, usize), narration: usize) {
 #[cfg(test)]
 mod cursor_tests;
 
+fn publish<T>(current: &mut Vec<T>, last: &mut Vec<T>) {
+    std::mem::swap(current, last);
+    current.clear();
+}
+
 /// Once per event loop turn with the count of rendered frames: when a new
 /// frame was drawn since the last call, its buttons become the last frame's.
 pub fn end_frame(frames: u64) {
@@ -594,32 +620,40 @@ pub fn end_frame(frames: u64) {
             // A controller clicks the centre of a button. Keep centre-clipped tags only
             // until the render hook has inspected their visible portion.
             current.retain(|w| w.control.is_none_or(|tag| !tag.snapshot_only));
-            *last = std::mem::take(current);
+            publish(current, last);
             TARGETS.with_borrow_mut(|(current, last, generation)| {
-                *last = std::mem::take(current);
+                publish(current, last);
                 *generation += 1;
             });
             ACTIONS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             ACTION_SCREENS.set((ACTION_SCREENS.get().0, ACTION_SCREENS.get().0));
             SCROLL_AREAS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             FOCUS_LINKS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             STEPPERS.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             OUTLINES.with_borrow_mut(|(current, last)| {
-                *last = std::mem::take(current);
+                publish(current, last);
             });
             NARRATION.with_borrow_mut(|(current, last)| {
                 *last = std::mem::replace(current, Narration::EMPTY);
             });
         }
     });
+}
+
+/// Project the last frame's labelled widgets and focus targets to owned input state.
+/// The callback only reads geometry. Finish the scan before dispatching input.
+pub fn with_last_focus<R>(read: impl FnOnce(&[Widget], &[(Target, bool)]) -> R) -> R {
+    WIDGETS.with_borrow(|(_, widgets, _)| {
+        TARGETS.with_borrow(|(_, targets, _)| read(widgets, targets))
+    })
 }
 
 /// The buttons of the last drawn frame, top-most last.

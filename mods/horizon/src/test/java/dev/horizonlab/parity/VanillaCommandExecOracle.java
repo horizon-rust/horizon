@@ -771,6 +771,48 @@ public final class VanillaCommandExecOracle {
                         row.add("state", state);
                         out.append(gson.toJson(row)).append('\n');
                     }
+                    case "mob_hoglin_follow" -> {
+                        UUID babyUuid = UUID.fromString(op.get("baby").getAsString());
+                        UUID adultUuid = UUID.fromString(op.get("adult").getAsString());
+                        int ticks = op.has("ticks") ? op.get("ticks").getAsInt() : 0;
+                        boolean nearest = false, followed = false, arrived = false;
+                        for (int i = 0; i <= ticks; i++) {
+                            var babyEntity = player.level().getEntity(babyUuid);
+                            var adultEntity = player.level().getEntity(adultUuid);
+                            if (!(babyEntity instanceof net.minecraft.world.entity.monster.hoglin.Hoglin baby)
+                                    || !baby.isAlive())
+                                throw new IllegalStateException("hoglin follow: missing live baby");
+                            if (!(adultEntity instanceof net.minecraft.world.entity.monster.hoglin.Hoglin adult)
+                                    || !adult.isAlive())
+                                throw new IllegalStateException("hoglin follow: missing live adult");
+                            nearest = baby.getBrain().getMemory(
+                                    net.minecraft.world.entity.ai.memory.MemoryModuleType.NEAREST_VISIBLE_ADULT)
+                                    .filter(e -> e.getUUID().equals(adultUuid)).isPresent();
+                            var target = baby.getBrain().getMemory(
+                                    net.minecraft.world.entity.ai.memory.MemoryModuleType.WALK_TARGET).orElse(null);
+                            boolean following = target != null
+                                    && target.getTarget().currentBlockPosition().equals(adult.blockPosition())
+                                    && target.getSpeedModifier() == 0.6F
+                                    && target.getCloseEnoughDist() == 4;
+                            if (following) followed = true;
+                            BlockPos here = baby.blockPosition(), there = adult.blockPosition();
+                            int blockDist = Math.abs(here.getX() - there.getX())
+                                    + Math.abs(here.getY() - there.getY())
+                                    + Math.abs(here.getZ() - there.getZ());
+                            if (followed && !following && blockDist <= 4) arrived = true;
+                            if (i < ticks) tick();
+                        }
+                        var state = new JsonObject();
+                        state.addProperty("nearest", nearest);
+                        state.addProperty("followed", followed);
+                        state.addProperty("arrived", arrived);
+                        var row = new JsonObject();
+                        row.addProperty("cmd", "#mob_hoglin_follow " + op.get("label").getAsString());
+                        row.add("messages", new JsonArray());
+                        row.add("results", new JsonArray());
+                        row.add("state", state);
+                        out.append(gson.toJson(row)).append('\n');
+                    }
                     case "mob_anger" -> {
                         try {
                         var entity=player.level().getEntity(UUID.fromString(op.get("uuid").getAsString()));
@@ -1484,16 +1526,42 @@ public final class VanillaCommandExecOracle {
                     }
                     case "second_sounds" -> {
                         String filter = op.has("filter") ? op.get("filter").getAsString() : "";
-                        JsonArray names = new JsonArray();
+                        boolean detail = op.has("detail") && op.get("detail").getAsBoolean();
+                        JsonArray sounds = new JsonArray();
                         for (Object sent; (sent = secondChannel.readOutbound()) != null; ) {
+                            JsonArray rest = new JsonArray();
                             String name = switch (sent) {
-                                case net.minecraft.network.protocol.game.ClientboundSoundPacket p -> p.getSound().value().location().toString();
-                                case net.minecraft.network.protocol.game.ClientboundSoundEntityPacket p -> p.getSound().value().location().toString();
+                                case net.minecraft.network.protocol.game.ClientboundSoundPacket p -> {
+                                    JsonArray at = new JsonArray();
+                                    at.add(p.getX());
+                                    at.add(p.getY());
+                                    at.add(p.getZ());
+                                    rest.add(at);
+                                    rest.add(p.getSource().ordinal());
+                                    rest.add((double) p.getVolume());
+                                    rest.add((double) p.getPitch());
+                                    yield p.getSound().value().location().toString();
+                                }
+                                case net.minecraft.network.protocol.game.ClientboundSoundEntityPacket p -> {
+                                    rest.add(com.google.gson.JsonNull.INSTANCE);
+                                    rest.add(p.getSource().ordinal());
+                                    rest.add((double) p.getVolume());
+                                    rest.add((double) p.getPitch());
+                                    yield p.getSound().value().location().toString();
+                                }
                                 default -> null;
                             };
-                            if (name != null && name.contains(filter)) names.add(name);
+                            if (name == null || !name.contains(filter)) continue;
+                            if (detail) {
+                                JsonArray sound = new JsonArray();
+                                sound.add(name);
+                                sound.add(rest);
+                                sounds.add(sound);
+                            } else {
+                                sounds.add(name);
+                            }
                         }
-                        out.append(gson.toJson(stateRecord("second_sounds", op, names))).append('\n');
+                        out.append(gson.toJson(stateRecord("second_sounds", op, sounds))).append('\n');
                     }
                     case "mob_target" -> {
                         String name = "no such mob";

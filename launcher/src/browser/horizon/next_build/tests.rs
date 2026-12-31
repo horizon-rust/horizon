@@ -1,4 +1,4 @@
-use super::super::wasm::tests::{on_build, registry, registry_of, NEW, OLD};
+use super::super::wasm::tests::{on_build, on_build_for_game, registry, registry_of, NEW, OLD};
 use super::super::{install_version, Files};
 use super::*;
 use std::fs;
@@ -109,6 +109,32 @@ fn an_older_version_is_never_taken_along_with_the_game() {
         })
         .unwrap();
         assert_eq!(mods.fitting, []);
+        assert_eq!(mods.unfit[0].id, "coords_hud");
+    });
+}
+
+#[test]
+fn an_unpacked_mod_must_fit_before_its_instance_can_follow_the_new_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = registry(dir.path());
+    let home = dir.path().join("profile");
+    let project = home.join("horizon-mods/checkout");
+    fs::create_dir_all(&project).unwrap();
+    let source = dir.path().join(&index.projects[0].versions[1].file.name);
+    zip::ZipArchive::new(fs::File::open(source).unwrap())
+        .unwrap()
+        .extract(&project)
+        .unwrap();
+    crate::browser::java::set_enabled(&home, "coords_hud", true).unwrap();
+    let check = || check_from(&home, true, true, || Err("offline".into())).unwrap();
+    on_build(dir.path(), OLD, || {
+        let mods = check();
+        assert_eq!(mods.total, 1);
+        assert!(mods.unfit.is_empty());
+    });
+    on_build(dir.path(), NEW, || {
+        let mods = check();
+        assert!(mods.fitting.is_empty());
         assert_eq!(mods.unfit[0].id, "coords_hud");
     });
 }
@@ -254,6 +280,88 @@ fn a_failed_version_leaves_every_file_as_it_was() {
 }
 
 type Before<'a> = &'a dyn Fn(&Mods) -> Result<(), NotInstalled>;
+
+#[test]
+fn follower_distinguishes_verified_older_native_mods_from_legacy_pairs() {
+    use super::super::fit::tests::{on_build, package_for_game, uses};
+
+    let dir = tempfile::tempdir().unwrap();
+    for (game, needs_consent) in [("26.2", true), ("26.3", false)] {
+        let root = dir.path().join(game);
+        let home = root.join("profile");
+        let native = home.join(crate::native_mods::INSTALLED);
+        fs::create_dir_all(&native).unwrap();
+        package_for_game(
+            "coords_hud",
+            &root,
+            "1.0.0",
+            uses("fn:give", "same"),
+            "",
+            game,
+        );
+        fs::rename(root.join("1.0.0.hmod"), native.join("coords_hud.hmod")).unwrap();
+        crate::browser::java::set_enabled(&home, "coords_hud", true).unwrap();
+
+        on_build(&root, "same", || {
+            let plan = check_from(&home, true, true, || {
+                panic!("an installed mod already fits")
+            })
+            .unwrap();
+            assert!(plan.fitting.is_empty());
+            assert!(plan.unfit.is_empty());
+            assert_eq!(plan.unchanged().count(), 1);
+            assert_eq!(
+                plan.earlier_releases().next().map(|(_, game)| game),
+                needs_consent.then_some(game)
+            );
+        });
+    }
+}
+
+#[test]
+fn follower_uses_the_target_release_for_content_and_wasm_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    for wasm in [false, true] {
+        let root = dir.path().join(if wasm { "wasm" } else { "content" });
+        let home = root.join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let mut index = registry_of(&root, false, [("1.0.0", NEW)]);
+        let project = &mut index.projects[0];
+        let source = &mut project.versions[0];
+        source.game = "26.3".into();
+        if !wasm {
+            let manifest = "id='coords_hud'\nname='HUD'\nversion='1.0.0'\napi='0.2'\ncapabilities=['registries']\n";
+            let bytes = Package::write_files(manifest, &[]).unwrap();
+            fs::write(root.join(&source.file.name), &bytes).unwrap();
+            source.file.size = bytes.len() as u64;
+            source.file.sha256 = index::sha256(&bytes);
+        }
+        let project = &index.projects[0];
+        let source = &project.versions[0];
+        on_build(&root, NEW, || {
+            install_version(&index, &Files::LOCAL, project, source, &home, &|_, _| {}).unwrap();
+        });
+        crate::browser::java::set_enabled(&home, "coords_hud", true).unwrap();
+
+        let load = || {
+            Ok(Loaded {
+                index: std::sync::Arc::new(index.clone()),
+                files: Files::LOCAL,
+                at: std::time::Instant::now(),
+            })
+        };
+        for (target, later) in [("26.4.1", false), ("27.1", true)] {
+            on_build_for_game(&root, NEW, target, || {
+                let plan = check_from(&home, true, true, load).unwrap();
+                assert_eq!(plan.unchanged().count(), 1);
+                assert_eq!(
+                    plan.earlier_releases().next().map(|(_, game)| game),
+                    later.then_some("26.3"),
+                );
+            });
+        }
+    }
+}
 
 /// Adds content mod `library` to the registry, which loads on both builds, and makes `coords_hud`
 /// 2.0.0 need its 2.0.0. Both are installed in `home` as 1.0.0.

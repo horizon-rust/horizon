@@ -154,7 +154,8 @@ impl Game<'_> {
     /// `wait` makes this save synchronous: `level.dat` is written here, and a pending autosave
     /// write of it is waited for. The autosave queues the tag its tick built and lets the
     /// metadata writer put the file in place.
-    pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
+    /// Closing and control saves queue level.dat but still sync every player record.
+    pub(super) fn save_game_metadata(&mut self, wait: bool, full_records: bool) -> Result<()> {
         // A closing or control save also supersedes any deferred announcement.
         self.pending_autosave_notification = false;
         self.save.check_storage()?;
@@ -168,8 +169,8 @@ impl Game<'_> {
         self.save_wandering_trader();
         self.save_portal_arrivals(wait);
         if !self.keep_owner_files {
-            self.save_stats();
-            self.save_advancements();
+            self.save_stats(full_records);
+            self.save_advancements(full_records);
         }
         self.save_scoreboard();
         self.save_bossbars();
@@ -194,7 +195,7 @@ impl Game<'_> {
         let stored_owner = if owner_saved {
             None
         } else {
-            self.store_owner()
+            self.store_owner(full_records)
         };
         // An owner still waiting for the land around them (`lan_guest_joined`) is not saved, like
         // any player who is not placed: the level has no position or level of theirs, and their
@@ -227,7 +228,15 @@ impl Game<'_> {
             self.world_writes.write(dat)?;
         }
         // PlayerEvent.SaveToFile for the owner, once level.dat is written.
+        let mut saved_stats = None;
         if let Some((uuid, name)) = stored_owner {
+            // With a listener, keep the second snapshot after the hook as well.
+            if !full_records
+                && !self.adv.tree.list.is_empty()
+                && !mod_api::__private::listened(mod_api::HookId::PlayerSaveToFile)
+            {
+                saved_stats = Some(uuid);
+            }
             let directory = horizon_client::lan::playerdata::directory(&self.world_root);
             self.native_player_save_to_file(uuid, &name, &directory);
         }
@@ -295,7 +304,7 @@ impl Game<'_> {
         if self.options.execution_role.is_logical_server()
             && let Some(host) = self.lan.as_ref()
         {
-            self.save_connected_guest_statistics(host);
+            self.save_connected_guest_statistics(host, full_records, saved_stats);
             for guest in host.hub.guests.iter() {
                 if host
                     .owner
@@ -305,7 +314,7 @@ impl Game<'_> {
                 {
                     continue;
                 }
-                self.save_guest_advancements(host, guest);
+                self.save_guest_advancements(host, guest, full_records);
             }
         }
         self.save_world_state();
@@ -371,7 +380,7 @@ impl Game<'_> {
         };
         // A chunk whose stored entities do not read holds up nobody who landed elsewhere.
         self.arrivals_saved_here(arrivals, region_round.unwrap_or(0));
-        startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
+        startup::quiet_time("save.metadata", || self.save_game_metadata(wait, wait))?;
         let players_finished =
             startup::quiet_time("save.players", || self.finish_player_autosaves(wait))
                 .inspect_err(|_| {
@@ -424,6 +433,9 @@ impl Game<'_> {
     }
 
     fn notify_game_saved(&mut self, wait: bool) {
+        // A worker can roll and save offers after the initial metadata snapshot.
+        // Both explicit saves and autosaves have the region reports by now.
+        self.save_random_sequences();
         self.autosave_failures = 0;
         // Only a successful world save can checkpoint the ledger.
         if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
@@ -599,6 +611,76 @@ mod tests {
                 .unwrap()
                 .push(format!("world_saved:{}", event.wait));
         }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_blocked_sequence_file_does_not_skip_the_level_and_players() {
+        use horizon_core::random::RandomSource;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        visibility_unwind_tests::with_save_game(root, |game| {
+            let blocked = root.join("data/minecraft/random_sequences.dat_new");
+            std::fs::create_dir_all(&blocked).unwrap();
+            game.rand_sequences.get("minecraft:test", 42).next_long();
+            game.save_game().unwrap();
+            assert!(root.join("level.dat").is_file());
+            assert!(horizon_client::lan::playerdata::path(root, 12).is_file());
+
+            std::fs::remove_dir(blocked).unwrap();
+            game.save_game().unwrap();
+            let saved = trading::read_random_sequences(root);
+            assert_eq!(saved.to_nbt(), game.rand_sequences.to_nbt());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_blocked_sequence_file_still_closes_the_world() {
+        use horizon_core::random::RandomSource;
+
+        struct CloseProbe(Arc<std::sync::atomic::AtomicBool>);
+        #[mod_api::__subscriptions]
+        impl Hooks for CloseProbe {
+            fn world_lifecycle(
+                &self,
+                _: &mut dyn ServerHost,
+                event: &mut mod_api::WorldLifecycleEvent<'_>,
+            ) {
+                if event.phase == mod_api::WorldPhase::WorldCloseFinal {
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        visibility_unwind_tests::with_save_game(root, |game| {
+            game.world_adopted = true;
+            game.session_lock = Some(horizon_client::save::SessionLock::acquire(root).unwrap());
+            game.native_lifecycle_open_started();
+            game.native_lifecycle_world_ready();
+            game.rand_sequences.get("minecraft:test", 42).next_long();
+            std::fs::create_dir_all(root.join("data/minecraft/random_sequences.dat_new")).unwrap();
+            let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mods: Mods = vec![ModEntry::new(
+                "close-probe",
+                Box::new(CloseProbe(closed.clone())),
+            )]
+            .into();
+            mod_platform::testing::with_mods(mods, || {
+                mod_api::__private::mark_game_thread();
+                let result = game.run_server_lifecycle(true, |_, started| {
+                    *started = true;
+                    Ok(())
+                });
+                assert!(
+                    closed.load(std::sync::atomic::Ordering::Relaxed),
+                    "{result:?}"
+                );
+                result.unwrap();
+            });
+        });
     }
 
     #[test]
