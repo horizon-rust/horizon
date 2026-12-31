@@ -449,8 +449,8 @@ impl Title {
                 }
                 let version = format!("Horizon {} (Rust)", horizon_core::VANILLA_VERSION);
                 batch.text(atlas, &version, 2.0, h - 10.0, u32::MAX, true);
-                // A nightly or a named custom build names itself in the top-left corner, the one spot no button reaches at any GUI
-                // scale, so screenshots and reports say which build they come from.
+                // A nightly or a named custom build names itself in the top-left corner, the one spot no
+                // button reaches at any GUI scale, so screenshots and reports say which build they come from.
                 if let Some(build) = horizon_core::release::build_label() {
                     batch.text(atlas, &build, 2.0, 2.0, u32::MAX, true);
                 }
