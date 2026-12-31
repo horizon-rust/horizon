@@ -56,6 +56,11 @@ mod horizon_world {
 // identity and restoration have separate production tests.
 mod horizon_client {
     pub mod join_seq { pub enum RestoreOrder { SurvivorsFirst } }
+    // Run the live rocket physics with profiling disabled.
+    pub mod spans {
+        pub fn recording_here() -> bool { false }
+        pub fn guard(_: &'static str) { unreachable!("profiling is disabled") }
+    }
 }
 trait Lift: Default + Sized {
     fn lift(&mut self) -> Self { std::mem::take(self) }
