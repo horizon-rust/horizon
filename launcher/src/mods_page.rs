@@ -171,7 +171,7 @@ pub(super) struct Mods {
     /// The last auto-update or takedown report: while it is the message, it stays on the page
     /// to be read rather than passing as a toast.
     report: Option<String>,
-    pub(super) updates: HashMap<(SourceId, String), installed::Offer>,
+    updates: HashMap<(SourceId, String), installed::Offer>,
     update_check: u64,
     /// Generation of the latest background installed-list reload: results
     /// of older reloads are dropped.
@@ -221,6 +221,16 @@ pub(super) struct Mods {
 }
 
 impl Mods {
+    pub(super) fn held_label(&self, entry: &installed::Entry) -> Option<String> {
+        self.updates
+            .get(&(entry.source, entry.project.clone()))?
+            .held_label()
+    }
+
+    pub(super) fn update_offer(&self, key: &(SourceId, String)) -> Option<&installed::Offer> {
+        self.updates.get(key).filter(|o| o.held_by.is_none())
+    }
+
     pub(super) fn reset_lists(&self) {
         self.results_list.reset();
         self.installed_list.reset();

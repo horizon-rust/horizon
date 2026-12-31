@@ -334,6 +334,14 @@ fn installs_the_version_a_dependency_is_pinned_to() {
     assert!(update_for(&fake, &t, &home, &entry("sodium"))
         .unwrap()
         .is_none());
+    let offer = |source: &Fake| offer_for(source, &t, &home, &entry("sodium")).unwrap();
+    assert_eq!(
+        offer(&fake).unwrap().held_label().as_deref(),
+        Some("Held at 0.9.4 by iris")
+    );
+    fake.versions.get_mut("sodium").unwrap()[0].loaders = vec!["forge".into()];
+    assert!(offer(&fake).is_none());
+    fake.versions.get_mut("sodium").unwrap()[0].loaders = vec!["fabric".into()];
     // Without Iris, Sodium updates again.
     remove(&home, "iris").unwrap();
     let newer = update_for(&fake, &t, &home, &entry("sodium")).unwrap();

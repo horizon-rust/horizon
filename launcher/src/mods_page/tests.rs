@@ -35,6 +35,7 @@ fn offer(number: &str, back: bool) -> installed::Offer {
     installed::Offer {
         number: number.into(),
         back,
+        held_by: None,
     }
 }
 
