@@ -355,9 +355,10 @@ impl AnimateTables {
         let kinds = (0..registry.len() as u32)
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(Animate::None, |s| {
-                    classify(registry.template(&s.name), &|k| {
-                        s.properties.get(k).cloned()
-                    })
+                    // A block with a block entity of its own animates as its mod says.
+                    let template = registry.template(&s.name);
+                    let block = crate::block_entity_types::acts_as(&s.name, template);
+                    classify(block, &|k| s.properties.get(k).cloned())
                 })
             })
             .collect();

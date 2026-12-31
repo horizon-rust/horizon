@@ -893,14 +893,27 @@ fn a_block_on_the_scaffolding_template_collides_as_scaffolding() {
 }
 
 /// A block with only a template is drawn by its template's block entity renderer and has its
-/// flames and smoke, state by state, and its item has its template's definition (#32085).
+/// flames and smoke, state by state, and its item has its template's definition (#32085). One
+/// with a block entity of its own is left to its mod. Runs in a process of its own: a process
+/// has one block entity type table.
 #[test]
 #[ignore = "daily"]
 fn a_block_with_only_a_template_is_drawn_as_its_template() {
+    use crate::block_entity_types::{BlockEntityTypes, install};
     use horizon_world::registry::BlockStateId;
+    const CHILD: &str = "HORIZON_TEMPLATE_DRAWING_CHILD";
     let Some(base) = prepared() else {
         return;
     };
+    if std::env::var_os(CHILD).is_none() {
+        let name = "mod_content::tests::shapes_tests::a_block_with_only_a_template_is_drawn_as_its_template";
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .status();
+        assert!(status.unwrap().success());
+        return;
+    }
     let templates = [
         "torch",
         "soul_torch",
@@ -915,12 +928,23 @@ fn a_block_with_only_a_template_is_drawn_as_its_template() {
         "lectern",
     ];
     let scratch = tempfile::tempdir().unwrap();
-    let blocks = templates.map(|name| {
-        (
-            format!("data/animtest/horizon/block/{name}.json"),
-            format!(r#"{{"template":"minecraft:{name}"}}"#),
-        )
+    let blocks: Vec<_> = templates
+        .iter()
+        .flat_map(|name| {
+            ["", "entity_"].map(|own| {
+                (
+                    format!("data/animtest/horizon/block/{own}{name}.json"),
+                    format!(r#"{{"template":"minecraft:{name}"}}"#),
+                )
+            })
+        })
+        .collect();
+    let entities = templates.map(|name| {
+        let block = format!("animtest:entity_{name}");
+        (block, "animtest:entity".to_owned())
     });
+    let wire = vec!["animtest:entity".to_owned()];
+    install(BlockEntityTypes::new(entities.into(), wire)).unwrap();
     let own = r#"{"model":{"type":"minecraft:model","model":"minecraft:block/stone"}}"#;
     let manifest = manifest("animtest", "");
     let mut files = vec![
@@ -943,6 +967,10 @@ fn a_block_with_only_a_template_is_drawn_as_its_template() {
         let (mut animated, mut drawn) = (false, 0);
         for id in (0..registry.len()).map(|i| BlockStateId(i as u32)) {
             let mut state = registry.state(id).unwrap().clone();
+            if state.name == format!("animtest:entity_{name}") {
+                assert_eq!(animate.describe(id), "None", "{state:?}");
+                assert!(!renderer.renders(id.0), "{state:?}");
+            }
             if state.name != format!("animtest:{name}") {
                 continue;
             }

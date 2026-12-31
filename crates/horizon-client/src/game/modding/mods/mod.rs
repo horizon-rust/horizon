@@ -1410,6 +1410,11 @@ fn register_block_entity_types(
         }
     }
     for block in mods.iter().flat_map(|m| &m.content.blocks) {
+        let own = block.menu.is_some()
+            || mod_api::__private::parts_installation::block_container(&block.id).is_some();
+        if own {
+            types.own_container(block.id.clone());
+        }
         // A copper chest template has no `block_entity_type` arm of its own
         // (its entity is the chest kind), so fall back to the stock item
         // container type: without a registered template the stock container
