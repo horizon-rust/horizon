@@ -750,8 +750,11 @@ fn a_column_sent_again_a_new_level_and_a_disconnect_end_predictions() {
             column.set(AT[0], AT[1], AT[2], world.dirt.0);
             let packet = column_packet(40);
             let format = game.remote.as_ref().unwrap().chunk_format.clone();
-            let decoded =
-                DecodedColumn::new(format, horizon_client::chunk::shared_generation(), Ok(column));
+            let decoded = DecodedColumn::new(
+                format,
+                horizon_client::chunk::shared_generation(),
+                Ok(column),
+            );
             game.remote_chunk(&packet, Some(decoded));
             assert_eq!(count(game, AT), Some(40), "the column's own data");
             let received = std::mem::take(&mut callbacks.0.lock().unwrap().received);
