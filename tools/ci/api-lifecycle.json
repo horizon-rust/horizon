@@ -78,6 +78,24 @@
         "held-KineticHandler::kinetic",
         "held-KineticHandler::kinetic_links"
       ]
+    },
+    {
+      "name": "Entity push switches",
+      "owner": "Mod API",
+      "design": 30771,
+      "level": "preview",
+      "items": [
+        "handle:EntityRef::pushable",
+        "handle:EntityRef::pushes",
+        "handle:EntityRef::set_pushable",
+        "handle:EntityRef::set_pushes"
+      ],
+      "calls": [
+        "Backend::entity_pushable",
+        "Backend::entity_pushes",
+        "BackendMut::entity_set_pushable",
+        "BackendMut::entity_set_pushes"
+      ]
     }
   ]
 }
