@@ -296,8 +296,8 @@ fn worn_armour_glows_when_its_extra_layer_says_so() {
     let atlas = |_: &str| Some([0.0, 0.0, 0.5, 0.5]);
     let part = m.kind.model.clone();
     let extra = [
-        (part.as_ref(), [0.5, 0.0, 1.0, 0.5], 0xFFFF_FFFF, 0, false),
-        (part.as_ref(), [0.5, 0.5, 1.0, 1.0], 0xFFFF_FFFF, 0, true),
+        (&part, [0.5, 0.0, 1.0, 0.5], 0xFFFF_FFFF, 0, false),
+        (&part, [0.5, 0.5, 1.0, 1.0], 0xFFFF_FFFF, 0, true),
     ];
     let mut out = Vec::new();
     render_with(

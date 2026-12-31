@@ -14,7 +14,7 @@ pub fn render_layers(
     light: u32,
     data: &MobData,
     worn: &WornArmor,
-    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)],
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
 ) {
@@ -41,7 +41,7 @@ pub fn render_layers_with_hidden(
     light: u32,
     data: &MobData,
     worn: &WornArmor,
-    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)],
     hidden: mod_api::HiddenParts,
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
@@ -61,7 +61,7 @@ pub fn render_armor_only(
     atlas: Atlas,
     data: &MobData,
     worn: &WornArmor,
-    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)],
     out: &mut Vec<Vertex>,
 ) {
     let base = base_transform(m, alpha, camera);
@@ -152,7 +152,7 @@ pub(super) fn render_visible(
     light: u32,
     data: &MobData,
     worn: &WornArmor,
-    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)],
     // `submit`'s `tintedColor` to draw the body in, or `None` for its layers only.
     paint: Option<u32>,
     hidden: mod_api::HiddenParts,
@@ -202,7 +202,7 @@ pub(super) fn render_visible_with_packs(
     data: &MobData,
     packs: &RenderPacks<'_>,
     worn: &WornArmor,
-    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)],
     // `submit`'s `tintedColor` to draw the body in, or `None` for its layers only.
     paint: Option<u32>,
     hidden: mod_api::HiddenParts,
@@ -331,7 +331,7 @@ pub(super) fn render_visible_with_packs(
         Some(skin) => {
             (dynamic_handle.is_none() || skin.models().tagged)
                 && custom_body.is_none()
-                && extra.is_empty()
+                && extra.iter().all(|(part, ..)| skin.supports(part))
                 && m.species() != Species::SulfurCube
                 && (!translucent_body(m)
                     || (skin.models().tagged && paint.is_none_or(|t| t >> 24 == 0xFF)))
@@ -692,7 +692,18 @@ pub(super) fn render_visible_with_packs(
     // The worn armour's layers (and their emissive overlays, full bright).
     for (part, uv, color, layer_overlay, glows) in extra {
         let light = if *glows { FULL_BRIGHT } else { light };
-        draw(part, base, &poses, *uv, *color, light, *layer_overlay, out);
+        put(
+            &mut skin,
+            part,
+            base,
+            &poses,
+            *uv,
+            0.0,
+            *color,
+            light,
+            *layer_overlay,
+            out,
+        );
     }
     // One Poses refilled for every layer (armour draws up to seven): it keeps
     // its maps' capacity. Only borrow from the pool when this mob actually has layers or swirl.

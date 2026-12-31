@@ -1212,6 +1212,25 @@ mod tests {
         let (mut posed, mut kept) = (0, 0);
         let mut ids: Vec<_> = types.types.keys().cloned().collect();
         ids.sort();
+        // What a player or mannequin wears: a dyed layer with an overlay layer, a glint, a trim
+        // over its piece, and an emissive layer.
+        let document = crate::mobs::EntityModelDocument::load(&root).unwrap();
+        let pieces = ["helmet", "chestplate", "leggings", "boots"].map(|slot| {
+            let mut part = document.model(&format!("minecraft:player#{slot}")).unwrap();
+            part.split_limbs();
+            Arc::new(part)
+        });
+        let glint = render::ARMOR_GLINT;
+        let [head, chest, legs, feet] = &pieces;
+        let suit = [
+            (head, [0.1, 0.1, 0.2, 0.2], 0xFFA0_6540, 0, false),
+            (head, [0.2, 0.1, 0.3, 0.2], 0xFFFF_FFFF, 0, false),
+            (chest, [0.3, 0.1, 0.4, 0.2], 0xFFFF_FFFF, glint, false),
+            (legs, [0.4, 0.1, 0.5, 0.2], 0xFFFF_FFFF, 0, false),
+            (legs, [0.5, 0.1, 0.6, 0.2], 0xFFFF_FFFF, glint, false),
+            (feet, [0.6, 0.1, 0.7, 0.2], 0xFFFF_FFFF, 0, true),
+        ];
+        let mut armoured = 0;
         // The mobs posed at least once, without and with the tagged layers.
         let mut taken = [std::collections::BTreeSet::new(), Default::default()];
         for eyes in [false, true] {
@@ -1237,6 +1256,8 @@ mod tests {
                     if id == "minecraft:horse" {
                         m.extra.variant2 = 2;
                     }
+                    let wears = render::avatar(&m) && age != 0;
+                    let armour = if wears { &suit[..] } else { &[] };
                     let mut cpu = Vec::new();
                     render::render_with(
                         &m,
@@ -1246,7 +1267,7 @@ mod tests {
                         0x50a0,
                         &data,
                         &Default::default(),
-                        &[],
+                        armour,
                         &mut cpu,
                     );
                     models.begin(&mut frame, store.len() as u32);
@@ -1261,6 +1282,7 @@ mod tests {
                         0x50a0,
                         &data,
                         &Default::default(),
+                        armour,
                         Default::default(),
                         None,
                         &mut gpu,
@@ -1283,6 +1305,7 @@ mod tests {
                         continue;
                     }
                     posed += 1;
+                    armoured += usize::from(wears);
                     taken[usize::from(eyes)].insert(id.as_str());
                     assert!(gpu.is_empty(), "{id}: a posed mob left vertices on the CPU");
                     let expanded = expand(&store, &frame);
@@ -1308,6 +1331,7 @@ mod tests {
         }
         eprintln!("posed on the GPU: {posed} mob draws; kept on the CPU: {kept}");
         assert!(posed > 2 * 3 * 40, "only {posed} draws took the GPU path");
+        assert!(armoured > 0, "no armoured player took the GPU path");
         let added: Vec<_> = taken[1].difference(&taken[0]).copied().collect();
         eprintln!("posed only with the tagged layers: {added:?}");
         for id in [
