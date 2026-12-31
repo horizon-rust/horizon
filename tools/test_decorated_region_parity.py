@@ -61,6 +61,8 @@ SCAN_RADIUS = 120
 # Where the player went from a view that was a quarter decorated, in chunks.
 LEFT = (4, -2)
 LEFT_SITES = ['old_growth_spruce_taiga', 'dark_forest', 'jungle']
+# In a smaller view the chunks left behind lie outside the ones decorated here.
+LEFT_VIEW = 4
 
 
 def build_dir():
@@ -79,7 +81,7 @@ def left_order(binary, cx, cz, view):
     """A quarter of the order around the chunk LEFT behind, then the rest around (cx, cz)."""
     before = vanilla_order(binary, cx - LEFT[0], cz - LEFT[1], view)
     before = before[: len(before) // 4]
-    assert all(max(abs(x - cx), abs(z - cz)) <= view + 3 for x, z in before), 'outside the compared area'
+    assert all(max(abs(x - cx), abs(z - cz)) <= view + 3 for x, z in before), 'outside the decorated area'
     done = set(before)
     return before + [c for c in vanilla_order(binary, cx, cz, view) if c not in done]
 
@@ -109,9 +111,14 @@ def main():
     binary = cg.rust_binary()
     names = cg.state_names()
     left = [(seed, f'left early: {label}', cx, cz) for seed, label, cx, cz in SITES if label in LEFT_SITES]
+    if args.view < LEFT_VIEW:
+        print(f'Skipped {len(left)} sites left early: they need --view {LEFT_VIEW} or more')
+        left = []
     sites = SITES + left + ([] if args.no_structures else structure_sites(oracle))
     if args.filter:
         sites = [s for s in sites if re.search(args.filter, s[1])]
+    if not sites:
+        sys.exit('no site to compare')
     totals, started = Counter(), time.time()
     jobs = []
     for seed, label, cx, cz in sites:

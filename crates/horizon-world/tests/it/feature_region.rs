@@ -167,6 +167,12 @@ fn finds_each_chunk_of_a_rectangle_and_none_outside_it() {
         }
         assert!(region.block([i32::MAX, 3, 79]).is_err());
         assert!(region.block([i32::MIN, 3, 79]).is_err());
+        // The chunks themselves have the blocks too, not only a lookup that agrees with itself.
+        for chunk in region.into_chunks() {
+            let at = (chunk.position().x, chunk.position().z);
+            let i = positions.iter().position(|&c| c == at).unwrap();
+            assert_eq!(chunk.block(0, 3, 15), state(i), "{at:?}");
+        }
     }
 }
 /// The column scan matches reading block by block: from inside and outside

@@ -206,8 +206,6 @@ pub struct Streaming {
     /// The chunk each chunk's decoration waited for when last asked: most still wait for the same one.
     decoration_waits: FxHashMap<(i32, i32), (i32, i32)>,
     order_area: Option<((i32, i32), i32)>,
-    /// This streamer in [`decoration_log`]; 0 until it is there.
-    log: u32,
     /// The chunk a thread waits for ([`Self::pump_generation`]).
     pumping: Option<(i32, i32)>,
     /// What the queued jobs' priorities were computed from (`requeue`): the
@@ -497,7 +495,6 @@ impl Streaming {
             decoration_order: DecorationOrder::default(),
             decoration_waits: Default::default(),
             order_area: None,
-            log: 0,
             pumping: None,
             queue_basis: Default::default(),
             restore_mesh_priority: false,

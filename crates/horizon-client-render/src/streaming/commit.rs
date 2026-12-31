@@ -569,8 +569,7 @@ impl Streaming {
                     decorated.contains(&(x, z)) || chunks.contains_key(&(x, z))
                 });
             self.order_area = area;
-            decoration_log::ranked(
-                &mut self.log,
+            self.shared.decoration_log.ranked(
                 self.center,
                 self.radius,
                 self.decoration_order.ticket_slots(),
@@ -723,7 +722,6 @@ impl Streaming {
                     self.decorating += 1;
                     self.decorating_finals
                         .extend(finals.iter().map(|(i, _)| keys[*i]));
-                    decoration_log::decorated(self.log, x, z);
                     self.submit(Some((x, z)), 1, Job::Decorate(x, z, region, finals));
                 }
             }

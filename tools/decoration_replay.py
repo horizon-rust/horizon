@@ -8,6 +8,8 @@ difference from a wrong chunk: run a game with HORIZON_DECORATION_LOG=order.log,
 same order. What still differs is what the running game changed (post-processing, ticks) or a bug: replay
 a game with the GPU off to see the first kind.
 
+Exits with 0 when everything compared is the same, 1 for a difference, 2 when chunks to compare are missing.
+
 usage: decoration_replay.py ORDER.log SAVE --probe target/fast/examples/world_probe --seed 1234
 """
 
@@ -38,6 +40,16 @@ def read_log(path):
         if kind == 'd':
             orders[int(streamer)].append((int(rest[0]), int(rest[1])))
     return orders
+
+
+def pick(log, orders, streamer):
+    """The order of one streamer. Each level has at least one, and a log doesn't say which level is whose."""
+    if streamer is None and len(orders) == 1:
+        return next(iter(orders.values()))
+    if streamer not in orders:
+        found = ', '.join(f'{n}: {len(o)} chunks from {o[0]}' for n, o in sorted(orders.items()))
+        sys.exit(f'{log}: choose the level\'s streamer with --streamer ({found or "no decorations"})')
+    return orders[streamer]
 
 
 def groups(order):
@@ -161,6 +173,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('log', help='a log, or those of each launch of the world, with commas between')
     parser.add_argument('save')
+    parser.add_argument('--streamer', help='which streamer of the log to replay, or of each log, with commas between; needed when a log has several')
     parser.add_argument('--probe', required=True, help='the built world_probe example')
     parser.add_argument('--seed', type=int, required=True)
     parser.add_argument('--dimension', default='overworld')
@@ -169,9 +182,12 @@ def main():
     parser.add_argument('--scratch', help='folder for the dumps')
     parser.add_argument('--limit', type=int, default=8, help='examples shown for each area')
     args = parser.parse_args()
-    order = []
-    for log in args.log.split(','):
-        order += max(read_log(log).values(), key=len)  # Each level has its streamer; this is the one played in.
+    order, logs = [], args.log.split(',')
+    streamers = [int(n) for n in args.streamer.split(',')] if args.streamer else [None] * len(logs)
+    if len(streamers) != len(logs):
+        parser.error('--streamer needs a number for each log')
+    for log, streamer in zip(logs, streamers, strict=True):
+        order += pick(log, read_log(log), streamer)
     times = Counter(order)
     twice = {c for c, n in times.items() if n > 1}
     print(f'{len(times)} chunks decorated, {len(twice)} more than once')
@@ -182,7 +198,7 @@ def main():
         wanted = {(x, z) for x, z in group if all(times[x + dx, z + dz] == 1 for dx, dz in around)}
         if wanted:
             jobs.append((number, group, args, wanted))
-    bad = 0
+    total = Counter()
     with ProcessPoolExecutor(max_workers=min(4, len(jobs) or 1)) as pool:
         for number, rect, size, counts, kinds, examples in pool.map(compare_group, jobs):
             print(f'area {number} ({rect}, {size} decorated):', dict(counts))
@@ -190,8 +206,12 @@ def main():
                 print('   ', n, *kind)
             for example in examples:
                 print('    e.g.', *example)
-            bad += counts['proto blocks'] + counts['full blocks']
-    sys.exit(bad > 0)
+            total += counts
+    if any(n for name, n in total.items() if name.endswith(' blocks') or ' with other ' in name):
+        sys.exit(1)
+    if total['not in the save'] or not total['proto chunks'] + total['full chunks']:
+        print(f'incomplete: {total["proto chunks"] + total["full chunks"]} chunks compared, {total["not in the save"]} not in the save')
+        sys.exit(2)
 
 
 if __name__ == '__main__':
