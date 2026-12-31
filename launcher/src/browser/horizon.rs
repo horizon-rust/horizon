@@ -2321,7 +2321,8 @@ fn install_planned<G>(
                 .map(PathBuf::as_path),
         })
         .collect();
-    install_staged(
+    let had_native = !crate::native_status::enabled_now(home).is_empty();
+    let done = install_staged(
         index,
         files,
         &steps,
@@ -2329,7 +2330,15 @@ fn install_planned<G>(
         |_, _| Ok(Some(true)),
         before_publish,
         progress,
-    )
+    )?;
+    // The last native mod can have become WebAssembly or content. The files are in place
+    // either way, and until the pin goes the build is left unused at launch.
+    if had_native {
+        if let Err(e) = crate::instances::release_native_pins(home) {
+            eprintln!("{}: {e}", home.display());
+        }
+    }
+    Ok(done)
 }
 
 /// Downloads the newest version of the registry's data pack `project` into `folder`, checked

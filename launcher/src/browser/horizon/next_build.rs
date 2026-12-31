@@ -1013,6 +1013,9 @@ pub(crate) struct Started {
     /// The hold it has once it moved, when it follows its channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub then: Option<crate::instances::Held>,
+    /// The native build the instance leaves when no native mod remains; `then` is its hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpinned: Option<String>,
 }
 
 /// In the game folder, under its lock, as the files it is about.

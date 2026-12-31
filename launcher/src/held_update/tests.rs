@@ -877,6 +877,7 @@ fn one_edit_brings_back_the_version_and_its_hold() {
         mods: Vec::new(),
         build: Some((None, "native-new".into())),
         then: None,
+        unpinned: None,
     };
     instances::edit("modded", |meta| meta.version = Some("native-new".into())).unwrap();
     // As the one edit of a rollback does it, whatever comes after.
@@ -1616,4 +1617,110 @@ fn same_day_recovery_without_publication_times_needs_confirmation() {
     recover_missing("modded", NOV_21, other).unwrap();
     assert_eq!(plays("modded"), other);
     assert_eq!(fs::read_dir(home.join("backups")).unwrap().count(), 1);
+}
+
+/// A native build of `base`, with its record.
+fn built_on(tag: &str, base: &str) {
+    let dir = backend::version_dir(tag);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(backend::COMPLETE), "").unwrap();
+    let record = serde_json::json!({
+        "base": base, "horizon": "a".repeat(40), "target": "client", "mods": [], "left_out": []
+    });
+    fs::write(dir.join("native-mods.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn an_update_that_leaves_no_native_mod_drops_the_native_pin_or_changes_nothing() {
+    let Some(root) =
+        own_home("an_update_that_leaves_no_native_mod_drops_the_native_pin_or_changes_nothing")
+    else {
+        return;
+    };
+    let modded = two_instances(&root);
+    list_maps(&modded, "1.0");
+    publish(NOV_22);
+    built_on("native-old", NOV_21);
+    instances::edit("modded", |meta| meta.version = Some("native-old".into())).unwrap();
+    let was = instances::find("modded").unwrap();
+    let check = Check {
+        on: NOV_21.into(),
+        to: NOV_22.into(),
+        mods: mods(vec![fitting("maps")], Vec::new()),
+        worlds: Vec::new(),
+    };
+    let after = NativeAfter {
+        home: tempfile::tempdir().unwrap(),
+        mods: Vec::new(),
+    };
+    assert!(needs_no_build(&was, &check, &after));
+    let same = || {
+        let now = instances::find("modded").unwrap();
+        assert_eq!(
+            (now.version, now.held),
+            (was.version.clone(), was.held.clone())
+        );
+        assert!(!modded.join("mod-browser/update.json").exists());
+    };
+    // The files can't be put in place.
+    let failed = switch_unbuilt_with(&was, &check, |_, mods, before| {
+        before(mods)?;
+        assert_eq!(instances::find("modded").unwrap().version, None);
+        Err(NotInstalled::Stopped("no space".into()))
+    });
+    assert_eq!(failed, Err("no space".into()));
+    same();
+    // The launcher ends before they are.
+    let cut = std::panic::AssertUnwindSafe(|| {
+        switch_unbuilt_with(&was, &check, |_, mods, before| {
+            before(mods).unwrap();
+            panic!("cut short")
+        })
+    });
+    std::panic::catch_unwind(cut).unwrap_err();
+    finish_started();
+    same();
+    // A native mod the update doesn't replace was turned on since the check.
+    let native = modded.join(crate::native_mods::INSTALLED);
+    fs::create_dir_all(&native).unwrap();
+    fs::write(native.join("gems.hmod"), "gems").unwrap();
+    assert!(!needs_no_build(&was, &check, &after));
+    let refused = switch_unbuilt_with(&was, &check, |_, mods, before| before(mods));
+    assert_eq!(refused, Err(changed().into()));
+    same();
+    fs::remove_file(native.join("gems.hmod")).unwrap();
+
+    switch_unbuilt_with(&was, &check, |home, mods, before| {
+        before(mods)?;
+        list_maps(home, "1.1");
+        Ok(())
+    })
+    .unwrap();
+    let now = instances::find("modded").unwrap();
+    assert_eq!((now.version, now.held.on), (None, Some(NOV_22.to_owned())));
+    assert_eq!(plays("modded"), NOV_22);
+}
+
+#[test]
+fn a_native_pin_with_no_native_mod_left_is_released_on_its_base() {
+    let Some(root) = own_home("a_native_pin_with_no_native_mod_left_is_released_on_its_base")
+    else {
+        return;
+    };
+    let modded = two_instances(&root);
+    publish(NOV_22);
+    built_on("native-old", NOV_21);
+    instances::edit("modded", |meta| meta.version = Some("native-old".into())).unwrap();
+    let native = modded.join(crate::native_mods::INSTALLED);
+    fs::create_dir_all(&native).unwrap();
+    fs::write(native.join("gems.hmod"), "gems").unwrap();
+    instances::release_native_pins(&modded).unwrap();
+    let now = instances::find("modded").unwrap();
+    assert_eq!(now.version.as_deref(), Some("native-old"), "one is left");
+    fs::remove_file(native.join("gems.hmod")).unwrap();
+    instances::release_native_pins(&modded).unwrap();
+    let now = instances::find("modded").unwrap();
+    assert!(now.follows_horizon());
+    // Not on the newer build: its worlds wait for the mods to be checked against it.
+    assert_eq!(plays("modded"), NOV_21);
 }

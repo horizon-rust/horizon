@@ -1599,6 +1599,36 @@ pub fn use_version_for(id: &str, tag: &str) -> Result<(), String> {
     }
 }
 
+/// Ends the native build pin of every instance of game folder `home`, which has no native mod
+/// turned on any more: each follows its channel again, held on the build its pin was made from,
+/// so its worlds are not opened by a newer one before the mods are checked against it.
+pub fn release_native_pins(home: &Path) -> Result<(), String> {
+    if !crate::native_status::enabled_now(home).is_empty() {
+        return Ok(());
+    }
+    let installed = backend::installed_checked()?;
+    for instance in list().into_iter().filter(|i| i.home == home) {
+        let Some(pin) = instance.version else {
+            continue;
+        };
+        let Some(base) = crate::native_mods::checked_about(&pin)?.map(|about| about.base) else {
+            continue;
+        };
+        if !installed.contains(&base) {
+            continue;
+        }
+        edit_id(&instance.id, |meta| {
+            if meta.version.as_ref() == Some(&pin) {
+                meta.version = None;
+                meta.held.previous_native = None;
+                meta.held.on = Some(base.clone());
+                meta.held.stayed = None;
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// The instance that started a manual download. Recreated folders have their own identity.
 pub struct ManualInstallTarget {
     id: String,

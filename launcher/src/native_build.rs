@@ -122,6 +122,11 @@ impl Launcher {
                             this.native_error = Some(error);
                         }
                     }
+                    Ok(held_update::NativePlan::Ready(after))
+                        if held_update::needs_no_build(&instance, &check, &after) =>
+                    {
+                        this.update_unbuilt(instance, check, cx);
+                    }
                     Ok(held_update::NativePlan::Ready(after)) => {
                         this.native_along = Some(Along {
                             instance: instance.clone(),
@@ -138,6 +143,35 @@ impl Launcher {
                         this.native_error = Some(error);
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The rest of [`Self::update_native`] when no native mod remains: the new mods are put in
+    /// place and the instance leaves its native build, with nothing to compile.
+    fn update_unbuilt(
+        &mut self,
+        instance: instances::Instance,
+        check: held_update::Check,
+        cx: &mut Context<Self>,
+    ) {
+        self.native_step = Some(tr("Downloading the new mod versions…").into());
+        let work = cx
+            .background_executor()
+            .spawn(async move { held_update::switch_unbuilt(&instance, &check) });
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.native_step = None;
+                this.native_stopping = false;
+                *this.mods.native_update.borrow_mut() = None;
+                if let Err(error) = done {
+                    this.native_log_preflight(&error);
+                    this.native_error = Some(error);
+                }
+                this.reload_instances();
                 cx.notify();
             });
         })
