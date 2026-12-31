@@ -416,8 +416,11 @@ fn a_compile_waits_for_the_one_running_and_a_cached_module_does_not() {
         );
         assert_eq!(cache.compiles.load(Ordering::Relaxed), 1);
         drop(running);
-        assert_eq!(finished.recv().unwrap(), Source::Compiled);
-        assert_eq!(finished.recv().unwrap(), Source::Cached);
+        // Either thread may report first.
+        let sources = [finished.recv().unwrap(), finished.recv().unwrap()];
+        assert!(sources.contains(&Source::Compiled), "{sources:?}");
+        assert!(sources.contains(&Source::Cached), "{sources:?}");
+        assert_eq!(cache.compiles.load(Ordering::Relaxed), 2);
     });
 }
 
