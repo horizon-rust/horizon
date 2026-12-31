@@ -36,6 +36,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(policy.violations(keys, rules(GROUP), before))
         for level in ("protected", "stable", "experimental"):
             self.assertTrue(policy.violations(keys, rules(dict(GROUP, level=level)), before))
+        for level in ("protected", "experimental"):
+            self.assertTrue(policy.violations(keys, rules(dict(GROUP, level=level)), before, release=True))
         self.assertTrue(policy.violations(keys, rules(dict(GROUP, deprecated_since="2026-01-01",
                                                            replacement="external library")), before))
 
@@ -52,6 +54,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(policy.violations(keys, stable, (keys, preview)))
         for before, after in ((stable, preview), (stable, {}), (preview, {}), ({}, preview)):
             self.assertTrue(policy.violations(keys, after, (keys, before)))
+            self.assertTrue(policy.violations(keys, after, (keys, before), release=True))
 
     def test_deprecation_is_not_a_removal_timer(self):
         keys = {ITEM, CALL}
@@ -60,6 +63,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(policy.violations(keys, rules(GROUP), (keys, old)))
         self.assertTrue(policy.violations(set(), {}, (keys, old)))
         self.assertTrue(policy.violations({ITEM}, {}, (keys, {})))
+        self.assertTrue(policy.violations(keys, rules(GROUP), (keys, old), release=True))
+        self.assertTrue(policy.violations({ITEM}, {}, (keys, {}), release=True))
 
     def test_bad_catalog_cannot_claim_new_ids(self):
         for bad in (dict(GROUP, design=True), dict(GROUP, owner=" "), dict(GROUP, calls="X"),
@@ -104,6 +109,13 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(inv["calls"][CALL[1]], "Dial")
                 self.assertEqual(inv["groups"]["Dial"]["design"], 123)
                 self.assertEqual(sorted(p.name for p in dist.iterdir()), ["calls.json", "surface.json"])
+                # Another squash before publication can promote or deprecate the Preview.
+                for level in ("preview", "stable"):
+                    later = dict(GROUP, level=level, deprecated_since="2026-12-01", replacement="Dial library")
+                    catalog.write_text(json.dumps({"schema": 1, "groups": [later]}))
+                    inv = surface_report.release_inventory(dist, "build", "previous")
+                    self.assertEqual(inv["groups"]["Dial"]["deprecated_since"], "2026-12-01")
+                    self.assertEqual(inv["groups"]["Dial"]["level"], level)
 
     def test_editing_only_the_catalog_selects_the_mod_api_check(self):
         self.assertTrue(rust_changes.needs_mod_api([policy.CATALOG]))

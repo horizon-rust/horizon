@@ -75,8 +75,8 @@ def read(root):
     return catalog(path.read_bytes())
 
 
-def violations(keys, rules, previous=None):
-    """At adoption, inherit the existing surface. After that every addition starts in Preview."""
+def violations(keys, rules, previous=None, *, release=False):
+    """Parent comparisons check introduction. A release can span several valid transitions."""
     problems = []
     for key, row in rules.items():
         label = " ".join(key)
@@ -90,7 +90,11 @@ def violations(keys, rules, previous=None):
     old, prior = previous
     for key in sorted(keys - old):
         row = rules.get(key, {})
-        if row.get("level") != "preview" or "deprecated_since" in row:
+        if release:
+            # A later squash may already have promoted or deprecated this Preview.
+            if row.get("level") not in {"preview", "stable"}:
+                problems.append(f"new {' '.join(key)} needs a preview or stable entry in {CATALOG}")
+        elif row.get("level") != "preview" or "deprecated_since" in row:
             problems.append(f"new {' '.join(key)} needs a preview entry in {CATALOG}")
     for key in sorted(old - keys):
         problems.append(f"removed {' '.join(key)} must remain available, including after deprecation")

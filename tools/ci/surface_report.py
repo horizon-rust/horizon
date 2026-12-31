@@ -12,7 +12,7 @@ alone, with a warning. A pull request that changes the gate's own code gets a wa
 maintainer's look. The base comes from the event: on `pull_request` the checkout is
 GitHub's merge commit, whose first parent is the base; on a dispatch with `pr`, GitHub's compare API gives the merge
 base of that pull request's head and its base branch. Only that one commit is fetched (`--depth 1`), and only its
-`crates/` and `tools/layering` are unpacked.
+`crates/`, `tools/layering` and the lifecycle catalog (when present) are unpacked.
 
 With the gate on it also compares the head with the last published SDK when the pull request touches the API's code: a
 struct that SDK lets mods write as a literal keeps its fields, and an exhaustive enum gains no variant, but for the ids
@@ -44,10 +44,15 @@ import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
-if __name__ == "__main__" and not __package__:
-    import api_lifecycle
+if __package__:
+    from . import api_lifecycle
 else:
-    from tools.ci import api_lifecycle
+    # Also loaded by filename and by check_mod_api_unchanged.py outside the package.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import api_lifecycle
+    finally:
+        sys.path.pop(0)
 
 ROOT = Path(__file__).resolve().parents[2]
 NOTES = "crates/horizon-mod-vocab/changes"
@@ -453,7 +458,7 @@ def release_inventory(folder, commit, prior):
         previous = keys(folder.parent, "previous-"), api_lifecycle.catalog(git("show", f"{prior}:{api_lifecycle.CATALOG}"))
     current = keys(folder)
     rules = api_lifecycle.read(ROOT)
-    if errors := api_lifecycle.violations(current, rules, previous):
+    if errors := api_lifecycle.violations(current, rules, previous, release=True):
         raise ValueError("\n".join(errors))
     return api_lifecycle.inventory(current, rules, commit)
 
@@ -463,6 +468,7 @@ def queued_growth(tool, base, head):
     commits = git("rev-list", "--first-parent", "--reverse", f"{base}..{head}").splitlines()
     result = {}
     previous = None
+    adopted = False
     for sha in [base, *commits]:
         with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
             work = Path(directory)
@@ -476,7 +482,11 @@ def queued_growth(tool, base, head):
                 raise ValueError(f"No SDK records exported at {sha}")
             if previous is not None:
                 result[sha] = bool(current - previous[0])
-            previous = lifecycle(source, current, previous)
+            # Squashes before rollout still need growth attribution. Once present, even
+            # an empty catalog must remain present on every subsequent squash.
+            path = source / api_lifecycle.CATALOG
+            adopted = adopted or path.exists() or path.is_symlink()
+            previous = lifecycle(source, current, previous) if adopted or sha == head else (current, {})
     return result
 
 

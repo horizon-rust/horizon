@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -30,6 +31,15 @@ SINGLE = "tree t\nparent aaaa\nauthor x\n\nA commit\n"
 
 
 class BaseCommitTests(unittest.TestCase):
+    def test_compatibility_checker_can_load_the_report_without_the_repo_on_sys_path(self):
+        # published_names() adds tools/ci when check_mod_api_unchanged.py runs as a script.
+        subprocess.run([sys.executable, "-I", "-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+import surface_report
+assert surface_report.previous_sdk("base", lambda *args: "", lambda path: []) is None
+""", str(ROOT / "tools/ci")], check=True)
+
     def test_previous_sdk_is_the_nearest_published_ancestor(self):
         listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
         answers = {

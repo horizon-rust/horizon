@@ -63,7 +63,8 @@ The [surface check](../../modding/src/reference/sdk/02-surface.md) still checks 
 Keep behavioral tests for timing, defaults, contents of saves and other changes a hash cannot see.
 
 The SDK index job checks the candidate again against the previous authenticated SDK once that SDK
-has a catalog. The first run adopts what was already present. The separate `sdk-lifecycle-<commit>`
+has a catalog. A release can include several PRs, so a new Preview may already have a promotion
+or deprecation from a later PR. The first run adopts what was already present. The separate `sdk-lifecycle-<commit>`
 Actions artifact contains `lifecycle.json`. Its `items` and `calls` map each key to a group name or
 `null` for the protected default. This is review information. It stays outside the signed release
 folder, so existing SDK installers see the same files and hashes. The catalog is versioned with the
