@@ -48,6 +48,7 @@ mod band_ranks;
 mod band_tests;
 mod bounded;
 mod commit;
+mod decoration_log;
 mod deferred;
 mod distant_detail;
 mod dynamic_emission;
@@ -202,7 +203,11 @@ pub struct Streaming {
     /// Vanilla's decoration order around the player, and the centre and
     /// radius it was last ranked for.
     decoration_order: DecorationOrder,
+    /// The chunk each chunk's decoration waited for when last asked: most still wait for the same one.
+    decoration_waits: FxHashMap<(i32, i32), (i32, i32)>,
     order_area: Option<((i32, i32), i32)>,
+    /// This streamer in [`decoration_log`]; 0 until it is there.
+    log: u32,
     /// The chunk a thread waits for ([`Self::pump_generation`]).
     pumping: Option<(i32, i32)>,
     /// What the queued jobs' priorities were computed from (`requeue`): the
@@ -490,7 +495,9 @@ impl Streaming {
             saving: 0,
             viewing: Default::default(),
             decoration_order: DecorationOrder::default(),
+            decoration_waits: Default::default(),
             order_area: None,
+            log: 0,
             pumping: None,
             queue_basis: Default::default(),
             restore_mesh_priority: false,

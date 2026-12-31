@@ -569,8 +569,15 @@ impl Streaming {
                     decorated.contains(&(x, z)) || chunks.contains_key(&(x, z))
                 });
             self.order_area = area;
+            decoration_log::ranked(
+                &mut self.log,
+                self.center,
+                self.radius,
+                self.decoration_order.ticket_slots(),
+            );
             // A chunk that was held back may be free to go now.
             self.ready.reset();
+            self.decoration_waits.clear();
             let ranges = Ranges {
                 center: self.center,
                 radius: self.radius,
@@ -640,7 +647,7 @@ impl Streaming {
                         break;
                     }
                     let alias = self.alias.clone();
-                    let stored = move |x: i32, z: i32| alias.chunk(x, z);
+                    let stored = |x: i32, z: i32| alias.chunk(x, z);
                     let wait = DecorationWait {
                         ranges: &self.ranges(),
                         world,
@@ -650,23 +657,26 @@ impl Streaming {
                         failed: &self.failed,
                         saves_beside_final: self.saves_beside_final,
                     };
-                    if self
-                        .decoration_order
-                        .blocked_stored(x, z, stored, |nx, nz| {
-                            if needed.as_ref().is_some_and(|n| !n.contains(&(nx, nz))) {
-                                return false;
-                            }
-                            if wait.needs_neighbour_checks() {
-                                return *waiting
-                                    .borrow_mut()
-                                    .entry((nx, nz))
-                                    .or_insert_with(|| wait.waits_for(nx, nz));
-                            }
-                            wait.waits_for(nx, nz)
-                        })
-                    {
+                    let last = self.decoration_waits.get(&(x, z)).copied();
+                    let waits = self.decoration_order.blocker(x, z, last, stored, |nx, nz| {
+                        if needed.as_ref().is_some_and(|n| !n.contains(&(nx, nz))) {
+                            return false;
+                        }
+                        if wait.needs_neighbour_checks() {
+                            return *waiting
+                                .borrow_mut()
+                                .entry((nx, nz))
+                                .or_insert_with(|| wait.waits_for(nx, nz));
+                        }
+                        wait.waits_for(nx, nz)
+                    });
+                    if let Some(waits) = waits {
+                        if last != Some(waits) {
+                            self.decoration_waits.insert((x, z), waits);
+                        }
                         continue;
                     }
+                    self.decoration_waits.remove(&(x, z));
                     // On an aliased level a neighbour across the aliased edge is its stored chunk:
                     // the region's slots hold it where its alias lies.
                     let keys: [(i32, i32); 9] = std::array::from_fn(|i| {
@@ -713,6 +723,7 @@ impl Streaming {
                     self.decorating += 1;
                     self.decorating_finals
                         .extend(finals.iter().map(|(i, _)| keys[*i]));
+                    decoration_log::decorated(self.log, x, z);
                     self.submit(Some((x, z)), 1, Job::Decorate(x, z, region, finals));
                 }
             }
