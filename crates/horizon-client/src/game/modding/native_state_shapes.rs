@@ -77,7 +77,7 @@ impl Game<'_> {
             })
             .flatten();
         let context = (declared.is_none() && published.is_none())
-            .then(|| self.context_outline(pos, state, player_context, anims))
+            .then(|| self.context_outline(world, pos, state, player_context, anims))
             .flatten();
         let f = self.res.facts().get(state);
         let o = if published.is_some() {
@@ -345,7 +345,7 @@ mod tests {
     fn is_unobstructed_tests_the_supplied_states_shape_against_building_entities() {
         crate::game::native_entity_refs::tests::with_game(|game| {
             let overworld = game.level("minecraft:overworld").unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let stone = registry
                 .default_state("minecraft:stone")
                 .unwrap()
