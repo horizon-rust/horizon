@@ -170,10 +170,7 @@ class ModBlockEntityAnyTemplateTests(unittest.TestCase):
     def test_removal_piston_and_render_list(self):
         game = ((CLIENT / "game.rs").read_text(encoding="utf-8")
                 + (CLIENT / "game/blocks/level_access.rs").read_text(encoding="utf-8"))
-        draw = (
-            (next(CLIENT.glob('game/*/native_block_entity_draw.rs'))).read_text(encoding="utf-8")
-            + (next(CLIENT.glob('game/*/native_block_entity_draw/kept.rs'))).read_text(encoding="utf-8")
-        )
+        draw = (next(CLIENT.glob('game/*/native_block_entity_draw.rs'))).read_text(encoding="utf-8")
         update = (LEVEL / "update.rs").read_text(encoding="utf-8")
         pistons = (LEVEL / "pistons.rs").read_text(encoding="utf-8")
         removal = between(method(update, "remove_replaced_entity"), "} else if ", "{")
