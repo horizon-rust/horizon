@@ -23,11 +23,12 @@ fn platform(t: u64) -> (i32, f32) {
 
 /// Rides the lift with a client `late` ticks behind; the claims it makes are `off` over the platform.
 /// Returns the highest `ground` level.
-fn ride(f: &'static Vanilla, late: u64, off: f64) -> f32 {
+fn ride(f: &'static Vanilla, late: u64, off: f64, walk: bool, layers: i32) -> f32 {
     let mut world = scene(f, Yard::Bare, &mut Rng::new(1));
     let block = |name| state(f, name, false).unwrap();
     let (air, slime) = (block("minecraft:air"), block("minecraft:slime_block"));
-    let start = Vec3::new(20.5, f64::from(TOP), 20.5);
+    let center = if layers > 1 { 21.0 } else { 20.5 };
+    let start = Vec3::new(center, f64::from(TOP), center);
     let mut bench = Bench::new(f, &mut world, start);
     let ping = late as i32 * 50;
     let latency = &bench.hub.guests[0].latency;
@@ -37,9 +38,10 @@ fn ride(f: &'static Vanilla, late: u64, off: f64) -> f32 {
         bench.hub.anticheat_tick(20.0);
         let (y, progress) = platform(t);
         bench.world.moving_pistons.clear();
-        for (x, z) in (19..22).flat_map(|x| (19..22).map(move |z| (x, z))) {
+        let first = if layers > 1 { 20 } else { 19 };
+        for (x, z) in (first..22).flat_map(|x| (first..22).map(move |z| (x, z))) {
             bench.world.set(x, y + 1, z, air).unwrap();
-            if progress < 1.0 {
+            if progress < 1.0 || (layers > 1 && t >= EVERY && t % EVERY == 2) {
                 let moving = MovingPistonState {
                     moved_state: slime,
                     direction: Direction::Down,
@@ -48,20 +50,29 @@ fn ride(f: &'static Vanilla, late: u64, off: f64) -> f32 {
                     progress,
                     previous_progress: (progress - 0.5).max(0.0),
                 };
-                bench.world.set(x, y, z, air).unwrap();
-                bench.world.moving_pistons.push(([x, y, z], moving));
+                for h in 0..layers {
+                    bench.world.set(x, y - h, z, air).unwrap();
+                    bench.world.moving_pistons.push(([x, y - h, z], moving));
+                }
             } else {
-                bench.world.set(x, y, z, slime).unwrap();
+                for h in 0..layers {
+                    bench.world.set(x, y - h, z, slime).unwrap();
+                }
             }
         }
         // The client falls with the platform and lands where its own copy of it stops.
         let (y, progress) = platform(t.saturating_sub(late));
         let landed = progress >= 1.0;
+        let step = if walk {
+            t.saturating_sub(20).min(12) as f64 * 0.1
+        } else {
+            0.0
+        };
         bench.serve(vec![
             S::MovePlayerPos(play::MovePlayerPos {
-                x: 20.5,
+                x: center + step,
                 y: f64::from(y) + 2.0 - f64::from(progress) + off,
-                z: 20.5,
+                z: center,
                 flags: u8::from(landed),
             }),
             S::ClientTickEnd(Empty),
@@ -82,7 +93,7 @@ fn a_late_rider_going_down_is_not_flagged() {
         return;
     };
     for late in [0, 3, 6, 12, 18] {
-        assert_eq!(ride(f, late, 0.0), 0.0, "{late} ticks late");
+        assert_eq!(ride(f, late, 0.0, false, 1), 0.0, "{late} ticks late");
     }
 }
 
@@ -93,7 +104,7 @@ fn a_landing_above_the_lift_is_not_supported() {
     };
     // Over the level the client's own platform is on: nothing there holds anyone up.
     for late in [12, 18] {
-        assert!(ride(f, late, 0.3) > 0.0, "{late} ticks late");
+        assert!(ride(f, late, 0.3, false, 1) > 0.0, "{late} ticks late");
     }
 }
 
@@ -264,4 +275,16 @@ fn the_platform_is_forgotten_even_if_no_more_replies_arrive() {
         hub.anticheat_tick(20.0);
     }
     assert!(!hub.on_lift(0, at, &ctx));
+}
+
+#[test]
+fn a_rider_steps_across_the_platform_during_the_descent() {
+    let Some(f) = fixture() else { return };
+    assert_eq!(ride(f, 12, 0.0, true, 1), 0.0);
+}
+
+#[test]
+fn a_deep_platform_keeps_the_earlier_landings_of_its_rider() {
+    let Some(f) = fixture() else { return };
+    assert_eq!(ride(f, 31, 0.0, false, 3), 0.0);
 }

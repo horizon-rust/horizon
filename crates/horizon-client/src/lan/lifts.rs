@@ -6,15 +6,21 @@ use super::{
 };
 use crate::collisions::SceneCollisions;
 use horizon_anticheat::Check;
-use horizon_core::{LevelName, fast_hash::FxHashMap, geometry::Direction};
+use horizon_core::{LevelName, fast_hash::FxHashMap};
 use horizon_world::piston_shape::MovingPistonState;
+use smallvec::SmallVec;
 use std::collections::VecDeque;
+
+type Move = ([i32; 3], MovingPistonState);
 
 struct Sample {
     // The local tick, or the last ping sent before a handoff if that clock was ahead.
     tick: u64,
     turn: u64,
-    cell: [i32; 3],
+    // One bit per destination in a 5 by 5 square at this height. Only blocks
+    // with identical motion in the same snapshot share a sample.
+    origin: [i32; 3],
+    cells: u32,
     state: MovingPistonState,
 }
 
@@ -24,10 +30,39 @@ pub(super) struct Lift {
     samples: VecDeque<Sample>,
 }
 
-// A standing rider can straddle four blocks. Bound even continuously moving stacks.
+// Bound even continuously moving stacks.
 const MAX_SAMPLES: usize = 64;
 
 impl Lift {
+    fn note(&mut self, tick: u64, origin: [i32; 3], [x, _, z]: [i32; 3], state: MovingPistonState) {
+        let bit = 1u32 << ((x - origin[0]) + 5 * (z - origin[2]));
+        // Look back only a few layers, even for interleaved stacks.
+        if let Some(s) = self.samples.iter_mut().rev().take(4).find(|s| {
+            s.turn == self.turn
+                && s.tick == tick
+                && s.origin == origin
+                && s.state.moved_state == state.moved_state
+                && s.state.direction == state.direction
+                && s.state.extending == state.extending
+                && s.state.source == state.source
+                && s.state.progress == state.progress
+                && s.state.previous_progress == state.previous_progress
+        }) {
+            s.cells |= bit;
+            return;
+        }
+        if self.samples.len() == MAX_SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(Sample {
+            tick,
+            turn: self.turn,
+            origin,
+            cells: bit,
+            state,
+        });
+    }
+
     /// Age samples by turns with the guest, independent of the two regions' clocks.
     pub(super) fn advance(&mut self) -> bool {
         self.turn += 1;
@@ -48,7 +83,7 @@ impl Hub {
             .update_where(|g| g.lift.is_some(), |g| g.lift = None);
     }
 
-    pub(super) fn note_lifts(&mut self, moving: &[([i32; 3], MovingPistonState)]) {
+    pub(super) fn note_lifts(&mut self, moving: &[Move]) {
         if moving.is_empty()
             || self.guests.is_empty()
             || !self
@@ -58,47 +93,60 @@ impl Hub {
         {
             return;
         }
-        // Index only the columns under feet, in short vertical sections. A distant farm
-        // costs at most two lookups per move and no storage.
-        let mut riders: FxHashMap<[i32; 3], Vec<usize>> = FxHashMap::default();
-        for (i, g) in self.guests.iter().enumerate() {
+        // A rider can take a step onto a neighbouring column before the move arrives.
+        // Index small sections around riders, including room for a sideways slide.
+        // A distant farm costs one lookup per move and no storage.
+        struct Rider<'a> {
+            index: usize,
+            x: i32,
+            y: f64,
+            z: i32,
+            moves: SmallVec<[&'a Move; 12]>,
+        }
+        let mut sections: FxHashMap<[i32; 3], SmallVec<[usize; 2]>> = FxHashMap::default();
+        let mut riders = Vec::new();
+        for (index, g) in self.guests.iter().enumerate() {
             if !self.here(g) || g.creative() || g.spectator() || g.fall_flying {
                 continue;
             }
-            let bounds = g.bounds();
-            let (lo, hi) = (bounds.min_position(), bounds.max_position());
-            let section = lo.y.floor() as i32 >> 3;
-            for x in lo.x.floor() as i32..=hi.x.floor() as i32 {
-                for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
-                    for y in section - 1..=section + 1 {
-                        riders.entry([x, y, z]).or_default().push(i);
+            let [x, y, z] = g.position.map(|v| v.floor() as i32);
+            for sx in (x - 2) >> 2..=(x + 2) >> 2 {
+                for sz in (z - 2) >> 2..=(z + 2) >> 2 {
+                    for sy in (y - 8) >> 4..=(y + 8) >> 4 {
+                        sections.entry([sx, sy, sz]).or_default().push(riders.len());
                     }
                 }
             }
+            riders.push(Rider {
+                index,
+                x,
+                y: g.position[1],
+                z,
+                moves: SmallVec::new(),
+            });
         }
         if riders.is_empty() {
             return;
         }
-        for &(cell @ [x, y, z], state) in moving {
-            if let Some(indices) = riders.get(&[x, y >> 3, z]) {
-                self.note_lift_at(indices, cell, state);
-            }
-            if !matches!(state.direction, Direction::Up | Direction::Down) {
-                let [dx, _, dz] = state.movement_direction().normal();
-                if let Some(indices) = riders.get(&[x - dx, y >> 3, z - dz]) {
-                    self.note_lift_at(indices, cell, state);
+        for item @ &([x, y, z], state) in moving {
+            let Some(indices) = sections.get(&[x >> 2, y >> 4, z >> 2]) else {
+                continue;
+            };
+            let [dx, _, dz] = state.movement_direction().normal();
+            for &i in indices {
+                let r = &mut riders[i];
+                let near = |x: i32, z: i32| x.abs_diff(r.x) <= 1 && z.abs_diff(r.z) <= 1;
+                if (r.y - f64::from(y)).abs() <= 8.0 && (near(x, z) || near(x - dx, z - dz)) {
+                    r.moves.push(item);
                 }
             }
         }
-    }
-
-    fn note_lift_at(&mut self, indices: &[usize], cell: [i32; 3], state: MovingPistonState) {
         let tick = self.ticks;
-        for &i in indices {
-            if (self.guests[i].position[1] - f64::from(cell[1])).abs() > 8.0 {
+        for r in riders {
+            if r.moves.is_empty() {
                 continue;
             }
-            self.guests.update_nameless(i, |g| {
+            self.guests.update_nameless(r.index, |g| {
                 let lift = g.lift.get_or_insert_with(|| {
                     Box::new(Lift {
                         level: g.dimension,
@@ -110,26 +158,14 @@ impl Hub {
                     lift.level = g.dimension;
                     lift.samples.clear();
                 }
-                // A rider straddling both ends of a slide appears in both columns.
-                if lift
-                    .samples
-                    .back()
-                    .is_some_and(|s| s.turn == lift.turn && s.cell == cell)
-                {
-                    return;
-                }
-                if lift.samples.len() == MAX_SAMPLES {
-                    lift.samples.pop_front();
-                }
                 // anticheat_ping waits for the new region to pass the last ping
                 // before sending another. Its old reply cannot cover this move.
                 let last = g.record.as_deref().and_then(|r| r.last_pinged());
-                lift.samples.push_back(Sample {
-                    tick: tick.max(last.unwrap_or_default()),
-                    turn: lift.turn,
-                    cell,
-                    state,
-                });
+                let tick = tick.max(last.unwrap_or_default());
+                for &([x, y, z], state) in r.moves {
+                    let origin = [r.x - 2, y, r.z - 2];
+                    lift.note(tick, origin, [x, y, z], state);
+                }
             });
         }
     }
@@ -157,42 +193,48 @@ impl Hub {
             if heard.map_or(lift.turn - s.turn > lag, |seen| s.tick < seen) {
                 continue;
             }
-            let [x, y, z] = s.cell;
-            let [dx, dy, dz] = [
-                at[0] - f64::from(x),
-                at[1] - f64::from(y),
-                at[2] - f64::from(z),
-            ];
+            let [x0, y, z0] = s.origin;
+            let dy = at[1] - f64::from(y);
+            if !(-1.0..=2.5).contains(&dy) {
+                continue;
+            }
             let [mx, _, mz] = s.state.movement_direction().normal();
             let over = |x: f64, z: f64| {
                 x + half > 0.0 && x - half < 1.0 && z + half > 0.0 && z - half < 1.0
             };
-            if !(-1.0..=2.5).contains(&dy)
-                || !(over(dx, dz) || over(dx + f64::from(mx), dz + f64::from(mz)))
-            {
-                continue;
-            }
-            // Only positions the block actually reached, including its starting point
-            // when the first snapshot is already partway through the move.
-            for progress in [s.state.previous_progress, s.state.progress] {
-                let state = MovingPistonState {
-                    progress,
-                    ..s.state
-                };
-                if pistons
-                    .collision_shape(&mut scene, s.cell, state, None)
-                    .is_ok_and(|shape| {
-                        shape.boxes().iter().any(|b| {
-                            let (lo, hi) = (b.min_position(), b.max_position());
-                            (dy - hi.y).abs() <= 1.0e-7
-                                && dx + half > lo.x
-                                && dx - half < hi.x
-                                && dz + half > lo.z
-                                && dz - half < hi.z
+            let mut cells = s.cells;
+            while cells != 0 {
+                let bit = cells.trailing_zeros() as i32;
+                cells &= cells - 1;
+                let x = x0 + bit % 5;
+                let z = z0 + bit / 5;
+                let dx = at[0] - f64::from(x);
+                let dz = at[2] - f64::from(z);
+                if !(over(dx, dz) || over(dx + f64::from(mx), dz + f64::from(mz))) {
+                    continue;
+                }
+                // Only positions the block actually reached, including its starting point
+                // when the first snapshot is already partway through the move.
+                for progress in [s.state.previous_progress, s.state.progress] {
+                    let state = MovingPistonState {
+                        progress,
+                        ..s.state
+                    };
+                    if pistons
+                        .collision_shape(&mut scene, [x, y, z], state, None)
+                        .is_ok_and(|shape| {
+                            shape.boxes().iter().any(|b| {
+                                let (lo, hi) = (b.min_position(), b.max_position());
+                                (dy - hi.y).abs() <= 1.0e-7
+                                    && dx + half > lo.x
+                                    && dx - half < hi.x
+                                    && dz + half > lo.z
+                                    && dz - half < hi.z
+                            })
                         })
-                    })
-                {
-                    return true;
+                    {
+                        return true;
+                    }
                 }
             }
         }
