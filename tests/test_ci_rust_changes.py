@@ -100,6 +100,14 @@ class RustChangesTests(unittest.TestCase):
         self.assertFalse(needs_sdk(["docs/ci-runners.md", "crates/horizon-core/README.md", "launcher/src/lib.rs",
                                     "launcher/Cargo.toml", "tools/lab.py", "tests/test_prebuilt_game.py"]))
 
+    def test_sdk_follows_patched_dependencies_and_compile_time_inputs(self):
+        for path in ("third_party/naga/src/lib.rs", "crates/horizon-client-render/src/entity.wgsl",
+                     "crates/horizon-mod-package/src/sdk/package-format", "docs/anticheat.md",
+                     "crates/horizon-mod-api-gen/coverage-notes.md"):
+            self.assertTrue(needs_sdk([path]), path)
+        self.assertFalse(needs_sdk(["third_party/naga/README.md", "docs/media/village.webp",
+                                    "crates/horizon-protocol/tools/audit_retained_std.py"]))
+
     def test_the_server_build_clippy_follows_the_client_crates_and_manifests(self):
         for path in ["crates/horizon-world/src/lib.rs", "crates/horizon-perf/src/lib.rs", "tools/parity.py",
                      "docs/setup.md", "launcher/src/main.rs"]:

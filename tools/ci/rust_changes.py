@@ -294,11 +294,11 @@ def needs_sdk(paths):
     inputs = {"Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml",
               "tools/ci/rust-version", "tools/prebuilt_game.py", "tools/ci/install_rust.sh",
               "tools/ci/build_folder.sh", "tools/ci/rust_changes.py", ".github/workflows/ci.yml"}
-    return any(path in inputs
-               or path.startswith("crates/") and path.endswith((".rs", "/Cargo.toml"))
-               or path.startswith(("crates/horizon-mod-api-gen/", "crates/horizon-mod-vocab/"))
-               and path.endswith((".toml", ".txt", ".json", ".in"))
-               for path in paths)
+    # Crates and patched dependencies also compile shaders, data and other non-Rust files.
+    return any(path in inputs for path in paths) or needs_rust_alone(
+        path for path in with_embedders(paths)
+        if path.startswith(("crates/", "third_party/")) and not path.endswith(".py")
+    )
 
 
 def needs_mod_api(paths, mentions=lambda rust_files: False, declarations=frozenset()):

@@ -592,9 +592,12 @@ def check_staged() -> None:
         env={**os.environ, "CARGO_TARGET_DIR": str(target.parent)})
     staged = stage(target, target.parent / "debug/horizon-stage", dylib_crate_types)
     env = {key: value for key, value in os.environ.items() if key != "CARGO_ENCODED_RUSTFLAGS"}
-    run(["cargo", "check", "--locked", "-p", GAME, "-p", OFFICIAL, "--lib", *cargo_features(False, sys.platform)],
-        cwd=staged, env={**env, "HORIZON_GAME_BUILD_ID": head(), "CARGO_TARGET_DIR": str(target),
-                         "RUSTFLAGS": f"-Zthreads=8 {SDK_LINTS}"})
+    # Match the release cfgs and keep target flags off build scripts and proc macros.
+    run(["cargo", "check", "--locked", "-p", GAME, "-p", OFFICIAL, "--lib", "--target", rustc_host(),
+         *cargo_features(False, sys.platform)], cwd=staged,
+        env={**env, "HORIZON_GAME_BUILD_ID": head(), "CARGO_TARGET_DIR": str(target),
+             "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS": "false", "CARGO_PROFILE_DEV_OVERFLOW_CHECKS": "false",
+             "RUSTFLAGS": f"-Zthreads=8 {SDK_LINTS}"})
 
 
 def build(out: Path, server: bool) -> None:
