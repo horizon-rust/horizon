@@ -1,5 +1,5 @@
-//! Blood Moon: some nights the moon rises red. Monsters spawn in bigger packs, move and hit
-//! harder and drop double experience, and nobody can sleep until dawn.
+//! Blood Moon: some nights the moon rises red. More monsters spawn, move faster,
+//! hit harder and drop double experience, and nobody can sleep until dawn.
 //!
 //! One crate holds both sides. The server decides when the moon rises and keeps that on the
 //! overworld, saved and synced; each client reads it and turns its own sky red.
@@ -11,7 +11,8 @@ use mod_api::{
     ComputeFogColorEvent, Config, ConfigFile, ConfigKind, ConfigLoadingEvent, ConfigReloadingEvent,
     FinalizeSpawnEvent, Flow, Holder, Hooks, Host, HostSide, Identifier, LevelTickPostEvent,
     LivingExperienceDropEvent, PotentialSpawnsEvent, RandomSource, RegisterCommandsEvent,
-    RegisterConfigsEvent, RunModCommandEvent, ServerHost, SpawnReason, Tag, Text,
+    RegisterConfigsEvent, RunModCommandEvent, ServerAboutToStartEvent, ServerHost, SpawnReason,
+    Tag, Text,
 };
 use std::ops::Range;
 use std::sync::Mutex;
@@ -124,7 +125,7 @@ fn one_night_in(text: &str) -> i32 {
     text.lines()
         .filter_map(|line| line.split_once('='))
         .find(|(key, _)| key.trim() == "one_night_in")
-        .and_then(|(_, value)| value.trim().parse().ok())
+        .and_then(|(_, value)| value.split('#').next()?.trim().parse().ok())
         .filter(|nights| *nights >= 0)
         .unwrap_or(DEFAULT_ONE_NIGHT_IN)
 }
@@ -247,6 +248,14 @@ impl Hooks for BloodMoon {
     }
     // ANCHOR_END: config_hooks
 
+    // ANCHOR: new_world
+    /// The mod outlives a world: forget the last one's moon and command.
+    fn server_about_to_start(&self, _: &mut dyn ServerHost, _: &mut ServerAboutToStartEvent) {
+        self.risen.store(false, Relaxed);
+        *self.asked.lock().unwrap() = None;
+    }
+    // ANCHOR_END: new_world
+
     // ANCHOR: tick
     fn level_tick_post(&self, host: HostSide<'_>, event: &mut LevelTickPostEvent) {
         match host {
@@ -260,7 +269,7 @@ impl Hooks for BloodMoon {
     // ANCHOR_END: tick
 
     // ANCHOR: spawns
-    /// Bigger packs of monsters.
+    /// More monsters: each group gets more tries to spawn. A mob's own group limit still holds.
     fn potential_spawns(&self, _: &dyn Host, event: &mut PotentialSpawnsEvent<'_>) -> Flow {
         if self.risen.load(Relaxed) && event.dimension == OVERWORLD && event.category == "monster" {
             for entry in event.entries.iter_mut() {
@@ -349,9 +358,12 @@ impl Hooks for BloodMoon {
         };
         // The player may be in another dimension: ask the overworld by name.
         let time = host.level(OVERWORLD).and_then(|level| level.day_time(host));
+        // A start that still waits for the overworld's tick can be stopped too.
+        let asked = *self.asked.lock().unwrap();
+        let up = asked.unwrap_or(self.risen.load(Relaxed));
         let refusal = if start && time.and_then(Moon::night_at).is_none() {
             Some("commands.blood_moon.not_night")
-        } else if !start && !self.risen.load(Relaxed) {
+        } else if !start && !up {
             Some("commands.blood_moon.not_risen")
         } else {
             None
@@ -422,6 +434,7 @@ mod tests {
     fn a_config_that_makes_no_sense_keeps_the_default() {
         assert_eq!(one_night_in(DEFAULT_CONFIG), DEFAULT_ONE_NIGHT_IN);
         assert_eq!(one_night_in("one_night_in = 1"), 1);
+        assert_eq!(one_night_in("one_night_in = 0 # never"), 0);
         assert_eq!(one_night_in("one_night_in = -3"), DEFAULT_ONE_NIGHT_IN);
         assert_eq!(one_night_in("one_night_in = often"), DEFAULT_ONE_NIGHT_IN);
         assert_eq!(one_night_in(""), DEFAULT_ONE_NIGHT_IN);

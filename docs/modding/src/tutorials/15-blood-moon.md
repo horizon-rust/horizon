@@ -1,7 +1,7 @@
 # Lesson 15: Put it together: a blood moon
 
-In this lesson you read a whole mod. Some nights the moon rises red: the sky turns red, monsters come in bigger
-packs, hit harder and drop double experience, and nobody can sleep until dawn. It uses the pieces of the earlier
+In this lesson you read a whole mod. Some nights the moon rises red: the sky turns red, more monsters spawn, move
+faster, hit harder and drop double experience, and nobody can sleep until dawn. It uses the pieces of the earlier
 lessons together, on both sides of the game: hooks, an attachment, a config file, a command and tests.
 
 The project is
@@ -69,6 +69,12 @@ read attachments. Hooks take `&self` and can run at the same time, so the copy i
 {{#include ../../examples/blood-moon/src/lib.rs:mod}}
 ```
 
+The mod stays loaded when a player leaves one world and opens another, so clear what belonged to the old one:
+
+```rust,ignore
+{{#include ../../examples/blood-moon/src/lib.rs:new_world}}
+```
+
 In single player one `BloodMoon` serves both the server and the client. Keep their fields apart, as here, and never
 let the client read `risen`: on someone else's server it is never set.
 
@@ -100,8 +106,8 @@ Three hooks change the monsters:
 {{#include ../../examples/blood-moon/src/lib.rs:spawns}}
 ```
 
-- `potential_spawns` lists what may spawn at a position. Raising `max` makes the packs bigger; the game's mob cap
-  still applies.
+- `potential_spawns` lists what may spawn at a position. Raising `max` gives each group more tries, so more
+  of them fill up; the mob's own group limit and the game's mob cap still apply.
 - `finalize_spawn` lends the mob before it joins the level. `edits` changes that mob only. Checking for
   `SpawnReason::Natural` leaves spawners, spawn eggs and `/summon` alone.
 - The tag is saved with the mob, so `living_experience_drop` knows it later, also after dawn or a restart.
