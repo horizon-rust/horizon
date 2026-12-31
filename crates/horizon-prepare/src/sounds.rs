@@ -234,13 +234,19 @@ pub fn add_assets(
         .iter()
         .find(|(name, ..)| *name == kind)
         .ok_or_else(|| format!("no assets called {kind}"))?;
-    let mut assets = {
-        // Standalone asset commands can seed the import's manifest. Full preparation
-        // already holds this lock when it calls Assets::load.
+    let lock = Lock::read(root)?;
+    let files = artifacts::game_files(minecraft, &lock.version).with(inputs, &lock.version);
+    let manifest = if crate::read_json(&lock.directory.join("manifest.json")).is_ok() {
+        // Only the output needs to be writable. Never publish from this unlocked path.
+        artifacts::read_manifest(&lock, &files)?.0
+    } else {
         let _local_lock = crate::hold_lock(&root.join(".local"), log)?;
-        Assets::load(root, output, minecraft, inputs, log)?
+        // Recheck under the lock in case another preparation filled the cache.
+        artifacts::import_manifest(&lock, &files)?
     };
-    let _lock = crate::hold_lock(&assets.target, log)?;
+    let target = crate::resources_dir(root, &lock.version, output);
+    let _lock = crate::hold_lock(&target, log)?;
+    let mut assets = Assets::from_manifest(&lock, &files, &manifest, target, log)?;
     assets.copy(*wanted, label, required, log)
 }
 
@@ -265,13 +271,18 @@ impl Assets {
         let files = artifacts::game_files(minecraft, &lock.version).with(inputs, &lock.version);
         let manifest = artifacts::import_manifest(&lock, &files)?;
         let target = crate::resources_dir(root, &lock.version, output);
-        let (store, index, bytes) = launcher_assets(
-            &lock,
-            &manifest,
-            &files,
-            &target.join("asset-index.json"),
-            log,
-        )?;
+        Self::from_manifest(&lock, &files, &manifest, target, log)
+    }
+
+    fn from_manifest(
+        lock: &Lock,
+        files: &artifacts::GameFiles,
+        manifest: &Value,
+        target: PathBuf,
+        log: Log,
+    ) -> Result<Self, String> {
+        let (store, index, bytes) =
+            launcher_assets(lock, manifest, files, &target.join("asset-index.json"), log)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
         let objects = crate::pyjson::loads(text)?;
         let objects = objects
@@ -577,6 +588,37 @@ mod tests {
         assert_eq!(*lines.borrow(), ["Sound assets ready: 3 files, 0.0 MB"]);
         // Again: the verified copies are kept.
         f.run().unwrap();
+    }
+
+    #[test]
+    fn sounds_from_a_cached_manifest_need_no_writable_root_lock() {
+        let f = Fixture::new("cached-manifest");
+        let dir = f.root.join(".local/minecraft/9.9");
+        fs::create_dir_all(&dir).unwrap();
+        let cached = dir.join("manifest.json");
+        fs::copy(f.minecraft.join("versions/9.9/9.9.json"), &cached).unwrap();
+        // A directory refuses a write-open even on Windows or when running as root.
+        fs::create_dir(f.root.join(".local").join(crate::LOCK)).unwrap();
+        let out = f.dir.join("output");
+        let copy = || {
+            add_assets(
+                "sounds",
+                &f.root,
+                Some(&out),
+                Some(&f.minecraft),
+                &Inputs::default(),
+                &|_| {},
+            )
+        };
+        assert_eq!(copy().unwrap(), out);
+        assert_eq!(
+            fs::read(out.join("assets/minecraft/sounds.json")).unwrap(),
+            f.objects[0].1
+        );
+
+        fs::write(&cached, b"{").unwrap();
+        assert!(copy().is_err());
+        assert_eq!(fs::read(cached).unwrap(), b"{");
     }
 
     #[test]

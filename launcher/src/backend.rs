@@ -3079,7 +3079,11 @@ fn preparer(
     MOJANG_OFFERED.store(false, std::sync::atomic::Ordering::Relaxed);
     let version = game_version(tag);
     let dir = version_dir(tag);
-    let reused = prepare::artifacts::reuse_imported(&dir, &|line| log(line.to_string()))?;
+    let reused = prepare::artifacts::reuse_imported_with(
+        &dir,
+        &|line| log(line.to_string()),
+        Some(&|| stop.pause()),
+    )?;
     let chosen = minecraft.to_path_buf();
     // Resolved even when the game files are reused: the assets still come from the install.
     let pins = read_json(&dir.join("research-lock.json"))

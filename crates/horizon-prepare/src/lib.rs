@@ -191,6 +191,14 @@ impl Drop for PreparationLock {
 /// or sharing `root`'s `.local`, would interleave their writes. A second one waits, saying so;
 /// the returned guard releases it when preparation ends, even if a child inherited the file.
 pub(crate) fn hold_lock(dir: &Path, log: Log) -> Result<PreparationLock, String> {
+    hold_lock_with(dir, log, None)
+}
+
+fn hold_lock_with(
+    dir: &Path,
+    log: Log,
+    pause: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<PreparationLock, String> {
     mkdir(dir)?;
     let path = dir.join(LOCK);
     let error = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -200,16 +208,25 @@ pub(crate) fn hold_lock(dir: &Path, log: Log) -> Result<PreparationLock, String>
         .write(true)
         .open(&path)
         .map_err(error)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => {
+    let mut waiting = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::Error(e)) => return Err(error(e)),
+            Err(fs::TryLockError::WouldBlock) => {}
+        }
+        if !waiting {
+            waiting = true;
             log(&format!(
                 "Waiting for another horizon-prepare to finish with {}",
                 dir.display()
             ));
-            file.lock().map_err(error)?;
         }
-        Err(fs::TryLockError::Error(e)) => return Err(error(e)),
+        let Some(pause) = pause else {
+            file.lock().map_err(error)?;
+            break;
+        };
+        pause()?;
     }
     Ok(PreparationLock(file))
 }
