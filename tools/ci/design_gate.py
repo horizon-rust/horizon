@@ -138,9 +138,10 @@ def latest(comments, reviewers, excluded):
         user = c.get("user") or {}
         if user.get("type") != "User" or user.get("id") not in reviewers or user["id"] in excluded:
             continue
-        if not c.get("created_at") or c["created_at"] != c.get("updated_at"):
-            continue
         if m := COMMAND.fullmatch((c.get("body") or "").strip()):
+            # An edited decision can't grant approval or revive a prior one.
+            if not c.get("created_at") or c["created_at"] != c.get("updated_at"):
+                return "hold"
             return m[1]
     return ""
 
@@ -216,11 +217,13 @@ class Github:
         if expected and head != expected:
             raise ns.Refused(f"#{n} changed since this check started.")
         files = self.pages(f"pulls/{n}/files")
-        if len(files) != pr["changed_files"] or len(files) >= ns.LISTING_CAP:
-            raise ns.Refused(f"#{n} has an incomplete file list. Split it before design review.")
-        signals = reasons(pr, files, growth)
         comments = self.comments(n)
-        decision = pull_decision(pr, signals, comments, self.reviewers, self.issue)
+        if len(files) != pr["changed_files"] or len(files) >= ns.LISTING_CAP:
+            signals = []
+            decision = Decision("needs-design", "GitHub returned an incomplete file list. Split the PR before design review.")
+        else:
+            signals = reasons(pr, files, growth)
+            decision = pull_decision(pr, signals, comments, self.reviewers, self.issue)
         fresh = self.get(f"pulls/{n}")
         if (fresh["head"]["sha"] != head or fresh["title"] != pr["title"]
                 or fresh.get("body") != pr.get("body") or fresh["base"]["ref"] != pr["base"]["ref"]):

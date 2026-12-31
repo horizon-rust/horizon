@@ -413,11 +413,36 @@ def new_api_problems(base: dict, head: dict, allowed) -> list[str]:
     return problems
 
 
+def api_keys(surface, calls):
+    """Public IDs and generated host calls, even when no existing mod breaks."""
+    return {("item", key) for key in surface_items(surface)} | {
+        ("call", call["key"]) for call in calls.get("calls", [])}
+
+
 def api_growth(base, head, before, after):
-    """New public IDs and generated host calls, even when no existing mod breaks."""
-    old = {call["key"] for call in before.get("calls", [])}
-    return bool(surface_items(head).keys() - surface_items(base).keys()
-                or any(call["key"] not in old for call in after.get("calls", [])))
+    return bool(api_keys(head, after) - api_keys(base, before))
+
+
+def queued_growth(tool, base, head):
+    """Attribute additions to the squash that introduced them, including pre-policy PRs."""
+    commits = git("rev-list", "--first-parent", "--reverse", f"{base}..{head}").splitlines()
+    result = {}
+    previous = None
+    for sha in [base, *commits]:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as directory:
+            work = Path(directory)
+            source = work / "tree"
+            source.mkdir()
+            unpack(sha, source)
+            surface, calls = work / "surface.json", work / "calls.json"
+            subprocess.run([*_tool_argv(tool), "surface", source, surface, "--calls", calls], check=True)
+            current = api_keys(json.loads(surface.read_text()), json.loads(calls.read_text()))
+            if not current:
+                raise ValueError(f"No SDK records exported at {sha}")
+            if previous is not None:
+                result[sha] = bool(current - previous)
+            previous = current
+    return result
 
 
 def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path, work: Path, gate_on: bool,
@@ -523,6 +548,11 @@ def summary(text: str) -> str:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--queue-growth"]:
+        growth = queued_growth(os.environ["HORIZON_STAGE_TOOL"], os.environ["BASE_SHA"], os.environ["HEAD_SHA"])
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print(f"queue_growth={json.dumps(growth)}", file=out)
+        return 0
     if sys.argv[1:2] == ["--sdk-layouts"]:
         _, message = compiled_layouts(sys.argv[2], Path(sys.argv[3]), None)
         print(message, end="")

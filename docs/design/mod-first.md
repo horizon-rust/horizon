@@ -50,7 +50,8 @@ For an existing issue, use the same seven `###` headings. A short answer to each
    its note. After approval, re-run failed jobs on the current head. No empty commit is necessary.
 4. For a missed case or a change of plan, reviewers use `/design hold`. Use `/design mod` to redirect a feature.
    To reconsider a smaller proposal, update it and have a reviewer post `/design hold` to get the new
-   approval command. Use a fresh comment for every decision.
+   approval command. Use a fresh comment for every decision. Leave earlier commands intact.
+   An edited decision command puts the design on hold until a reviewer posts a fresh decision.
    Agents must leave these decisions to people.
 
 ### Reading the labels
@@ -78,7 +79,8 @@ list leaves only council members eligible. Normal code review, proof requirement
 
 ## What automation catches
 
-The required `verify` check compares exported SDK IDs and host calls. The bot and merge queue also inspect
+The required `verify` check compares exported SDK IDs and host calls. In the merge queue it compares each
+squash with its parent, so only the PR that adds a contract needs approval for it. The bot and queue also inspect
 new declarations, wire handlers, platform entries in the layer map, built-in modules and game PRs marked
 `feature` or `extra`. They read GitHub data using the base branch's policy. The queue checks each PR head
 against live decisions again, including ordinary team merges. If an SDK addition surfaces only in CI, add

@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stdout
@@ -12,6 +13,7 @@ from unittest import mock
 
 from tools.ci import merge_command as mc
 from tools.ci import nightly_set as ns
+from tools.ci import surface_report
 from tests.environment import patched_environment
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -391,9 +393,40 @@ class MergeGroupTests(unittest.TestCase):
         entry = mc.QueueEntry(ENTRY, 5, HEAD, parent or self.base, squash, APP_BOT_ID, ENQUEUED)
         return replace(entry, **changes)
 
-    def check(self, *entries):
+    def check(self, *entries, growth=None):
         self.api.queue_entries.return_value = (self.base, list(entries))
-        mc.verify_group(self.api, self.base, entries[-1].squash, APP_BOT_ID)
+        if growth is None:
+            growth = {entry.squash: False for entry in entries}
+        mc.verify_group(self.api, self.base, entries[-1].squash, APP_BOT_ID, growth)
+
+    def test_generated_additions_are_checked_only_on_the_responsible_squash(self):
+        self.write("tools/layering/fixture", "data")
+        self.write("crates/items", '["type:AnimationError"]')
+        self.base = self.commit()
+        self.write("crates/items", '["type:AnimationError","variant:AnimationError::New"]')
+        first = self.entry(self.commit(), number=4, head="b" * 40, bot_id=None)
+        self.write(self.INSIDE, "unrelated edit")
+        last = self.entry(self.commit(), parent=first.squash, bot_id=None)
+        tool = [sys.executable, "-c", """
+import json, sys
+from pathlib import Path
+_, _, tree, surface, _, calls = sys.argv
+keys = json.loads((Path(tree) / "crates/items").read_text())
+Path(surface).write_text(json.dumps([{"id": key} for key in keys]))
+Path(calls).write_text('{"calls":[]}')
+"""]
+        with mock.patch.object(surface_report, "ROOT", Path.cwd()):
+            growth = surface_report.queued_growth(tool, self.base, last.squash)
+        self.assertEqual(growth, {first.squash: True, last.squash: False})
+        self.check(first, last, growth=growth)
+        self.assertEqual(self.api.check_design.call_args_list, [mock.call(4, "b" * 40, True), mock.call(5, HEAD, False)])
+
+    def test_missing_stale_or_malformed_sdk_result_blocks_the_queue(self):
+        self.write(self.INSIDE, "updated")
+        entry = self.entry(self.commit(), bot_id=None)
+        for growth in [{}, {self.base: False}, {entry.squash: "false"}]:
+            with self.assertRaisesRegex(mc.Refused, "SDK comparison"):
+                self.check(entry, growth=growth)
 
     def test_matching_app_bot_id_checks_the_receipt_and_in_scope_squash(self):
         self.write(self.INSIDE, "updated\n")
@@ -424,11 +457,12 @@ class MergeGroupTests(unittest.TestCase):
         self.write(self.OUTSIDE, "ordinary bot edit\n")
         entry = self.entry(self.commit(), bot_id=APP_BOT_ID + 1)
         self.api.queue_entries.return_value = (self.base, [entry])
-        env = {"REPO": "horizon-rust/horizon", "BASE_SHA": self.base, "HEAD_SHA": entry.squash}
+        env = {"REPO": "horizon-rust/horizon", "BASE_SHA": self.base, "HEAD_SHA": entry.squash,
+               "QUEUE_GROWTH": json.dumps({entry.squash: False})}
         with patched_environment(env, clear=True), mock.patch.object(mc, "Api", return_value=self.api), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(mc.verify_merge_group(), 0)
-        self.api.check_design.assert_called_once_with(5, HEAD)
+        self.api.check_design.assert_called_once_with(5, HEAD, False)
         self.api.delegation_answers.assert_not_called()
 
     def test_design_hold_on_a_maintainer_entry_blocks_the_group(self):
@@ -446,7 +480,7 @@ class MergeGroupTests(unittest.TestCase):
         self.write(self.INSIDE, "ordinary maintainer edit\n")
         entry = self.entry(self.commit(), bot_id=None)
         unknown = self.entry("d" * 40, bot_id=None, number=6, unknown_enqueuer=True)
-        self.check(unknown, entry)
+        self.check(unknown, entry, growth={entry.squash: False})
         with self.assertRaisesRegex(mc.Refused, "Cannot check delegation"):
             self.check(replace(entry, unknown_enqueuer=True))
 
@@ -469,7 +503,7 @@ class MergeGroupTests(unittest.TestCase):
         head = self.commit()
         self.api.queue_entries.return_value = (self.base, [self.entry(head)])
         env = {"REPO": "horizon-rust/horizon", "BASE_SHA": self.base, "HEAD_SHA": head,
-               "MERGE_APP_BOT_ID": str(APP_BOT_ID)}
+               "MERGE_APP_BOT_ID": str(APP_BOT_ID), "QUEUE_GROWTH": json.dumps({head: False})}
         with patched_environment(env), mock.patch.object(mc, "Api", return_value=self.api), \
                 mock.patch.object(mc.sys, "stderr", new_callable=io.StringIO) as err:
             self.assertEqual(mc.verify_merge_group(), 1)

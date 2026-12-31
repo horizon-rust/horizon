@@ -136,6 +136,15 @@ class Decisions(unittest.TestCase):
         self.discussion.append(comment("/design mod"))
         self.assertEqual(self.review(approved).label, "belongs-in-mod")
 
+    def test_edited_decision_never_revives_a_previous_approval(self):
+        approval = approve(self.scope)
+        for text in ["/design hold", "/design mod", approval["body"]]:
+            history = [approval, dict(comment(text), updated_at="t1")]
+            self.assertTrue(self.review(history).blocked)
+            self.assertFalse(self.review(history + [approval]).blocked)
+        for text in ["/design check", "Updated measurements"]:
+            self.assertFalse(self.review([approval, dict(comment(text), updated_at="t1")]).blocked)
+
     def test_no_link_ambiguous_link_or_approval_label_cannot_authorize(self):
         for body in ["", "<!-- Design: #17 -->", "Design: #17\nDesign: #2"]:
             pr = dict(PR, body=body, labels=[{"name": "design-approved"}])
@@ -175,6 +184,22 @@ class Decisions(unittest.TestCase):
         api.get = lambda path: dict(PR, title="fix: x", body="", changed_files=0)
         with self.assertRaisesRegex(gate.ns.Refused, "new public SDK"):
             api.check(18, PR["head"]["sha"], growth=True)
+
+    def test_incomplete_file_list_replaces_stale_approval_and_refuses_merge(self):
+        api = gate.Github("example/repo")
+        pr = dict(PR, labels=[{"name": "design-approved"}], changed_files=gate.ns.LISTING_CAP)
+        api.get = lambda path: pr
+        api.pages = lambda path: [{}] * gate.ns.LISTING_CAP
+        api.comments = lambda n: [{"id": 7, "body": gate.MARK, "user": {"id": gate.ACTIONS_ID}}]
+        with mock.patch.object(gate.pr_labels, "Api") as labels, mock.patch.object(gate.ns, "gh") as gh:
+            labels.return_value.existing_labels.return_value = set(gate.LABELS)
+            design_note.publish(api, {"pull_request": pr}, "budgeted")
+            labels.return_value.add.assert_called_once_with(18, ["needs-design"])
+            labels.return_value.remove.assert_called_once_with(18, "design-approved")
+            self.assertIn("repos/example/repo/issues/comments/7", gh.call_args.args)
+            self.assertIn("incomplete file list", gh.call_args.args[-1])
+        with self.assertRaisesRegex(gate.ns.Refused, "incomplete file list"):
+            api.check(18, pr["head"]["sha"])
 
     def test_greptile_scope_is_opt_in_and_does_not_repeat_on_push(self):
         ask = design_note.request_review

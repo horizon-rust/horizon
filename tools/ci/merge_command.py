@@ -349,10 +349,10 @@ class Api:
     def __init__(self, repo: str, merge_token: str = "", app_bot_id: int | None = None):
         self.repo, self.merge_token, self.app_bot_id = repo, merge_token, app_bot_id
 
-    def check_design(self, n: int, head: str) -> None:
+    def check_design(self, n: int, head: str, growth: bool) -> None:
         # Only the queue uses this. CI supplies the base policy and rosters from Git.
         from design_gate import Github
-        Github(self.repo).check(n, head)
+        Github(self.repo).check(n, head, growth)
 
     def pull(self, n: int) -> Pull | None:
         owner, name = self.repo.split("/", 1)
@@ -588,13 +588,16 @@ def receipt_reviewers(api, entries: list[QueueEntry]) -> dict[int, int]:
     raise Refused(f"#{missing.number} has no `/merge` receipt for this queue entry and head.")
 
 
-def verify_group(api, base: str, head: str, app_bot_id: int | None) -> None:
+def verify_group(api, base: str, head: str, app_bot_id: int | None, growth: dict[str, bool]) -> None:
     """Verify each unmerged squash commit using GitHub's queue entry for that exact commit and parent."""
     if not OID.fullmatch(base) or not OID.fullmatch(head):
         raise Refused("The merge group must name its base and head commit IDs.")
     chain = git("rev-list", "--first-parent", "--reverse", "--parents", f"{base}..{head}").decode().splitlines()
     if not chain:
         raise Refused("The merge group has no squash commits.")
+    if (not isinstance(growth, dict) or set(growth) != {line.split()[0] for line in chain}
+            or not all(isinstance(value, bool) for value in growth.values())):
+        raise Refused("Missing or invalid SDK comparison for this merge group.")
     main, entries = api.queue_entries()
     by_squash = {entry.squash: entry for entry in entries}
     delegated = []
@@ -615,7 +618,7 @@ def verify_group(api, base: str, head: str, app_bot_id: int | None) -> None:
         elif entry.unknown_enqueuer and app_bot_id is not None:
             raise Refused(f"GitHub did not identify who queued #{entry.number}. Cannot check delegation.")
         else:
-            api.check_design(entry.number, entry.head)
+            api.check_design(entry.number, entry.head, growth[commit])
             if app_bot_id is not None and entry.bot_id == app_bot_id:
                 delegated.append(entry)
         parent = commit
@@ -649,7 +652,8 @@ def verify_merge_group() -> int:
         if bot_id and not ns.USER_ID.fullmatch(bot_id):
             raise Refused("MERGE_APP_BOT_ID must be a numeric GitHub account ID.")
         app_id = int(bot_id) if bot_id else None
-        verify_group(Api(os.environ["REPO"]), os.environ["BASE_SHA"], os.environ["HEAD_SHA"], app_id)
+        growth = json.loads(os.environ.get("QUEUE_GROWTH") or "{}")
+        verify_group(Api(os.environ["REPO"]), os.environ["BASE_SHA"], os.environ["HEAD_SHA"], app_id, growth)
     except (Refused, RuntimeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
         print(f"Merge queue design and delegation check failed: {e}", file=sys.stderr)
         return 1
