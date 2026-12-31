@@ -1,14 +1,14 @@
 DolphinRenderer.extractRenderState	port	crates/horizon-client/src/game/mobs/mob_blocks.rs::Game::held_item_geometry	gap: minor: isMoving (dolphin motion flag) is not read
-DragonFireballRenderer.submit	port	crates/horizon-client/src/game/mobs/dragon.rs::Game::dragon_fireball_geometry
-DragonFireballRenderer.buildQuad	inline	crates/horizon-client/src/game/mobs/dragon.rs::Game::dragon_fireball_geometry	quad built inline
-DragonFireballRenderer.vertex	inline	crates/horizon-client/src/game/mobs/dragon.rs::Game::dragon_fireball_geometry	vertex built inline
+DragonFireballRenderer.submit	port	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::dragon_fireball_geometry
+DragonFireballRenderer.buildQuad	inline	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::dragon_fireball_geometry	quad built inline
+DragonFireballRenderer.vertex	inline	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::dragon_fireball_geometry	vertex built inline
 EndCrystalRenderer.submit	port	crates/horizon-client/src/game/world/end.rs::Game::end_crystal_geometry	model at scale 2 and the beam to the target
 EndCrystalRenderer.extractRenderState	inline	crates/horizon-client/src/game/world/end.rs::Game::end_crystal_geometry	age, show-bottom and beam target read from the crystal there
 EndCrystalRenderer.shouldRender	inline	crates/horizon-client/src/game/world/end.rs::Game::end_crystal_geometry	gap: minor: no frustum test; crystals within 256 blocks always draw, beam included
-EnderDragonRenderer.submit	port	crates/horizon-client/src/game/mobs/dragon.rs::Game::dragon_geometry
-EnderDragonRenderer.submitRays	port	crates/horizon-client/src/game/mobs/dragon.rs::Game::dragon_rays
-EnderDragonRenderer.submitCrystalBeams	port	crates/horizon-client/src/game/mobs/dragon.rs::Game::crystal_beam
-EnderDragonRenderer.extractRenderState	inline	crates/horizon-client/src/game/mobs/dragon.rs::Game::dragon_geometry	flap, death fade, hurt overlay, nearest-crystal beam and egg distance read there
+EnderDragonRenderer.submit	port	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::dragon_geometry
+EnderDragonRenderer.submitRays	port	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::dragon_rays
+EnderDragonRenderer.submitCrystalBeams	port	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::crystal_beam
+EnderDragonRenderer.extractRenderState	inline	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::dragon_geometry	flap, death fade, hurt overlay, nearest-crystal beam and egg distance read there
 EndermanRenderer.getRenderOffset	port	crates/horizon-client/src/mobs/render/transforms.rs::enderman_render_offset	EndermanRenderer.getRenderOffset's random side offset for a creepy enderman, 0.02 * minecraft:scale per axis
 EndermanRenderer.extractRenderState	inline	crates/horizon-client/src/mobs/enderman.rs::anim	gap: minor: carried block is drawn by game/mobs/mob_blocks.rs, not from this pose
 Entity.getLightProbePosition	port	crates/horizon-client/src/mobs/living.rs::PresentationPose::eye_probe_cell	the eye height over Mth.lerp(partialTick, xo, x) on each axis for a mob (`Mob::light_probe`) and a projectile (`Projectile::light_probe_y`); ArmorStand's marker scan overrides it (`entities.rs::ArmorStand::light_probe`)
@@ -20,12 +20,12 @@ EntityRenderDispatcher.fillRendererDetails	skip:debug		crash report detail
 EntityRenderDispatcher.onResourceManagerReload	skip:data		renderer rebuild on resource reload; Horizon loads its assets from files
 EntityRenderer.getBoundingBoxForCulling	port	crates/horizon-client-gameplay/src/entity_occlusion.rs::cull_box	the interpolated box at the frame's position (width by height at previous.lerp(position, alpha)), the getInterpolatedBoundingBox vanilla returns
 EntityRenderer.getBlockLightLevel	port	crates/horizon-client/src/game/mobs/creatures/render.rs::Game::mob_geometry_inner	burning mobs, projectiles and dropped items drawn at full block light (game/mobs/creatures/mod.rs::Game::mob_geometry_inner, game/interface/item_draw.rs::Game::dropped_item_geometry); other entities use world light
-EntityRenderer.submit	inline	crates/horizon-client/src/game.rs::Game::entity_geometry	leash ropes and name tags drawn in their own passes from there
+EntityRenderer.submit	inline	crates/horizon-client/src/game/loop_split/game_entity_geometry.rs::Game::entity_geometry	leash ropes and name tags drawn in their own passes from there
 EntityRenderer.shouldShowName	port	crates/horizon-client/src/game/interface/names.rs::Game::name_tags	named mob under the crosshair
 EntityRenderer.submitNameDisplay	port	crates/horizon-client/src/game/interface/names.rs::Game::name_tag_geometry
 EntityRenderer.createRenderState	skip:java		allocates the render-state object
-EntityRenderer.extractRenderState	inline	crates/horizon-client/src/game.rs::Game::entity_geometry	positions, invisibility, leash state, outline colour and light read there
-EntityRenderer.finalizeRenderState	inline	crates/horizon-client/src/game.rs::Game::entity_geometry	shadow pass after the entities
+EntityRenderer.extractRenderState	inline	crates/horizon-client/src/game/loop_split/game_entity_geometry.rs::Game::entity_geometry	positions, invisibility, leash state, outline colour and light read there
+EntityRenderer.finalizeRenderState	inline	crates/horizon-client/src/game/loop_split/game_entity_geometry.rs::Game::entity_geometry	shadow pass after the entities
 EntityRenderer.extractShadowPiece	port	crates/horizon-client/src/shadows.rs::shadow	block-top shadow pieces with fall-off
 EntityRenderer.getServerSideEntity	skip:other		no callers in vanilla (dead code)
 EntityRenderers.createEntityRenderers	skip:data		renderer registration table
