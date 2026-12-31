@@ -2,20 +2,23 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from tests.environment import bash_runs, workflow_bash
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/ci/vendor/pyyaml-6.0.3.zip"))
+import yaml
+
 BASH = workflow_bash()
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/codeowners-report.yml"
+WORKFLOW = ROOT / ".github/workflows/codeowners-report.yml"
 
 
 @unittest.skipUnless(bash_runs(BASH, "jq --version"), "needs bash and jq")
 class CodeownersReportTests(unittest.TestCase):
     def report(self, game='{"errors":[]}', registry='{"errors":[]}'):
-        import yaml
-
         script = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["report"]["steps"][0]["run"]
         curl = r"""
 curl() {
