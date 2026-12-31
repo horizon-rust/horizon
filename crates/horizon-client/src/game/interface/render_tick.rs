@@ -1230,7 +1230,7 @@ mod tests {
             game.audio.record_heard = true;
             game.world.weather.raining = true;
             game.world.weather.rain_level = (1.0, 1.0);
-            // The particles made, by type, and the rain sound's state, over some ticks.
+            // The torches' flames, the rain splashes and the rain sound's state, over some ticks.
             let run = |game: &mut super::super::Game<'_>| {
                 game.particles.clear();
                 game.rain_sound_time = 0;
@@ -1240,12 +1240,10 @@ mod tests {
                     game.world.game_time = tick;
                     game.tick_particle_spawns();
                 }
-                let made: u64 = game
-                    .particles
-                    .made()
-                    .iter()
-                    .map(|(name, n)| n - before.get(name).copied().unwrap_or(0))
-                    .sum();
+                let after = game.particles.made();
+                let made = |name: &str| {
+                    after.get(name).copied().unwrap_or(0) - before.get(name).copied().unwrap_or(0)
+                };
                 let rain = game
                     .audio
                     .heard
@@ -1253,29 +1251,38 @@ mod tests {
                     .filter(|(name, _)| name.starts_with("minecraft:weather.rain"))
                     .map(|(_, n)| *n)
                     .sum::<u32>();
-                (made, rain, game.rain_sound_time)
+                (made("flame"), made("rain"), rain, game.rain_sound_time)
             };
 
             game.options.headless = false;
             let window = run(game);
-            assert!(window.0 > 0, "a window's client spawns particles");
-            assert!(window.1 > 0, "rain was heard");
+            assert!(
+                window.0 > 0 && window.1 > 0,
+                "a window's client spawns both"
+            );
+            assert!(window.2 > 0, "rain was heard");
 
             game.options.headless = true;
             let skipped = run(game);
-            assert_eq!(skipped.0, 0, "nothing sees a headless client's particles");
             assert_eq!(
-                (skipped.1, skipped.2),
-                (window.1, window.2),
+                (skipped.0, skipped.1),
+                (0, 0),
+                "nothing sees a headless client's particles"
+            );
+            assert_eq!(
+                (skipped.2, skipped.3),
+                (window.2, window.3),
                 "the rain sound"
             );
 
             game.options.control = Some("unused".into());
-            assert!(run(game).0 > 0, "a control socket can ask");
+            let asked = run(game);
+            assert!(asked.0 > 0 && asked.1 > 0, "a control socket can ask");
             game.options.control = None;
 
             mod_platform::__private::with_test_packages(&["watcher"], || {
-                assert!(run(game).0 > 0, "a mod may listen");
+                let watched = run(game);
+                assert!(watched.0 > 0 && watched.1 > 0, "a mod may listen");
             });
         });
     }
