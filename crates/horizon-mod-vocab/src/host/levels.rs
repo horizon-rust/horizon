@@ -1918,6 +1918,11 @@ pub trait LevelsBackendMut {
         ticks: i32,
     ) -> bool;
     /// Side: server.
+    /// The weather's timers and flags (`ServerLevel.getWeatherData`), the values
+    /// `set_weather` sets. None for a parked level, a stale handle or a client.
+    #[access(WorldOnly)]
+    fn level_weather_times(&self, level: LevelRef) -> Option<WeatherTimes>;
+    /// Side: server.
     /// Sets the weather as `/weather` does (`ServerLevel.setWeatherParameters`): clear for
     /// `clear_ticks`, or raining (and thundering) for `weather_ticks`, after which the
     /// weather cycle goes on as usual. Rain and thunder then fade in or out as vanilla's do;

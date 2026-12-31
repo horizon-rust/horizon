@@ -75,6 +75,20 @@ impl Game<'_> {
             }
         }
     }
+    /// The level in place's `WeatherData`, what `level_set_weather` writes.
+    pub(super) fn level_weather_times(&self, level: LevelRef) -> Option<mod_api::WeatherTimes> {
+        if !self.level_in_place(level) {
+            return None;
+        }
+        let w = &self.world.weather;
+        Some(mod_api::WeatherTimes::new(
+            w.clear_time,
+            w.rain_time,
+            w.thunder_time,
+            w.raining,
+            w.thundering,
+        ))
+    }
     /// `set_weather_parameters` through a handle of the level in place. False for a negative
     /// time, inside the `weather_change` or `thunder_change` hook, a parked level, a stale
     /// handle or a client.
@@ -140,6 +154,18 @@ mod tests {
                 ),
                 (0, 6000, 6000, true, true)
             );
+            assert_eq!(
+                level.weather_times(game),
+                Some(mod_api::WeatherTimes::new(0, 6000, 6000, true, true))
+            );
+            // Each timer is read on its own, as the weather cycle counts them.
+            game.world.weather.rain_time = 5000;
+            assert_eq!(
+                level.weather_times(game),
+                Some(mod_api::WeatherTimes::new(0, 5000, 6000, true, true))
+            );
+            assert_eq!(nether.weather_times(game), None, "a level not in place");
+            assert_eq!(stale.weather_times(game), None);
             assert!(level.set_weather(game, 1200, 0, false, false));
             let w = &game.world.weather;
             assert_eq!(
