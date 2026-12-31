@@ -692,6 +692,8 @@ jobs:
   # checkout includes history for published SDK tags as well.
   verify-mod-api:
     name: verify (mod API)
+    outputs:
+      api_growth: ${{ steps.surface.outputs.api_growth }}
     needs: verify-scope
     if: needs.verify-scope.outputs.mod_api != 'false'
     runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || 'blacksmith-4vcpu-ubuntu-2404' }}
@@ -799,6 +801,7 @@ jobs:
       # it out here, with its own wire_layouts example, and then this commit again. A base without the example is compared by source alone,
       # with a warning.
       - name: The mod API keeps what mods built before it use
+        id: surface
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           MOD_IMPACT_DIR: ${{ runner.temp }}/mod-impact-${{ github.run_id }}-${{ github.run_attempt }}
@@ -966,8 +969,7 @@ jobs:
   verify:
     needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-launcher, verify-test, verify-queue-test, verify-mod-api, verify-extension-pair, verify-windows-wasm-cache, verify-linux-arm64, verify-android, native-clippy]
     if: always()
-    # PRs only run a short Bash verdict. Keep the queue on the full image
-    # for the delegated-merge checkout, Python verification and Git history.
+    # PRs read the base policy and GitHub metadata. The queue also needs Git history.
     runs-on: ${{ github.event_name == 'pull_request' && vars.VERIFY_BLACKSMITH != 'true' && 'ubuntu-slim' || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     permissions:
@@ -1028,8 +1030,42 @@ jobs:
           [ "$ARM64" = success ] || { [ "$ARM64" = skipped ] && left_out "$RUST_ANSWER"; } || exit 1
           [ "$ANDROID" = success ] || { [ "$ANDROID" = skipped ] &&
             { [ "$EVENT" = push ] || left_out "$ANDROID_ANSWER"; }; } || exit 1
+      # Only main's copy of the policy can approve a change. The PR job reads no files from the PR.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'merge_group' && vars.MERGE_APP_BOT_ID != ''
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/council.txt
+            /.github/trusted-reviewers.txt
+            /tools/ci/design_gate.py
+            /tools/ci/nightly_set.py
+            /tools/ci/pr_labels.py
+          sparse-checkout-cone-mode: false
+      - name: Check the approved design against this head
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          API_GROWTH: ${{ needs.verify-mod-api.outputs.api_growth }}
+          API_RESULT: ${{ needs.verify-mod-api.result }}
+        run: |
+          # The PR installing the policy has no policy on its base yet.
+          policy=$(git ls-tree --name-only HEAD -- tools/ci/design_gate.py)
+          if [ -z "$policy" ]; then
+            echo "Design policy is not yet on the base branch."
+            exit 0
+          fi
+          if [ "$API_RESULT" = success ] && [ "$API_GROWTH" != true ] && [ "$API_GROWTH" != false ]; then
+            echo "Missing mod API surface comparison."
+            exit 1
+          fi
+          python3 tools/ci/design_gate.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'merge_group'
         with:
           ref: ${{ github.event.merge_group.head_sha }}
           fetch-depth: 101 # at most 100 builds in GitHub's queue, plus the base
@@ -1037,11 +1073,15 @@ jobs:
           sparse-checkout: |
             /.github/CODEOWNERS
             /.github/merge-reviewers.txt
+            /.github/council.txt
+            /.github/trusted-reviewers.txt
+            /tools/ci/design_gate.py
+            /tools/ci/pr_labels.py
             /tools/ci/merge_command.py
             /tools/ci/nightly_set.py
           sparse-checkout-cone-mode: false
-      - name: Verify delegated merge queue paths
-        if: github.event_name == 'merge_group' && vars.MERGE_APP_BOT_ID != ''
+      - name: Verify design approvals and delegated merge queue paths
+        if: github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -1051,10 +1091,15 @@ jobs:
         run: |
           trusted=$(mktemp -d)
           trap 'rm -rf "$trusted"' EXIT
-          for script in merge_command.py nightly_set.py; do
-            git show "$BASE_SHA:tools/ci/$script" > "$trusted/$script"
+          mkdir -p "$trusted/tools/ci" "$trusted/.github"
+          scripts=(tools/ci/merge_command.py tools/ci/nightly_set.py)
+          if git cat-file -e "$BASE_SHA:tools/ci/design_gate.py" 2>/dev/null; then
+            scripts+=(tools/ci/design_gate.py tools/ci/pr_labels.py .github/council.txt .github/trusted-reviewers.txt)
+          fi
+          for script in "${scripts[@]}"; do
+            git show "$BASE_SHA:$script" > "$trusted/$script"
           done
-          python3 "$trusted/merge_command.py" --verify-merge-group
+          python3 "$trusted/tools/ci/merge_command.py" --verify-merge-group
   # Compile and test Windows ARM64 on an actual ARM64 host, and inspect the resulting PE headers. By hand only
   # (`gh workflow run checks --ref <branch> -f arm64=true`): GitHub's runner queue is the bottleneck, and main's runs
   # gate the releases (tools/release_train.py waits for them), so neither pull requests nor main's pushes start this

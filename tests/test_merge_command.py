@@ -420,7 +420,7 @@ class MergeGroupTests(unittest.TestCase):
                 with self.assertRaisesRegex(mc.Refused, f"#5: This pull request is labelled `{label}`"):
                     self.check(entry)
 
-    def test_an_unconfigured_app_leaves_other_bot_enqueues_alone(self):
+    def test_without_a_merge_app_the_queue_still_checks_design_but_skips_delegation(self):
         self.write(self.OUTSIDE, "ordinary bot edit\n")
         entry = self.entry(self.commit(), bot_id=APP_BOT_ID + 1)
         self.api.queue_entries.return_value = (self.base, [entry])
@@ -428,12 +428,27 @@ class MergeGroupTests(unittest.TestCase):
         with patched_environment(env, clear=True), mock.patch.object(mc, "Api", return_value=self.api), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(mc.verify_merge_group(), 0)
-        self.api.queue_entries.assert_not_called()
+        self.api.check_design.assert_called_once_with(5, HEAD)
+        self.api.delegation_answers.assert_not_called()
+
+    def test_design_hold_on_a_maintainer_entry_blocks_the_group(self):
+        self.write(self.INSIDE, "new gameplay policy")
+        self.api.check_design.side_effect = mc.Refused("design approval revoked")
+        with self.assertRaisesRegex(mc.Refused, "design approval revoked"):
+            self.check(self.entry(self.commit(), bot_id=None))
 
     def test_another_bot_id_skips_delegation_with_the_app_configured(self):
         self.write(self.OUTSIDE, "ordinary bot edit\n")
         self.check(self.entry(self.commit(), bot_id=APP_BOT_ID + 1))
         self.api.delegation_answers.assert_not_called()
+
+    def test_unknown_enqueuer_only_blocks_its_own_group_with_delegation_enabled(self):
+        self.write(self.INSIDE, "ordinary maintainer edit\n")
+        entry = self.entry(self.commit(), bot_id=None)
+        unknown = self.entry("d" * 40, bot_id=None, number=6, unknown_enqueuer=True)
+        self.check(unknown, entry)
+        with self.assertRaisesRegex(mc.Refused, "Cannot check delegation"):
+            self.check(replace(entry, unknown_enqueuer=True))
 
     def test_rename_requires_both_paths_to_be_in_scope(self):
         self.OUTSIDE.parent.mkdir()
@@ -529,6 +544,15 @@ def answer(**changes):
 
 class AnswerTests(unittest.TestCase):
     """What GitHub answers, read into the pull request the rules judge."""
+
+    def test_missing_enqueuer_still_identifies_the_pr_but_cannot_verify_delegation(self):
+        node = {"id": ENTRY, "pullRequest": {"number": 5, "headRefOid": HEAD}, "headCommit": {"oid": MERGE},
+                "baseCommit": {"oid": BASE}, "enqueuedAt": ENQUEUED, "enqueuer": None}
+        data = {"ref": {"target": {"oid": BASE}}, "mergeQueue": {"entries": {"nodes": [node]}}}
+        with mock.patch.object(mc.Api, "repository", return_value=data):
+            _, entries = mc.Api("example/repo").queue_entries()
+            self.assertEqual([(e.number, e.head) for e in entries], [(5, HEAD)])
+            self.assertTrue(entries[0].unknown_enqueuer)
 
     def test_enqueue_reply_must_identify_the_configured_app_bot(self):
         api = mc.Api("horizon-rust/horizon", "app-token", APP_BOT_ID)

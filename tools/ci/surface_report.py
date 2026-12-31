@@ -413,6 +413,13 @@ def new_api_problems(base: dict, head: dict, allowed) -> list[str]:
     return problems
 
 
+def api_growth(base, head, before, after):
+    """New public IDs and generated host calls, even when no existing mod breaks."""
+    old = {call["key"] for call in before.get("calls", [])}
+    return bool(surface_items(head).keys() - surface_items(base).keys()
+                or any(call["key"] not in old for call in after.get("calls", [])))
+
+
 def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path, work: Path, gate_on: bool,
            layouts=None, historical: tuple[Path, Path] | None = None, published=()) -> tuple[int, str]:
     """Exports both trees at once, diffs them; (exit code, report text). `layouts()` writes both builds' compiled
@@ -461,8 +468,12 @@ def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path,
     if diff.returncode == 2 and base_schema in diff.stderr:
         return unchecked(gate_on, f"the head's horizon-stage cannot read the base surface ({last_line(diff.stderr)})")
     text = said + diff.stdout + diff.stderr
-    problems = new_api_problems(json.loads((work / "base.json").read_text()), json.loads((work / "head.json").read_text()),
-                                allowed_new(ROOT / "tools/ci/surface.toml"))
+    old, new = (json.loads((work / f"{side}.json").read_text()) for side in ("base", "head"))
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        calls = (json.loads((work / f"{side}-calls.json").read_text()) for side in ("base", "head"))
+        with open(output, "a") as out:
+            print(f"api_growth={str(api_growth(old, new, *calls)).lower()}", file=out)
+    problems = new_api_problems(old, new, allowed_new(ROOT / "tools/ci/surface.toml"))
     text += "".join(f"New API: {problem} (docs/design/mod-api/direction.md)\n" for problem in problems)
     return (0 if diff.returncode == 0 and not (gate_on and problems) else 1), text
 
