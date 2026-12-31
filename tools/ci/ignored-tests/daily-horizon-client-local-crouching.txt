@@ -1,0 +1,2 @@
+# The client_local_crouching test boots a client Game with prepared resources.
+horizon-client game::remote::movement_input_tests::client_local_crouching_trails_the_pose_by_a_tick lib daily resources

@@ -327,6 +327,11 @@ These read the local player as the client sees it. None of them sends packets.
   (keeping the on-ground flag), and so is a packet a mod sends itself. A passenger's moves carry
   no position, so `position` stays at the last one sent. It is `None` outside a world
   and until the first position has been sent.
+- `ClientHost::client_session().client_local_crouching()` is the local player's
+  `LocalPlayer.crouching`, which vanilla's `isCrouching` answers for your own player. The client
+  works it out before it reads the movement keys, so on the tick sneak is pressed or released it
+  still holds the old answer while the pose has already changed. `entity_is_crouching` answers from
+  the pose. It is `None` outside a world.
 - `ClientHost::client_session().client_fishing_hook()` is the local player's fishing hook:
   `ClientFishingHook { position, biting, open_water }`. `position` is the bobber's position as
   the client tracks it; `biting` is true while a fish is biting; `open_water` is the

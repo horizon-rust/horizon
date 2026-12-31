@@ -279,6 +279,18 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// The local player's `LocalPlayer.crouching`, the flag vanilla's `isCrouching` answers for
+    /// this window's own player. It is worked out before the movement keys are read, so it can
+    /// trail the pose by a tick when sneak changes: `entity_is_crouching` answers from the pose.
+    /// None outside a logged-in client world. Sends nothing.
+    fn client_local_crouching(&self) -> Option<bool> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_local_crouching",
+            "client_local_crouching",
+            crate::world::phase::LoadAccess::ClientSetup,
+        )
+    }
+    /// Side: client.
     /// The local player's fishing hook: its position and whether a fish is biting. What
     /// this client tracks; None outside a logged-in client world or when no hook is out.
     /// Sends nothing.

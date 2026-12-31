@@ -776,3 +776,42 @@ fn client_sent_movement_is_what_the_server_was_told() {
         });
     });
 }
+
+/// `entity_is_crouching` answers from the pose and `client_local_crouching` from
+/// `LocalPlayer.crouching`, which the client works out before it reads the keys: they differ on
+/// the tick sneak is pressed and on the tick it is released.
+#[test]
+#[ignore = "daily"]
+fn client_local_crouching_trails_the_pose_by_a_tick() {
+    with_client_game(|game| {
+        assert_eq!(game.client_session().client_local_crouching(), None);
+        let server = connect_to_play(game);
+        reset_player(game, 20);
+        let me = game.local_player().unwrap().entity();
+        // (the pose's answer, the flag's) after one tick.
+        let crouching = |game: &mut Game<'_>| {
+            tick(game);
+            (
+                me.is_crouching(game).unwrap(),
+                game.client_session().client_local_crouching().unwrap(),
+            )
+        };
+        assert_eq!(crouching(game), (false, false));
+
+        game.keys.insert(KeyCode::ShiftLeft);
+        assert_eq!(crouching(game), (true, false), "the tick sneak is pressed");
+        assert_eq!(crouching(game), (true, true));
+
+        game.keys.remove(&KeyCode::ShiftLeft);
+        assert_eq!(crouching(game), (false, true), "the tick sneak is released");
+        assert_eq!(crouching(game), (false, false));
+
+        // A tick asleep drops the flag: the bed's screen holds no sneak key.
+        game.keys.insert(KeyCode::ShiftLeft);
+        crouching(game);
+        assert_eq!(crouching(game), (true, true));
+        game.sleeping = Some([0, 64, 0]);
+        assert!(!crouching(game).1);
+        drop(server);
+    });
+}

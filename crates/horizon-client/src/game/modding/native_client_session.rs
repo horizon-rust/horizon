@@ -187,6 +187,12 @@ impl Game<'_> {
         ))
     }
 
+    /// `LocalPlayer.crouching`. None outside a logged-in client world.
+    pub(super) fn native_client_local_crouching(&self) -> Option<bool> {
+        self.native_session()?;
+        Some(self.player.as_ref()?.local_crouching)
+    }
+
     /// The local player's fishing hook: its position, whether a fish is biting, and whether
     /// it floats in open water. None when no hook is out or outside a logged-in client world.
     pub(super) fn native_client_fishing_hook(&self) -> Option<mod_api::ClientFishingHook> {

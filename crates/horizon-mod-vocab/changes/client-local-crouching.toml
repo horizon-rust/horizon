@@ -1,0 +1,3 @@
+ids = ["method:ClientSession::client_local_crouching"]
+why = "A client mod reads the local player's LocalPlayer.crouching, which trails the pose by a tick when sneak changes, without entity_is_crouching changing what it answers."
+migrate = "Additive. Call it on the client; it is None outside a logged-in client world. entity_is_crouching still answers from the pose."
