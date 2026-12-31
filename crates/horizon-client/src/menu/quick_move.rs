@@ -23,14 +23,15 @@ pub(super) fn move_to(
     menu.move_to_equip_source(env, stack, start, end, backwards)
 }
 
+/// Stage pending handouts until accepted, except at the two vanilla tables
+/// that process the result in place before attempting the transfer.
 pub(super) fn quick_move(menu: &mut Menu, env: &Env, index: usize) -> Option<ItemStack> {
     menu.touch();
     let stack = menu.slot(index)?.clone();
-    if menu.pending_map_result(index, &stack)
+    if !matches!(menu.state.kind, Kind::Crafting | Kind::Cartography)
+        && menu.pending_map_result(index, &stack)
         && let Some(maps) = env.maps
     {
-        // Compare the *derived* stack with destinations. A full inventory must leave
-        // both the result preview and the allocator alone. onTake sees the same copy.
         let mut moved = None;
         maps.with_staged(&mut |maps| {
             let mut result = stack.clone();
@@ -57,6 +58,14 @@ pub(super) fn quick_move_stack(
     mut stack: ItemStack,
 ) -> Option<ItemStack> {
     let mut clicked = stack.clone();
+    // Both vanilla tables process the live result even if moveItemStackTo fails.
+    // ResultSlot.onQuickCraft separately processes the original copy on success.
+    let live_map = matches!(menu.state.kind, Kind::Crafting | Kind::Cartography)
+        && menu.pending_map_result(index, &stack)
+        && Menu::map_crafted(env.maps, &mut stack);
+    if live_map {
+        menu.state.containers[RESULT][0] = Some(stack.clone());
+    }
     let total = menu.state.slots.len();
     let mut check_count = true;
     let mut after_take = false;
@@ -594,6 +603,11 @@ pub(super) fn quick_move_stack(
             && menu.state.slots[index].role == Role::CraftResult)
     {
         menu.drop_stack(&stack);
+    }
+    if live_map {
+        // Landing simulations need the map that actually entered the inventory.
+        stack.count = clicked.count;
+        return Some(stack);
     }
     Some(clicked)
 }
