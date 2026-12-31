@@ -41,7 +41,7 @@ pathfinder/Node.asVec3	skip:debug	-	only the pathfinding debug renderer calls it
 pathfinder/Node.equals	port	crates/horizon-client/src/mobs/path.rs::Path::same_as	compares the node lists; Horizon nodes are PathNode values that also compare kind, vanilla compares position only
 Path.getEndNode	port	crates/horizon-client/src/mobs/path.rs::Path::end	-
 Path.truncateNodes	port	crates/horizon-client/src/mobs/nav.rs::trim_path	GroundPathNavigation.trimPath with avoidSun: the path stops before the first node the sky sees
-Path.getPreviousNode	inline	crates/horizon-client/src/mobs/villager_brain.rs::B::try_start	path.nodes[path.next - 1] is read directly for the door check (InteractWithDoor)
+Path.getPreviousNode	inline	crates/horizon-client/src/mobs/villager_brain/behaviors.rs::B::try_start	path.nodes[path.next - 1] is read directly for the door check (InteractWithDoor)
 Path.equals	skip:java	-	Java equals; Path derives PartialEq and navigation compares paths with same_as
 Path.copy	skip:java	-	Path derives Clone
 PathFinder.reconstructPath	inline	crates/horizon-client/src/mobs/path.rs::Finder::find	the came_from walk is the build closure inside find
@@ -102,7 +102,7 @@ EnchantWithLevelsFunction.Builder.build	skip:java	-	builder
 ExplorationMapFunction.claimStructureAt	missing	-	minor: no structure reference is added for the explored structure when the map is filled; Horizon keeps chunk references only (vanillagen.rs)
 ExplorationMapFunction.Builder.build	skip:java	-	builder
 ListOperation.codec	skip:data	-	codec
-ListOperation.Append.apply	inline	crates/horizon-client/src/game/administration/commands/items.rs::list_operation	gap: minor: an append over 256 entries is truncated to 256, vanilla logs an error and keeps the original list
+ListOperation.Append.apply	inline	crates/horizon-client/src/game/administration/commands/items/modifiers.rs::list_operation	gap: minor: an append over 256 entries is truncated to 256, vanilla logs an error and keeps the original list
 CommandStorage.get	port	crates/horizon-client/src/command_storage.rs::CommandStorage::get	-
 CommandStorage.getContainer	inline	crates/horizon-client/src/command_storage.rs::CommandStorage::get	namespace lookup; Horizon keeps every namespace in one map, so no container load
 CommandStorage.getOrCreateContainer	inline	crates/horizon-client/src/command_storage.rs::CommandStorage::set	the namespace entry is created on write
@@ -146,5 +146,5 @@ PortalShape.getDistanceUntilTop	inline	crates/horizon-world/src/level/portal.rs:
 TeleportTransition.playPortalSound	inline	crates/horizon-client/src/lan/hub/respawn.rs::Hub::land	level event 1032 is sent on arrival
 TeleportTransition.withRotation	inline	crates/horizon-client/src/lan/hub/respawn.rs::Hub::change_level	the turned yaw is applied with the level change
 TeleportTransition.withPosition	inline	crates/horizon-client/src/lan/hub/respawn.rs::Hub::land	the exit position is applied on arrival
-TeleportTransition.transitionAsPassenger	port	crates/horizon-client/src/game/world/server_travel.rs::Game::carry_riders_through_portals	riders travel with the vehicle and ride it again on arrival
+TeleportTransition.transitionAsPassenger	port	crates/horizon-client/src/game/world/server_travel/portals.rs::Game::carry_riders_through_portals	riders travel with the vehicle and ride it again on arrival
 DefaultRedstoneWireEvaluator.calculateTargetStrength	inline	crates/horizon-world/src/level/redstone.rs::Sim::wire_update_power	the 15 shortcut and the max with the incoming signal are inline
