@@ -376,7 +376,10 @@ pub fn recover_missing(id: &str, on: &str, to: &str) -> Result<(), String> {
 /// Refuses an update of `was` once another version was chosen for it, or it is gone.
 pub fn unchanged(was: &Instance) -> Result<(), String> {
     let now = instances::find_id(&was.id)?;
-    let same = now.home == was.home && now.version == was.version && now.held.on == was.held.on;
+    let same = now.home == was.home
+        && now.version == was.version
+        && now.held.on == was.held.on
+        && now.held.native_follows == was.held.native_follows;
     same.then_some(()).ok_or_else(|| other_version(was))
 }
 
@@ -399,10 +402,11 @@ pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, Stri
         let (tag, base) = instance.held.previous_native.as_ref()?;
         (Some(tag) == instance.version.as_ref()).then(|| base.clone())
     });
-    let follows = instance.version.is_none() || instance.held.native_follows == instance.version;
+    let follows = follows_channel(&instance.version, &instance.held);
     let mut moved = false;
     instances::edit_id(&instance.id, |meta| {
-        moved = meta.version == instance.version;
+        moved = meta.version == instance.version
+            && meta.held.native_follows == instance.held.native_follows;
         if moved {
             meta.held.native_follows = follows.then(|| built.to_owned());
             meta.held.previous_native = previous.map(|base| (built.to_owned(), base));
@@ -410,6 +414,11 @@ pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, Stri
         }
     })
     .map(|_| moved)
+}
+
+/// Whether an instance on `version` follows its channel, for the native build it moves to.
+fn follows_channel(version: &Option<String>, held: &instances::Held) -> bool {
+    version.is_none() || held.native_follows == *version
 }
 
 /// Whether every native mod turned on in `home` is one `plan` replaces.
@@ -435,7 +444,8 @@ fn unpin(instance: &Instance, to: &str, started: &Started) -> Result<bool, Strin
     }
     let mut moved = false;
     instances::edit_id(&instance.id, |meta| {
-        moved = meta.version == instance.version;
+        moved = meta.version == instance.version
+            && meta.held.native_follows == instance.held.native_follows;
         if moved {
             meta.version = version.clone();
             meta.held = then.clone();
@@ -523,7 +533,10 @@ fn go_on(id: &str, started: &Started) -> Result<(), String> {
             }
         }
         (Some((from, built)), _) => {
-            if meta.version == *from && there(built) {
+            let unpicked = meta.held.native_follows == started.held.native_follows;
+            if meta.version == *from && unpicked && there(built) {
+                let follows = follows_channel(from, &started.held);
+                meta.held.native_follows = follows.then(|| built.clone());
                 meta.version = Some(built.clone());
             }
         }
@@ -890,7 +903,7 @@ fn carry_out(
             worlds.extend(more.filter(|w| agreed.names(&w.path) && !known.contains(&w.path)));
         }
         back_up(home, &worlds).map_err(NotInstalled::Stopped)?;
-        if matches!(goal, Goal::Native { .. }) {
+        if matches!(goal, Goal::Native { .. } | Goal::Unbuilt) {
             crate::native_mods::check_cancelled().map_err(NotInstalled::Stopped)?;
         }
         if !mods.fitting.is_empty() {

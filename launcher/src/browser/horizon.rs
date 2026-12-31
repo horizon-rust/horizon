@@ -2307,6 +2307,14 @@ fn install_planned<G>(
             }
         }
     }
+    // Turned on or not: a switched-off native file replaced by another kind ends its build too.
+    let native = |entry: &installed::Entry| {
+        Path::new(&entry.file).starts_with(crate::native_mods::INSTALLED)
+    };
+    let was_native: Vec<String> = (planner.steps.iter())
+        .map(|step| step.project.id.clone())
+        .filter(|id| installed.find(SourceId::Horizon, id).is_some_and(native))
+        .collect();
     let steps: Vec<StagedStep<'_>> = planner
         .steps
         .into_iter()
@@ -2333,7 +2341,12 @@ fn install_planned<G>(
     )?;
     // The last native mod can have become WebAssembly or content. The files are in place
     // either way, and until the pin goes the build is left unused at launch.
-    if had_native {
+    let left_native = !was_native.is_empty()
+        && installed::Installed::load(home).is_ok_and(|now| {
+            (was_native.iter())
+                .any(|id| (now.find(SourceId::Horizon, id)).is_some_and(|e| !native(e)))
+        });
+    if had_native || left_native {
         if let Err(e) = crate::instances::release_native_pins(home) {
             eprintln!("{}: {e}", home.display());
         }

@@ -1807,3 +1807,77 @@ fn a_native_pin_with_no_native_mod_left_is_released_without_moving_the_worlds() 
     pinned(Some("native-old"));
     assert_eq!(release(), (Some(NOV_21.into()), false));
 }
+
+#[test]
+fn a_move_finished_at_the_next_start_still_follows_the_channel() {
+    let Some(root) = own_home("a_move_finished_at_the_next_start_still_follows_the_channel") else {
+        return;
+    };
+    two_instances(&root);
+    built_on("native-new", NOV_21);
+    let started = Started {
+        held: instances::Held::default(),
+        mods: Vec::new(),
+        build: Some((None, "native-new".into())),
+        then: None,
+        unpinned: None,
+    };
+    go_on("modded", &started).unwrap();
+    let now = instances::find("modded").unwrap();
+    assert_eq!(now.version.as_deref(), Some("native-new"));
+    assert_eq!(now.held.native_follows.as_deref(), Some("native-new"));
+}
+
+#[test]
+fn picking_the_native_build_again_stops_a_pending_update() {
+    let Some(root) = own_home("picking_the_native_build_again_stops_a_pending_update") else {
+        return;
+    };
+    let modded = two_instances(&root);
+    publish(NOV_22);
+    built_on("native-old", NOV_21);
+    build_pins("native-old");
+    let was = instances::find("modded").unwrap();
+    // The same version, but now the player's own choice.
+    instances::use_version_for("modded", "native-old").unwrap();
+    assert!(unchanged(&was).is_err());
+    assert!(!play_native(&was, "native-old").unwrap());
+    let check = Check {
+        on: NOV_21.into(),
+        to: NOV_22.into(),
+        mods: mods(vec![fitting("maps")], Vec::new()),
+        worlds: Vec::new(),
+    };
+    list_maps(&modded, "1.0");
+    let refused = switch_unbuilt_with(&was, &check, |_, mods, before| before(mods));
+    assert!(refused.is_err());
+    let now = instances::find("modded").unwrap();
+    assert_eq!(now.version.as_deref(), Some("native-old"));
+    assert_eq!(now.held.native_follows, None);
+}
+
+#[test]
+fn stopping_after_the_backups_leaves_the_native_build() {
+    let Some(root) = own_home("stopping_after_the_backups_leaves_the_native_build") else {
+        return;
+    };
+    let modded = two_instances(&root);
+    list_maps(&modded, "1.0");
+    publish(NOV_22);
+    built_on("native-old", NOV_21);
+    build_pins("native-old");
+    let was = instances::find("modded").unwrap();
+    let check = Check {
+        on: NOV_21.into(),
+        to: NOV_22.into(),
+        mods: mods(vec![fitting("maps")], Vec::new()),
+        worlds: Vec::new(),
+    };
+    crate::native_mods::cancel();
+    let refused = switch_unbuilt_with(&was, &check, |_, mods, before| before(mods));
+    crate::native_mods::arm_cancel();
+    assert_eq!(refused, Err(crate::native_mods::CANCELLED.to_owned()));
+    let now = instances::find("modded").unwrap();
+    assert_eq!((now.version, now.held), (was.version, was.held));
+    assert!(!modded.join("mod-browser/update.json").exists());
+}
