@@ -669,7 +669,9 @@ impl Game<'_> {
                             .bounds()
                             .expand_towards(self.boats[i].velocity)
                             .inflate(Vec3::new(3.0, 2.0, 3.0)),
-                        super::creatures::PickupVehicle::Boat,
+                        super::creatures::PickupVehicle::Boat {
+                            width: self.boats[i].width(),
+                        },
                     )?
                 {
                     driven = self.guest_vehicles();
@@ -1576,6 +1578,11 @@ impl Game<'_> {
     /// (`TypedEntityData.getType`), None for no type or one that is no `AbstractBoat`.
     pub(super) fn boat_item_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         any_boat_wood(&stack.item)?;
+        self.dispensed_boat_wood(stack)
+    }
+
+    /// `PlaceBoatDispenseBehavior` reads the entity type even on a non-boat item.
+    pub(super) fn dispensed_boat_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         let kind = self.vehicle_item_type(stack)?;
         let (wood, chest) = any_boat_wood(&kind)?;
         self.boat_models

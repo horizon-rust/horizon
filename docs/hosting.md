@@ -38,7 +38,7 @@ plan are in [server.md](server.md). For a home server on Proxmox VE, see the
 - **No Docker image is published.** You build it yourself from the repository (below). The [official image proposal](https://github.com/horizon-rust/horizon/issues/19271)
   needs council approval.
 - Nothing of Mojang's is downloaded or shipped. The server reads the game files you prepare from your own copy
-  of Minecraft 26.4.
+  of Minecraft 26.4.1.
 
 ## 1. Install
 
@@ -952,7 +952,7 @@ filesystem corruption or storage hardware that ignores flushes.
 
 ### 1.8 combat: `[combat]`
 
-Fights follow 26.4's rules. For 1.8.9's (no attack cooldown or sweep, 1.8 weapon damage, Strength and
+Fights follow 26.4.1's rules. For 1.8.9's (no attack cooldown or sweep, 1.8 weapon damage, Strength and
 Sharpness; the list is in [pvp.md](pvp.md#18-combat-in-worlds-you-host-combatrules-default-off)), add to
 `server.toml`, then restart:
 
@@ -1028,8 +1028,9 @@ the world first.
 
 Import `packaging/server/pterodactyl-egg.json` under Nests. Its Docker image is
 `ghcr.io/ptero-eggs/yolks:debian`. The `HORIZON_VERSION` variable picks the release to install (`nightly`, or a tag);
-it is read at install and reinstall. The install fetches `install.sh` from GitHub and runs it, so it installs only
-what Horizon's signed releases list pins; it installs OpenSSL in the installer container when the image lacks it.
+it is read at install and reinstall. The install fetches `install.sh` from Horizon's download host (or GitHub) and runs it, so
+it installs only what Horizon's signed releases list pins; it installs OpenSSL in the installer container when the
+image lacks it. Its temporary files go in the server's folder, not in `/tmp`, which Wings limits to 100 MB by default.
 
 **AMP** (CubeCoders): `packaging/server/amp/` is a template for AMP's generic module, the same setup with AMP's
 words. Its update runs the egg's install script (the release named by "Horizon release", through `install.sh`) and the start runs the same `horizon-start.sh`, with the port from AMP's "Server Port". AMP reads templates

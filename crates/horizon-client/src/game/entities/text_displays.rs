@@ -21,12 +21,23 @@ pub(super) enum Shows {
     Item,
 }
 
+/// The block or item a display was last sent.
+#[derive(Default)]
+struct Sent {
+    /// `BlockDisplay.DATA_BLOCK_STATE_ID`.
+    block: Option<BlockStateId>,
+    /// `ItemDisplay.DATA_ITEM_STACK_ID` and `DATA_ITEM_DISPLAY_ID`.
+    item: Option<ItemStack>,
+    item_display: u8,
+}
+
 pub(super) struct RemoteTextDisplay {
     pub data: TextDisplayData,
     shows: Shows,
-    /// `BlockDisplay.DATA_BLOCK_STATE_ID`.
+    sent: Sent,
+    /// What a frame draws: `Display.updateRenderSubState` takes it from `sent` in the tick that
+    /// takes the transformation in (`shown`).
     block: Option<BlockStateId>,
-    /// `ItemDisplay.DATA_ITEM_STACK` and `DATA_ITEM_DISPLAY_ID`.
     item: Option<ItemStack>,
     item_display: u8,
     from: TextDisplayData,
@@ -44,6 +55,8 @@ pub(super) struct RemoteTextDisplay {
     dirty: bool,
     start_dirty: bool,
     duration_dirty: bool,
+    /// Whether `Display.renderState` is set: `DisplayRenderer.submit` draws nothing before the
+    /// first tick that took metadata in.
     initialized: bool,
     /// `Display.lastProgress`: the progress the last frame drew, where a new
     /// interpolation starts from.
@@ -89,6 +102,7 @@ impl RemoteTextDisplay {
         Self {
             data: Default::default(),
             shows,
+            sent: Default::default(),
             block: None,
             item: None,
             item_display: 0,
@@ -104,7 +118,7 @@ impl RemoteTextDisplay {
             age: 0,
             start: 0,
             duration: 0,
-            dirty: true,
+            dirty: false,
             start_dirty: false,
             duration_dirty: false,
             initialized: false,
@@ -158,6 +172,10 @@ impl RemoteTextDisplay {
     pub(super) fn tick_rotation(&self) -> [f32; 2] {
         self.rotation
     }
+    /// The block or the item a frame draws.
+    pub(super) fn drawn_content(&self) -> (Option<BlockStateId>, Option<&ItemStack>) {
+        (self.block, self.item.as_ref())
+    }
     fn progress(&self, partial: f32) -> f32 {
         if self.duration <= 0 {
             1.0
@@ -182,16 +200,16 @@ impl RemoteTextDisplay {
         for (id, _, value) in values {
             match (self.shows, id, value) {
                 (Shows::Block, 23, Value::Id(state)) => {
-                    self.block = Some(BlockStateId(u32::try_from(*state).unwrap_or(0)));
+                    self.sent.block = Some(BlockStateId(u32::try_from(*state).unwrap_or(0)));
                 }
-                (Shows::Item, 24, Value::Byte(context)) => self.item_display = *context as u8,
+                (Shows::Item, 24, Value::Byte(context)) => self.sent.item_display = *context as u8,
                 _ => {}
             }
         }
         if let Some(item) = item
             && self.shows == Shows::Item
         {
-            self.item = item;
+            self.sent.item = item;
         }
     }
     pub fn metadata(&mut self, values: &[(u8, i32, Value)]) {
@@ -240,6 +258,9 @@ impl RemoteTextDisplay {
                 self.data.clone()
             };
             self.shown = self.data.clone();
+            self.block = self.sent.block;
+            self.item.clone_from(&self.sent.item);
+            self.item_display = self.sent.item_display;
             self.initialized = true;
         }
         self.dirty = false;
@@ -371,12 +392,20 @@ impl Game<'_> {
     ) {
         let angles = self.display_camera_angles();
         let scale = self.view_scale();
+        // Asked while the displays are still in place, for a mod that reads them.
+        let looks = if Self::item_looks_change() {
+            self.display_item_looks(camera, partial, scale)
+        } else {
+            Default::default()
+        };
         let mut displays = std::mem::take(&mut self.text_displays);
         let renderer = &self.pack.item_renderer;
-        let mut items =
-            horizon_client::item_render::ItemDisplayFrame::new(renderer, &self.gui.atlas.sprites);
+        let mut items = horizon_client::item_render::ItemDisplayFrame::new(
+            renderer,
+            &self.gui.atlas.sprites,
+            std::mem::take(&mut self.entity_draw.display_items),
+        );
         let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
-        let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
         for shows in [Shows::Block, Shows::Item] {
             let (kind, span) = if shows == Shows::Block {
                 ("minecraft:block_display", "eg_block_displays")
@@ -385,7 +414,9 @@ impl Game<'_> {
             };
             let _span = horizon_client::spans::guard(span);
             self.mark_entity(out.len(), kind);
-            for (id, display) in in_spawn_order(&mut displays, |d| d.shows == shows) {
+            for (id, display) in
+                in_spawn_order(&mut displays, |d| d.shows == shows && d.initialized)
+            {
                 display.last_progress = display.progress(partial as f32);
                 let d = display.shown.blend(&display.from, display.last_progress);
                 let position = display.previous.lerp(display.position, partial);
@@ -471,14 +502,16 @@ impl Game<'_> {
                     let pose = matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI);
                     let item_start = out.len();
                     self.mark_material(item_start, &stack.item, EntityKind::Item);
-                    if let Some(model) = renderer.resolve_static_stack(stack, context) {
-                        let hdr = self.item_hdr(&stack.item, hdr_on);
+                    let drawn = looks
+                        .get(id)
+                        .map_or_else(|| self.drawn_stack(stack), std::borrow::Cow::Borrowed);
+                    if let Some((model, hdr)) = self.static_item_for_draw(&drawn, context) {
                         let mut sink = self.item_world_sink(hdr, light, lights, out);
                         items.submit(model, &self.item_host(), pose, &mut sink);
                     } else {
                         // updateForNonLiving: seed a dynamic model by the entity id.
-                        let state = self.resolve_item_uncached_into(
-                            stack,
+                        let state = self.resolve_drawn_into(
+                            &drawn,
                             context,
                             None,
                             *id,
@@ -497,6 +530,7 @@ impl Game<'_> {
                 self.mod_entity_post(camera, out);
             }
         }
+        self.entity_draw.display_items = items.finish();
         self.mark_entity(out.len(), "");
         self.text_displays = displays;
     }
@@ -529,6 +563,30 @@ impl Game<'_> {
         }
         replaced
     }
+    /// What the mods' item looks answer for the item displays on screen.
+    fn display_item_looks(
+        &self,
+        camera: glam::DVec3,
+        partial: f64,
+        scale: f64,
+    ) -> std::collections::HashMap<i32, horizon_client::items::ItemStack> {
+        let mut looks = std::collections::HashMap::new();
+        for (&id, display) in &self.text_displays {
+            let Some(stack) = display
+                .item
+                .as_ref()
+                .filter(|_| display.shows == Shows::Item)
+            else {
+                continue;
+            };
+            let position = display.previous.lerp(display.position, partial);
+            let sight = self.display_sight(camera, position, &display.data, scale);
+            if sight.is_some_and(|s| s.camera) {
+                looks.insert(id, self.drawn_stack(stack).into_owned());
+            }
+        }
+        looks
+    }
     /// `TextDisplayRenderer.submitInner` uses zero for the text outline color.
     pub(super) fn text_display_geometry(
         &mut self,
@@ -549,6 +607,8 @@ impl Game<'_> {
         let mut displays = std::mem::take(&mut self.text_displays);
         // Drawn after every opaque line (`CachedQuads::blended_and_solid`): a background a pack's
         // shader spreads over the screen must not hide the texts of the displays after it.
+        // Backgrounds write depth, so the nearer of two must come last whichever was added first:
+        // `RenderTypes.textPolygonOffset` has `sortOnUpload`.
         let mut blended = Vec::new();
         for (id, display) in in_spawn_order(&mut displays, |d| d.shows == Shows::Text) {
             display.last_progress = display.progress(partial as f32);
@@ -643,7 +703,7 @@ impl Game<'_> {
             self.text_display_vertices += cached.batch.vertices.len() / 6 * 4;
             self.mod_entity_post(camera, normal);
         }
-        normal.append(&mut blended);
+        horizon_client::gfx::append_far_to_near(normal, &blended);
         self.text_displays = displays;
     }
 }
@@ -832,6 +892,7 @@ mod tests {
     #[test]
     fn metadata_and_position_interpolation_keep_their_separate_clocks() {
         let mut d = RemoteTextDisplay::new(Shows::Text, [0.0; 3], 0.0);
+        d.metadata(&[(11, 0, Value::Floats(vec![0.0; 3]))]);
         d.tick();
         d.metadata(&[
             (8, 1, Value::Int(0)),
@@ -1107,7 +1168,9 @@ mod tests {
             ] {
                 let state = game.pack.assets.registry.default_state(name).unwrap();
                 let mut d = RemoteTextDisplay::new(Shows::Block, [0.0, 64.0, -2.0], 0.0);
-                d.block = Some(state);
+                let block = [(23, 14, Value::Id(state.0 as i32))];
+                d.metadata(&block);
+                d.show(&block, None);
                 d.tick();
                 game.text_displays.insert(id, d);
             }
@@ -1126,6 +1189,7 @@ mod tests {
             let mut display = RemoteTextDisplay::new(Shows::Text, [0.0, 0.0, -5.0], 0.0);
             display.data.text =
                 std::sync::Arc::new(horizon_client::text::Text::literal("Shop\n§k0123456789"));
+            display.dirty = true;
             display.tick();
             game.text_displays.insert(1, display);
             let mut draw = |seed| {
