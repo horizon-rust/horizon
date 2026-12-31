@@ -351,7 +351,7 @@ enum Subject {
     Table {
         name: String,
         table: UsesTable,
-        wasm: Option<WasmImports>,
+        wasm: Option<(WasmImports, Option<String>)>,
     },
     /// The answer to print, with exit status 2.
     NotApplicable(String),
@@ -367,9 +367,13 @@ fn package_subject(path: &Path) -> Result<Subject, String> {
     if package.manifest.native.is_none() && package.manifest.wasm.is_none() {
         return Ok(Subject::NotApplicable(content_text(&name)));
     }
+    let converter = uses_table::converter_advice(&package.manifest);
     let Some(bytes) = Package::entry(path, USES_FILE, MAX_USES)? else {
+        let advice = converter
+            .as_deref()
+            .unwrap_or("Rebuild the original project against its pinned SDK.");
         return Ok(Subject::NotApplicable(format!(
-            "{name}'s package has no uses.json. Compatibility with other builds is unknown. Rebuild the original project against its pinned SDK."
+            "{name}'s package has no uses.json. Compatibility with other builds is unknown. {advice}"
         )));
     };
     let table = UsesTable::read(&bytes).map_err(|e| format!("{USES_FILE}: {e}"))?;
@@ -377,7 +381,9 @@ fn package_subject(path: &Path) -> Result<Subject, String> {
         if !manifest::revision(&table.made_for) {
             return Err(format!("{USES_FILE}: invalid Wasm SDK build"));
         }
-        Some(manifest::inspect_wasm_imports(&package.wasm(path)?).map_err(|e| e.to_string())?)
+        let imports =
+            manifest::inspect_wasm_imports(&package.wasm(path)?).map_err(|e| e.to_string())?;
+        Some((imports, converter))
     } else {
         None
     };
@@ -461,13 +467,11 @@ fn fits_lines(entry: ChildEntry, args: &[String]) -> Result<Answer, String> {
     let mut unknown = false;
     for build in builds {
         let target = fetch_build(project, build)?;
-        if let Some(imports) = &wasm {
+        if let Some((imports, converter)) = &wasm {
             match wasm_mismatch(project, imports, &table, &target, &mut built) {
                 Ok(Some(reason)) => {
-                    println!(
-                        "{}  does not fit: {reason}. Rebuild for this game.",
-                        target.name
-                    );
+                    let advice = converter.as_deref().unwrap_or("Rebuild for this game.");
+                    println!("{}  does not fit: {reason}. {advice}", target.name);
                     all = false;
                     continue;
                 }

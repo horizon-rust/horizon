@@ -188,6 +188,13 @@ pub(crate) fn package_hint(path: &Path, skipped: Option<String>) -> Option<Strin
     )
 }
 
+pub(crate) fn converter_advice(manifest: &Manifest) -> Option<String> {
+    let tool = manifest.wasm.as_ref()?.built_with()?;
+    Some(format!(
+        "Check the documentation for {tool:?}, the converter that made this package."
+    ))
+}
+
 pub(crate) fn compatibility_hint(
     manifest: &Manifest,
     cargo: Option<&[u8]>,
@@ -216,11 +223,11 @@ pub(crate) fn compatibility_hint(
     } else {
         "cargo horizon-mod build --wasm"
     };
-    let converter = manifest.wasm.as_ref().and_then(|wasm| wasm.built_with());
+    let converter = converter_advice(manifest);
     let rebuild = |problem: &str| {
-        if let Some(tool) = converter {
+        if let Some(advice) = &converter {
             return Some(format!(
-                "Compatibility evidence: {problem}. Compatibility with other builds is unknown. Check the documentation for {tool:?}, the converter that made this package."
+                "Compatibility evidence: {problem}. Compatibility with other builds is unknown. {advice}"
             ));
         }
         Some(format!(
