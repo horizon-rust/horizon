@@ -70,4 +70,41 @@ mod tests {
             assert!(ended.load(Ordering::Acquire));
         }
     }
+
+    /// A changed column that unloads while a server's old far terrain ends would reach neither it
+    /// nor the next one, which replays only loaded columns.
+    #[test]
+    #[ignore = "daily"]
+    fn another_servers_far_terrain_ends_before_a_column_can_unload() {
+        use crate::game::{
+            native_client_session::tests::logged_client,
+            native_entity_refs::tests::with_client_game,
+        };
+        use horizon_client::{
+            lod::Lod,
+            streaming::{LodSampler, LodSource},
+        };
+        struct Source(Arc<AtomicBool>);
+        impl LodSource for Source {
+            fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+                unreachable!("nothing asks for a tile")
+            }
+        }
+        impl Drop for Source {
+            fn drop(&mut self) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        with_client_game(|game| {
+            let _pipe = logged_client(game);
+            assert!(game.integrated.is_none());
+            let ended = Arc::new(AtomicBool::new(false));
+            let source = Arc::new(Source(ended.clone()));
+            game.lod = Some(Lod::new(source, game.worker_context()));
+            game.clear_lod();
+            assert!(ended.load(Ordering::Acquire));
+            assert!(!game.ending_lod.running());
+        });
+    }
 }

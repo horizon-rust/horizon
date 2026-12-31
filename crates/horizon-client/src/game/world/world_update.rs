@@ -221,8 +221,10 @@ impl Game<'_> {
         self.clear_lod();
         self.ending_lod.wait();
     }
-    /// Clears far terrain. Its workers end off the frame (`EndingLod`), and `prepare_lod` makes
-    /// the next one once they have.
+    /// Clears far terrain. On the integrated server its workers, which may be generating a chunk,
+    /// end off the frame (`EndingLod`), and `prepare_lod` makes the next one once they have.
+    /// Another server's changed columns can unload meanwhile, and no handoff keeps those for the
+    /// next one: there its workers, which generate nothing, end here.
     pub(super) fn clear_lod(&mut self) {
         // The samplers waiting on the server stop first: dropping the far
         // terrain joins them.
@@ -231,18 +233,16 @@ impl Game<'_> {
         }
         if let Some(lod) = self.lod.take() {
             // After the drop: its samplers fill these caches until they end.
-            let clear_caches = self.integrated.as_ref().map(|server| {
-                server.poster(|g| {
+            if let Some(server) = &self.integrated {
+                let clear_caches = server.poster(|g| {
                     g.save.clear_lod_caches();
                     g.levels.clear_lod_caches();
-                })
-            });
-            self.ending_lod.end(move || {
-                drop(lod);
-                if let Some(clear_caches) = clear_caches {
+                });
+                self.ending_lod.end(move || {
+                    drop(lod);
                     clear_caches();
-                }
-            });
+                });
+            }
         }
         if let Some(request) = self.lod_request.take() {
             // The server may already have published edits for the next level.
