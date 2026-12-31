@@ -46,13 +46,13 @@ DirectJoinServerScreen.onSelect	port	crates/horizon-client/src/multiplayer.rs::S
 DirectJoinServerScreen.removed	port	crates/horizon-client/src/title/navigation.rs::Title::remember_direct_address	saves the address to last_server; gap: minor: the options file write is not in this fn
 DirectJoinServerScreen.extractRenderState	port	crates/horizon-client/src/multiplayer.rs::Screen::draw	title, label and address field (Screen::Direct arm)
 DisconnectedScreen.init	port	crates/horizon-client/src/multiplayer.rs::Screen::buttons	reason text, Report to Server and Open Report Directory above Back
-DisconnectedScreen.getNarrationMessage	port	crates/horizon-client/src/multiplayer.rs::Screen::narration	disconnect.lost and the reason, joined
+DisconnectedScreen.getNarrationMessage	port	crates/horizon-client/src/multiplayer/input.rs::Screen::narration	disconnect.lost and the reason, joined
 ErrorScreen.init	port	crates/horizon-client/src/title/preset_buttons.rs::Title::buttons	Back button of the error mode (Mode::Error arm)
 ErrorScreen.extractRenderState	port	crates/horizon-client/src/title/draw.rs::Title::draw_with_items	the error title and message (Mode::Error arm)
 ErrorScreen.extractBackground	port	crates/horizon-client/src/title/draw.rs::Title::draw_with_items	gap: minor: the flat gradient is replaced by the title background
 FaviconTexture.forWorld	port	crates/horizon-client/src/title/worlds.rs::Title::icon	the world row's icon texture
-FaviconTexture.forServer	port	crates/horizon-client/src/multiplayer.rs::ping_all	server icon keyed by address, from the ping
-FaviconTexture.clear	inline	crates/horizon-client/src/multiplayer.rs::ping_all	icon dropped when the ping has no favicon
+FaviconTexture.forServer	port	crates/horizon-client/src/multiplayer/ping.rs::ping_all	server icon keyed by address, from the ping
+FaviconTexture.clear	inline	crates/horizon-client/src/multiplayer/ping.rs::ping_all	icon dropped when the ping has no favicon
 FileFixerAbortedScreen.getNarrationMessage	missing		the aborted-upgrade screen does not exist (see init), so nothing narrates it
 FileFixerAbortedScreen.init	missing		gap: minor: FileFixerProgressScreen exists with its Cancel button (level_loading.rs::draw_file_fixer), but a cancelled upgrade goes straight back to the title (game.rs:19411-19416); no aborted screen
 FileFixerAbortedScreen.addButtons	missing		gap: minor: Back and Report Bug have no aborted screen to sit on (see init)
@@ -68,7 +68,7 @@ GenericWaitingScreen.tick	skip:service		the report button's delay (reporting)
 GenericWaitingScreen.extractRenderState	port	crates/horizon-client/src/title/draw.rs::Title::draw_with_items	Mode::Backup draws the waiting title, the message and the animated dots while the backup runs; the Created/Failed toast follows when it finishes
 GenericWaitingScreen.shouldCloseOnEsc	skip:service		Escape on the report waiting screen (reporting)
 GenericWaitingScreen.getNarrationMessage	port	crates/horizon-client/src/title/narration.rs::Title::narration	Mode::Backup: selectWorld.waitingForBackup.title and its message, joined
-InBedChatScreen.init	port	crates/horizon-client/src/game/interface/chat.rs::Game::draw_chat_screen	Leave Bed button over the chat; its click is in chat_click
+InBedChatScreen.init	port	crates/horizon-client/src/game/interface/chat/screen.rs::Game::draw_chat_screen	Leave Bed button over the chat; its click is in chat_click
 InBedChatScreen.onPlayerWokeUp	port	crates/horizon-client/src/game/interface/chat.rs::Game::tick_in_bed_chat	closes the chat, or turns it into the plain chat if text was typed; gap: minor: polled each tick, not on the wake event
 LevelLoadingScreen.updateNarratedWidget	port	crates/horizon-client/src/game/interface/screen_info.rs::level_loading	loading.progress with the server progress floored to a percent, in the title's place, said again every 2 s
 LevelLoadingScreen.extractChunksForRendering	port	crates/horizon-client-render/src/level_loading.rs::draw	chunk status colours; gap: minor: the debug red centre square is not drawn
