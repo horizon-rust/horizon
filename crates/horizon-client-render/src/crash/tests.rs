@@ -256,6 +256,9 @@ fn a_release_reports_its_built_in_version() {
     // release.yml builds with HORIZON_VERSION (docs/versioning.md): `v0.2.3`, wherever it is installed.
     if let Some(label) = horizon_core::release::build_label() {
         assert_eq!(super::version(), label);
+        if let Some(nightly) = horizon_core::release::nightly_version() {
+            assert_eq!(release_tag(), Some(nightly));
+        }
         return;
     }
     match horizon_core::release::RELEASE {

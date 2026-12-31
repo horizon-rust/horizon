@@ -23,8 +23,9 @@ pub const NIGHTLY: Option<&str> = match option_env!("HORIZON_NIGHTLY") {
     _ => None,
 };
 
-/// The name someone gave their own build (`HORIZON_BUILD_NAME`, e.g. `my-server-0c02067`), so its
-/// reports don't read as those of the release or nightly it started from. None for ours.
+/// The name someone gave their own build (`HORIZON_BUILD_NAME`, e.g. `my-server-0c02067`, at most 100
+/// characters: docs/versioning.md), so its reports don't read as those of the release or nightly it
+/// started from. None for ours.
 const BUILD_NAME: Option<&str> = match option_env!("HORIZON_BUILD_NAME") {
     Some(name) if !name.is_empty() => Some(name),
     _ => None,
