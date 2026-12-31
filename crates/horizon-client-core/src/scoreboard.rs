@@ -6,9 +6,9 @@ use crate::{
     fastutil_order::{HashSetOrder, OpenOrder},
     registries::Registries,
     text::{self, Style, Text},
-    uuid::{uuid_from_text, uuid_text},
+    uuid::uuid_chars,
 };
-use horizon_core::{fast_hash::FxHashSet, nbt::Tag};
+use horizon_core::nbt::Tag;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -1028,9 +1028,6 @@ pub struct Scoreboard {
     /// Team name to its index in `teams`; rebuilt whenever `teams` is reordered.
     team_index: HashMap<String, usize>,
     team_of: BTreeMap<String, String>,
-    /// The keys of `team_of` that are an entity's UUID text, so the entities on a team are
-    /// found without reading every member.
-    uuids_on_teams: FxHashSet<[i32; 4]>,
 }
 impl Default for Scoreboard {
     fn default() -> Self {
@@ -1045,13 +1042,8 @@ impl Default for Scoreboard {
             team_order: OpenOrder::default(),
             team_index: HashMap::new(),
             team_of: BTreeMap::new(),
-            uuids_on_teams: FxHashSet::default(),
         }
     }
-}
-/// The UUID whose text (as an entity's scoreboard name is written) `holder` is.
-fn holder_uuid(holder: &str) -> Option<[i32; 4]> {
-    uuid_from_text(holder).filter(|u| uuid_text(*u) == holder)
 }
 fn ranked<T>(items: &mut [T], order: &OpenOrder, name: impl Fn(&T) -> &str) {
     // A hash map, not a tree: this runs per peer add, and a board built from
@@ -1108,9 +1100,6 @@ impl Scoreboard {
             .saturating_add(self.team_of.iter().fold(0usize, |sum, (player, team)| {
                 sum.saturating_add(player.len().saturating_add(team.len()).saturating_add(32))
             }))
-            // By what the set has room for, as it keeps its storage when members leave: 16 bytes
-            // and a tag a slot, with at least one slot in eight empty.
-            .saturating_add(self.uuids_on_teams.capacity().saturating_mul(20))
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -1350,15 +1339,7 @@ impl Scoreboard {
 
     /// Whether the entity with this UUID is on a team by its own name.
     pub fn uuid_on_team(&self, uuid: &[i32; 4]) -> bool {
-        self.uuids_on_teams.contains(uuid)
-    }
-    /// Drops the membership of `player`, giving the name of the team it was on.
-    fn leave_team(&mut self, player: &str) -> Option<String> {
-        let team = self.team_of.remove(player)?;
-        if let Some(uuid) = holder_uuid(player) {
-            self.uuids_on_teams.remove(&uuid);
-        }
-        Some(team)
+        std::str::from_utf8(&uuid_chars(*uuid)).is_ok_and(|name| self.team_of.contains_key(name))
     }
 
     // teams
@@ -1419,7 +1400,7 @@ impl Scoreboard {
         };
         let team = self.teams.remove(at);
         for p in team.players.iter() {
-            self.leave_team(p);
+            self.team_of.remove(p);
         }
         self.team_order.remove(name);
         self.reorder_teams();
@@ -1438,12 +1419,11 @@ impl Scoreboard {
         }
         self.remove_from_team(player);
         self.team_of.insert(player.to_owned(), team.to_owned());
-        self.uuids_on_teams.extend(holder_uuid(player));
         self.team_mut(team)
             .is_some_and(|t| t.players.insert(player))
     }
     pub fn remove_from_team(&mut self, player: &str) -> bool {
-        let Some(team) = self.leave_team(player) else {
+        let Some(team) = self.team_of.remove(player) else {
             return false;
         };
         if let Some(t) = self.team_mut(&team) {
@@ -1868,14 +1848,18 @@ mod tests {
     }
 
     #[test]
-    fn uuid_members_stay_charged_while_their_storage_is_kept() {
+    fn a_removed_team_of_uuids_leaves_no_charge() {
         let mut sb = Scoreboard::default();
-        sb.add_team("big");
+        sb.add_team("kept");
+        assert!(sb.add_to_team("00000001-0002-0003-0004-000500000006", "kept"));
+        let before = sb.state_bytes();
+        sb.add_team("gone");
         for i in 0..1000 {
-            assert!(sb.add_to_team(&format!("{i:08x}-0000-0000-0000-000000000000"), "big"));
+            assert!(sb.add_to_team(&format!("{i:08x}-0000-0000-0000-000000000000"), "gone"));
         }
-        sb.remove_team("big");
-        assert!(sb.state_bytes() >= 1000 * 16, "{}", sb.state_bytes());
+        assert!(sb.state_bytes() > before + 1000 * 36);
+        sb.remove_team("gone");
+        assert_eq!(sb.state_bytes(), before);
     }
 
     #[test]
