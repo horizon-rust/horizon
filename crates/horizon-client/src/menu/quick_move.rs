@@ -58,14 +58,6 @@ pub(super) fn quick_move_stack(
     mut stack: ItemStack,
 ) -> Option<ItemStack> {
     let mut clicked = stack.clone();
-    // Both vanilla tables process the live result even if moveItemStackTo fails.
-    // ResultSlot.onQuickCraft separately processes the original copy on success.
-    let live_map = matches!(menu.state.kind, Kind::Crafting | Kind::Cartography)
-        && menu.pending_map_result(index, &stack)
-        && Menu::map_crafted(env.maps, &mut stack);
-    if live_map {
-        menu.state.containers[RESULT][0] = Some(stack.clone());
-    }
     let total = menu.state.slots.len();
     let mut check_count = true;
     let mut after_take = false;
@@ -302,6 +294,11 @@ pub(super) fn quick_move_stack(
         Kind::Cartography => {
             after_take = true;
             if index == 2 {
+                if Menu::map_crafted(env.maps, &mut stack) {
+                    // The live cartography result changes even if the move fails.
+                    clicked = stack.clone();
+                    menu.state.containers[RESULT][0] = Some(stack.clone());
+                }
                 if !menu.move_to(env, &mut stack, 3, 39, true) {
                     return None;
                 }
@@ -515,8 +512,21 @@ pub(super) fn quick_move_stack(
         Kind::Crafting => {
             after_take = true;
             if index == 0 {
+                let processed = Menu::map_crafted(env.maps, &mut stack);
                 if !menu.move_to(env, &mut stack, 10, 46, true) {
+                    if processed {
+                        menu.keep_processed_map(clicked, stack);
+                    }
                     return None;
+                }
+                if processed {
+                    // ResultSlot.onQuickCraft processes the original copy too. Its
+                    // saved map is separate from the stack delivered to the player.
+                    Menu::map_crafted(env.maps, &mut clicked);
+                    clicked = ItemStack {
+                        count: clicked.count,
+                        ..stack.clone()
+                    };
                 }
             } else if (10..46).contains(&index) {
                 if !menu.move_to(env, &mut stack, 1, 10, false) {
@@ -603,11 +613,6 @@ pub(super) fn quick_move_stack(
             && menu.state.slots[index].role == Role::CraftResult)
     {
         menu.drop_stack(&stack);
-    }
-    if live_map {
-        // Landing simulations need the map that actually entered the inventory.
-        stack.count = clicked.count;
-        return Some(stack);
     }
     Some(clicked)
 }

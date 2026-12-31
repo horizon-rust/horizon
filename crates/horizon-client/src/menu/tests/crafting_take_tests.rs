@@ -1,7 +1,8 @@
 //! `ResultSlot.remove` counts what was asked for, not the whole stack the
 //! result container hands over.
-use super::{stack, with_bare_menu, with_menu};
-use crate::menu::{Env, Input, Kind, Maps};
+use super::{bare_env, stack, with_bare_menu, with_menu};
+use crate::crafting::{Ingredient, Recipe, Recipes, Special, Template};
+use crate::menu::{Env, Input, Kind, Maps, Menu};
 use std::cell::Cell;
 
 /// A right click asks for half the result, and `ResultContainer.removeItem`
@@ -109,5 +110,103 @@ fn cartography_keeps_the_same_processed_result_until_taken() {
         menu.click(&env, 2, 0, Input::QuickMove).unwrap();
         assert_eq!(menu.player_item(8), Some(&result));
         assert_eq!(maps.0.get(), 1);
+    });
+}
+
+#[test]
+fn a_blocked_extension_keeps_its_map_and_validates_against_the_recipe_on_retry() {
+    crate::crafting::mod_kinds::tests::with_recipe(0, |mut recipes, _| {
+        recipes.crafting.push((
+            "map_extending".into(),
+            Recipe::Special(Special::MapExtending {
+                map: Ingredient::of(vec!["minecraft:filled_map".into()]),
+                material: Ingredient::of(vec!["minecraft:paper".into()]),
+                result: Template::parse(&serde_json::json!({"id":"minecraft:filled_map"})).unwrap(),
+            }),
+        ));
+        with_bare_menu(Kind::Crafting, |env, menu| {
+            let maps = TestMaps(Cell::new(0));
+            let env = Env {
+                maps: Some(&maps),
+                recipes: &recipes,
+                ..*env
+            };
+            for i in 1..=9 {
+                menu.set_slot(&env, i, stack("paper", 1));
+            }
+            let mut source = stack("filled_map", 1).unwrap();
+            source.data_mut().map_id = Some(0);
+            menu.set_slot(&env, 5, Some(source));
+            let preview = menu.slot(0).unwrap().clone();
+            for i in 0..36 {
+                menu.set_player_item(i, stack("stone", 64));
+            }
+            menu.click(&env, 0, 0, Input::QuickMove).unwrap();
+            assert!(menu.item_crafted.is_empty());
+            assert_eq!(menu.crafting_recipe_result(), Some(&preview));
+            let processed = menu.slot(0).unwrap().clone();
+            assert_eq!(processed.data().unwrap().map_id, Some(1));
+
+            // A guest's server prepares again after each click on the same grid.
+            menu.set_prepared_craft(Some(preview));
+            menu.set_player_item(8, None);
+            menu.click(&env, 0, 0, Input::QuickMove).unwrap();
+            assert_eq!(menu.player_item(8), Some(&processed));
+            assert_eq!(menu.item_crafted[0].1, processed);
+            assert!(menu.crafting_inputs().iter().all(Option::is_none));
+            assert_eq!(maps.0.get(), 1);
+        });
+    });
+}
+
+#[test]
+fn crafted_notices_match_the_map_and_quantity_delivered_by_each_take() {
+    bare_env(|env| {
+        for kind in [Kind::Crafting, Kind::Inventory] {
+            for action in [Input::QuickMove, Input::Pickup, Input::Swap, Input::Throw] {
+                let maps = TestMaps(Cell::new(0));
+                let mut recipes = Recipes::empty();
+                // Both grids can serve this custom result. Only two fit in a slot.
+                recipes.crafting.push((
+                    "test:maps".into(),
+                    Recipe::Shapeless {
+                        ingredients: vec![Ingredient::of(vec!["minecraft:paper".into()])],
+                        result: Template::parse(&serde_json::json!({
+                            "id": "minecraft:filled_map", "count": 3,
+                            "components": {
+                                "minecraft:map_id": 0, "minecraft:map_post_processing": "scale",
+                                "minecraft:max_stack_size": 2
+                            }
+                        }))
+                        .unwrap(),
+                    },
+                ));
+                let env = Env {
+                    maps: Some(&maps),
+                    recipes: &recipes,
+                    ..*env
+                };
+                let mut menu = Menu::new(kind);
+                menu.set_slot(&env, 1, stack("paper", 1));
+                menu.click(&env, 0, 0, action).unwrap();
+                let delivered = match action {
+                    Input::QuickMove => menu.player_item(8),
+                    Input::Pickup => menu.carried.as_ref(),
+                    Input::Swap => menu.player_item(0),
+                    Input::Throw => menu.dropped.first(),
+                    _ => unreachable!(),
+                }
+                .unwrap();
+                assert_eq!(delivered.data().unwrap().map_id, Some(1));
+                assert_eq!(
+                    delivered.count,
+                    if action == Input::QuickMove { 2 } else { 3 }
+                );
+                assert_eq!(menu.item_crafted.len(), 1);
+                assert_eq!(&menu.item_crafted[0].1, delivered);
+                let double = kind == Kind::Crafting && action == Input::QuickMove;
+                assert_eq!(maps.0.get(), if double { 2 } else { 1 });
+            }
+        }
     });
 }
