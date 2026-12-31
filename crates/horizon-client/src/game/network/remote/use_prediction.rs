@@ -248,6 +248,23 @@ impl Game<'_> {
         })
     }
 
+    /// Apply a successful `BlockItem.place` under the packet that placed it.
+    pub(super) fn predict_held_block(
+        &mut self,
+        hand: Hand,
+        stack: &ItemStack,
+        placed: &DryPlace,
+        seq: i32,
+    ) {
+        self.predict_place(placed, seq);
+        let pos = placed.0;
+        self.apply_predicted_item([pos.x, pos.y, pos.z], stack);
+        self.with_hand(hand, |g| {
+            g.consume_placed_item(&*stack.item == "minecraft:powder_snow_bucket");
+            g.swing_arm();
+        });
+    }
+
     /// MultiPlayerGameMode.useItemOn inside startPrediction, for a block item:
     /// the blocks `BlockItem.place` set at `pos` are placed on this client's
     /// level at once, so the next click of a fast bridge aims at them rather
@@ -308,6 +325,15 @@ impl Game<'_> {
         if !self.may_build() && !self.stack_can_place_on_in_adventure(stack, hit.pos) {
             return None;
         }
+        self.preview_block_placement(hit, stack)
+    }
+
+    /// `BlockItem.place` after the caller has chosen the placement target.
+    pub(super) fn preview_block_placement(
+        &mut self,
+        hit: &super::super::Hit,
+        stack: &ItemStack,
+    ) -> Option<DryPlace> {
         let ctx = horizon_world::level::PlaceContext {
             clicked_pos: horizon_core::position::BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]),
             face: horizon_core::geometry::Direction::ALL[face_direction(hit.face) as usize],
@@ -321,7 +347,7 @@ impl Game<'_> {
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
         };
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry.clone();
         self.with_placed_stack(stack, |b, level, live| {
             let mut level = DryLevel::new(level);
             let mut ticks = horizon_world::level::Ticks::default();
@@ -916,6 +942,83 @@ mod tests {
     };
 
     #[test]
+    #[ignore = "daily"]
+    fn fluid_placement_predicts_the_source_above_the_clicked_floor() {
+        use crate::game::native_entity_refs::tests::with_client_game;
+        use crate::game::remote::tests::{connect_menu_test, spawn_menu_test};
+
+        with_client_game(|game| {
+            let _connection = connect_menu_test(game);
+            spawn_menu_test(game);
+            game.streaming
+                .insert_remote(&mut game.world, Chunk::empty(0, 0));
+            let registry = &game.pack.assets.registry;
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let water = registry.default_state("minecraft:water").unwrap();
+            let pad = registry.default_state("minecraft:lily_pad").unwrap();
+            game.world.set(0, 62, 0, stone).unwrap();
+            game.world.set(0, 63, 0, water).unwrap();
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 0.5)).unwrap());
+            game.yaw = 0.0;
+            game.pitch = 90.0;
+            *game.held_mut() = Some(ItemStack::new("minecraft:lily_pad", 2));
+            assert_eq!(game.pick().unwrap().pos, [0, 62, 0]);
+            assert!(
+                !game.remote_use_block(Hand::Main),
+                "the click reaches UseItem"
+            );
+            assert_eq!(game.world.block(0, 64, 0), game.world.air);
+            assert!(game.remote_use_item(Hand::Main));
+            assert_eq!(game.world.block(0, 63, 0), water);
+            assert_eq!(game.world.block(0, 64, 0), pad);
+            assert_eq!(game.held().unwrap().count, 1);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn fluid_placement_prediction_uses_server_support_tags() {
+        use crate::game::native_entity_refs::tests::with_client_game;
+        use crate::game::remote::tests::{connect_menu_test, spawn_menu_test};
+        use horizon_protocol::packets::configuration::{RegistryTags, TagEntry, UpdateTags};
+
+        with_client_game(|game| {
+            let _connection = connect_menu_test(game);
+            spawn_menu_test(game);
+            game.streaming
+                .insert_remote(&mut game.world, Chunk::empty(0, 0));
+            let registry = &game.pack.assets.registry;
+            let lava = registry.default_state("minecraft:lava").unwrap();
+            let pad = registry.default_state("minecraft:lily_pad").unwrap();
+            game.world.set(0, 63, 0, lava).unwrap();
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 65.0, 0.5)).unwrap());
+            game.yaw = 0.0;
+            game.pitch = 90.0;
+            *game.held_mut() = Some(ItemStack::new("minecraft:lily_pad", 2));
+
+            let builtin = &game.remote.as_ref().unwrap().builtin;
+            let id = builtin
+                .get("minecraft:fluid")
+                .unwrap()
+                .id("minecraft:lava")
+                .unwrap();
+            game.remote_update_tags(&UpdateTags {
+                registries: vec![RegistryTags {
+                    registry: "minecraft:fluid".into(),
+                    tags: vec![TagEntry {
+                        name: "minecraft:supports_lily_pad".into(),
+                        ids: vec![id],
+                    }],
+                }],
+            });
+            assert!(game.remote_use_item(Hand::Main));
+            assert_eq!(game.world.block(0, 63, 0), lava);
+            assert_eq!(game.world.block(0, 64, 0), pad);
+            assert_eq!(game.held().unwrap().count, 1);
+        });
+    }
+
+    #[test]
     fn dry_level_forwards_mod_placement_and_survival_rules() {
         const MOD_DEFAULT: BlockStateId = BlockStateId(10);
         const MOD_ROTATED: BlockStateId = BlockStateId(11);
@@ -1131,7 +1234,7 @@ mod tests {
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                let registry = game.pack.assets.registry;
+                let registry = &game.pack.assets.registry;
                 let air = game.res.facts().air;
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let expected_log = registry

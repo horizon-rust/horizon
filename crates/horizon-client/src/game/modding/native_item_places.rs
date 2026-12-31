@@ -200,6 +200,31 @@ impl Game<'_> {
         }
         self.unscoped_game_stack(place)
     }
+    /// Make the item's actual components available for fitting without publishing a map yet.
+    pub(super) fn prepare_map_handout(
+        &self,
+        stack: &mut ItemStack,
+    ) -> Vec<super::cartography::MadeMap> {
+        let maps = self.level_maps();
+        horizon_client::menu::Menu::map_crafted(Some(&maps), stack);
+        maps.finish()
+    }
+
+    /// A slot assignment can be a no-op, a count edit, or a new hand-out.
+    pub(super) fn prepare_slot_handout(
+        &self,
+        held: Option<&ItemStack>,
+        value: &mut Option<ItemStack>,
+    ) -> (Vec<super::cartography::MadeMap>, u32) {
+        if let Some(item) = value
+            && item.data().is_some_and(|d| d.map_post_processing.is_some())
+            && !held.is_some_and(|old| old.same_item_same_components(item))
+        {
+            return (self.prepare_map_handout(item), item.count);
+        }
+        (Vec::new(), 0)
+    }
+
     /// `ItemAccess.insert` at a player's place, an item entity's or an entity's slot: up to
     /// `stack.count` of `stack`, into the place where it's empty or holds the same item and
     /// components, up to the item's stack size. The rest goes where vanilla puts an item split
@@ -241,15 +266,37 @@ impl Game<'_> {
             };
             let put = room.min(rest.count);
             if put > 0 {
-                *slot = Some(ItemStack {
-                    count: held + put,
-                    ..rest.clone()
-                });
+                if let Some(existing) = slot.as_mut().filter(|s| s.count > 0) {
+                    existing.count += put;
+                } else {
+                    *slot = Some(ItemStack {
+                        count: put,
+                        ..rest.clone()
+                    });
+                }
                 rest.count -= put;
             }
         };
         let mut rest = stack.clone();
         if let ItemPlace::MenuSlot { menu, slot } = place {
+            if &*stack.item == "minecraft:filled_map"
+                && stack
+                    .data()
+                    .is_some_and(|data| data.map_post_processing.is_some())
+            {
+                use super::api_values::TryIntoApi;
+                let maps = self.prepare_map_handout(&mut rest);
+                if maps.is_empty() {
+                    // With no source the original directive still belongs to the caller.
+                    return 0;
+                }
+                let Ok(processed) = rest.try_into_api() else {
+                    return 0;
+                };
+                let moved = place.insert(self, tx, &mod_api::ItemResource::of(&processed), amount);
+                self.accept_map_handout(menu.fields().player.uuid(), maps, moved);
+                return moved;
+            }
             // The slot alone: what doesn't fit stays out.
             if self.native_menu_storage(*menu, *slot).is_none() {
                 return 0;
@@ -329,21 +376,41 @@ impl Game<'_> {
             }
             went = stack.count;
             g.journal_player(player);
+            let maps = g.prepare_map_handout(&mut rest);
             if g.creative && matches!(place, ItemPlace::PlayerHand { .. }) {
                 let have = g.inventory.iter().flatten();
-                if !have.clone().any(|h| h.same_item_same_components(&stack)) {
-                    g.add_stack_to_inventory(ItemStack { count: 1, ..stack });
+                if !have.clone().any(|h| h.same_item_same_components(&rest)) {
+                    let one = ItemStack { count: 1, ..rest };
+                    if maps.is_empty() {
+                        g.add_stack_to_inventory(one);
+                    } else if g
+                        .add_stack_to_inventory_with_instabuild(one, false)
+                        .is_some()
+                    {
+                        went = 0;
+                    } else {
+                        g.accept_map_handout(player, maps, 1);
+                    }
                 }
                 return;
             }
             let mut written = g.player_place(place).cloned().flatten();
             fill(&mut written, &mut rest);
             g.write_player_place(place, written);
-            if let Some(rest) = (rest.count > 0)
-                .then(|| g.add_stack_to_inventory(rest))
-                .flatten()
+            // A full cursor is not a refusal: inventory and then a player drop are the
+            // remaining destinations of this same hand-out, sharing its id and credit.
+            if maps.is_empty() {
+                if rest.count > 0
+                    && let Some(rest) = g.add_stack_to_inventory(rest)
+                {
+                    g.drop_after_commit(player, rest);
+                }
+            } else if rest.count > 0
+                && let Some(rest) = g.add_stack_to_inventory_with_instabuild(rest, false)
             {
-                g.drop_after_commit(player, rest);
+                went = g.spill_map_handout(player, maps, stack.count, rest, None);
+            } else {
+                g.accept_map_handout(player, maps, stack.count);
             }
         });
         went
@@ -570,6 +637,10 @@ impl Game<'_> {
 }
 
 include!("native_item_places/tick_item_read.rs");
+
+#[cfg(test)]
+#[path = "native_item_places/map_handout_tests.rs"]
+mod map_handout_tests;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -1501,6 +1572,74 @@ pub(super) mod tests {
             if commit { Ok(()) } else { Err(()) }
         });
         moved
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_double_chest_menus_second_half_slots_write_that_half() {
+        with_game(|game| {
+            open_to_lan(game);
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let level = game.level("minecraft:overworld").unwrap();
+            let chest = game.pack.assets.registry.default_state("minecraft:chest");
+            // Facing north, the right half is east of the left one and comes first in the menu.
+            let (right, left) = ((1, 64, 0), (0, 64, 0));
+            for (pos, half) in [(left, "left"), (right, "right")] {
+                let registry = &game.pack.assets.registry;
+                let mut state = registry.state(chest.unwrap()).unwrap().clone();
+                state.properties.insert("type".into(), half.into());
+                let state = registry.resolve(&state).unwrap();
+                assert_eq!(
+                    game.level_set_block(
+                        level,
+                        [pos.0, pos.1, pos.2],
+                        state,
+                        BlockUpdateFlags::NONE
+                    ),
+                    Ok(true)
+                );
+            }
+            let fill = |game: &mut super::Game<'_>, pos, item: &str| {
+                let Some(BlockEntity::Chest(items)) = game.world.block_entities.get_mut(&pos)
+                else {
+                    panic!("no chest")
+                };
+                items[0] = Some(ItemStack::new(item, 5));
+            };
+            fill(game, right, "minecraft:dirt");
+            fill(game, left, "minecraft:stick");
+            game.lan.as_mut().unwrap().hub.guests.push(guest(1));
+            let title = horizon_core::nbt::Tag::String("chest".into());
+            game.lan.as_mut().unwrap().hub.open_container(
+                1,
+                "minecraft:generic_9x6",
+                None,
+                title,
+                right,
+                Slots::Double(right, left),
+                vec![None; 54],
+                None,
+            );
+            let menu = menu_of(game);
+            let held = |game: &super::Game<'_>, pos, slot: usize| {
+                let Some(BlockEntity::Chest(items)) = game.world.block_entities.get(&pos) else {
+                    panic!("no chest")
+                };
+                items[slot].as_ref().map(|s| (s.item.clone(), s.count))
+            };
+            let first = ItemPlace::MenuSlot { menu, slot: 27 };
+            let second = ItemPlace::MenuSlot { menu, slot: 28 };
+            assert_eq!(write(game, &first, "minecraft:stick", -2, false), 2);
+            assert_eq!(held(game, left, 0).unwrap().1, 5, "an abort puts it back");
+            assert_eq!(write(game, &first, "minecraft:stick", -2, true), 2);
+            assert_eq!(write(game, &second, "minecraft:stick", 4, true), 4);
+            assert_eq!(held(game, left, 0).unwrap().1, 3);
+            assert_eq!(held(game, left, 1).unwrap().1, 4);
+            assert_eq!(held(game, right, 0).unwrap().1, 5, "the right half is left");
+            assert_eq!(held(game, right, 1), None);
+        });
     }
 
     #[test]

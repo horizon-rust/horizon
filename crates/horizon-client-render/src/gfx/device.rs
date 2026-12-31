@@ -126,6 +126,15 @@ pub(crate) fn backend_order(
         GraphicsApi::OpenGl => vec![Backends::GL],
     }
 }
+/// After normal startup recovery has exhausted its retries, keep the machine's Auto order.
+pub fn remaining_windows_apis(arch: &str, failed: &[GraphicsApi]) -> Vec<GraphicsApi> {
+    backend_order(GraphicsApi::Auto, "windows", arch, false)
+        .into_iter()
+        .map(|backend| api_for_backends(backend, GraphicsApi::Auto))
+        .filter(|api| !failed.contains(api))
+        .collect()
+}
+
 fn backends_name(backends: wgpu::Backends) -> &'static str {
     match backends {
         wgpu::Backends::VULKAN => "Vulkan",
@@ -137,6 +146,12 @@ fn backends_name(backends: wgpu::Backends) -> &'static str {
 /// Whether an adapter renders on the CPU (WARP, llvmpipe).
 pub(crate) fn is_software(kind: wgpu::DeviceType) -> bool {
     kind == wgpu::DeviceType::Cpu
+}
+/// Whether what only pays off on a graphics card stays off on this adapter: a software one. With
+/// `HORIZON_SOFTWARE_AS_CARD=1` it runs there too, slowly: a tuned build's recording
+/// (`tools/tuned_build.py`) must play it, on machines without a card.
+pub(crate) fn spares_software(info: &wgpu::AdapterInfo) -> bool {
+    is_software(info.device_type) && std::env::var("HORIZON_SOFTWARE_AS_CARD").as_deref() != Ok("1")
 }
 /// A device and what it came from.
 pub(crate) struct Opened {
@@ -216,26 +231,35 @@ fn api_choice(setting: GraphicsApi, env: Option<GraphicsApi>, wgpu_backend: bool
         None => format!("Graphics API: {}", setting.label()),
     }
 }
-/// The swapchain's route to the window: Vulkan's own or DXGI, which wgpu-hal warns about and
-/// leaves for Vulkan's where it can't have it.
-fn swapchain_route(backend: wgpu::Backend) -> &'static str {
+/// The resolved swapchain route to the window.
+pub(super) fn swapchain_route(
+    instance: &wgpu::Instance,
+    backend: wgpu::Backend,
+) -> Option<&'static str> {
+    let kind = if backend == wgpu::Backend::Vulkan {
+        horizon_hdr::vulkan_interop::instance_swapchain_kind(instance)?
+    } else {
+        wgpu::VulkanSwapchainKind::Native
+    };
+    Some(swapchain_route_for(backend, kind))
+}
+fn swapchain_route_for(backend: wgpu::Backend, kind: wgpu::VulkanSwapchainKind) -> &'static str {
     match backend {
         wgpu::Backend::Dx12 => "DXGI",
-        wgpu::Backend::Vulkan => {
-            let opt_in = std::env::var("HORIZON_VULKAN_DXGI_SWAPCHAIN").as_deref() == Ok("1");
-            match vulkan_swapchain_kind(wgpu::Backends::VULKAN, opt_in).with_env() {
-                wgpu::VulkanSwapchainKind::Native => "native",
-                _ => "DXGI",
-            }
-        }
+        wgpu::Backend::Vulkan if kind != wgpu::VulkanSwapchainKind::Native => "DXGI",
         _ => "native",
     }
 }
 /// One line for a bug report, at a device's first frame: what draws the window and who chose
 /// it, with the driver and how frames reach the screen.
-pub(super) fn log_presenting(info: &wgpu::AdapterInfo, mode: wgpu::PresentMode) {
+pub(super) fn log_presenting(
+    instance: &wgpu::Instance,
+    info: &wgpu::AdapterInfo,
+    mode: wgpu::PresentMode,
+) {
     let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    let line = presenting_line(info, &choice, swapchain_route(info.backend), mode);
+    let route = swapchain_route(instance, info.backend).unwrap_or("unknown");
+    let line = presenting_line(info, &choice, route, mode);
     log::info!("Horizon renderer: {line}");
 }
 fn presenting_line(
@@ -350,6 +374,8 @@ pub struct RendererWindow<'a> {
     current: Target,
     recreate: Option<&'a mut dyn FnMut() -> Result<Arc<Window>>>,
     replace: bool,
+    /// Exclusive recovery steps through Auto itself, including failures after opening.
+    pub single_backend: bool,
 }
 
 impl From<Arc<Window>> for RendererWindow<'_> {
@@ -358,6 +384,7 @@ impl From<Arc<Window>> for RendererWindow<'_> {
             current: Target::Native(current),
             recreate: None,
             replace: false,
+            single_backend: false,
         }
     }
 }
@@ -369,6 +396,7 @@ impl<'a> RendererWindow<'a> {
             current: Target::Texture(size),
             recreate: None,
             replace: false,
+            single_backend: false,
         }
     }
 
@@ -438,8 +466,12 @@ pub(super) async fn open_device(
     let searched = Arc::new(std::sync::atomic::AtomicBool::new(false));
     *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) =
         api_choice(api, GraphicsApi::from_env(), wgpu_backend);
-    let effective_api = api.with_env();
-    let active_api = Arc::new(std::sync::Mutex::new(effective_api));
+    let api = if window.single_backend {
+        api
+    } else {
+        api.with_env()
+    };
+    let active_api = Arc::new(std::sync::Mutex::new(api));
     let active_for_timeout = active_api.clone();
     let searched_for_timeout = searched.clone();
     let (disarm, _watchdog) = arm_search_watchdog(
@@ -447,7 +479,7 @@ pub(super) async fn open_device(
         DEVICE_OPEN_GRACE,
         searched.clone(),
         move || {
-            let hung = active_for_timeout.lock().map_or(effective_api, |g| *g);
+            let hung = active_for_timeout.lock().map_or(api, |g| *g);
             super::safe_start::mark_watchdog_hang(&searched_for_timeout, hung);
             log::error!("{}", device_search_timed_out(timeout));
             log::logger().flush();
@@ -474,21 +506,23 @@ async fn open_device_search(
     window: &mut RendererWindow<'_>,
     offscreen: bool,
     wgpu_backend: bool,
-    api: GraphicsApi,
+    effective_api: GraphicsApi,
     needs: surface_setup::DeviceNeeds,
     active_api: &std::sync::Mutex<GraphicsApi>,
 ) -> Result<Opened> {
-    let effective_api = api.with_env();
     let tries = device_search(
         effective_api,
         std::env::consts::OS,
         // The machine's: the x64 build emulated on a Windows ARM64 PC has its GPU too (#7513).
         horizon_system::machine_arch(),
         wgpu_backend,
+        window.single_backend,
     );
     // WGPU_BACKEND chooses the backend itself, so its choice is explicit for the guard.
     let policy_api = if wgpu_backend {
         GraphicsApi::Vulkan
+    } else if window.single_backend {
+        GraphicsApi::Auto
     } else {
         effective_api
     };
@@ -578,10 +612,11 @@ pub(crate) fn device_search(
     os: &str,
     arch: &str,
     wgpu_backend: bool,
+    single_backend: bool,
 ) -> Vec<(Vec<wgpu::Backends>, bool)> {
     let chosen = backend_order(api, os, arch, wgpu_backend);
     let mut tries = vec![(chosen.clone(), false)];
-    if chosen != [wgpu::Backends::DX12] {
+    if !single_backend && chosen != [wgpu::Backends::DX12] {
         let others: Vec<_> = backend_order(GraphicsApi::Auto, os, arch, wgpu_backend)
             .into_iter()
             .filter(|b| !chosen.contains(b))
@@ -1119,8 +1154,27 @@ pub fn gpu_diag_json() -> String {
 mod tests {
     use super::{
         AdapterChoice, AdapterFailure, api_choice, gives_way, gpu_diag_json, pick_adapter,
-        presenting_line, skip_vulkan_for_old_nvidia,
+        presenting_line, skip_vulkan_for_old_nvidia, swapchain_route_for,
     };
+
+    #[test]
+    fn swapchain_route_uses_the_resolved_kind() {
+        assert_eq!(
+            swapchain_route_for(
+                wgpu::Backend::Vulkan,
+                wgpu::VulkanSwapchainKind::DxgiFromHwnd
+            ),
+            "DXGI"
+        );
+        assert_eq!(
+            swapchain_route_for(wgpu::Backend::Vulkan, wgpu::VulkanSwapchainKind::Native),
+            "native"
+        );
+        assert_eq!(
+            swapchain_route_for(wgpu::Backend::Dx12, wgpu::VulkanSwapchainKind::Native),
+            "DXGI"
+        );
+    }
 
     #[test]
     fn the_first_frame_line_names_the_backend_and_who_chose_it() {
