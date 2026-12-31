@@ -1214,11 +1214,7 @@ impl Scoreboard {
             display_auto_update,
             number_format,
         };
-        if self
-            .state_bytes()
-            .saturating_add(objective_charge(&objective))
-            > MAX_SCOREBOARD_BYTES
-        {
+        if !self.fits(objective_charge(&objective), true) {
             return false;
         }
         self.insert_objective(objective)
@@ -1865,6 +1861,23 @@ mod tests {
             assert!(counted <= MAX_SCOREBOARD_BYTES, "{counted}");
         }
         assert!(refused);
+    }
+
+    #[test]
+    fn a_team_is_refused_after_an_objective_took_the_last_bytes() {
+        let mut sb = Scoreboard::default();
+        assert!(sb.try_add_team("seed").is_some());
+        let mut add = |name: &str, text: usize| {
+            let text = literal(&"x".repeat(text));
+            sb.try_add_objective(name, "dummy", text, RenderType::Integer, false, None)
+        };
+        assert!(add("most", MAX_SCOREBOARD_BYTES - 10_000));
+        assert!(!add("too much", 10_000));
+        assert!(add("rest", 9_000));
+        // A few hundred bytes are left: some teams fit, and the limit still holds.
+        let teams = (0..10_000).take_while(|i| sb.try_add_team(&format!("t{i}")).is_some());
+        assert!(teams.count() < 20);
+        assert!(sb.state_bytes() <= MAX_SCOREBOARD_BYTES);
     }
 
     #[test]
