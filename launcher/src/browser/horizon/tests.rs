@@ -362,7 +362,10 @@ fn replacing_a_switched_off_native_mod_ends_the_native_build() {
     assert_eq!(pinned().home, home);
     assert_eq!(pinned().version.as_deref(), Some("native-old"));
     let p = index.project("coords_hud").unwrap();
-    install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
+    // As the launcher installs: `install_version` leaves the pins alone.
+    let pick = Pick::default();
+    install_planned(&index, &Files::LOCAL, p, &home, pick, || Ok(()), &|_, _| {}).unwrap();
+    assert!(!home.join("horizon-native-mods/coords_hud.hmod").exists());
     assert_eq!(pinned().version.as_deref(), Some(base));
 }
 
