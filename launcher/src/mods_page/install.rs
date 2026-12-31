@@ -94,7 +94,6 @@ impl Launcher {
     /// Looks for newer versions of what the browser installed.
     pub(super) fn mods_check_updates(&mut self) {
         let entries = self.mods.installed.clone();
-        self.mods.update_check += 1;
         let check = self.mods.update_check;
         if entries.is_empty() {
             return;

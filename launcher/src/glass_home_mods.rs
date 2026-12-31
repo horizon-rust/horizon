@@ -456,6 +456,7 @@ impl Launcher {
                         .py(px(2.))
                         .cursor_pointer()
                         .hover(|s| s.bg(white(0.06)))
+                        .when_some(held, |el, text| el.tooltip(ui::tip(text)))
                         .child(div().flex_none().opacity(dim).child(icon))
                         .child(
                             div()

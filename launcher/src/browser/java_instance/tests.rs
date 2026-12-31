@@ -285,6 +285,22 @@ fn installs_jars_with_dependencies_then_updates_and_removes() {
     let _ = fs::remove_dir_all(&home);
 }
 
+#[test]
+fn a_newer_fabric_file_does_not_make_a_preferred_quilt_release_look_held() {
+    let home = home("quilt-pin");
+    let t = target("1.21.1", Some("quilt"));
+    let mut fake = Fake::default();
+    fake.release("lib", Kind::Mod, "2", &["1.21.1"], &["quilt"], &[]);
+    fake.release("lib", Kind::Mod, "3", &["1.21.1"], &["fabric"], &[]);
+    fake.release("app", Kind::Mod, "1", &["1.21.1"], &["quilt"], &[]);
+    fake.versions.get_mut("app").unwrap()[0].pinned = vec![("lib".into(), "lib@2".into())];
+    install(&fake, &t, &fake.project("app").unwrap(), &home, NONE).unwrap();
+    let installed = Installed::load(&home).unwrap();
+    let lib = installed.lookup("lib").unwrap();
+    assert!(offer_for(&fake, &t, &home, lib).unwrap().is_none());
+    let _ = fs::remove_dir_all(&home);
+}
+
 /// Iris pins one Sodium version (#25546): that one is installed, kept when it is there already,
 /// and put back over a newer one.
 #[test]

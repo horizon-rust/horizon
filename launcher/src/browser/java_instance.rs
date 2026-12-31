@@ -469,10 +469,13 @@ fn check_update(
             return Ok(UpdateCheck::default());
         };
         if pinned == entry.version {
-            // Newest first. Only a compatible release before the installed one counts.
+            // Pick without the pin first: Quilt prefers its own release to newer Fabric files.
+            let newer = target
+                .pick(project.kind, &versions)
+                .is_some_and(|best| versions[..index].iter().any(|v| v.id == best.id));
             return Ok(UpdateCheck {
                 version: None,
-                held_by: target.pick(project.kind, &versions[..index]).map(|_| by),
+                held_by: newer.then_some(by),
             });
         }
         candidates = std::slice::from_ref(&versions[index]);
