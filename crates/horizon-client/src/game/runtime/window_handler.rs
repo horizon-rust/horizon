@@ -254,6 +254,10 @@ fn synthesizes_the_frame(
     offscreen || (!paced_by_split && !scripted && !drew)
 }
 
+fn requests_window_redraw(synthesized: bool, _offscreen: bool, _drew: bool) -> bool {
+    !synthesized
+}
+
 impl Game<'_> {
     /// winit's `window_event`. The control socket and the pad menu call it too, with the
     /// input they make up.
@@ -753,12 +757,13 @@ impl Game<'_> {
             return;
         }
         if let Some(w) = &self.window {
-            if synthesizes_the_frame(
+            let synthesized = synthesizes_the_frame(
                 self.options.offscreen,
                 self.options.paced_by_split,
                 self.has_scripted_frames(),
                 self.frame_drawn,
-            ) {
+            );
+            if synthesized {
                 // Offscreen frames don't wait for the window to be drawn: an
                 // occluded window (a locked macOS session) gets no redraws.
                 // A hidden window's own frames come from here too (`limit_frame`
@@ -770,7 +775,10 @@ impl Game<'_> {
                     WindowEvent::RedrawRequested,
                     input_trace::InputOrigin::Game,
                 );
-            } else {
+            }
+            if requests_window_redraw(synthesized, self.options.offscreen, self.frame_drawn)
+                && let Some(w) = &self.window
+            {
                 if let Some(timing) = &mut self.profile.perf.redraw {
                     timing.request(Instant::now());
                 }
@@ -1575,6 +1583,21 @@ mod tests {
         // frames it asked for.
         assert!(!synthesizes_the_frame(false, true, false, false));
         assert!(!synthesizes_the_frame(false, false, true, false));
+    }
+
+    #[test]
+    fn a_presented_fallback_requests_the_next_window_frame() {
+        // A missed native paint leaves idle driving the next frame. Once it
+        // presents, there must be a request before the next batch of input.
+        let mut drawn = false;
+        let fallback = synthesizes_the_frame(false, false, false, drawn);
+        assert!(fallback);
+        assert!(!requests_window_redraw(fallback, false, drawn));
+        drawn = true;
+        let requested = requests_window_redraw(fallback, false, drawn);
+        event_loop::redraw_flow(&mut drawn, false, Instant::now());
+        assert!(requested, "input can starve the next idle callback");
+        assert!(!requests_window_redraw(fallback, true, true));
     }
 
     #[test]
