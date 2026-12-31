@@ -36,6 +36,8 @@ def main():
         'crates/horizon-client/src/game/network/remote/movement_input_tests.rs',
         'crates/horizon-client/src/game/network/remote/player_state.rs',
         'crates/horizon-client/src/game/blocks/piston_push.rs', 'crates/horizon-client/src/motion.rs',
+        'crates/horizon-client/src/game/blocks/piston_push.rs', 'crates/horizon-client/src/motion/inside_walk.rs',
+        'crates/horizon-client/src/game/blocks/piston_push.rs', 'crates/horizon-client/src/motion/resources.rs',
         'crates/horizon-client/src/motion/displacement.rs',
         'crates/horizon-client/src/motion/inside_effects.rs',
         'crates/horizon-client/src/motion/player.rs',
