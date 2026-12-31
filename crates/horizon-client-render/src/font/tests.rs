@@ -533,6 +533,12 @@ fn true_type_advances_match_hinted_free_type() {
     );
     let ttf = load_true_type(&ResourceSource::directory(root.clone()), &def).expect("TTF loads");
     let _ = std::fs::remove_dir_all(&root);
+
+    let f = ttf.glyph_id('f').expect("Bricolage has f");
+    let g = ttf.glyph_id('g').expect("Bricolage has g");
+    assert_eq!(ttf.advance(f), 3.0, "Bricolage 'f' advance at size 9");
+    assert_eq!(ttf.advance(g), 5.5, "Bricolage 'g' advance at size 9");
+
     let Ok(library) = freetype::Library::init() else {
         eprintln!("skipping hinted advance test: FreeType library unavailable");
         return;
