@@ -215,14 +215,35 @@ impl Game<'_> {
             });
         }
     }
+    /// Clears far terrain and waits until its workers let go of the level: before the level's
+    /// save closes or its files are deleted.
+    pub(super) fn release_lod(&mut self) {
+        self.clear_lod();
+        self.ending_lod.wait();
+    }
+    /// Clears far terrain. Its workers end off the frame (`EndingLod`), and `prepare_lod` makes
+    /// the next one once they have.
     pub(super) fn clear_lod(&mut self) {
-        let had_lod = self.lod.is_some();
         // The samplers waiting on the server stop first: dropping the far
         // terrain joins them.
         if let Some(remote) = &self.remote {
             remote.session.cancel_far_terrain();
         }
-        self.lod = None;
+        if let Some(lod) = self.lod.take() {
+            // After the drop: its samplers fill these caches until they end.
+            let clear_caches = self.integrated.as_ref().map(|server| {
+                server.poster(|g| {
+                    g.save.clear_lod_caches();
+                    g.levels.clear_lod_caches();
+                })
+            });
+            self.ending_lod.end(move || {
+                drop(lod);
+                if let Some(clear_caches) = clear_caches {
+                    clear_caches();
+                }
+            });
+        }
         if let Some(request) = self.lod_request.take() {
             // The server may already have published edits for the next level.
             drop(horizon_client::lan::handoff::take_changed(request.dim.id()));
@@ -233,12 +254,6 @@ impl Game<'_> {
         self.lod_covered_at = None;
         if let Some(renderer) = &mut self.renderer {
             renderer.clear_lods();
-        }
-        if had_lod && let Some(server) = &self.integrated {
-            server.post(|g| {
-                g.save.clear_lod_caches();
-                g.levels.clear_lod_caches();
-            });
         }
     }
     /// Clears far terrain for a world or dimension change, arming the next
@@ -257,7 +272,7 @@ impl Game<'_> {
         else {
             return;
         };
-        self.clear_lod();
+        self.release_lod();
         if let Some(server) = &self.integrated {
             server.ack_lod_eviction(target);
         }
@@ -349,6 +364,8 @@ impl Game<'_> {
         if (self.lod_cache_invalidated && self.server_far_terrain().is_none())
             || self.lod_source_attempted
             || self.export_server_calls_blocked()
+            // One at a time: they would share the level's files and caches.
+            || self.ending_lod.running()
         {
             return;
         }
