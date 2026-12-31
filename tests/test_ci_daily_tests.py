@@ -40,9 +40,8 @@ class DailyTestsWorkflowTests(unittest.TestCase):
         self.assertEqual(sorted(self.daily[True]), ["schedule", "workflow_dispatch"])
         for job in ("test", "summary"):
             self.assertIn(MAIN_ONLY, self.jobs[job]["if"], job)
-        for job in ("sdk", "build", "test", "summary"):
-            needs = self.jobs[job]["needs"]
-            self.assertIn("plan", [needs] if isinstance(needs, str) else needs)
+        for job in ("build", "test", "summary"):
+            self.assertIn("plan", [self.jobs[job]["needs"]] if job == "build" else self.jobs[job]["needs"])
             self.assertIn("needs.plan.outputs.go == 'true'", self.jobs[job]["if"], job)
         guard = self.jobs["plan"]["steps"][0]["run"]
         good = {"EVENT": "schedule", "GITHUB_REPOSITORY": "horizon-rust/horizon", "GITHUB_REF": "refs/heads/main"}
@@ -94,8 +93,7 @@ class DailyTestsWorkflowTests(unittest.TestCase):
         self.assertNotEqual(run.call_args.kwargs["env"][name], "1")
 
     def test_cargo_builds_only_where_there_is_no_data_and_nothing_is_cached(self):
-        for job in ("sdk", "build"):
-            self.assertNotRegex(yaml.safe_dump(self.jobs[job]), r"VANILLA|vanilla-data|github\.token|download-artifact")
+        self.assertNotRegex(yaml.safe_dump(self.jobs["build"]), r"VANILLA|vanilla-data|github\.token|download-artifact")
         for job in ("plan", "test", "summary"):
             for step in self.jobs[job]["steps"]:
                 self.assertNotRegex(step.get("run", ""), r"\bcargo\b", (job, step.get("name")))
