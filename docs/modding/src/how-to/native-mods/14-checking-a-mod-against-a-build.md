@@ -22,8 +22,9 @@ In a mod folder, `cargo horizon-mod` does this for you from the SDK it fetched i
 
 Run `cargo horizon-mod check path/to/mod.hmod` to see whether a native or Wasm package
 carries usable API records in `uses.json`. If the file is missing, invalid or for the
-wrong SDK, compatibility with other builds is unknown. Rebuild against the original project’s
-pinned SDK with `cargo horizon-mod build` (native) or
+wrong SDK, compatibility with other builds is unknown. If `[wasm]` sets `built_with`, check the
+documentation for the converter it names. For a Rust project, rebuild against its pinned SDK
+with `cargo horizon-mod build` (native) or
 `cargo horizon-mod build --wasm` (Wasm), then check the new package. Follow any source scan
 diagnostic even if the build succeeded. Inside a game checkout, point `horizon-mod-api` at
 `.horizon/sdk/api/crates/horizon-mod-api` in your project to scan against the published SDK.

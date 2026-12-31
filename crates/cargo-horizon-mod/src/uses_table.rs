@@ -216,7 +216,13 @@ pub(crate) fn compatibility_hint(
     } else {
         "cargo horizon-mod build --wasm"
     };
+    let converter = manifest.wasm.as_ref().and_then(|wasm| wasm.built_with());
     let rebuild = |problem: &str| {
+        if let Some(tool) = converter {
+            return Some(format!(
+                "Compatibility evidence: {problem}. Compatibility with other builds is unknown. Check the documentation for {tool:?}, the converter that made this package."
+            ));
+        }
         Some(format!(
             "Compatibility evidence: {problem}. Compatibility with other builds is unknown. Rebuild the original project against its pinned SDK with `{command}`, then check the new package."
         ))
@@ -242,6 +248,9 @@ pub(crate) fn compatibility_hint(
         return rebuild(&format!("uses.json lacks the fingerprint for {id}"));
     }
     if table.entries.is_empty() {
+        if converter.is_some() {
+            return rebuild("uses.json lists no API items");
+        }
         return Some(format!(
             "Compatibility evidence: uses.json lists no API items. Compatibility with other builds is unknown. If the source uses the API, check the scan with `cargo horizon-mod check --uses` before rebuilding against the pinned SDK with `{command}`."
         ));
@@ -258,6 +267,9 @@ pub(crate) fn compatibility_hint(
         return rebuild("invalid uses.json item or hash");
     }
     if native.is_none() {
+        if converter.is_some() && pin.is_none() {
+            return rebuild("no SDK pin to compare with uses.json");
+        }
         return pin.is_none().then(|| "Compatibility evidence: no SDK pin to compare with uses.json. Check made_for against the original project.".into());
     }
     if table.entries.iter().any(|e| uses::is_game_code_id(&e.id)) {

@@ -233,25 +233,28 @@ fn package_check_reports_uses_problems_for_native_and_wasm() {
             }
         }
     }
-    let external = format!(
-        "id='m'\nname='M'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n[wasm]\nsha512='{}'\ntoolchain='1.99.1'\nbuilt_with='test'\n",
-        sha512_of(&module)
-    );
+    let external = format!("{wasm_manifest}built_with='example-converter@abc123'\n");
     let path = dir.path().join("external.hmod");
-    std::fs::write(
-        &path,
-        Package::write_files(
-            &external,
-            &[("mod.wasm", &module), ("uses.json", valid.as_bytes())],
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    check(&[path.to_str().unwrap().into()], &mut out, &mut err).unwrap();
-    let text = String::from_utf8(err).unwrap();
-    assert!(text.contains("no SDK pin to compare"), "{text}");
+    for (table, expected) in [
+        (None, "missing uses.json"),
+        (Some(empty.as_str()), "uses.json lists no API items"),
+        (Some(valid.as_str()), "no SDK pin to compare"),
+    ] {
+        let mut files = vec![("mod.wasm", module.as_slice())];
+        if let Some(table) = table {
+            files.push(("uses.json", table.as_bytes()));
+        }
+        std::fs::write(&path, Package::write_files(&external, &files).unwrap()).unwrap();
+        let mut err = Vec::new();
+        check(&[path.to_str().unwrap().into()], &mut Vec::new(), &mut err).unwrap();
+        let text = String::from_utf8(err).unwrap();
+        assert!(text.contains(expected), "{text}");
+        assert!(
+            text.contains("unknown") && text.contains("example-converter@abc123"),
+            "{text}"
+        );
+        assert!(!text.contains("cargo horizon-mod"), "{text}");
+    }
 }
 
 #[test]
