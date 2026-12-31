@@ -130,6 +130,10 @@ pub(super) fn palettes(
     (blocks, biomes)
 }
 
+/// The lists and compounds in one another in [`write_sections`]' entry: the list, a section, its `block_states`,
+/// their `palette`, a state and its `Properties`.
+pub(super) const SECTIONS_DEPTH: usize = 6;
+
 /// A chunk root's `sections` entry written straight to bytes, as the NBT writer writes
 /// [`encode_sections`](super::chunk_encode::encode_sections)' list: a tree of tags for it cost more than the rest
 /// of the record. Returns the tags in it.
@@ -231,11 +235,8 @@ fn state_entry(
             (8, 1)
         }
         tag => {
-            let mut bytes = Vec::new();
-            nbt::write_network_into(&tag, Limits::saved(), &mut bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            out.extend_from_slice(&bytes[1..]);
-            (bytes[0], tag_count(&tag))
+            let tags = tag_count(&tag);
+            (disk_payload(out, tag)?, tags)
         }
     };
     if let Some(kept) = kept {
@@ -311,16 +312,22 @@ fn palette_string(out: &mut Vec<u8>, text: &str) -> io::Result<()> {
     if text.len() <= u16::MAX as usize && text.is_ascii() && !text.as_bytes().contains(&0) {
         string_bytes(out, text);
     } else {
-        let root = nbt::NamedTag {
-            name: Default::default(),
-            tag: string(text),
-        };
-        let bytes = nbt::write_named(&root, Limits::saved())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        // Skip the tag type and empty root name, leaving the disk string payload.
-        out.extend_from_slice(&bytes[3..]);
+        disk_payload(out, string(text))?;
     }
     Ok(())
+}
+
+/// `tag`'s payload as the disk writer writes it, which empties a string too long for modified UTF-8. Returns its type.
+fn disk_payload(out: &mut Vec<u8>, tag: Tag) -> io::Result<u8> {
+    let root = nbt::NamedTag {
+        name: Default::default(),
+        tag,
+    };
+    let bytes = nbt::write_named(&root, Limits::saved())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    // Without the tag type and the empty root name.
+    out.extend_from_slice(&bytes[3..]);
+    Ok(bytes[0])
 }
 
 fn string_bytes(out: &mut Vec<u8>, text: &str) {
@@ -356,13 +363,18 @@ pub(super) mod tests {
     use std::{fs, sync::OnceLock};
 
     pub(in crate::save) fn test_registry(names: &[&str], with_props: bool) -> BlockRegistry {
+        registry_with_axis(names, with_props.then_some("x"))
+    }
+
+    /// `names`' default states, and one more state of the second with this `axis`.
+    fn registry_with_axis(names: &[&str], axis: Option<&str>) -> BlockRegistry {
         let mut states: Vec<Tag> = names.iter().map(|n| Tag::String((*n).into())).collect();
-        if with_props {
+        if let Some(axis) = axis {
             states.push(Tag::compound([
                 ("id", Tag::String(names[1].into())),
                 (
                     "properties",
-                    Tag::compound([("axis", Tag::String("x".into()))]),
+                    Tag::compound([("axis", Tag::String(axis.into()))]),
                 ),
             ]));
         }
@@ -429,6 +441,28 @@ pub(super) mod tests {
                 assert_eq!(horizon_core::nbt::write_named(&root, limits).is_ok(), fits);
             }
         }
+    }
+
+    /// The disk writer empties a property value too long for modified UTF-8, and the chunk is saved.
+    #[test]
+    fn a_state_with_a_property_too_long_for_the_disk_is_still_written() {
+        let registry = registry_with_axis(
+            &["minecraft:air", "minecraft:stone"],
+            Some(&"\0".repeat(32768)),
+        );
+        let biomes = test_biomes(&["minecraft:plains"]);
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.set(1, 70, 2, registry.len() as u32 - 1);
+        let shape = LevelShape::OVERWORLD;
+        let list = encode_sections(&chunk, &registry, &biomes, None, shape, None);
+        let root = NamedTag {
+            name: Default::default(),
+            tag: Tag::compound([("sections", Tag::List(list))]),
+        };
+        let mut out = Vec::new();
+        super::write_sections(&mut out, &chunk, &registry, &biomes, None, shape, None).unwrap();
+        let whole = horizon_core::nbt::write_named(&root, Limits::saved()).unwrap();
+        assert_eq!(out, whole[3..whole.len() - 1]);
     }
 
     /// The registry for saves that queue an `Encoding`, which holds it as

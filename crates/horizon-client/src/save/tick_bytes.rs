@@ -1,7 +1,7 @@
 //! A chunk record's NBT bytes with its scheduled ticks and sections written straight to them: a
 //! freshly generated chunk has some hundred ticks, and a compound for each took longer to build,
 //! write and free than the rest of the record's tree.
-use super::section_nbt::{named, write_sections};
+use super::section_nbt::{SECTIONS_DEPTH, named, write_sections};
 use super::{Folder, Lists, NamedTag, Record, SavedTick, fluid_name, string};
 use horizon_core::nbt::{self, Limits, RawEntry};
 use horizon_world::region::RETAINED_DECODE_BYTES;
@@ -91,6 +91,7 @@ impl Record {
                     name: "sections",
                     bytes: sections,
                     nodes,
+                    depth: SECTIONS_DEPTH,
                 },
                 limits,
                 bytes,

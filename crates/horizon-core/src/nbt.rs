@@ -1144,6 +1144,10 @@ impl Writer<'_> {
             return Err(self.error("node limit exceeded"));
         }
         self.nodes += entry.nodes;
+        // Its outermost container is at depth 1.
+        if entry.depth >= self.max_depth {
+            return Err(self.error("depth limit exceeded"));
+        }
         self.put(entry.bytes)
     }
 
@@ -1415,6 +1419,8 @@ pub struct RawEntry<'a> {
     pub bytes: &'a [u8],
     /// The tags in it, for [`Limits::max_nodes`].
     pub nodes: usize,
+    /// How many lists and compounds are in one another at most, for [`Limits::max_depth`].
+    pub depth: usize,
 }
 
 /// [`write_named_into`] with `entry` too, where its name sorts among the root compound's: the bytes
