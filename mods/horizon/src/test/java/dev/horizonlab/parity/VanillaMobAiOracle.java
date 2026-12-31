@@ -666,6 +666,12 @@ public final class VanillaMobAiOracle {
                             pet.setTame(true, true);
                             pet.setOwnerReference(net.minecraft.world.entity.EntityReference.of(PLAYER_UUID));
                         }
+                        // Tamed by someone who is not on the server (the scenarios' player stays on it between them).
+                        case "ownergone" -> {
+                            net.minecraft.world.entity.TamableAnimal pet = (net.minecraft.world.entity.TamableAnimal) mob;
+                            pet.setTame(true, true);
+                            pet.setOwnerReference(net.minecraft.world.entity.EntityReference.of(new UUID(0x1234L, 0x9999L)));
+                        }
                         case "strength" -> method(net.minecraft.world.entity.animal.equine.Llama.class, "setStrength", int.class)
                             .invoke(mob, Integer.parseInt(v));
                         case "dead" -> mob.setHealth(0.0F);

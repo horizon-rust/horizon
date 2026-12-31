@@ -214,6 +214,7 @@ fn who(w: Option<Who>) -> String {
 /// Vanilla's goal class for a Horizon goal (most share the name).
 fn goal_name(m: &Mob, name: &str) -> String {
     let vanilla = match name {
+        "SitWhenOrdered" => "SitWhenOrderedToGoal",
         "Float" => "FloatGoal",
         "RandomFloatAround" => "RandomFloatAroundGoal",
         "GhastLook" => "GhastLookGoal",
@@ -1142,6 +1143,14 @@ pub fn main() -> horizon_client::Result<()> {
                     "owned" => {
                         horizon_client::mobs::tame::set_tame(&mut m, true);
                         m.extra.owner = Some(PLAYER_UUID);
+                    }
+                    "ownergone" => {
+                        // Wolf.applyTamingSideEffects is the wolf's alone.
+                        if m.species() == Species::Wolf {
+                            horizon_client::mobs::tame::set_tame(&mut m, true);
+                        }
+                        m.extra.tame = true;
+                        m.extra.owner = Some([0, 0x1234, 0, 0x9999]);
                     }
                     x if x.starts_with("age=") => m.extra.age = x[4..].parse().unwrap(),
                     x if x.starts_with("strength=") => m.extra.variant2 = x[9..].parse().unwrap(),

@@ -512,6 +512,9 @@ def scenarios():
     # isn't called either.
     add('wolf_owner_hurt', 120, ['player 5.5 -60 0.5', 'mob minecraft:wolf 0.5 -60 0.5 0 185 persistent owned',
                                  'mob minecraft:wolf 0.5 -60 3.5 0 186 persistent owned', 'hurt 20 0'])
+    # SitWhenOrderedToGoal.canUse (#32045): a pet whose owner is not on the server sits without an order.
+    for i, species in enumerate(['wolf', 'cat', 'parrot']):
+        add(f'{species}_owner_away', 60, [f'mob minecraft:{species} 0.5 -60 0.5 0 {386 + i} persistent ownergone'])
     # A wet wolf (#2885): Wolf.aiStep starts the shake of a wet wolf standing still on the ground,
     # Wolf.tick plays its sound (two draws) the same tick and cancels it again in water or rain.
     add('wolf_shake', 200, ['fill 0 -61 0 0 -61 0 minecraft:water', 'mob minecraft:wolf 0.5 -61 0.5 0 183 persistent'])

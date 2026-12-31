@@ -330,7 +330,8 @@ impl Game<'_> {
             .hub
             .guests
             .iter()
-            .filter(|g| host.hub.here(g) && g.loaded && !g.dead && !g.is_fake())
+            // `ServerPlayer.showEndCredits` takes the player out of the level.
+            .filter(|g| host.hub.here(g) && g.loaded && !g.dead && !g.won_game && !g.is_fake())
             .map(|g| {
                 let moved = [0, 1, 2].map(|k| g.position[k] - g.previous_position[k]);
                 let hidden = host.hub.hidden.contains_key(&g.uuid);

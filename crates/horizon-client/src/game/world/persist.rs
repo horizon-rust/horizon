@@ -3606,7 +3606,9 @@ impl horizon_client::mobs::WhoLookup for Game<'_> {
         let hub = &host.hub;
         let uuid = horizon_client::lan::playerdata::ints_uuid(uuid);
         hub.guests
-            .find_by_uuid(uuid, |g| hub.here(g) && !g.dead && !g.is_fake())
+            .find_by_uuid(uuid, |g| {
+                hub.here(g) && !g.dead && !g.won_game && !g.is_fake()
+            })
             .is_some()
             || hub.far_player(uuid).is_some_and(|far| {
                 // No place yet: between two hubs, so still taken as here.
