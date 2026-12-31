@@ -1,7 +1,5 @@
-//! `VillagerGoalPackages`: activity behaviour package assembly and mod behaviour attachment.
-use super::*;
-
-pub(super) fn timed(min: i32, max: i32) -> Timed {
+// Included in villager_brain.rs: VillagerGoalPackages activity assembly and mod behaviour attachment.
+fn timed(min: i32, max: i32) -> Timed {
     Timed::new(min, max)
 }
 fn run_one(seed: i64, kids: Vec<(B, i32)>) -> B {
@@ -75,7 +73,7 @@ fn gift() -> B {
         started: 0,
     }
 }
-pub(super) fn show_trades() -> B {
+fn show_trades() -> B {
     B::ShowTrades {
         t: timed(400, 1600),
         look_time: 0,
@@ -136,7 +134,7 @@ fn validate(filter: PoiFilter, which: PoiMem) -> B {
 }
 /// `VillagerGoalPackages`: the behaviours of every activity, in iteration
 /// order. `speedModifier` is 0.5 throughout.
-pub(super) fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
+fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
     let mut v: Vec<Entry> = Vec::new();
     let mut add = |prio: i32, act: Act, b: B| v.push(Entry { prio, act, b });
     if baby {
@@ -481,13 +479,13 @@ pub(super) fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
 /// The parts' behaviors for this villager's brain (arismoko/horizon#824): each joins the
 /// list with its activity and priority, refused where the villager brain has
 /// no such activity.
-pub(super) fn attach_behaviors(mob_id: &str, list: &mut Vec<Entry>) {
-    super::super::mod_behaviors::attach_with(mob_id, |r| {
+fn attach_behaviors(mob_id: &str, list: &mut Vec<Entry>) {
+    super::mod_behaviors::attach_with(mob_id, |r| {
         let act = act_of(r.activity)?;
         list.push(Entry {
             prio: r.priority,
             act,
-            b: B::Mod(super::super::mod_behaviors::ModBehavior::new(r)),
+            b: B::Mod(super::mod_behaviors::ModBehavior::new(r)),
         });
         Ok(())
     });

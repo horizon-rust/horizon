@@ -42,13 +42,13 @@ mod variants;
 #[cfg(test)]
 use attributes::effect_modifiers;
 pub use attributes::{
-    Attr, AttrBounds, Attributes, Modifier, Op, add_effect_modifiers, add_modifier,
-    add_transient_modifier, base_value, base_value_with, clear_base, command_attr, default_value,
-    effect_speed_factor, equipment_modifiers, has_effect_modifier, has_modifier,
-    has_transient_modifier, health_boost_changed, loaded_max_health, made_at_load, made_base,
-    mark_max_absorption_dirty, max_health, mob_spawn, modifier_amount, refresh_dirty_absorption,
-    refresh_dirty_attributes, remove_effect_modifiers, remove_modifier, set_base,
-    takes_effect_modifier, transient, value, value_with, value_with_gear, zombie_attributes,
+    add_effect_modifiers, add_modifier, add_transient_modifier, base_value, base_value_with,
+    clear_base, command_attr, default_value, effect_speed_factor, equipment_modifiers,
+    has_effect_modifier, has_modifier, has_transient_modifier, health_boost_changed,
+    loaded_max_health, made_at_load, made_base, mark_max_absorption_dirty, max_health, mob_spawn,
+    modifier_amount, refresh_dirty_absorption, refresh_dirty_attributes, remove_effect_modifiers,
+    remove_modifier, set_base, takes_effect_modifier, transient, value, value_with,
+    value_with_gear, zombie_attributes,
 };
 use attributes::{age_attack_damage, operation, refresh};
 use equipment::SADDLE;
@@ -528,5 +528,160 @@ pub struct Ctx<'a, L: FinalizeLevel + ?Sized, R: RandomSource> {
 #[cfg(test)]
 #[path = "finalize_load_tests.rs"]
 mod load_tests;
+/// The attributes finalizeSpawn changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attr {
+    MaxHealth,
+    MovementSpeed,
+    FollowRange,
+    AttackDamage,
+    KnockbackResistance,
+    SpawnReinforcements,
+    JumpStrength,
+    Armor,
+    BurningTime,
+    /// `Attributes.FLYING_SPEED`: what `FlyingMoveControl` flies at.
+    FlyingSpeed,
+}
+impl Attr {
+    pub const ALL: [Self; 10] = [
+        Self::MaxHealth,
+        Self::MovementSpeed,
+        Self::FollowRange,
+        Self::AttackDamage,
+        Self::KnockbackResistance,
+        Self::SpawnReinforcements,
+        Self::JumpStrength,
+        Self::Armor,
+        Self::BurningTime,
+        Self::FlyingSpeed,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::MaxHealth => "max_health",
+            Self::MovementSpeed => "movement_speed",
+            Self::FollowRange => "follow_range",
+            Self::AttackDamage => "attack_damage",
+            Self::KnockbackResistance => "knockback_resistance",
+            Self::SpawnReinforcements => "spawn_reinforcements",
+            Self::JumpStrength => "jump_strength",
+            Self::Armor => "armor",
+            Self::BurningTime => "burning_time",
+            Self::FlyingSpeed => "flying_speed",
+        }
+    }
+    /// The attribute's registry id (`minecraft:` and its name), without
+    /// building it: mob ticks and entity tracking ask for every mob.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::MaxHealth => "minecraft:max_health",
+            Self::MovementSpeed => "minecraft:movement_speed",
+            Self::FollowRange => "minecraft:follow_range",
+            Self::AttackDamage => "minecraft:attack_damage",
+            Self::KnockbackResistance => "minecraft:knockback_resistance",
+            Self::SpawnReinforcements => "minecraft:spawn_reinforcements",
+            Self::JumpStrength => "minecraft:jump_strength",
+            Self::Armor => "minecraft:armor",
+            Self::BurningTime => "minecraft:burning_time",
+            Self::FlyingSpeed => "minecraft:flying_speed",
+        }
+    }
+}
+/// The definition of each [`Attr`] and of `max_absorption`
+/// (`RangedAttribute`'s default and bounds), read once from the attribute
+/// catalog when the mob types load: what a mob's own attribute record
+/// sanitizes its values with, as `AttributeInstance` does. A type built
+/// without a catalog (a test fixture, the player's render type) has none,
+/// and its values are not clamped.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AttrBounds {
+    attrs: [Option<horizon_world::attributes::Definition>; Attr::ALL.len()],
+    /// `Attributes.MAX_ABSORPTION`'s, for a mob with no attribute map yet.
+    max_absorption: Option<horizon_world::attributes::Definition>,
+}
+impl AttrBounds {
+    /// Each attribute's definition in `catalog`.
+    pub fn of(catalog: &horizon_world::attributes::entity::Catalog) -> Self {
+        Self {
+            attrs: Attr::ALL.map(|a| catalog.definition(a.id())),
+            max_absorption: catalog.definition("minecraft:max_absorption"),
+        }
+    }
+    /// `RangedAttribute.sanitizeValue` of `a`: NaN to the minimum, then into
+    /// the bounds.
+    pub fn sanitize(&self, a: Attr, value: f64) -> f64 {
+        sanitize(self.attrs[a as usize], value)
+    }
+    /// The saved base `base` of the attribute `id` as a load takes it
+    /// ([`crate::living_attributes::loaded_base`]): clamped into an [`Attr`]'s
+    /// bounds when a mod that widened them is gone.
+    pub fn loaded_base(&self, id: &str, base: f64) -> f64 {
+        Attr::ALL
+            .into_iter()
+            .find(|a| a.id() == id)
+            .and_then(|a| self.attrs[a as usize])
+            .map_or(base, |definition| {
+                crate::living_attributes::loaded_base(id, definition, base)
+            })
+    }
+    /// `RangedAttribute.sanitizeValue` of `max_absorption`.
+    pub fn sanitize_max_absorption(&self, value: f64) -> f64 {
+        sanitize(self.max_absorption, value)
+    }
+}
+fn sanitize(definition: Option<horizon_world::attributes::Definition>, value: f64) -> f64 {
+    definition.map_or(value, |definition| definition.sanitize(value))
+}
+/// `AttributeModifier.Operation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    AddValue,
+    AddMultipliedBase,
+    AddMultipliedTotal,
+}
+/// A permanent attribute modifier (`AttributeModifier`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Modifier {
+    pub attr: Attr,
+    pub id: std::borrow::Cow<'static, str>,
+    pub amount: f64,
+    pub op: Op,
+}
+/// Attribute base values that differ from the type's and the permanent
+/// modifiers finalizeSpawn added, in the order vanilla adds them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attributes {
+    pub bases: Vec<(Attr, f64)>,
+    pub modifiers: Vec<Modifier>,
+    /// The instances an effect's modifiers made (`AttributeMap.getInstance`):
+    /// saved with their base after the effect ends.
+    pub made: Vec<Attr>,
+    /// The transient modifiers mods added: in the value and synced, never
+    /// saved.
+    pub transient: Vec<Modifier>,
+    /// Operation entries left by a live `AttributeInstance.apply`. They affect
+    /// the value, but neither lookup by id nor the next save includes them.
+    pub previous_operations: Option<Box<[Modifier]>>,
+    /// `NAME_TAG_DISTANCE` from a server attribute update: the client reads
+    /// it for nameplates and a save never writes it.
+    pub name_tag_distance: Option<f64>,
+    /// `BELOW_NAME_DISTANCE` from a server attribute update.
+    pub below_name_distance: Option<f64>,
+    /// Synced `GRAVITY` for client-side travel of a mount. Never saved.
+    pub remote_gravity: Option<f64>,
+    /// The transient minecraft:baby speed modifier was taken away
+    /// (`/attribute ... modifier remove`) until the next setBaby. Not
+    /// saved: a load runs setBaby again.
+    pub baby_speed_removed: bool,
+    /// The maximum health changed since the mob's last tick
+    /// (`AttributeMap.getAttributesToUpdate`). Not saved.
+    pub max_health_dirty: bool,
+    /// The maximum absorption changed since the mob's last tick
+    /// (`AttributeMap.getAttributesToUpdate`): a `/attribute` or mod write
+    /// to `max_absorption`, which lives in the mob's armor map, not here.
+    /// Not saved.
+    pub max_absorption_dirty: bool,
+}
+
 #[cfg(test)]
 mod tests;

@@ -1,8 +1,5 @@
-//! Villager brain sensors (`NearestLivingEntities`, `PlayerSensor`, `NearestBed`,
-//! `HurtBySensor`, `VillagerBabiesSensor`, `GolemSensor`).
-use super::*;
-
-pub(super) fn tick_sensors(
+// Included in villager_brain.rs: brain sensors (living, players, bed, hurt, babies, golem).
+fn tick_sensors(
     m: &mut Mob,
     w: &MobWorld,
     lr: &mut LevelRandom,
@@ -40,10 +37,10 @@ pub(super) fn tick_sensors(
         }
     }
 }
-pub(super) const FOLLOW_RANGE: f64 = 16.0;
+const FOLLOW_RANGE: f64 = 16.0;
 /// `NearestLivingEntitySensor`: everything alive within the follow range,
 /// nearest first.
-pub(super) fn sense_living(m: &mut Mob, w: &MobWorld) {
+fn sense_living(m: &mut Mob, w: &MobWorld) {
     // Refill the two memories' own lists (the visible cache starts empty,
     // as a fresh `NearestVisibleLivingEntities`): same contents and order
     // as building both from the scan, without allocating or cloning.
@@ -55,7 +52,7 @@ pub(super) fn sense_living(m: &mut Mob, w: &MobWorld) {
         )
     };
     visible.cache.clear();
-    super::super::brain::living_near_into(m, w, &mut visible.list);
+    super::brain::living_near_into(m, w, &mut visible.list);
     mobs_buf.clear();
     mobs_buf.extend_from_slice(&visible.list);
     let mm = mem(m);
@@ -63,7 +60,7 @@ pub(super) fn sense_living(m: &mut Mob, w: &MobWorld) {
     mm.visible_mobs.set(visible);
 }
 /// The visible-entities memory's line-of-sight test, cached per memory.
-pub(super) fn visible_test(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
+fn visible_test(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     if let Some(v) = mem_ref(m).and_then(|mm| mm.visible_mobs.get()) {
         if let Some(&(_, r)) = v.cache.iter().find(|(k, _)| *k == who) {
             return r;
@@ -81,11 +78,7 @@ pub(super) fn visible_test(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
 /// (copying each `Who` out) instead of cloning it, so the mutable
 /// visibility cache can be filled as it goes; the order and the first
 /// match are the same.
-pub(super) fn find_closest(
-    m: &mut Mob,
-    w: &MobWorld,
-    filter: impl Fn(&Mob, Who) -> bool,
-) -> Option<Who> {
+fn find_closest(m: &mut Mob, w: &MobWorld, filter: impl Fn(&Mob, Who) -> bool) -> Option<Who> {
     let n = mem_ref(m)?.visible_mobs.get()?.list.len();
     for i in 0..n {
         let who = mem_ref(m)?.visible_mobs.get()?.list[i];
@@ -96,7 +89,7 @@ pub(super) fn find_closest(
     None
 }
 /// `NearestVisibleLivingEntities.contains(entity)`.
-pub(super) fn visible_contains(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
+fn visible_contains(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     let Some(list) = mem_ref(m)
         .and_then(|mm| mm.visible_mobs.get())
         .map(|v| v.list.contains(&who))
@@ -106,7 +99,7 @@ pub(super) fn visible_contains(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     list && visible_test(m, w, who)
 }
 /// `PlayerSensor`, over every player of the level (`MobWorld::sense_players`).
-pub(super) fn sense_players(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
+fn sense_players(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let range = m.attrs.follow_range;
     let found = w.sense_players(
         m,
@@ -128,7 +121,7 @@ pub(super) fn sense_players(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent
 }
 /// `NearestBedSensor`: babies remember the nearest reachable bed, trying
 /// at most four beds a scan and skipping the ones tried lately.
-pub(super) fn sense_bed(m: &mut Mob, w: &MobWorld, lr: &mut LevelRandom) {
+fn sense_bed(m: &mut Mob, w: &MobWorld, lr: &mut LevelRandom) {
     if !m.is_baby() {
         return;
     }
@@ -165,7 +158,7 @@ pub(super) fn sense_bed(m: &mut Mob, w: &MobWorld, lr: &mut LevelRandom) {
     brain_mut(m).bed_cache = cache;
 }
 /// `HurtBySensor`: the last damage (forgotten 40 ticks after) and who did it.
-pub(super) fn sense_hurt(m: &mut Mob, w: &MobWorld) {
+fn sense_hurt(m: &mut Mob, w: &MobWorld) {
     // LivingEntity.getLastDamageSource: forgotten 40 ticks after the hit.
     let age = i64::from(m.age);
     let last = m
@@ -189,7 +182,7 @@ pub(super) fn sense_hurt(m: &mut Mob, w: &MobWorld) {
     }
 }
 
-pub(super) fn sense_babies(m: &mut Mob, w: &MobWorld) {
+fn sense_babies(m: &mut Mob, w: &MobWorld) {
     let n = mem_ref(m)
         .and_then(|mm| mm.visible_mobs.get())
         .map_or(0, |v| v.list.len());
@@ -213,7 +206,7 @@ pub(super) fn sense_babies(m: &mut Mob, w: &MobWorld) {
 }
 
 /// `GolemSensor`.
-pub(super) fn sense_golem(m: &mut Mob, w: &MobWorld) {
+fn sense_golem(m: &mut Mob, w: &MobWorld) {
     let golem = mem_ref(m)
         .and_then(|mm| mm.mobs.get())
         .is_some_and(|list| {
@@ -264,5 +257,5 @@ pub fn golem_detected(m: &mut Mob, now: i64) {
     b.mem.golem_detected_recently.set_ttl(true, 599);
     b.golem_detected_at = Some(now);
     // What `sync` derives from the memory.
-    super::super::villager::ext_mut(m).golem_until = now + 599 + 1;
+    super::villager::ext_mut(m).golem_until = now + 599 + 1;
 }

@@ -1,31 +1,29 @@
-//! Shared behaviour helpers: pathing, trading conditions, breeding, door interaction, and sounds.
-use super::*;
-
-pub(super) fn ceil_multiple(now: i64, period: i64) -> i64 {
+// Included in villager_brain.rs: shared behaviour helpers (pathing, trading, breeding, doors, sounds).
+fn ceil_multiple(now: i64, period: i64) -> i64 {
     let rem = now.rem_euclid(period);
     if rem == 0 { now } else { now + (period - rem) }
 }
-pub(super) fn next_multiple(now: i64, period: i64) -> i64 {
+fn next_multiple(now: i64, period: i64) -> i64 {
     now + (period - now.rem_euclid(period))
 }
-pub(super) fn crossed_period(t: i64, delta: i64, period: i64) -> bool {
+fn crossed_period(t: i64, delta: i64, period: i64) -> bool {
     t.div_euclid(period) != t.saturating_sub(delta).div_euclid(period)
 }
-pub(super) fn manhattan_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
-    super::super::brain::dist_sqr(a, b)
+fn manhattan_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
+    super::brain::dist_sqr(a, b)
 }
-pub(super) fn same_path(a: Option<&Path>, b: Option<&Path>) -> bool {
-    super::super::brain::same_path(a, b)
+fn same_path(a: Option<&Path>, b: Option<&Path>) -> bool {
+    super::brain::same_path(a, b)
 }
 /// `Swim`: deeper than the jump threshold, or in lava.
-pub(super) fn swim_condition(m: &Mob) -> bool {
+fn swim_condition(m: &Mob) -> bool {
     m.floats()
 }
-pub(super) fn panic_condition(m: &Mob) -> bool {
+fn panic_condition(m: &Mob) -> bool {
     mem_ref(m).is_some_and(|mm| mm.hurt_by.present() || mm.nearest_hostile.present())
 }
 /// `PositionTracker.isVisibleBy`.
-pub(super) fn tracker_visible(m: &mut Mob, w: &MobWorld, t: Tracker) -> bool {
+fn tracker_visible(m: &mut Mob, w: &MobWorld, t: Tracker) -> bool {
     match t {
         Tracker::Entity(who, _) => {
             w.target_info(who).is_some_and(|i| i.alive) && visible_contains(m, w, who)
@@ -34,7 +32,7 @@ pub(super) fn tracker_visible(m: &mut Mob, w: &MobWorld, t: Tracker) -> bool {
     }
 }
 /// `MoveToTargetSink.reachedTarget`.
-pub(in crate::mobs) fn reached(m: &Mob, w: &MobWorld, walk: &WalkTarget) -> bool {
+pub(super) fn reached(m: &Mob, w: &MobWorld, walk: &WalkTarget) -> bool {
     walk.target
         .block(w)
         .is_some_and(|p| manhattan(p, block_of(m.position)) <= walk.close)
@@ -42,7 +40,7 @@ pub(in crate::mobs) fn reached(m: &Mob, w: &MobWorld, walk: &WalkTarget) -> bool
 /// `MoveToTargetSink.tryComputePath`, for the brains on these memories
 /// (villager, monster, warden): `cant_reach` is the brain's
 /// `CANT_REACH_WALK_TARGET_SINCE`.
-pub(in crate::mobs) fn compute_path(
+pub(super) fn compute_path(
     m: &mut Mob,
     w: &MobWorld,
     now: i64,
@@ -89,7 +87,7 @@ pub(in crate::mobs) fn compute_path(
     false
 }
 /// `LookAndFollowTradingPlayerSink.checkExtraStartConditions`.
-pub(super) fn follow_trading_condition(m: &Mob, w: &MobWorld) -> bool {
+fn follow_trading_condition(m: &Mob, w: &MobWorld) -> bool {
     m.extra.flag2
         && m.alive()
         && !m.fluids.in_water
@@ -97,7 +95,7 @@ pub(super) fn follow_trading_condition(m: &Mob, w: &MobWorld) -> bool {
         && w.selected_player()
             .is_some_and(|p| m.distance_sqr(p.position) <= 16.0)
 }
-pub(super) fn follow_trading_player(m: &mut Mob) {
+fn follow_trading_player(m: &mut Mob) {
     let mm = mem(m);
     mm.walk_target.set(WalkTarget {
         target: Tracker::Entity(Who::Player, false),
@@ -107,12 +105,12 @@ pub(super) fn follow_trading_player(m: &mut Mob) {
     mm.look_target.set(Tracker::Entity(Who::Player, true));
 }
 /// `GiveGiftToHero.isHeroVisible`.
-pub(super) fn hero_visible(m: &Mob, w: &MobWorld) -> bool {
+fn hero_visible(m: &Mob, w: &MobWorld) -> bool {
     mem_ref(m).is_some_and(|mm| mm.nearest_visible_player.get() == Some(&Who::Player))
         && w.selected_player().is_some_and(|p| p.hero)
 }
 /// `ShowTradesToPlayer.checkExtraStartConditions`.
-pub(super) fn show_trades_condition(m: &Mob, w: &MobWorld) -> bool {
+fn show_trades_condition(m: &Mob, w: &MobWorld) -> bool {
     let Some(target) = mem_ref(m).and_then(|mm| mm.interaction_target.value()) else {
         return false;
     };
@@ -123,7 +121,7 @@ pub(super) fn show_trades_condition(m: &Mob, w: &MobWorld) -> bool {
             .is_some_and(|t| t.alive && m.distance_sqr(t.position) <= 17.0)
 }
 /// `BehaviorUtils.targetIsValid` for a villager.
-pub(super) fn villager_target_valid(m: &mut Mob, w: &MobWorld, which: Mem) -> bool {
+fn villager_target_valid(m: &mut Mob, w: &MobWorld, which: Mem) -> bool {
     let target = mem_ref(m).and_then(|mm| match which {
         Mem::InteractionTarget => mm.interaction_target.value(),
         Mem::BreedTarget => mm.breed_target.value(),
@@ -137,12 +135,12 @@ pub(super) fn villager_target_valid(m: &mut Mob, w: &MobWorld, which: Mem) -> bo
         && visible_contains(m, w, Who::Mob(id))
 }
 /// `Villager.playWorkSound`.
-pub(super) fn play_work_sound(m: &mut Mob, cx: &mut Bx) {
+fn play_work_sound(m: &mut Mob, cx: &mut Bx) {
     let Some(index) = cx.w.professions.state_index(&m.extra.profession) else {
         return;
     };
     if index < 15 {
-        if let Some(sound) = super::super::villager::work_sound(index as u8) {
+        if let Some(sound) = super::villager::work_sound(index as u8) {
             m.voice(sound, cx.events);
         }
     } else if let Some(sound) = cx.w.professions.entry(index).and_then(|p| p.sound.clone()) {
@@ -151,7 +149,7 @@ pub(super) fn play_work_sound(m: &mut Mob, cx: &mut Bx) {
             cx.events.push(MobEvent::ProfessionWorkSound(
                 sound,
                 [m.position.x, m.position.y, m.position.z],
-                super::super::ai::sound_volume(m),
+                super::ai::sound_volume(m),
                 pitch,
             ));
         }
@@ -159,18 +157,18 @@ pub(super) fn play_work_sound(m: &mut Mob, cx: &mut Bx) {
 }
 
 /// `VillagerMakeLove.isBreedingPossible`.
-pub(super) fn breeding_possible(m: &mut Mob, w: &MobWorld) -> bool {
+fn breeding_possible(m: &mut Mob, w: &MobWorld) -> bool {
     let Some(Who::Mob(id)) = mem_ref(m).and_then(|mm| mm.breed_target.value()) else {
         return false;
     };
     villager_target_valid(m, w, Mem::BreedTarget)
-        && super::super::villager::can_breed_in(m, w)
+        && super::villager::can_breed_in(m, w)
         && w.seen(id).is_some_and(|s| s.in_love)
 }
 /// `VillagerMakeLove.takeVacantBed`: `PoiManager.take(HOME, ..., 48)` over a
 /// sphere of 48 blocks, the nearest bed head no villager has claimed that the
 /// villager can walk to (`canReach`: a path that gets there).
-pub(super) fn take_bed_for_child(m: &mut Mob, w: &MobWorld) -> Option<[i32; 3]> {
+fn take_bed_for_child(m: &mut Mob, w: &MobWorld) -> Option<[i32; 3]> {
     let claimed: Vec<[i32; 3]> = w
         .others
         .iter()
@@ -196,7 +194,7 @@ pub(super) fn take_bed_for_child(m: &mut Mob, w: &MobWorld) -> Option<[i32; 3]> 
 }
 /// `BehaviorUtils.lockGazeAndWalkToEachOther`: this villager's half, and
 /// the other villager's through a `LockGaze` event.
-pub(super) fn lock_gaze(m: &mut Mob, target: Who, cx: &mut Bx) {
+fn lock_gaze(m: &mut Mob, target: Who, cx: &mut Bx) {
     lock_gaze_half(m, target);
     if let Who::Mob(other) = target {
         cx.events.push(MobEvent::LockGaze {
@@ -208,7 +206,7 @@ pub(super) fn lock_gaze(m: &mut Mob, target: Who, cx: &mut Bx) {
 /// One villager's half of `lockGazeAndWalkToEachOther`: look at the other
 /// and walk to it.
 pub fn lock_gaze_half(m: &mut Mob, target: Who) {
-    if super::super::villager::ext(m).is_none_or(|e| e.brain.is_none()) {
+    if super::villager::ext(m).is_none_or(|e| e.brain.is_none()) {
         return;
     }
     let mm = mem(m);
@@ -220,7 +218,7 @@ pub fn lock_gaze_half(m: &mut Mob, target: Who) {
     });
 }
 /// `SetWalkTargetFromBlockMemory`.
-pub(super) fn walk_to_block_memory(
+fn walk_to_block_memory(
     m: &mut Mob,
     cx: &mut Bx,
     which: PoiMem,
@@ -283,7 +281,7 @@ pub(super) fn walk_to_block_memory(
     true
 }
 /// `InteractWithDoor`: open the doors on the path, close the ones passed.
-pub(super) fn interact_with_doors(m: &mut Mob, cx: &mut Bx, from: PathNode, to: PathNode) {
+fn interact_with_doors(m: &mut Mob, cx: &mut Bx, from: PathNode, to: PathNode) {
     let (from, to) = ([from.x, from.y, from.z], [to.x, to.y, to.z]);
     // The door being left is remembered even when it is open already; the
     // one ahead only when this villager opens it.
@@ -302,10 +300,10 @@ pub(super) fn interact_with_doors(m: &mut Mob, cx: &mut Bx, from: PathNode, to: 
 }
 /// Whether the block at `p` is a door mobs open (`MOB_INTERACTABLE_DOORS`), and
 /// then whether it is open.
-pub(super) fn door_open(w: &MobWorld, p: [i32; 3]) -> Option<bool> {
-    super::super::brain::door_open(w, p)
+fn door_open(w: &MobWorld, p: [i32; 3]) -> Option<bool> {
+    super::brain::door_open(w, p)
 }
-pub(super) fn remember_door(m: &mut Mob, p: [i32; 3]) {
+fn remember_door(m: &mut Mob, p: [i32; 3]) {
     let doors = &mut mem(m).doors_to_close;
     match doors.get_mut() {
         Some(list) if list.contains(&p) => {}
@@ -317,7 +315,7 @@ pub(super) fn remember_door(m: &mut Mob, p: [i32; 3]) {
 /// doors other than the two of the step being taken are forgotten, and closed
 /// when still open, near (3 blocks) and no other villager within 2 blocks of
 /// one is passing through it.
-pub(super) fn close_doors(m: &mut Mob, cx: &mut Bx, from: Option<[i32; 3]>, to: Option<[i32; 3]>) {
+fn close_doors(m: &mut Mob, cx: &mut Bx, from: Option<[i32; 3]>, to: Option<[i32; 3]>) {
     let Some(doors) = mem(m).doors_to_close.get().cloned() else {
         return;
     };
@@ -356,7 +354,7 @@ pub(super) fn close_doors(m: &mut Mob, cx: &mut Bx, from: Option<[i32; 3]>, to: 
 /// not the mob's).
 /// Entity event 14 (`AcquirePoi`, `AssignProfessionFromJobSite`):
 /// `AbstractVillager.addParticlesAroundSelf(HAPPY_VILLAGER)` on the client.
-pub(super) fn happy_particles(m: &Mob, cx: &mut Bx) {
+fn happy_particles(m: &Mob, cx: &mut Bx) {
     cx.events.push(MobEvent::AroundSelf {
         mob: m.id,
         event: 14,

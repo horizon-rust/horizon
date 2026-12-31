@@ -1,15 +1,13 @@
-//! Villager brain behaviour state machine (`Gate`, `B`, `Retry`, and lifecycle transitions).
-use super::*;
-
+// Included in villager_brain.rs: behaviour state machine (Gate, B, Retry, lifecycle transitions).
 /// A memory a gate or behaviour conditions on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mem {
+enum Mem {
     VisibleBabies,
     InteractionTarget,
     BreedTarget,
     Home,
 }
-pub(super) fn mem_present(m: &Mob, which: Mem) -> bool {
+fn mem_present(m: &Mob, which: Mem) -> bool {
     let Some(mm) = mem_ref(m) else { return false };
     match which {
         Mem::VisibleBabies => mm.visible_villager_babies.present(),
@@ -18,7 +16,7 @@ pub(super) fn mem_present(m: &Mob, which: Mem) -> bool {
         Mem::Home => mm.home.present(),
     }
 }
-pub(super) fn mem_erase(m: &mut Mob, which: Mem) {
+fn mem_erase(m: &mut Mob, which: Mem) {
     let mm = mem(m);
     match which {
         Mem::VisibleBabies => mm.visible_villager_babies.clear(),
@@ -28,7 +26,7 @@ pub(super) fn mem_erase(m: &mut Mob, which: Mem) {
     }
 }
 
-pub(super) fn shuffle_kids(random: &mut LegacyRandom, kids: &mut [(B, i32, f64)]) {
+fn shuffle_kids(random: &mut LegacyRandom, kids: &mut [(B, i32, f64)]) {
     // ShufflingList.shuffle: a fresh weight for each entry in the
     // current order, then a stable sort.
     for k in kids.iter_mut() {
@@ -40,18 +38,18 @@ pub(super) fn shuffle_kids(random: &mut LegacyRandom, kids: &mut [(B, i32, f64)]
 
 /// `GateBehavior`: `RunOne` (shuffled, run one) and the ordered gates.
 #[derive(Clone, Debug)]
-pub(super) struct Gate {
-    pub(super) running: bool,
+struct Gate {
+    running: bool,
     /// Entry condition: this memory must be absent.
-    pub(super) absent: Option<Mem>,
+    absent: Option<Mem>,
     /// Erased when the gate stops.
-    pub(super) erase: Option<Mem>,
-    pub(super) shuffled: bool,
-    pub(super) random: LegacyRandom,
-    pub(super) kids: Vec<(B, i32, f64)>,
+    erase: Option<Mem>,
+    shuffled: bool,
+    random: LegacyRandom,
+    kids: Vec<(B, i32, f64)>,
 }
 impl Gate {
-    pub(super) fn run_one(seed: i64, kids: Vec<(B, i32)>) -> Self {
+    fn run_one(seed: i64, kids: Vec<(B, i32)>) -> Self {
         Self {
             running: false,
             absent: None,
@@ -61,7 +59,7 @@ impl Gate {
             kids: kids.into_iter().map(|(b, w)| (b, w, 0.0)).collect(),
         }
     }
-    pub(super) fn ordered(seed: i64, erase: Mem, kid: B) -> Self {
+    fn ordered(seed: i64, erase: Mem, kid: B) -> Self {
         Self {
             running: false,
             absent: None,
@@ -71,7 +69,7 @@ impl Gate {
             kids: vec![(kid, 1, 0.0)],
         }
     }
-    pub(super) fn try_start(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
+    fn try_start(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
         if self.absent.is_some_and(|a| mem_present(m, a)) {
             return false;
         }
@@ -86,7 +84,7 @@ impl Gate {
         }
         true
     }
-    pub(super) fn tick_or_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
+    fn tick_or_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
         for k in &mut self.kids {
             if k.0.running() {
                 k.0.tick_or_stop(m, cx);
@@ -96,7 +94,7 @@ impl Gate {
             self.do_stop(m, cx);
         }
     }
-    pub(super) fn do_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
+    fn do_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
         self.running = false;
         for k in &mut self.kids {
             if k.0.running() {
@@ -111,14 +109,14 @@ impl Gate {
 
 /// `SetEntityLookTarget`'s predicates.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum LookAt {
+enum LookAt {
     Species(Species),
     Player,
     Category(&'static str),
 }
 /// `InteractWith`'s targets.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Interact {
+enum Interact {
     Villager,
     BreedVillager,
     Cat,
@@ -126,7 +124,7 @@ pub(super) enum Interact {
 /// The fixed behaviours whose only state is their running flag (OneShots
 /// stop in the same tick).
 #[derive(Clone, Debug)]
-pub(super) enum B {
+enum B {
     Swim(Timed),
     InteractWithDoor {
         running: bool,
@@ -215,7 +213,7 @@ pub(super) enum B {
     },
     UpdateActivity(bool),
     /// A mod's behavior (arismoko/horizon#824), wrapped by `mod_behaviors`.
-    Mod(super::super::mod_behaviors::ModBehavior),
+    Mod(super::mod_behaviors::ModBehavior),
     WorkAtPoi {
         t: Timed,
         last_check: i64,
@@ -310,18 +308,18 @@ pub(super) enum B {
 }
 /// `AcquirePoi.JitteredLinearRetry`.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Retry {
-    pub(super) previous: i64,
-    pub(super) next: i64,
-    pub(super) delay: i32,
+struct Retry {
+    previous: i64,
+    next: i64,
+    delay: i32,
 }
 impl Retry {
-    pub(super) fn new(cx: &mut Bx, now: i64) -> Self {
+    fn new(cx: &mut Bx, now: i64) -> Self {
         let mut r = Self::default();
         r.mark(cx, now);
         r
     }
-    pub(super) fn mark(&mut self, cx: &mut Bx, now: i64) {
+    fn mark(&mut self, cx: &mut Bx, now: i64) {
         self.previous = now;
         let suggested = self.delay + cx.level.random().next_int_bound(40).unwrap_or(0) + 40;
         self.delay = suggested.min(400);
@@ -329,7 +327,7 @@ impl Retry {
     }
 }
 
-pub(super) fn one(f: impl FnOnce() -> bool, running: &mut bool) -> bool {
+fn one(f: impl FnOnce() -> bool, running: &mut bool) -> bool {
     let r = f();
     if r {
         *running = true;
@@ -338,7 +336,7 @@ pub(super) fn one(f: impl FnOnce() -> bool, running: &mut bool) -> bool {
 }
 
 impl B {
-    pub(super) fn running(&self) -> bool {
+    fn running(&self) -> bool {
         match self {
             B::Swim(t)
             | B::LookAtTargetSink(t)
@@ -442,13 +440,13 @@ impl B {
     }
 
     /// A trigger gate or raid sequence tries a child and immediately stops a OneShot.
-    pub(super) fn trigger(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
+    fn trigger(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
         let fired = self.try_start(m, cx);
         self.one_shot_stop();
         fired
     }
 
-    pub(super) fn try_start(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
+    fn try_start(&mut self, m: &mut Mob, cx: &mut Bx) -> bool {
         let now = cx.now;
         match self {
             B::Gate(g) => g.try_start(m, cx),
@@ -673,7 +671,7 @@ impl B {
         }
     }
 
-    pub(super) fn tick_or_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
+    fn tick_or_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
         if self.one_shot_stop() {
             return;
         }
@@ -824,7 +822,7 @@ impl B {
                 if close {
                     if now - *started > 20 {
                         cx.events.push(MobEvent::ThrowGift {
-                            table: super::super::villager::gift_table(m, cx.w.mob_maps),
+                            table: super::villager::gift_table(m, cx.w.mob_maps),
                             from: [m.position.x, m.eye_y() - 0.3, m.position.z],
                             to: [p.position.x, p.position.y, p.position.z],
                         });
@@ -885,9 +883,9 @@ impl B {
                         if let Some(first) = items.first() {
                             *look_time = 900;
                             m.extra.set_main_hand_stack(Some(first.clone()));
-                            super::super::finalize::set_drop_chance(
+                            super::finalize::set_drop_chance(
                                 m,
-                                super::super::equip::Slot::MainHand.index(),
+                                super::equip::Slot::MainHand.index(),
                                 0.0,
                             );
                         }
@@ -904,9 +902,9 @@ impl B {
                                 *index = 0;
                             }
                             m.extra.set_main_hand_stack(Some(items[*index].clone()));
-                            super::super::finalize::set_drop_chance(
+                            super::finalize::set_drop_chance(
                                 m,
-                                super::super::equip::Slot::MainHand.index(),
+                                super::equip::Slot::MainHand.index(),
                                 0.0,
                             );
                         }
@@ -914,9 +912,9 @@ impl B {
                 } else {
                     // clearHeldItem; no offer matches: look for a while only.
                     m.extra.set_main_hand(None);
-                    super::super::finalize::set_drop_chance(
+                    super::finalize::set_drop_chance(
                         m,
-                        super::super::equip::Slot::MainHand.index(),
+                        super::equip::Slot::MainHand.index(),
                         0.085,
                     );
                     *look_time = (*look_time).min(40);
@@ -955,7 +953,7 @@ impl B {
                     if now >= *birth {
                         // The parent's half happens in its own tick: it eats,
                         // takes a bed for the child, picks its type and rests.
-                        super::super::villager::eat_and_digest_in(m, cx.w);
+                        super::villager::eat_and_digest_in(m, cx.w);
                         let child = take_bed_for_child(m, cx.w).map(|bed| {
                             // Villager.getBreedOffspring: half the biome's type,
                             // a quarter each parent's, custom type id included.
@@ -1039,7 +1037,7 @@ impl B {
                 }
             }
             B::Celebrate(t) => {
-                if now > t.end || !super::super::villager::raid_nearby(m) {
+                if now > t.end || !super::villager::raid_nearby(m) {
                     self.do_stop(m, cx);
                     return;
                 }
@@ -1074,7 +1072,7 @@ impl B {
                 if now >= *next_work && closer_to_center(p, m.position, 1.0) {
                     // BoneMealItem.growCrop with the villager's bone meal; the
                     // game grows it and, when it did, calls `bonemeal_grown`.
-                    if super::super::villager::ext(m)
+                    if super::villager::ext(m)
                         .is_some_and(|e| e.count_item("minecraft:bone_meal") > 0)
                     {
                         cx.events.push(MobEvent::Bonemeal { mob: m.id, pos: p });
@@ -1086,7 +1084,7 @@ impl B {
         }
     }
 
-    pub(super) fn do_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
+    fn do_stop(&mut self, m: &mut Mob, cx: &mut Bx) {
         if self.one_shot_stop() {
             return;
         }
@@ -1122,8 +1120,8 @@ impl B {
             }
             B::SleepInBed { t, next_ok } => {
                 t.running = false;
-                if super::super::villager::sleeping(m) {
-                    super::super::villager::stop_sleeping(m, cx.w, cx.events);
+                if super::villager::sleeping(m) {
+                    super::villager::stop_sleeping(m, cx.w, cx.events);
                     mem(m).last_woken.set(now);
                     *next_ok = now + 40;
                 }
@@ -1161,7 +1159,7 @@ impl B {
             B::GoToPotentialJobSite(t) => {
                 t.running = false;
                 mem(m).potential_job_site.clear();
-                super::super::villager::clear_memory_dimension(m, "minecraft:potential_job_site");
+                super::villager::clear_memory_dimension(m, "minecraft:potential_job_site");
             }
             B::GiveGiftToHero { t, until_next, .. } => {
                 t.running = false;
@@ -1176,11 +1174,7 @@ impl B {
                 mem(m).interaction_target.clear();
                 // clearHeldItem
                 m.extra.set_main_hand(None);
-                super::super::finalize::set_drop_chance(
-                    m,
-                    super::super::equip::Slot::MainHand.index(),
-                    0.085,
-                );
+                super::finalize::set_drop_chance(m, super::equip::Slot::MainHand.index(), 0.085);
                 *player_item = None;
             }
             B::TradeWithVillager(t) => {

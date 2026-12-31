@@ -9,24 +9,13 @@
 //! the mob's own random drives positions, sounds and jumps. `RunOne` and the
 //! other `GateBehavior`s shuffle with a random of their own, seeded with
 //! `Brain::shuffle_seed` when the brain is built.
-mod behaviors;
 mod danger;
-mod helpers;
-mod memory;
 mod movement;
-mod packages;
-mod poi;
-#[path = "villager_jobs.rs"]
-mod profession_jobs;
 mod reputation;
 mod rest;
 mod restock;
-#[path = "villager_secondary.rs"]
-mod secondary;
-mod sensors;
 mod sites;
 mod social;
-
 pub use reputation::murder_witnesses;
 use reputation::targetable;
 
@@ -43,37 +32,23 @@ use horizon_core::{
 };
 pub(super) use restock::restock_if_due;
 
-use behaviors::{B, Gate, Interact, LookAt, Mem, Retry};
-pub use helpers::lock_gaze_half;
-use helpers::{
-    breeding_possible, ceil_multiple, close_doors, crossed_period, follow_trading_condition,
-    follow_trading_player, happy_particles, hero_visible, interact_with_doors, lock_gaze,
-    manhattan_sq, next_multiple, panic_condition, play_work_sound, same_path,
-    show_trades_condition, swim_condition, take_bed_for_child, tracker_visible,
-    villager_target_valid, walk_to_block_memory,
-};
-pub(super) use helpers::{compute_path, reached};
 use horizon_world::poi::{PoiIdentity as Poi, PoiType};
-pub(super) use memory::NEVER;
-use memory::block_of;
-pub use memory::{Act, Memories, Slot, Tracker, Visible, WalkTarget};
-use packages::{attach_behaviors, packages};
-#[cfg(test)]
-use packages::{show_trades, timed};
-use poi::{
-    PoiMem, dist_sqr, homes_in_range, manhattan, no_blocks_above, poi_exists, pois_in_range,
-    pois_scan_order,
-};
-pub(super) use poi::{
-    closer_to_center, closest_section, occupied_pois_in_range, others_tickets, sections_to_village,
-    village_sections,
-};
-pub use poi::{pois_in_block_box, release_removed_pois, taken_poi_tickets, ticket_current};
+
+#[path = "villager_secondary.rs"]
+mod secondary;
+use secondary::sense_secondary;
+
+#[path = "villager_jobs.rs"]
+mod profession_jobs;
 use profession_jobs::*;
 pub use profession_jobs::{apply_yield_job_site, poi_at, poi_of_state};
-use secondary::sense_secondary;
-use sensors::{FOLLOW_RANGE, find_closest, tick_sensors, visible_contains, visible_test};
-pub use sensors::{bonemeal_grown, golem_detected};
+
+include!("villager_brain/memory.rs");
+include!("villager_brain/sensors.rs");
+include!("villager_brain/poi.rs");
+include!("villager_brain/behaviors.rs");
+include!("villager_brain/helpers.rs");
+include!("villager_brain/packages.rs");
 
 /// The scan rate of each sensor, in `BRAIN_PROVIDER` order.
 const SENSOR_RATES: [i64; 9] = [20, 20, 20, 20, 20, 20, 20, 40, 200];

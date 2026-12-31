@@ -1,14 +1,12 @@
-//! Villager brain memory slots, trackers, walk targets, visible caches, and activities.
-use super::*;
-
+// Included in villager_brain.rs: memory slots, trackers, walk targets, visible caches, and activities.
 /// `MemorySlot.NEVER_EXPIRE`.
-pub(in crate::mobs) const NEVER: i64 = i64::MAX;
+pub(super) const NEVER: i64 = i64::MAX;
 
 /// `MemorySlot`: a value and its time to live.
 #[derive(Clone, Debug)]
 pub struct Slot<T> {
-    pub(super) v: Option<T>,
-    pub(in crate::mobs) ttl: i64,
+    v: Option<T>,
+    pub(super) ttl: i64,
 }
 impl<T> Default for Slot<T> {
     fn default() -> Self {
@@ -20,12 +18,12 @@ impl<T> Default for Slot<T> {
 }
 impl<T> Slot<T> {
     /// `MemorySlot.tick` (`Brain.forgetOutdatedMemories`).
-    pub(in crate::mobs) fn tick(&mut self) {
+    pub(super) fn tick(&mut self) {
         self.tick_by(1);
     }
     /// Advance this memory's TTL by `delta` elapsed ticks (`delta >= 1`).
     /// Equivalent to calling [`Self::tick`] `delta` times.
-    pub(in crate::mobs) fn tick_by(&mut self, delta: i64) {
+    pub(super) fn tick_by(&mut self, delta: i64) {
         if self.v.is_some() && self.ttl != NEVER {
             if self.ttl < delta {
                 self.clear();
@@ -54,7 +52,7 @@ impl<T> Slot<T> {
     }
     /// Takes the value out (the slot reads absent until it is set again):
     /// lets a sensor refill the same allocation instead of cloning it.
-    pub(super) fn take(&mut self) -> Option<T> {
+    fn take(&mut self) -> Option<T> {
         self.ttl = NEVER;
         self.v.take()
     }
@@ -79,7 +77,7 @@ impl<T: Clone> Slot<T> {
 }
 impl<T> Slot<Vec<T>> {
     /// `Brain.setMemory` of a collection: an empty one erases the memory.
-    pub(in crate::mobs) fn set_list(&mut self, v: Vec<T>) {
+    pub(super) fn set_list(&mut self, v: Vec<T>) {
         if v.is_empty() {
             self.clear();
         } else {
@@ -128,8 +126,8 @@ impl Tracker {
         }
     }
 }
-pub(super) fn block_of(p: Vec3) -> [i32; 3] {
-    super::super::brain::block_of(p)
+fn block_of(p: Vec3) -> [i32; 3] {
+    super::brain::block_of(p)
 }
 /// `WalkTarget`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,7 +137,7 @@ pub struct WalkTarget {
     pub close: i32,
 }
 impl WalkTarget {
-    pub(in crate::mobs) fn block(p: [i32; 3], speed: f32, close: i32) -> Self {
+    pub(super) fn block(p: [i32; 3], speed: f32, close: i32) -> Self {
         Self {
             target: Tracker::Block(p),
             speed,
@@ -147,7 +145,7 @@ impl WalkTarget {
         }
     }
     /// `new WalkTarget(Vec3, ...)`: the block containing the point.
-    pub(in crate::mobs) fn point(p: [f64; 3], speed: f32, close: i32) -> Self {
+    pub(super) fn point(p: [f64; 3], speed: f32, close: i32) -> Self {
         Self::block(
             [
                 p[0].floor() as i32,
@@ -164,8 +162,8 @@ impl WalkTarget {
 /// cache of `Sensor.isEntityTargetable`.
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
-    pub(in crate::mobs) list: Vec<Who>,
-    pub(in crate::mobs) cache: Vec<(Who, bool)>,
+    pub(super) list: Vec<Who>,
+    pub(super) cache: Vec<(Who, bool)>,
 }
 
 /// The memories a villager's brain registers.
@@ -212,7 +210,7 @@ impl Memories {
     fn tick_by(&mut self, delta: i64) {
         self.tick_memories(delta, delta);
     }
-    pub(super) fn tick_memories(&mut self, delta: i64, golem_delta: i64) {
+    fn tick_memories(&mut self, delta: i64, golem_delta: i64) {
         self.home.tick_by(delta);
         self.job_site.tick_by(delta);
         self.potential_job_site.tick_by(delta);
@@ -245,7 +243,7 @@ impl Memories {
         self.last_worked_at_poi.tick_by(delta);
     }
     /// `Brain.pack`: the memories with a codec, which a rebuilt brain keeps.
-    pub(super) fn pack(&self) -> Memories {
+    fn pack(&self) -> Memories {
         Memories {
             home: self.home.clone(),
             job_site: self.job_site.clone(),
@@ -291,7 +289,7 @@ impl Act {
     }
     /// The bucket order of `HashMap<Activity, ...>` (16 buckets, the hash
     /// of the name; equal buckets keep the villager's insertion order).
-    pub(super) fn slot(self) -> u8 {
+    fn slot(self) -> u8 {
         match self {
             Act::Play => 0,
             Act::Core => 1,

@@ -1,10 +1,8 @@
-//! Point-of-interest scanning, ticket accounting, village sections, and bed/home queries.
-use super::*;
-
+// Included in villager_brain.rs: POI scanning, ticket accounting, village sections, and home queries.
 /// A remembered position and an occupied POI are distinct. Removing a
 /// record frees its tickets without erasing any villager's brain memories.
 pub fn ticket_current(m: &Mob, pos: [i32; 3]) -> bool {
-    super::super::villager::ext(m).is_none_or(|e| !e.released_pois.contains(&pos))
+    super::villager::ext(m).is_none_or(|e| !e.released_pois.contains(&pos))
 }
 
 pub fn release_removed_pois(m: &mut Mob, removed: &std::collections::HashSet<[i32; 3]>) {
@@ -21,7 +19,7 @@ pub fn release_removed_pois(m: &mut Mob, removed: &std::collections::HashSet<[i3
     .flatten()
     {
         if removed.contains(&p) && ticket_current(m, p) {
-            super::super::villager::ext_mut(m).released_pois.push(p);
+            super::villager::ext_mut(m).released_pois.push(p);
         }
     }
 }
@@ -29,11 +27,7 @@ pub fn release_removed_pois(m: &mut Mob, removed: &std::collections::HashSet<[i3
 /// Tickets taken on a POI: by this villager's memories and by others'
 /// (the map from [`others_tickets`], or empty when the others were counted
 /// only for the candidates at hand, as in [`pois_in_range`]).
-pub(super) fn tickets(
-    m: &Mob,
-    others: &crate::fast_hash::FxHashMap<[i32; 3], usize>,
-    p: [i32; 3],
-) -> usize {
+fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i32; 3]) -> usize {
     let mut n = 0;
     if let Some(mm) = mem_ref(m) {
         for s in [
@@ -50,12 +44,12 @@ pub(super) fn tickets(
     n + others.get(&p).copied().unwrap_or(0)
 }
 /// The tickets the other living villagers' POIs take, by POI.
-pub(in crate::mobs) fn others_tickets(
+pub(super) fn others_tickets(
     m: &Mob,
     w: &MobWorld,
 ) -> crate::fast_hash::FxHashMap<[i32; 3], usize> {
     let mut taken = crate::fast_hash::FxHashMap::default();
-    let mut count = |o: &super::super::Seen| {
+    let mut count = |o: &super::Seen| {
         if o.id != m.id && o.alive && o.species == Species::Villager {
             for q in [o.job, o.bed, o.potential_job, o.meeting]
                 .into_iter()
@@ -86,7 +80,7 @@ pub fn taken_poi_tickets(mobs: &[Mob]) -> std::collections::HashMap<[i32; 3], i3
         }
         // A villager whose brain was never built (NoAI) still holds its
         // tickets in the memories it was loaded with, as entity_nbt writes.
-        let saved = super::super::villager::ext(m).and_then(|e| e.saved_memories.as_deref());
+        let saved = super::villager::ext(m).and_then(|e| e.saved_memories.as_deref());
         let Some(mm) = mem_ref(m).or(saved) else {
             continue;
         };
@@ -109,7 +103,7 @@ pub fn taken_poi_tickets(mobs: &[Mob]) -> std::collections::HashMap<[i32; 3], i3
 /// The POIs of chunk `(qx, qz)` from `y0` to `y1` (within the world), in
 /// scan order: y, then z, then x. Only the indexed POI blocks of the sections
 /// are visited (`PoiManager.getInChunk`).
-pub(super) fn chunk_pois(
+fn chunk_pois(
     w: &MobWorld,
     (qx, qz): (i32, i32),
     y0: i32,
@@ -137,7 +131,7 @@ pub(super) fn chunk_pois(
 /// `PoiManager.getInRange` with `HAS_SPACE`, nearest first (`distSqr` to the
 /// block, ties in scan order: chunk by chunk, z then x, and y, z, x within),
 /// filtered by `accept`.
-pub(super) fn pois_in_range(
+fn pois_in_range(
     m: &Mob,
     w: &MobWorld,
     f: PoiFilter,
@@ -178,7 +172,7 @@ pub(super) fn pois_in_range(
         sorted.sort_unstable();
         sorted.dedup();
         let mut counts = vec![0usize; sorted.len()];
-        let mut count = |o: &super::super::Seen| {
+        let mut count = |o: &super::Seen| {
             if o.id != m.id && o.alive && o.species == Species::Villager {
                 for q in [o.job, o.bed, o.potential_job, o.meeting]
                     .into_iter()
@@ -208,7 +202,7 @@ pub(super) fn pois_in_range(
 /// `PoiManager.getInRange(poiType -> true, center, radius, IS_OCCUPIED)`: the
 /// POIs within `radius` of `center` that some villager holds a ticket on
 /// (`taken`, from [`others_tickets`]), in scan order.
-pub(in crate::mobs) fn occupied_pois_in_range(
+pub(super) fn occupied_pois_in_range(
     w: &MobWorld,
     taken: &crate::fast_hash::FxHashMap<[i32; 3], usize>,
     center: [i32; 3],
@@ -257,11 +251,11 @@ pub fn pois_in_block_box(w: &MobWorld, lo: [i32; 3], hi: [i32; 3]) -> Vec<[i32; 
     out
 }
 /// `PoiManager.exists(pos, predicate)`.
-pub(super) fn poi_exists(m: &Mob, w: &MobWorld, p: [i32; 3], f: PoiFilter) -> bool {
+fn poi_exists(m: &Mob, w: &MobWorld, p: [i32; 3], f: PoiFilter) -> bool {
     poi_at(w, p[0], p[1], p[2]).is_some_and(|poi| poi_matches(m, f, poi, w.professions))
 }
 /// `BlockPos.closerToCenterThan(position, d)`.
-pub(in crate::mobs) fn closer_to_center(p: [i32; 3], at: Vec3, d: f64) -> bool {
+pub(super) fn closer_to_center(p: [i32; 3], at: Vec3, d: f64) -> bool {
     let c = Vec3::new(
         f64::from(p[0]) + 0.5,
         f64::from(p[1]) + 0.5,
@@ -269,14 +263,11 @@ pub(in crate::mobs) fn closer_to_center(p: [i32; 3], at: Vec3, d: f64) -> bool {
     );
     c.distance_squared(at) < d * d
 }
-pub(super) fn manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
-    super::super::brain::manhattan(a, b)
+fn manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
+    super::brain::manhattan(a, b)
 }
 /// The village sections: sections holding a taken village POI.
-pub(in crate::mobs) fn village_sections(
-    m: &Mob,
-    w: &MobWorld,
-) -> super::super::village_index::Villages {
+pub(super) fn village_sections(m: &Mob, w: &MobWorld) -> super::village_index::Villages {
     let mut own = Vec::new();
     if let Some(mm) = mem_ref(m) {
         for s in [
@@ -292,27 +283,24 @@ pub(in crate::mobs) fn village_sections(
             }
         }
     }
-    super::super::village_index::Villages::new(w, &own)
+    super::village_index::Villages::new(w, &own)
 }
 /// `PoiManager.sectionsToVillage`: the Chebyshev distance in sections to a
 /// village section, at most 7.
-pub(in crate::mobs) fn sections_to_village(
-    villages: &super::super::village_index::Villages,
-    s: [i32; 3],
-) -> i32 {
+pub(super) fn sections_to_village(villages: &super::village_index::Villages, s: [i32; 3]) -> i32 {
     villages.distance(s)
 }
 
 /// The remembered POI positions a behaviour reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PoiMem {
+enum PoiMem {
     Job,
     Potential,
     Home,
     Meeting,
 }
 impl PoiMem {
-    pub(super) fn get(self, m: &Mob) -> Option<[i32; 3]> {
+    fn get(self, m: &Mob) -> Option<[i32; 3]> {
         let mm = mem_ref(m)?;
         match self {
             PoiMem::Job => mm.job_site.value(),
@@ -321,7 +309,7 @@ impl PoiMem {
             PoiMem::Meeting => mm.meeting_point.value(),
         }
     }
-    pub(super) fn clear(self, m: &mut Mob) {
+    fn clear(self, m: &mut Mob) {
         let mm = mem(m);
         match self {
             PoiMem::Job => mm.job_site.clear(),
@@ -331,12 +319,12 @@ impl PoiMem {
         }
     }
 }
-pub(super) fn dist_sqr(a: [i32; 3], b: [i32; 3]) -> i64 {
+fn dist_sqr(a: [i32; 3], b: [i32; 3]) -> i64 {
     manhattan_sq(a, b)
 }
 /// Every bed head within `radius` (`PoiManager.getInRange(HOME, ..., ANY)`),
 /// in the order of a scan of the cube: y, then z, then x.
-pub(super) fn homes_in_range(m: &Mob, w: &MobWorld, radius: i32) -> Vec<[i32; 3]> {
+fn homes_in_range(m: &Mob, w: &MobWorld, radius: i32) -> Vec<[i32; 3]> {
     let c = block_of(m.position);
     let r2 = i64::from(radius) * i64::from(radius);
     let mut out = Vec::new();
@@ -356,19 +344,19 @@ pub(super) fn homes_in_range(m: &Mob, w: &MobWorld, radius: i32) -> Vec<[i32; 3]
     out
 }
 /// `MoveToSkySeeingSpot.hasNoBlocksAbove`.
-pub(super) fn no_blocks_above(m: &Mob, w: &MobWorld, p: [i32; 3]) -> bool {
+fn no_blocks_above(m: &Mob, w: &MobWorld, p: [i32; 3]) -> bool {
     w.can_see_sky(p[0], p[1], p[2])
         && f64::from(w.motion_blocking_height(p[0], p[2])) <= m.position.y
 }
 
 /// The scan order of POI candidates (before the nearest-first sort).
-pub(super) fn pois_scan_order(_m: &Mob, found: &[(Poi, [i32; 3])]) -> Vec<usize> {
+fn pois_scan_order(_m: &Mob, found: &[(Poi, [i32; 3])]) -> Vec<usize> {
     (0..found.len()).collect()
 }
 
 /// `BehaviorUtils.findSectionClosestToVillage`.
-pub(in crate::mobs) fn closest_section(
-    villages: &super::super::village_index::Villages,
+pub(super) fn closest_section(
+    villages: &super::village_index::Villages,
     center: [i32; 3],
     radius: i32,
 ) -> [i32; 3] {
