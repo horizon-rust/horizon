@@ -526,7 +526,9 @@ fn go_on(id: &str, started: &Started) -> Result<(), String> {
         (None, Some(then)) if started.unpinned.is_some() => {
             if let Some((pin, version)) = &started.unpinned {
                 let to = version.as_ref().or(then.on.as_ref());
-                if meta.version.as_ref() == Some(pin) && to.is_some_and(there) {
+                // The same build picked again since is the player's choice, not the journal's.
+                let unpicked = meta.held.native_follows == started.held.native_follows;
+                if meta.version.as_ref() == Some(pin) && unpicked && to.is_some_and(there) {
                     meta.version = version.clone();
                     meta.held = then.clone();
                 }

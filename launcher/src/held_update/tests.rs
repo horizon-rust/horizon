@@ -1881,3 +1881,39 @@ fn stopping_after_the_backups_leaves_the_native_build() {
     assert_eq!((now.version, now.held), (was.version, was.held));
     assert!(!modded.join("mod-browser/update.json").exists());
 }
+
+#[test]
+fn recovery_keeps_a_native_build_picked_again_before_it() {
+    let Some(root) = own_home("recovery_keeps_a_native_build_picked_again_before_it") else {
+        return;
+    };
+    let modded = two_instances(&root);
+    list_maps(&modded, "1.0");
+    publish(NOV_22);
+    built_on("native-old", NOV_21);
+    build_pins("native-old");
+    let was = instances::find("modded").unwrap();
+    let check = Check {
+        on: NOV_21.into(),
+        to: NOV_22.into(),
+        mods: mods(vec![fitting("maps")], Vec::new()),
+        worlds: Vec::new(),
+    };
+    // The files are in place, but the instance's move never reached the disk.
+    let store = root.join("launcher/instances.json");
+    let before_move = fs::read(&store).unwrap();
+    let cut = std::panic::AssertUnwindSafe(|| {
+        switch_unbuilt_with(&was, &check, |home, mods, before| {
+            before(mods).unwrap();
+            list_maps(home, "1.1");
+            panic!("cut short")
+        })
+    });
+    std::panic::catch_unwind(cut).unwrap_err();
+    fs::write(&store, before_move).unwrap();
+    instances::use_version_for("modded", "native-old").unwrap();
+    finish_started();
+    let now = instances::find("modded").unwrap();
+    assert_eq!(now.version.as_deref(), Some("native-old"));
+    assert_eq!(now.held.native_follows, None);
+}
