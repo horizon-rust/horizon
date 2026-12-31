@@ -857,7 +857,8 @@ fn provenance_unknown_block_entity_keeps_stack_ids_only_in_a_ledger_on_load() {
     };
     for active in [false, true] {
         let mut chunk = Chunk::empty(0, 0);
-        let mut decode = || decode_rest(&root, &mut chunk, &registry, None);
+        let biomes = test_biomes(&["plains"]);
+        let mut decode = || decode_rest(&root, &mut chunk, &registry, &biomes, None);
         if active {
             horizon_core::provenance::with_disk_codec(decode);
         } else {

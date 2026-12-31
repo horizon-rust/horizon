@@ -368,12 +368,16 @@ impl<'g, H: LevelHost> Level<'g, H> {
     #[inline]
     fn zoomed(&self, x: i32, y: i32, z: i32) -> Option<u16> {
         let pos = BlockPos::new(x, y, z);
-        if BiomeZoom::stays_in_column(pos) {
-            let chunk = self.chunk_at(x >> 4, z >> 4)?;
-            let shape = self.w.world.shape;
-            if let Some(biome) = chunk.uniform_zoomed_biome_y(y, shape.min_y, shape.max_y() - 1) {
-                return Some(biome);
-            }
+        let shape = self.w.world.shape;
+        let chunk = self.chunk_at(x >> 4, z >> 4)?;
+        let at_y = y.clamp(shape.min_y, shape.max_y() - 1);
+        if chunk.block_biomes_at_y(at_y) {
+            return Some(chunk.biome(x, at_y, z));
+        }
+        if BiomeZoom::stays_in_column(pos)
+            && let Some(biome) = chunk.uniform_zoomed_biome_y(y, shape.min_y, shape.max_y() - 1)
+        {
+            return Some(biome);
         }
         if let Some((last, result)) = self.last_zoom.get()
             && last == pos
@@ -385,7 +389,7 @@ impl<'g, H: LevelHost> Level<'g, H> {
             let quart = self.host.biome_zoom.quart_at_block(pos);
             quart.map(|q| q << 2)
         });
-        let result = self.noise_biome_id(cx, cy, cz);
+        let result = self.w.world.noise_biome(cx, cy, cz);
         self.last_zoom.set(Some((pos, result)));
         result
     }

@@ -359,7 +359,7 @@ impl<'a> Tints<'a> {
         let (rx, rz) = ((q[0] >> 2) - cx + 1, (q[2] >> 2) - cz + 1);
         if (0..3).contains(&rx) && (0..3).contains(&rz) {
             region[rz as usize][rx as usize].map_or(plains, |c| {
-                c.biome((q[0] & 3) * 4, q[1] * 4, (q[2] & 3) * 4)
+                c.zoom_biome((q[0] & 3) * 4, q[1] * 4, (q[2] & 3) * 4)
             })
         } else {
             plains

@@ -30,7 +30,7 @@ fn resolve_legacy_biome<'a>(
     let Some(neighbor) = get_chunk((qx >> 2, qz >> 2)) else {
         return chunk.biome(at[0], at[1], at[2]);
     };
-    neighbor.biome(qx << 2, qy << 2, qz << 2)
+    neighbor.zoom_biome(qx << 2, qy << 2, qz << 2)
 }
 
 /// Expands one legacy quart section of `chunk` into per-block resolved biomes against pre-edit
@@ -65,6 +65,17 @@ struct ColumnPlan {
     key: (i32, i32),
     expansions: Vec<(i32, Box<[u32; 4096]>)>,
     edits: Vec<[i32; 3]>,
+}
+
+impl ColumnPlan {
+    fn apply(&self, chunk: &mut Chunk, target: u16) {
+        for (section_y, values) in &self.expansions {
+            chunk.set_section_block_biomes_if_quart(*section_y, values);
+        }
+        for &[x, y, z] in &self.edits {
+            chunk.set_biome_block(x, y, z, target);
+        }
+    }
 }
 
 /// Plans legacy section expansions and per-block edits for all `columns` while every chunk is
@@ -187,13 +198,7 @@ impl FillbiomeHost for Game<'_> {
         for plan in plans {
             changed_columns.push(plan.key);
             self.world.chunks.mutate_chunk(plan.key, |chunk| {
-                let chunk = std::sync::Arc::make_mut(chunk);
-                for (section_y, values) in &plan.expansions {
-                    chunk.set_section_block_biomes_if_quart(*section_y, values);
-                }
-                for &[x, y, z] in &plan.edits {
-                    chunk.set_biome_block(x, y, z, target);
-                }
+                plan.apply(std::sync::Arc::make_mut(chunk), target);
             });
         }
         (total, changed_columns)
@@ -227,9 +232,9 @@ mod tests {
 
     fn block_chunk(cx: i32, cz: i32, biome: u16) -> Chunk {
         let mut chunk = quart_chunk(cx, cz, biome);
-        let values = [u32::from(biome); 4096];
+        // A native block palette has no legacy samples to preserve.
         for section_y in [0, 16] {
-            chunk.set_section_block_biomes_if_quart(section_y, &values);
+            chunk.set_biome_block(0, section_y, 0, biome);
         }
         chunk
     }
@@ -247,6 +252,56 @@ mod tests {
             || chunk.biome(at[0], at[1], at[2]),
             |neighbor| neighbor.biome(qx << 2, qy << 2, qz << 2),
         )
+    }
+
+    #[test]
+    fn single_edit_preserves_legacy_readers_to_the_west_and_above() {
+        let zoom = BiomeZoom::new(0x5eed_1234);
+        let mut center = quart_chunk(0, 0, 5);
+        for qz in 0..4 {
+            for qx in 0..4 {
+                for qy in 4..8 {
+                    center.set_biome_cell(qx, qy, qz, 7);
+                }
+            }
+        }
+        let mut chunks = HashMap::from([((0, 0), center), ((-1, 0), quart_chunk(-1, 0, 2))]);
+        let before = chunks.clone();
+        let edit = [8, 8, 8];
+        let (count, plans) = plan_fillbiome(
+            zoom,
+            (0, 31),
+            &[(0, 0)],
+            &|key| chunks.get(&key),
+            BoundingBox::from_corners(edit, edit),
+            None,
+            35,
+        );
+        assert_eq!(count, 1);
+        for plan in plans {
+            plan.apply(chunks.get_mut(&plan.key).unwrap(), 35);
+        }
+        assert_eq!(chunks[&(0, 0)].biome(8, 8, 8), 35);
+        assert!(!chunks[&(-1, 0)].block_biomes_at_y(3));
+        assert!(!chunks[&(0, 0)].block_biomes_at_y(16));
+        let read = |at: [i32; 3]| {
+            resolve_legacy_biome(
+                zoom,
+                (0, 31),
+                &chunks[&(at[0] >> 4, 0)],
+                |key| chunks.get(&key),
+                at,
+            )
+        };
+        assert_eq!(read([-2, 3, 11]), 5);
+        for x in -16..16 {
+            for y in if x < 0 { 0..32 } else { 16..32 } {
+                for z in 0..16 {
+                    let at = [x, y, z];
+                    assert_eq!(read(at), live_biome(&before, zoom, at), "at {at:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -292,13 +347,7 @@ mod tests {
         assert!(total > 0);
 
         for plan in plans {
-            let chunk = chunks.get_mut(&plan.key).unwrap();
-            for (section_y, values) in &plan.expansions {
-                chunk.set_section_block_biomes_if_quart(*section_y, values);
-            }
-            for &[x, y, z] in &plan.edits {
-                chunk.set_biome_block(x, y, z, forest);
-            }
+            plan.apply(chunks.get_mut(&plan.key).unwrap(), forest);
         }
 
         // Every untouched block in both columns and sections must match its live pre-edit biome.

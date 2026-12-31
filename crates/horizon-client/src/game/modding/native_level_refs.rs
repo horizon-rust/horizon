@@ -513,7 +513,7 @@ impl Game<'_> {
         let min_qy = world.shape.min_y >> 2;
         let max_qy = (world.shape.max_y() - 1) >> 2;
         let y = qy.clamp(min_qy, max_qy) << 2;
-        Some(chunk.biome(qx << 2, y, qz << 2))
+        Some(chunk.zoom_biome(qx << 2, y, qz << 2))
     }
 
     /// The authoritative server's `LevelReader.getBiome`, including parked levels.

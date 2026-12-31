@@ -1880,7 +1880,7 @@ impl Game<'_> {
             self.world
                 .chunks
                 .get(&(qx >> 4, qz >> 4))?
-                .biome(qx, qy, qz),
+                .zoom_biome(qx, qy, qz),
         )
     }
     /// The biome name at a block position, as `LevelReader.getBiome` zooms it.

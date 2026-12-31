@@ -496,7 +496,13 @@ impl ChunkCodec {
             save::decode_rest_strict(&rest, &mut chunk, context)
                 .map_err(|error| invalid(error.to_string()))?;
         } else {
-            save::decode_rest(&rest, &mut chunk, context.registry, context.tables);
+            save::decode_rest(
+                &rest,
+                &mut chunk,
+                context.registry,
+                context.biomes,
+                context.tables,
+            );
         }
         if let Some(extras) = chunk.saved.as_mut().and_then(Arc::get_mut) {
             extras.block_ticks = block_ticks;
