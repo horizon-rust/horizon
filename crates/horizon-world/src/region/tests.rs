@@ -1049,6 +1049,33 @@ fn a_created_region_syncs_its_folder_once() {
     assert!(unsynced_under(&dir).is_empty());
 }
 
+/// Written without waiting for the disk, a new region file leaves its folder
+/// alone too, until the caller syncs the names.
+#[test]
+fn a_region_written_without_waiting_leaves_its_folder_to_sync_names() {
+    let dir = scratch_folder();
+    let paths = [dir.join("r.0.0.mca"), dir.join("r.1.0.mca")];
+    crate::fs_sync::SYNCED.with(|s| s.borrow_mut().clear());
+    for (x, path) in paths.iter().enumerate() {
+        let region = Mutex::new(RegionFile::open_writable(path, true).unwrap());
+        (region.lock().unwrap())
+            .write(
+                ChunkPos::new(x as i32 * 32, 0),
+                &slot_0(Compression::None, 1, false),
+            )
+            .unwrap();
+        RegionFile::sync_shared(&region, false).unwrap();
+    }
+    assert!(crate::fs_sync::SYNCED.with(|s| s.take()).is_empty());
+    assert_eq!(unsynced_under(&dir), paths);
+    sync_names(&dir, &paths).unwrap();
+    assert_eq!(
+        crate::fs_sync::SYNCED.with(|s| s.take()),
+        [dir.to_path_buf()]
+    );
+    assert!(unsynced_under(&dir).is_empty());
+}
+
 /// A region file closed before its first sync and opened again: the
 /// name its creation left unsynced is synced at the next sync.
 #[test]
