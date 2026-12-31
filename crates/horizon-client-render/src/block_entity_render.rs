@@ -586,8 +586,11 @@ impl From<Vec<Kind>> for Kinds {
 enum Kind {
     None,
     Chest {
-        /// The block (`neighbourState.is(state.getBlock())`).
+        /// The vanilla block it looks like, without its namespace.
         block: String,
+        /// The content block it is, if it is one: only halves of the same block join
+        /// (`neighbourState.is(state.getBlock())`).
+        content: Option<String>,
         texture: &'static str,
         part: ChestPart,
         y_rot: f32,
@@ -662,6 +665,16 @@ fn sign(hanging: bool, wall: bool, prop: &dyn Fn(&str) -> Option<String>) -> Kin
         angle,
     }
 }
+/// What the block `name` draws: what its vanilla `template` does (itself for a vanilla block).
+fn classify_block(name: &str, template: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
+    let mut kind = classify(template, prop);
+    if let Kind::Chest { content, .. } = &mut kind
+        && name != template
+    {
+        *content = Some(name.to_owned());
+    }
+    kind
+}
 fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     let facing = || intern(&prop("facing").unwrap_or_default());
@@ -680,6 +693,7 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Kind {
         };
         Kind::Chest {
             block: name.to_owned(),
+            content: None,
             texture: match part {
                 ChestPart::Single => texture,
                 ChestPart::Left => left,
@@ -2010,22 +2024,8 @@ impl BlockEntityRenderer {
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(Kind::None, |s| {
                     let prop = |k: &str| s.properties.get(k).cloned();
-                    match classify(registry.template(&s.name), &prop) {
+                    match classify_block(&s.name, registry.template(&s.name), &prop) {
                         Kind::EndGateway { .. } => Kind::EndGateway { state: id },
-                        // `ChestBlock.combine` joins the halves of one block, not of one template.
-                        Kind::Chest {
-                            texture,
-                            part,
-                            y_rot,
-                            double_with,
-                            ..
-                        } => Kind::Chest {
-                            block: s.name.clone(),
-                            texture,
-                            part,
-                            y_rot,
-                            double_with,
-                        },
                         kind => kind,
                     }
                 })
@@ -3402,6 +3402,7 @@ impl BlockEntityRenderer {
     ) -> (f32, Option<[i32; 3]>) {
         let Kind::Chest {
             block,
+            content,
             part,
             y_rot,
             double_with,
@@ -3421,10 +3422,12 @@ impl BlockEntityRenderer {
         match self.kind(block_at(other)) {
             Kind::Chest {
                 block: other_block,
+                content: other_content,
                 part: other_part,
                 y_rot: other_y_rot,
                 ..
             } if other_block == block
+                && other_content == content
                 && *other_part != ChestPart::Single
                 && other_part != part
                 && other_y_rot == y_rot =>
@@ -4739,6 +4742,7 @@ mod tests {
                 for y_rot in [0.0, 90.0, 180.0, 270.0] {
                     let kind = Kind::Chest {
                         block: "chest".into(),
+                        content: None,
                         texture: "entity/chest/normal",
                         part,
                         y_rot,
@@ -4808,6 +4812,34 @@ mod tests {
         Ok(())
     }
 
+    /// A content chest looks like its template, and a vanilla one keeps the bare name its
+    /// models and Christmas textures are picked by (#32085).
+    #[test]
+    fn a_content_chest_looks_like_its_template_and_joins_its_own_kind() {
+        let props = |key: &str| {
+            [("facing", "north"), ("type", "left")]
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_owned())
+        };
+        let chest = |name| {
+            let Kind::Chest {
+                block,
+                content,
+                texture,
+                ..
+            } = classify_block(name, "minecraft:trapped_chest", &props)
+            else {
+                panic!("{name} is no chest");
+            };
+            assert_eq!(block, "trapped_chest", "{name}");
+            assert_eq!(texture, "entity/chest/trapped_left", "{name}");
+            content
+        };
+        assert_eq!(chest("minecraft:trapped_chest"), None);
+        assert_eq!(chest("m:crate").as_deref(), Some("m:crate"));
+        assert_eq!(chest("m:box").as_deref(), Some("m:box"));
+    }
     #[test]
     fn classifies_vanilla_block_names() {
         let props = |pairs: &'static [(&'static str, &'static str)]| {
@@ -5843,6 +5875,7 @@ mod tests {
         let draw = |renderer: &BlockEntityRenderer, block: &str, texture: &'static str| {
             let kind = Kind::Chest {
                 block: block.into(),
+                content: None,
                 texture,
                 part: ChestPart::Single,
                 y_rot: 0.0,
@@ -5980,6 +6013,7 @@ mod tests {
         };
         let kind = Kind::Chest {
             block: "chest".into(),
+            content: None,
             texture: "entity/chest/normal",
             part: ChestPart::Single,
             y_rot: 0.0,
@@ -6070,6 +6104,7 @@ mod tests {
                 Kind::None,
                 Kind::Chest {
                     block: "chest".into(),
+                    content: None,
                     texture: "entity/chest/normal_left",
                     part: ChestPart::Left,
                     y_rot: 0.0,
