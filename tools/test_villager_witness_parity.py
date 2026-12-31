@@ -29,6 +29,8 @@ def main(argv=None):
     sources = [Path(__file__), oracle,
                lab.ROOT / 'crates/horizon-client/src/mobs/villager.rs',
                lab.ROOT / 'crates/horizon-client/src/mobs/villager_brain.rs',
+               lab.ROOT / 'crates/horizon-client/src/mobs/villager_brain/memory.rs',
+               lab.ROOT / 'crates/horizon-client/src/mobs/villager_brain/sensors.rs',
                lab.ROOT / 'crates/horizon-client/src/mobs/villager_brain/reputation.rs',
                lab.ROOT / 'crates/horizon-client/src/mobs/villager_brain/reputation_witness_tests.rs',
                lab.ROOT / 'crates/horizon-client/src/game/mobs/villagers.rs',
