@@ -890,8 +890,28 @@ fn the_first_passenger_controls_only_what_it_can_steer() {
         let (llama, index) = mount(game, 87, "minecraft:llama");
         game.mobs[index].extra.set_saddled(true);
         assert_eq!(llama.controlling_passenger(game), None);
-        let mut saddle = ItemStack::new("minecraft:saddle", 1);
         use horizon_core::nbt::Tag;
+        use horizon_protocol::{
+            buf::{Codec, Reader, Writer},
+            item::DelimitedSlot,
+        };
+        let mut saddle = ItemStack::new("minecraft:saddle", 1);
+        saddle.data_mut().set_other(
+            "minecraft:equippable",
+            Some(Tag::compound([
+                ("slot", Tag::String("saddle".into())),
+                ("allowed_entities", Tag::String("minecraft:horse".into())),
+            ])),
+        );
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        let mut bytes = Writer::new();
+        DelimitedSlot::write(&hub.stack(&Some(saddle)), &mut bytes);
+        let wire = DelimitedSlot::read(&mut Reader::new(&bytes.data))
+            .unwrap()
+            .unwrap();
+        let mut saddle = hub.stack_from_network(0, &wire).unwrap();
+        game.mobs[index].set_saddle(Some(saddle.clone()));
+        assert_eq!(llama.controlling_passenger(game), None);
         saddle.data_mut().set_other(
             "minecraft:equippable",
             Some(Tag::compound(vec![("slot", Tag::String("saddle".into()))])),

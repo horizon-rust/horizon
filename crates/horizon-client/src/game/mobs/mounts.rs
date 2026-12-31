@@ -161,13 +161,15 @@ impl Game<'_> {
             }
             self.entity_type_is(tag, &m.kind.id)
         };
-        if let Some(fits) = horizon_client::item_sync::wire_equippable_matches(
-            stack,
-            Some("saddle"),
-            &m.kind.id,
-            self.remote.as_ref().map(|r| &*r.builtin),
-            in_tag,
-        ) {
+        if let Some(remote) = &self.remote
+            && let Some(fits) = horizon_client::item_sync::wire_equippable_matches(
+                stack,
+                Some("saddle"),
+                &m.kind.id,
+                Some(&remote.builtin),
+                in_tag,
+            )
+        {
             return fits;
         }
         let Some(eq) = horizon_client::mobs::equip::equippable(self.items(), stack) else {
