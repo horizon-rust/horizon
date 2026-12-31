@@ -10,7 +10,11 @@ const BOB: u128 = 1;
 const SESSION: u128 = 77;
 
 /// A hub with Bob placed in it, and what ends its key fetch.
-fn waiting_hub() -> (Hub, mpsc::Receiver<crate::lan::Out>, mpsc::Sender<Vec<RsaPublicKey>>) {
+fn waiting_hub() -> (
+    Hub,
+    mpsc::Receiver<crate::lan::Out>,
+    mpsc::Sender<Vec<RsaPublicKey>>,
+) {
     let (answer, fetched) = mpsc::channel::<Vec<RsaPublicKey>>();
     let secure = SecureChat::new(false, move || fetched.recv().unwrap_or_default());
     let (mut hub, rx) = hub_with_secure_chat(SyncData::empty(), Some(Arc::new(secure)));
@@ -53,7 +57,8 @@ fn said(text: &str, signature: Option<Vec<u8>>, timestamp: i64) -> S {
 
 fn queue(hub: &mut Hub, packets: impl IntoIterator<Item = S>) {
     hub.guests.update(0, |g| {
-        g.inbox.extend(packets.into_iter().map(InboxItem::uncredited));
+        g.inbox
+            .extend(packets.into_iter().map(InboxItem::uncredited));
     });
 }
 
@@ -106,11 +111,17 @@ fn chat_waits_in_order_for_the_services_keys_and_the_tick_does_not() {
     };
     let (one, two, three) = (signed("one"), signed("two"), signed("three"));
 
-    queue(&mut hub, [said("before", None, now), session(&services, &player), one]);
+    queue(
+        &mut hub,
+        [said("before", None, now), session(&services, &player), one],
+    );
     queue(&mut hub, [S::PlayerInput(play::PlayerInput { flags: 32 })]);
     let events = tick(&mut hub);
     assert_eq!(lines(&events), [("<Bob> before", false)]);
-    assert!(hub.guests[0].input == 32, "the packets behind the chat are handled");
+    assert!(
+        hub.guests[0].input == 32,
+        "the packets behind the chat are handled"
+    );
     queue(&mut hub, [two]);
     assert_eq!(lines(&tick(&mut hub)), []);
 
@@ -119,7 +130,11 @@ fn chat_waits_in_order_for_the_services_keys_and_the_tick_does_not() {
     let events = tick(&mut hub);
     assert_eq!(
         lines(&events),
-        [("<Bob> one", true), ("<Bob> two", true), ("<Bob> three", true)]
+        [
+            ("<Bob> one", true),
+            ("<Bob> two", true),
+            ("<Bob> three", true)
+        ]
     );
     assert!(hub.guests[0].chain.session().is_some());
     assert!(hub.guests[0].left_reason.is_empty(), "not kicked");
@@ -130,7 +145,10 @@ fn chat_goes_out_unsigned_when_the_services_do_not_answer() {
     let (mut hub, _rx, sender) = waiting_hub();
     let services = RsaPrivateKey::generate(1024).unwrap();
     let player = RsaPrivateKey::generate(1024).unwrap();
-    queue(&mut hub, [session(&services, &player), said("hello", None, 0)]);
+    queue(
+        &mut hub,
+        [session(&services, &player), said("hello", None, 0)],
+    );
     assert_eq!(lines(&tick(&mut hub)), []);
     answer(&hub, &sender, Vec::new());
     let events = tick(&mut hub);
@@ -152,7 +170,10 @@ fn a_freeze_takes_the_waiting_acknowledgements() {
             .add_pending(&[7; horizon_protocol::secure_chat::SIGNATURE_BYTES]);
     });
     let ack = S::ChatAck(play::ChatAck { offset: 1 });
-    queue(&mut hub, [session(&services, &player), ack, said("hello", None, 0)]);
+    queue(
+        &mut hub,
+        [session(&services, &player), ack, said("hello", None, 0)],
+    );
     tick(&mut hub);
     assert_eq!(hub.guests[0].chat_waits.len(), 3);
     assert_eq!(hub.guests[0].last_seen.tracked_count(), 21);
@@ -164,7 +185,10 @@ fn a_freeze_takes_the_waiting_acknowledgements() {
 
 #[test]
 fn worlds_share_a_key_fetch_until_it_fails() {
-    use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
     static FETCHES: AtomicUsize = AtomicUsize::new(0);
     let slot = Mutex::new(None);
     let services = RsaPrivateKey::generate(1024).unwrap();

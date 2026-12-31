@@ -202,7 +202,10 @@ impl Hub {
             || self.guests[i].sender.payload_transport().closed()
         {
             let discarded = self.guests.update(i, |g| {
-                (std::mem::take(&mut g.inbox), std::mem::take(&mut g.chat_waits))
+                (
+                    std::mem::take(&mut g.inbox),
+                    std::mem::take(&mut g.chat_waits),
+                )
             });
             drop(discarded);
             true
