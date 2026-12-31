@@ -343,6 +343,20 @@ mod layers;
 mod relight;
 mod scratch;
 
+pub(crate) use chunk_light::light_chunks_with_scratch;
+#[cfg(test)]
+use chunk_light::{At, light_chunk_with_scratch, pack_lighting, states_of};
+pub use chunk_light::{apply_lighting, apply_relighting, light_chunk};
+use chunk_light::{nibble, section_needs_compact};
+#[cfg(test)]
+use layers::light_exact_eq;
+pub use layers::{light_from_layers, update_light_layers};
+pub use relight::{LightChanges, LightWorld, beside_unlit, relight};
+use relight::{Pos, Slot};
+pub use scratch::release_scratch;
+use scratch::*;
+pub(crate) use scratch::{LightScratch, with_scratch};
+
 #[cfg(test)]
 pub(crate) mod tests {
     include!("light/tests/mod.rs");
@@ -493,17 +507,3 @@ pub(crate) mod tests {
         );
     }
 }
-
-pub(crate) use chunk_light::light_chunks_with_scratch;
-#[cfg(test)]
-use chunk_light::{At, light_chunk_with_scratch, pack_lighting, states_of};
-pub use chunk_light::{apply_lighting, apply_relighting, light_chunk};
-use chunk_light::{nibble, section_needs_compact};
-#[cfg(test)]
-use layers::light_exact_eq;
-pub use layers::{light_from_layers, update_light_layers};
-pub use relight::{LightChanges, LightWorld, beside_unlit, relight};
-use relight::{Pos, Slot};
-pub use scratch::release_scratch;
-use scratch::*;
-pub(crate) use scratch::{LightScratch, with_scratch};
