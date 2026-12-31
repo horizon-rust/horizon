@@ -54,8 +54,9 @@ impl Game<'_> {
             board.remove_team(&p.name);
             return Ok(());
         }
-        if p.method == 0 && board.try_add_team(&p.name).is_none() {
-            return Err("server exceeded the scoreboard team limits".into());
+        if p.method == 0 {
+            // Held to the byte cap below, with what the packet puts in it.
+            board.push_team(&p.name);
         }
         // Vanilla's `ClientPacketListener.handleSetPlayerTeamPacket` returns
         // early for a non-ADD action naming an unknown team. Without this,

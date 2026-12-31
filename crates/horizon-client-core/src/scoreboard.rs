@@ -1118,9 +1118,11 @@ impl Scoreboard {
             }))
     }
     /// Whether the board is within [`MAX_SCOREBOARD_BYTES`] after a change that added `grew`
-    /// bytes at most, or before it where `to_come`. Counts the board only where the estimate
-    /// passes the limit or is old, so the answer is the one counting it each time gives.
-    fn fits(&mut self, grew: usize, to_come: bool) -> bool {
+    /// bytes at most. Counts the board only where the estimate passes the limit or is old, so
+    /// the answer is the one counting it each time gives, as long as every change asks. Edits
+    /// that don't ask are for [`Self::try_add_team`] and [`Self::try_add_objective`], which
+    /// always count.
+    fn fits(&mut self, grew: usize) -> bool {
         if self.size.changes_left > 0 {
             self.size.changes_left -= 1;
             self.size.bytes = self.size.bytes.saturating_add(grew);
@@ -1128,9 +1130,7 @@ impl Scoreboard {
                 return true;
             }
         }
-        let bytes = self
-            .state_bytes()
-            .saturating_add(if to_come { grew } else { 0 });
+        let bytes = self.state_bytes();
         self.size = SizeEstimate {
             bytes,
             changes_left: 1024,
@@ -1145,12 +1145,12 @@ impl Scoreboard {
         let grew = joined.iter().fold(team, |sum, player| {
             sum.saturating_add(player.len().saturating_add(name.len()).saturating_add(32))
         });
-        self.fits(grew, false)
+        self.fits(grew)
     }
     /// [`fits_with_team`](Self::fits_with_team) after a server added or changed objective `name`.
     pub fn fits_with_objective(&mut self, name: &str) -> bool {
         let grew = self.objective(name).map_or(0, objective_charge);
-        self.fits(grew, false)
+        self.fits(grew)
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -1214,7 +1214,11 @@ impl Scoreboard {
             display_auto_update,
             number_format,
         };
-        if !self.fits(objective_charge(&objective), true) {
+        if self
+            .state_bytes()
+            .saturating_add(objective_charge(&objective))
+            > MAX_SCOREBOARD_BYTES
+        {
             return false;
         }
         self.insert_objective(objective)
@@ -1413,8 +1417,20 @@ impl Scoreboard {
         if self.team(name).is_some() {
             return self.team_mut(name);
         }
-        if !self.fits(team_charge(&Team::new(name)), true) {
+        if self
+            .state_bytes()
+            .saturating_add(team_charge(&Team::new(name)))
+            > MAX_SCOREBOARD_BYTES
+        {
             return None;
+        }
+        Some(self.push_team(name))
+    }
+    /// [`Self::try_add_team`] without counting the board: for a caller that asks
+    /// [`fits_with_team`](Self::fits_with_team) once it has filled the team in.
+    pub fn push_team(&mut self, name: &str) -> &mut Team {
+        if self.team(name).is_some() {
+            return self.team_mut(name).expect("just found");
         }
         // Appended in arrival order, no re-rank: re-sorting per peer add made
         // building a many-team board quadratic. The streamed order (saving,
@@ -1422,7 +1438,7 @@ impl Scoreboard {
         self.team_index.insert(name.to_owned(), self.teams.len());
         self.teams.push(Team::new(name));
         self.team_order.insert(name);
-        self.team_mut(name)
+        self.team_mut(name).expect("just added")
     }
     /// `getPlayerTeams().stream()` (what saving uses).
     pub fn teams_streamed(&self) -> Vec<&Team> {
@@ -1843,8 +1859,8 @@ mod tests {
         // About 3 MiB a team: its name, its prefix and its name again with its member.
         for i in 0..40 {
             let name = format!("{i}{}", "n".repeat(1 << 20));
-            let fits = sb.try_add_team(&name).is_some() && {
-                sb.team_mut(&name).unwrap().prefix = literal(&"p".repeat(1 << 20));
+            let fits = {
+                sb.push_team(&name).prefix = literal(&"p".repeat(1 << 20));
                 let players = [format!("player{i}")];
                 sb.add_to_team(&players[0], &name);
                 // Changes that add nothing never pass the limit on their own.
@@ -1852,15 +1868,24 @@ mod tests {
             };
             let counted = sb.state_bytes();
             if !fits {
-                // Refused before the team was added, or once it was over.
-                let next = (1 << 20) + 200;
-                assert!(counted + next > MAX_SCOREBOARD_BYTES, "{counted}");
+                assert!(counted > MAX_SCOREBOARD_BYTES, "{counted}");
                 refused = true;
                 break;
             }
             assert!(counted <= MAX_SCOREBOARD_BYTES, "{counted}");
         }
         assert!(refused);
+    }
+
+    #[test]
+    fn a_team_is_refused_after_another_was_filled_in_directly() {
+        let mut sb = Scoreboard::default();
+        // A server's packet before it leaves a small estimate.
+        sb.push_team("packet");
+        assert!(sb.fits_with_team("packet", &[]));
+        let a = sb.try_add_team("a").unwrap();
+        a.prefix = literal(&"p".repeat(MAX_SCOREBOARD_BYTES));
+        assert!(sb.try_add_team("b").is_none());
     }
 
     #[test]
