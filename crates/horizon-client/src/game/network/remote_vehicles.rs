@@ -1065,6 +1065,14 @@ impl Game<'_> {
             )
     }
 
+    pub(super) fn steers_mount(&self, m: &Mob) -> bool {
+        self.mount_steering(
+            m,
+            self.held().map(|s| s.item.as_ref()),
+            self.offhand.as_ref().map(|s| s.item.as_ref()),
+        )
+    }
+
     /// The mount this client moves, if the player rides one.
     pub(super) fn driven_mount(&self) -> Option<&Mob> {
         let id = self.riding?;
@@ -1082,7 +1090,8 @@ impl Game<'_> {
     /// put every ridden move a tick ahead of the server's view of the input.
     fn drive_mount(&mut self, i: usize, keys: Keys, jump: f32) {
         self.native_client_mob_size_at(i);
-        let steer = self.steers_mount(&self.mobs[i]);
+        // `drives` has already checked the stick or saddle for this tick.
+        let steer = true;
         let (yaw, pitch) = (self.yaw, self.pitch);
         let entity = self.remote.as_ref().map_or(0, |r| r.entity_id as u32);
         // The first ridden tick reads what the player's last walking tick applied.
@@ -1209,7 +1218,7 @@ fn heard_on_client(e: &MobEvent) -> bool {
 /// or a saddled nautilus it is the first passenger of
 /// (`AbstractNautilus.getControllingPassenger`: a vanilla server zeroes its
 /// own copy's motion and waits for those moves).
-fn client_moves(m: &Mob, first_passenger: bool, steer: bool) -> bool {
+pub(super) fn client_moves(m: &Mob, first_passenger: bool, steer: bool) -> bool {
     if !first_passenger || !m.alive() {
         return false;
     }

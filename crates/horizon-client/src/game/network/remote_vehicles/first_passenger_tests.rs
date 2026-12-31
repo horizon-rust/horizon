@@ -121,6 +121,17 @@ fn a_llama_with_a_matching_saddle_sends_vehicle_moves() {
         };
         equip(game, Some(Stack::new(item, 1)));
         assert!(!drives(game));
+        let charge = |game: &mut Game<'_>| {
+            let keys = horizon_client::sprint::Keys {
+                jump: true,
+                ..Default::default()
+            };
+            let index = game.mount_index().unwrap();
+            game.charge_mount_jump(index, keys);
+            game.charge_mount_jump(index, keys);
+            (game.jumpable_mount(), game.mount_jump_charging())
+        };
+        assert_eq!(charge(game), (false, false));
         // Equippable.STREAM_CODEC: saddle slot, no sound, asset, overlay or
         // entity restrictions, five flags and no shearing sound.
         let patch = vec![1, 0, EQUIPPABLE as u8, 11, 7, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0];
@@ -129,7 +140,36 @@ fn a_llama_with_a_matching_saddle_sends_vehicle_moves() {
         saddle.wire = WirePatch(Some(patch.into()));
         equip(game, Some(saddle));
         assert!(drives(game));
+        assert_eq!(charge(game), (true, true));
         equip(game, None);
+        assert_eq!(charge(game), (false, false));
+        assert!(!drives(game));
+    });
+}
+
+/// An integrated client retains its prepared item table when the server reloads tags.
+#[test]
+#[ignore = "daily"]
+fn a_reload_can_allow_an_ordinary_saddle_on_a_llama() {
+    with_client_game(|game| {
+        let _server = logged_client(game);
+        add(game, 31, 1, "minecraft:llama");
+        seat(game, 31, vec![7]);
+        let index = game.mount_index().unwrap();
+        game.mobs[index].extra.set_saddled(true);
+        assert!(!drives(game));
+        let llama = id_of(game, "minecraft:entity_type", "minecraft:llama");
+        let set_tag = |game: &mut Game<'_>, members| {
+            let remote = game.remote.as_mut().unwrap();
+            std::sync::Arc::make_mut(&mut remote.registries)
+                .tags
+                .entry("minecraft:entity_type".into())
+                .or_default()
+                .insert("minecraft:can_equip_saddle".into(), members);
+        };
+        set_tag(game, vec![llama]);
+        assert!(drives(game));
+        set_tag(game, vec![]);
         assert!(!drives(game));
     });
 }

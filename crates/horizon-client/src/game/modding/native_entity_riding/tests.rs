@@ -887,6 +887,17 @@ fn the_first_passenger_controls_only_what_it_can_steer() {
             game.mobs[index].extra.set_saddled(true);
             assert_eq!(entity.controlling_passenger(game), steered, "{name}");
         }
+        let (llama, index) = mount(game, 87, "minecraft:llama");
+        game.mobs[index].extra.set_saddled(true);
+        assert_eq!(llama.controlling_passenger(game), None);
+        let mut saddle = ItemStack::new("minecraft:saddle", 1);
+        use horizon_core::nbt::Tag;
+        saddle.data_mut().set_other(
+            "minecraft:equippable",
+            Some(Tag::compound(vec![("slot", Tag::String("saddle".into()))])),
+        );
+        game.mobs[index].set_saddle(Some(saddle));
+        assert_eq!(llama.controlling_passenger(game), steered);
         let (strider, index) = mount(game, 99, "minecraft:strider");
         game.mobs[index].extra.set_saddled(true);
         assert_eq!(strider.controlling_passenger(game), None);
