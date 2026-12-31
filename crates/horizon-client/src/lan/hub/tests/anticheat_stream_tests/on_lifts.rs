@@ -27,6 +27,7 @@ fn ride(f: &'static Vanilla, late: u64, off: f64, walk: bool, layers: i32) -> f3
     let mut world = scene(f, Yard::Bare, &mut Rng::new(1));
     let block = |name| state(f, name, false).unwrap();
     let (air, slime) = (block("minecraft:air"), block("minecraft:slime_block"));
+    let stone = block("minecraft:stone");
     let center = if layers > 1 { 21.0 } else { 20.5 };
     let start = Vec3::new(center, f64::from(TOP), center);
     let mut bench = Bench::new(f, &mut world, start);
@@ -40,10 +41,11 @@ fn ride(f: &'static Vanilla, late: u64, off: f64, walk: bool, layers: i32) -> f3
         bench.world.moving_pistons.clear();
         let first = if layers > 1 { 20 } else { 19 };
         for (x, z) in (first..22).flat_map(|x| (first..22).map(move |z| (x, z))) {
+            let material = if layers > 1 && z == 21 { stone } else { slime };
             bench.world.set(x, y + 1, z, air).unwrap();
             if progress < 1.0 || (layers > 1 && t >= EVERY && t % EVERY == 2) {
                 let moving = MovingPistonState {
-                    moved_state: slime,
+                    moved_state: material,
                     direction: Direction::Down,
                     extending: true,
                     source: false,
@@ -56,7 +58,7 @@ fn ride(f: &'static Vanilla, late: u64, off: f64, walk: bool, layers: i32) -> f3
                 }
             } else {
                 for h in 0..layers {
-                    bench.world.set(x, y - h, z, slime).unwrap();
+                    bench.world.set(x, y - h, z, material).unwrap();
                 }
             }
         }
@@ -284,7 +286,24 @@ fn a_rider_steps_across_the_platform_during_the_descent() {
 }
 
 #[test]
-fn a_deep_platform_keeps_the_earlier_landings_of_its_rider() {
+fn a_mixed_platform_keeps_the_earlier_landings_of_its_rider() {
     let Some(f) = fixture() else { return };
     assert_eq!(ride(f, 31, 0.0, false, 3), 0.0);
+}
+
+#[test]
+fn a_teleport_ends_the_ride() {
+    let Some(f) = fixture() else { return };
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.set_anticheat(quiet());
+    let mut world = scene(f, Yard::Bare, &mut Rng::new(1));
+    let mut next = 2;
+    let border = crate::worldborder::WorldBorder::default();
+    let mut ctx = make_ctx(&mut world, &mut next, &border);
+    ctx.collision = Some(&f.collision);
+    let at = [0.5, 64.0, 0.5];
+    hub.note_lifts(&[descending(f)]);
+    assert!(hub.on_lift(0, at, &ctx));
+    hub.teleport(0, Some([4.5, 64.0, 0.5]));
+    assert!(!hub.on_lift(0, at, &ctx));
 }

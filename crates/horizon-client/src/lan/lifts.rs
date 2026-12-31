@@ -36,11 +36,14 @@ const MAX_SAMPLES: usize = 64;
 impl Lift {
     fn note(&mut self, tick: u64, origin: [i32; 3], [x, _, z]: [i32; 3], state: MovingPistonState) {
         let bit = 1u32 << ((x - origin[0]) + 5 * (z - origin[2]));
-        // Look back only a few layers, even for interleaved stacks.
-        if let Some(s) = self.samples.iter_mut().rev().take(4).find(|s| {
-            s.turn == self.turn
-                && s.tick == tick
-                && s.origin == origin
+        // A mixed platform can interleave several materials and layers in one snapshot.
+        let mut snapshot = self
+            .samples
+            .iter_mut()
+            .rev()
+            .take_while(|s| s.turn == self.turn && s.tick == tick);
+        if let Some(s) = snapshot.find(|s| {
+            s.origin == origin
                 && s.state.moved_state == state.moved_state
                 && s.state.direction == state.direction
                 && s.state.extending == state.extending
