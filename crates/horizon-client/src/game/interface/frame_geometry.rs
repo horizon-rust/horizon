@@ -279,17 +279,12 @@ impl Game<'_> {
         // FirstPersonHandsAndItemsRenderer: the swing goes to the hand that
         // swings; each hand has its inverse arm height (the swap scale is 1
         // for every item but spears).
-        let swing = self.swing.animation(a);
-        let attacks = Hand::BOTH.map(|h| {
-            if self.swing.attack_hand() == h {
-                swing
-            } else {
-                0.0
-            }
-        });
+        let drawn = *self.first_person_swing();
+        let swing = drawn.animation(a);
+        let attacks = Hand::BOTH.map(|h| if drawn.attack_hand() == h { swing } else { 0.0 });
         let heights = self.heights.interpolated(a);
         // The hand sway: both hands turn by a tenth of the bobs' lag.
-        let to_world = self.sway.to_world(a, &self.view);
+        let to_world = self.hand_under_posed_view(self.sway.to_world(a, &self.view));
         let eye = self.eye_position().unwrap_or_default();
         let light = self.world.light(
             eye[0].floor() as i32,
@@ -365,7 +360,7 @@ impl Game<'_> {
                 to_world * native_hooks::hand_pose_matrix(pose)
             };
             // SwingAnimationType.NONE: the hand stays where it is.
-            let none = (self.swing.current).is_some_and(|c| c.animation.kind == 0);
+            let none = (drawn.current).is_some_and(|c| c.animation.kind == 0);
             let progress = attack;
             let attack = if none { 0.0 } else { attack };
             // The main hand on its arm, the off hand on the other one.
@@ -478,8 +473,7 @@ impl Game<'_> {
                 ),
                 _ if spinning => ItemPose::SpinAttack,
                 // ItemInHandRenderer: a STAB swing of this hand jabs.
-                _ if self
-                    .swing
+                _ if drawn
                     .current
                     .is_some_and(|c| c.hand == hand && c.animation.kind == 2) =>
                 {
@@ -511,13 +505,14 @@ impl Game<'_> {
             } else {
                 horizon_client::cit::Hand::Main
             };
-            let cached = self.static_item_for_draw(&stack, context);
+            let drawn = self.drawn_stack(&stack);
+            let cached = self.static_item_for_draw(&drawn, context);
             let resolved;
             let (state, hdr) = if let Some((model, hdr)) = &cached {
                 (&model.state, *hdr)
             } else {
-                resolved = self.resolve_item_uncached_into(
-                    &stack,
+                resolved = self.resolve_drawn_into(
+                    &drawn,
                     context,
                     Some(&owner),
                     seed,
@@ -575,7 +570,7 @@ impl Game<'_> {
         main: Option<&ItemStack>,
         off: Option<&ItemStack>,
     ) -> bool {
-        let pending_use = self.use_clicks.count() > 0
+        let pending_use = self.hand_input.use_item.count() > 0
             || self
                 .remote
                 .as_ref()

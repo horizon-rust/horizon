@@ -24,7 +24,7 @@ impl Game<'_> {
     }
 
     fn loading_overlay_preview_blocks_key(&self, event: &winit::event::KeyEvent) -> bool {
-        if self.loading_overlay_preview_active() {
+        if self.loading_overlay_preview_blocks_input() {
             return true;
         }
         let keys = &self.loading_overlay_preview_input.keys;
@@ -38,7 +38,7 @@ impl Game<'_> {
 
     /// Takes input before the raw mod hooks or the screen beneath the overlay can see it.
     fn loading_overlay_preview_takes(&mut self, event: &WindowEvent) -> bool {
-        let active = self.loading_overlay_preview_active();
+        let active = self.loading_overlay_preview_blocks_input();
         if active {
             self.prepare_loading_overlay_preview_input();
         }
@@ -264,6 +264,14 @@ impl Game<'_> {
         event: WindowEvent,
         origin: input_trace::InputOrigin,
     ) {
+        // Both winit and `idle` can start a frame. Measure the handler once
+        // at their common entry, including resizes before the second frame.
+        let _startup = match (self.frames, &event) {
+            (0, WindowEvent::RedrawRequested) => startup::quiet_step("window.first_redraw"),
+            (1, WindowEvent::RedrawRequested) => startup::quiet_step("window.second_redraw"),
+            (0 | 1, WindowEvent::Resized(_)) => startup::quiet_step("window.resize"),
+            _ => None,
+        };
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         if redraw && let Some(timing) = &mut self.profile.perf.redraw {
             timing.redraw(Instant::now(), origin == input_trace::InputOrigin::User);
@@ -353,6 +361,23 @@ impl Game<'_> {
         if self.loading_overlay_preview_takes(&event) {
             return;
         }
+        if !locked
+            && let WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } = &event
+            && let PhysicalKey::Code(key) = event.physical_key
+            && self.trackpad_shortcut(
+                key,
+                self.focused
+                    && !*is_synthetic
+                    && !event.repeat
+                    && event.state == ElementState::Pressed,
+            )
+        {
+            return;
+        }
         if let WindowEvent::KeyboardInput { event, .. } = &event
             && let PhysicalKey::Code(key) = event.physical_key
         {
@@ -400,6 +425,16 @@ impl Game<'_> {
             )
         {
             self.touch_yield();
+        }
+        // The session join question takes a finger on any platform: a player with a touch screen alone
+        // has no other way to answer it.
+        if let WindowEvent::Touch(touch) = &event
+            && self.route_session_join_touch(touch)
+        {
+            if !self.scripted_run() {
+                self.last_input = Instant::now();
+            }
+            return;
         }
         // Android only: part 11a promises no desktop change, so a
         // desktop touchscreen does not get the play controls.
@@ -477,6 +512,11 @@ impl Game<'_> {
             let mut canceled = false;
             self.native_mouse_button_pre(button, pressed, modifiers, &mut canceled);
             if canceled {
+                // Keep the raw button visible to physical queries, but a rejected
+                // press cannot share a gameplay mapping with a controller.
+                if pressed && let WindowEvent::MouseInput { button, .. } = &event {
+                    self.physical_buttons.remove(button);
+                }
                 self.note_button_cancel(origin, "mouse_button_pre", button, pressed);
                 return;
             }
@@ -591,6 +631,11 @@ impl Game<'_> {
     /// winit's `about_to_wait`: what happens between frames (stop requests, the closing
     /// save, world entry, the control socket, pads), then the next frame.
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
+        let _startup = if self.frames < 2 {
+            startup::quiet_step("window.idle")
+        } else {
+            None
+        };
         // A pointer a mod's screen moved (`set_pointer`) moves before the next frame.
         self.apply_pointer_request(event_loop);
         // This frame's draw has not answered yet; pacing falls back to asking (see
@@ -728,6 +773,14 @@ impl Game<'_> {
             } else {
                 if let Some(timing) = &mut self.profile.perf.redraw {
                     timing.request(Instant::now());
+                }
+                #[cfg(windows)]
+                if !self.captured
+                    && self.pad_in_menu()
+                    && !self.scripted_run()
+                    && let Some(hwnd) = hwnd(w)
+                {
+                    horizon_threads::system_menu::menu_redraw(hwnd, Instant::now());
                 }
                 w.request_redraw();
             }
@@ -888,6 +941,12 @@ impl ApplicationHandler for Game<'_> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Splitscreen's own focus events go to `window_input`: it minimizes its windows itself.
+        if matches!(event, WindowEvent::Focused(false))
+            && let Some(window) = self.window.as_ref().filter(|w| w.id() == id)
+        {
+            horizon_client::window::minimize_on_focus_lost(window);
+        }
         let Some(timing) = &mut self.profile.perf.redraw else {
             return self.window_input(event_loop, id, event);
         };
@@ -954,7 +1013,12 @@ impl ApplicationHandler for Game<'_> {
 }
 
 impl Game<'_> {
-    fn window_input(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    pub(super) fn window_input(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        event: WindowEvent,
+    ) {
         // ios: fingers drive the touch controls (game/interface/touch_input.rs).
         #[cfg(target_os = "ios")]
         if let WindowEvent::Touch(touch) = event {
@@ -991,7 +1055,7 @@ impl Game<'_> {
         };
         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
         if let Some((event, modifiers)) = key
-            && !self.loading_overlay_preview_active()
+            && !self.loading_overlay_preview_blocks_input()
         {
             let name = match event.physical_key {
                 PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
@@ -1041,7 +1105,7 @@ impl Game<'_> {
         // A composited view renders offscreen but its keyboard/mouse owner still
         // controls a visible native window. A headless offscreen run never does.
         if self.pending_save.is_none()
-            && !self.loading_overlay_preview_active()
+            && !self.loading_overlay_preview_blocks_input()
             && !self.scripted_run()
             && !self.unclaimed_window
             && self.captured

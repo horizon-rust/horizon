@@ -580,6 +580,8 @@ type Stream = std::convert::Infallible;
 #[derive(Clone, Debug)]
 pub struct CapturedSound {
     pub event: String,
+    /// A direct SoundEvent's fixed broadcast radius, independent of volume.
+    pub fixed_range: Option<f32>,
     pub position: [f64; 3],
     pub volume: f32,
     pub pitch: f32,
@@ -1243,21 +1245,48 @@ fn stereo_gains(right: f32, up: f32, forward: f32) -> [f32; 2] {
     stereo_gains_with_length(right, up, forward, length)
 }
 #[inline]
-fn stereo_gains_with_length(right: f32, up: f32, forward: f32, length: f32) -> [f32; 2] {
+fn stereo_gains_with_length(right: f32, _up: f32, forward: f32, length: f32) -> [f32; 2] {
     if length <= f32::EPSILON {
         return stereo_gains_with_length(0.0, 0.0, 1.0, 1.0);
     }
-    let u = (up / length).clamp(-1.0, 1.0);
-    let cos_elev = (1.0 - u * u).max(0.0).sqrt();
-    let mut azimuth = right.atan2(forward);
-    if azimuth.abs() < std::f32::consts::FRAC_PI_2 {
-        azimuth = (azimuth.abs() * 1.5)
-            .min(std::f32::consts::FRAC_PI_2)
-            .copysign(azimuth);
-    }
-    let (sin_az, cos_az) = azimuth.sin_cos();
-    let side = sin_az * cos_elev;
-    let front = cos_az * cos_elev * 0.095_660_8;
+    // Original formula:
+    //   let u = (up / length).clamp(-1.0, 1.0);
+    //   let cos_elev = (1.0 - u * u).max(0.0).sqrt();
+    //   let mut azimuth = right.atan2(forward);
+    //   if azimuth.abs() < FRAC_PI_2 {
+    //       azimuth = (azimuth.abs() * 1.5).min(FRAC_PI_2).copysign(azimuth);
+    //   }
+    //   let (sin_az, cos_az) = azimuth.sin_cos();
+    //   let side = sin_az * cos_elev;
+    //   let front = cos_az * cos_elev * 0.095_660_8;
+    //
+    // Using cos_elev = hypot(right, forward) / length and exact half-/triple-angle
+    // identities for 1.5 * theta = 3 * (theta / 2) eliminates both `atan2f` and `sincosf`:
+    //   cos(3*phi) = cos(phi) * (2 * cos(theta) - 1)
+    //   sin(3*phi) = sin(phi) * (2 * cos(theta) + 1)
+    // where phi = theta / 2 and cos(theta) = forward / hypot(right, forward).
+    let inv_len = 1.0 / length;
+    let (side, front) = if forward <= 0.0 {
+        // Back hemisphere (|azimuth| >= pi/2): no 1.5x azimuth scaling, so
+        // sin(az) * cos_elev = right / length and cos(az) * cos_elev = forward / length.
+        (right * inv_len, forward * inv_len * 0.095_660_8)
+    } else {
+        let horiz = (right * right + forward * forward).sqrt();
+        let cos_elev = horiz * inv_len;
+        // Front flanks (|azimuth| >= pi/3 <=> |right| >= sqrt(3) * forward):
+        // 1.5 * |azimuth| clamps to pi/2, so sin(az) = sign(right) and cos(az) = 0.
+        if right * right >= 3.0 * forward * forward {
+            (cos_elev.copysign(right), 0.0)
+        } else {
+            // Front cone (|azimuth| < pi/3, horiz >= forward > 0).
+            let c = forward / horiz;
+            let cos_half = (0.5 * (1.0 + c)).sqrt();
+            let sin_half = (right.abs() / horiz) / (2.0 * cos_half);
+            let sin_az = (sin_half * (2.0 * c + 1.0)).copysign(right);
+            let cos_az = cos_half * (2.0 * c - 1.0);
+            (sin_az * cos_elev, cos_az * cos_elev * 0.095_660_8)
+        }
+    };
     [0.5 - 0.5 * side + front, 0.5 + 0.5 * side + front]
 }
 /// The gain OpenAL applies for distance (`AL_LINEAR_DISTANCE` with reference
@@ -3500,6 +3529,7 @@ impl Audio {
         if let Some(capture) = self.capture.as_mut() {
             capture.push(CapturedSound {
                 event: event.to_owned(),
+                fixed_range: None,
                 position: at,
                 volume,
                 pitch,
@@ -3528,6 +3558,7 @@ impl Audio {
         if let Some(capture) = self.capture.as_mut().filter(|_| !sound.relative) {
             capture.push(CapturedSound {
                 event: sound.identifier.clone(),
+                fixed_range: None,
                 position: sound.position,
                 volume: sound.volume,
                 pitch: sound.pitch,
@@ -3744,6 +3775,7 @@ impl Audio {
         if let Some(capture) = self.capture.as_mut() {
             capture.push(CapturedSound {
                 event: event.to_owned(),
+                fixed_range: None,
                 position: entity.state().position,
                 volume,
                 pitch,
@@ -3773,11 +3805,23 @@ impl Audio {
         seed: i64,
         source: Option<usize>,
     ) {
+        self.play_seeded_event((event, None), at, volume, pitch, seed, source);
+    }
+    fn play_seeded_event(
+        &mut self,
+        (event, fixed_range): (&str, Option<f32>),
+        at: Option<[f64; 3]>,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+        source: Option<usize>,
+    ) {
         let normalized = crate::sound_events::normalize_cow(event);
         let source = source.unwrap_or_else(|| crate::settings::sound_source(&normalized));
         if let (Some(capture), Some(at)) = (self.capture.as_mut(), at) {
             capture.push(CapturedSound {
                 event: event.to_owned(),
+                fixed_range,
                 position: at,
                 volume,
                 pitch,
@@ -3818,6 +3862,23 @@ impl Audio {
     ) {
         let seed = self.random.next_long();
         self.play_on_seeded(source, event, at, volume, pitch, seed);
+    }
+    /// `SoundEvent.getRange` controls server delivery. The sound asset still
+    /// determines the attenuation of local playback.
+    pub fn play_on_with_range(
+        &mut self,
+        source: usize,
+        event: &str,
+        at: Option<[f64; 3]>,
+        volume: f32,
+        pitch: f32,
+        fixed_range: Option<f32>,
+    ) {
+        if fixed_range.is_none() {
+            return self.play_on(source, event, at, volume, pitch);
+        }
+        let seed = self.random.next_long();
+        self.play_seeded_event((event, fixed_range), at, volume, pitch, seed, Some(source));
     }
     /// A level sound with an explicit category and seed, as received from the server.
     pub fn play_on_seeded(

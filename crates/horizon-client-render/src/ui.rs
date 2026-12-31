@@ -131,6 +131,14 @@ pub fn read_metadata(root: &ResourceSource) -> UiMetadata {
     }
     UiMetadata(map)
 }
+/// The installed nine-slice metadata for `sprite` (width, height, border,
+/// stretch_inner), when its `.png.mcmeta` declares one.
+pub fn installed_nine_slice(sprite: &str) -> Option<(u32, u32, [u32; 4], bool)> {
+    match scaling_metadata(sprite) {
+        Some(Scaling::NineSlice(n)) => Some((n.width, n.height, n.border, n.stretch_inner)),
+        _ => None,
+    }
+}
 /// The sprite's scaling metadata, when its `.png.mcmeta` has any.
 fn scaling_metadata(sprite: &str) -> Option<Scaling> {
     SCALING
@@ -832,12 +840,13 @@ fn button_with_room_and_sprites(
     narration: impl FnOnce([f32; 4]) -> crate::widgets::Narratable,
 ) {
     let plain = label.plain();
-    crate::widgets::record_with_id(
+    crate::widgets::record_focused(
         id,
         &plain,
         [x, y, w, h],
         active,
         crate::widgets::Kind::Button,
+        focused,
     );
     // An icon button has no label to record, and A presses it all the same.
     if active && plain.trim().is_empty() {
@@ -935,7 +944,7 @@ pub fn slider_ext(
         track: [x + 4.0, w - 8.0],
     };
     // The control socket's widget tree (`ui`): its label and value.
-    crate::widgets::record_with_id(id, &label.plain(), [x, y, w, 20.0], active, kind);
+    crate::widgets::record_focused(id, &label.plain(), [x, y, w, 20.0], active, kind, focused);
     crate::widgets::narratable(|| {
         crate::widgets::Narratable::slider(label.plain(), [x, y, w, 20.0], active).hovered(hover)
     });
@@ -2070,7 +2079,7 @@ impl EditBox {
         let rect = self
             .frame
             .unwrap_or([self.x, self.y, self.width, self.height]);
-        crate::widgets::target_as(rect, crate::widgets::Kind::Field);
+        crate::widgets::target_with_focus(rect, crate::widgets::Kind::Field, self.focused);
         crate::widgets::narratable(|| {
             let value = format.map_or_else(|| self.value.clone(), Text::plain);
             crate::widgets::Narratable::edit_box(self.message.clone(), value, rect)
