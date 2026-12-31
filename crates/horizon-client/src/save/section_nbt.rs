@@ -323,7 +323,7 @@ fn disk_payload(out: &mut Vec<u8>, tag: Tag) -> io::Result<u8> {
         name: Default::default(),
         tag,
     };
-    let bytes = nbt::write_named(&root, Limits::saved())
+    let bytes = nbt::write_named(&root, Limits::chunks())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     // Without the tag type and the empty root name.
     out.extend_from_slice(&bytes[3..]);
@@ -398,13 +398,18 @@ pub(super) mod tests {
     fn sections_written_straight_are_the_tag_writers_bytes() {
         let registry = static_registry();
         let biomes = test_biomes(&["minecraft:plains", "minecraft:desert"]);
-        let tables = super::super::backend_tests::tables();
+        let mut tables = super::super::backend_tests::tables();
+        tables.state_entries = super::StateEntries::new(registry.len());
+        let budget = super::new_budget();
         let mut chunk = Chunk::empty(0, 0);
         chunk.lit = true;
         // Default states are written as names, the last state as a compound: a mixed list.
         chunk.set(1, 70, 2, 1);
         chunk.set(2, 70, 2, registry.len() as u32 - 1);
         chunk.set(3, 70, 2, 1);
+        // Its palette keeps a state that is gone, so a save packs it anew and the cache keeps that.
+        chunk.set(1, 90, 2, 2);
+        chunk.set(1, 90, 2, 1);
         let section = Arc::make_mut(&mut chunk.sections[8]);
         section.biomes.set(5, 1);
         section
@@ -427,12 +432,17 @@ pub(super) mod tests {
                 name: Default::default(),
                 tag: Tag::compound([("sections", Tag::List(list))]),
             };
-            let mut out = Vec::new();
-            let nodes =
-                1 + super::write_sections(&mut out, &chunk, registry, &biomes, tables, shape, None)
-                    .unwrap();
             let whole = horizon_core::nbt::write_named(&root, Limits::saved()).unwrap();
-            assert_eq!(out, whole[3..whole.len() - 1]);
+            let mut nodes = 0;
+            // Without the palette cache, then as it fills, then from it.
+            for budget in [None, Some(&budget), Some(&budget), Some(&budget)] {
+                let mut out = Vec::new();
+                nodes = 1 + super::write_sections(
+                    &mut out, &chunk, registry, &biomes, tables, shape, budget,
+                )
+                .unwrap();
+                assert_eq!(out, whole[3..whole.len() - 1]);
+            }
             for (max_nodes, fits) in [(nodes, true), (nodes - 1, false)] {
                 let limits = Limits {
                     max_nodes,
@@ -441,6 +451,9 @@ pub(super) mod tests {
                 assert_eq!(horizon_core::nbt::write_named(&root, limits).is_ok(), fits);
             }
         }
+        let kept = |state: usize| tables.state_entries.0[state].get().is_some();
+        assert!(kept(1) && kept(registry.len() - 1));
+        assert!(budget.stats().hits > 0);
     }
 
     /// The disk writer empties a property value too long for modified UTF-8, and the chunk is saved.
