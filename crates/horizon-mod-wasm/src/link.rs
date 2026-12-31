@@ -207,24 +207,29 @@ impl<T: 'static> Group<T> {
         Self::link_cached_with(store, members, None, |_| {}, host)
     }
 
-    /// `compiled` runs once every member is compiled, before any import is resolved or any
-    /// guest code runs.
     pub(crate) fn link_cached_with(
-        mut store: Store<T>,
+        store: Store<T>,
         members: &[Member<'_>],
         cache: Option<&crate::module_cache::ModuleCache>,
+        compiled: impl FnOnce(&mut Store<T>),
+        host: impl FnMut(&mut Store<T>, &str, &str) -> Option<Extern>,
+    ) -> Result<Self, LinkError> {
+        let layouts = Layout::read_together(store.engine(), members, cache)
+            .into_iter()
+            .collect::<Result<_, _>>()?;
+        Self::link_read_with(store, members, layouts, compiled, host)
+    }
+
+    /// Links `members`, whose `parsed` layouts are in the same order. `compiled` runs before any
+    /// import is resolved or any guest code runs.
+    pub(crate) fn link_read_with(
+        mut store: Store<T>,
+        members: &[Member<'_>],
+        mut parsed: Vec<Layout>,
         compiled: impl FnOnce(&mut Store<T>),
         mut host: impl FnMut(&mut Store<T>, &str, &str) -> Option<Extern>,
     ) -> Result<Self, LinkError> {
         let _timer = crate::load_times::timer(crate::load_times::Phase::Group);
-        let engine = store.engine();
-        let modules_timer = crate::load_times::timer(crate::load_times::Phase::Modules);
-        let mut parsed = horizon_mod_package::manifest::run_together(members, |member| {
-            Layout::read(engine, member, cache)
-        })
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-        drop(modules_timer);
         compiled(&mut store);
         let mut next = STACK;
         let mut table_next = 1u64;
@@ -594,7 +599,8 @@ impl<T: 'static> Group<T> {
 }
 
 /// A member read: its module, what it asks for, and where the group put it.
-struct Layout {
+#[derive(Clone)]
+pub(crate) struct Layout {
     module: Module,
     info: wasmparser::MemInfo,
     got_funcs: u64,
@@ -604,6 +610,18 @@ struct Layout {
 }
 
 impl Layout {
+    /// Reads `members` several at a time, in their order.
+    pub(crate) fn read_together(
+        engine: &Engine,
+        members: &[Member<'_>],
+        cache: Option<&crate::module_cache::ModuleCache>,
+    ) -> Vec<Result<Self, LinkError>> {
+        let _timer = crate::load_times::timer(crate::load_times::Phase::Modules);
+        horizon_mod_package::manifest::run_together(members, |member| {
+            Self::read(engine, member, cache)
+        })
+    }
+
     fn read(
         engine: &Engine,
         member: &Member<'_>,

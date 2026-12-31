@@ -1127,6 +1127,32 @@ fn unresolved_across_targets(
     ))
 }
 
+/// The name a mod's module has in its group.
+fn member_name(manifest: &Manifest) -> String {
+    format!("lib{}.so", manifest.id)
+}
+
+/// Reads std, then every group's modules in the groups' order, all of them together.
+fn read_groups(
+    engine: &wasmtime::Engine,
+    std_member: &[u8],
+    packages: &[WasmPackage],
+    groups: &[Vec<usize>],
+    cache: Option<&module_cache::ModuleCache>,
+) -> Vec<Result<link::Layout, link::LinkError>> {
+    let grouped = || groups.iter().flatten().map(|&i| &packages[i]);
+    let names: Vec<_> = grouped().map(|p| member_name(&p.manifest)).collect();
+    let mut members = vec![link::Member {
+        name: "libstd.so",
+        module: std_member,
+    }];
+    members.extend(grouped().zip(&names).map(|(package, name)| link::Member {
+        name,
+        module: &package.module,
+    }));
+    link::Layout::read_together(engine, &members, cache)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the start's inputs, each from another source"
@@ -1157,9 +1183,16 @@ fn load_with_cache(
             return loaded;
         }
     };
+    // Most groups are one mod and std, so reading the modules of one group at a time would leave
+    // the other cores idle.
+    let mut layouts = read_groups(&engine, std_member, &packages, &groups, cache).into_iter();
+    let std_layout = layouts.next().expect("std is read first");
     // Each package belongs to at most one group. Take it when that group links.
     let mut packages: Vec<_> = packages.into_iter().map(Some).collect();
     for indices in groups {
+        // All of the group's, also past a bad one: the next group's follow.
+        let mut read = vec![std_layout.clone()];
+        read.extend(layouts.by_ref().take(indices.len()));
         let mut members = vec![link::Member {
             name: "libstd.so",
             module: std_member,
@@ -1167,7 +1200,7 @@ fn load_with_cache(
         let package = |i: usize| packages[i].as_ref().expect("disjoint wasm groups");
         let names: Vec<_> = indices
             .iter()
-            .map(|&i| format!("lib{}.so", package(i).manifest.id))
+            .map(|&i| member_name(&package(i).manifest))
             .collect();
         members.extend(indices.iter().zip(&names).map(|(&i, name)| link::Member {
             name,
@@ -1181,7 +1214,18 @@ fn load_with_cache(
         let result = group_memory(&manifests, memory_cap_mib)
             .and_then(|memory_mib| {
                 let used = group_uses(uses, manifests.iter().map(|(_, m)| m.id.as_str()));
-                WasmMod::instantiate_using(&engine, memory_mib, &members, cache, used.as_ref())
+                read.into_iter()
+                    .collect::<Result<_, _>>()
+                    .map_err(Refusal::from_link)
+                    .and_then(|layouts| {
+                        WasmMod::instantiate_using(
+                            &engine,
+                            memory_mib,
+                            &members,
+                            layouts,
+                            used.as_ref(),
+                        )
+                    })
                     .map_err(|why| unresolved_across_targets(why, &manifests, native, side))
             })
             .and_then(|mods| {
@@ -1630,6 +1674,48 @@ mod tests {
             refused,
             [format!("addon: {why}"), format!("big_lib: {why}")]
         );
+    }
+
+    #[test]
+    fn a_group_with_bad_modules_leaves_the_next_group_its_own() {
+        crate::test_stack::on_guest_stack(|| {
+            let shared = r#"(module (@custom "dylink.0" "\01\04\00\00\00\00"))"#;
+            let shared = wat::parse_str(shared).unwrap();
+            let with = |id: &str, depends: &str, sha: char, module: &[u8]| {
+                let mut package = package(id, "1.0.0", depends, sha, "t", "");
+                package.module = module.to_vec();
+                package
+            };
+            let loaded = load(
+                &shared,
+                vec![
+                    with("bad_lib", "", 'a', b"bad"),
+                    with(
+                        "addon",
+                        "bad_lib = \"1\"\n",
+                        'b',
+                        &wat::parse_str("(module)").unwrap(),
+                    ),
+                    with("other", "", 'c', &shared),
+                ],
+            );
+            let why = |id: &str| {
+                let (_, why) = loaded.refused.iter().find(|(out, _)| out == id).unwrap();
+                why.to_string()
+            };
+            assert!(
+                why("bad_lib").contains("libbad_lib.so"),
+                "{}",
+                why("bad_lib")
+            );
+            assert_eq!(why("addon"), why("bad_lib"));
+            // It linked, and only has no mod in it.
+            assert!(
+                why("other").contains("missing mod boundary exports"),
+                "{}",
+                why("other")
+            );
+        });
     }
 
     fn ids(packages: &[WasmPackage], groups: &[Vec<usize>]) -> Vec<Vec<String>> {
