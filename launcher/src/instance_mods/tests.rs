@@ -735,7 +735,7 @@ fn a_java_instance_lists_its_jars_on_and_off() {
 
 /// Two installed native mods, the second also tracked by the browser, and native mods allowed.
 /// Their manifests can't be read as projects, so their routes are found without the network.
-fn two_native_mods() {
+pub(crate) fn two_native_mods() {
     use horizon_launcher::browser::installed::{Entry, Installed};
     use std::io::Write;
 

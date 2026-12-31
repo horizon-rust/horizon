@@ -1299,4 +1299,4 @@ impl Launcher {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
