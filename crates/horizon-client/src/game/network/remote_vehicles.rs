@@ -7,8 +7,8 @@
 //! (`ClientPacketListener.handleSetEntityPassengersPacket`). A boat is
 //! controlled by its rider's client: it ticks here and its moves go to the
 //! server (`LocalPlayer.tick`: `ServerboundMoveVehiclePacket`,
-//! `AbstractBoat.tick`: `ServerboundPaddleBoatPacket`). So is a saddled horse,
-//! donkey, mule or camel: its rider's client moves it and reports the moves,
+//! `AbstractBoat.tick`: `ServerboundPaddleBoatPacket`). So is a saddled equine:
+//! its rider's client moves it and reports the moves,
 //! and tells the server of a riding jump (`START_RIDING_JUMP`). Pigs and striders
 //! also move on their rider's client when saddled and steered with the right stick.
 //! A minecart
@@ -1042,11 +1042,8 @@ impl Game<'_> {
         {
             if let EntityHandle::Mob(i) = handle {
                 let m = &self.mobs[i];
-                let steer = super::mounts::steering_item(
-                    m.species(),
-                    player.extra.main_hand_id(),
-                    player.extra.off_hand_id(),
-                );
+                let steer =
+                    self.mount_steering(m, player.extra.main_hand_id(), player.extra.off_hand_id());
                 if !client_moves(m, true, steer) {
                     return velocity;
                 }
@@ -1066,14 +1063,6 @@ impl Game<'_> {
                 self.remote.as_ref().is_some_and(|r| r.first_passenger),
                 self.steers_mount(m),
             )
-    }
-
-    fn steers_mount(&self, m: &Mob) -> bool {
-        super::mounts::steering_item(
-            m.species(),
-            self.held().map(|s| s.item.as_ref()),
-            self.offhand.as_ref().map(|s| s.item.as_ref()),
-        )
     }
 
     /// The mount this client moves, if the player rides one.
@@ -1211,7 +1200,7 @@ fn heard_on_client(e: &MobEvent) -> bool {
 }
 
 /// Whether a player's client moves `m`, the mount it rides
-/// (`isLocalInstanceAuthoritative`): a saddled horse, donkey, mule or camel
+/// (`isLocalInstanceAuthoritative`): a saddled equine
 /// it is the first passenger of (`AbstractHorse.getControllingPassenger`),
 /// or a harnessed adult Happy Ghast it is the first passenger of
 /// (`HappyGhast.getControllingPassenger`: wearing body armor, player on
@@ -1224,11 +1213,8 @@ fn client_moves(m: &Mob, first_passenger: bool, steer: bool) -> bool {
     if !first_passenger || !m.alive() {
         return false;
     }
-    if equine::moved_by_rider(m.species()) && m.extra.saddled() {
-        return !matches!(
-            m.species(),
-            horizon_client::mobs::Species::Pig | horizon_client::mobs::Species::Strider
-        ) || steer;
+    if equine::rider_steers(m, steer) {
+        return true;
     }
     if horizon_client::mobs::nautilus::is_nautilus(m.species()) {
         return m.extra.saddled();
@@ -1471,8 +1457,8 @@ mod tests {
     }
 
     /// #2920: on a vanilla server the rider's client moves a saddled horse,
-    /// donkey, mule or camel; a pig without its stick, a llama, an unsaddled horse or a second
-    /// passenger's ride is the server's.
+    /// donkey, mule or camel; a pig without its stick, a llama with an ordinary saddle,
+    /// an unsaddled horse or a second passenger's ride is the server's.
     #[test]
     fn the_rider_moves_a_saddled_horse_on_its_client() {
         for kind in ["horse", "donkey", "mule", "camel", "pig", "llama"] {

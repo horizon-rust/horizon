@@ -126,6 +126,60 @@ fn seat_of(m: &horizon_client::mobs::Mob, attachment: [f64; 3]) -> Vec3 {
 }
 
 impl Game<'_> {
+    /// The extra equipment check for a pig, strider or llama (`Rider.steer`).
+    pub(super) fn mount_steering(
+        &self,
+        m: &Mob,
+        main: Option<&str>,
+        offhand: Option<&str>,
+    ) -> bool {
+        if horizon_client::mobs::llama::is_llama(m.species()) {
+            return self.llama_saddle_fits(m);
+        }
+        steering_item(m.species(), main, offhand)
+    }
+
+    pub(super) fn steers_mount(&self, m: &Mob) -> bool {
+        self.mount_steering(
+            m,
+            self.held().map(|s| s.item.as_ref()),
+            self.offhand.as_ref().map(|s| s.item.as_ref()),
+        )
+    }
+
+    /// `Mob.isSaddled`: a llama inherits horse steering, but the normal
+    /// saddle excludes llamas. A server can change its tag or supply its own
+    /// `equippable` component (#27976).
+    fn llama_saddle_fits(&self, m: &Mob) -> bool {
+        use horizon_client::item_sync;
+        use horizon_protocol::item::{WirePatch, component::EQUIPPABLE};
+
+        let Some(stack) = m.extra.slot_stack(horizon_items::equipment::SADDLE) else {
+            return false;
+        };
+        let items = self.items();
+        if item_sync::equippable_slot(stack, items).as_deref() != Some("saddle") {
+            return false;
+        }
+        if &*stack.item == "minecraft:saddle"
+            && !stack.data().is_some_and(|d| {
+                d.sets_component("minecraft:equippable")
+                    || d.wire
+                        .patch()
+                        .is_some_and(|p| WirePatch::mentions(p, &[EQUIPPABLE]))
+            })
+        {
+            return self.entity_type_is("minecraft:can_equip_saddle", &m.kind.id);
+        }
+        item_sync::equippable_allows(
+            stack,
+            items,
+            &m.kind.id,
+            &items.entity_type_tags,
+            self.remote.as_ref().map(|r| &*r.builtin),
+        )
+    }
+
     pub(super) fn mount_index(&self) -> Option<usize> {
         let id = self.riding?;
         self.mobs.iter().position(|m| m.id == id)
@@ -774,11 +828,7 @@ impl Game<'_> {
         let strafe = f32::from(u8::from(keys.left)) - f32::from(u8::from(keys.right));
         let forward = f32::from(u8::from(keys.forward)) - f32::from(u8::from(keys.backward));
         // LocalPlayer.aiStep: the riding jump charges while space is held.
-        let steer = steering_item(
-            self.mobs[i].species(),
-            self.held().map(|s| s.item.as_ref()),
-            self.offhand.as_ref().map(|s| s.item.as_ref()),
-        );
+        let steer = self.steers_mount(&self.mobs[i]);
         let jump = self.charge_mount_jump(i, keys);
         let m = &mut self.mobs[i];
         if jump > 0.0 {

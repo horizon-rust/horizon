@@ -99,3 +99,37 @@ fn the_reins_pass_to_the_player_when_the_passenger_before_it_leaves() {
         assert!(drives(game), "the display rides another entity");
     });
 }
+
+/// #27976: a server can give a llama a saddle whose equippable component
+/// allows it. A regular saddle in that slot does not give the rider control.
+#[test]
+#[ignore = "daily"]
+fn a_llama_with_a_matching_saddle_sends_vehicle_moves() {
+    use horizon_protocol::item::{WirePatch, component::EQUIPPABLE};
+
+    with_client_game(|game| {
+        let _server = logged_client(game);
+        add(game, 31, 1, "minecraft:llama");
+        seat(game, 31, vec![7]);
+        let item = id_of(game, "minecraft:item", "minecraft:saddle");
+        let equip = |game: &mut Game<'_>, stack| {
+            game.handle_packet(C::SetEquipment(play::SetEquipment {
+                id: 31,
+                slots: vec![(7, stack)],
+            }))
+            .unwrap();
+        };
+        equip(game, Some(Stack::new(item, 1)));
+        assert!(!drives(game));
+        // Equippable.STREAM_CODEC: saddle slot, no sound, asset, overlay or
+        // entity restrictions, five flags and no shearing sound.
+        let patch = vec![1, 0, EQUIPPABLE as u8, 11, 7, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0];
+        let mut saddle = Stack::new(item, 1);
+        (saddle.added, saddle.removed) = WirePatch::decode(&patch).unwrap();
+        saddle.wire = WirePatch(Some(patch.into()));
+        equip(game, Some(saddle));
+        assert!(drives(game));
+        equip(game, None);
+        assert!(!drives(game));
+    });
+}
