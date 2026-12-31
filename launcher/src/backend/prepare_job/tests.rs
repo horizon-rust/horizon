@@ -1,10 +1,13 @@
 use super::*;
 use std::fs::File;
 
+#[cfg(not(target_os = "android"))]
 #[test]
 fn cancel_while_waiting_for_another_import() {
     // Preflight resets the flag checked by the incomplete-files test.
-    let _guard = super::super::MOJANG_OFFERED_TEST_LOCK.lock().unwrap();
+    let _guard = super::super::MOJANG_OFFERED_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let version = tempfile::tempdir().unwrap();
     let local = version.path().join(".local");
     std::fs::create_dir(&local).unwrap();

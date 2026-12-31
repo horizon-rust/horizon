@@ -200,14 +200,25 @@ fn hold_lock_with(
     pause: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<PreparationLock, String> {
     mkdir(dir)?;
-    let path = dir.join(LOCK);
-    let error = |e: std::io::Error| format!("{}: {e}", path.display());
-    let file = fs::OpenOptions::new()
+    let file = open_lock(dir).map_err(|e| format!("{}: {e}", dir.join(LOCK).display()))?;
+    lock_opened(dir, file, log, pause)
+}
+
+fn open_lock(dir: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)
-        .map_err(error)?;
+        .open(dir.join(LOCK))
+}
+
+fn lock_opened(
+    dir: &Path,
+    file: fs::File,
+    log: Log,
+    pause: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<PreparationLock, String> {
+    let error = |e: std::io::Error| format!("{}: {e}", dir.join(LOCK).display());
     let mut waiting = false;
     loop {
         match file.try_lock() {

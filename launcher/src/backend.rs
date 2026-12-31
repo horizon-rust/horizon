@@ -11146,7 +11146,9 @@ pub fn {f}("
     /// failed: one sentence naming the library, and the window offers the download again.
     #[test]
     fn incomplete_minecraft_files_name_the_library_and_offer_the_download() {
-        let _guard = MOJANG_OFFERED_TEST_LOCK.lock().unwrap();
+        let _guard = MOJANG_OFFERED_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let download = "\n  • Downloading 26.3 from Mojang needs your Microsoft account";
         let chosen = Path::new("chosen");
         let checked = vec![(chosen.to_path_buf(), "no Minecraft 26.3 client jar".into())];
