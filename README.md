@@ -54,7 +54,7 @@
 <h2 align="center">What you need</h2>
 
 - **Your own copy of Minecraft: Java Edition.** Horizon ships no Minecraft files. Sign in with a Microsoft account that owns Java Edition. The launcher can reuse a 26.4.1 installation or download the files it needs from Mojang.
-- **Windows, macOS or Linux:** Windows on x64 or ARM64, macOS 12 or later, Linux on x86-64.
+- **Windows, macOS, Linux or FreeBSD:** Windows on x64 or ARM64, macOS 12 or later, Linux on x86-64, FreeBSD 15.1 or later on x86-64.
 
 <h2 align="center">Made by the Horizon Team</h2>
 
