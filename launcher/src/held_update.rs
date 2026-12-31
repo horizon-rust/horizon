@@ -399,10 +399,12 @@ pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, Stri
         let (tag, base) = instance.held.previous_native.as_ref()?;
         (Some(tag) == instance.version.as_ref()).then(|| base.clone())
     });
+    let follows = instance.version.is_none() || instance.held.native_follows == instance.version;
     let mut moved = false;
     instances::edit_id(&instance.id, |meta| {
         moved = meta.version == instance.version;
         if moved {
+            meta.held.native_follows = follows.then(|| built.to_owned());
             meta.held.previous_native = previous.map(|base| (built.to_owned(), base));
             meta.version = Some(built.to_owned());
         }
@@ -416,20 +418,26 @@ fn only_replaced_native(home: &Path, plan: &Mods) -> bool {
         .all(|(id, ..)| plan.fitting.iter().any(|m| m.id == *id))
 }
 
-/// `instance` stops playing its native build and follows its channel again, with hold `then`.
-/// False, and nothing changes, when the player chose another version since.
-fn unpin(instance: &Instance, then: Option<&instances::Held>) -> Result<bool, String> {
-    let Some(then) = then else { return Ok(false) };
-    if let Some(to) = &then.on {
-        if !backend::installed_checked()?.contains(to) {
-            return Err(backend::version_gone(to));
-        }
+/// Whether the instance followed its channel when its native build was pinned.
+fn follows_native(instance: &Instance) -> bool {
+    instance.version.is_some() && instance.held.native_follows == instance.version
+}
+
+/// `instance` leaves its native build for `to`: following its channel again if it did before the
+/// build, pinned to `to` otherwise. False, and nothing changes, when the player chose another
+/// version since.
+fn unpin(instance: &Instance, to: &str, started: &Started) -> Result<bool, String> {
+    let (Some((_, version)), Some(then)) = (&started.unpinned, &started.then) else {
+        return Ok(false);
+    };
+    if !backend::installed_checked()?.iter().any(|tag| tag == to) {
+        return Err(backend::version_gone(to));
     }
     let mut moved = false;
     instances::edit_id(&instance.id, |meta| {
         moved = meta.version == instance.version;
         if moved {
-            meta.version = None;
+            meta.version = version.clone();
             meta.held = then.clone();
         }
     })
@@ -479,8 +487,8 @@ fn go_back(id: &str, started: &Started) -> Result<(), String> {
 }
 
 fn take_back(meta: &mut instances::Meta, started: &Started) {
-    if let Some(pin) = &started.unpinned {
-        if meta.version.is_none() && started.then.as_ref() == Some(&meta.held) {
+    if let Some((pin, version)) = &started.unpinned {
+        if meta.version == *version && started.then.as_ref() == Some(&meta.held) {
             meta.version = Some(pin.clone());
             meta.held = started.held.clone();
         }
@@ -492,6 +500,7 @@ fn take_back(meta: &mut instances::Meta, started: &Started) {
         }
         meta.version = from.clone();
         meta.held.previous_native = started.held.previous_native.clone();
+        meta.held.native_follows = started.held.native_follows.clone();
     }
     if meta.version.is_none() && meta.held.on != started.held.on {
         meta.held = started.held.clone();
@@ -505,9 +514,12 @@ fn go_on(id: &str, started: &Started) -> Result<(), String> {
     let there = |tag: &String| installed.contains(tag);
     instances::edit(id, |meta| match (&started.build, &started.then) {
         (None, Some(then)) if started.unpinned.is_some() => {
-            if meta.version == started.unpinned && then.on.as_ref().is_some_and(there) {
-                meta.version = None;
-                meta.held = then.clone();
+            if let Some((pin, version)) = &started.unpinned {
+                let to = version.as_ref().or(then.on.as_ref());
+                if meta.version.as_ref() == Some(pin) && to.is_some_and(there) {
+                    meta.version = version.clone();
+                    meta.held = then.clone();
+                }
             }
         }
         (Some((from, built)), _) => {
@@ -798,12 +810,13 @@ fn carry_out(
             Goal::Held | Goal::Unbuilt => None,
             Goal::Native { built, .. } => Some((instance.version.clone(), built.to_owned())),
         },
-        unpinned: matches!(goal, Goal::Unbuilt)
-            .then(|| instance.version.clone())
-            .flatten(),
+        unpinned: (instance.version.clone())
+            .filter(|_| matches!(goal, Goal::Unbuilt))
+            .map(|pin| (pin, (!follows_native(instance)).then(|| check.to.clone()))),
         then: matches!(goal, Goal::Held | Goal::Unbuilt).then(|| instances::Held {
             previous_native: None,
-            on: Some(check.to.clone()),
+            native_follows: None,
+            on: (matches!(goal, Goal::Held) || follows_native(instance)).then(|| check.to.clone()),
             stayed: None,
             without: check.mods.unfit.iter().map(left).collect(),
         }),
@@ -889,7 +902,7 @@ fn carry_out(
                 let_go(id, &check.on, &check.to, Some(without))
             }
             Goal::Native { built, .. } => play_native(instance, built),
-            Goal::Unbuilt => unpin(instance, started.then.as_ref()),
+            Goal::Unbuilt => unpin(instance, &check.to, &started),
         };
         // One that failed can be saved all the same.
         moved.set(!matches!(went, Ok(false)));

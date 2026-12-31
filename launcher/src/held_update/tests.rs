@@ -868,6 +868,7 @@ fn one_edit_brings_back_the_version_and_its_hold() {
     two_instances(&root);
     let hold = instances::Held {
         previous_native: None,
+        native_follows: None,
         on: Some(NOV_21.into()),
         stayed: Some(NOV_22.into()),
         without: vec!["ores 1.0".into()],
@@ -1630,10 +1631,112 @@ fn built_on(tag: &str, base: &str) {
     fs::write(dir.join("native-mods.json"), record.to_string()).unwrap();
 }
 
+/// The launcher's build pins `built` for `modded`, as it does after compiling it.
+fn build_pins(built: &str) {
+    let instance = instances::find("modded").unwrap();
+    assert!(play_native(&instance, built).unwrap());
+}
+
 #[test]
-fn an_update_that_leaves_no_native_mod_drops_the_native_pin_or_changes_nothing() {
+fn an_update_that_leaves_no_native_mod_keeps_the_choice_of_version_and_the_worlds() {
     let Some(root) =
-        own_home("an_update_that_leaves_no_native_mod_drops_the_native_pin_or_changes_nothing")
+        own_home("an_update_that_leaves_no_native_mod_keeps_the_choice_of_version_and_the_worlds")
+    else {
+        return;
+    };
+    let modded = two_instances(&root);
+    publish(NOV_22);
+    built_on("native-old", NOV_21);
+    let hills = world(&modded, "hills", "Hollow Hills");
+    let saved = fs::read(hills.join("level.dat")).unwrap();
+    let store = root.join("launcher/instances.json");
+    // Built by a follower of the channel, then by one whose player had picked the version.
+    for follower in [true, false] {
+        list_maps(&modded, "1.0");
+        instances::edit("modded", |meta| {
+            meta.version = (!follower).then(|| NOV_21.to_owned());
+            meta.held = instances::Held::default();
+        })
+        .unwrap();
+        build_pins("native-old");
+        let was = instances::find("modded").unwrap();
+        assert_eq!(was.held.native_follows.is_some(), follower);
+        let check = Check {
+            on: NOV_21.into(),
+            to: NOV_22.into(),
+            mods: mods(vec![fitting("maps")], vec![unfit("ores")]),
+            worlds: worlds::list(&modded),
+        };
+        let after = NativeAfter {
+            home: tempfile::tempdir().unwrap(),
+            mods: Vec::new(),
+        };
+        assert!(needs_no_build(&was, &check, &after));
+        let moved_to = (
+            (!follower).then(|| NOV_22.to_owned()),
+            follower.then(|| NOV_22.to_owned()),
+        );
+        let now = || {
+            let now = instances::find("modded").unwrap();
+            (now.version, now.held.on)
+        };
+        let same = || {
+            let now = instances::find("modded").unwrap();
+            assert_eq!(
+                (now.version, now.held),
+                (was.version.clone(), was.held.clone())
+            );
+            assert!(!modded.join("mod-browser/update.json").exists());
+            assert_eq!(fs::read(hills.join("level.dat")).unwrap(), saved);
+        };
+        // A world that can't be backed up stops it before anything changes.
+        let lock = hills.join("session.lock");
+        fs::create_dir(&lock).unwrap();
+        let refused = switch_unbuilt_with(&was, &check, |_, mods, before| before(mods));
+        assert!(refused.unwrap_err().contains("Hollow Hills"));
+        same();
+        fs::remove_dir(&lock).unwrap();
+        // The files can't be put in place.
+        let failed = switch_unbuilt_with(&was, &check, |_, mods, before| {
+            before(mods)?;
+            assert_eq!(now(), moved_to);
+            Err(NotInstalled::Stopped("no space".into()))
+        });
+        assert_eq!(failed, Err("no space".into()));
+        same();
+        // The launcher ends before they are.
+        let cut = std::panic::AssertUnwindSafe(|| {
+            switch_unbuilt_with(&was, &check, |_, mods, before| {
+                before(mods).unwrap();
+                panic!("cut short")
+            })
+        });
+        std::panic::catch_unwind(cut).unwrap_err();
+        finish_started();
+        same();
+        // The files are in place, but the instance's move never reached the disk.
+        let before_move = fs::read(&store).unwrap();
+        let cut = std::panic::AssertUnwindSafe(|| {
+            switch_unbuilt_with(&was, &check, |home, mods, before| {
+                before(mods).unwrap();
+                list_maps(home, "1.1");
+                panic!("cut short")
+            })
+        });
+        std::panic::catch_unwind(cut).unwrap_err();
+        fs::write(&store, before_move).unwrap();
+        finish_started();
+        assert_eq!(now(), moved_to);
+        assert!(!modded.join("mod-browser/update.json").exists());
+        assert_eq!(fs::read(hills.join("level.dat")).unwrap(), saved);
+        assert!(fs::read_dir(modded.join("backups")).unwrap().count() > 0);
+    }
+}
+
+#[test]
+fn a_native_mod_turned_on_since_the_check_stops_the_update_without_a_build() {
+    let Some(root) =
+        own_home("a_native_mod_turned_on_since_the_check_stops_the_update_without_a_build")
     else {
         return;
     };
@@ -1641,7 +1744,7 @@ fn an_update_that_leaves_no_native_mod_drops_the_native_pin_or_changes_nothing()
     list_maps(&modded, "1.0");
     publish(NOV_22);
     built_on("native-old", NOV_21);
-    instances::edit("modded", |meta| meta.version = Some("native-old".into())).unwrap();
+    build_pins("native-old");
     let was = instances::find("modded").unwrap();
     let check = Check {
         on: NOV_21.into(),
@@ -1649,78 +1752,56 @@ fn an_update_that_leaves_no_native_mod_drops_the_native_pin_or_changes_nothing()
         mods: mods(vec![fitting("maps")], Vec::new()),
         worlds: Vec::new(),
     };
-    let after = NativeAfter {
-        home: tempfile::tempdir().unwrap(),
-        mods: Vec::new(),
-    };
-    assert!(needs_no_build(&was, &check, &after));
-    let same = || {
-        let now = instances::find("modded").unwrap();
-        assert_eq!(
-            (now.version, now.held),
-            (was.version.clone(), was.held.clone())
-        );
-        assert!(!modded.join("mod-browser/update.json").exists());
-    };
-    // The files can't be put in place.
-    let failed = switch_unbuilt_with(&was, &check, |_, mods, before| {
-        before(mods)?;
-        assert_eq!(instances::find("modded").unwrap().version, None);
-        Err(NotInstalled::Stopped("no space".into()))
-    });
-    assert_eq!(failed, Err("no space".into()));
-    same();
-    // The launcher ends before they are.
-    let cut = std::panic::AssertUnwindSafe(|| {
-        switch_unbuilt_with(&was, &check, |_, mods, before| {
-            before(mods).unwrap();
-            panic!("cut short")
-        })
-    });
-    std::panic::catch_unwind(cut).unwrap_err();
-    finish_started();
-    same();
-    // A native mod the update doesn't replace was turned on since the check.
     let native = modded.join(crate::native_mods::INSTALLED);
     fs::create_dir_all(&native).unwrap();
     fs::write(native.join("gems.hmod"), "gems").unwrap();
-    assert!(!needs_no_build(&was, &check, &after));
     let refused = switch_unbuilt_with(&was, &check, |_, mods, before| before(mods));
     assert_eq!(refused, Err(changed().into()));
-    same();
-    fs::remove_file(native.join("gems.hmod")).unwrap();
-
-    switch_unbuilt_with(&was, &check, |home, mods, before| {
-        before(mods)?;
-        list_maps(home, "1.1");
-        Ok(())
-    })
-    .unwrap();
     let now = instances::find("modded").unwrap();
-    assert_eq!((now.version, now.held.on), (None, Some(NOV_22.to_owned())));
-    assert_eq!(plays("modded"), NOV_22);
+    assert_eq!((now.version, now.held), (was.version, was.held));
 }
 
 #[test]
-fn a_native_pin_with_no_native_mod_left_is_released_on_its_base() {
-    let Some(root) = own_home("a_native_pin_with_no_native_mod_left_is_released_on_its_base")
+fn a_native_pin_with_no_native_mod_left_is_released_without_moving_the_worlds() {
+    let Some(root) =
+        own_home("a_native_pin_with_no_native_mod_left_is_released_without_moving_the_worlds")
     else {
         return;
     };
     let modded = two_instances(&root);
     publish(NOV_22);
     built_on("native-old", NOV_21);
-    instances::edit("modded", |meta| meta.version = Some("native-old".into())).unwrap();
     let native = modded.join(crate::native_mods::INSTALLED);
     fs::create_dir_all(&native).unwrap();
+    let pinned = |version: Option<&str>| {
+        instances::edit("modded", |meta| {
+            meta.version = version.map(str::to_owned);
+            meta.held = instances::Held::default();
+        })
+        .unwrap();
+    };
+    let release = || {
+        instances::release_native_pins(&modded).unwrap();
+        let now = instances::find("modded").unwrap();
+        (now.version.clone(), now.follows_horizon())
+    };
+    pinned(None);
+    build_pins("native-old");
     fs::write(native.join("gems.hmod"), "gems").unwrap();
-    instances::release_native_pins(&modded).unwrap();
-    let now = instances::find("modded").unwrap();
-    assert_eq!(now.version.as_deref(), Some("native-old"), "one is left");
+    assert_eq!(release(), (Some("native-old".into()), false), "one is left");
     fs::remove_file(native.join("gems.hmod")).unwrap();
-    instances::release_native_pins(&modded).unwrap();
-    let now = instances::find("modded").unwrap();
-    assert!(now.follows_horizon());
-    // Not on the newer build: its worlds wait for the mods to be checked against it.
+    assert_eq!(release(), (None, true));
     assert_eq!(plays("modded"), NOV_21);
+    // The player's own version, before the build.
+    pinned(Some(NOV_21));
+    build_pins("native-old");
+    assert_eq!(release(), (Some(NOV_21.into()), false));
+    // A follower who then picked the native build itself.
+    pinned(None);
+    build_pins("native-old");
+    instances::use_version_for("modded", "native-old").unwrap();
+    assert_eq!(release(), (Some(NOV_21.into()), false));
+    // A pin from before this was recorded.
+    pinned(Some("native-old"));
+    assert_eq!(release(), (Some(NOV_21.into()), false));
 }
