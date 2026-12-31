@@ -78,10 +78,7 @@ impl Game<'_> {
         self.tick_load_progress();
         // While the shader pack builds, the world would show without it through its overlay,
         // which takes a moment to cover the frame.
-        let pack_building = self
-            .renderer
-            .as_ref()
-            .is_some_and(|r| r.shader_pack_loading())
+        let pack_building = self.shader_overlay_needed()
             || self
                 .shader_reload_overlay
                 .as_ref()
@@ -92,6 +89,14 @@ impl Game<'_> {
         r.level_load.hold_screen(pack_building);
         if !r.level_load.poll_client_load(now, section_ready, check) {
             return;
+        }
+        // A ready level can close while held only after its shader wait timed out.
+        // Leave the worker running, but retire its overlay along with the level screen.
+        if pack_building && !self.shader_toggle_pending {
+            self.native_shaders.overlay_timed_out = true;
+            if self.shader_reload_overlay.take().is_some() {
+                self.reload_overlay_v2_policy = None;
+            }
         }
         if !r.loaded_sent {
             r.loaded_sent = true;
