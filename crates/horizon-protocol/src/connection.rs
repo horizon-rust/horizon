@@ -174,7 +174,7 @@ impl Closer {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "CancelIoEx has no safe wrapper in std")]
 fn cancel_pending_io(socket: &TcpStream) {
     use std::os::windows::io::AsRawSocket;
     // SAFETY: the handle belongs to `socket`, which is borrowed for the whole call, and a null
