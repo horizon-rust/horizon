@@ -212,6 +212,8 @@ const FRIENDS_ICON: usize = 0;
 /// The icons' action ids, in row order: friends, other players, report
 /// bugs, feedback.
 const ICON_IDS: [u8; 4] = [10, 15, 12, 13];
+/// `CommonLinks.SNAPSHOT_BUGS_FEEDBACK`, behind `PauseScreen.REPORT_BUGS`.
+const BUGS_LINK: &str = "https://aka.ms/snapshotbugs?ref=game";
 /// The official game registers its issue tracker for the built-in Horizon entry.
 /// A plain game keeps `CommonLinks.SNAPSHOT_BUGS_FEEDBACK`.
 fn bugs_link(links: &[&horizon_hooks::mod_links::Links]) -> String {
@@ -223,7 +225,7 @@ fn bugs_link(links: &[&horizon_hooks::mod_links::Links]) -> String {
     {
         return format!("{}/new", tracker.trim_end_matches('/'));
     }
-    "https://aka.ms/snapshotbugs?ref=game".into()
+    BUGS_LINK.into()
 }
 /// `CommonLinks.RELEASE_FEEDBACK` / `SNAPSHOT_FEEDBACK`, by `WorldVersion.stable()`.
 fn feedback_link() -> &'static str {
