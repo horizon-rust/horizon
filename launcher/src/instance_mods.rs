@@ -930,10 +930,13 @@ impl Launcher {
                 }
             }
         }
-        // A short confirmation is a toast at once: on the page, even until the next tick,
-        // it would push the list down and back.
-        self.mods_message_tick();
+        // A failed switch leaves the row as it was: read the message before taking it.
         self.mark_switched(!row.on, |r| r.file == row.file);
+        // Done or failed, the switch is said over the page: on it, the line would push the
+        // list down.
+        if let Some(Ok(said) | Err(said)) = self.mods.message.take() {
+            crate::glass_toast::say(said);
+        }
         self.instance_mods.invalidate();
     }
 

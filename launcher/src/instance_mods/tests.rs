@@ -853,6 +853,61 @@ fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
             .expect("the tracked mod is listed");
         this.switch_mod(&row);
         assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        let id = row.entry.as_ref().unwrap().project.clone();
+        let home = this.mods.home();
+        assert!(!horizon_launcher::browser::java::is_enabled(&home, &id));
+        assert_eq!(
+            crate::glass_toast::said(),
+            Some(format!("{id} is off. The game reads this when it starts."))
+        );
+    });
+}
+
+#[gpui::test]
+fn a_switch_that_fails_says_so_without_moving_the_page(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_FAILED_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switch_that_fails_says_so_without_moving_the_page",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.entry.is_some())
+            .cloned()
+            .expect("the tracked mod is listed");
+        // Something else holds the folder, so the switch can't happen. It is another thread:
+        // this one could take its own lock again.
+        let home = this.mods.home();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _lock = horizon_launcher::browser::try_lock_home(&home).unwrap();
+            held.send(()).unwrap();
+            let _ = is_done.recv();
+        });
+        is_held.recv().unwrap();
+        this.switch_mod(&row);
+        drop(done);
+        holder.join().unwrap();
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        // Nothing changed, so the row isn't drawn switched, even for a moment.
+        let drawn = (this.instance_mods.list.iter())
+            .find(|drawn| drawn.file == row.file)
+            .unwrap();
+        assert_eq!(drawn.on, row.on);
+        assert_eq!(
+            crate::glass_toast::said().as_deref(),
+            Some(tr("Wait for the current operation to finish."))
+        );
     });
 }
 
