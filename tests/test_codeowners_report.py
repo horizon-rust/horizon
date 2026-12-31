@@ -27,8 +27,8 @@ curl() {
     *horizon-rust/horizon-mods/codeowners/errors*) data=$REGISTRY ;;
     *) return 22 ;;
   esac
-  [[ -n "$data" ]] || return 22
-  printf '%s' "$data" > report.json
+  [[ "$data" != "curl-error" ]] || return 22
+  printf '%s' "$data"
 }
 """
         with tempfile.TemporaryDirectory() as work:
@@ -45,8 +45,15 @@ curl() {
         self.assertIn("Line 8", summary)
 
     def test_unavailable_validation_still_checks_the_other_repository(self):
-        for game in ("", '{"message":"unavailable"}'):
+        for game in ("curl-error", '{"message":"unavailable"}'):
             code, summary = self.report(game=game)
             self.assertEqual(code, 1)
             self.assertIn("unavailable", summary)
             self.assertIn("no errors", summary.split("horizon-mods]")[1])
+
+    def test_empty_registry_response_cannot_reuse_clean_game_result(self):
+        code, summary = self.report(registry="")
+        self.assertEqual(code, 1)
+        game, registry = summary.split("horizon-mods]")
+        self.assertIn("no errors", game)
+        self.assertIn("unavailable", registry)

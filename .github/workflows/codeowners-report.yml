@@ -19,9 +19,10 @@ jobs:
           failed=0
           for repo in horizon-rust/horizon horizon-rust/horizon-mods; do
             echo "### [$repo](https://github.com/$repo/blob/main/.github/CODEOWNERS)" >> "$GITHUB_STEP_SUMMARY"
-            if ! curl -q --fail --silent --show-error --retry 2 --max-time 15 \
-                "https://api.github.com/repos/$repo/codeowners/errors?ref=main" -o report.json ||
-               ! jq -e '.errors | type == "array"' report.json >/dev/null; then
+            # Bound Retry-After and truncate the previous response even if curl writes nothing.
+            if ! curl -q --fail --silent --show-error --retry 2 --retry-max-time 30 --max-time 15 \
+                "https://api.github.com/repos/$repo/codeowners/errors?ref=main" > report.json ||
+               ! jq -se 'length == 1 and (.[0].errors | type == "array")' report.json >/dev/null; then
               echo "::error::Could not check CODEOWNERS for $repo"
               echo "GitHub validation unavailable. Run the report again." >> "$GITHUB_STEP_SUMMARY"
               failed=1
