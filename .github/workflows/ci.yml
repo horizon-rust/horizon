@@ -610,7 +610,6 @@ jobs:
           export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
           # Four at a time, as tools/pr_ready.py: the download tests time their retries, and a dozen at once made them late.
           cargo test --locked -- --test-threads=4
-
   verify-test:
     name: verify (Rust tests)
     env:
