@@ -1082,13 +1082,20 @@ impl Game<'_> {
                         log::warn!("shader pack {name}: {e}");
                         // Without a pack this can't fail.
                         let _ = renderer.set_shader_pack(dimension, None, &[]);
+                        return Ok(Some(e));
                     }
                 }
-                Ok(())
+                Ok(None)
             });
-            // A pack that can't run is turned off like one that panics.
-            if let Err(error) = loaded.flatten() {
-                self.shader_pack_failed(name, dimension, &error, no_room);
+            match loaded.flatten() {
+                // Keep the pick if its file is missing or unreadable. The refusal
+                // cache prevents the same error repeating on a renderer rebuild.
+                Ok(Some(error)) => self.system_message(
+                    Text::option_name_value(Text::literal(name), Text::literal(error.to_string()))
+                        .with_color(0xFF5555),
+                ),
+                Ok(None) => {}
+                Err(error) => self.shader_pack_failed(name, dimension, &error, no_room),
             }
         }
         self.sync_block_layers();
