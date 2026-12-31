@@ -888,6 +888,11 @@ pub trait LevelsBackend {
     #[access(WorldOnly)]
     fn level_local_difficulty(&self, level: LevelRef, pos: [i32; 3]) -> Option<Difficulty>;
     /// Side: server.
+    /// The weather's timers and flags (`ServerLevel.getWeatherData`), the values
+    /// `set_weather` sets. None for a parked level, a stale handle or a client.
+    #[access(WorldOnly)]
+    fn level_weather_times(&self, level: LevelRef) -> Option<WeatherTimes>;
+    /// Side: server.
     /// Read a registered boolean game rule.
     #[access(WorldOnly)]
     fn level_game_rule_bool(&self, level: LevelRef, key: BoolGameRuleKey) -> Option<bool>;
@@ -1917,11 +1922,6 @@ pub trait LevelsBackendMut {
         distance: i32,
         ticks: i32,
     ) -> bool;
-    /// Side: server.
-    /// The weather's timers and flags (`ServerLevel.getWeatherData`), the values
-    /// `set_weather` sets. None for a parked level, a stale handle or a client.
-    #[access(WorldOnly)]
-    fn level_weather_times(&self, level: LevelRef) -> Option<WeatherTimes>;
     /// Side: server.
     /// Sets the weather as `/weather` does (`ServerLevel.setWeatherParameters`): clear for
     /// `clear_ticks`, or raining (and thundering) for `weather_ticks`, after which the
