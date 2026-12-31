@@ -248,5 +248,8 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
+pub(super) use horizon_client_gameplay::remote_mob_data::entity_meta::name_component;
+
+#[cfg(test)]
 #[path = "tests/name_tag_tests.rs"]
 mod name_tag_tests;
