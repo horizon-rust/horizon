@@ -87,6 +87,22 @@ pub trait SpillLevel {
     );
     fn jukebox_is_in_playlist_mode(&self, pos: BlockPos) -> bool;
     fn unpack_decorated_pot_tag(&mut self, pos: BlockPos, tag: &mut Tag) -> Option<ItemStack>;
+    fn pop_resource(&mut self, pos: [i32; 3], stack: ItemStack);
+    fn block_dropped(
+        &mut self,
+        pos: BlockPos,
+        state: BlockStateId,
+        breaker: Option<u128>,
+        tool: Option<&ItemStack>,
+        stacks: Vec<ItemStack>,
+        exp_to_drop: Option<u32>,
+    ) -> BlockDrops;
+    fn block_drop_item(&mut self, at: [i32; 3], stack: ItemStack) -> BlockItemDrop;
+    fn award_orbs(&mut self, at: [f64; 3], amount: u32);
+    fn jukebox_stopped(&mut self, pos: BlockPos, state: BlockStateId);
+    fn remove_saved_entity(&mut self, pos: BlockPos, old: BlockStateId, side_effects: bool)
+    -> bool;
+    fn drop_item_stack(&mut self, pos: BlockPos, stack: Option<ItemStack>);
 }
 
 pub fn pop_resource<L: SpillLevel + ?Sized>(level: &mut L, pos: [i32; 3], mut stack: ItemStack) {
@@ -110,7 +126,7 @@ pub fn pop_resource<L: SpillLevel + ?Sized>(level: &mut L, pos: [i32; 3], mut st
 pub fn pop_block_item<L: SpillLevel + ?Sized>(level: &mut L, pos: BlockPos, state: BlockStateId) {
     let item = level.facts().get(state).item.clone();
     if &*item != "minecraft:air" {
-        pop_resource(level, [pos.x, pos.y, pos.z], ItemStack::new(&item, 1));
+        level.pop_resource([pos.x, pos.y, pos.z], ItemStack::new(&item, 1));
     }
 }
 
@@ -141,7 +157,7 @@ pub fn drop_interact_loot<L: SpillLevel + ?Sized>(
     let start = level.spawns_len();
     for stack in drops {
         if &*stack.item != "minecraft:air" && stack.count > 0 {
-            pop_resource(level, [pos.x, pos.y, pos.z], stack);
+            level.pop_resource([pos.x, pos.y, pos.z], stack);
         }
     }
     let end = level.spawns_len();
@@ -182,21 +198,19 @@ pub fn drop_resources_now<L: SpillLevel + ?Sized>(
     let drops = horizon_world::loot::with_native_loot_place(place, || {
         level.roll_block_loot(pos, state, entity, roll)
     });
-    let dropped = block_dropped(level, pos, state, None, tool.as_ref(), drops, None);
-    for item in dropped.items {
-        let random = item.random_with_state();
-        let stack = if machine {
+    let dropped = level.block_dropped(pos, state, None, tool.as_ref(), drops, None);
+    for mut item in dropped.items {
+        if machine {
             match level.try_push_drop_into(item.stack) {
-                Some(stack) => stack,
+                Some(stack) => item.stack = stack,
                 None => continue,
             }
-        } else {
-            item.stack
-        };
+        }
+        let random = item.random_with_state();
         level.push_spawn(Spawn {
             mint_at: Some(at),
             random,
-            stack,
+            stack: item.stack,
             pos: item.position,
             motion: Some(item.velocity),
             delay: item.pickup_delay,
@@ -209,7 +223,7 @@ pub fn drop_resources_now<L: SpillLevel + ?Sized>(
             f64::from(pos.y) + 0.5,
             f64::from(pos.z) + 0.5,
         ];
-        award_orbs(level, centre, dropped.experience);
+        level.award_orbs(centre, dropped.experience);
     }
 }
 
@@ -272,7 +286,7 @@ pub fn block_dropped<L: SpillLevel + ?Sized>(
     stacks.extend(level.pending_mut().take_leftover(at, &name));
     let items = stacks
         .into_iter()
-        .map(|stack| block_drop_item(level, at, stack))
+        .map(|stack| level.block_drop_item(at, stack))
         .collect();
     let kind = level.facts().experience(&name);
     let spawner = kind == Some(removal::BreakExperience::Spawner);
@@ -342,7 +356,7 @@ pub fn remove_entity<L: SpillLevel + ?Sized>(
     if &*level.facts().get(old).name == "minecraft:end_gateway" {
         level.remove_gateway([pos.x, pos.y, pos.z]);
     }
-    if remove_saved_entity(level, pos, old, side_effects) {
+    if level.remove_saved_entity(pos, old, side_effects) {
         let stored = level.world().block_entities.stored(key);
         level.remove_hopper(stored);
         return 0;
@@ -403,7 +417,7 @@ pub fn remove_entity<L: SpillLevel + ?Sized>(
                 let items = entity.as_ref().map_or(&[][..], BlockEntity::slots);
                 for slot in 0..slots {
                     let stack = items.get(slot).cloned().flatten();
-                    drop_item_stack(level, pos, stack);
+                    level.drop_item_stack(pos, stack);
                 }
                 if furnace && let Some(BlockEntity::Furnace(f)) = &entity {
                     let at = [
@@ -422,7 +436,7 @@ pub fn remove_entity<L: SpillLevel + ?Sized>(
                             experience,
                             &mut level.world_mut().random,
                         );
-                        award_orbs(level, at, xp);
+                        level.award_orbs(at, xp);
                     }
                 }
             }
@@ -432,7 +446,7 @@ pub fn remove_entity<L: SpillLevel + ?Sized>(
                     _ => Default::default(),
                 };
                 for stack in items {
-                    drop_item_stack(level, pos, stack);
+                    level.drop_item_stack(pos, stack);
                 }
             }
             PreRemove::Jukebox => {
@@ -440,7 +454,7 @@ pub fn remove_entity<L: SpillLevel + ?Sized>(
                     && let Some(record) = j.record().cloned()
                 {
                     if j.playing {
-                        jukebox_stopped(level, pos, old);
+                        level.jukebox_stopped(pos, old);
                         neighbour_updates += 1;
                     }
                     let playlist = level.jukebox_is_in_playlist_mode(pos);
@@ -492,11 +506,11 @@ pub fn remove_entity<L: SpillLevel + ?Sized>(
             | PreRemove::Nothing => {}
         }
         for stack in part_drops {
-            drop_item_stack(level, pos, Some(stack));
+            level.drop_item_stack(pos, Some(stack));
         }
     }
     match kind {
-        PreRemove::Jukebox => jukebox_stopped(level, pos, old),
+        PreRemove::Jukebox => level.jukebox_stopped(pos, old),
         PreRemove::Beacon => level.push_event(LevelEvent::Sound {
             pos,
             sound: "minecraft:block.beacon.deactivate".into(),
@@ -583,7 +597,7 @@ pub fn remove_saved_entity<L: SpillLevel + ?Sized>(
         &level.items().component_defaults,
     );
     for stack in items {
-        drop_item_stack(level, pos, stack);
+        level.drop_item_stack(pos, stack);
     }
     true
 }
@@ -595,7 +609,7 @@ pub fn drop_lost_contents<L: SpillLevel + ?Sized>(
     items: Vec<Option<ItemStack>>,
 ) {
     for stack in items {
-        drop_item_stack(level, pos, stack);
+        level.drop_item_stack(pos, stack);
     }
 }
 

@@ -472,7 +472,7 @@ impl Game<'_> {
             effects.emitter(small),
             &effects.block_particles,
         ) {
-            gp::send_hub_explosion(&host.hub, packet, &pushed);
+            self.send_explosion(packet, &pushed);
         }
     }
 
@@ -498,8 +498,24 @@ impl Game<'_> {
         block_count: usize,
         pushed: &[(u32, [f64; 3])],
     ) {
+        let emitter = ParticleOptions::simple(if radius < 2.0 {
+            ParticleType::GustEmitterSmall
+        } else {
+            ParticleType::GustEmitterLarge
+        });
+        let packet = self.lan.as_ref().and_then(|host| {
+            gp::explosion_packet(&host.hub, center, radius, block_count, &emitter, &[])
+        });
+        if let Some(packet) = packet {
+            self.send_explosion(packet, pushed);
+        }
+    }
+
+    /// `packet` to each player within 64 blocks of its centre, with the push
+    /// `pushed` holds for them sent ahead of it.
+    fn send_explosion(&self, packet: play::Explode, pushed: &[(u32, [f64; 3])]) {
         if let Some(host) = self.lan.as_ref() {
-            gp::send_hub_wind_burst(&host.hub, center, radius, block_count, pushed);
+            gp::send_hub_explosion(&host.hub, packet, pushed);
         }
     }
 }

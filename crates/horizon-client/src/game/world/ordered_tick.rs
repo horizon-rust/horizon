@@ -455,12 +455,16 @@ impl Game<'_> {
     pub(super) fn run_ordered_ticks(&mut self, cut: JoinSeq, late: bool) -> Result<()> {
         let _span = horizon_client::spans::guard("ordered_ticks");
         let holding = horizon_client::lan::Holding::start();
-        let result = gp::tick_in_join_order(self, cut, late);
+        let result = self.tick_in_join_order(cut, late);
         drop(holding);
         if let Some(host) = &self.lan {
             horizon_client::lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
         }
         result
+    }
+
+    fn tick_in_join_order(&mut self, cut: JoinSeq, late: bool) -> Result<()> {
+        gp::tick_in_join_order(self, cut, late)
     }
 
     pub(super) fn ordered_before(&mut self, batch: Batch) -> Result<()> {

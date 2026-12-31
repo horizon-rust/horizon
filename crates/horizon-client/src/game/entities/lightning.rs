@@ -166,48 +166,44 @@ impl LightningHost for Game<'_> {
     fn level_event_at(&mut self, event: i32, pos: [i32; 3], data: i32) {
         Game::level_event_at(self, event, pos, data);
     }
-    fn clear_copper_at(&mut self, pos: BlockPos) {
-        self.with_level(|b, level, ticks| b.lightning_clear_copper(level, ticks, pos));
-        let _ = self.process_level_events();
+    fn thunder_strike_chunk(&mut self, cx: i32, cz: i32) {
+        Game::thunder_strike_chunk(self, cx, cz);
+    }
+    fn tick_fresh_bolts(&mut self, spawned_from: usize) {
+        Game::tick_fresh_bolts(self, spawned_from);
+    }
+    fn lightning_target(&mut self, x: i32, z: i32) -> Option<[i32; 3]> {
+        Game::lightning_target(self, x, z)
+    }
+    fn find_lightning_rod(&self, center: [i32; 3]) -> Option<[i32; 3]> {
+        Game::find_lightning_rod(self, center)
+    }
+    fn spawn_bolt(&mut self, at: [f64; 3], visual_only: bool) {
+        Game::spawn_bolt(self, at, visual_only);
+    }
+    fn tick_one_bolt(&mut self, b: &mut Bolt) -> bool {
+        Game::tick_one_bolt(self, b)
+    }
+    fn bolt_fire(
+        &mut self,
+        at: [f64; 3],
+        extra: i32,
+        random: &mut horizon_core::random::EntityRandom,
+    ) -> i32 {
+        Game::bolt_fire(self, at, extra, random)
+    }
+    fn strike_rod(&mut self, at: [f64; 3]) {
+        Game::strike_rod(self, at);
+    }
+    fn bolt_clear_copper(&mut self, at: [f64; 3]) {
+        Game::bolt_clear_copper(self, at);
     }
     fn trigger_channeled_lightning_for_cause(&mut self, cause: Option<u32>, struck: &[EntityView]) {
         let who = cause.map_or(Target::Player, Target::Guest);
         self.for_player(who, |g| g.trigger_channeled_lightning(struck));
     }
-    fn fire_lightning_strike_triggers(&mut self, b: &Bolt, bolt_view: &EntityView) {
-        let at = b.at;
-        let mut viewers: Vec<EntityView> = self
-            .mobs
-            .iter()
-            .filter(|m| m.alive() && !b.was_mob_hit(m.id))
-            .filter(|m| gp::in_viewer_box(at, [m.position.x, m.position.y, m.position.z]))
-            .map(|m| self.mob_entity(m))
-            .collect();
-        viewers.extend(
-            self.dropped
-                .iter()
-                .filter(|e| !b.was_item_hit(e.id))
-                .filter(|e| gp::in_viewer_box(at, [e.position.x, e.position.y, e.position.z]))
-                .map(|e| self.item_entity_view(e)),
-        );
-        self.for_each_player(|g| {
-            let Some(p) = g.player.as_ref().filter(|p| !p.health.dead_or_dying()) else {
-                return;
-            };
-            let pos = [p.position.x, p.position.y, p.position.z];
-            if gp::in_viewer_box(at, pos) && !gp::viewer_struck(at, pos) {
-                viewers.push(g.player_entity_for("minecraft:lightning_strike"));
-            }
-        });
-        self.for_each_player(|g| {
-            let Some(p) = g.player.as_ref().map(|p| p.position) else {
-                return;
-            };
-            let d2 = (p.x - at[0]).powi(2) + (p.y - at[1]).powi(2) + (p.z - at[2]).powi(2);
-            if d2 < 256.0 * 256.0 {
-                g.trigger_lightning_strike(bolt_view, &viewers);
-            }
-        });
+    fn lightning_strike_triggers(&mut self, b: &Bolt) {
+        Game::lightning_strike_triggers(self, b);
     }
     fn thunder_hit(&mut self, b: &mut Bolt) -> Vec<EntityView> {
         Game::thunder_hit(self, b)
@@ -292,6 +288,15 @@ impl Game<'_> {
         gp::lightning_target(self, x, z)
     }
 
+    fn find_lightning_rod(&self, center: [i32; 3]) -> Option<[i32; 3]> {
+        gp::find_lightning_rod(
+            &self.world,
+            self.res.facts(),
+            &self.pack.assets.registry,
+            center,
+        )
+    }
+
     pub(super) fn spawn_bolt(&mut self, at: [f64; 3], visual_only: bool) {
         gp::spawn_bolt(self, at, visual_only);
     }
@@ -315,7 +320,10 @@ impl Game<'_> {
         gp::tick_bolts(self);
     }
 
-    #[cfg(test)]
+    fn tick_one_bolt(&mut self, b: &mut Bolt) -> bool {
+        gp::tick_one_bolt(self, b)
+    }
+
     fn bolt_fire(
         &mut self,
         at: [f64; 3],
@@ -325,9 +333,60 @@ impl Game<'_> {
         gp::bolt_fire(self, at, extra, random)
     }
 
-    #[cfg(test)]
     fn strike_rod(&mut self, at: [f64; 3]) {
         gp::strike_rod(self, at);
+    }
+
+    fn bolt_clear_copper(&mut self, at: [f64; 3]) {
+        let p = BlockPos::new(
+            at[0].floor() as i32,
+            (at[1] - 1.0e-6).floor() as i32,
+            at[2].floor() as i32,
+        );
+        self.with_level(|b, level, ticks| b.lightning_clear_copper(level, ticks, p));
+        let _ = self.process_level_events();
+    }
+
+    fn lightning_strike_triggers(&mut self, b: &Bolt) {
+        let at = b.at;
+        let bolt_view = EntityView {
+            kind: "minecraft:lightning_bolt".into(),
+            position: at,
+            blocks_set_on_fire: b.fires(),
+            ..Default::default()
+        };
+        let mut viewers: Vec<EntityView> = self
+            .mobs
+            .iter()
+            .filter(|m| m.alive() && !b.was_mob_hit(m.id))
+            .filter(|m| gp::in_viewer_box(at, [m.position.x, m.position.y, m.position.z]))
+            .map(|m| self.mob_entity(m))
+            .collect();
+        viewers.extend(
+            self.dropped
+                .iter()
+                .filter(|e| !b.was_item_hit(e.id))
+                .filter(|e| gp::in_viewer_box(at, [e.position.x, e.position.y, e.position.z]))
+                .map(|e| self.item_entity_view(e)),
+        );
+        self.for_each_player(|g| {
+            let Some(p) = g.player.as_ref().filter(|p| !p.health.dead_or_dying()) else {
+                return;
+            };
+            let pos = [p.position.x, p.position.y, p.position.z];
+            if gp::in_viewer_box(at, pos) && !gp::viewer_struck(at, pos) {
+                viewers.push(g.player_entity_for("minecraft:lightning_strike"));
+            }
+        });
+        self.for_each_player(|g| {
+            let Some(p) = g.player.as_ref().map(|p| p.position) else {
+                return;
+            };
+            let d2 = (p.x - at[0]).powi(2) + (p.y - at[1]).powi(2) + (p.z - at[2]).powi(2);
+            if d2 < 256.0 * 256.0 {
+                g.trigger_lightning_strike(&bolt_view, &viewers);
+            }
+        });
     }
 
     fn thunder_count(&self, strike: Aabb, stage: ThunderHit) -> usize {

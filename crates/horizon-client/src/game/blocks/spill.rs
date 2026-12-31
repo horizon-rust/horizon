@@ -207,9 +207,47 @@ impl SpillLevel for GameLevel<'_> {
                 .and_then(horizon_client::save::item_from_nbt)
         })
     }
+    fn pop_resource(&mut self, pos: [i32; 3], stack: ItemStack) {
+        GameLevel::pop_resource(self, pos, stack);
+    }
+    fn block_dropped(
+        &mut self,
+        pos: BlockPos,
+        state: BlockStateId,
+        breaker: Option<u128>,
+        tool: Option<&ItemStack>,
+        stacks: Vec<ItemStack>,
+        exp_to_drop: Option<u32>,
+    ) -> BlockDrops {
+        GameLevel::block_dropped(self, pos, state, breaker, tool, stacks, exp_to_drop)
+    }
+    fn block_drop_item(&mut self, at: [i32; 3], stack: ItemStack) -> BlockItemDrop {
+        GameLevel::block_drop_item(self, at, stack)
+    }
+    fn award_orbs(&mut self, at: [f64; 3], amount: u32) {
+        GameLevel::award_orbs(self, at, amount);
+    }
+    fn jukebox_stopped(&mut self, pos: BlockPos, state: BlockStateId) {
+        GameLevel::jukebox_stopped(self, pos, state);
+    }
+    fn remove_saved_entity(
+        &mut self,
+        pos: BlockPos,
+        old: BlockStateId,
+        side_effects: bool,
+    ) -> bool {
+        GameLevel::remove_saved_entity(self, pos, old, side_effects)
+    }
+    fn drop_item_stack(&mut self, pos: BlockPos, stack: Option<ItemStack>) {
+        GameLevel::drop_item_stack(self, pos, stack);
+    }
 }
 
 impl GameLevel<'_> {
+    fn pop_resource(&mut self, pos: [i32; 3], stack: ItemStack) {
+        gp::level::pop_resource(self, pos, stack);
+    }
+
     pub(super) fn pop_block_item(&mut self, pos: BlockPos, state: BlockStateId) {
         gp::level::pop_block_item(self, pos, state);
     }
@@ -337,6 +375,10 @@ impl GameLevel<'_> {
         }
     }
 
+    pub(super) fn award_orbs(&mut self, at: [f64; 3], amount: u32) {
+        gp::level::award_orbs(self, at, amount);
+    }
+
     pub(crate) fn remove_entity(
         &mut self,
         pos: BlockPos,
@@ -346,8 +388,25 @@ impl GameLevel<'_> {
         gp::level::remove_entity(self, pos, old, side_effects)
     }
 
+    fn jukebox_stopped(&mut self, pos: BlockPos, state: BlockStateId) {
+        gp::level::jukebox_stopped(self, pos, state);
+    }
+
+    fn remove_saved_entity(
+        &mut self,
+        pos: BlockPos,
+        old: BlockStateId,
+        side_effects: bool,
+    ) -> bool {
+        gp::level::remove_saved_entity(self, pos, old, side_effects)
+    }
+
     pub(super) fn drop_lost_contents(&mut self, pos: BlockPos, items: Vec<Option<ItemStack>>) {
         gp::level::drop_lost_contents(self, pos, items);
+    }
+
+    fn drop_item_stack(&mut self, pos: BlockPos, stack: Option<ItemStack>) {
+        gp::level::drop_item_stack(self, pos, stack);
     }
 }
 

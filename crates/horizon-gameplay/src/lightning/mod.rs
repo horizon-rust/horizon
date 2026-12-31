@@ -86,6 +86,11 @@ impl Bolt {
         self.seed
     }
 
+    /// Number of blocks this bolt set on fire (`blocksSetOnFire`).
+    pub fn fires(&self) -> i32 {
+        self.fires
+    }
+
     /// A spent bolt at `at`, for tests that call `thunder_hit` directly.
     pub fn struck_at(id: u32, at: [f64; 3]) -> Self {
         Self {
@@ -308,9 +313,17 @@ pub trait LightningHost {
     fn is_lightning_rod_block(&self, state: BlockStateId) -> bool;
     fn schedule_rod_unpower_and_update(&mut self, pos: BlockPos, state: BlockStateId);
     fn level_event_at(&mut self, event: i32, pos: [i32; 3], data: i32);
-    fn clear_copper_at(&mut self, pos: BlockPos);
+    fn thunder_strike_chunk(&mut self, cx: i32, cz: i32);
+    fn tick_fresh_bolts(&mut self, spawned_from: usize);
+    fn lightning_target(&mut self, x: i32, z: i32) -> Option<[i32; 3]>;
+    fn find_lightning_rod(&self, center: [i32; 3]) -> Option<[i32; 3]>;
+    fn spawn_bolt(&mut self, at: [f64; 3], visual_only: bool);
+    fn tick_one_bolt(&mut self, b: &mut Bolt) -> bool;
+    fn bolt_fire(&mut self, at: [f64; 3], extra: i32, random: &mut EntityRandom) -> i32;
+    fn strike_rod(&mut self, at: [f64; 3]);
+    fn bolt_clear_copper(&mut self, at: [f64; 3]);
     fn trigger_channeled_lightning_for_cause(&mut self, cause: Option<u32>, struck: &[EntityView]);
-    fn fire_lightning_strike_triggers(&mut self, b: &Bolt, bolt_view: &EntityView);
+    fn lightning_strike_triggers(&mut self, b: &Bolt);
     fn thunder_hit(&mut self, b: &mut Bolt) -> Vec<EntityView>;
     fn lightning_may_strike(&mut self, entity: u32, bolt: u32) -> bool;
     fn mobs(&self) -> &[Mob];
@@ -336,16 +349,16 @@ pub fn thunder_pass<H: LightningHost + ?Sized>(host: &mut H, chunks: &[(i32, i32
         if host.world_mut().random.next_int_bound(100_000).unwrap_or(1) != 0 {
             continue;
         }
-        thunder_strike_chunk(host, cx, cz);
+        host.thunder_strike_chunk(cx, cz);
     }
-    tick_fresh_bolts(host, spawned_from);
+    host.tick_fresh_bolts(spawned_from);
 }
 
 /// The strike half of `ServerLevel.tickThunder` after the 1-in-100,000
 /// roll for chunk `(cx, cz)` succeeds.
 pub fn thunder_strike_chunk<H: LightningHost + ?Sized>(host: &mut H, cx: i32, cz: i32) {
     let (x, z) = thunder_strike_column(host.block_ticks_mut(), cx, cz);
-    let Some(pos) = lightning_target(host, x, z) else {
+    let Some(pos) = host.lightning_target(x, z) else {
         return;
     };
     let p = BlockPos::new(pos[0], pos[1], pos[2]);
@@ -373,7 +386,7 @@ pub fn thunder_strike_chunk<H: LightningHost + ?Sized>(host: &mut H, cx: i32, cz
         f64::from(pos[1]),
         f64::from(pos[2]) + 0.5,
     ];
-    spawn_bolt(host, at, trap);
+    host.spawn_bolt(at, trap);
 }
 
 /// A weather bolt joins before this tick's entity ticks, so its first tick runs now.
@@ -381,7 +394,7 @@ pub fn tick_fresh_bolts<H: LightningHost + ?Sized>(host: &mut H, spawned_from: u
     if host.bolts().len() > spawned_from {
         let _save_lease = horizon_client::join_seq::visibility::PassLease::enter();
         let mut fresh: Vec<Bolt> = host.bolts_mut().drain(spawned_from..).collect();
-        fresh.retain_mut(|b| tick_one_bolt(host, b));
+        fresh.retain_mut(|b| host.tick_one_bolt(b));
         host.bolts_mut().extend(fresh);
     }
 }
@@ -397,9 +410,7 @@ pub fn lightning_target<H: LightningHost + ?Sized>(
         return None;
     }
     let top_y = host.motion_blocking_top(x, z);
-    if let Some(rod) =
-        find_lightning_rod(host.world(), host.facts(), host.registry(), [x, top_y, z])
-    {
+    if let Some(rod) = host.find_lightning_rod([x, top_y, z]) {
         return Some(rod);
     }
     let search = lightning_search_box([x, top_y, z], host.world().top_y() - 1);
@@ -474,7 +485,7 @@ pub fn bolt_fire<H: LightningHost + ?Sized>(
 pub fn tick_bolts<H: LightningHost + ?Sized>(host: &mut H) {
     let _save_lease = horizon_client::join_seq::visibility::PassLease::enter();
     let mut bolts = std::mem::take(host.bolts_mut());
-    bolts.retain_mut(|b| tick_one_bolt(host, b));
+    bolts.retain_mut(|b| host.tick_one_bolt(b));
     bolts.append(host.bolts_mut());
     *host.bolts_mut() = bolts;
 }
@@ -493,30 +504,19 @@ pub fn tick_one_bolt<H: LightningHost + ?Sized>(host: &mut H, b: &mut Bolt) -> b
         host.play_sound("minecraft:entity.lightning_bolt.impact", b.at, 2.0, pitch);
         if !b.visual_only {
             if host.difficulty() >= 2 {
-                let set = bolt_fire(host, b.at, 4, &mut b.random);
+                let set = host.bolt_fire(b.at, 4, &mut b.random);
                 b.fires += set;
             }
-            strike_rod(host, b.at);
+            host.strike_rod(b.at);
         }
         if !host.is_remote() {
-            let p = BlockPos::new(
-                b.at[0].floor() as i32,
-                (b.at[1] - 1.0e-6).floor() as i32,
-                b.at[2].floor() as i32,
-            );
-            host.clear_copper_at(p);
+            host.bolt_clear_copper(b.at);
         }
     }
     b.life -= 1;
     if b.life < 0 {
         if b.flashes == 0 {
-            let bolt_view = EntityView {
-                kind: "minecraft:lightning_bolt".into(),
-                position: b.at,
-                blocks_set_on_fire: b.fires,
-                ..Default::default()
-            };
-            host.fire_lightning_strike_triggers(b, &bolt_view);
+            host.lightning_strike_triggers(b);
             return false;
         }
         if b.life < -b.random.next_int_bound(10).unwrap_or(0) {
@@ -524,7 +524,7 @@ pub fn tick_one_bolt<H: LightningHost + ?Sized>(host: &mut H, b: &mut Bolt) -> b
             b.life = 1;
             b.seed = b.random.next_long();
             if !b.visual_only {
-                let set = bolt_fire(host, b.at, 0, &mut b.random);
+                let set = host.bolt_fire(b.at, 0, &mut b.random);
                 b.fires += set;
             }
         }

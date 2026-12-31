@@ -191,7 +191,9 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn guest_entity_by_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
-        gp::guest_entity_by_uuid(&self.lan.as_ref()?.hub, uuid)
+        gp::guest_entity_by_uuid(&self.lan.as_ref()?.hub, uuid, |conn| {
+            self.guest_identity(conn)
+        })
     }
 
     pub(super) fn each_guest_hit(&mut self, f: impl FnMut(&mut Self)) {
@@ -333,16 +335,20 @@ impl Game<'_> {
         gp::guest_feet(&host.hub, |uuid| self.staff_vanished(uuid))
     }
 
-    pub(super) fn lan_projectile_targets(&self) -> Vec<(Who, Aabb)> {
+    fn projectile_guests(&self) -> impl Iterator<Item = &horizon_client::lan::guest::Guest> {
         self.lan
-            .as_ref()
-            .map_or_else(Vec::new, |host| gp::projectile_targets(&host.hub))
+            .iter()
+            .flat_map(|host| gp::projectile_guests(&host.hub))
+    }
+
+    pub(super) fn lan_projectile_targets(&self) -> Vec<(Who, Aabb)> {
+        self.projectile_guests()
+            .map(|g| (Who::Mob(g.entity_id as u32), guest_bounds(g)))
+            .collect()
     }
 
     pub(super) fn lan_has_projectile_targets(&self) -> bool {
-        self.lan
-            .as_ref()
-            .is_some_and(|host| gp::has_projectile_targets(&host.hub))
+        self.projectile_guests().next().is_some()
     }
 
     pub(super) fn lan_projectile_guests_lazy(&self) -> bool {

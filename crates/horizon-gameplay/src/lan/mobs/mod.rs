@@ -331,10 +331,15 @@ pub fn guest_identity(hub: &Hub, conn: u32) -> Option<([i32; 4], u32)> {
     Some((uuid, id))
 }
 
-/// The entity id of the guest whose saved UUID `uuid` is.
-pub fn guest_entity_by_uuid(hub: &Hub, uuid: [i32; 4]) -> Option<u32> {
+/// The entity id of the guest whose saved UUID `uuid` is. `identity` resolves a
+/// guest's connection to its identity, so the host's override applies.
+pub fn guest_entity_by_uuid(
+    hub: &Hub,
+    uuid: [i32; 4],
+    identity: impl Fn(u32) -> Option<([i32; 4], u32)>,
+) -> Option<u32> {
     for g in hub.guests.iter() {
-        if let Some((u, id)) = guest_identity(hub, g.conn)
+        if let Some((u, id)) = identity(g.conn)
             && u == uuid
         {
             return Some(id);
