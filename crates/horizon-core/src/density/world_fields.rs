@@ -87,6 +87,9 @@ impl ContextBoundSampler {
     }
 }
 impl DensitySampler for ContextBoundSampler {
+    fn shape(&self) -> Option<SamplerShape<'_>> {
+        Some(SamplerShape::WorldField(self.field))
+    }
     fn slab_inputs<'a>(
         &'a self,
         context: &'a SamplerContext,
@@ -154,6 +157,9 @@ pub struct BlendDensitySampler {
     pub input: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for BlendDensitySampler {
+    fn shape(&self) -> Option<SamplerShape<'_>> {
+        Some(SamplerShape::BlendDensity(&self.input))
+    }
     fn slab_inputs<'a>(
         &'a self,
         context: &'a SamplerContext,

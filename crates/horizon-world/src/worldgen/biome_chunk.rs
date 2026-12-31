@@ -419,6 +419,28 @@ fn nearest_corners(xs: &[[f64; 4]; 8], y: &[f64; 8], z: &[f64; 8], ids: &[u64; 8
     nearest
 }
 
+impl<T: Clone + PartialEq> BlockBiomeChunk<T> {
+    /// Sections baked elsewhere as [`bake_block_biomes`] bakes them, bottom up: a section's biomes, and
+    /// with two or more an index a block into them ([`BlockBiomeSection::Paletted`]'s bytes).
+    pub(crate) fn from_baked(
+        position: ChunkPos,
+        min_y: i32,
+        height: i32,
+        sections: impl Iterator<Item = (Vec<T>, Box<[u8]>)>,
+    ) -> Self {
+        let section = |(mut palette, indices): (Vec<T>, Box<[u8]>)| match palette.len() {
+            1 => BlockBiomeSection::Uniform(palette.swap_remove(0)),
+            _ => BlockBiomeSection::Paletted(palette, indices),
+        };
+        Self {
+            position,
+            min_y,
+            height,
+            sections: sections.map(section).collect(),
+        }
+    }
+}
+
 /// Bake the 26.4 `CachedChunkBiomeResolver` result for one chunk. The source
 /// closure receives absolute quart coordinates, including the one-cell margin
 /// around the target chunk.
