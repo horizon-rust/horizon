@@ -11,7 +11,7 @@ fn raiders_look_for_coloured_beds_and_not_straw_beds() {
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry;
     for (name, z) in [("minecraft:white_bed", 2), ("minecraft:straw_bed", 5)] {
         let mut state = registry
             .state(registry.default_state(name).unwrap())
