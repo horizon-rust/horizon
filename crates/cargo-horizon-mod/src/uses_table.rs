@@ -29,11 +29,10 @@ pub(crate) fn surface_of(sdk: &PinnedSdk) -> Result<&Surface, String> {
 pub(crate) enum Scanned {
     /// What the mod uses of the surface.
     Uses(Uses),
-    /// The mod is made for exactly one build (a `[native.*]` table or internals): why.
+    /// The manifest requires one exact build (a bridge, module or state table).
     Exact(String),
     /// The scan cannot judge the source (a computed `include!`, a file it does not read, more
-    /// source than it reads, a file it cannot parse): why. Such a mod has no table and counts as
-    /// made for its build only; it may still build.
+    /// source than it reads, a file it cannot parse): why. The mod can still build without a table.
     Unread(String),
 }
 
@@ -157,9 +156,13 @@ pub(crate) fn compatibility_hint(
     if native.is_none() && manifest.wasm.is_none() {
         return None;
     }
-    if let Some(n) = native
-        && let Some(reason) = native::changes_game(manifest, cargo.as_ref())
-    {
+    // Match the launcher's same-game rules. Declared internals have fingerprints.
+    let exact = manifest.exact_build_reason().or_else(|| {
+        (manifest.internals.is_empty()
+            && cargo.as_ref().is_some_and(native::has_internals_dependency))
+        .then(|| "horizon-internals without declared internals".to_owned())
+    });
+    if let (Some(n), Some(reason)) = (native, exact) {
         return Some(format!(
             "Nightly compatibility: exact-build-only ({reason}). Pinned to Nightly build {}. Rebuild for each Nightly.",
             n.horizon
@@ -170,6 +173,7 @@ pub(crate) fn compatibility_hint(
     } else {
         "cargo horizon-mod build --wasm"
     };
+    let mut game_code = false;
     let problem = match uses {
         Err(error) => Some(format!("cannot read uses.json: {error}")),
         Ok(None) => Some("missing uses.json".to_owned()),
@@ -180,13 +184,14 @@ pub(crate) fn compatibility_hint(
             }
             Ok(table) if table.entries.is_empty() => {
                 return Some(format!(
-                    "Compatibility evidence: uses.json lists no API items. Compatibility with other builds is unknown. If the source uses the API, check the scan with `cargo horizon-mod check --uses` before rebuilding with `{command}`."
+                    "Compatibility evidence: uses.json lists no API items. Compatibility with other builds is unknown. If the source uses the API, check the scan with `cargo horizon-mod check --uses` before rebuilding against the pinned SDK with `{command}`."
                 ));
             }
             Ok(table)
                 if table.entries.iter().any(|e| {
                     e.id.is_empty()
-                        || !matches!(e.hash.len(), 32 | 64)
+                        || !(matches!(e.hash.len(), 32 | 64)
+                            || e.id.starts_with("game:internal:") && e.hash.len() == 16)
                         || !e
                             .hash
                             .bytes()
@@ -195,25 +200,30 @@ pub(crate) fn compatibility_hint(
             {
                 Some("invalid uses.json item or hash".into())
             }
-            Ok(table) => pin.filter(|&p| table.made_for != p).map(|p| {
-                format!(
-                    "uses.json was made for SDK {}, but the package pins {p}",
-                    table.made_for
-                )
-            }),
+            Ok(table) => {
+                game_code = table
+                    .entries
+                    .iter()
+                    .any(|e| mod_surface::uses::is_game_code_id(&e.id));
+                pin.filter(|&p| table.made_for != p).map(|p| {
+                    format!(
+                        "uses.json was made for SDK {}, but the package pins {p}",
+                        table.made_for
+                    )
+                })
+            }
         },
     };
     if let Some(problem) = problem {
-        let consequence = match native {
-            Some(n) => format!("Nightly compatibility: exact-build-only ({}).", n.horizon),
-            None => "API usage is unknown.".to_owned(),
-        };
         return Some(format!(
-            "Compatibility evidence: {problem}. {consequence} Rebuild the original project with `{command}`, then check the new package."
+            "Compatibility evidence: {problem}. Compatibility with other builds is unknown. Rebuild the original project against its pinned SDK with `{command}`, then check the new package."
         ));
     }
     if native.is_none() {
         return pin.is_none().then(|| "Compatibility evidence: no SDK pin to compare with uses.json. Check made_for against the original project.".into());
+    }
+    if game_code || native::changes_game(manifest, cargo.as_ref()).is_some() {
+        return Some("Nightly compatibility: unknown. The launcher must check the mod's game-code fingerprints against the target build.".into());
     }
     let Some(cargo) = cargo else {
         return Some("Nightly compatibility: unknown (could not read Cargo.toml).".into());
@@ -382,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn native_patches_and_internals_are_exact_even_with_uses() {
+    fn game_code_needs_fingerprints_but_raw_internals_pin_the_build() {
         let mixin = native_manifest(
             "",
             "[[native.mixin]]\nid = 'on_tick'\ntarget = 'Game::tick'\nkind = 'HEAD'\nhelper = 'src/tick.rs'\n",
@@ -394,18 +404,33 @@ mod tests {
             std::str::from_utf8(API_CARGO).unwrap()
         );
         let uses = crate::tests::usage_table(PIN);
-        for (manifest, cargo, reason) in [
-            (mixin, API_CARGO, "[[native.mixin]]"),
-            (internals, API_CARGO, "internals"),
-            (native_manifest("", ""), facade.as_bytes(), "internals"),
+        let internal = serde_json::json!({
+            "schema": 1, "made_for": PIN,
+            "entries": [{"id": "game:internal:any:horizon_client::game::Game", "hash": "c53f233eacb5389b"}]
+        }).to_string();
+        for (manifest, cargo, table) in [
+            (mixin, API_CARGO, uses.as_bytes()),
+            (internals, facade.as_bytes(), internal.as_bytes()),
+            (native_manifest("", ""), API_CARGO, internal.as_bytes()),
         ] {
-            assert_eq!(
-                compatibility_hint(&manifest, Some(cargo), Ok(Some(uses.as_bytes()))).unwrap(),
-                format!(
-                    "Nightly compatibility: exact-build-only ({reason}). Pinned to Nightly build {PIN}. Rebuild for each Nightly."
-                )
+            let hint = compatibility_hint(&manifest, Some(cargo), Ok(Some(table))).unwrap();
+            assert!(
+                hint.contains("fingerprint")
+                    && !hint.contains("portable")
+                    && !hint.contains("exact-build-only"),
+                "{hint}"
             );
         }
+        let raw = compatibility_hint(
+            &native_manifest("", ""),
+            Some(facade.as_bytes()),
+            Ok(Some(uses.as_bytes())),
+        )
+        .unwrap();
+        assert!(
+            raw.contains("exact-build-only") && raw.contains("internals"),
+            "{raw}"
+        );
     }
 
     #[test]
@@ -413,13 +438,16 @@ mod tests {
         let manifest = native_manifest("", "");
         let missing = compatibility_hint(&manifest, Some(API_CARGO), Ok(None)).unwrap();
         assert!(
-            missing.contains("exact-build-only")
+            missing.contains("unknown")
                 && missing.contains("missing uses.json")
                 && missing.contains("cargo horizon-mod build"),
             "{missing}"
         );
-        let invalid = compatibility_hint(&manifest, Some(API_CARGO), Ok(Some(b"{"))).unwrap();
-        assert!(invalid.contains("invalid uses.json"), "{invalid}");
+        let unread = compatibility_hint(&manifest, Some(API_CARGO), Err("too large")).unwrap();
+        assert!(
+            unread.contains("unknown") && unread.contains("too large"),
+            "{unread}"
+        );
         let outdated = crate::tests::usage_table(&"a".repeat(40));
         let wrong =
             compatibility_hint(&manifest, Some(API_CARGO), Ok(Some(outdated.as_bytes()))).unwrap();

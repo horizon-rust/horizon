@@ -211,6 +211,10 @@ fn package_check_reports_uses_problems_for_native_and_wasm() {
                 assert!(!text.contains("Compatibility evidence:"), "{text}");
             } else {
                 assert!(text.contains(expected), "{text}");
+                assert!(
+                    text.contains("unknown") && !text.contains("exact-build-only"),
+                    "{text}"
+                );
                 if table == Some(empty.as_str()) {
                     assert!(
                         text.contains("unknown") && text.contains("If the source uses the API"),

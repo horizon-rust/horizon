@@ -903,15 +903,10 @@ fn build(
         let sdk = sdk_fetch::ensure_sdk(root)?;
         match uses_table::scan_for_sdk(entry, root, &sdk)? {
             uses_table::Scanned::Uses(uses) => Some(uses.table(sdk.build).to_json().into_bytes()),
-            uses_table::Scanned::Exact(why) => {
-                eprintln!(
-                    "note: no uses.json for an exact-build-only mod ({why}). Rebuild for each Nightly."
-                );
-                None
-            }
+            uses_table::Scanned::Exact(_) => None,
             uses_table::Scanned::Unread(why) => {
                 eprintln!(
-                    "note: no uses.json packed ({why}). The package counts as made for build {} only. Fix the scan issue and rebuild.",
+                    "note: cannot scan API usage for {} ({why}). Fix the scan issue before rebuilding.",
                     sdk.name
                 );
                 None
@@ -921,15 +916,11 @@ fn build(
         None
     };
     if game_tree {
-        eprintln!(
-            "note: no uses.json in a game checkout. Build from a mod project pinned to a published SDK to scan API usage."
-        );
+        eprintln!("note: the API scan needs a standalone mod project outside the game checkout.");
     }
     pack_prepared(root, &package, &output, uses.as_deref(), None)?;
     println!("Built {}", output.path.display());
-    if uses.is_some()
-        && let Some(hint) = uses_table::package_hint(&output.path)
-    {
+    if code && let Some(hint) = uses_table::package_hint(&output.path) {
         eprintln!("{hint}");
     }
     Ok(())

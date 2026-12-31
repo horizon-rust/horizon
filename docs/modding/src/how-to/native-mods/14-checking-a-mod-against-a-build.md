@@ -6,7 +6,7 @@ In a mod folder, `cargo horizon-mod` does this for you from the SDK it fetched i
   and prints what the mod uses: `Greeter uses 14 items of the API (6 hooks, 5 methods, 3 types). Made for
   nightly-2026-11-13 (afe471c).` With `--uses` it lists each item with the line that brought it in.
 - `cargo horizon-mod build` packs the list into the package as `uses.json`, with each item's fingerprint at the
-  pinned build. A mod with a `[native.*]` table or internals is made for exactly one build and gets no list.
+  pinned build. A native bridge, module or state table ties the mod to that build and skips the list.
 - `cargo horizon-mod fits` says, one line per build, whether the mod fits the current Nightly, or each build
   `--build` names. `cargo horizon-mod fits greeter.hmod --build nightly-2026-11-20` asks the same of a package.
   It exits 0 when every build fits, 1 when one does not, and 2 when it cannot tell or the question does not
@@ -19,7 +19,8 @@ In a mod folder, `cargo horizon-mod` does this for you from the SDK it fetched i
 
 Run `cargo horizon-mod check path/to/mod.hmod` to see whether a native or Wasm package
 carries usable API records in `uses.json`. If the file is missing, invalid or for the
-wrong SDK, rebuild the original project with `cargo horizon-mod build` (native) or
+wrong SDK, compatibility with other builds is unknown. Rebuild against the original project’s
+pinned SDK with `cargo horizon-mod build` (native) or
 `cargo horizon-mod build --wasm` (Wasm), then check the new package. Follow any source scan
 diagnostic even if the build succeeded. Projects in a game checkout need a published SDK
 outside the checkout to generate this file.
@@ -28,7 +29,10 @@ An empty list means the scan found no API items. It cannot establish compatibili
 builds. If your source uses the API, run `cargo horizon-mod check --uses` and investigate
 any missing items before rebuilding. Rebuilding unchanged source can produce the same empty list.
 
-Native mods that change game code or use internals can still require an exact build.
+On the same game version, the launcher can try compiling an API-only native mod without a usable list.
+For mixins, loops and declared internals, it checks game-code fingerprints as well as API items.
+A dependency on `horizon-internals` without any `[[internals]]` declarations requires the exact build.
+
 Some Wasm packages omit the SDK pin. In that case compare `made_for` with the original
 project's pin yourself. These hints leave the check's exit status and `--json` output unchanged.
 
@@ -112,5 +116,4 @@ source cannot be judged, and the program that asked carries on. On Linux the pro
 4 GiB, and on Linux and macOS its processor time too; Windows and macOS have no memory cap, so there only the
 15 seconds bound it.
 
-A mod with a `[native.*]` table or internals is made for exactly one build, and this check does not apply to
-it. A mod that fits is still compiled against the target build, and the binary built is exact to that build.
+The launcher compiles a native mod that fits against the target build. The resulting binary is specific to that build.

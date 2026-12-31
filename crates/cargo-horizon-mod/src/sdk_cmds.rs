@@ -369,7 +369,7 @@ fn package_subject(path: &Path) -> Result<Subject, String> {
     }
     let Some(bytes) = Package::entry(path, USES_FILE, MAX_USES)? else {
         return Ok(Subject::NotApplicable(format!(
-            "{name}'s package was made by an older tool and doesn't say what it uses, so it works on the build it was made for only. Rebuild it with the current `cargo horizon-mod`."
+            "{name}'s package has no uses.json. Compatibility with other builds is unknown. Rebuild the original project against its pinned SDK."
         )));
     };
     let table = UsesTable::read(&bytes).map_err(|e| format!("{USES_FILE}: {e}"))?;

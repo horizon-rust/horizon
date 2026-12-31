@@ -313,3 +313,73 @@ fn skipped_sdk_notes_survive_pruning_and_expiry_but_not_tampering() {
         fs::remove_dir_all(cache.join(B)).unwrap();
     }
 }
+
+#[test]
+#[ignore = "daily"]
+fn build_and_check_distinguish_an_unreadable_scan_from_an_exact_build() {
+    let project = tempfile::tempdir().unwrap();
+    let mirror = project.path().join("mirror");
+    let key = SigningKey::generate().unwrap().0;
+    release(&mirror, &key, A, None, &[]);
+    let run = |cwd: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-horizon-mod"))
+            .args(args)
+            .current_dir(cwd)
+            .env("HORIZON_SDK_BASE", &mirror)
+            .env("HORIZON_HOME", project.path().join("home"))
+            .env(SDK_KEY_VAR, key.public_base64())
+            .output()
+            .unwrap()
+    };
+    let made = run(
+        project.path(),
+        &["new", "demo", "--template", "native", "--horizon", A],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let root = project.path().join("demo");
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"include!(concat!("extra", ".rs"));"#,
+    )
+    .unwrap();
+    fs::write(root.join("src/extra.rs"), "").unwrap();
+    for exact in [false, true] {
+        if exact {
+            let manifest = fs::read_to_string(root.join(MANIFEST)).unwrap()
+                + "[[native.module]]\nid='extra'\nfile='game.rs'\nname='extra'\nsource='src/extra.rs'\n";
+            fs::write(root.join(MANIFEST), manifest).unwrap();
+        }
+        // Packaging precedes local compilation, for which the mirror has no native slices.
+        let built = run(&root, &["build"]);
+        let file = "target/horizon-mod/demo.hmod";
+        let checked = run(&root, &["check", file]);
+        assert!(checked.status.success(), "{built:?} {checked:?}");
+        let fits = run(&root, &["fits", file]);
+        assert_eq!(fits.status.code(), Some(2), "{fits:?}");
+        let answer = String::from_utf8_lossy(&fits.stdout);
+        assert!(
+            answer.contains(if exact {
+                "exactly one build"
+            } else {
+                "unknown"
+            }),
+            "{answer}"
+        );
+        for output in [built, checked] {
+            let hint = String::from_utf8_lossy(&output.stderr);
+            if exact {
+                assert!(
+                    hint.contains("exact-build-only") && hint.contains("native.module"),
+                    "{hint}"
+                );
+            } else {
+                assert!(
+                    hint.contains("unknown")
+                        && hint.contains("pinned SDK")
+                        && !hint.contains("exact-build-only"),
+                    "{hint}"
+                );
+            }
+        }
+    }
+}
