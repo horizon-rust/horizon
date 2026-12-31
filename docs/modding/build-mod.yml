@@ -7,9 +7,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   package:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +53,11 @@ jobs:
       - name: Install the matching Rust compiler and mod tool
         run: |
           rust=$(cat horizon/tools/ci/rust-version)
-          rustup toolchain install "$rust" --profile minimal
+          components=()
+          if [[ "${{ steps.project.outputs.mode }}" == --wasm ]]; then
+            components=(--component rust-src --target wasm32-unknown-unknown)
+          fi
+          rustup toolchain install "$rust" --profile minimal "${components[@]}"
           echo "RUSTUP_TOOLCHAIN=$rust" >> "$GITHUB_ENV"
           CARGO_PROFILE_DEV_DEBUG=0 cargo +"$rust" install --locked --debug --path horizon/crates/cargo-horizon-mod
 
@@ -59,6 +68,10 @@ jobs:
           SDK: ${{ steps.project.outputs.sdk }}
         run: |
           cargo horizon-mod build ${{ steps.project.outputs.mode }}
+          # Older native tools fetch the SDK and pack the source without compiling it.
+          if [[ -z "${{ steps.project.outputs.mode }}" ]]; then
+            CARGO_PROFILE_DEV_DEBUG=0 cargo build --lib
+          fi
           packages=(target/horizon-mod/*.hmod)
           [[ ${#packages[@]} == 1 ]]
           cargo horizon-mod check "${packages[0]}"

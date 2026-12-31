@@ -22,9 +22,10 @@ at the repository root and use the [standalone SDK dependency](../reference/sdk/
 Building against the game checkout can leave out [`uses.json`](../reference/sdk/04-fit.md#usesjson),
 the record that lets Horizon check your mod against another build.
 
-On each push or manual run, the workflow uses your SDK pin to build a WebAssembly mod or a native
-API mod with Linux x64 client SDK files. It runs `check` and `fits` on the package and requires a
-nonempty `uses.json` for that pin. Content mods and exact-build mods such as mixins are outside its scope.
+On each push or manual run, the workflow builds a WebAssembly or native API mod against your
+pinned SDK on Linux x64. It compiles the native library with Cargo even when the pinned mod tool
+only packs the source. It runs `check` and `fits` on the package and requires a nonempty `uses.json`
+for that pin. Content mods and mods that change game code are outside its scope.
 
 Download the **horizon-mod** artifact from the Actions run and extract the `.hmod` inside.
 The workflow needs no secrets and publishes nothing.
