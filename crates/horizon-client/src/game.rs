@@ -1008,12 +1008,6 @@ struct DragView {
     slots: HashMap<usize, (u32, bool)>,
     left: u32,
 }
-fn equipment_modifier_applies(group: &str, slot: &str) -> bool {
-    group == slot
-        || group == "any"
-        || (group == "armor" && slot != "mainhand" && slot != "offhand")
-        || (group == "hand" && (slot == "mainhand" || slot == "offhand"))
-}
 /// Ctrl+Q reads the physical keyboard, independently of sprint key mappings.
 /// A chunk whose ticking future can complete (`ChunkMap.prepareTickingChunk`):
 /// lit, with its neighbours loaded, as `postprocess_chunks` waits for.
@@ -1936,7 +1930,7 @@ struct Game<'a> {
     hand_strength: horizon_client::attack_strength::AttackStrength,
     settings: Settings,
     /// This player's touch layout (`horizon-touch.json`), loaded at client start.
-    touch_settings: horizon_client_render::touch::Settings,
+    touch_settings: horizon_client_ui::touch::Settings,
     tutorial: tutorial::Tutorial,
     tutorial_toasts: Vec<tutorial::HintToast>,
     /// The `SystemToastId.NARRATOR_TOGGLE` toast, wherever the player is.
@@ -2868,3 +2862,7 @@ mod camera_roll_tests;
 #[cfg(test)]
 #[path = "game/interface/tests/level_event_sound_share_tests.rs"]
 mod level_event_sound_share_tests;
+
+#[cfg(test)]
+#[path = "game/interface/tests/loading_screen_keys_tests.rs"]
+mod loading_screen_keys_tests;

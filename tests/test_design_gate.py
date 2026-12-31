@@ -38,9 +38,8 @@ class DetectionTests(unittest.TestCase):
 
     def test_surface_additions_even_in_fix_prs_and_new_wire_calls(self):
         old = {"items": [{"id": "type:Old"}]}
-        self.assertFalse(surface_report.api_growth(old, old, {}, {}))
-        self.assertTrue(surface_report.api_growth(old, [old, {"id": "hook:new"}], {}, {}))
-        self.assertTrue(surface_report.api_growth(old, old, {}, {"calls": [{"key": "Host::view"}]}))
+        after = surface_report.api_keys([old, {"id": "hook:new"}], {"calls": [{"key": "Host::view"}]})
+        self.assertEqual(after - surface_report.api_keys(old, {}), {("item", "hook:new"), ("call", "Host::view")})
         self.assertTrue(gate.reasons({"title": "fix: narrow change"}, [], growth=True))
 
     def test_non_vanilla_features_and_new_platform_declarations(self):
@@ -72,6 +71,26 @@ class DetectionTests(unittest.TestCase):
         ]:
             self.assertFalse(gate.reasons({"title": "parity: fix vanilla"}, files), files)
         self.assertFalse(gate.reasons(PR, [file("docs/feature.md", "+description")]))
+
+    def test_a_file_moved_unchanged_inside_its_crate_adds_nothing(self):
+        def move(old, new, **fields):
+            # GitHub's file list has no `patch` for it.
+            return {"filename": new, "previous_filename": old, "status": "renamed", "changes": 0, **fields}
+
+        vocab, game = "crates/horizon-mod-vocab/src/", "crates/horizon-client/src/game/"
+        for files in [
+            [move(vocab + "host/levels.rs", vocab + "host/world/levels.rs")],
+            [move(vocab + "wire/handlers.rs", vocab + "wire/server/handlers.rs")],
+            [move(game + "chat.rs", game + "interface/chat.rs")],
+        ]:
+            self.assertFalse(gate.reasons(PR, files), files)
+        # A file that comes from outside the SDK or from a test, or whose patch is too long to list.
+        for file_ in [
+            move(game + "motion.rs", vocab + "motion.rs"),
+            move(vocab + "tests/motion.rs", vocab + "motion.rs"),
+            move(vocab + "host/levels.rs", vocab + "host/world/levels.rs", changes=9000),
+        ]:
+            self.assertIn("mod API declaration", gate.reasons({"title": "fix: misc"}, [file_]), file_)
 
     def test_feature_label_and_kind_checkbox_override_stale_title(self):
         files = [file("crates/horizon-client/src/game.rs", "+    run();")]
