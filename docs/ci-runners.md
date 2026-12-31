@@ -466,6 +466,10 @@ pull request, the merge queue or a Nightly. It takes the data by the fuzzer's ru
 - **Main only.** It starts on its schedule or by hand (`gh workflow run daily-tests.yml`), and the plan job fails unless
   the run is on `refs/heads/main` of this repository. The jobs with the data and with the issue check that again. As
   above, write access is the guard against a branch that edits the workflow file itself.
+- **Linux native mod SDK.** The same plan starts a separate 16-vCPU Blacksmith job that runs
+  `python tools/prebuilt_game.py build prebuilt` on Ubuntu 22.04. It checks the staged client through linking
+  without uploading or publishing anything. A failure appears in Actions and leaves the daily test issue and
+  the twelve test jobs independent.
 - **One process per test.** `tools/ci/daily_each.py` runs the program the build job made: a test that crashes, hangs or
   fills the memory costs its own result only. One that fails runs once more, alone, before it counts. Each job's log
   ends with its slowest tests and their seconds.

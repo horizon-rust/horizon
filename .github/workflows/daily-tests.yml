@@ -1,7 +1,7 @@
 name: daily tests
 # horizon-client's daily tests (tools/ci/ignored-tests/, marked `daily`) with the vanilla data, once a night on main:
 # they are too slow, or need the data, for ci.yml. On GitHub's own runners, free for a public repository; nothing here
-# blocks a merge or a Nightly. When something is red, the issue "Daily tests" says what (tools/ci/daily_summary.py).
+# blocks a merge or a Nightly. The "Daily tests" issue covers the tests. The separate SDK build reports in Actions.
 #   gh workflow run daily-tests.yml        # now, on main
 # The vanilla data is handled by hosted parity's rules (docs/ci-runners.md#hosted-parity), as in parity-fuzz.yml: the
 # one step that decrypts it is hosted parity's, line for line (tests/test_ci_daily_tests.py compares them); no job
@@ -58,7 +58,32 @@ jobs:
           { echo "go=$go"; echo "java=$java"; } >> "$GITHUB_OUTPUT"
           [ "$go" = true ] || echo "main has not moved since the last run: nothing to test" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Everything Cargo builds: the tests as one program, and the preparer (horizon-prepare, which makes the prepared
+  # Staging changes visibility and rewrites functions. Build the Nightly's Linux client once
+  # per active day, independently of the tests. No game data, signing, packaging or uploads.
+  sdk:
+    name: Linux native mod SDK
+    cache-mode: none
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the SDK toolchain and Linux client dependencies
+        run: |
+          tools/ci/rustup_install.sh --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev cmake \
+            libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
+      - name: Build and collect the staged client SDK
+        run: python tools/prebuilt_game.py build prebuilt
+
+  # What the test jobs need: the tests as one program, and the preparer (horizon-prepare, which makes the prepared
   # resources from the data). No secret and no data here, so what it uploads holds none.
   build:
     name: daily build (no secret, no data)
