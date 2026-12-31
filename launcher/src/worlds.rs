@@ -4,7 +4,7 @@
 //! game folder, every file under `<folder>/` but the world's `session.lock`.
 use horizon_platform::world::nbt::{self, Limits, Tag};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -168,6 +168,76 @@ pub fn list(home: &Path) -> Vec<World> {
     worlds
 }
 
+/// Updates that leave every mod in place need no world check.
+pub(crate) fn for_update(home: &Path, ids: &[String]) -> Result<Vec<World>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    list_checked(home)
+}
+
+/// Unlike browsing, an update must account for every save before removing content.
+/// Only the inventory and level files matter here. Icon and size are still best effort.
+pub(crate) fn list_checked(home: &Path) -> Result<Vec<World>, String> {
+    let saves = home.join("saves");
+    let failed = |e: io::Error| format!("{}: {e}", saves.display());
+    let entries = match fs::read_dir(&saves) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !saves.is_symlink() => {
+            return Ok(Vec::new())
+        }
+        Err(e) => return Err(failed(e)),
+    };
+    let mut worlds = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(failed)?.path();
+        if !fs::metadata(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .is_dir()
+        {
+            continue;
+        }
+        if let Some((fields, changed)) = checked_levels(&path)? {
+            let icon = path.join("icon.png").is_file();
+            let bytes = size(&path);
+            worlds.push(from_fields(path, fields, changed, icon, bytes));
+        }
+    }
+    worlds.sort_by_key(|w| std::cmp::Reverse(w.last_played));
+    Ok(worlds)
+}
+
+fn checked_levels(path: &Path) -> Result<Option<(LevelFields, SystemTime)>, String> {
+    // Native saves keep the actual metadata beside a level.dat guard.
+    // A recoverable Anvil save may have only level.dat_old left.
+    let mut level: Option<(LevelFields, SystemTime)> = None;
+    for file in [
+        horizon_platform::world::world_storage::NATIVE_LEVEL,
+        "level.dat",
+        "level.dat_old",
+    ] {
+        let dat = path.join(file);
+        let failed = |e: io::Error| format!("{}: {e}", dat.display());
+        let meta = match fs::symlink_metadata(&dat) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(e)),
+            Ok(meta) if meta.is_symlink() => fs::metadata(&dat).map_err(failed)?,
+            Ok(meta) => meta,
+        };
+        if !meta.is_file() {
+            return Err(failed(io::ErrorKind::InvalidData.into()));
+        }
+        if let Some((fields, _)) = &mut level {
+            let backup = scan_level(&dat, false, &fields.mods).map_err(failed)?;
+            fields.merge_mods(backup);
+        } else {
+            let fields = scan_level(&dat, true, &[]).map_err(failed)?;
+            level = Some((fields, meta.modified().unwrap_or(UNIX_EPOCH)));
+        }
+    }
+    Ok(level)
+}
+
 /// The most a world's `icon.png` is read of: what a pack's `pack.png` may weigh
 /// (`packs::entry`); vanilla's is 64 × 64, a few kilobytes.
 const MAX_ICON_FILE: u64 = 4 << 20;
@@ -217,36 +287,38 @@ fn inflate_reserve(file: &mut fs::File, stored_len: u64) -> usize {
 /// bytes, read plain then, as before. The caps are as
 /// [`crate::instances::read_capped`] applied them: stored over the cap is
 /// unread, and the plain fallback is still bounded by it.
-fn level_bytes(path: &Path) -> Option<Vec<u8>> {
+fn level_bytes(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    fn read_plain(file: &fs::File, stored_len: u64) -> Option<Vec<u8>> {
+    fn read_plain(file: &fs::File, stored_len: u64) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(stored_len as usize);
         file.take(crate::instances::MAX_LEVEL_DAT + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() as u64 <= crate::instances::MAX_LEVEL_DAT).then_some(bytes)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > crate::instances::MAX_LEVEL_DAT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(bytes)
     }
-    let mut file = fs::File::open(path).ok()?;
-    let stored_len = file.metadata().ok()?.len();
+    let mut file = fs::File::open(path)?;
+    let stored_len = file.metadata()?.len();
     if stored_len > crate::instances::MAX_LEVEL_DAT {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
     // Plain NBT starts with a tag id (0..=12), never the gzip magic, so only
     // gzip data pays for trying the decoder.
     let mut magic = [0u8; 2];
     if file.read_exact(&mut magic).is_err() || magic != [0x1f, 0x8b] {
-        file.seek(SeekFrom::Start(0)).ok()?;
+        file.seek(SeekFrom::Start(0))?;
         return read_plain(&file, stored_len);
     }
     let reserve = inflate_reserve(&mut file, stored_len);
-    file.seek(SeekFrom::Start(0)).ok()?;
+    file.seek(SeekFrom::Start(0))?;
     let stored = file.take(crate::instances::MAX_LEVEL_DAT + 1);
     let decoder = flate2::bufread::GzDecoder::new(std::io::BufReader::with_capacity(8192, stored));
     let mut raw = Vec::with_capacity(reserve);
     match decoder.take(64 << 20).read_to_end(&mut raw) {
-        Ok(_) => Some(raw),
+        Ok(_) => Ok(raw),
         Err(_) => {
-            let file = fs::File::open(path).ok()?;
+            let file = fs::File::open(path)?;
             read_plain(&file, stored_len)
         }
     }
@@ -254,7 +326,7 @@ fn level_bytes(path: &Path) -> Option<Vec<u8>> {
 
 /// level.dat: gzip, as vanilla writes it, or plain.
 fn level_dat(path: &Path) -> Option<Tag> {
-    let raw = level_bytes(path)?;
+    let raw = level_bytes(path).ok()?;
     Some(nbt::read_named(&raw, Limits::default()).ok()?.0.tag)
 }
 
@@ -271,6 +343,16 @@ struct LevelFields {
     ds_hardcore: bool,
     version: Option<String>,
     mods: Vec<String>,
+}
+
+impl LevelFields {
+    fn merge_mods(&mut self, backup: Self) {
+        for id in backup.mods {
+            if !self.mods.contains(&id) {
+                self.mods.push(id);
+            }
+        }
+    }
 }
 
 fn number_of(tag: &Tag) -> i64 {
@@ -457,7 +539,7 @@ fn scan_mods(
     Ok(mods)
 }
 
-fn scan_level(bytes: &[u8], want_data: bool, skip_mods: &[String]) -> Option<LevelFields> {
+fn scan_level(path: &Path, want_data: bool, skip_mods: &[String]) -> io::Result<LevelFields> {
     fn walk(
         cursor: &mut nbt::Cursor,
         want_data: bool,
@@ -486,12 +568,12 @@ fn scan_level(bytes: &[u8], want_data: bool, skip_mods: &[String]) -> Option<Lev
         fields.mods.extend(horizon_mods);
         Ok(fields)
     }
-    match nbt::Cursor::file(bytes, Limits::default()) {
-        // Not a compound: no Data and no mod lists, as the tree read gives.
-        Ok(Some(mut cursor)) => walk(&mut cursor, want_data, skip_mods).ok(),
-        Ok(None) => Some(LevelFields::default()),
-        Err(_) => None,
-    }
+    let bytes = level_bytes(path)?;
+    let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
+    let mut cursor = nbt::Cursor::file(&bytes, Limits::default())
+        .map_err(invalid)?
+        .ok_or(io::ErrorKind::InvalidData)?;
+    walk(&mut cursor, want_data, skip_mods).map_err(invalid)
 }
 
 /// The time a `LastPlayed` of `millis` after the epoch names, or None for one that can't be a
@@ -506,7 +588,6 @@ pub(crate) fn played_at(millis: i64) -> Option<SystemTime> {
 }
 
 fn read(path: PathBuf) -> Option<World> {
-    let folder = path.file_name()?.to_string_lossy().into_owned();
     // One walk of the world's own folder gives level.dat's change time, the
     // icon's presence and the size — but eligibility comes first: only a
     // folder with a level.dat pays for the recursive size, as before, so
@@ -561,9 +642,25 @@ fn read(path: PathBuf) -> Option<World> {
             (changed, has_icon, size(&path))
         }
     };
-    let fields = level_bytes(&path.join("level.dat"))
-        .and_then(|bytes| scan_level(&bytes, true, &[]))
-        .unwrap_or_default();
+    let mut fields = scan_level(&path.join("level.dat"), true, &[]).unwrap_or_default();
+    if let Ok(backup) = scan_level(&path.join("level.dat_old"), false, &fields.mods) {
+        fields.merge_mods(backup);
+    }
+    Some(from_fields(path, fields, changed, has_icon, world_size))
+}
+
+fn from_fields(
+    path: PathBuf,
+    fields: LevelFields,
+    changed: SystemTime,
+    has_icon: bool,
+    world_size: u64,
+) -> World {
+    let folder = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     // 26.3 keeps hardcore with the difficulty; older saves at the top of Data.
     let hardcore = fields.hardcore || fields.ds_hardcore;
     let mode = match (hardcore, fields.game_type) {
@@ -574,21 +671,8 @@ fn read(path: PathBuf) -> Option<World> {
         _ => "Survival",
     };
     let last_played = played_at(fields.last_played).unwrap_or(changed);
-    let mut mods = fields.mods;
-    // Mods recorded only in the backup level file still count: a world last saved with them was
-    // saved with them however the current save has moved on. Display fields above keep coming
-    // from `level.dat`; a missing or unreadable backup reads as none.
-    let backup =
-        level_bytes(&path.join("level.dat_old")).and_then(|bytes| scan_level(&bytes, false, &mods));
-    if let Some(backup) = backup {
-        for id in backup.mods {
-            if !mods.contains(&id) {
-                mods.push(id);
-            }
-        }
-    }
     let icon = has_icon.then(|| path.join("icon.png"));
-    Some(World {
+    World {
         name: fields
             .name
             .filter(|n| !n.trim().is_empty())
@@ -600,8 +684,8 @@ fn read(path: PathBuf) -> Option<World> {
         version: fields.version,
         size: world_size,
         icon,
-        mods,
-    })
+        mods: fields.mods,
+    }
 }
 
 fn size(dir: &Path) -> u64 {
