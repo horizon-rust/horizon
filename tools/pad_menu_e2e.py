@@ -90,6 +90,7 @@ Cases:
 - keyboard_closes_with_screen: dying with chat's keyboard up closes it: nothing is left over the death screen.
 - pointer_event_same_place: a pointer event at the place the mouse was already at keeps the pad's focus and pointer;
   the mouse moving still takes them, and a click lands where the mouse is.
+- pause_stick_handoff: walk and aim after leaving pause and options without a neutral sample.
 - inventory_fresh_push: take back the pointer after easing toward center with a small deadzone.
 - trackpad_shortcuts: hotbar wrap, recipe navigation and pointer ownership with trackpad keys.
 - mouse_slot_shortcuts: use the mouse to aim and controller shoulders to move and split stacks.
@@ -4993,6 +4994,53 @@ def mouse_moves(game, x, y):
     time.sleep(SETTLE)
 
 
+def pause_stick_handoff(args, name):
+    """Neither stick needs a perfect center sample between pause, options and play."""
+    def seed(home):
+        (home / 'horizon-controller.txt').write_text('mixedInput:true\nmoveDeadzone:0\nlookDeadzone:0.02\n')
+
+    game = Game(args, name, world=True, seed=seed)
+    check = Check()
+
+    def tilt(left, right):
+        game.ctl('pad', 'stick', 'left', left, 0)
+        game.ctl('pad', 'stick', 'right', right, 0)
+        time.sleep(SETTLE)
+        status = game.ctl('pad', 'status')
+        return status['left'][0], status['right'][0]
+
+    try:
+        for mouse in (False, True):
+            tilt(0, 0)
+            check(tilt(1, 1) == (1, 1), 'walking and aiming before pause')
+            game.pad('start')
+            game.wait_targets()
+            if mouse:
+                game.pad('west')
+                game.wait_targets()
+                check(game.ctl('ui')['screen'] == 'options', 'options did not open')
+                mouse_moves(game, 112, 84)
+                game.pad('east')
+            check(game.ctl('ui')['screen'] == 'paused', 'expected pause menu')
+            check(tilt(0.025, 0.025) == (0, 0), 'drift moved the menu')
+            if mouse:
+                x, y, w, h = next(t['bounds'] for t in game.widgets() if t['id'] == 'back-to-game')
+                game.ctl('click-at', x + w / 2, y + h / 2)
+                time.sleep(SETTLE)
+            else:
+                game.pad('start')
+            check(game.ctl('ui')['screen'] == 'playing', 'failed to resume')
+            check(tilt(1, 0.025) == (1, 0), f'first walk after pause, mouse={mouse}')
+            check(tilt(1, 1) == (1, 1), f'first look after pause, mouse={mouse}')
+            game.pad('start')
+            game.pad('start')
+            check(tilt(1, 1) == (0, 0), 'unchanged holds leaked out of pause')
+            check(tilt(-1, -1) == (-1, -1), 'reversal after pause was lost')
+    finally:
+        game.quit()
+    return check.failures
+
+
 def inventory_fresh_push(args, name):
     """A low point can differ from Activity's last significant stick movement."""
     def seed(home):
@@ -5549,6 +5597,7 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
          'inventory_mouse_to_stick': inventory_mouse_to_stick,
          'first_press_lands': first_press_lands, 'keyboard_leaves_with_pad': keyboard_leaves_with_pad,
          'keyboard_closes_with_screen': keyboard_closes_with_screen,
+         'pause_stick_handoff': pause_stick_handoff,
          'inventory_fresh_push': inventory_fresh_push,
          'trackpad_shortcuts': trackpad_shortcuts,
          'mouse_slot_shortcuts': mouse_slot_shortcuts,
