@@ -1,5 +1,5 @@
 SkullBlockEntity.saveAdditional	port	crates/horizon-client/src/save/block_entity_encode.rs::encode	skull arm writes profile, note_block_sound and custom_name
-SkullBlockEntity.loadAdditional	port	crates/horizon-client/src/save.rs::decode_block_entity	skull arm reads the same three keys
+SkullBlockEntity.loadAdditional	port	crates/horizon-client/src/save/block_entities.rs::decode_block_entity	skull arm reads the same three keys
 SkullBlockEntity.applyImplicitComponents	port	crates/horizon-client/src/block_entity_item.rs::place	profile, note sound and custom name from the item components are applied to the saved tag
 SkullBlockEntity.collectImplicitComponents	port	crates/horizon-client/src/block_entity_item.rs::collect	per-part component read; the skull's three parts come from the parts table
 SkullBlockEntity.removeComponentsFromTag	inline	crates/horizon-client/src/block_entity_item.rs::pick	the three keys are removed from the saved NBT inside pick's part loop
@@ -127,7 +127,7 @@ AmbientLeavesBlockSoundPlayer.of	inline	crates/horizon-client/src/animate_tick.r
 BlockBehaviour.isPathfindable	port	crates/horizon-client/src/game/mobs/natural_spawning.rs::Level::pathfindable_land	gap: minor: only the LAND type; WATER is read as a fluid state in dolphin.rs and AIR is not used
 BlockBehaviour.showAsInteractableInSpectatorMode	port	crates/horizon-client/src/game/items/hand.rs::Game::spectator_crosshair	the block branch lists the menu blocks and portals; a chest with a redstone block on top is not interactable
 BlockBehaviour.canBeReplaced	port	crates/horizon-world/src/level/place.rs::Sim::can_be_replaced	default case: replaceable, and not the same item as the one in hand
-BlockBehaviour.getDrops	port	crates/horizon-items/src/items.rs::Items::block_drops	the block's loot table, rolled with its BlockLootRoll
+BlockBehaviour.getDrops	port	crates/horizon-items/src/items/loot.rs::Items::block_drops	the block's loot table, rolled with its BlockLootRoll
 BlockBehaviour.getLightDampening	skip:data		the dampening value is read from the block data table (level/data.rs)
 BlockBehaviour.propagatesSkylightDown	skip:data		the skylight_down flag is read from the block data table (level/data.rs)
 BlockBehaviour.BlockStateBase.<init>	skip:java		precomputed state cache; Horizon keeps these values in its block tables
