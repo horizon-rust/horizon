@@ -264,7 +264,10 @@ impl Game<'_> {
         if let Some(e) = self.spectated_camera_snapshot() {
             let [x, y, z] = e.position;
             let eye = [x, y + f64::from(e.eye_height), z];
-            return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
+            let look = self
+                .touch_aim()
+                .unwrap_or_else(|| pick_view_vector(e.y_rot, e.x_rot));
+            return Some((eye, look));
         }
         let look = self
             .touch_aim()

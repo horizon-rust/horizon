@@ -2284,6 +2284,9 @@ pub enum Refused {
     Io,
 }
 
+/// Partial files made so far, by every store: a replaced recorder may still be writing.
+static PARTS: AtomicU64 = AtomicU64::new(0);
+
 /// The folder the writer keeps the windows in, and its limits.
 pub struct Store {
     pub dir: PathBuf,
@@ -2296,8 +2299,6 @@ pub struct Store {
     written: u64,
     /// Cached total bytes of `.acw` files in `dir` (`None` until scanned or after sweep).
     total_bytes: Cell<Option<u64>>,
-    /// Partial files begun, for their names.
-    parts: u64,
 }
 
 impl Store {
@@ -2311,7 +2312,6 @@ impl Store {
             day: None,
             written: 0,
             total_bytes: Cell::new(None),
-            parts: 0,
         }
     }
 
@@ -2351,10 +2351,10 @@ impl Store {
         // partial file of that name is another write's: a fresh name, and that one left alone.
         let mut created = None;
         for _ in 0..1_000 {
+            let n = PARTS.fetch_add(1, Ordering::Relaxed);
             let part = self
                 .dir
-                .join(format!("{name}.{}-{}.part", std::process::id(), self.parts));
-            self.parts += 1;
+                .join(format!("{name}.{}-{n}.part", std::process::id()));
             match std::fs::File::options()
                 .write(true)
                 .create_new(true)

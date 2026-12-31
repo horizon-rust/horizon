@@ -133,6 +133,11 @@ pub struct TouchControls {
     aspect: f32,
 }
 
+/// Whether a finger went from `start` to `point` far enough to be a drag.
+fn past_slop(start: [f32; 2], point: [f32; 2], aspect: f32) -> bool {
+    ((point[0] - start[0]) * aspect).hypot(point[1] - start[1]) > DRAG_SLOP
+}
+
 impl TouchControls {
     /// Whether attack and use act on the crosshair rather than on a tap.
     pub fn crosshair(&self) -> bool {
@@ -386,8 +391,12 @@ impl TouchControls {
         }
         if ended {
             // The last position may come with the lift alone.
-            if let Some((_, at)) = self.fingers.get_mut(&id) {
+            let aspect = self.aspect();
+            if let Some((role, at)) = self.fingers.get_mut(&id) {
                 *at = point;
+                if let Role::Look { start, dragged, .. } = role {
+                    *dragged |= past_slop(*start, point, aspect);
+                }
             }
             self.lift(id);
             return [0.0; 2];
@@ -413,7 +422,7 @@ impl TouchControls {
                 if !*dragged && since.elapsed() >= HOLD_DELAY {
                     *committed = true;
                 }
-                *dragged |= ((point[0] - start[0]) * aspect).hypot(point[1] - start[1]) > DRAG_SLOP;
+                *dragged |= past_slop(*start, point, aspect);
                 *dragged
             }
             // In the crosshair schemes the attack button can steer while it mines.
@@ -604,7 +613,8 @@ impl TouchControls {
             }
         }
         if let Some((point, committed, held_use)) = hold {
-            if committed || self.tap.is_none() {
+            // A tap acts where it landed, also while another finger holds.
+            if self.tap.is_none() {
                 self.aim = Some(self.aim_at(point));
             }
             if committed {
