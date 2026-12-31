@@ -46,6 +46,8 @@ def main():
                     lab.ROOT / "crates/horizon-items/src/items/tags.rs",
                     lab.ROOT / "crates/horizon-client/src/menu.rs",
                     lab.ROOT / "crates/horizon-client/src/game/blocks/machines/mod.rs",
+                    lab.ROOT / "crates/horizon-client/src/game/blocks/machines/containers.rs",
+                    lab.ROOT / "crates/horizon-client/src/game/blocks/machines/hopper.rs",
                     lab.ROOT / "crates/horizon-items/src/item_data.rs",
                     lab.ROOT / "crates/horizon-items/src/item_data/stack.rs",
                     lab.ROOT / "crates/horizon-items/src/item_data/decode.rs",
