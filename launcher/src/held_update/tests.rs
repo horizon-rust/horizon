@@ -1691,6 +1691,8 @@ fn an_update_that_leaves_no_native_mod_keeps_the_choice_of_version_and_the_world
         };
         // A world that can't be backed up stops it before anything changes.
         let lock = hills.join("session.lock");
+        // The last round's backup leaves the file.
+        let _ = fs::remove_file(&lock);
         fs::create_dir(&lock).unwrap();
         let refused = switch_unbuilt_with(&was, &check, |_, mods, before| before(mods));
         assert!(refused.unwrap_err().contains("Hollow Hills"));
