@@ -971,6 +971,7 @@ impl Streaming {
         // A crash stop clears the counter while a decoration is still out
         // (`abort_generation`): its late result must not take it below zero.
         self.decorating = self.decorating.saturating_sub(1);
+        self.shared.decoration_log.decorated(x, z);
         for i in &finals {
             let key = self.stored(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1);
             self.decorating_finals.remove(&key);

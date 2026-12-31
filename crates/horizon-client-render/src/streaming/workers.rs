@@ -526,7 +526,6 @@ impl<G: ChunkGenerator> Jobs<G> {
                     }
                 }
                 generator.decorate(&mut *worker, &mut region);
-                shared.decoration_log.decorated(x, z);
                 let mut writes = FinalWrites::default();
                 let blocks: [Vec<_>; 9] = std::array::from_fn(|n| {
                     finals.get(n).map_or_else(Vec::new, |(i, snapshot)| {

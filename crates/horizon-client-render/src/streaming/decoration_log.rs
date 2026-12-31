@@ -1,5 +1,5 @@
 //! The order chunks were decorated in, for a developer: with `HORIZON_DECORATION_LOG` set to a file, each
-//! line has a streamer's number and either a chunk a worker has decorated (`d x z`) or the area the streamer
+//! line has a streamer's number and either a decoration it got back (`d x z`) or the area the streamer
 //! ranked the rest of its chunks for (`r x z radius slots`). Chunks whose decorations can write to the same
 //! blocks never decorate at once, so their lines are in their order and the CPU can make the same world from
 //! them (`tools/decoration_replay.py`).
@@ -31,7 +31,7 @@ impl DecorationLog {
             let _ = writeln!(log, "{streamer} {line}");
         }
     }
-    /// Call before the chunks written into are given back.
+    /// Call where the result is accepted: one that shutdown leaves out is not in the save either.
     pub(super) fn decorated(&self, x: i32, z: i32) {
         self.line(format_args!("d {x} {z}"));
     }
