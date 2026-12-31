@@ -266,6 +266,67 @@ fn update_rejects_a_changed_kind_without_removing_the_installed_file() {
     fs::remove_dir_all(&home).unwrap();
 }
 
+/// A tracked native mod `coords_hud` 0.0.9 in `horizon-native-mods/`, as an update finds one.
+fn installed_native(index: &Index, home: &Path) -> PathBuf {
+    put(index, &Files::LOCAL, home).unwrap();
+    let mut list = installed::Installed::load(home).unwrap();
+    fs::remove_file(home.join(&list.entries[0].file)).unwrap();
+    let file = "horizon-native-mods/coords_hud.hmod".to_owned();
+    let path = home.join(&file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let manifest = format!(
+        "id='coords_hud'\nname='HUD'\nversion='0.0.9'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='26.3'\nhorizon='{}'\nmixins='{}'\n",
+        "a".repeat(40),
+        "b".repeat(40)
+    );
+    let files: &[(&str, &[u8])] = &[
+        ("Cargo.toml", b"[package]\nname='hud'\nversion='1'\n"),
+        ("src/lib.rs", b"pub fn hooks() {}"),
+    ];
+    let bytes = horizon_platform::mod_package::Package::write_files(&manifest, files).unwrap();
+    fs::write(&path, bytes).unwrap();
+    list.entries[0].checksum = format!("SHA-256:{}", index::sha256_file(&path).unwrap());
+    list.entries[0].version = "0.0.9".into();
+    list.entries[0].number = "0.0.9".into();
+    list.entries[0].file = file;
+    list.save(home).unwrap();
+    path
+}
+
+#[test]
+fn a_native_mod_that_became_wasm_replaces_its_native_file() {
+    let index = sample();
+    let home = scratch("native-to-wasm");
+    let old = installed_native(&index, &home);
+    let p = index.project("coords_hud").unwrap();
+    install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
+    assert!(!old.exists(), "the native file is gone");
+    assert!(home.join("horizon-mods/coords_hud.hmod").is_file());
+    let list = installed::Installed::load(&home).unwrap();
+    assert_eq!(list.entries.len(), 1);
+    assert_eq!(list.entries[0].file, "horizon-mods/coords_hud.hmod");
+    assert_eq!(list.entries[0].version, p.versions[0].version);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn a_native_file_changed_by_hand_is_not_replaced_by_wasm() {
+    let index = sample();
+    let home = scratch("native-to-wasm-edited");
+    let old = installed_native(&index, &home);
+    let mut list = installed::Installed::load(&home).unwrap();
+    list.entries[0].checksum = format!("SHA-256:{}", "0".repeat(64));
+    list.save(&home).unwrap();
+    let before = fs::read(&old).unwrap();
+    let p = index.project("coords_hud").unwrap();
+    let error =
+        install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap_err();
+    assert!(error.contains("changed by hand"), "{error}");
+    assert_eq!(fs::read(&old).unwrap(), before);
+    assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
+    fs::remove_dir_all(&home).unwrap();
+}
+
 #[test]
 fn installed_kind_comes_from_the_archive_not_its_folder() {
     for native in [false, true] {
