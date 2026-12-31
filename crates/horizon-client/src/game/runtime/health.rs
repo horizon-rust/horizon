@@ -245,7 +245,7 @@ impl Game<'_> {
     ) -> std::result::Result<i32, horizon_client::command::CommandError> {
         let build =
             horizon_client::crash::release_tag().unwrap_or_else(horizon_client::crash::version);
-        self.system_message(Text::literal(format!("Horizon {build}")));
+        self.feedback_unbroadcast(Text::literal(format!("Horizon {build}")));
         Ok(1)
     }
 }
