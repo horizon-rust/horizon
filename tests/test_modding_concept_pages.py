@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -393,7 +394,8 @@ class BookIncludes(unittest.TestCase):
             for match in pages.FILE_DIRECTIVE.finditer(hook.read_text(encoding="utf-8")):
                 name, _, anchor = match[2].partition(":")
                 with self.subTest(hook=hook.name):
-                    self.assertIn(f"ANCHOR: {anchor}", (chapter / name).read_text(encoding="utf-8"))
+                    anchors = re.findall(r"ANCHOR: (\S+)", (chapter / name).read_text(encoding="utf-8"))
+                    self.assertIn(anchor, anchors)
 
 
 if __name__ == "__main__":
