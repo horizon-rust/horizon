@@ -1,0 +1,3 @@
+# Published mod API that has been removed (docs/design/mod-api/lifecycle.md#retiring-published-api). Each line is
+# `item <surface id>` or `call <call key>`, then `#<issue or PR>`, then what replaces it, two spaces apart. CI
+# refuses any other removal, and a line whose entry still exists. A retired call key is never used for another call.

@@ -2,13 +2,18 @@
 
 Only new contracts and explicit annotations need catalog entries. Inherited IDs stay
 protected even when the registry has no known user. Experimental IDs may be reserved
-for development, but must never appear in a normal export.
+for development, but must never appear in a normal export. A published key goes only
+when tools/mod_api_retired.txt lists it.
 """
 import json
+import re
 from datetime import date
 from pathlib import Path
 
 CATALOG = "tools/ci/api-lifecycle.json"
+RETIRED = "tools/mod_api_retired.txt"
+# `item <id>  #<issue or PR>  <replacement>`, or `call <key>` likewise. Call keys hold single spaces.
+RETIRED_LINE = re.compile(r"(item|call) (\S+(?: \S+)*)  +#([1-9][0-9]*)  +(\S.*)")
 MAX_CATALOG = 1 << 20  # The registry reads this file with the same limit.
 LEVELS = {"protected", "experimental", "preview", "stable"}
 FIELDS = {"name", "owner", "design", "level", "guidance", "deprecated_since", "replacement", "items", "calls"}
@@ -75,7 +80,28 @@ def read(root):
     return catalog(path.read_bytes())
 
 
-def violations(keys, rules, previous=None, *, release=False):
+def retired(root):
+    """The published keys that may be gone: (kind, key) -> (issue, replacement). No file lists none."""
+    path = Path(root) / RETIRED
+    if path.is_symlink():
+        raise ValueError(f"{RETIRED} must be a regular file")
+    result = {}
+    if not path.exists():
+        return result
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        entry = RETIRED_LINE.fullmatch(line.rstrip())
+        if not entry:
+            raise ValueError(f"{RETIRED}:{number}: expected `item|call <id>  #<issue>  <replacement>`")
+        kind, key, issue, replacement = entry.groups()
+        if (kind, key) in result:
+            raise ValueError(f"{RETIRED}:{number}: {kind} {key} is listed twice")
+        result[kind, key] = int(issue), replacement
+    return result
+
+
+def violations(keys, rules, previous=None, *, release=False, retired=()):
     """Parent comparisons check introduction. A release can span several valid transitions."""
     problems = []
     for key, row in rules.items():
@@ -85,6 +111,8 @@ def violations(keys, rules, previous=None, *, release=False):
                 problems.append(f"{label} is experimental and cannot ship in the ordinary SDK")
         elif key not in keys:
             problems.append(f"{label} is in the catalog but missing from the SDK")
+    for key in sorted(set(retired) & keys):
+        problems.append(f"{' '.join(key)} is listed in {RETIRED} but the SDK still has it")
     if previous is None:
         return problems
     old, prior = previous
@@ -96,7 +124,7 @@ def violations(keys, rules, previous=None, *, release=False):
                 problems.append(f"new {' '.join(key)} needs a preview or stable entry in {CATALOG}")
         elif row.get("level") != "preview" or "deprecated_since" in row:
             problems.append(f"new {' '.join(key)} needs a preview entry in {CATALOG}")
-    for key in sorted(old - keys):
+    for key in sorted(old - keys - set(retired)):
         problems.append(f"removed {' '.join(key)} must remain available, including after deprecation")
     for key in sorted(old & keys):
         before, after = prior.get(key, {}), rules.get(key, {})

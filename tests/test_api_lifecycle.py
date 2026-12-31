@@ -66,6 +66,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(policy.violations(keys, rules(GROUP), (keys, old), release=True))
         self.assertTrue(policy.violations({ITEM}, {}, (keys, {}), release=True))
 
+    def test_only_a_listed_key_that_is_gone_may_be_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / "tools").mkdir()
+            listed = tree / policy.RETIRED
+            self.assertEqual(policy.retired(tree), {})
+            provider = "BlockProviderOf<dyn Dial>::provide"
+            listed.write_text(f"# why\ncall {provider}  #7  a mod's own network\n")
+            retired = policy.retired(tree)
+            self.assertEqual(retired, {("call", provider): (7, "a mod's own network")})
+            gone = ("call", provider)
+            before = ({OLD, CALL, gone}, {})
+            for release in (False, True):
+                self.assertFalse(policy.violations({OLD, CALL}, {}, before, release=release, retired=retired))
+            self.assertEqual(len(policy.violations({OLD}, {}, before, retired=retired)), 1)
+            self.assertIn("still has it", policy.violations({OLD, CALL, gone}, {}, before, retired=retired)[0])
+            for bad in ("call X  #7", "hook:x  #7  y", "call X #7  y", "item X  #0  y",
+                        "item X  #7  y\nitem X  #8  z"):
+                listed.write_text(bad)
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    policy.retired(tree)
+
     def test_bad_catalog_cannot_claim_new_ids(self):
         for bad in (dict(GROUP, design=True), dict(GROUP, owner=" "), dict(GROUP, calls="X"),
                     dict(GROUP, unknown=True), dict(GROUP, replacement="no date"),
@@ -120,3 +142,4 @@ class LifecycleTests(unittest.TestCase):
     def test_editing_only_the_catalog_selects_the_mod_api_check(self):
         self.assertTrue(rust_changes.needs_mod_api([policy.CATALOG]))
         self.assertTrue(rust_changes.needs_mod_api(["tools/ci/api_lifecycle.py"]))
+        self.assertTrue(rust_changes.needs_mod_api([policy.RETIRED]))

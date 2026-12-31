@@ -34,6 +34,8 @@ class Snapshots:
     def run(self, base_files=None, head_files=None, **kwargs):
         self.write(self.base, base_files)
         self.write(self.head, head_files)
+        # These snapshots are made up, so the committed retired list is not theirs.
+        kwargs.setdefault("retired", {})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             status = gate.compare(self.base, self.head, **kwargs)
@@ -963,6 +965,32 @@ class CompareTests(unittest.TestCase):
         for ids in ([], ["hook:last"]):
             self.assertEqual(self.compare_noted(base, head, ids)[0], 1)
         self.assertEqual(self.compare_noted(base, head, ["hook:taken"], lambda: ({"taken"}, {"Players::other"}))[0], 1)
+
+    def test_only_a_retired_hook_call_and_handler_may_go(self):
+        def side(names, calls, handler):
+            forwarders = "".join(f'fn f(&mut self) {{ host_import!("{call}#aa", {number}u32, w) }}\n'
+                                 for number, call in enumerate(calls))
+            view = ("if value.is::<std::sync::Arc<dyn crate :: Dial>>() { return view; }\n"
+                    "impl crate :: Dial for crate::wire::guest::Held {\nfn turn(&self) {}\n}\n") if handler else ""
+            arms = "".join(f"{number} => {{ let receiver = super::hooks(); let q = crate::__wire_record_{number}(1); "
+                           f"let answer = receiver.{name}(&host, &q); }}\n" for number, name in enumerate(names, 7))
+            table = "".join(f'crate::HookId::{name.title()} => "{name}",' for name in names)
+            return {"catalog.json": json.dumps({"hooks": [{"name": name} for name in names]}),
+                    "hook-notes.md": "# Hook notes\n" + "".join(f"\n## {name}\n\nOn {name}.\n" for name in names),
+                    "wire_guest_generated.rs":
+                        f"pub fn hook_name(id: crate::HookId) -> &'static str {{ match id {{ {table} }} }}\n"
+                        f"{forwarders}{view}{gate.GUEST_DISPATCH} input) {{ match id {{\n{arms}_ => x,\n}}\n"}
+        base = side(["kept", "taken", "last"], ["Host::dial", "Host::kept"], True)
+        head = side(["kept", "last"], ["Host::kept"], False)
+        head["wire_guest_generated.rs"] = head["wire_guest_generated.rs"].replace("8 => {", "9 => {")
+        retired = [("item", "hook:taken"), ("call", "Host::dial"), ("item", "trait:Dial")]
+        status, text = self.run_compare(base, head, retired=dict.fromkeys(retired))
+        self.assertEqual(status, 0, text)
+        self.assertIn("Retired hooks, host calls and handlers removed (accepted): Dial, Host::dial, taken", text)
+        for missing in retired:
+            with self.subTest(missing=missing):
+                others = dict.fromkeys(key for key in retired if key != missing)
+                self.assertEqual(self.run_compare(base, head, retired=others, allow_added=True)[0], 1)
 
     BASE_CALLS = [("Players::online#aa", 1091), ("Players::kick#bb", 1092), ("Chunk::forced#cc", 1100)]
 

@@ -174,6 +174,7 @@ MOD_API_PREFIXES = ("crates/horizon-client/src/game/", "crates/horizon-mod-", "c
 # crates/horizon-mod-*.
 MOD_API_FILES = {"crates/horizon-client/src/game.rs", "crates/horizon-client/src/entry.rs",
                  "tools/check_mod_api_unchanged.py", "tools/mod_api_removed_internals.txt",
+                 "tools/mod_api_retired.txt",
                  "tools/mod_api_hook_notes_updates.txt", "Cargo.lock",
                  ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/surface_report.py",
                  "tools/ci/mod_api_baseline.py", "tools/ci/api_lifecycle.py", "tools/ci/api-lifecycle.json",

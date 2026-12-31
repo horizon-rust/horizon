@@ -226,7 +226,7 @@ def historical_surface(tool: str | os.PathLike[str] | Sequence[str], sha: str, w
 def unpack(sha: str, into: Path) -> None:
     fetch_commit(sha)
     # Older commits predate lifecycle checks. Git archive refuses a missing literal path.
-    policy = git("ls-tree", "--name-only", sha, "--", api_lifecycle.CATALOG).splitlines()
+    policy = git("ls-tree", "--name-only", sha, "--", api_lifecycle.CATALOG, api_lifecycle.RETIRED).splitlines()
     with subprocess.Popen(["git", "archive", sha, "crates", "tools/layering", *policy],
                           cwd=ROOT, stdout=subprocess.PIPE) as archive:
         subprocess.run(["tar", "-x", "-C", str(into)], stdin=archive.stdout, check=True)
@@ -338,7 +338,7 @@ def store_layouts(store: Path, build=build_layouts, run_git=git) -> Path:
 
 # The gate's own code: a pull request that changes it is checked by the code it changes.
 GATE_PATHS = ("tools/ci/surface_report.py", "tools/ci/surface.toml", "tools/ci/api_lifecycle.py",
-              "tools/ci/mod_api_baseline.py", "crates/horizon-mod-surface/",
+              "tools/ci/mod_api_baseline.py", "tools/mod_api_retired.txt", "crates/horizon-mod-surface/",
               "crates/horizon-stage/", LAYOUTS_EXAMPLE)
 WORKFLOW = ".github/workflows/ci.yml"
 
@@ -438,7 +438,7 @@ def lifecycle(tree, keys, previous):
     if previous is None and not path.exists() and not path.is_symlink():
         return keys, {}
     rules = api_lifecycle.read(tree)
-    if errors := api_lifecycle.violations(keys, rules, previous):
+    if errors := api_lifecycle.violations(keys, rules, previous, retired=api_lifecycle.retired(tree)):
         raise ValueError("\n".join(errors))
     return keys, rules
 
@@ -458,7 +458,8 @@ def release_inventory(folder, commit, prior):
         previous = keys(folder.parent, "previous-"), api_lifecycle.catalog(git("show", f"{prior}:{api_lifecycle.CATALOG}"))
     current = keys(folder)
     rules = api_lifecycle.read(ROOT)
-    if errors := api_lifecycle.violations(current, rules, previous, release=True):
+    if errors := api_lifecycle.violations(current, rules, previous, release=True,
+                                          retired=api_lifecycle.retired(ROOT)):
         raise ValueError("\n".join(errors))
     return api_lifecycle.inventory(current, rules, commit)
 

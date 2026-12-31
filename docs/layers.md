@@ -663,6 +663,8 @@ the base (the merge base with `origin/main`, in a temporary worktree) and on you
 fails when:
 
 - `loops.json` removes, reorders or changes an entry, changes another top-level field, or adds an entry without `--allow-added`;
+- a hook, host call or handler trait goes that `tools/mod_api_retired.txt` does not list
+  ([retiring published API](design/mod-api/lifecycle.md#retiring-published-api));
 - `internals.json` loses an entry `tools/mod_api_removed_internals.txt` does not list, or that file lists an entry the
   tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal. Methods
   split into a file of their own below a lower crate's type stay listed under it when

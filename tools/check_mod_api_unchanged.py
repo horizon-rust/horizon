@@ -1321,10 +1321,90 @@ def head_internal_keys(head_dir, head_root):
     return {(entry["path"], entry["kind"], entry.get("cfg") or "") for entry in entries if not entry.get("shape_only")}
 
 
+def api_lifecycle():
+    # Beside this script, not under ROOT, which may be the checkout being checked.
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
+    import api_lifecycle as policy
+    return policy
+
+
+def retired_names(retired):
+    """The hooks, host calls and handler traits among `retired`, tools/mod_api_retired.txt's (kind, key) entries."""
+    hooks = {key.removeprefix("hook:") for kind, key in retired
+             if kind == "item" and key.startswith("hook:") and "." not in key}
+    calls = {key for kind, key in retired if kind == "call"}
+    traits = {key.rsplit("::", 1)[-1].removeprefix("trait:") for kind, key in retired
+              if kind == "item" and key.startswith("trait:")}
+    return hooks, calls, traits
+
+
+def guest_wire_is_retirement(base, head, hooks, calls, traits, providers=()):
+    """The retired names `base`'s guest wire loses, when that is all `head`'s differs by, else None. The loss is read
+    as an addition from `head` to `base`, so the removal of what is not listed stays in the comparison."""
+    _, _, gone = guest_wire_without_calls(base, head)
+    # An import is named `key#signature`; the list names keys.
+    if gone is None or {name.partition("#")[0] for name in gone} - calls:
+        return None
+    base, handlers = guest_wire_without_handlers(base, head, traits, providers)
+    base, head, gone = guest_wire_without_calls(base, head)
+    if base is None:
+        return None
+    base, found = guest_wire_without_named_hooks(base, hooks)
+    base = HOOK_NAME.sub(lambda name: "" if name[1] in hooks else name[0], base)
+    if records_in_order(base) != records_in_order(head):
+        return None
+    return {name.partition("#")[0] for name in gone} | handlers | found
+
+
+def without_retired(base_dir, head_dir, diffs, base_root, head_root, retired, base_revision=None):
+    """`diffs` without the generated files that differ only by losing what `retired` lists, and the names accepted."""
+    if not retired:
+        return diffs, set()
+    hooks, calls, traits = retired_names(retired)
+    changed, accepted = {name for name, _ in diffs}, set()
+
+    def texts(name):
+        return (read_text(base_dir / name, [base_root] if base_root else []),
+                read_text(head_dir / name, [head_root] if head_root else []))
+
+    # With no retired hook the catalog has nothing to lose.
+    if hooks and HOOK_CATALOG in changed:
+        base, head = (json.loads((side / HOOK_CATALOG).read_text(encoding="utf-8")) for side in (base_dir, head_dir))
+        kept = [hook for hook in base.get("hooks", []) if hook.get("name") not in hooks]
+        if {**base, "hooks": kept} == head:
+            accepted |= {hook["name"] for hook in base["hooks"] if hook.get("name") in hooks}
+            changed.remove(HOOK_CATALOG)
+    if "hook-notes.md" in changed:
+        base, head = (note_sections(text) for text in texts("hook-notes.md"))
+        remaining = iter(base[1:])
+        kept = base[0] == head[0] and all(any(section == other for other in remaining) for section in head[1:])
+        lost = [section for section in base[1:] if section not in head[1:]]
+        if kept and all(any(re.search(rf"\b{re.escape(hook)}\b", section) for hook in hooks) for section in lost):
+            changed.remove("hook-notes.md")
+    if PARTS_REGISTRATION in changed and head_root is not None:
+        base, head = texts(PARTS_REGISTRATION)
+        source = Path(head_root) / "crates/horizon-mod-api/src/parts"
+        gone = {name for name in re.findall(r"\bmod (\w+);", base) if not (source / f"{name}.rs").exists()}
+        kept = [line for line in base.splitlines()
+                if not any(re.search(rf"\bmod {name};$|\b{name}::(?:tests::)?\*;$", line) for name in gone)]
+        if gone and kept == head.splitlines():
+            changed.remove(PARTS_REGISTRATION)
+    if GUEST_WIRE in changed:
+        base, head = (canonical_guest_wire(text) for text in texts(GUEST_WIRE))
+        base = guest_wire_by_rust_names(base, hook_wire_names(base_root, base_revision))
+        head = guest_wire_by_rust_names(head, hook_wire_names(head_root))
+        lost = guest_wire_is_retirement(base, head, hooks, calls, traits, registered_provider_forms(base_root))
+        if lost is not None:
+            accepted |= lost
+            changed.remove(GUEST_WIRE)
+    return [(name, lines) for name, lines in diffs if name in changed], accepted
+
+
 def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=None, listed=None,
-            base_revision=None, published=None):
+            base_revision=None, published=None, retired=None):
     """Compare two snapshot folders, print the report and return the exit status. `listed` is the removal file's
-    entries (default: tools/mod_api_removed_internals.txt), `published` reads the last published SDK's names."""
+    entries (default: tools/mod_api_removed_internals.txt), `published` reads the last published SDK's names,
+    `retired` is tools/mod_api_retired.txt's (default: the head's)."""
     base_dir, head_dir = Path(base_dir), Path(head_dir)
     files_added, files_removed, diffs = diff_files(base_dir, head_dir, base_root, head_root)
     # A strict file only the head wrote (the base's older hook_snapshot does not write it yet) has nothing to compare.
@@ -1358,6 +1438,11 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
         listed = load_removed(ROOT / REMOVED)
     accepted, failing, stale = removed_internals(internals, listed,
                                                  head_internal_keys(head_dir, head_root) if listed else set())
+    if retired is None:
+        retired = api_lifecycle().retired(head_root or ROOT)
+    diffs, gone = without_retired(base_dir, head_dir, diffs, base_root, head_root, retired, base_revision)
+    if gone:
+        print("Retired hooks, host calls and handlers removed (accepted): " + ", ".join(sorted(gone)))
     explained = False
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:

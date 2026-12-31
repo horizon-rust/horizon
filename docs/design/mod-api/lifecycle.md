@@ -53,12 +53,26 @@ Deprecation is separate from the level. Add both `deprecated_since` (YYYY-MM-DD)
 (a concrete migration path, which can be a mod or library). Test the old path, the replacement,
 mixed dependencies and a save/load cycle. Keep the old implementation or a compatible adapter.
 A date never authorizes removal. An exceptional retirement under the published SDK policy needs
-its own reviewed migration and an explicit change to the checks.
+its own reviewed migration and [an explicit change to the checks](#retiring-published-api).
+
+## Retiring published API
+
+Published API is removed only in a reviewed pull request that does all of this:
+
+- Lists every removed surface id and call key in `tools/mod_api_retired.txt`, one per line:
+  `item <id>` or `call <key>`, then `#<issue or PR>`, then the replacement, two spaces apart. Members
+  are listed too: a trait's methods, a type's fields and variants.
+- Names the ids in a [change note](../../modding/src/reference/sdk/02-surface.md#change-notes) that says why,
+  how a mod moves, `breaks_published`, and `refuses_wasm` where built wasm mods are refused.
+- Removes their entries from `tools/ci/api-lifecycle.json`.
+
+The checks reject every removal the list does not name, and a listed entry that still exists. A retired call
+key is never used for another call: a wasm mod built with it is refused when it loads.
 
 ## Checks and inventory
 
 The PR and queue compare exact exported IDs and call keys with the parent tree. Ordinary additions
-start in Preview. Checks reject missing entries, removals, downgrades and experimental exports.
+start in Preview. Checks reject missing entries, unlisted removals, downgrades and experimental exports.
 The [surface check](../../modding/src/reference/sdk/02-surface.md) still checks signatures and layouts.
 Keep behavioral tests for timing, defaults, contents of saves and other changes a hash cannot see.
 
