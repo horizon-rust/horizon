@@ -425,6 +425,8 @@ impl Instance {
             cmd.env("USERPROFILE", &profile)
                 .env("LOCALAPPDATA", data.join("Local"))
                 .env("APPDATA", data.join("Roaming"));
+            // OBS's implicit Vulkan layer creates helper windows even without a surface.
+            cmd.env("DISABLE_VULKAN_OBS_CAPTURE", "1");
         }
         #[cfg(not(windows))]
         for key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
@@ -466,6 +468,12 @@ impl Instance {
             return Err(Failure::usage("invalid launcher jar staging directory"));
         }
         let target = self.home.join("jars");
+        // A retained session still holds the last launch's copies.
+        match secure_temp::metadata(&target) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&target).map_err(io)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(Failure::usage("invalid private jar directory")),
+        }
         secure_temp::create_dir(&target).map_err(io)?;
         for entry in fs::read_dir(source).map_err(io)? {
             let path = entry.map_err(io)?.path();
@@ -854,9 +862,8 @@ impl Session {
         }))
     }
 
-    /// With CLI the driver sends quit through a separate connection. With MCP
-    /// wait for the actual exit even after quit replies, so a retained world can
-    /// be reopened immediately. EOF drops only this owner's pipe.
+    /// CLI drivers send quit over a separate connection. MCP closes its own
+    /// pipe on quit or EOF. Wait for exit before allowing a retained world to reopen.
     pub(super) fn finish_isolated(&mut self, stop: bool) -> Result<(), Failure> {
         let Some(mut game) = self.owned.take() else {
             return Ok(());
@@ -949,6 +956,30 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_session_takes_the_jars_of_its_new_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = options(dir.path());
+        let first = tempfile::tempdir().unwrap();
+        fs::write(first.path().join(format!("{}.jar", "a".repeat(128))), b"a").unwrap();
+        let run = Instance::open(dir.path(), &opts).unwrap();
+        run.stage_jars(first.path()).unwrap();
+        run.close().unwrap();
+
+        // The launcher hands over a folder of its own for each launch.
+        let second = tempfile::tempdir().unwrap();
+        let name = format!("{}.jar", "b".repeat(128));
+        fs::write(second.path().join(&name), b"b").unwrap();
+        opts.resume = Some(run.id.clone());
+        let run = Instance::open(dir.path(), &opts).unwrap();
+        run.stage_jars(second.path()).unwrap();
+        let staged: Vec<_> = fs::read_dir(run.home.join("jars"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(staged, [std::ffi::OsString::from(name)]);
+    }
+
+    #[test]
     fn required_mod_must_be_enabled_and_match_its_version() {
         let dir = tempfile::tempdir().unwrap();
         let opts = options(dir.path());
@@ -964,6 +995,55 @@ mod tests {
         hello["capabilities"]["window"] = json!(false);
         hello["mods"][0]["version"] = json!("1.3");
         assert!(opts.check(&hello).is_err());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn isolated_quit_waits_for_exit_without_a_socket_reply() {
+        const CHILD: &str = "HORIZON_CTL_QUIT_TEST_CHILD";
+        if let Ok(code) = std::env::var(CHILD) {
+            // Model a game that can finish its save but cannot reply on the socket.
+            std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+            std::process::exit(code.parse().unwrap());
+        }
+
+        for code in [0, 23] {
+            let dir = tempfile::tempdir().unwrap();
+            let instance = Instance::open(dir.path(), &options(dir.path())).unwrap();
+            let closed = instance.root.join("closed");
+            let mut cmd = instance.command(&std::env::current_exe().unwrap());
+            cmd.args([
+                "--include-ignored",
+                "--exact",
+                "session::tests::isolated_quit_waits_for_exit_without_a_socket_reply",
+            ])
+            .env(CHILD, code.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
+
+            let mut ctl = Session::new(dir.path().join("gone.json"), None);
+            ctl.home = dir.path().to_owned();
+            ctl.isolated = true;
+            ctl.owned = Some(Game {
+                process: Process::start(cmd).unwrap(),
+                endpoint: Endpoint(None),
+                log: instance.root.join("client.log"),
+                instance,
+                evidence: Evidence::new(true, true, false, 0),
+            });
+            let result = ctl.run(&["quit".into()]);
+            if code == 0 {
+                assert_eq!(result.unwrap()["ok"], true);
+                assert!(closed.is_file());
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.reply["stage"], "shutdown");
+                assert_eq!(error.reply["session_ended"], true);
+                assert!(!closed.exists());
+            }
+            assert!(ctl.owned.is_none());
+            assert!(ctl.run(&["quit".into()]).is_err());
+        }
     }
 
     #[test]
@@ -1040,6 +1120,18 @@ mod tests {
             assert_eq!(path("APPDATA"), data.join("Roaming"));
             assert!(data.join("LocalLow").is_dir());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_children_opt_out_of_obs_vulkan_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = options(dir.path());
+        let run = Instance::open(dir.path(), &opts).unwrap();
+        let cmd = run.command(&opts.game);
+        assert!(cmd.get_envs().any(|(key, value)| {
+            key == "DISABLE_VULKAN_OBS_CAPTURE" && value == Some(std::ffi::OsStr::new("1"))
+        }));
     }
 
     #[test]

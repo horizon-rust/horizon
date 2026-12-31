@@ -378,6 +378,288 @@ fn refresh_dimensions_fudges_a_mob_whose_grown_box_no_longer_fits() {
     });
 }
 
+/// A mod that holds a horse at one size at every age: a feed that grows it up does not move it.
+#[test]
+#[ignore = "daily"]
+fn a_fed_horse_that_a_mod_keeps_small_stays_beside_a_wall() {
+    let size = Arc::new(Mutex::new([0.9, 1.0, 0.8]));
+    let mods = vec![mod_api::ModEntry::new("set_size", Box::new(SetSize(size)))].into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let id = game
+                .spawn_mob_spawned(
+                    "horse",
+                    [8.5, 64.0, 8.5],
+                    crate::game::creatures::SpawnSite::Plain,
+                )
+                .unwrap();
+            let i = game.mobs.iter().position(|m| m.id == id).unwrap();
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            game.world.set(9, 64, 8, stone).unwrap();
+            game.mobs[i].age = 1;
+            // A negative ForcedAge turns it back into a baby at once, which asks the mod again.
+            for forced_age in [0, -300] {
+                horizon_client::mobs::finalize::set_age(&mut game.mobs[i], -100, None);
+                game.mobs[i].extra.forced_age = forced_age;
+                game.native_mob_sizes();
+                let before = game.mobs[i].position;
+                assert_eq!(game.age_up_fed_mount(i, 20), Some(i));
+                assert_eq!(game.mobs[i].extra.age, forced_age);
+                assert_eq!(game.mobs[i].position, before);
+                assert_eq!(game.mobs[i].dims(), wide([0.9, 1.0, 0.8]));
+            }
+        })
+    });
+}
+
+/// Sizes horses only, which it tells from the entity as the hook's host reads it.
+struct SizeHorses(Calls, [f32; 3]);
+
+#[mod_api::__subscriptions]
+impl Hooks for SizeHorses {
+    fn entity_size(&self, host: &dyn Host, event: &mut EntitySizeEvent<'_>) {
+        if event
+            .entity
+            .kind(host)
+            .is_some_and(|kind| kind.id(host) == "minecraft:horse")
+        {
+            self.0
+                .lock()
+                .unwrap()
+                .push((event.pose, event.old_size, *event.size));
+            *event.size = self.1;
+        }
+    }
+}
+
+/// A foal a tick from growing up, at rest beside a stone block and sized by the mod.
+fn foal_beside_a_wall(game: &mut crate::game::Game<'_>) -> usize {
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+    let id = game
+        .spawn_mob_spawned(
+            "horse",
+            [8.5, 64.0, 8.5],
+            crate::game::creatures::SpawnSite::Plain,
+        )
+        .unwrap();
+    assert!(game.native_joins_flush(false, 0));
+    let stone = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap();
+    game.world.set(9, 64, 8, stone).unwrap();
+    let i = game.mobs.iter().position(|m| m.id == id).unwrap();
+    game.mobs.update(i, |m| {
+        m.age = 1;
+        m.no_ai = true;
+        m.no_gravity = true;
+        horizon_client::mobs::finalize::set_age(m, -1, None);
+    });
+    game.native_mob_sizes();
+    i
+}
+
+/// `Entity.refreshDimensions` in the tick a foal grows up: the mod answers before the move.
+#[test]
+#[ignore = "daily"]
+fn a_horse_that_a_mod_keeps_small_grows_up_beside_a_wall_without_moving() {
+    let calls = Calls::default();
+    let small = [0.9, 1.0, 0.8];
+    let mods = vec![mod_api::ModEntry::new(
+        "size_horses",
+        Box::new(SizeHorses(calls.clone(), small)),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let i = foal_beside_a_wall(game);
+            let before = game.mobs[i].position;
+            calls.lock().unwrap().clear();
+            game.tick_creature_entities().unwrap();
+            let m = &game.mobs[i];
+            assert_eq!(m.extra.age, 0);
+            assert_eq!(m.position, before);
+            assert_eq!(m.dims(), wide(small));
+            // Once, for the adult's size.
+            assert_eq!(
+                calls.lock().unwrap().as_slice(),
+                &[(Pose::Standing, small, m.vanilla_dims())]
+            );
+        })
+    });
+}
+
+/// `AgeableMob.ageBoundaryReached` measures the size the mod gave the grown horse.
+#[test]
+#[ignore = "daily"]
+fn a_horse_that_a_mod_keeps_small_grows_up_and_stays_in_its_boat() {
+    for (width, stays) in [(0.9, true), (1.5, false)] {
+        let mods = vec![mod_api::ModEntry::new(
+            "size_horses",
+            Box::new(SizeHorses(Calls::default(), [width, 1.0, 0.8])),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                let i = foal_beside_a_wall(game);
+                let at = game.mobs[i].position;
+                game.boats
+                    .push(crate::game::boats::Boat::new(9000, "oak".into(), at, 0.0));
+                game.mobs.update(i, |m| {
+                    m.extra.mount = Some(9000);
+                    m.extra.passenger = true;
+                });
+                game.tick_creature_entities().unwrap();
+                let m = &game.mobs[i];
+                assert_eq!(m.extra.age, 0);
+                assert_eq!(m.extra.mount.is_some(), stays, "{width}");
+            })
+        });
+    }
+}
+
+/// Keeps a horse small while it does not burn, which a mob's own tick cannot read.
+struct SizeUnburntHorses([f32; 3]);
+
+#[mod_api::__subscriptions]
+impl Hooks for SizeUnburntHorses {
+    fn entity_size(&self, host: &dyn Host, event: &mut EntitySizeEvent<'_>) {
+        if event.entity.is_on_fire(host) == Some(false) {
+            *event.size = self.0;
+        }
+    }
+}
+
+/// An answer given without a read that the tick's view refuses does not stick.
+#[test]
+#[ignore = "daily"]
+fn a_mod_that_reads_more_than_a_tick_can_answer_sizes_a_grown_horse_after_it() {
+    let small = [0.9, 1.0, 0.8];
+    let mods = vec![mod_api::ModEntry::new(
+        "size_unburnt_horses",
+        Box::new(SizeUnburntHorses(small)),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            let i = foal_beside_a_wall(game);
+            assert_eq!(game.mobs[i].dims(), wide(small));
+            game.tick_creature_entities().unwrap();
+            game.native_mob_sizes();
+            assert_eq!(game.mobs[i].extra.age, 0);
+            assert_eq!(game.mobs[i].dims(), wide(small));
+        })
+    });
+}
+
+struct DiscardOnCrossing;
+
+#[mod_api::__subscriptions]
+impl Hooks for DiscardOnCrossing {
+    fn entity_entering_section(
+        &self,
+        host: mod_api::HostSide<'_>,
+        event: &mut mod_api::EntityEnteringSectionEvent,
+    ) {
+        if let mod_api::HostSide::Server(host) = host {
+            assert!(event.entity.discard(host));
+        }
+    }
+}
+
+/// `AbstractHorse.handleEating` goes on with a horse that a mod removed as it grew up.
+#[test]
+#[ignore = "daily"]
+fn a_fed_horse_removed_as_it_grows_up_still_makes_its_eating_sound() {
+    let mods = vec![mod_api::ModEntry::new(
+        "discard",
+        Box::new(DiscardOnCrossing),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            // In the air a grown box keeps its old centre, so the feet drop a section.
+            let id = game
+                .spawn_mob_spawned(
+                    "horse",
+                    [8.5, 64.1, 8.5],
+                    crate::game::creatures::SpawnSite::Plain,
+                )
+                .unwrap();
+            let i = game.mobs.iter().position(|m| m.id == id).unwrap();
+            game.mobs[i].age = 1;
+            game.mobs[i].extra.tame = true;
+            horizon_client::mobs::finalize::set_age(&mut game.mobs[i], -100, None);
+            assert!(game.native_joins_flush(false, 0));
+            game.audio.capture = Some(Vec::new());
+            assert!(game.interact_mount(i, "minecraft:wheat"));
+            assert!(game.mobs[i].removed);
+            let sounds = game.audio.capture.take().unwrap();
+            assert_eq!(sounds.len(), 1);
+            assert_eq!(sounds[0].event, "minecraft:entity.horse.eat");
+        })
+    });
+}
+
+struct BabyOnCrossing;
+
+#[mod_api::__subscriptions]
+impl Hooks for BabyOnCrossing {
+    fn entity_entering_section(
+        &self,
+        host: mod_api::HostSide<'_>,
+        event: &mut mod_api::EntityEnteringSectionEvent,
+    ) {
+        if let mod_api::HostSide::Server(host) = host {
+            let mob = host.mob(event.entity).unwrap();
+            assert!(mob.set_baby(host, true));
+        }
+    }
+}
+
+/// `AgeableMob.ageUp` applies `forcedAge` only to a mount that is still aged 0 after its move.
+#[test]
+#[ignore = "daily"]
+fn a_fed_horse_that_a_mod_turns_back_into_a_foal_stays_one() {
+    let mods = vec![mod_api::ModEntry::new("baby", Box::new(BabyOnCrossing))].into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let id = game
+                .spawn_mob_spawned(
+                    "horse",
+                    [8.5, 64.1, 8.5],
+                    crate::game::creatures::SpawnSite::Plain,
+                )
+                .unwrap();
+            let i = game.mobs.iter().position(|m| m.id == id).unwrap();
+            game.mobs[i].age = 1;
+            horizon_client::mobs::finalize::set_age(&mut game.mobs[i], -100, None);
+            game.mobs[i].extra.forced_age = 300;
+            assert!(game.native_joins_flush(false, 0));
+            assert_eq!(game.age_up_fed_mount(i, 20), Some(i));
+            assert_eq!(game.mobs[i].extra.age, -24000);
+        })
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn refresh_dimensions_reports_a_grown_mobs_section_crossing() {
@@ -965,6 +1247,7 @@ fn every_simulated_entity_family_takes_a_listeners_size() {
                 join: Default::default(),
                 section_order: 0,
                 health: 5,
+                destroyed: false,
                 fire_ticks: 0,
                 id: item_id,
                 stack: ItemStack::new("minecraft:stone", 1),

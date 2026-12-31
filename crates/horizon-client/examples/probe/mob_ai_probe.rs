@@ -73,8 +73,11 @@ struct Scenario {
     spawning: bool,
     /// The day time moves on with every tick.
     daycycle: bool,
+    sweep: bool,
     /// The player hits a mob for 1 at the start of a tick: (tick, mob index).
     hurts: Vec<(i32, usize)>,
+    /// A pet's owner leaves the server or is back, before a tick: (tick, mob index, here).
+    owners: Vec<(i32, usize, bool)>,
     /// The player feeds an animal at the start of a tick (Animal.mobInteract):
     /// (tick, mob index, None); the scenario only feeds each animal its food.
     /// `interact` uses another item on a horse: (tick, mob index, Some(item)).
@@ -108,6 +111,7 @@ fn parse(text: &str) -> Vec<Scenario> {
                         "levelseed" => {}
                         "spawning" => s.spawning = true,
                         "daycycle" => s.daycycle = true,
+                        "sweep" => s.sweep = true,
                         _ => panic!("unknown scenario option {kv}"),
                     }
                 }
@@ -122,6 +126,10 @@ fn parse(text: &str) -> Vec<Scenario> {
                 f[6].to_owned(),
             )),
             "heart" => s.hearts.push(f.iter().map(|x| (*x).to_owned()).collect()),
+            "owner" => {
+                s.owners
+                    .push((f[1].parse().unwrap(), f[2].parse().unwrap(), f[3] == "here"))
+            }
             "hurt" => s.hurts.push((f[1].parse().unwrap(), f[2].parse().unwrap())),
             "feed" => s
                 .feeds
@@ -214,6 +222,7 @@ fn who(w: Option<Who>) -> String {
 /// Vanilla's goal class for a Horizon goal (most share the name).
 fn goal_name(m: &Mob, name: &str) -> String {
     let vanilla = match name {
+        "SitWhenOrdered" => "SitWhenOrderedToGoal",
         "Float" => "FloatGoal",
         "RandomFloatAround" => "RandomFloatAroundGoal",
         "GhastLook" => "GhastLookGoal",
@@ -502,6 +511,8 @@ fn villager_events(
 
 /// The player's UUID (the oracle's `PLAYER_UUID`).
 const PLAYER_UUID: [i32; 4] = [0, 0x1234, 0, 0x5678];
+/// A player who is not on the server (the oracle's `ABSENT_UUID`).
+const ABSENT_UUID: [i32; 4] = [0, 0x1234, 0, 0x9999];
 
 fn seen(m: &Mob, items: &Items) -> Seen {
     m.seen(Some(PLAYER_UUID), items)
@@ -827,7 +838,9 @@ fn print(out: &mut String, t: i32, i: usize, m: &Mob, player_down: bool, now: i6
         let _ = write!(out, "\tvx {}", villager(m));
     }
     if m.species() == Species::CopperGolem {
-        let held = horizon_client::mobs::transport_items::held(m).map_or("-".into(), stack);
+        let held = horizon_client::mobs::transport_items::held(m)
+            .as_ref()
+            .map_or("-".into(), stack);
         let opened = m
             .extra
             .opened_chest
@@ -842,6 +855,10 @@ fn print(out: &mut String, t: i32, i: usize, m: &Mob, player_down: bool, now: i6
             -1
         };
         let _ = write!(out, "\twolf {anger}");
+    }
+    if matches!(m.species(), Species::Wolf | Species::Cat | Species::Parrot) {
+        let (pose, order) = (m.extra.sitting_pose, m.extra.sitting);
+        let _ = write!(out, "\tsit {} {}", u8::from(pose), u8::from(order));
     }
     // Charged-projectile counts per hand when either holds a crossbow, matching
     // the oracle: verifies which crossbow the goal charged.
@@ -968,7 +985,7 @@ pub fn main() -> horizon_client::Result<()> {
     }
     let root = Path::new(&args[0]);
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = BlockFacts::load(root, registry)?;
     let motion = horizon_client::motion::MotionResources::load(root, &assets)?;
     let data = MobData::load(
@@ -1143,6 +1160,14 @@ pub fn main() -> horizon_client::Result<()> {
                         horizon_client::mobs::tame::set_tame(&mut m, true);
                         m.extra.owner = Some(PLAYER_UUID);
                     }
+                    "ownergone" => {
+                        // Wolf.applyTamingSideEffects is the wolf's alone.
+                        if m.species() == Species::Wolf {
+                            horizon_client::mobs::tame::set_tame(&mut m, true);
+                        }
+                        m.extra.tame = true;
+                        m.extra.owner = Some(ABSENT_UUID);
+                    }
                     x if x.starts_with("age=") => m.extra.age = x[4..].parse().unwrap(),
                     x if x.starts_with("strength=") => m.extra.variant2 = x[9..].parse().unwrap(),
                     x if x.starts_with("hand=") => {
@@ -1289,8 +1314,10 @@ pub fn main() -> horizon_client::Result<()> {
         // The level random for eating sounds: only goats and sniffers draw
         // from it, and the scenarios feed neither.
         let mut level_random = LegacyRandom::new(0);
-        for (i, m) in mobs.iter().enumerate() {
-            print(&mut out, 0, i, m, s.creative, world.game_time);
+        if !s.sweep {
+            for (i, m) in mobs.iter().enumerate() {
+                print(&mut out, 0, i, m, s.creative, world.game_time);
+            }
         }
         // No player has a chest open in the scenarios.
         let lid_openers = std::collections::HashMap::new();
@@ -1326,6 +1353,7 @@ pub fn main() -> horizon_client::Result<()> {
                     player_selection: None,
                     controlling_player_movement: None,
                     nearest_player: player.as_ref().filter(|p| !p.spectator).map(|p| p.position),
+                    fake_despawn_distance_sqr: None,
                     others: $snapshot,
                     live_mobs: None,
                     dragons: Vec::new(),
@@ -1453,8 +1481,41 @@ pub fn main() -> horizon_client::Result<()> {
             let mut grid = SeenGrid::new(snapshot.iter().map(|e| e.bounds));
             let w = mob_world!(&snapshot);
             let mut events = Vec::new();
+            if s.sweep {
+                // Isolate the contact tick from targeting and starting a new attack.
+                let m = &mut mobs[0];
+                m.ai.target = Some(Who::Player);
+                m.extra.flag = true;
+                let mut goals = std::mem::take(&mut m.ai.goals);
+                let mut cx = horizon_client::mobs::goals::Cx {
+                    w: &w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                goals.remove_all(|g| g.name() != "SweepAttack", m, &mut cx);
+                assert!(goals.has("SweepAttack"));
+                goals.tick(m, &mut cx);
+                m.ai.goals = goals;
+                let damage = events.iter().map(player_damage).fold(0.0, |a, b| a + b);
+                let bites = events
+                    .iter()
+                    .filter(|e| matches!(e, MobEvent::LevelEvent { id: 1039, .. }))
+                    .count();
+                let _ = writeln!(
+                    out,
+                    "{t} 0\tdamage {}\tbites {bites}\tcircling {}",
+                    f(damage),
+                    !m.extra.flag
+                );
+                continue;
+            }
             let mut heart_events = Vec::new();
             let mut added = Vec::new();
+            for &(tick, i, here) in &s.owners {
+                if tick == t {
+                    mobs[i].extra.owner = Some(if here { PLAYER_UUID } else { ABSENT_UUID });
+                }
+            }
             for &(tick, i) in &s.hurts {
                 if tick != t || i >= mobs.len() || mobs[i].removed {
                     continue;

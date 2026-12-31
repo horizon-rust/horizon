@@ -27,6 +27,7 @@
 - [Lesson 12: Test your mod with FakeHost](tutorials/12-testing.md)
 - [Lesson 13: Check and publish your mod](tutorials/13-publish.md)
 - [Lesson 14: When a mod misbehaves](tutorials/14-troubleshoot.md)
+- [Lesson 15: Put it together: a blood moon](tutorials/15-blood-moon.md)
 
 # Concepts
 
@@ -34,6 +35,7 @@
      A page directly in concepts/ or how-to/ that this file doesn't list joins the end of its part, by title. -->
 
 - [Hooks and the Host](concepts/hooks-and-the-host.md)
+- [Keeping a mod working across updates](concepts/compatibility.md)
 - [Load phases and access](concepts/load-phases.md)
 - [Registration and diagnostics](concepts/registration-and-diagnostics.md)
 - [Parts](concepts/parts.md)
@@ -57,6 +59,7 @@
 - [Publishing your mod](how-to/publish.md)
 - [Levels, dimensions and blocks](how-to/world.md)
 - [Items, recipes and loot](how-to/items.md)
+  - [Fishing outside water](how-to/items/fishing-medium.md)
 - [Entities, players and commands](how-to/entities.md)
 - [Client, rendering and sound](how-to/client.md)
   - [Sky, fog and clouds](how-to/client/sky-fog-and-clouds.md)

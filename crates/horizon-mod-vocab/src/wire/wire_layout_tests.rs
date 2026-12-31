@@ -325,6 +325,12 @@ fn handle_records_have_declared_field_bytes() {
     fields(RaidRef::new(level, -1), (level, -1i32));
     fields(WaterTicket::new(level, 59), (level, 59u64));
     fields(player, (entity, 0x1234u128));
+    let objective = crate::__private::game::objective_ref(epoch, 0x123456789);
+    fields(objective, (epoch, 0x123456789u64));
+    fields(
+        ScoreEntry::new(objective, ScoreHolder::Player(player)),
+        (objective, ScoreHolder::Player(player)),
+    );
     fields(
         GlobalPos::new(id("example:moon"), pos),
         (id("example:moon"), pos),
@@ -1329,7 +1335,7 @@ fn out_of_scan_projections_keep_their_fields_both_ways() {
 
     use crate::wire::published;
     use crate::world::ticket_controller::{ControllerInfo, TEST_CONTROLLERS};
-    let table: &'static [ControllerInfo] = Box::leak(Box::new([
+    let table = std::sync::Arc::from([
         ControllerInfo {
             id: "example:quarry".into(),
             mod_id: "example",
@@ -1342,7 +1348,7 @@ fn out_of_scan_projections_keep_their_fields_both_ways() {
             validates: true,
             footprint: TicketFootprint::Compact3x3,
         },
-    ]));
+    ]);
     let before = TEST_CONTROLLERS.replace(Some(table));
     let controller = TicketController {
         slot: 1,

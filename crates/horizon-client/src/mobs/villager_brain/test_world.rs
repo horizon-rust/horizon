@@ -91,8 +91,8 @@ fn state_facts(name: &str, solid: bool, classes: &[&str]) -> crate::blocks::Stat
 struct Shared {
     registry: &'static BlockRegistry,
     facts: crate::blocks::BlockFacts,
-    collision: Arc<BlockCollisionRegistry<'static>>,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    collision: Arc<BlockCollisionRegistry>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
     fluids: crate::motion::FluidResources,
     attributes: Arc<horizon_world::attributes::entity::Catalog>,
     movement: horizon_world::movement_properties::BoundMovementProperties,
@@ -100,7 +100,7 @@ struct Shared {
     data: crate::mobs::MobData,
     biomes: crate::biome::Biomes,
     block_tags: HashMap<String, HashSet<String>>,
-    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+    climbing: horizon_world::climbing::ClimbingRegistry,
     lid_openers: HashMap<(i32, i32, i32), i32>,
     items: crate::items::Items,
 }
@@ -131,6 +131,7 @@ fn shared() -> &'static Shared {
                     Tag::compound([("age", Tag::String("0".into()))]),
                 ),
             ]),
+            Tag::compound([("id", Tag::String("minecraft:grass_block".into()))]),
         ];
         let defaults = Tag::compound([
             ("minecraft:air", Tag::Int(0)),
@@ -140,6 +141,7 @@ fn shared() -> &'static Shared {
             ("minecraft:composter", Tag::Int(4)),
             ("minecraft:farmland", Tag::Int(5)),
             ("minecraft:wheat", Tag::Int(6)),
+            ("minecraft:grass_block", Tag::Int(7)),
         ]);
         let registry: &'static BlockRegistry = Box::leak(Box::new(
             BlockRegistry::from_nbt(&Tag::compound([
@@ -158,6 +160,7 @@ fn shared() -> &'static Shared {
                 state_facts("minecraft:composter", true, &[]),
                 state_facts("minecraft:farmland", true, &["FarmlandBlock"]),
                 state_facts("minecraft:wheat", false, &["CropBlock"]),
+                state_facts("minecraft:grass_block", true, &[]),
             ]
             .into(),
             air: BlockStateId(0),
@@ -175,7 +178,7 @@ fn shared() -> &'static Shared {
                         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                         ("states", Tag::List(states.clone())),
                         ("shapes", Tag::List(vec![empty_shape, full_shape])),
-                        ("cached_shapes", Tag::IntArray(vec![0, 1, 1, 0, 1, 1, 0])),
+                        ("cached_shapes", Tag::IntArray(vec![0, 1, 1, 0, 1, 1, 0, 1])),
                     ]),
                     registry,
                 )
@@ -221,6 +224,7 @@ fn shared() -> &'static Shared {
                         ("minecraft:composter", block_props()),
                         ("minecraft:farmland", block_props()),
                         ("minecraft:wheat", block_props()),
+                        ("minecraft:grass_block", block_props()),
                     ]),
                 ),
             ]),
@@ -275,6 +279,13 @@ fn shared() -> &'static Shared {
                 ),
                 (
                     "minecraft:wheat".to_owned(),
+                    LandingDefinition {
+                        fall: FallDefinition::Default,
+                        shelf_mushroom_bounce: false,
+                    },
+                ),
+                (
+                    "minecraft:grass_block".to_owned(),
                     LandingDefinition {
                         fall: FallDefinition::Default,
                         shelf_mushroom_bounce: false,
@@ -393,6 +404,7 @@ impl Fixture {
             player_selection: None,
             controlling_player_movement: None,
             nearest_player: None,
+            fake_despawn_distance_sqr: None,
             others,
             live_mobs: None,
             dragons: Vec::new(),

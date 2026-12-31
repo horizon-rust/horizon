@@ -236,10 +236,14 @@ impl Game<'_> {
                 forgotten_credits.push(item.into_event_credit());
                 continue;
             }
-            horizon_client::spans::time("pr_forget", || {
-                self.forget_remote_columns(&mut forgotten, true)
-            });
-            forgotten_credits.clear();
+            // A metadata burst has no columns to release. Keep the unload and
+            // the return of its credits together, before the next packet.
+            if !forgotten.is_empty() {
+                horizon_client::spans::time("pr_forget", || {
+                    self.forget_remote_columns(&mut forgotten, true)
+                });
+                forgotten_credits.clear();
+            }
             let budgeted = phase == Ingress::Frame && matches!(item, Received::Chunk(_, _));
             if budgeted
                 && !in_bundle
@@ -281,7 +285,10 @@ impl Game<'_> {
                     self.observe_client_packet(&packet);
                     if let C::LevelChunkWithLight(p) = *packet {
                         horizon_client::spans::time("pr_chunk", || {
-                            self.remote_chunk(&p, Some((&format, column)))
+                            // Preserve the submitted-format backlog fields exposed to native mods.
+                            // If an ordered result does not match that slot, decode it afresh.
+                            let decoded = column.submitted_with(&format).then_some(column);
+                            self.remote_chunk(&p, decoded)
                         });
                     }
                     chunks += started.map_or(Duration::ZERO, |t| t.elapsed());
@@ -366,9 +373,7 @@ impl Game<'_> {
                     // own features again.
                     if let Some(remote) = &mut self.remote {
                         remote.viewed.clear();
-                        remote.inventory_extra_slots.clear();
-                        remote.inventory_extra_geometry_rev =
-                            remote.inventory_extra_geometry_rev.wrapping_add(1);
+                        remote.clear_extra_inventory();
                         remote.far_terrain = None;
                         remote.initial_data_maps = None;
                         remote.data_map_transfer = Default::default();
@@ -398,6 +403,7 @@ impl Game<'_> {
                         r.chat_tree_received = false;
                         r.abilities = None;
                         r.last_input = 0;
+                        r.sent_movement.take();
                         r.was_sprinting = false;
                     }
                 }
@@ -444,10 +450,7 @@ impl Game<'_> {
                         r.skins.clear();
                         r.skins_revision = r.skins_revision.wrapping_add(1);
                         r.listed.clear();
-                        r.signatures = Default::default();
-                        r.next_chat_index = 0;
-                        r.chat_validators.clear();
-                        r.chat_sessions.clear();
+                        r.reset_chat_session();
                         r.custom_completions.clear();
                     }
                     self.ui.registries.custom_completions.clear();
@@ -561,7 +564,7 @@ impl Game<'_> {
                 break;
             }
         }
-        if self.remote.is_some() {
+        if self.remote.is_some() && !forgotten.is_empty() {
             horizon_client::spans::time("pr_forget", || {
                 self.forget_remote_columns(&mut forgotten, true)
             });

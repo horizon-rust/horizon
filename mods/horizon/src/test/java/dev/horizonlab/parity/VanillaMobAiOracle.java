@@ -150,6 +150,8 @@ public final class VanillaMobAiOracle {
     static final List<Entity> ENTS = new ArrayList<>();
     static final Map<Entity, Integer> LABELS = new java.util.IdentityHashMap<>();
     static final UUID PLAYER_UUID = new UUID(0x1234L, 0x5678L);
+    /** A player who is not on the server. */
+    static final UUID ABSENT_UUID = new UUID(0x1234L, 0x9999L);
 
     static final class MobSpec {
         String type;
@@ -185,6 +187,7 @@ public final class VanillaMobAiOracle {
         long levelSeed = 0;
         /** The day time advances with the game time (sleeping, waking). */
         boolean daycycle;
+        boolean sweep;
         /** Blocks changed before a given tick: (tick, block or fill line). */
         List<Object[]> timed = new ArrayList<>();
         /** Boxes whose block changes are printed every tick. */
@@ -195,6 +198,8 @@ public final class VanillaMobAiOracle {
         boolean spawning;
         /** The player hits a mob for 1 at the start of a tick: {tick, mob index}. */
         List<int[]> hurts = new ArrayList<>();
+        /** A pet's owner leaves the server or is back, before a tick: {tick, mob index, 1 when here}. */
+        List<int[]> owners = new ArrayList<>();
         /** The player feeds an animal, or uses another item on it, at the start of a tick
          *  (Animal.mobInteract with the item in its main hand): {tick, mob index, item id}. */
         List<Object[]> feeds = new ArrayList<>();
@@ -220,6 +225,7 @@ public final class VanillaMobAiOracle {
                             case "thunder" -> s.thunder = true;
                             case "levelseed" -> s.levelSeed = Long.parseLong(kv[1]);
                             case "daycycle" -> s.daycycle = true;
+                            case "sweep" -> s.sweep = true;
                             case "spawning" -> s.spawning = true;
                             default -> throw new IllegalArgumentException(line);
                         }
@@ -234,6 +240,7 @@ public final class VanillaMobAiOracle {
                     s.watches.add(box);
                 }
                 case "heart" -> s.hearts.add(f);
+                case "owner" -> s.owners.add(new int[] {Integer.parseInt(f[1]), Integer.parseInt(f[2]), f[3].equals("here") ? 1 : 0});
                 case "hurt" -> s.hurts.add(new int[] {Integer.parseInt(f[1]), Integer.parseInt(f[2])});
                 case "feed", "interact" -> s.feeds.add(new Object[] {Integer.parseInt(f[1]), Integer.parseInt(f[2]), f[3]});
                 case "player" -> {
@@ -396,7 +403,10 @@ public final class VanillaMobAiOracle {
             return true;
         }
 
+        static int bites;
         static void capture(Packet<?> packet) {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundLevelEventPacket p && p.getType() == 1039)
+                bites++;
             // The sound, its volume and pitch, and the SoundSource the packet carries.
             if (packet instanceof ClientboundSoundPacket p) {
                 SOUNDS.add(p.getSound().value().location() + " " + f(p.getVolume()) + " " + f(p.getPitch())
@@ -517,6 +527,35 @@ public final class VanillaMobAiOracle {
             }
         }
 
+        // Same player and position throughout. Only the fox's two trust slots change.
+        void foxAlert(Mob fox) throws Exception {
+            var goals = ((GoalSelector) get(fox, "goalSelector")).getAvailableGoals();
+            var sleep = goals.stream().map(WrappedGoal::getGoal)
+                .filter(g -> g.getClass().getSimpleName().equals("SleepGoal")).findFirst().orElseThrow();
+            Method alert = method(sleep.getClass(), "alertable");
+            Method clear = method(fox.getClass(), "clearTrusted");
+            Method add = method(fox.getClass(), "addTrustedEntity", net.minecraft.world.entity.EntityReference.class);
+            var nearby = net.minecraft.world.entity.EntityReference.of(player.getUUID());
+            var other = net.minecraft.world.entity.EntityReference.of(new UUID(1L, 2L));
+            out.println("FOX_ALERT stranger " + alert.invoke(sleep));
+            add.invoke(fox, nearby);
+            add.invoke(fox, other);
+            out.println("FOX_ALERT first " + alert.invoke(sleep));
+            clear.invoke(fox);
+            add.invoke(fox, other);
+            add.invoke(fox, nearby);
+            out.println("FOX_ALERT second " + alert.invoke(sleep));
+            clear.invoke(fox);
+            out.println("FOX_ALERT cleared " + alert.invoke(sleep));
+            var difficulty = level().getDifficulty();
+            try {
+                setDifficulty(net.minecraft.world.Difficulty.PEACEFUL, true);
+                out.println("FOX_ALERT peaceful " + alert.invoke(sleep));
+            } finally {
+                setDifficulty(difficulty, true);
+            }
+        }
+
         void run(Scenario s, ServerLevel level) throws Exception {
             net.minecraft.world.entity.vehicle.boat.Boat boat = null;
             this.setDifficulty(net.minecraft.world.Difficulty.byId(s.difficulty), true);
@@ -603,6 +642,7 @@ public final class VanillaMobAiOracle {
                     String[] kv = flag.split("=", 2);
                     String v = kv.length > 1 ? kv[1] : "";
                     switch (kv[0]) {
+                        case "fox_alert" -> foxAlert(mob);
                         case "persistent" -> mob.setPersistenceRequired();
                         case "named" -> {
                             mob.setCustomName(net.minecraft.network.chat.Component.literal("Peaceful regression"));
@@ -665,6 +705,12 @@ public final class VanillaMobAiOracle {
                             net.minecraft.world.entity.TamableAnimal pet = (net.minecraft.world.entity.TamableAnimal) mob;
                             pet.setTame(true, true);
                             pet.setOwnerReference(net.minecraft.world.entity.EntityReference.of(PLAYER_UUID));
+                        }
+                        // Tamed by someone who is not on the server (the scenarios' player stays on it between them).
+                        case "ownergone" -> {
+                            net.minecraft.world.entity.TamableAnimal pet = (net.minecraft.world.entity.TamableAnimal) mob;
+                            pet.setTame(true, true);
+                            pet.setOwnerReference(net.minecraft.world.entity.EntityReference.of(ABSENT_UUID));
                         }
                         case "strength" -> method(net.minecraft.world.entity.animal.equine.Llama.class, "setStrength", int.class)
                             .invoke(mob, Integer.parseInt(v));
@@ -789,7 +835,7 @@ public final class VanillaMobAiOracle {
                             BlockPos pos = new BlockPos(x + s.originX, y, z + s.originZ);
                             watched.put(pos, level.getBlockState(pos));
                         }
-            for (int i = 0; i < ENTS.size(); i++) print(0, i, ENTS.get(i));
+            if (!s.sweep) for (int i = 0; i < ENTS.size(); i++) print(0, i, ENTS.get(i));
             for (int t = 1; t <= s.ticks; t++) {
                 tickMark();
                 if (s.daycycle) this.clockManager().setTotalTicks(clock, s.time + t);
@@ -823,6 +869,24 @@ public final class VanillaMobAiOracle {
                 TracingRandom.tick = t;
                 TracingRandom.on = tracing(s) && t >= traceFrom() && t <= traceTo();
                 SOUNDS.clear();
+                if (s.sweep) {
+                    // Start at contact: reacquiring a target would test the earlier visibility gate.
+                    Mob phantom = (Mob) ENTS.getFirst();
+                    phantom.setTarget(player);
+                    Field phase = field(phantom.getClass(), "attackPhase");
+                    phase.set(phantom, field(phase.getType(), "SWOOP").get(null));
+                    var sweep = ((GoalSelector) get(phantom, "goalSelector")).getAvailableGoals().stream()
+                        .map(WrappedGoal::getGoal)
+                        .filter(goal -> goal.getClass().getSimpleName().equals("PhantomSweepAttackGoal"))
+                        .findFirst().orElseThrow();
+                    bites = 0;
+                    float health = player.getHealth();
+                    sweep.tick();
+                    out.println(t + " 0\tdamage " + f(health - player.getHealth()) + "\tbites " + bites
+                        + "\tcircling " + phase.get(phantom).toString().equals("CIRCLE"));
+                    TRACE.clear();
+                    continue;
+                }
                 for (int i = 0; i < ENTS.size(); i++) {
                     // Villager.refreshBrain builds a new brain with new gates: seed those too.
                     if (ENTS.get(i) instanceof Mob m && m.getBrain() != brains.get(i)) {
@@ -830,6 +894,9 @@ public final class VanillaMobAiOracle {
                         seedGates(brains.get(i), seeds.get(i));
                     }
                 }
+                for (int[] owner : s.owners) if (owner[0] == t)
+                    ((net.minecraft.world.entity.TamableAnimal) ENTS.get(owner[1])).setOwnerReference(
+                        net.minecraft.world.entity.EntityReference.of(owner[2] == 1 ? PLAYER_UUID : ABSENT_UUID));
                 for (int[] hurt : s.hurts) {
                     if (hurt[0] == t && hurt[1] < ENTS.size() && ENTS.get(hurt[1]) instanceof LivingEntity hurtMob && !hurtMob.isRemoved())
                         hurtMob.hurtServer(level, level.damageSources().playerAttack(player), 1.0F);
@@ -1185,6 +1252,11 @@ public final class VanillaMobAiOracle {
                 // NeutralMob anger left (the angry texture), -1 when calm.
                 long end = wolf.getPersistentAngerEndTime();
                 sb.append("	wolf ").append(end > 0 ? end - wolf.level().getGameTime() : -1);
+            }
+            // The sitting pose, and the order the save keeps as `Sitting`.
+            if (m instanceof net.minecraft.world.entity.TamableAnimal pet && (m instanceof net.minecraft.world.entity.animal.wolf.Wolf
+                    || m instanceof net.minecraft.world.entity.animal.feline.Cat || m instanceof net.minecraft.world.entity.animal.parrot.Parrot)) {
+                sb.append("\tsit ").append(pet.isInSittingPose() ? 1 : 0).append(' ').append(pet.isOrderedToSit() ? 1 : 0);
             }
             var mainHand = m.getMainHandItem();
             var offHand = m.getOffhandItem();

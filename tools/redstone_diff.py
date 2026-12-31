@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Redstone machines through the real tick loop in vanilla 26.3 and in Horizon, one tick at a time.
+"""Redstone machines through the real tick loop in the pinned vanilla client and in Horizon, one tick at a time.
 
   redstone_diff.py [--machines N] [--seed S] [--ticks T] [--only NAME...] [--keep DIR]
   redstone_diff.py --build FILE [--floor BLOCK] [--ticks T] [--keep DIR]
@@ -247,6 +247,11 @@ def build(count, seed, ticks, only):
     names = {}
     for kind, key in machines:
         names[(kind, key)] = key if kind == 'fixed' else f'soup-s{seed}-{key}'
+    if only:
+        only = set(only)
+        unknown = only.difference(names.values())
+        if unknown:
+            raise SystemExit(f'--only: unknown machines: {", ".join(sorted(unknown))}')
     selected = [mk for mk in machines if not only or names[mk] in only]
     out = []
     for index, (kind, key) in enumerate(selected):
@@ -379,14 +384,14 @@ def snbt_of(node):
 
 
 def data_version():
-    """The world version of the pinned game (26.3), from horizon-core."""
+    """The world version of the pinned game, from horizon-core."""
     text = (ROOT / 'crates' / 'horizon-core' / 'src' / 'version.rs').read_text()
     return int(re.search(r'pub const DATA_VERSION: i32 = (\d+);', text).group(1))
 
 
 def check_version(path, version):
     if version != data_version():
-        print(f'build: {path.name} was saved at DataVersion {version}, not {data_version()} (26.3): blocks renamed '
+        print(f'build: {path.name} was saved at DataVersion {version}, not {data_version()} (the pinned game): blocks renamed '
               'since then will not place, and the run stops if one does not', file=sys.stderr)
 
 
@@ -847,15 +852,17 @@ def main():
     p.add_argument('--machines', type=int, default=24, help='machines to run: the hand-built ones, then soups')
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--ticks', type=int, help='ticks to step (default 40, or a manifest\'s measure_ticks)')
-    p.add_argument('--only', nargs='*', help='machine names')
+    selection = p.add_mutually_exclusive_group()
+    selection.add_argument('--only', nargs='+', action='extend', metavar='NAME',
+                           help='run only the named machines; unknown names are an error')
     p.add_argument('--profile', default='fast', help='the cargo profile of the built horizon-client and horizon-ctl')
     p.add_argument('--resources', default=str(lab.RESOURCES))
     p.add_argument('--near', nargs=4, type=int, metavar=('DX', 'DY', 'DZ', 'R'),
                    help='keep only the setup commands within R blocks of this offset from the machine\'s origin')
     p.add_argument('--drop', nargs='*', type=int, default=[], help='with --near: leave out these setblock commands (by index)')
     p.add_argument('--keep', help='write the machines and both timelines here')
-    p.add_argument('--build', metavar='FILE', help='run this build instead: a structure (.nbt or .schem) or a manifest '
-                   '(.json, the shape of #4187: structure, inputs, measure_ticks)')
+    selection.add_argument('--build', metavar='FILE', help='run this build instead: a structure (.nbt or .schem) or a manifest '
+                           '(.json, the shape of #4187: structure, inputs, measure_ticks)')
     p.add_argument('--floor', metavar='BLOCK', help='with --build: lay a floor of BLOCK one below the build')
     p.add_argument('--skip-vanilla', help='reuse this vanilla timelines file (from --keep)')
     args = p.parse_args()
