@@ -1314,10 +1314,8 @@ impl Streaming {
     pub fn is_swept(&self, world: &World, x: i32, z: i32) -> bool {
         // A region's edge waits for ground that is another's, and an aliased level's band has moved
         // to the stored chunks, away from the ones asked about here.
-        let ranked = self.decorates
-            && self.own.is_none()
-            && self.lent.is_none()
-            && !self.alias.is_some();
+        let ranked =
+            self.decorates && self.own.is_none() && self.lent.is_none() && !self.alias.is_some();
         let Some(band) = self.band.filter(|_| ranked) else {
             return self.is_lit(x, z);
         };
