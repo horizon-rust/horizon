@@ -50,6 +50,9 @@ def main():
     source_paths = [lab.ROOT / path for path in (
         'crates/horizon-client/src/entities.rs',
         'crates/horizon-client/src/game/entities/explosion.rs',
+        'crates/horizon-client/src/game/entities/explosion/blocks.rs',
+        'crates/horizon-client/src/game/entities/explosion/damage.rs',
+        'crates/horizon-client/src/game/entities/explosion/rays.rs',
         'crates/horizon-client/src/game.rs',
         'crates/horizon-client/src/game/modding/native_entity_refs.rs',
         'mods/horizon/src/test/java/dev/horizonlab/parity/ParityData.java',
