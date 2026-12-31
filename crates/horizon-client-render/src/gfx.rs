@@ -1262,6 +1262,10 @@ pub struct Renderer {
     pub held: std::time::Duration,
     pacer: crate::low_latency::Pacer,
     early_wait: crate::low_latency::EarlyWait,
+    /// Holds frames back for the submit thread as `pacer` does for the GPU.
+    thread_pacer: crate::low_latency::Pacer,
+    /// How long the last frame waited for the submit thread, its input read already.
+    thread_blocked: std::time::Duration,
     /// The part of the waits since `hold_next_frame` that starting later shortens: the GPU
     /// finishing a frame, or the display handing back an image. Not what acquiring and
     /// presenting themselves cost, which would hold frames back further and further.
@@ -2420,6 +2424,8 @@ impl Renderer {
             held: std::time::Duration::ZERO,
             pacer: Default::default(),
             early_wait: Default::default(),
+            thread_pacer: crate::low_latency::Pacer::for_thread(),
+            thread_blocked: std::time::Duration::ZERO,
             blocked: std::time::Duration::ZERO,
             queue_one: false,
             input_read: None,

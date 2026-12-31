@@ -112,16 +112,23 @@ impl Renderer {
             self.early_wait = Default::default();
         } else if self
             .early_wait
-            .frame(blocked + self.held, self.queue.worked())
+            .frame(blocked + self.pacer.delay(), self.queue.worked())
         {
             // The frames after it have another room.
             self.pacer.reset();
         }
+        let thread_blocked = std::mem::take(&mut self.thread_blocked);
         self.held = if !paced {
             self.pacer.reset();
+            self.thread_pacer.reset();
             std::time::Duration::ZERO
-        } else {
+        } else if self.early_wait.on() || !self.queue.threaded() {
+            self.thread_pacer.reset();
             self.pacer.frame(blocked)
+        } else {
+            self.pacer
+                .frame(blocked)
+                .max(self.thread_pacer.frame(thread_blocked))
         };
         self.held
     }
