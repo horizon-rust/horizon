@@ -442,6 +442,8 @@ and PowerShell don't wait for a windowed program: they show the prompt again bef
 and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code use
 `start /wait horizon-launcher …` or `Start-Process -Wait`, or read its output through a pipe.
 
+The following is a quick overview, not a complete command list. For every CLI command and option, see the [full CLI and MCP reference](../docs/launcher-commands.md).
+
     horizon-launcher versions [--installed]       releases on GitHub, or what is installed (* = selected)
     horizon-launcher install <tag|latest>
     horizon-launcher remove <tag>
@@ -469,7 +471,8 @@ and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code 
     horizon-launcher worlds [list] [--instance <name>]        an instance's worlds
     horizon-launcher worlds backup|copy|delete <world> [--instance <name>]   delete moves it to the trash
     horizon-launcher packs [list] [--kind resource|shader] [--instance <name>]   resource and shader packs, on or off
-    horizon-launcher packs add <file> | on|off|remove <pack> [--kind shader]
+    horizon-launcher packs add <file> [--instance <name>]
+    horizon-launcher packs on|off|remove <pack> [--kind resource|shader] [--instance <name>]
     horizon-launcher screenshots [list] [--instance <name>]   an instance's screenshots, the newest first
     horizon-launcher screenshots delete <name> [--instance <name>]   moves it to the trash
     horizon-launcher java [list]          Java runtimes: Mojang's (downloaded by Horizon) and installed ones

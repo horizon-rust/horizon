@@ -630,6 +630,7 @@
   "Has its own program code, run in a protected sandbox. It never needs a build.": "Has its own program code, run in a protected sandbox. It never needs a build.",
   "Has its own program code. It runs inside your game and is built on this computer, so it needs your permission first.": "Has its own program code. It runs inside your game and is built on this computer, so it needs your permission first.",
   "Head": "Head",
+  "Held at {version} by {mod}": "Held at {version} by {mod}",
   "Help make Horizon faster and steadier?": "Help make Horizon faster and steadier?",
   "Hide": "Hide",
   "Hide data packs": "Hide data packs",
@@ -2259,5 +2260,9 @@
   "1 native mod will be tried.": "1 native mod will be tried.",
   "{count} native mods will be tried.": "{count} native mods will be tried.",
   "Reports are being sent right now, so nothing was deleted. Try again in a moment.": "Reports are being sent right now, so nothing was deleted. Try again in a moment.",
-  "Nothing was deleted, as the uploads could not be paused: {error}": "Nothing was deleted, as the uploads could not be paused: {error}"
+  "Nothing was deleted, as the uploads could not be paused: {error}": "Nothing was deleted, as the uploads could not be paused: {error}",
+  "Horizon checks the older release before installing it.": "Horizon checks the older release before installing it.",
+  "Install {mod} {version}, made for Minecraft {game}?": "Install {mod} {version}, made for Minecraft {game}?",
+  "Kept from an earlier Minecraft release": "Kept from an earlier Minecraft release",
+  "Made for Minecraft {game}": "Made for Minecraft {game}"
 }
