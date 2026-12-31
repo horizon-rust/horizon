@@ -119,9 +119,10 @@ fn a_llama_with_a_matching_saddle_sends_vehicle_moves() {
             }))
             .unwrap();
         };
-        equip(game, Some(Stack::new(item, 1)));
-        assert!(!drives(game));
-        let charge = |game: &mut Game<'_>| {
+        let mut actual = Vec::new();
+        let mut check = |game: &mut Game<'_>, stack, expected| {
+            equip(game, Some(stack));
+            actual.push([drives(game), game.jumpable_mount()]);
             let keys = horizon_client::sprint::Keys {
                 jump: true,
                 ..Default::default()
@@ -129,20 +130,27 @@ fn a_llama_with_a_matching_saddle_sends_vehicle_moves() {
             let index = game.mount_index().unwrap();
             game.charge_mount_jump(index, keys);
             game.charge_mount_jump(index, keys);
-            (game.jumpable_mount(), game.mount_jump_charging())
+            assert_eq!(game.mount_jump_charging(), expected);
         };
-        assert_eq!(charge(game), (false, false));
+        let patched = |patch: Vec<u8>| {
+            let mut saddle = Stack::new(item, 1);
+            (saddle.added, saddle.removed) = WirePatch::decode(&patch).unwrap();
+            saddle.wire = WirePatch(Some(patch.into()));
+            saddle
+        };
+        check(game, Stack::new(item, 1), false);
         // Equippable.STREAM_CODEC: saddle slot, no sound, asset, overlay or
         // entity restrictions, five flags and no shearing sound.
         let patch = vec![1, 0, EQUIPPABLE as u8, 11, 7, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0];
-        let mut saddle = Stack::new(item, 1);
-        (saddle.added, saddle.removed) = WirePatch::decode(&patch).unwrap();
-        saddle.wire = WirePatch(Some(patch.into()));
-        equip(game, Some(saddle));
-        assert!(drives(game));
-        assert_eq!(charge(game), (true, true));
+        check(game, patched(patch), true);
+        check(game, patched(vec![0, 1, EQUIPPABLE as u8]), false);
+        assert_eq!(actual, [[false, false], [true, true], [false, false]]);
+        if let Some(path) = std::env::var_os("HORIZON_LLAMA_CONTROL_REFERENCE") {
+            let expected: Vec<[bool; 2]> =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(actual, expected);
+        }
         equip(game, None);
-        assert_eq!(charge(game), (false, false));
         assert!(!drives(game));
     });
 }
