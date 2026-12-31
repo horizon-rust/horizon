@@ -54,6 +54,22 @@ def proposal(issue):
                 or "### Smallest primitive" in visible(issue.get("body")))
 
 
+def game_change(path, patch):
+    """A launcher change can touch shared icons, packaging or reflow existing Rust in the game."""
+    if not path.startswith("crates/horizon-") or path.startswith((
+        "crates/horizon-launcher", "crates/horizon-stage/", "crates/horizon-theme/",
+        "crates/horizon-mod-package/", "crates/horizon-mod-api-gen/", "crates/horizon-mod-surface/",
+    )):
+        return False
+    if not patch:
+        return True
+
+    def compact(prefix):
+        return "".join("".join(line[1:].split()) for line in patch.splitlines() if line.startswith(prefix))
+
+    return compact("+") != compact("-")
+
+
 def reasons(pr, files, growth=False):
     """Early signals for the issue/PR bot and queue. verify also has the actual SDK comparison."""
     found = set()
@@ -76,15 +92,17 @@ def reasons(pr, files, growth=False):
             continue
         if re.search(r"/(?:tests?|fixtures)(?:[/.]|_|$)|_tests\.rs$", path):
             continue
-        if kinds & {"feature", "extra"} and not path.startswith(("crates/horizon-launcher", "crates/horizon-stage/")):
+        if kinds & {"feature", "extra"} and game_change(path, patch):
             found.add("new game feature")
-        if path.startswith(("crates/horizon-mod-vocab/", "crates/horizon-mod-api/",
-                            "crates/horizon-mod-api-gen/")):
+        # A generator's own Rust helpers are not exported mod API. Its emitted wire contracts still count.
+        sdk = path.startswith(("crates/horizon-mod-vocab/", "crates/horizon-mod-api/"))
+        if sdk:
             if not patch or re.search(r"^(?:pub (?:unsafe )?(?:fn|enum|trait|struct|type|const|use|mod)\b"
                                       r"|#\[(?:hook|wire)\b|fn \w+\s*\([^)]*\).*;)", plus, re.M):
                 found.add("mod API declaration")
             if "/host/" in path and re.search(r"^fn \w+\s*\(", plus, re.M):
                 found.add("mod API declaration")
+        if sdk or path.startswith("crates/horizon-mod-api-gen/"):
             if re.search(r"^pub (?:const|static) \w+:\s*(?:\w+::)*(?:Item|Entity)?CapabilityKey\b", plus, re.M):
                 found.add("capability or wire contract")
             if re.search(r"/(?:wire/|wire\.rs|capability_providers\.rs)", path) and (

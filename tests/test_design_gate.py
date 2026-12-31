@@ -80,6 +80,21 @@ class DetectionTests(unittest.TestCase):
         manual = dict(PR, title="new option", body="", labels=[{"name": "extra"}])
         self.assertIn("new game feature", gate.reasons(manual, files))
 
+    def test_launcher_feature_with_shared_icons_and_game_formatting_is_not_gameplay(self):
+        pr = {"title": "feature(launcher): accessible switches"}
+        files = [file("launcher/src/main.rs", "+draw();"),
+                 file("crates/horizon-theme/src/lib.rs", '+    "settings-02",'),
+                 file("crates/horizon-mod-package/src/lib.rs", "+#[cfg(unix)]"),
+                 file("crates/horizon-client/src/game/interface/chat.rs", "-self.ui\n-    .chat.draw();\n+self.ui.chat.draw();")]
+        self.assertFalse(gate.reasons(pr, files))
+        files.append(file("crates/horizon-client/src/game.rs", "+simulate_farms();"))
+        self.assertIn("new game feature", gate.reasons(pr, files))
+
+    def test_generator_helper_is_not_an_sdk_declaration(self):
+        files = [file("crates/horizon-mod-api-gen/src/functions.rs", "+pub use mod_surface::target::key;")]
+        self.assertFalse(gate.reasons({"title": "bug(mods): resolve a mixin target"}, files))
+        self.assertTrue(gate.reasons({}, files, growth=True))
+
 
 class Decisions(unittest.TestCase):
     def setUp(self):

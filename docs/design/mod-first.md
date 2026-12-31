@@ -53,7 +53,25 @@ For an existing issue, use the same seven `###` headings. A short answer to each
    approval command. Use a fresh comment for every decision.
    Agents must leave these decisions to people.
 
-The bot maintains one note and one of `needs-design`, `design-approved` and `belongs-in-mod`.
+### Reading the labels
+
+| Label | Next step |
+| --- | --- |
+| `needs-design` | Read the bot note. Fill in missing answers, link the proposal or get an independent decision. |
+| `design-approved` | The current issue or PR revision has a design decision. Continue normal review and CI. |
+| `belongs-in-mod` | Move the feature to a mod or library. A reviewer can reopen a narrower proposal with `/design hold`. |
+| `architecture-review` | Greptile was requested separately. Its advice cannot grant or block approval. |
+
+**Already open PRs** stay open. The rollout leaves existing claims and checks alone. The next edit,
+push or `/design check` refreshes the note. The merge queue checks the current design even if the PR
+passed CI before rollout. For an affected PR, reuse its existing issue, add the seven answers and get
+both decisions before queueing. If a queue check failed, queue the PR again after approval.
+
+**Reviewers** should check whether an existing hook or a shared library already suffices and compare the
+diff with the approved primitive. Use `/design hold` for a missed case, including a gameplay rule inside
+an existing function. After a proposal edit, ask the contributor to refresh the PR with `/design check`.
+
+The bot maintains one note and one decision label.
 Approval comes from the current revision and the reviewer's numeric GitHub ID. A label, a PR checkbox,
 a bot review or a copied command from another revision cannot grant approval. A paused trusted-reviewer
 list leaves only council members eligible. Normal code review, proof requirements and CODEOWNERS still apply.
