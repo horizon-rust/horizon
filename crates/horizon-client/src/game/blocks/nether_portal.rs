@@ -801,7 +801,7 @@ impl Game<'_> {
                         .saved_portal_blocks(
                             sx,
                             sz,
-                            self.pack.assets.registry,
+                            &self.pack.assets.registry,
                             world_biomes!(self),
                             is_portal,
                         )
@@ -2022,7 +2022,7 @@ impl Game<'_> {
         } else if let Some(i) = self.tridents.iter().position(|t| t.id == id) {
             let uuid = self.uuid_for(id);
             let tag =
-                self.tridents[i].to_nbt(uuid, self.pack.assets.registry, self.persist_raw(id));
+                self.tridents[i].to_nbt(uuid, &self.pack.assets.registry, self.persist_raw(id));
             (tag, List::Trident, i)
         } else if let Some(i) = self.rockets.iter().position(|r| r.id == id) {
             let uuid = self.uuid_for(id);
@@ -3442,6 +3442,70 @@ mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn canceling_a_guest_portal_trip_keeps_cooldowns_separate() {
+        with_gate(|game, spare, heard| {
+            spare.store(12, Ordering::Relaxed);
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let entry = BlockPos::new(3, 64, 5);
+            let block = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:nether_portal")
+                .unwrap();
+            game.world.set(entry.x, entry.y, entry.z, block).unwrap();
+            let delay = game
+                .ui
+                .rules
+                .int_at(horizon_client::gamerules::vanilla::PLAYERS_NETHER_PORTAL_DEFAULT_DELAY);
+            game.portals.player.cooldown = 6;
+            let host = game.lan.as_mut().unwrap();
+            for (conn, x) in [(12, 3.5), (13, 8.5)] {
+                host.hub.update_guest(conn, |g| {
+                    g.loaded = true;
+                    g.position = [x, 64.0, 5.5];
+                    g.previous_position = g.position;
+                    g.motion = Some(Box::new(
+                        horizon_client::motion::PlayerMotion::new(
+                            game.motion,
+                            Vec3::new(x, 64.0, 5.5),
+                        )
+                        .unwrap(),
+                    ));
+                });
+            }
+            host.play.entry(12).or_default().portal.process =
+                Some(horizon_client::nether_portal::Process {
+                    entry,
+                    time: delay,
+                    inside: false,
+                });
+            host.play.entry(13).or_default().portal.cooldown = 4;
+
+            game.tick_server_travel();
+
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [(
+                    12,
+                    "minecraft:the_nether".to_owned(),
+                    "nether_portal".to_owned()
+                )]
+            );
+            assert!(!game.on_server_trip(12));
+            let play = &game.lan.as_ref().unwrap().play;
+            assert_eq!(play[&12].portal.cooldown, PLAYER_DELAY);
+            assert!(play[&12].portal.process.is_none());
+            assert_eq!(play[&13].portal.cooldown, 3);
+            assert_eq!(game.portals.player.cooldown, 6);
+            assert!(game.portals.player.process.is_none());
+        });
+    }
+
     /// The same for two dropped items at a Nether portal: the spared one is
     /// still in the level and waits for no arrival, the other has left it for
     /// one.
@@ -3988,7 +4052,7 @@ mod tests {
         game.block_ticks
             .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
             .unwrap();
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let air = registry.default_state("minecraft:air").unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let sand = registry.default_state("minecraft:sand").unwrap();

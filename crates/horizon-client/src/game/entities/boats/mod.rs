@@ -889,7 +889,7 @@ impl Game<'_> {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
                     if let Some(column) = bubble_column_at(
                         &self.world,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         self.res.facts(),
                         self.collision,
                         BlockPos::new(x, y, z),
@@ -1576,6 +1576,11 @@ impl Game<'_> {
     /// (`TypedEntityData.getType`), None for no type or one that is no `AbstractBoat`.
     pub(super) fn boat_item_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         any_boat_wood(&stack.item)?;
+        self.dispensed_boat_wood(stack)
+    }
+
+    /// `PlaceBoatDispenseBehavior` reads the entity type even on a non-boat item.
+    pub(super) fn dispensed_boat_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         let kind = self.vehicle_item_type(stack)?;
         let (wood, chest) = any_boat_wood(&kind)?;
         self.boat_models
