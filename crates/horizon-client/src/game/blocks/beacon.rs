@@ -225,6 +225,8 @@ impl Game<'_> {
             .map(|(k, _)| *k)
             .collect();
         for key in keys {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:beacon"));
             if self.tick_beacon_in_place(key, true) {
                 continue;
             }

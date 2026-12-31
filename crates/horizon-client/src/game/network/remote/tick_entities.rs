@@ -3,14 +3,12 @@
 use super::*;
 use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 
-/// Static names for tracked entity types whose common client tick is stored
-/// separately from their typed simulation object.
+/// Types ticked only in the tracking table. Players and armor stands have
+/// their own simulation loops and must not get a second visit here.
 fn tracked_entity_span_name(id: &str) -> Option<&'static str> {
     Some(match id {
-        "minecraft:player" => "minecraft:player",
         "minecraft:item_frame" => "minecraft:item_frame",
         "minecraft:glow_item_frame" => "minecraft:glow_item_frame",
-        "minecraft:armor_stand" => "minecraft:armor_stand",
         "minecraft:painting" => "minecraft:painting",
         _ => return None,
     })
@@ -902,8 +900,12 @@ impl Game<'_> {
         // Entity.doWaterSplashEffect on this window: Level.addParticle draws
         // the bubbles and splashes. ClientLevel.playSeededSound drops
         // Entity.playSound, so the sound stays the server's.
-        for splash in entered {
-            self.apply_item_splash(splash);
+        if !entered.is_empty() {
+            let _splash = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("ct_item_splash"));
+            for splash in entered {
+                self.apply_item_splash(splash);
+            }
         }
         laps.lap("ct_items");
         let _ = self.handle_mob_events_reusable(&mut mob_fx);

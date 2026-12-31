@@ -186,7 +186,10 @@ impl Game<'_> {
                 self.client_tick_beacons();
                 self.tick_remote_potent_sulfur();
                 self.with_level(|b, level, ticks| {
-                    b.client_tick_block_entities(level, ticks);
+                    b.client_tick_block_entities_with(level, ticks, || {
+                        horizon_client::spans::recording_here()
+                            .then(|| horizon_client::spans::guard("minecraft:piston"))
+                    });
                 });
                 // Defer piston entity sweeps (player and other bodies together in
                 // ticker order) until after local travel, keeping pre-tick piston
@@ -238,14 +241,15 @@ impl Game<'_> {
         }
         // `ClientLevel.tickNonPassenger` counts the local player before LocalPlayer.tick's
         // loaded check, including while the level is frozen.
-        {
-            let _entities = horizon_client::spans::guard("entities");
-            let _player = horizon_client::spans::guard("minecraft:player");
-            if let Some(r) = self.remote.as_mut() {
-                r.own_tick_count = r.own_tick_count.wrapping_add(1);
-            }
+        let entities = horizon_client::spans::guard("entities");
+        let mut player_span = horizon_client::spans::recording_here()
+            .then(|| horizon_client::spans::guard("minecraft:player"));
+        if let Some(r) = self.remote.as_mut() {
+            r.own_tick_count = r.own_tick_count.wrapping_add(1);
         }
         if self.player.is_none() || !self.remote.as_ref().is_some_and(|r| r.loaded_sent) {
+            drop(player_span);
+            drop(entities);
             // Block entities still tick while LocalPlayer.tick and sendChanges wait for loading.
             return horizon_client::block_contact::in_client_level(self.dim.id(), || {
                 self.push_remote_piston_entities()
@@ -273,18 +277,23 @@ impl Game<'_> {
         } else {
             self.player_vanilla_collisions()
         };
-        let result = {
-            let _entities = horizon_client::spans::guard("entities");
-            horizon_client::block_contact::in_client_level(self.dim.id(), || {
-                self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
-            })
-        };
+        let result = horizon_client::block_contact::in_client_level(self.dim.id(), || {
+            self.tick_local_player_body(
+                entity_collisions,
+                pushed,
+                sprint_window,
+                pre_hook_gliding,
+                &mut player_span,
+            )
+        });
         entity_section_steps::player_after(self, player_from);
         // `EntityEvent.Size` for the pose the tick set.
         self.native_local_player_size();
         if let Some(player) = player {
             self.native_player_tick_post(mod_api::__private::PlayerTickPostCall { player });
         }
+        drop(player_span);
+        drop(entities);
         laps.lap("ct_player");
         result
     }
@@ -297,9 +306,8 @@ impl Game<'_> {
         pushed: Vec3,
         sprint_window: i32,
         was_gliding_before_hook: Option<bool>,
+        player_span: &mut Option<horizon_client::spans::Guard>,
     ) -> Result<()> {
-        let player_span = horizon_client::spans::recording_here()
-            .then(|| horizon_client::spans::guard("minecraft:player"));
         // Player.tick's ItemCooldowns.tick, after Pre and after
         // handleKeybinds: this path replaces `tick_world`'s for a server's
         // client (multiplayer and the default single player), so the entries
@@ -377,7 +385,6 @@ impl Game<'_> {
         self.rope_rot_old = (self.yaw, self.pitch);
         // Before the tick, and a rider's toggle in `remote_ride`.
         let was_flying = self.player.as_ref().is_some_and(|p| p.flying);
-        let mut laps = horizon_client::spans::laps();
         // Keep the mod part of this tick's movement snapshot distinct for wall escape.
         let mut entity_collisions = entity_collisions;
         let first_mod = entity_collisions.len();
@@ -397,10 +404,10 @@ impl Game<'_> {
         // Entity.rideTick runs the player's travel before seating it.
         let had_vehicle = self.riding.is_some();
         // A passenger moves with its vehicle (Entity.rideTick), not by itself.
-        drop(player_span);
-        let riding = !dead && self.remote_ride(keys, sprint_window)?;
-        let _player_span = horizon_client::spans::recording_here()
-            .then(|| horizon_client::spans::guard("minecraft:player"));
+        let riding = !dead && self.remote_ride_profiled(keys, sprint_window, player_span)?;
+        // The driven vehicle has its own sibling scope. Start laps only once
+        // the rider's scope is stable so no lap crosses the vehicle tick.
+        let mut laps = horizon_client::spans::laps();
         // An unavailable seat makes remote_ride detach and walk this tick.
         // We skipped collecting walking obstacles while still mounted.
         let entity_collisions = if had_vehicle && self.riding.is_none() {

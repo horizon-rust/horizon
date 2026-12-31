@@ -620,6 +620,8 @@ impl Game<'_> {
             .map(|(k, _)| *k)
             .collect();
         for key in keys {
+            let _span = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("minecraft:potent_sulfur"));
             self.client_tick_potent_sulfur(key);
         }
     }

@@ -106,6 +106,16 @@ def compare_horizon(vanilla_path, candidate_path):
         for path in sorted(expected ^ actual):
             errors.append(f'{name}: vanilla {"has" if path in expected else "lacks"} {path}; '
                           f'Horizon {"has" if path in actual else "lacks"} it')
+        # Fresh controlled samples span different numbers of ticks. Compare
+        # visits per parent exactly, without rounding or comparing wall times.
+        for path in sorted(expected & actual):
+            parent = path.rpartition('.')[0]
+            if expected_counts.get(parent, 0) <= 0 or actual_counts.get(parent, 0) <= 0:
+                continue
+            if actual_counts[path] * expected_counts[parent] != expected_counts[path] * actual_counts[parent]:
+                errors.append(f'{name}: {path} visits per parent: vanilla '
+                              f'{expected_counts[path]}/{expected_counts[parent]}, '
+                              f'Horizon {actual_counts[path]}/{actual_counts[parent]}')
     if errors:
         raise SystemExit('\n'.join(errors))
     print(f'{len(candidate)} Horizon client tick profiler scenarios match recorded vanilla scope paths')

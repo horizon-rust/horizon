@@ -75,13 +75,19 @@ def ensure_oracle(lock, client_jar, asset_index, assets, fixture, oracle_sources
     lab.write_json(EVIDENCE_META, {**expected, "evidence_sha256": lab.digest(EVIDENCE, "sha256")})
 
 
-def main():
-    lock, directory = base.verify_artifacts()
+def client_inputs():
+    base.verify_artifacts()
+    lock, directory = lab.config()
     manifest, client_jar = lab.import_client(lock, directory)
-    assets, asset_index = lab.launcher_assets(manifest, directory)
+    assets, asset_index = lab.launcher_assets(manifest)
     for artifact in lab.client_library_artifacts(manifest):
         lab.import_library(artifact, directory / "libraries/client")
 
+    return lock, client_jar, asset_index, assets
+
+
+def main():
+    lock, client_jar, asset_index, assets = client_inputs()
     root = lab.ROOT
     client = root / "crates/horizon-client/src"
     fixture = root / "tools/client_tick_profiler_fixture.py"
@@ -96,8 +102,12 @@ def main():
                client / "game/network/remote/client_tick_profiler_tests.rs",
                client / "game/network/remote/tests.rs", client / "game/network/remote/tick.rs",
                client / "game/network/remote/tick_entities.rs", client / "game/network/remote/mod.rs",
+               client / "game/network/remote_projectiles.rs",
                client / "game/network/remote_objects.rs", client / "game/network/remote_vehicles.rs",
-               client / "game/blocks/block_entity_anims.rs", client / "game/mobs/spawner.rs"]
+               client / "game/blocks/block_entity_anims.rs", client / "game/mobs/spawner.rs",
+               client / "game/mobs/ominous_item_spawner/mod.rs", client / "game/mobs/fangs.rs",
+               client / "game/blocks/beacon.rs", client / "game/blocks/potent_sulfur.rs",
+               root / "crates/horizon-world/src/level/pistons.rs"]
     oracle_sources = [Path(__file__).resolve(), fixture, oracle,
                       root / "tools/lab.py", root / "tools/oracle_harness.py",
                       root / "tools/test_rust_parity.py", root / "tools/vanilla_client.py",

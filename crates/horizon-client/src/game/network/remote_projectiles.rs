@@ -811,9 +811,14 @@ impl Game<'_> {
         let mut rockets = self.rockets.lift();
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::OwnRocket);
-        for r in rockets.iter_mut().filter(|r| r.attached_to == Some(me)) {
-            self.follow_own_player(r);
-            self.rocket_spark(r);
+        {
+            // Follow only after player motion. The rocket already had a tick.
+            let _follow = horizon_client::spans::recording_here()
+                .then(|| horizon_client::spans::guard("ct_rocket_follow"));
+            for r in rockets.iter_mut().filter(|r| r.attached_to == Some(me)) {
+                self.follow_own_player(r);
+                self.rocket_spark(r);
+            }
         }
         self.rockets.restore(
             rockets,
@@ -880,7 +885,13 @@ impl Game<'_> {
         let mut falling = self.falling.lift();
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::Falling);
-        let mut air = self.air_moves(&falling).into_iter();
+        // All jobs in this batch belong to falling blocks. Measure elapsed
+        // client time once, including the join, without summing worker times.
+        let mut air = {
+            let _batch = (!falling.is_empty() && horizon_client::spans::recording_here())
+                .then(|| horizon_client::spans::guard("ct_falling_air"));
+            self.air_moves(&falling).into_iter()
+        };
         falling.for_each_mut(|f| {
             let _span = horizon_client::spans::recording_here()
                 .then(|| horizon_client::spans::guard("minecraft:falling_block"));

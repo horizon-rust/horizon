@@ -126,16 +126,17 @@ impl FrameProfile {
     /// A span whose enclosing span did not end in the frame sits under `root`.
     pub fn add_frame(&mut self, frame: Duration, spans: &[Span]) {
         self.nodes[0].nanos += frame.as_nanos() as u64;
-        Self::visit_sections(spans, |up, span| {
+        Self::visit_sections(spans, |up, span, _| {
             let at = self.child(up, span.name);
             self.nodes[at].nanos += (f64::from(span.ms) * 1e6) as u64;
             at
         });
     }
 
-    /// Visit each visible occurrence before equal paths are combined. The visitor
-    /// receives the parent index (0 for root) and returns this section's index.
-    pub fn visit_sections(spans: &[Span], mut visit: impl FnMut(usize, &Span) -> usize) {
+    /// Visit each timed section before equal paths are combined. The visitor
+    /// receives its parent (0 for root), timing and whether it starts a new
+    /// occurrence, and returns the section index for any nested work.
+    pub fn visit_sections(spans: &[Span], mut visit: impl FnMut(usize, &Span, bool) -> usize) {
         // Each span's enclosing span: the next one recorded at a lower depth.
         let mut parent = vec![None; spans.len()];
         let mut open: Vec<usize> = Vec::new();
@@ -151,15 +152,43 @@ impl FrameProfile {
         // Parents come after their children: walk back so each parent's node exists first.
         let mut node_of = vec![0usize; spans.len()];
         for i in (0..spans.len()).rev() {
-            let up = parent[i].map_or(0, |p| node_of[p]);
+            let mut up = parent[i].map_or(0, |p| node_of[p]);
             // These client tick laps wrap vanilla sections in the raw capture.
             // Pass through their parent. Its inclusive time already covers the lap.
-            node_of[i] = match spans[i].name {
+            let (name, start) = match spans[i].name {
                 "ct_entities" | "ct_block_entities" | "ct_displays" | "ct_mob_blocks"
                 | "ct_mobs" | "ct_orbs" | "ct_items" | "ct_mob_events" | "ct_objects"
-                | "ct_player" | "ct_player_ride" | "ct_player_move" | "ct_player_after" => up,
-                _ => visit(up, &spans[i]),
+                | "ct_player" | "ct_player_ride" | "ct_player_move" | "ct_player_after"
+                | "ct_boat_bubbles" | "ct_own_rockets" => {
+                    node_of[i] = up;
+                    continue;
+                }
+                // These disjoint intervals add time to an existing type without
+                // counting another entity tick. Keep their raw parents intact.
+                "ct_player_resume" => ("minecraft:player", false),
+                "ct_item_splash" => ("minecraft:item", false),
+                "ct_fang_particles" => ("minecraft:evoker_fangs", false),
+                "ct_falling_air" => ("minecraft:falling_block", false),
+                // This pass runs after the player, outside the raw entities
+                // parent. Credit both levels of the pie for just the follow work.
+                "ct_rocket_follow" => {
+                    up = visit(
+                        up,
+                        &Span {
+                            name: "entities",
+                            ..spans[i]
+                        },
+                        false,
+                    );
+                    ("minecraft:firework_rocket", false)
+                }
+                // Boat type names vary by hull. Only the second pass resumes them.
+                name => (
+                    name,
+                    parent[i].is_none_or(|p| spans[p].name != "ct_boat_bubbles"),
+                ),
             };
+            node_of[i] = visit(up, &Span { name, ..spans[i] }, start);
         }
     }
     /// The node at `path` (names under `root`), if the profile has it.
@@ -574,6 +603,90 @@ mod tests {
             assert!(children.iter().any(|row| row.0 == UNSPECIFIED));
         }
         assert!(profile.find(&["eg_mobs"]).is_some());
+    }
+
+    #[test]
+    fn deferred_work_adds_time_without_another_entity_visit() {
+        let spans = [
+            span("minecraft:item", 1.0, 3),
+            span("ct_item_splash", 2.0, 3),
+            span("ct_items", 3.0, 2),
+            span("minecraft:player", 2.0, 2),
+            span("minecraft:oak_boat", 4.0, 2),
+            span("ct_player_ride", 1.0, 3),
+            span("ct_player_resume", 3.0, 2),
+            span("minecraft:evoker_fangs", 1.0, 2),
+            span("ct_fang_particles", 3.0, 2),
+            span("entities", 16.0, 1),
+            span("tick", 16.0, 0),
+        ];
+        let mut profile = FrameProfile::default();
+        profile.add_frame(Duration::from_millis(16), &spans);
+        let mut visits = Vec::new();
+        FrameProfile::visit_sections(&spans, |_, section, start| {
+            if start {
+                visits.push(section.name);
+            }
+            0
+        });
+        let sections = rows(&profile.times(&["tick", "entities"]));
+        for (name, percent) in [
+            ("minecraft:item", 18.75),
+            ("minecraft:player", 31.25),
+            ("minecraft:oak_boat", 25.0),
+            ("minecraft:evoker_fangs", 25.0),
+        ] {
+            assert_eq!(visits.iter().filter(|&&s| s == name).count(), 1);
+            assert!(sections.contains(&(name.into(), percent, percent)));
+        }
+    }
+
+    #[test]
+    fn batched_movement_and_late_rockets_keep_their_original_visits() {
+        let spans = [
+            span("minecraft:oak_boat", 1.0, 3),
+            span("minecraft:oak_boat", 2.0, 4),
+            span("ct_boat_bubbles", 2.0, 3),
+            span("ct_falling_air", 3.0, 3),
+            span("minecraft:falling_block", 1.0, 3),
+            span("minecraft:falling_block", 1.0, 3),
+            span("minecraft:firework_rocket", 1.0, 3),
+            span("ct_objects", 9.0, 2),
+            span("entities", 9.0, 1),
+            span("ct_rocket_follow", 3.0, 2),
+            span("ct_own_rockets", 4.0, 1),
+            span("tick", 16.0, 0),
+        ];
+        let mut profile = FrameProfile::default();
+        profile.add_frame(Duration::from_millis(16), &spans);
+        let mut visits = Vec::new();
+        FrameProfile::visit_sections(&spans, |_, section, start| {
+            if start {
+                visits.push(section.name);
+            }
+            0
+        });
+        visits.sort_unstable();
+        assert_eq!(
+            visits,
+            [
+                "entities",
+                "minecraft:falling_block",
+                "minecraft:falling_block",
+                "minecraft:firework_rocket",
+                "minecraft:oak_boat",
+                "tick"
+            ]
+        );
+        assert_eq!(
+            rows(&profile.times(&["tick", "entities"])),
+            [
+                ("root\u{1e}tick\u{1e}entities".into(), 100.0, 75.0),
+                ("minecraft:falling_block".into(), 41.67, 31.25),
+                ("minecraft:firework_rocket".into(), 33.33, 25.0),
+                ("minecraft:oak_boat".into(), 25.0, 18.75),
+            ]
+        );
     }
 
     #[test]

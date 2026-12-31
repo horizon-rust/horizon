@@ -22,9 +22,11 @@ fn paths(spans: &[horizon_client::spans::Span]) -> BTreeMap<String, u64> {
     let mut result = BTreeMap::new();
     // Count individual visits, including repeated types that the pie sums together.
     let mut paths = vec![String::from("root")];
-    horizon_client::profiler_chart::FrameProfile::visit_sections(spans, |parent, span| {
+    horizon_client::profiler_chart::FrameProfile::visit_sections(spans, |parent, span, start| {
         let path = format!("{}.{}", paths[parent], span.name);
-        *result.entry(path.clone()).or_default() += 1;
+        if start {
+            *result.entry(path.clone()).or_default() += 1;
+        }
         paths.push(path);
         paths.len() - 1
     });
@@ -36,17 +38,8 @@ fn capture(game: &mut Game<'_>, running: bool) -> BTreeMap<String, u64> {
     horizon_client::spans::record_for_chart(true);
     {
         let _tick = horizon_client::spans::guard("tick");
-        {
-            let _entities = horizon_client::spans::guard("entities");
-            game.tick_remote_entities(running);
-        }
-        {
-            let _block_entities = horizon_client::spans::guard("blockEntities");
-            if running {
-                game.tick_block_entity_anims();
-                game.tick_remote_spawners();
-            }
-        }
+        game.tick_remote_player(running, !running && game.clock.still())
+            .unwrap();
     }
     let raw = horizon_client::spans::take_raw();
     horizon_client::spans::record_for_chart(false);
@@ -151,23 +144,21 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
     with_client_game(|game| {
         let (client, _server) = Pipe::pair();
         game.connect_local(client, "TickProfilerFixture").unwrap();
-        game.world
-            .chunks
-            .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
         game.load_ticking_neighbourhood(0, 0);
         assert!(
             game.renderer.is_none(),
             "ticker fixture must not need meshes"
         );
 
-        let add_player = |game: &mut Game<'_>| {
-            let remote = game.remote.as_mut().unwrap();
-            remote.entities.clear();
-            remote.entities.insert(1, tracked("minecraft:player", None));
-            remote.level_players.clear();
-            remote.level_players.insert(1, 1);
-        };
-        add_player(game);
+        // Materialize the simulation objects as well as their tracking rows.
+        game.spawn_entity(1, 1, "minecraft:player", [8.5, 81.0, 8.5], [0.0; 3]);
+        game.remote.as_mut().unwrap().level_players.insert(1, 1);
+        game.armor_stands
+            .push(horizon_client::entities::ArmorStand::new(
+                4,
+                Vec3::new(8.5, 81.0, 8.5),
+                0.0,
+            ));
         {
             let remote = game.remote.as_mut().unwrap();
             remote
@@ -191,12 +182,9 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
         }
         let entity_counts = capture(game, true);
         assert_eq!(entity_counts["root.tick.entities.minecraft:item_frame"], 2);
-        for name in [
-            "minecraft:player",
-            "minecraft:glow_item_frame",
-            "minecraft:armor_stand",
-            "minecraft:painting",
-        ] {
+        assert_eq!(entity_counts["root.tick.entities.minecraft:player"], 1);
+        assert_eq!(entity_counts["root.tick.entities.minecraft:armor_stand"], 1);
+        for name in ["minecraft:glow_item_frame", "minecraft:painting"] {
             assert!(
                 entity_counts.contains_key(&format!("root.tick.entities.{name}")),
                 "missing {name}: {entity_counts:?}"
@@ -204,17 +192,22 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
         }
         assert!(!entity_counts.contains_key("root.tick.entities.minecraft:trident"));
 
+        game.armor_stands.clear();
+        game.remote
+            .as_mut()
+            .unwrap()
+            .entities
+            .retain(|&id, _| id == 1);
         for (scenario, block) in [
             ("chest", Some("minecraft:chest")),
             ("trapped_chest", Some("minecraft:trapped_chest")),
             ("ender_chest", Some("minecraft:ender_chest")),
-            ("red_shulker_box", Some("minecraft:shulker_box")),
+            ("red_shulker_box", Some("minecraft:red_shulker_box")),
             ("spawner", Some("minecraft:spawner")),
             ("trial_spawner", Some("minecraft:trial_spawner")),
             ("furnace", Some("minecraft:furnace")),
             ("air", None),
         ] {
-            add_player(game);
             game.world.block_entities.clear();
             let pos = (8, 80, 8);
             let id = block.unwrap_or("minecraft:air");
@@ -254,13 +247,9 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
         // Frozen ClientLevel.tickEntities keeps its parent and player, while a
         // passenger frame is excluded. Block entities keep their parent only.
         let remote = game.remote.as_mut().unwrap();
-        remote.entities.clear();
-        remote.entities.insert(1, tracked("minecraft:player", None));
         remote
             .entities
             .insert(2, tracked("minecraft:item_frame", Some(1)));
-        remote.level_players.clear();
-        remote.level_players.insert(1, 1);
         game.world.block_entities.clear();
         let pos = (8, 80, 8);
         let state = game
@@ -287,6 +276,50 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
             serde_json::json!({"chart": true, "scenario": "eligibility-frozen", "counts": counts}),
         );
 
+        // Additional dispatch regressions outside the recorded oracle scenarios.
+        // An extending piston facing empty space has just one moving head.
+        let registry = game.pack.assets.registry;
+        for (x, name) in [(4, "minecraft:beacon"), (5, "minecraft:potent_sulfur")] {
+            game.world
+                .set(x, 80, 8, registry.default_state(name).unwrap())
+                .unwrap();
+            game.world
+                .block_entities
+                .insert((x, 80, 8), BlockEntity::for_block(name).unwrap());
+        }
+        game.world
+            .set(
+                10,
+                80,
+                8,
+                registry.default_state("minecraft:piston").unwrap(),
+            )
+            .unwrap();
+        game.with_level(|b, level, ticks| {
+            assert!(b.client_block_event(
+                level,
+                ticks,
+                horizon_core::position::BlockPos::new(10, 80, 8),
+                0,
+                horizon_core::geometry::Direction::North as i32
+            ));
+        });
+        game.add_remote_ominous_item_spawner(12, [6.5, 81.0, 8.5]);
+        for time in [4, 5] {
+            game.world.game_time = time;
+            let counts = capture(game, true);
+            assert_eq!(
+                counts["root.tick.entities.minecraft:ominous_item_spawner"],
+                1
+            );
+            for kind in ["beacon", "potent_sulfur", "piston"] {
+                assert_eq!(
+                    counts[&format!("root.tick.blockEntities.minecraft:{kind}")],
+                    1
+                );
+            }
+        }
+
         // A driven boat and the local player own sibling scopes beneath the
         // same entities parent. The boat loop skips the driven boat, so this
         // is its only attribution for the tick.
@@ -309,10 +342,14 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
             game.tick_local_player(Vec::new(), Vec3::ZERO, 7, None)
                 .unwrap();
         }
-        let vehicle_counts = paths(&horizon_client::spans::take_raw());
+        let raw = horizon_client::spans::take_raw();
         horizon_client::spans::record_for_chart(false);
-        assert!(vehicle_counts.contains_key("root.tick.entities.minecraft:player"));
-        assert!(vehicle_counts.contains_key("root.tick.entities.minecraft:oak_boat"));
+        let vehicle_counts = paths(&raw);
+        let depth = |name| raw.iter().find(|s| s.name == name).unwrap().depth;
+        assert_eq!(depth("ct_player_resume"), depth("minecraft:oak_boat"));
+        assert_eq!(depth("ct_player_ride"), depth("ct_player_resume") + 1);
+        assert_eq!(vehicle_counts["root.tick.entities.minecraft:player"], 1);
+        assert_eq!(vehicle_counts["root.tick.entities.minecraft:oak_boat"], 1);
         assert!(
             !vehicle_counts
                 .keys()

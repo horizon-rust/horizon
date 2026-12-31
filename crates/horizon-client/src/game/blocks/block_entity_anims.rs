@@ -429,11 +429,13 @@ impl Game<'_> {
         // Decorated pot tags live in the chunk. Keep event-driven wobble
         // while the loaded block is still a pot.
         let world = &self.world;
-        let facts = self.res.facts();
-        self.be_anims.pots.retain(|p, _| {
-            world.is_loaded_at(p[0], p[1], p[2])
-                && facts.get(world.block(p[0], p[1], p[2])).name.as_ref()
-                    == "minecraft:decorated_pot"
+        let kinds = &self.be_anims.kinds;
+        self.be_anims.pots.retain(|&[x, y, z], _| {
+            world.is_loaded_at(x, y, z)
+                && matches!(
+                    kinds.get(world.block(x, y, z).0 as usize),
+                    Some(Some(Ticker::Pot))
+                )
         });
         let players: Vec<[f64; 3]> = match &self.player {
             Some(p) if !self.spectator() => vec![[p.position.x, p.position.y, p.position.z]],
@@ -1581,14 +1583,18 @@ mod content_chest_tests {
     const FLAG: &str = "HORIZON_CONTENT_CHEST_CHILD";
     const CRATE: &str = "content_chest_test:crate";
     const COPPER: &str = "content_chest_test:copper_crate";
+    const POT: &str = "content_chest_test:pot";
 
-    /// No block entity type of its own: both blocks are their template's.
+    /// These blocks inherit their block entity types from their templates.
     struct ContentChest;
 
     #[mod_api::__subscriptions]
     impl Hooks for ContentChest {
         fn register(&self, _: &mut dyn Registrar, _: &RegistrationContext) {}
         fn blocks(&self, _: &RegistrationContext, event: &mut BlocksEvent<'_>) {
+            event
+                .blocks
+                .push(mod_api::Block::new(POT, "minecraft:decorated_pot"));
             event
                 .blocks
                 .push(mod_api::Block::new(CRATE, "minecraft:chest"));
@@ -1649,6 +1655,13 @@ mod content_chest_tests {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level("minecraft:overworld").unwrap();
             let registry = game.pack.assets.registry;
+            let pot = [3, 64, 1];
+            game.world
+                .set(3, 64, 1, registry.default_state(POT).unwrap())
+                .unwrap();
+            game.block_entity_event(pot, 1, 0);
+            game.tick_block_entity_anims();
+            assert!(game.be_anims.pots.contains_key(&pot));
             let crate_state = registry.default_state(CRATE).unwrap();
             let copper_state = registry.default_state(COPPER).unwrap();
             for (pos, state) in [([1, 64, 1], crate_state), ([2, 64, 1], copper_state)] {

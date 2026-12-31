@@ -175,7 +175,7 @@ impl Game<'_> {
                 return self.forget_finished_spawner(s.id);
             }
             if self.world.game_time % 5 == 0 {
-                self.ominous_spawner_particles(s.position);
+                Self::ominous_spawner_particles(&mut self.particles, s.position);
             }
             true
         });
@@ -202,19 +202,16 @@ impl Game<'_> {
     /// `OminousItemSpawner.tick` on a client: `tickCount` and `tickClient`,
     /// the particles every 5 game ticks; only the server spawns the item.
     pub(super) fn tick_remote_ominous_item_spawners(&mut self) {
-        let at: Vec<[f64; 3]> = self.ominous_spawners.iter().map(|s| s.position).collect();
+        let emit = self.world.game_time % 5 == 0;
+        let particles = &mut self.particles;
         self.ominous_spawners.for_each_mut(|s| {
             let _span = horizon_client::spans::recording_here()
                 .then(|| horizon_client::spans::guard("minecraft:ominous_item_spawner"));
             s.tick_count += 1;
-        });
-        if self.world.game_time % 5 == 0 {
-            for position in at {
-                let _span = horizon_client::spans::recording_here()
-                    .then(|| horizon_client::spans::guard("minecraft:ominous_item_spawner"));
-                self.ominous_spawner_particles(position);
+            if emit {
+                Self::ominous_spawner_particles(particles, s.position);
             }
-        }
+        });
     }
     /// `spawnItem`: a projectile shot down, or an item entity; level event
     /// 3021 and the entity_place game event.
@@ -249,9 +246,12 @@ impl Game<'_> {
     }
     /// `OminousItemSpawner.addParticles`: one to three ominous spawning
     /// particles from the spawner out to points around it.
-    fn ominous_spawner_particles(&mut self, at: [f64; 3]) {
+    fn ominous_spawner_particles(
+        particles: &mut horizon_client::particles::ParticleEngine,
+        at: [f64; 3],
+    ) {
         let options = ParticleOptions::simple(ParticleType::OminousSpawning);
-        let r = self.particles.random();
+        let r = particles.random();
         let count = r.next_int_between_inclusive(1, 3).unwrap_or(1);
         let mut flights = Vec::new();
         for _ in 0..count {
@@ -260,7 +260,7 @@ impl Game<'_> {
             flights.push([from[0] - at[0], from[1] - at[1], from[2] - at[2]]);
         }
         for v in flights {
-            self.particles.add(&options, at, v);
+            particles.add(&options, at, v);
         }
     }
     /// `OminousItemSpawnerRenderer`: the item, full bright, growing over its
