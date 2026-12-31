@@ -218,10 +218,13 @@ impl<T: 'static> Group<T> {
     ) -> Result<Self, LinkError> {
         let _timer = crate::load_times::timer(crate::load_times::Phase::Group);
         let engine = store.engine();
-        let mut parsed = Vec::with_capacity(members.len());
-        for member in members {
-            parsed.push(Layout::read(engine, member, cache)?);
-        }
+        let modules_timer = crate::load_times::timer(crate::load_times::Phase::Modules);
+        let mut parsed = horizon_mod_package::manifest::run_together(members, |member| {
+            Layout::read(engine, member, cache)
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        drop(modules_timer);
         compiled(&mut store);
         let mut next = STACK;
         let mut table_next = 1u64;
@@ -606,7 +609,6 @@ impl Layout {
         member: &Member<'_>,
         cache: Option<&crate::module_cache::ModuleCache>,
     ) -> Result<Self, LinkError> {
-        let _timer = crate::load_times::timer(crate::load_times::Phase::Modules);
         let malformed = |why: String| LinkError::Malformed {
             member: member.name.to_owned(),
             why,

@@ -7,7 +7,8 @@ use std::time::Instant;
 pub(crate) enum Phase {
     /// Finding, reading and checking the installed packages.
     Packages,
-    /// Each member's module: its layout read, then the cache's lookup and map, or a compile.
+    /// A group's modules, read together: each one's layout, then the cache's lookup and map, or a
+    /// compile.
     Modules,
     /// Linking a group, its modules and instances included.
     Group,
