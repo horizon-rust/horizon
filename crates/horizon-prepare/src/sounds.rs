@@ -236,13 +236,17 @@ pub fn add_assets(
         .ok_or_else(|| format!("no assets called {kind}"))?;
     let lock = Lock::read(root)?;
     let files = artifacts::game_files(minecraft, &lock.version).with(inputs, &lock.version);
-    let manifest = if crate::read_json(&lock.directory.join("manifest.json")).is_ok() {
-        // Only the output needs to be writable. Never publish from this unlocked path.
-        artifacts::read_manifest(&lock, &files)?.0
-    } else {
-        let _local_lock = crate::hold_lock(&root.join(".local"), log)?;
-        // Recheck under the lock in case another preparation filled the cache.
-        artifacts::import_manifest(&lock, &files)?
+    // A read-only root suffices if both the cache and the selected manifest are usable.
+    let unlocked = crate::read_json(&lock.directory.join("manifest.json"))
+        .and_then(|_| artifacts::read_manifest(&lock, &files));
+    let manifest = match unlocked {
+        Ok((manifest, _)) => manifest,
+        Err(_) => {
+            // An older preparer can rewrite the cache in place between the two reads.
+            // Wait for it before retrying selection or repairing the cache.
+            let _local_lock = crate::hold_lock(&root.join(".local"), log)?;
+            artifacts::import_manifest(&lock, &files)?
+        }
     };
     let target = crate::resources_dir(root, &lock.version, output);
     let _lock = crate::hold_lock(&target, log)?;
@@ -619,6 +623,42 @@ mod tests {
         fs::write(&cached, b"{").unwrap();
         assert!(copy().is_err());
         assert_eq!(fs::read(cached).unwrap(), b"{");
+    }
+
+    #[test]
+    fn offline_sounds_wait_for_an_import_replacing_the_cached_manifest() {
+        let f = Fixture::new("offline-import");
+        let dir = f.root.join(".local/minecraft/9.9");
+        fs::create_dir_all(&dir).unwrap();
+        let writer = crate::hold_lock(&f.root.join(".local"), &|_| {}).unwrap();
+        let writer = std::cell::Cell::new(Some(writer));
+        let cached = dir.join("manifest.json");
+        // The old JSON parses but isn't pinned. Only the writer has the replacement.
+        fs::write(&cached, b"{}").unwrap();
+        let inputs = Inputs {
+            assets_dir: Some(f.minecraft.join("assets")),
+            ..Inputs::default()
+        };
+        let out = f.dir.join("output");
+        let finish_import = |_: &str| {
+            if let Some(held) = writer.take() {
+                fs::copy(f.minecraft.join("versions/9.9/9.9.json"), &cached).unwrap();
+                drop(held);
+            }
+        };
+        add_assets(
+            "sounds",
+            &f.root,
+            Some(&out),
+            Some(&f.root),
+            &inputs,
+            &finish_import,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(out.join("assets/minecraft/sounds.json")).unwrap(),
+            f.objects[0].1
+        );
     }
 
     #[test]

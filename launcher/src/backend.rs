@@ -3054,6 +3054,9 @@ pub fn set_prepare_step(step: PrepareStep) {
 /// library and the download from Mojang didn't happen: the window then offers that download.
 static MOJANG_OFFERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(test)]
+static MOJANG_OFFERED_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Whether the last failed preparation offers Download from Mojang ([`MOJANG_OFFERED`]).
 pub fn prepare_offers_mojang() -> bool {
     MOJANG_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
@@ -11143,6 +11146,7 @@ pub fn {f}("
     /// failed: one sentence naming the library, and the window offers the download again.
     #[test]
     fn incomplete_minecraft_files_name_the_library_and_offer_the_download() {
+        let _guard = MOJANG_OFFERED_TEST_LOCK.lock().unwrap();
         let download = "\n  • Downloading 26.3 from Mojang needs your Microsoft account";
         let chosen = Path::new("chosen");
         let checked = vec![(chosen.to_path_buf(), "no Minecraft 26.3 client jar".into())];
