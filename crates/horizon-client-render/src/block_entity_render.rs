@@ -4816,29 +4816,37 @@ mod tests {
     /// models and Christmas textures are picked by (#32085).
     #[test]
     fn a_content_chest_looks_like_its_template_and_joins_its_own_kind() {
-        let props = |key: &str| {
-            [("facing", "north"), ("type", "left")]
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| (*v).to_owned())
-        };
-        let chest = |name| {
-            let Kind::Chest {
-                block,
-                content,
-                texture,
-                ..
-            } = classify_block(name, "minecraft:trapped_chest", &props)
-            else {
-                panic!("{name} is no chest");
+        use serde_json::json;
+        let names = ["minecraft:trapped_chest", "m:crate", "m:box"];
+        let states: Vec<_> = names
+            .iter()
+            .flat_map(|name| {
+                ["left", "right"].map(|half| {
+                    let properties = json!({"facing": "north", "type": half});
+                    json!([name, false, false, "x", {"id": name, "properties": properties}])
+                })
+            })
+            .collect();
+        let facts = json!({
+            "defaults": {"minecraft:trapped_chest": 0, "m:crate": 2, "m:box": 4},
+            "templates": {"m:crate": names[0], "m:box": names[0]},
+            "states": states,
+        });
+        let registry = BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap();
+        let renderer = BlockEntityRenderer::new(HashMap::new(), &registry);
+        for left in [0, 2, 4] {
+            let kind = renderer.kind(left);
+            let Kind::Chest { block, texture, .. } = kind else {
+                panic!("state {left} is no chest");
             };
-            assert_eq!(block, "trapped_chest", "{name}");
-            assert_eq!(texture, "entity/chest/trapped_left", "{name}");
-            content
-        };
-        assert_eq!(chest("minecraft:trapped_chest"), None);
-        assert_eq!(chest("m:crate").as_deref(), Some("m:crate"));
-        assert_eq!(chest("m:box").as_deref(), Some("m:box"));
+            assert_eq!(block, "trapped_chest", "state {left}");
+            assert_eq!(*texture, "entity/chest/trapped_left", "state {left}");
+            // Only the right half of the same block joins it.
+            for right in [1, 3, 5] {
+                let (_, other) = renderer.chest_openness([0; 3], kind, &|_| right, &|_| 0.0);
+                assert_eq!(other.is_some(), right == left + 1, "{left} and {right}");
+            }
+        }
     }
     #[test]
     fn classifies_vanilla_block_names() {
