@@ -37,7 +37,6 @@ pub(super) fn tables() -> SaveTables {
         block_names: vec!["minecraft:air".into(), "minecraft:bell".into()],
         block_ids: HashMap::from([("minecraft:air".into(), 0), ("minecraft:bell".into(), 1)]),
         default_state: vec![true, true],
-        state_entries: Default::default(),
         block_entity: vec![false, true],
         heightmaps: crate::assets::Properties::for_tests(&[
             (true, false, false, false),

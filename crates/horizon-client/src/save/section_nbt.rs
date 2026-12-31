@@ -7,10 +7,7 @@ use horizon_core::{
     nbt::{self, Limits},
     paletted::SavedPaletteBudget,
 };
-use std::{
-    io,
-    sync::{Arc, OnceLock},
-};
+use std::{io, sync::Arc};
 
 /// Default byte cap for retained canonical section palettes: one per world,
 /// shared by its levels' `SaveDir`s ([`SaveDir::share_section_palettes`]).
@@ -198,23 +195,6 @@ pub(super) fn write_sections(
     Ok(tags)
 }
 
-/// A block state as an entry of a section's palette: its tag's type, how many tags it is, and its payload.
-struct StateEntry {
-    kind: u8,
-    tags: usize,
-    payload: Box<[u8]>,
-}
-
-/// The [`StateEntry`] of each block state saved so far, by id.
-#[derive(Default)]
-pub(super) struct StateEntries(Box<[OnceLock<Box<StateEntry>>]>);
-
-impl StateEntries {
-    pub(super) fn new(states: usize) -> Self {
-        Self((0..states).map(|_| OnceLock::new()).collect())
-    }
-}
-
 /// Writes what [`block_state_nbt`] is as a palette's entry, for [`container`].
 fn state_entry(
     out: &mut Vec<u8>,
@@ -222,32 +202,17 @@ fn state_entry(
     registry: &BlockRegistry,
     tables: Option<&SaveTables>,
 ) -> io::Result<(u8, usize)> {
-    let kept = tables.and_then(|tables| tables.state_entries.0.get(id as usize));
-    if let Some(entry) = kept.and_then(OnceLock::get) {
-        out.extend_from_slice(&entry.payload);
-        return Ok((entry.kind, entry.tags));
-    }
-    let start = out.len();
-    let (kind, tags) = match block_state_nbt(id, registry, tables) {
+    match block_state_nbt(id, registry, tables) {
         Tag::String(_) => {
             let state = registry.state(BlockStateId(id));
             palette_string(out, state.map_or("minecraft:air", |state| &state.name))?;
-            (8, 1)
+            Ok((8, 1))
         }
         tag => {
             let tags = tag_count(&tag);
-            (disk_payload(out, tag)?, tags)
+            Ok((disk_payload(out, tag)?, tags))
         }
-    };
-    if let Some(kept) = kept {
-        let payload = out[start..].into();
-        let _ = kept.set(Box::new(StateEntry {
-            kind,
-            tags,
-            payload,
-        }));
     }
-    Ok((kind, tags))
 }
 
 /// A paletted container's compound after its name; `entry` writes one palette entry's payload and
@@ -398,8 +363,7 @@ pub(super) mod tests {
     fn sections_written_straight_are_the_tag_writers_bytes() {
         let registry = static_registry();
         let biomes = test_biomes(&["minecraft:plains", "minecraft:desert"]);
-        let mut tables = super::super::backend_tests::tables();
-        tables.state_entries = super::StateEntries::new(registry.len());
+        let tables = super::super::backend_tests::tables();
         let budget = super::new_budget();
         let mut chunk = Chunk::empty(0, 0);
         chunk.lit = true;
@@ -451,8 +415,6 @@ pub(super) mod tests {
                 assert_eq!(horizon_core::nbt::write_named(&root, limits).is_ok(), fits);
             }
         }
-        let kept = |state: usize| tables.state_entries.0[state].get().is_some();
-        assert!(kept(1) && kept(registry.len() - 1));
         assert!(budget.stats().hits > 0);
     }
 

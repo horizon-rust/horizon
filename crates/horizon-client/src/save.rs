@@ -261,8 +261,6 @@ pub struct SaveTables {
     block_ids: HashMap<String, u16>,
     /// Default state of each state's block, to write vanilla's short palette form.
     default_state: Vec<bool>,
-    /// Each state as sections' palettes hold it.
-    state_entries: section_nbt::StateEntries,
     block_entity: Vec<bool>,
     heightmaps: crate::assets::Properties,
     air: u32,
