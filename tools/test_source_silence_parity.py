@@ -34,7 +34,9 @@ def main():
             'game.rs', 'mobs.rs', 'mobs/hostile.rs', 'mobs/wither.rs', 'mobs/sulfur_cube.rs',
             'game/entities/explosion.rs', 'game/entities/tnt.rs', 'game/items/potions.rs',
             'game/items/potions/clouds.rs', 'game/items/potions/effects.rs', 'game/items/potions/thrown.rs',
-            'game/world/persist.rs',
+            'game/world/persist.rs', 'game/world/persist/entity_encoders.rs',
+            'game/world/persist/entity_load.rs', 'game/world/persist/entity_save.rs',
+            'game/world/persist/vehicles_and_lookup.rs',
             'game/mobs/creatures/mod.rs', 'game/mobs/wither.rs', 'game/mobs/dragon.rs',
             'game/mobs/dragon/ai.rs', 'game/mobs/dragon/combat.rs', 'game/mobs/dragon/fight.rs',
             'game/entities/minecarts.rs')]]
