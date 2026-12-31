@@ -303,6 +303,9 @@ impl Hub {
                     continue;
                 }
                 InboxItem::Kept(packet, credit) => {
+                    let Some((packet, credit)) = self.hold_chat(i, packet, credit, events) else {
+                        continue;
+                    };
                     credits.extend(credit);
                     packet
                 }
@@ -313,7 +316,7 @@ impl Hub {
                     else {
                         return true;
                     };
-                    let Some((packet, credit)) = self.hold_chat(i, packet, credit) else {
+                    let Some((packet, credit)) = self.hold_chat(i, packet, credit, events) else {
                         continue;
                     };
                     credits.extend(credit);
