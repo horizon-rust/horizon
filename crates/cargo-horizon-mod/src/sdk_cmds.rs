@@ -8,6 +8,7 @@ use crate::sdk_fetch::{
 use crate::uses_table::{self, Scanned, surface_of};
 use horizon_mod_package::{
     Manifest, Package,
+    index::native,
     manifest::{self, MANIFEST, MAX_USES, WasmImports},
     sdk::ChangeNote,
 };
@@ -452,7 +453,7 @@ fn fits_lines(entry: ChildEntry, args: &[String]) -> Result<Answer, String> {
         Some(path) => package_subject(path)?,
         None => folder_subject(entry, project)?,
     };
-    let (name, table, wasm) = match subject {
+    let (name, mut table, wasm) = match subject {
         Subject::Table { name, table, wasm } => (name, table, wasm),
         Subject::NotApplicable(text) => return Ok(Answer::NotApplicable(text)),
     };
@@ -489,12 +490,25 @@ fn fits_lines(entry: ChildEntry, args: &[String]) -> Result<Answer, String> {
             println!("{}  fits", target.name);
             continue;
         }
+        let surface = surface_of(&target)?;
+        if table.needs_hook_history(surface) {
+            let origin = fetch_build(project, &table.made_for)?;
+            table.restore_hook_versions(surface_of(&origin)?);
+            if table.needs_hook_history(surface) {
+                println!(
+                    "{}  unknown: cannot verify the original hook contracts",
+                    target.name
+                );
+                unknown = true;
+                continue;
+            }
+        }
         let game = uses_table::game_fingerprints_for(
             project,
             &target.build,
             table.entries.iter().map(|e| e.id.as_str()),
         )?;
-        match fits_with_game(&table.entries, surface_of(&target)?, &game) {
+        match fits_with_game(&table.entries, surface, &game) {
             Fit::Fits => println!("{}  fits", target.name),
             Fit::DoesNotFit(misfits) => {
                 all = false;
@@ -514,7 +528,7 @@ fn fits_lines(entry: ChildEntry, args: &[String]) -> Result<Answer, String> {
     Ok(if !all {
         Answer::DoesNotFit
     } else if unknown {
-        Answer::NotApplicable("Could not verify every Wasm build.".into())
+        Answer::NotApplicable("Could not verify every build.".into())
     } else {
         Answer::Fits
     })
@@ -585,8 +599,25 @@ pub(crate) fn update_report(
     entry: ChildEntry,
     root: &Path,
     to: Option<&str>,
-) -> Result<Option<String>, String> {
+    strict: bool,
+) -> Result<Option<horizon_mod_package::sdk::Index>, String> {
     let parsed = Manifest::read_file(&root.join(MANIFEST))?;
+    if strict {
+        let cargo = std::fs::read_to_string(root.join("Cargo.toml"))
+            .map_err(|e| format!("Cargo.toml: {e}"))?
+            .parse::<toml::Table>()
+            .map_err(|e| format!("Cargo.toml: {e}"))?;
+        if !native::portable_source(&parsed, &cargo) {
+            return Err(format!(
+                "{} is not an API-only project. Review the port manually. SDK pins unchanged.",
+                parsed.name
+            ));
+        }
+        for (key, value) in native::all_dependencies(&cargo) {
+            native::check_sdk_dependency(key, value)
+                .map_err(|reason| format!("{reason}. SDK pins unchanged."))?;
+        }
+    }
     let name = parsed.name.clone();
     let exact_line = || {
         println!("{name} is made for exactly one build; its declarations are checked as it moves.")
@@ -619,24 +650,40 @@ pub(crate) fn update_report(
         Scanned::Unread(why) => return Err(why),
     };
     let mut new = fetch_build(root, to.unwrap_or("nightly"))?;
+    if strict {
+        let from = &old.index.build.game;
+        let to = &new.index.build.game;
+        if old.index.content_api != new.index.content_api
+            || (from != to && !horizon_mod_package::index::earlier_release(from, to))
+            || uses.items.is_empty()
+            || uses
+                .entries()
+                .any(|e| mod_surface::uses::is_game_code_id(&e.id))
+        {
+            return Err(
+                "Cannot verify an API-only upgrade to that build. SDK pins unchanged.".into(),
+            );
+        }
+    }
     let notes = history(root, &old.build, &mut new);
     let new_surface = surface_of(&new)?;
     let game =
         uses_table::game_fingerprints_for(root, &new.build, uses.entries().map(|e| e.id.as_str()))?;
-    print!(
-        "{}",
-        report(
-            &name,
-            &old,
-            &new,
-            &uses,
-            old_surface,
-            new_surface,
-            &notes,
-            &game
-        )
+    let (text, compatible) = report(
+        &name,
+        &old,
+        &new,
+        &uses,
+        old_surface,
+        new_surface,
+        &notes,
+        &game,
     );
-    Ok(Some(new.build))
+    print!("{text}");
+    if strict && !compatible {
+        return Err("This update changes APIs the mod uses. SDK pins unchanged.".into());
+    }
+    Ok(Some(new.index))
 }
 
 /// Each changed id's distinct migration steps, in publication and inventory order.
@@ -667,7 +714,7 @@ fn report(
     new_surface: &Surface,
     notes: &History,
     game: &std::collections::BTreeMap<String, String>,
-) -> String {
+) -> (String, bool) {
     let total = uses.items.len();
     let misfits = match fits_with_game(uses.entries(), new_surface, game) {
         Fit::Fits => vec![],
@@ -718,7 +765,7 @@ fn report(
             }
         }
     }
-    text
+    (text, misfits.is_empty())
 }
 
 /// `check [--uses]` in a mod folder: `cargo check` for the host and for wasm32, the package
@@ -750,8 +797,12 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
     // The mod's `horizon-mod-api` is a path into `.horizon/sdk/`: fetch it before Cargo looks.
     let sdk = ensure_sdk(root)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    crate::wasm::add_target(root);
-    for target in [None, Some(crate::wasm::TARGET)] {
+    let (targets, skipped) = check_targets(&package.manifest);
+    match skipped {
+        Some(why) => println!("{why}"),
+        None => crate::wasm::add_target(root),
+    }
+    for target in targets {
         let mut command = Command::new(&cargo);
         command.arg("check").current_dir(root);
         if let Some(target) = target {
@@ -802,6 +853,47 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
         println!("Not built yet: `cargo horizon-mod build --wasm` makes its mod.wasm.");
     }
     uses.map(|_| ())
+}
+
+/// The targets `check` runs `cargo check` for (None is this computer), and why wasm32 is not one
+/// of them: a mod that declares a table only a native mod can have could not be loaded as wasm.
+fn check_targets(manifest: &Manifest) -> (Vec<Option<&'static str>>, Option<String>) {
+    let native = manifest.native.as_ref();
+    let table = [
+        ("[[internals]]", !manifest.internals.is_empty()),
+        (
+            "[[native.mixin]]",
+            native.is_some_and(|n| !n.mixin.is_empty()),
+        ),
+        (
+            "[[native.loop]]",
+            native.is_some_and(|n| !n.r#loop.is_empty()),
+        ),
+        (
+            "[[native.bridge]]",
+            native.is_some_and(|n| !n.bridge.is_empty()),
+        ),
+        (
+            "[[native.state]]",
+            native.is_some_and(|n| !n.state.is_empty()),
+        ),
+        (
+            "[[native.module]]",
+            native.is_some_and(|n| !n.module.is_empty()),
+        ),
+    ]
+    .into_iter()
+    .find_map(|(table, declared)| declared.then_some(table));
+    match table {
+        Some(table) => (
+            vec![None],
+            Some(format!(
+                "Skipping cargo check for {}: the mod declares {table}, which a wasm mod can't have.",
+                crate::wasm::TARGET
+            )),
+        ),
+        None => (vec![None, Some(crate::wasm::TARGET)], None),
+    }
 }
 
 /// The mod at `root` and its files under the package rules, and whether it is a wasm mod that
@@ -867,6 +959,34 @@ mod tests {
             vec![],
             vec![],
         )
+    }
+
+    #[test]
+    fn a_native_only_mod_is_checked_for_this_computer_alone() {
+        let pin = "0".repeat(40);
+        let native = format!(
+            "id = 'm'\nname = 'M'\nversion = '1.0.0'\napi = '{}'\ncapabilities = ['registries']\n\
+             [native]\ngame = '26.3'\n\
+             horizon = '{pin}'\nmixins = '{pin}'\n",
+            manifest::API
+        );
+        let targets =
+            |rest: &str| check_targets(&Manifest::parse(&format!("{native}{rest}")).unwrap());
+        let both = vec![None, Some(crate::wasm::TARGET)];
+        assert_eq!(targets(""), (both, None));
+        for (rest, table) in [
+            ("[[internals]]\npath = 'Game::world'\n", "[[internals]]"),
+            (
+                "[[native.mixin]]\nid = 'slow'\ntarget = 'game::Game::f'\nkind = 'HEAD'\n\
+                 helper = 'src/h.rs'\n",
+                "[[native.mixin]]",
+            ),
+        ] {
+            let (targets, why) = targets(rest);
+            assert_eq!(targets, [None], "{table}");
+            let why = why.expect("check says why");
+            assert!(why.contains("wasm32") && why.contains(table), "{why}");
+        }
     }
 
     #[test]
