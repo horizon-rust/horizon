@@ -113,7 +113,10 @@ fn builtin_has_item_capability(
     pos: [i32; 3],
     side: Option<Direction>,
 ) -> bool {
-    if super::is_composter(horizon_client::block_entity_types::acts_as(block_name, registry.template(block_name))) {
+    if super::is_composter(horizon_client::block_entity_types::acts_as(
+        block_name,
+        registry.template(block_name),
+    )) {
         let has_level = registry
             .state(engine_state)
             .and_then(|s| s.properties.get("level"))
@@ -161,7 +164,10 @@ impl Game<'_> {
                 let state = self.world.block(pos.0, pos.1, pos.2);
                 let name = &*self.res.facts().get(state).name;
                 name == "minecraft:decorated_pot"
-                    || super::is_composter(horizon_client::block_entity_types::acts_as(name, self.pack.assets.registry.template(name)))
+                    || super::is_composter(horizon_client::block_entity_types::acts_as(
+                        name,
+                        self.pack.assets.registry.template(name),
+                    ))
             }
         }
     }
