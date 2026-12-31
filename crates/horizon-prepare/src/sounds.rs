@@ -237,37 +237,32 @@ pub fn add_assets(
         .ok_or_else(|| format!("no assets called {kind}"))?;
     let local = root.join(".local");
     crate::mkdir(&local)?;
-    let local_lock = match crate::open_lock(&local) {
-        Ok(file) => Some(crate::lock_opened(&local, file, log, None)?),
+    let mut assets = match crate::open_lock(&local) {
+        Ok(file) => {
+            // Publish the index before another offline command can take the root lock.
+            let _local_lock = crate::lock_opened(&local, file, log, None)?;
+            Assets::load(root, output, minecraft, inputs, log)?
+        }
         Err(e)
             if matches!(
                 e.kind(),
                 ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
             ) =>
         {
-            None
+            // No root writes are possible. Hold the output lock through index loading
+            // and copying, and never seed or repair the cached manifest here.
+            let lock = Lock::read(root)?;
+            let target = crate::resources_dir(root, &lock.version, output);
+            let _lock = crate::hold_lock(&target, log)?;
+            let files = artifacts::game_files(minecraft, &lock.version).with(inputs, &lock.version);
+            let (manifest, _) = artifacts::read_manifest(&lock, &files)?;
+            crate::read_json(&lock.directory.join("manifest.json"))?;
+            let mut assets = Assets::from_manifest(&lock, &files, &manifest, target, log)?;
+            return assets.copy(*wanted, label, required, log);
         }
         Err(e) => return Err(format!("{}: {e}", local.join(crate::LOCK).display())),
     };
-    let lock = Lock::read(root)?;
-    let files = artifacts::game_files(minecraft, &lock.version).with(inputs, &lock.version);
-    let target = crate::resources_dir(root, &lock.version, output);
-    let cached = target.join("asset-index.json");
-    let snapshot = |manifest: &Value| launcher_assets(&lock, manifest, &files, &cached, log);
-    let (index, _output_lock) = if let Some(held) = local_lock {
-        // Older preparers write both files in place under the root lock alone.
-        let manifest = artifacts::import_manifest(&lock, &files)?;
-        let index = snapshot(&manifest)?;
-        drop(held);
-        (index, crate::hold_lock(&target, log)?)
-    } else {
-        // Never seed or repair a read-only cache. Protect the fallback index in the output.
-        let (manifest, _) = artifacts::read_manifest(&lock, &files)?;
-        crate::read_json(&lock.directory.join("manifest.json"))?;
-        let held = crate::hold_lock(&target, log)?;
-        (snapshot(&manifest)?, held)
-    };
-    let mut assets = Assets::from_index(target, index)?;
+    let _lock = crate::hold_lock(&assets.target, log)?;
     assets.copy(*wanted, label, required, log)
 }
 
@@ -292,20 +287,18 @@ impl Assets {
         let files = artifacts::game_files(minecraft, &lock.version).with(inputs, &lock.version);
         let manifest = artifacts::import_manifest(&lock, &files)?;
         let target = crate::resources_dir(root, &lock.version, output);
-        let index = launcher_assets(
-            &lock,
-            &manifest,
-            &files,
-            &target.join("asset-index.json"),
-            log,
-        )?;
-        Self::from_index(target, index)
+        Self::from_manifest(&lock, &files, &manifest, target, log)
     }
 
-    fn from_index(
+    fn from_manifest(
+        lock: &Lock,
+        files: &artifacts::GameFiles,
+        manifest: &Value,
         target: PathBuf,
-        (store, index, bytes): (PathBuf, PathBuf, Vec<u8>),
+        log: Log,
     ) -> Result<Self, String> {
+        let (store, index, bytes) =
+            launcher_assets(lock, manifest, files, &target.join("asset-index.json"), log)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
         let objects = crate::pyjson::loads(text)?;
         let objects = objects
@@ -314,12 +307,7 @@ impl Assets {
             .ok_or_else(|| format!("{} has no objects", index.display()))?
             .to_vec();
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        // The next reader can hold the root lock while we hold only the output lock.
-        // Publish a complete index and never write an old fallback snapshot back.
-        let cached = target.join("asset-index.json");
-        if index != cached && (!cached.exists() || crate::read(&cached)? != bytes) {
-            crate::files::Import::stage_bytes(&cached, &bytes)?.commit()?;
-        }
+        crate::write_if_changed(&target.join("asset-index.json"), &bytes)?;
         Ok(Self {
             store,
             target,
@@ -761,6 +749,27 @@ mod tests {
             fs::read(out.join("assets/minecraft/sounds.json")).unwrap(),
             f.objects[0].1
         );
+    }
+
+    #[test]
+    fn offline_sounds_find_the_new_index_while_the_first_copy_waits_for_output() {
+        let f = Fixture::new("index-before-output");
+        let out = f.root.join(".local/horizon-client/9.9");
+        let busy = std::cell::Cell::new(Some(crate::hold_lock(&out, &|_| {}).unwrap()));
+        let copy_offline = |_: &str| {
+            if let Some(held) = busy.take() {
+                // The first command is waiting for the output. Let the offline
+                // command take it first, with only the newly cached index available.
+                fs::remove_file(f.minecraft.join("assets/indexes/7.json")).unwrap();
+                drop(held);
+                let copied = f.run().unwrap();
+                assert_eq!(
+                    fs::read(copied.join("assets/minecraft/sounds.json")).unwrap(),
+                    f.objects[0].1
+                );
+            }
+        };
+        sounds(&f.root, Some(&f.minecraft), &copy_offline).unwrap();
     }
 
     #[test]
