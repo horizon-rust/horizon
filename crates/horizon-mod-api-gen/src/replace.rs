@@ -1120,7 +1120,7 @@ pub fn stage(root: &Path) -> Result<Staged, String> {
 }
 
 /// `path` with its `..` and `.` resolved, as written: the staged copy has no links to follow.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
