@@ -1343,14 +1343,7 @@ impl Game<'_> {
         if self.station.is_none() && (!self.brewing_open() || self.remote.is_some()) {
             return false;
         }
-        let Some(size) = self
-            .renderer
-            .as_ref()
-            .map(|r| [r.config.width, r.config.height])
-        else {
-            return true;
-        };
-        let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        let batch = HudBatch::new(self.slot_viewport(), self.settings.gui_scale_inputs());
         let (ox, oy) = self.inventory_origin(&batch);
         let local = (cursor.0 - ox, cursor.1 - oy);
         let shift = self.has_shift_down();
@@ -1922,11 +1915,8 @@ impl Game<'_> {
             lines.extend(own);
         }
         // The component details, marked for the placements of the registered appenders.
-        let appenders = if mod_callbacks {
-            mod_api::__private::tooltip_appenders()
-        } else {
-            &[]
-        };
+        let appenders = mod_callbacks.then(mod_api::__private::tooltip_appenders);
+        let appenders = appenders.as_deref().unwrap_or_default();
         let mut details = horizon_client::item_tooltip::DetailMarks::new(!appenders.is_empty());
         details.start("minecraft:tropical_fish/pattern", lines.len());
         // TropicalFish.Pattern.addToTooltip.

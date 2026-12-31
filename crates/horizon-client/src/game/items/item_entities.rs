@@ -54,7 +54,7 @@ macro_rules! item_refuses {
         };
         horizon_client::health::DamageLevel::of(
             $world,
-            $s.pack.assets.registry,
+            &$s.pack.assets.registry,
             Some(world_items!($s)),
             Some(&$s.pack.block_registries),
             &$s.damage_hooks,
@@ -367,6 +367,18 @@ impl Game<'_> {
             self.item_damage_event(at, None);
         }
     }
+    /// `Entity.doWaterSplashEffect` posts SPLASH once per entry. Only the
+    /// sound is played on the server, alongside the game event.
+    fn dropped_item_splash(
+        &mut self,
+        item: &ItemEntity,
+        splash: horizon_client::entities::ItemSplash,
+    ) {
+        self.apply_item_splash(splash);
+        if let horizon_client::entities::ItemSplash::Sound { at, .. } = splash {
+            self.post_non_living_move_event(item.id, Some(item), "minecraft:splash", at, None);
+        }
+    }
     /// Whether `id` was allocated by this game during the current entity pass, so it
     /// must wait until the next tick (`EntityTickList`).
     ///
@@ -610,16 +622,18 @@ impl Game<'_> {
             let before_landing = landed.map_or(entered.len(), |l| l.3);
             let mut entered = entered.into_iter();
             for splash in entered.by_ref().take(before_landing) {
-                self.apply_item_splash(splash);
+                self.dropped_item_splash(item, splash);
             }
             if let Some((fall, at, bounds, _)) = landed {
-                self.non_living_fall_on(item.id, at, bounds, item.support.supporting_block, fall);
+                let support = item.support.supporting_block;
+                self.non_living_fall_on(item.id, at, bounds, support, fall);
+                self.post_non_living_landing(item.id, at, support, Some(item));
             }
             for splash in entered {
-                self.apply_item_splash(splash);
+                self.dropped_item_splash(item, splash);
             }
-            if discarded && item.health <= 0 {
-                // Step damage destroyed the moving item before its inside walk.
+            if discarded && item.destroyed {
+                // A mod block destroyed the moving item: its step or its inside walk.
                 may_remove = true;
                 removed[i] = true;
                 if provenance && !fake_item {
@@ -652,7 +666,7 @@ impl Game<'_> {
                 })
             };
             self.post_item_hits(merging, burning.events, start);
-            if item.health <= 0 {
+            if item.destroyed {
                 may_remove = true;
                 removed[i] = true;
                 if provenance && !fake_item {
@@ -675,7 +689,6 @@ impl Game<'_> {
                 continue;
             }
             if merging && !no_physics {
-                self.item_landing_event(item);
                 self.entity_powder_snow_particles(
                     item.previous,
                     item.position,
@@ -697,7 +710,7 @@ impl Game<'_> {
             } else if merging {
                 bubble_tops.extend(horizon_client::motion::bubble_column_surfaces(
                     &self.world,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     self.res.facts(),
                     self.collision,
                     item.bounds(),
@@ -836,6 +849,18 @@ impl Game<'_> {
             if merging && !removed[i] && item.age >= 6000 && item.position.y >= void {
                 let mut extra_life = 0;
                 self.native_item_expire(item.id, &item.stack, &mut extra_life);
+                let pos = [item.position.x, item.position.y, item.position.z];
+                if extra_life <= 0
+                    && mod_api::__private::listened(mod_api::HookId::ItemDespawnPre)
+                    && let Some(handle) = self.native_item_handle(item.id)
+                    && let Some(level) = self.level(self.dim.id())
+                {
+                    let mut canceled = false;
+                    self.native_item_despawn_pre(handle, level, pos, &item.stack, &mut canceled);
+                    if canceled {
+                        extra_life = 6000;
+                    }
+                }
                 if extra_life > 0 {
                     item.age = 6000 - extra_life.min(32766);
                     alive = true;
@@ -844,7 +869,7 @@ impl Game<'_> {
                         item.id,
                         &item.stack.item,
                         item.stack.count as i32,
-                        [item.position.x, item.position.y, item.position.z],
+                        pos,
                     );
                 }
             }
@@ -1693,6 +1718,20 @@ impl Game<'_> {
         randomly: bool,
         thrown_from_hand: bool,
     ) -> Option<u32> {
+        let (at, v) = self.throw_path(eye, randomly);
+        let uuid = thrown_from_hand.then(|| self.acting_player_uuid());
+        // Only `drop(.., false)` tosses ask `item_toss`: a death's scatter (`randomly`) does not.
+        let id = if randomly {
+            self.spawn_item(thrown, at, v, 40)?
+        } else {
+            self.toss_item(thrown, at, v, uuid)?
+        };
+        let item = self.dropped_item_mut(id)?;
+        item.thrower = uuid;
+        Some(item.id)
+    }
+
+    pub(super) fn throw_path(&mut self, eye: [f64; 3], randomly: bool) -> ([f64; 3], [f64; 3]) {
         // `Player.drop` draws the spread from the player's own random. A throw with no player
         // in place (a `/give` remainder whose target this game doesn't hold) keeps a fresh one
         // rather than losing the item.
@@ -1710,17 +1749,7 @@ impl Game<'_> {
                 randomly,
             ),
         };
-        let at = [eye[0], eye[1] - f64::from(0.3f32), eye[2]];
-        let uuid = thrown_from_hand.then(|| self.acting_player_uuid());
-        // Only `drop(.., false)` tosses ask `item_toss`: a death's scatter (`randomly`) does not.
-        let id = if randomly {
-            self.spawn_item(thrown, at, v, 40)?
-        } else {
-            self.toss_item(thrown, at, v, uuid)?
-        };
-        let item = self.dropped_item_mut(id)?;
-        item.thrower = uuid;
-        Some(item.id)
+        ([eye[0], eye[1] - f64::from(0.3f32), eye[2]], v)
     }
 
     /// `AbstractFurnaceBlockEntity.awardUsedRecipesAndPopExperience`'s first half
@@ -1954,6 +1983,9 @@ mod give_fake_item_tests;
 #[path = "tests/item_cactus_damage_tests.rs"]
 mod item_cactus_damage_tests;
 #[cfg(test)]
+#[path = "tests/item_despawn_tests.rs"]
+mod item_despawn_tests;
+#[cfg(test)]
 #[path = "tests/item_rain_fire_tests.rs"]
 mod item_rain_fire_tests;
 #[cfg(test)]
@@ -2091,5 +2123,32 @@ mod pickup_area_tests {
         assert!(!game.pickup_area(&player).contains(beside));
         game.riding = Some(horse);
         assert!(game.pickup_area(&player).contains(beside));
+    }
+}
+
+#[cfg(test)]
+mod saved_health_tests {
+    use horizon_client::items::ItemStack;
+
+    /// `ItemEntity.tick` discards nothing over a loaded `Health` of 0; a burn does.
+    #[test]
+    #[ignore = "daily"]
+    fn a_dropped_item_saved_without_health_stays_until_burnt() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world = horizon_client::world::World::new(game.res.facts().air, 1);
+            let column = std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0));
+            game.world.chunks.insert((0, 0), column);
+            let book = ItemStack::new("minecraft:written_book", 1);
+            game.spawn_item(book, [8.5, 64.0, 8.5], [0.0; 3], 10);
+            game.dropped[0].health = 0;
+            game.ticked_entities_through = game.next_entity;
+            for _ in 0..3 {
+                game.tick_items();
+            }
+            assert_eq!(game.dropped.len(), 1);
+            game.dropped[0].fire_ticks = 20;
+            game.tick_items();
+            assert!(game.dropped.is_empty());
+        });
     }
 }
