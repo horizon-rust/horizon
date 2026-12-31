@@ -56,7 +56,7 @@ pub struct Rider {
     pub pitch: f32,
     /// `playerJumpPendingScale` from the jump bar.
     pub jump: f32,
-    /// Holding the mount's steering stick (pigs, striders).
+    /// Holds the steering stick (pig or strider) or has a valid llama saddle.
     pub steer: bool,
     /// Sprinting (camels run faster).
     pub sprint: bool,
@@ -68,6 +68,8 @@ pub struct Rider {
     /// A server's player whose own client moves the mount
     /// (`Entity.isClientAuthoritative`): here it only turns (`tickRidden`).
     pub client: bool,
+    /// The riding player's entity id, for `ridden_travel`.
+    pub entity: u32,
 }
 
 /// The coat and markings a horse's `Variant` int shows: `Horse.getVariant`
@@ -167,7 +169,7 @@ pub fn immobile(m: &Mob) -> bool {
     if super::llama::is_llama(m.species()) {
         return m.extra.flag;
     }
-    can_rear(m.species()) && (m.extra.flag || m.extra.counter > 0)
+    grazes(m.species()) && (m.extra.flag || m.extra.counter > 0)
 }
 /// `AbstractHorse.onElasticLeashPull`: a lead pulled taut ends the horse's
 /// grazing, and `Camel.onElasticLeashPull` stands a sitting camel up.
@@ -407,24 +409,28 @@ pub fn controlled(m: &Mob) -> bool {
         return false;
     };
     match m.species() {
-        // Pig/Strider.getControllingPassenger: saddled, the rider holding the stick.
-        Species::Pig | Species::Strider => m.extra.saddled() && r.steer,
         Species::HappyGhast => super::happy_ghast::controlled(m),
         Species::Nautilus | Species::ZombieNautilus => super::nautilus::controlled(m),
-        // AbstractHorse.getControllingPassenger: saddled with a player on it. A
-        // tamed skeleton horse (SkeletonTrapGoal only tames it) needs the saddle too.
-        s if is_equine(s) => m.extra.saddled(),
-        // Mob.getControllingPassenger: only a mob passenger steers any other mob,
-        // a player never does, whatever a (mod) mob keeps as its saddle (#13973).
-        _ => false,
+        _ => rider_steers(m, r.steer),
     }
 }
-/// Saddled equines (not llamas), pigs and striders: the controlling player
+/// `AbstractHorse.getControllingPassenger` and the pig and strider overrides.
+/// The caller checks the steering stick or the llama saddle's restrictions.
+pub fn rider_steers(m: &Mob, steer: bool) -> bool {
+    m.extra.saddled()
+        && match m.species() {
+            Species::Pig | Species::Strider | Species::Llama | Species::TraderLlama => steer,
+            // Even a tamed skeleton horse needs the saddle. Other mobs
+            // never give a player control by wearing one (#13973).
+            s => is_equine(s),
+        }
+}
+/// Saddled equines, pigs and striders: the controlling player
 /// moves the mount on their own client
 /// (`Entity.isLocalInstanceAuthoritative`, `LivingEntity.travelRidden`) and
 /// sends the moves (`ServerboundMoveVehiclePacket`).
 pub fn moved_by_rider(s: Species) -> bool {
-    matches!(s, Species::Pig | Species::Strider) || (is_equine(s) && !super::llama::is_llama(s))
+    matches!(s, Species::Pig | Species::Strider) || is_equine(s)
 }
 /// A server's mount that its rider's client moves: `travelRidden` without
 /// `canSimulateMovement` turns it (`tickRidden`) and stops it there. A player
@@ -880,21 +886,83 @@ pub fn set_jump_strength(m: &mut Mob, value: f64) {
     m.extra.vector[0] = value;
     set_base(m, Attr::JumpStrength, value);
 }
+/// The input as if each held key counted in full. The rider's own client scales its keys
+/// (0.98, sneaking, using an item) and the server does not, and a mod must see one value on both.
+pub(super) fn full_strength(input: [f32; 3], r: Rider, species: Species) -> [f32; 3] {
+    let [mut x, y, mut z] = input;
+    if r.strafe != 0.0 {
+        x /= r.strafe.abs();
+    }
+    // Only horses and camels travel on an amount of forward; the others on its direction.
+    let by_direction = matches!(
+        species,
+        Species::Pig
+            | Species::Strider
+            | Species::HappyGhast
+            | Species::Nautilus
+            | Species::ZombieNautilus
+    );
+    if r.forward != 0.0 && !by_direction {
+        z /= r.forward.abs();
+    }
+    [x, y, z]
+}
+/// `ridden_travel`: a mod may change the input the mount is about to travel on and the way it
+/// faces. `before` is its yaw and pitch from before this step.
+fn ask_mods(m: &mut Mob, context: &LoopContext, before: [f32; 2]) {
+    let Some(r) = m.rider else {
+        return;
+    };
+    let travels_on = [m.ai.xxa, m.ai.yya, m.ai.zza];
+    let asked = full_strength(travels_on, r, m.species());
+    let mut input = asked;
+    let turned = [m.yaw, m.head_pitch];
+    let mut rotation = turned;
+    crate::motion::native_ridden_travel(
+        context,
+        m.id,
+        &m.kind.id,
+        r.entity,
+        before,
+        &mut input,
+        &mut rotation,
+    );
+    if input.iter().all(|v| v.is_finite()) {
+        // What the mod left alone stays as vanilla has it.
+        let [x, y, z]: [f32; 3] = std::array::from_fn(|i| {
+            if input[i] == asked[i] {
+                travels_on[i]
+            } else {
+                input[i]
+            }
+        });
+        [m.ai.xxa, m.ai.yya, m.ai.zza] = [x, y, z];
+    }
+    if rotation != turned && rotation.iter().all(|v| v.is_finite()) {
+        [m.yaw, m.head_pitch] = rotation;
+        m.body_yaw = m.yaw;
+        m.head_yaw = m.yaw;
+    }
+}
 /// The mount takes its rider's input (`getRiddenInput`, `tickRidden`).
 pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
     let Some(r) = m.rider else {
         return;
     };
+    // A rider's client move has already turned the server's mount this tick.
+    let before = m.extra.turned_from.take().unwrap_or([m.yaw, m.head_pitch]);
     // AbstractHorse.tickRidden: not pressing forward ends the gallop.
     if hoof_steps(m.species()) && r.forward <= 0.0 {
         m.ai.steps.gallop = 0;
     }
     // AbstractNautilus.tickRidden turns half way toward the rider.
     if super::nautilus::is_nautilus(m.species()) {
-        return super::nautilus::ridden(m, w);
+        super::nautilus::ridden(m, w);
+        return ask_mods(m, context, before);
     }
     if m.species() == Species::HappyGhast {
-        return super::happy_ghast::ridden(m);
+        super::happy_ghast::ridden(m);
+        return ask_mods(m, context, before);
     }
     // AbstractHorse.tickRidden: setRot(getRiddenRotation), then the body and
     // head turn with it. A camel that refuses to move keeps its rotation
@@ -926,6 +994,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
         m.set_speed((m.movement_speed() * factor) as f32 * boost);
         m.ai.xxa = 0.0;
         m.ai.zza = 1.0;
+        ask_mods(m, context, before);
         return;
     }
     if super::camel::is_camel(m.species()) {
@@ -945,6 +1014,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
         if super::camel::refuse_to_move(m) {
             m.ai.xxa = 0.0;
             m.ai.zza = 0.0;
+            ask_mods(m, context, before);
             return;
         }
         let forward = if r.forward <= 0.0 {
@@ -960,6 +1030,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
         m.set_speed(m.movement_speed() as f32 + bonus);
         m.ai.xxa = r.strafe * 0.5;
         m.ai.zza = forward;
+        ask_mods(m, context, before);
         if r.jump > 0.0 {
             let mut ev = Vec::new();
             if super::camel::dash(m, context, r.jump, &mut ev, w)
@@ -976,6 +1047,7 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
     if m.on_ground && r.jump == 0.0 && standing && !m.extra.stand_sliding {
         m.ai.xxa = 0.0;
         m.ai.zza = 0.0;
+        ask_mods(m, context, before);
         return;
     }
     let forward = if r.forward <= 0.0 {
@@ -987,13 +1059,14 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext, w: Option<&MobWorld>) {
     m.set_speed(speed);
     m.ai.xxa = r.strafe * 0.5;
     m.ai.zza = forward;
+    ask_mods(m, context, before);
     if m.on_ground && r.jump > 0.0 {
         // executeRidersJump: getJumpPower(amount) up, a fifth of the input
         // forward along the yaw. The jump strength, the block's jump factor
         // and Jump Boost all go into the impulse.
         let impulse = m.jump_power_with_factor(r.jump, block_jump_factor(m, w));
         m.velocity.y = f64::from(impulse);
-        if forward > 0.0 {
+        if m.ai.zza > 0.0 {
             let (s, c) = (m.yaw.to_radians().msin(), m.yaw.to_radians().mcos());
             m.velocity.x += f64::from(-0.4 * s * r.jump);
             m.velocity.z += f64::from(0.4 * c * r.jump);
@@ -1030,8 +1103,9 @@ pub fn tail_tick(m: &mut Mob) {
 /// eating/standing/mouth animations.
 pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if super::camel::is_camel(m.species()) {
-        // Camel.aiStep runs AbstractHorse.aiStep first, and its followMommy is
-        // the last thing that does.
+        // Neither Camel nor CamelHusk overrides aiStep: AbstractHorse's runs,
+        // its followMommy last, and then Camel.tick's own part.
+        heal_and_graze(m, w);
         follow_mommy(m, w);
         return super::camel::ai_step(m, events);
     }
@@ -1039,13 +1113,22 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         follow_mommy(m, w);
         return super::llama::ai_step(m, w);
     }
+    heal_and_graze(m, w);
+    stand_tick(m);
+    animate(m);
+    follow_mommy(m, w);
+}
+
+/// `AbstractHorse.aiStep` between `super.aiStep` and `followMommy`: one health
+/// back in 900 ticks, and the grazing of the species that `grazes`.
+fn heal_and_graze(m: &mut Mob, w: &MobWorld) {
     if m.alive() && m.random.next_int_bound(900).unwrap_or(1) == 0 && m.death_time == 0 {
         m.heal(w.loop_context, 1.0);
     }
-    // Grazing (canEatGrass: horses and donkeys alike):
+    // Grazing (canEatGrass: every AbstractHorse but the llamas):
     // `level.getBlockState(blockPosition().below())`, the block under the
     // feet block -- `floor(y) - 1`, not the block at `y - 0.5`.
-    if m.alive() && m.rider.is_none() {
+    if m.alive() && !is_vehicle(m) {
         let below = w.facts.get(w.world.block(
             m.position.x.floor() as i32,
             m.position.y.floor() as i32 - 1,
@@ -1066,9 +1149,6 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             m.extra.flag = false;
         }
     }
-    stand_tick(m);
-    animate(m);
-    follow_mommy(m, w);
 }
 
 /// `AbstractHorse.aiStep`'s last call, `followMommy`: a bred foal that is not
@@ -1160,10 +1240,10 @@ pub fn set_flags(m: &mut Mob, flags: u8) {
         m.extra.counter = CLIENT_STANDING;
     }
 }
-/// Whether `ai_step` above runs this species' grazing and rearing, so that
-/// the server's flags 16 and 32 mean eating and standing.
+/// `canEatGrass`: whether `ai_step` above runs this species' grazing, so that
+/// the server's flags 16 and 32 mean eating and standing (a camel never rears).
 pub fn grazes(s: Species) -> bool {
-    is_equine(s) && !super::camel::is_camel(s) && !super::llama::is_llama(s)
+    is_equine(s) && !super::llama::is_llama(s)
 }
 /// Body texture and the markings overlay.
 pub fn texture(m: &Mob) -> &'static str {
@@ -1392,6 +1472,9 @@ mod tests;
 
 #[cfg(test)]
 mod follow_mommy_tests;
+
+#[cfg(test)]
+mod camel_graze_tests;
 
 #[cfg(test)]
 #[path = "bolt_pos_tests.rs"]

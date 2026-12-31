@@ -102,6 +102,8 @@ fn fixture_dimension(root: &Path, shape: LevelShape, seed: u64) -> [NamedTag; 4]
             entities: Vec::new(),
             noise_biomes: None,
             retrogen: None,
+            terrain_pending: false,
+            item_registry: None,
         },
         base.registry,
         base.biomes,

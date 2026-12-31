@@ -525,7 +525,7 @@ impl Game<'_> {
                     if !self.region_write_allowed() {
                         return Err(RegionAbandoned.into());
                     }
-                    self.save_region_players()
+                    self.save_region_players(flush)
                 })
         };
         match saved {
@@ -630,8 +630,7 @@ impl Game<'_> {
         }
         // Seed the shutdown player-save ledger so `save_leaving_guests` retries failed writes once
         // and records any remaining `StopSave::Failed` entries for the server's stop summary.
-        self.stop_players.get_or_insert_default();
-        self.stop_pearls_taken.clear();
+        self.stop_ledger().begin_region();
         self.native_players_leaving();
         horizon_client::spans::startup::quiet_time("stop.regions.players", || {
             self.save_leaving_guests()
@@ -682,9 +681,7 @@ impl Game<'_> {
         if self.region_write_allowed() {
             self.save_region_level_data();
         }
-        let failed = (self.stop_players.iter().flatten())
-            .filter(|(_, state)| matches!(state, super::lan::StopSave::Failed { .. }))
-            .count();
+        let failed = self.failed_stop_saves();
         if failed > 0 {
             return Err(format!("region player files not saved: {failed}").into());
         }
@@ -711,14 +708,14 @@ impl Game<'_> {
         if !self.region_write_allowed() {
             return Err(RegionAbandoned.into());
         }
-        self.save_region_players()?;
+        self.save_region_players(flush)?;
         Ok(())
     }
 
     /// `PlayerList.saveAll` for the players a region holds: each one's file, statistics and advancements, as the
     /// server's save does for its own (`save_game_metadata`). Waited for, so that a later write of a player
     /// handed to another region is never overtaken by this one.
-    fn save_region_players(&mut self) -> Result<()> {
+    fn save_region_players(&mut self, flush: bool) -> Result<()> {
         if !self.is_dedicated_server() || !self.region_write_allowed() {
             return Ok(());
         }
@@ -740,13 +737,13 @@ impl Game<'_> {
             return Ok(());
         }
         if let Some(host) = self.lan.as_ref() {
-            self.save_connected_guest_statistics(host);
+            self.save_connected_guest_statistics(host, flush, None);
             for guest in host.hub.guests.iter() {
                 if !self.region_write_allowed() {
                     return Ok(());
                 }
                 if host.play.contains_key(&guest.conn) {
-                    self.save_guest_advancements(host, guest);
+                    self.save_guest_advancements(host, guest, flush);
                 }
             }
         }
@@ -795,6 +792,82 @@ mod tests {
                         .is_some()
                 );
                 assert!(file.is_dir());
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn region_autosave_repairs_player_records_and_flush_rewrites_both() {
+        use crate::game::{execution_role::ExecutionRole, stats::player_json};
+        use std::{
+            fs,
+            time::{Duration, SystemTime},
+        };
+
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                let dir = tempfile::tempdir().unwrap();
+                game.world_root = dir.path().to_owned();
+                game.options.execution_role = ExecutionRole::DedicatedServer;
+                game.regions.worker = true;
+                game.regions.abandoned = Some(std::sync::Arc::new(AtomicBool::new(false)));
+                game.advancement_tree();
+                let host = game.lan.as_mut().unwrap();
+                host.play.entry(12).or_default().stats.custom("jump", 7);
+                assert!(host.hub.guests.update(0, |g| g.advancements.grant(
+                    "minecraft:story/root",
+                    "crafting_table",
+                    "2026-11-05 00:00:00 +0000"
+                )));
+                let stats = player_json(dir.path(), "stats", [0, 0, 0, 12]);
+                let adv = player_json(dir.path(), "advancements", [0, 0, 0, 12]);
+                let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(946684800);
+                let mark = |path: &std::path::Path| {
+                    fs::File::options()
+                        .write(true)
+                        .open(path)
+                        .unwrap()
+                        .set_modified(stamp)
+                        .unwrap();
+                };
+                let bytes = || [fs::read(&stats).unwrap(), fs::read(&adv).unwrap()];
+
+                game.save_region_players(false).unwrap();
+                let first = bytes();
+                let counters: serde_json::Value = serde_json::from_slice(&first[0]).unwrap();
+                let progress: serde_json::Value = serde_json::from_slice(&first[1]).unwrap();
+                assert_eq!(counters["stats"]["minecraft:custom"]["minecraft:jump"], 7);
+                assert_eq!(progress["minecraft:story/root"]["done"], true);
+                mark(&adv);
+                game.save_region_players(false).unwrap();
+                assert_eq!(fs::metadata(&adv).unwrap().modified().unwrap(), stamp);
+
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                let handed = hub.hand_guests(&[12]);
+                hub.guests.extend(handed);
+                game.save_region_players(false).unwrap();
+                assert_ne!(fs::metadata(&adv).unwrap().modified().unwrap(), stamp);
+
+                // Restored from another save with the same length.
+                let older = String::from_utf8(first[1].clone())
+                    .unwrap()
+                    .replace("2026-", "2025-");
+                assert_ne!(older.as_bytes(), first[1]);
+                fs::write(&adv, older).unwrap();
+                game.save_region_players(false).unwrap();
+                assert_eq!(bytes(), first);
+                fs::remove_file(&adv).unwrap();
+                game.save_region_players(false).unwrap();
+                assert_eq!(bytes(), first);
+
+                mark(&adv);
+                mark(&stats);
+                game.save_region_players(true).unwrap();
+                assert_eq!(bytes(), first);
+                for path in [&adv, &stats] {
+                    assert_ne!(fs::metadata(path).unwrap().modified().unwrap(), stamp);
+                }
             });
         });
     }
@@ -1154,6 +1227,7 @@ mod tests {
                 target: None,
                 stack: horizon_client::items::ItemStack::new("minecraft:diamond", 1),
                 health: 5,
+                destroyed: false,
                 fire_ticks: 0,
                 position: crate::game::Vec3::new(2.0, 64.0, 2.0),
                 previous: crate::game::Vec3::new(2.0, 64.0, 2.0),

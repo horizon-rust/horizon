@@ -254,7 +254,11 @@ impl Launcher {
                 .into_any_element()
             },
         );
-        body.child(list)
+        body.child(crate::a11y::list(
+            "mods-list",
+            div().id("mods-list").flex().flex_col().w_full().child(list),
+            tr("Installed mods"),
+        ))
     }
 
     fn glass_mod_row(
@@ -312,13 +316,15 @@ impl Launcher {
             }
             parts.join(" · ")
         };
-        let note = match row.version.is_empty() {
+        let held = row.entry.as_ref().and_then(|e| self.mods.held_label(e));
+        let version = held.as_deref().unwrap_or(&row.version);
+        let note = match version.is_empty() {
             true => source,
-            false => format!("{} · {source}", row.version),
+            false => format!("{version} · {source}"),
         };
         let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
-            let offer = self.mods.updates.get(&key)?.clone();
+            let offer = self.mods.update_offer(&key)?;
             let (source, id) = key;
             let chip = ui::quiet(
                 SharedString::from(format!("mod-update-{id}")),
@@ -450,6 +456,7 @@ impl Launcher {
                         .py(px(2.))
                         .cursor_pointer()
                         .hover(|s| s.bg(white(0.06)))
+                        .when_some(held, |el, text| el.tooltip(ui::tip(text)))
                         .child(div().flex_none().opacity(dim).child(icon))
                         .child(
                             div()
@@ -610,7 +617,7 @@ impl Launcher {
         let facts = id
             .as_deref()
             // Its menu can turn the mod off: not from a row that may not switch that id.
-            .filter(|_| row.on && row.has_switch())
+            .filter(|_| row.shows_route())
             .and_then(|id| {
                 native_snapshot
                     .and_then(|snap| self.route_facts_in(id, snap))
@@ -659,7 +666,7 @@ impl Launcher {
     }
 
     /// A local file's switch, with the native consent step for a native one.
-    fn switch_native_mod(&mut self, native: &native_status::Installed, on: bool) {
+    pub(super) fn switch_native_mod(&mut self, native: &native_status::Installed, on: bool) {
         if native.native() && !on && self.settings.native_mods_allowed_at.is_none() {
             self.pending_consent = Some(PendingConsent::Local(
                 native_consent::NamedMod::untracked(native.id.clone(), native.display_name()),
@@ -669,6 +676,7 @@ impl Launcher {
         let home = self.mods.home();
         let Some(_lock) = horizon_launcher::browser::try_lock_home(&home) else {
             self.mods.message = Some(Err(tr("Wait for the current operation to finish.").into()));
+            self.say_switch();
             return;
         };
         self.mods.message = horizon_launcher::browser::java::set_enabled(&home, &native.id, !on)
@@ -676,6 +684,7 @@ impl Launcher {
             .map(Err);
         let id = native.id.clone();
         self.mark_switched(!on, |r| r.native.as_ref().is_some_and(|n| n.id == id));
+        self.say_switch();
         self.instance_mods_changed();
     }
 
@@ -899,7 +908,6 @@ impl Launcher {
             let project = entry.project.clone();
             let _ = self.mods_remove(&project);
             self.instance_mods.untick(&row.file);
-            self.instance_mods_changed();
             return;
         }
         let result = self.remove_one_mod(row);

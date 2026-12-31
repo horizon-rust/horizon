@@ -13,6 +13,7 @@ mod group;
 pub use group::rustc;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 /// The one toolchain every wasm mod and the game's std member are built with: the pin CI and the
 /// launcher's native-mod toolchain use too (`tools/ci/rust-version`).
@@ -42,25 +43,58 @@ struct Toolchain {
 pub(crate) fn pinned(tool: &str) -> Command {
     let mut command = if rustup_found() {
         let mut c = Command::new("rustup");
-        c.args(["run", TOOLCHAIN, tool]);
+        c.args(["run", rustup_toolchain(), tool]);
         c
     } else {
         let home = std::env::var_os("RUSTUP_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/opt/rustup"));
-        let directory = home.join("toolchains");
-        let installed = std::fs::read_dir(directory).ok().and_then(|entries| {
-            entries.filter_map(Result::ok).find_map(|entry| {
-                let name = entry.file_name();
-                let name = name.to_str()?;
-                let binary = entry.path().join("bin").join(tool);
-                (name.starts_with(&format!("{TOOLCHAIN}-")) && binary.is_file()).then_some(binary)
-            })
-        });
-        Command::new(installed.unwrap_or_else(|| PathBuf::from(tool)))
+        Command::new(installed(&home, tool).unwrap_or_else(|| PathBuf::from(tool)))
     };
     command.env_remove("RUSTC").env_remove("RUSTC_WRAPPER");
     command
+}
+
+/// `tool` of the pinned toolchain in the rustup home `home`, found without rustup.
+fn installed(home: &Path, tool: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(home.join("toolchains")).ok()?;
+    entries.filter_map(Result::ok).find_map(|entry| {
+        let name = entry.file_name();
+        let binary = entry
+            .path()
+            .join("bin")
+            .join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
+        (name.to_str()?.starts_with(&format!("{TOOLCHAIN}-")) && binary.is_file()).then_some(binary)
+    })
+}
+
+/// The pinned toolchain's name for rustup, for the same host as the user's active one. rustup
+/// completes a bare version with its default host: on Windows that can be MSVC, whose build
+/// scripts need Visual Studio's linker, while the user's Rust is GNU.
+fn rustup_toolchain() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        // From rustup, not `rustc` on PATH: a distribution's own can name a host rustup lacks.
+        let active = output({
+            let mut c = Command::new("rustup");
+            c.args(["which", "rustc"]);
+            c
+        })
+        .and_then(|rustc| {
+            let mut c = Command::new(rustc.trim());
+            c.arg("-vV");
+            output(c)
+        });
+        toolchain_for(active.ok().as_deref())
+    })
+}
+
+/// The pinned toolchain's name for the host in `active`, a compiler's `-vV` output.
+fn toolchain_for(active: Option<&str>) -> String {
+    active.and_then(crate::dev::parse_rustc_vv).map_or_else(
+        || TOOLCHAIN.into(),
+        |(_, host)| format!("{TOOLCHAIN}-{host}"),
+    )
 }
 
 fn rustup_found() -> bool {
@@ -129,13 +163,15 @@ fn toolchain() -> Result<Toolchain, String> {
                 .args([
                     "toolchain",
                     "install",
-                    TOOLCHAIN,
+                    rustup_toolchain(),
                     "--profile",
                     "minimal",
                     "--component",
                     "rust-src",
                     "--target",
                     TARGET,
+                    // An update of rustup itself can fail on Windows, after the install worked.
+                    "--no-self-update",
                 ])
                 .status()
                 .map_err(|e| format!("rustup: {e}"))?;
@@ -323,6 +359,25 @@ fn group_export(name: &str, krate: &str) -> bool {
                 .is_some_and(|receiver| receiver.contains(&format!("{krate}::"))))
 }
 
+/// A response file exporting the symbols of `module` that its group may link against. Every
+/// other symbol stays private to the member, where the linker drops what nothing reaches:
+/// exporting all of them kept the whole mod API compiled into every mod.
+fn group_export_args(module: &[u8], krate: &str) -> Result<String, String> {
+    let mut args = String::new();
+    for payload in wasmparser::Parser::new(0).parse_all(module) {
+        if let wasmparser::Payload::ExportSection(reader) = payload.map_err(|e| e.to_string())? {
+            for export in reader {
+                let name = export.map_err(|e| e.to_string())?.name;
+                if group_export(name, krate) && member_export(name) {
+                    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+                    args.push_str(&format!("\"--export={quoted}\"\n"));
+                }
+            }
+        }
+    }
+    Ok(args)
+}
+
 /// One argument of the response file rustc hands the linker, one per line. On Windows rustc
 /// quotes each line the Windows way (`"D:\dir\a b.rlib"`, a quote inside as `\"`, backslashes
 /// doubled only in front of a quote); elsewhere
@@ -436,26 +491,55 @@ pub fn link(role: &str, args: Vec<String>) -> Result<(), String> {
         ]
         .map(str::to_owned),
     );
-    if role == "std" || std::env::var_os("HORIZON_GROUP_PACKAGE").is_some() {
+    // A group member's symbols that others may link against are only known once it is linked,
+    // so it is linked a second time below, exporting just those.
+    let narrow = role != "std" && std::env::var_os("HORIZON_GROUP_PACKAGE").is_some();
+    if role == "std" {
         out.push("--export-all".to_owned());
     }
     if role != "std" {
         // A member's own code takes its functions' addresses as table offsets, not through
-        // `GOT.func`; with `--export-all` those functions are exported, and without local
-        // binding the linker resolves such an address to slot 0, another function.
+        // `GOT.func`; those of them that are exported would, without local binding, resolve to
+        // slot 0, another function.
         out.push("-Bsymbolic".to_owned());
         for name in GUEST_EXPORTS {
             out.push(format!("--export={name}"));
         }
     }
-    let status = Command::new(&lld)
-        .args(&out)
-        .status()
-        .map_err(|e| format!("{lld}: {e}"))?;
-    if !status.success() {
-        return Err(format!("rust-lld failed ({status})"));
-    }
+    let run = |args: &[String]| {
+        let status = Command::new(&lld)
+            .args(args)
+            .status()
+            .map_err(|e| format!("{lld}: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("rust-lld failed ({status})"))
+        }
+    };
     let output = output.ok_or("rustc gave no -o")?;
+    let krate = if role == "member" {
+        std::env::var("CARGO_CRATE_NAME").map_err(|_| "Cargo did not identify the member crate")?
+    } else {
+        String::new()
+    };
+    let mut list = None;
+    if narrow {
+        let mut all = out.clone();
+        all.push("--export-all".to_owned());
+        run(&all)?;
+        // Thousands of names can pass Windows's command line limit, so they go in a file.
+        let path = format!("{output}.exports");
+        let linked = std::fs::read(&output).map_err(|e| e.to_string())?;
+        std::fs::write(&path, group_export_args(&linked, &krate)?)
+            .map_err(|e| format!("{path}: {e}"))?;
+        out.push(format!("@{path}"));
+        list = Some(path);
+    }
+    run(&out)?;
+    if let Some(list) = list {
+        let _ = std::fs::remove_file(list);
+    }
     let bytes = std::fs::read(&output).map_err(|e| e.to_string())?;
     // Core starts execute during instantiation, before the group can fill self GOT entries.
     // Preserve the real start as an explicit initialization phase instead.
@@ -467,11 +551,6 @@ pub fn link(role: &str, args: Vec<String>) -> Result<(), String> {
         });
     let mut module = wasm_encoder::Module::new();
     let mut private_exports = Vec::new();
-    let krate = if role == "member" {
-        std::env::var("CARGO_CRATE_NAME").map_err(|_| "Cargo did not identify the member crate")?
-    } else {
-        String::new()
-    };
     for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
         let payload = payload.map_err(|e| e.to_string())?;
         if let wasmparser::Payload::CustomSection(c) = &payload
@@ -592,7 +671,25 @@ mod response_file_tests {
 
 #[cfg(test)]
 mod export_tests {
-    use super::{group_export, member_export};
+    use super::{group_export, group_export_args, member_export};
+    #[test]
+    fn a_second_link_keeps_only_what_the_group_may_link_against() {
+        let own = "_RNvCs5Y1sYENNevt_10shared_lib12shared_value";
+        let dependency = "_RNvCs4a6CCouiI8w_9mod_vocab12call_layouts";
+        let mut exports = wasm_encoder::ExportSection::new();
+        for (index, name) in [own, dependency, "horizon_hook", "ask_can_equip"]
+            .iter()
+            .enumerate()
+        {
+            exports.export(name, wasm_encoder::ExportKind::Func, index as u32);
+        }
+        let mut module = wasm_encoder::Module::new();
+        module.section(&exports);
+        assert_eq!(
+            group_export_args(&module.finish(), "shared_lib").unwrap(),
+            format!("\"--export={own}\"\n\"--export=horizon_hook\"\n")
+        );
+    }
     #[test]
     fn compiler_allocator_shims_are_private_but_library_symbols_are_public() {
         assert!(!member_export(
@@ -644,6 +741,32 @@ mod toolchain_tests {
         assert!(!has_components(sysroot.path()));
         std::fs::create_dir_all(sysroot.path().join("lib/rustlib").join(TARGET)).unwrap();
         assert!(has_components(sysroot.path()));
+    }
+
+    #[test]
+    fn the_pinned_toolchain_is_for_the_active_ones_host() {
+        let active = "rustc 1.95.0\nhost: x86_64-pc-windows-gnu\nrelease: 1.95.0\n";
+        assert_eq!(
+            toolchain_for(Some(active)),
+            format!("{TOOLCHAIN}-x86_64-pc-windows-gnu")
+        );
+        assert_eq!(toolchain_for(None), TOOLCHAIN);
+    }
+
+    #[test]
+    fn without_rustup_the_pinned_toolchain_is_found_by_its_executable_name() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = |name: &str| home.path().join("toolchains").join(name).join("bin");
+        let rustc = format!("rustc{}", std::env::consts::EXE_SUFFIX);
+        for name in ["stable-host".to_owned(), format!("{TOOLCHAIN}-host")] {
+            std::fs::create_dir_all(bin(&name)).unwrap();
+            assert_eq!(installed(home.path(), "rustc"), None);
+            std::fs::write(bin(&name).join(&rustc), "").unwrap();
+        }
+        assert_eq!(
+            installed(home.path(), "rustc"),
+            Some(bin(&format!("{TOOLCHAIN}-host")).join(&rustc))
+        );
     }
 
     /// Cargo runs whatever `rustc` comes first on PATH unless told, and a std built by another

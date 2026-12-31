@@ -19,9 +19,9 @@ use super::{Game, Screen};
 use horizon_client::actions::Action;
 use horizon_client::gamepad::{Button, PadState};
 use horizon_client::held::Source;
-use horizon_client_render::touch::{TouchControls, projectile_crosshair};
+use horizon_client_ui::touch::{TouchControls, projectile_crosshair};
 #[cfg(target_os = "android")]
-use horizon_client_render::touch::{camera_delta, hotbar_slot};
+use horizon_client_ui::touch::{camera_delta, hotbar_slot};
 use std::collections::HashMap;
 use winit::event::MouseButton;
 #[cfg(target_os = "android")]
@@ -198,7 +198,7 @@ impl Game<'_> {
             || self.input_source.is_some()
             || self.scripted_run()
             || self.reload_overlay_shown()
-            || self.loading_overlay_preview_active()
+            || self.loading_overlay_preview_blocks_input()
         {
             self.touch_clear();
             return PadState::default();
@@ -486,7 +486,7 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Button, PadState, TOUCH_BUTTONS, touch_button_down};
-    use horizon_client_render::touch::{Settings, camera_delta, hotbar_slot};
+    use horizon_client_ui::touch::{Settings, camera_delta, hotbar_slot};
 
     #[test]
     fn camera_degrees_convert_to_turn_units() {

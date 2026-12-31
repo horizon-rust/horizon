@@ -7,7 +7,7 @@ use horizon_client::{
     nbt_path::NbtPath,
     text::Text,
 };
-use horizon_core::nbt::Tag;
+use horizon_core::nbt::{SavedOrder, SavedTag, Tag};
 
 /// What `/data` needs from the game, for the accessor the command acts on (the host knows it,
 /// so a `Target` never crosses this trait). Each method calls the game code it names.
@@ -18,12 +18,39 @@ pub trait DataHost: CommandHost {
     }
     /// `DataAccessor.getData` of the target.
     fn data_of(&mut self) -> R<Tag>;
+
+    fn tracks_order(&mut self) -> bool {
+        self.storage_target().is_some()
+    }
+
+    fn saved_data_of(&mut self) -> R<SavedTag> {
+        if let Some((storage, key)) = self.storage_target() {
+            Ok(storage.get_saved(key))
+        } else {
+            self.data_of().map(SavedTag::from_value)
+        }
+    }
+
+    fn set_saved_data_of(&mut self, value: SavedTag) -> R<()> {
+        if let Some((storage, key)) = self.storage_target() {
+            storage.set_saved(key, value);
+            Ok(())
+        } else {
+            self.set_data_of(value.into_value())
+        }
+    }
+
+    fn saved_source_data(&mut self, ctx: &Context) -> R<SavedTag> {
+        self.source_data(ctx).map(SavedTag::from_value)
+    }
     /// `DataAccessor.setData` of the target.
     fn set_data_of(&mut self, tag: Tag) -> R<()>;
     /// The "modified" message of the target.
     fn modified_text(&self) -> Text;
+    /// The query value and any order that belongs to this particular read.
+    fn query_data(&mut self) -> R<(Tag, Option<SavedOrder>)>;
     /// The query message of the target for `data` read at `path` (`None` for the whole data).
-    fn query_text(&self, data: &Tag, path: Option<&NbtPath>) -> Text;
+    fn query_text(&self, data: &Tag, path: Option<&NbtPath>, order: Option<&SavedOrder>) -> Text;
     /// The `get ... <scale>` message of the target.
     fn get_text(&self, path: &NbtPath, scale: f64, value: i32) -> Text;
     /// A path argument of the command.
@@ -50,18 +77,18 @@ pub fn data_in(host: &mut dyn DataHost, id: &str, ctx: &Context) -> R<i32> {
             let Some(Arg::Str(nbt)) = ctx.get("nbt") else {
                 return Ok(0);
             };
-            if let Some((storage, key)) = host.storage_target() {
+            if host.tracks_order() {
                 let source = parse_saved_fully(nbt)?;
+                let old = host.saved_data_of()?;
                 if horizon_client::nbt_path::too_deep(source.value(), 0) {
                     return Err(host.error("arguments.nbtpath.too_deep", &[]));
                 }
-                let old = storage.get_saved(key);
                 let mut result = old.copied();
                 result.merge(&source);
                 if old == result {
                     return Err(host.error("commands.data.merge.failed", &[]));
                 }
-                storage.set_saved(key, result);
+                host.set_saved_data_of(result)?;
             } else {
                 let nbt = horizon_client::command::snbt::parse_fully(nbt)?;
                 let old = host.data_of()?;
@@ -79,9 +106,9 @@ pub fn data_in(host: &mut dyn DataHost, id: &str, ctx: &Context) -> R<i32> {
             Ok(1)
         }
         "data.get" => {
-            let data = host.data_of()?;
+            let (data, order) = host.query_data()?;
             if ctx.get("path").is_none() {
-                let message = host.query_text(&data, None);
+                let message = host.query_text(&data, None, order.as_ref());
                 host.system_feedback(message);
                 return Ok(1);
             }
@@ -94,21 +121,34 @@ pub fn data_in(host: &mut dyn DataHost, id: &str, ctx: &Context) -> R<i32> {
                 return Ok(value);
             }
             let value = data_cmd::get_value(&tag, &path)?;
-            let message = host.query_text(&tag, Some(&path));
+            let selected = order.as_ref().and_then(|order| {
+                let paths = path.saved_paths(&data);
+                let [position] = paths.as_slice() else {
+                    return None;
+                };
+                Some(order.at(position))
+            });
+            let message = host.query_text(&tag, Some(&path), selected);
             host.system_feedback(message);
             Ok(value)
         }
         "data.remove" => {
             let path = host.path_arg(ctx, "path")?;
-            let mut data = host.data_of()?;
+            let before = host
+                .tracks_order()
+                .then(|| host.saved_data_of())
+                .transpose()?;
+            let mut data = match &before {
+                Some(tag) => horizon_core::nbt::clone_tag(tag.value()),
+                None => host.data_of()?,
+            };
             let count = path.remove(&mut data);
             if count == 0 {
                 return Err(host.error("commands.data.merge.failed", &[]));
             }
-            if let Some((storage, key)) = host.storage_target() {
-                let old = storage.get_saved(key);
+            if let Some(old) = before {
                 let positions = path.saved_paths(old.value());
-                storage.set_saved(key, old.after_removal(data, positions));
+                host.set_saved_data_of(old.after_removal(data, positions))?;
             } else {
                 host.set_data_of(data)?;
             }
@@ -144,12 +184,13 @@ pub fn data_modify(host: &mut dyn DataHost, ctx: &Context) -> R<i32> {
             _ => None,
         })
         .unwrap_or(Op::Set);
+    let tracked = host.tracks_order();
     let mut ordered = Vec::new();
     let sources: Vec<Tag> = if ctx.has("value") {
         let Some(Arg::Str(text)) = ctx.get("value") else {
             return Ok(0);
         };
-        if host.storage_target().is_some() {
+        if tracked {
             ordered.push(parse_saved_fully(text)?);
             vec![horizon_core::nbt::clone_tag(ordered[0].value())]
         } else {
@@ -159,16 +200,18 @@ pub fn data_modify(host: &mut dyn DataHost, ctx: &Context) -> R<i32> {
         let integer = ctx.literals.iter().any(|l| l == "integer");
         vec![host.compute_source(ctx, integer)?]
     } else {
-        let data = host.source_data(ctx)?;
+        let saved = (tracked && !ctx.has("string"))
+            .then(|| host.saved_source_data(ctx))
+            .transpose()?;
+        let data = match &saved {
+            Some(data) => horizon_core::nbt::clone_tag(data.value()),
+            None => host.source_data(ctx)?,
+        };
         let source_path = ctx
             .get("sourcePath")
             .map(|_| host.path_arg(ctx, "sourcePath"))
             .transpose()?;
-        if !ctx.has("string")
-            && let Some(Arg::Resource(id)) = ctx.get("source")
-            && let Some((storage, _)) = host.storage_target()
-        {
-            let saved = storage.get_saved(id);
+        if let Some(saved) = saved {
             if let Some(path) = &source_path {
                 ordered = path
                     .saved_paths(&data)
@@ -206,18 +249,20 @@ pub fn data_modify(host: &mut dyn DataHost, ctx: &Context) -> R<i32> {
             tags
         }
     };
-    let changed = if let Some((storage, id)) = host.storage_target() {
-        let before = storage.get_saved(id);
+    let changed = if tracked {
+        let before = host.saved_data_of()?;
         let (changed, updated) =
             data_cmd::modify_saved(op, before, &target_path, sources, ordered)?;
-        // StorageDataAccessor.getData is the stored compound itself. Even
-        // a zero-count edit may have replaced an equal value or cleared
-        // an array before rejecting its replacement.
         if changed == 0 {
-            storage.set_unmarked(id, updated);
+            // Only storage edits the original. A zero-count edit may have
+            // replaced an equal value or cleared an array before rejecting
+            // its replacement without marking the file dirty.
+            if let Some((storage, id)) = host.storage_target() {
+                storage.set_unmarked(id, updated);
+            }
             return Err(host.error("commands.data.merge.failed", &[]));
         }
-        storage.set_saved(id, updated);
+        host.set_saved_data_of(updated)?;
         changed
     } else {
         let mut data = host.data_of()?;

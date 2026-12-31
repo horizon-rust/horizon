@@ -42,7 +42,7 @@ fn assets(extra: &str) -> Assets {
     );
     let (registry, _) = BlockRegistry::from_facts_json_bytes(facts.as_bytes()).unwrap();
     Assets {
-        registry: Box::leak(Box::new(registry)),
+        registry,
         properties: Properties::for_tests(&[
             (true, false, false, false),
             (false, false, true, true),
@@ -64,13 +64,13 @@ fn load_biomes(other: &str) -> Biomes {
     Biomes::load_for_server(&ResourceRoot::directory(dir.path().to_path_buf())).unwrap()
 }
 
-fn context() -> BackendContext<'static> {
+pub(super) fn context() -> BackendContext<'static> {
     static REGISTRY: OnceLock<Assets> = OnceLock::new();
     static BIOMES: OnceLock<Biomes> = OnceLock::new();
     static TABLES: OnceLock<SaveTables> = OnceLock::new();
     let assets = REGISTRY.get_or_init(|| assets("minecraft:lever"));
     BackendContext {
-        registry: assets.registry,
+        registry: &assets.registry,
         biomes: BIOMES.get_or_init(|| load_biomes("desert")),
         tables: Some(TABLES.get_or_init(|| SaveTables::new(assets))),
         shape: LevelShape::OVERWORLD,
@@ -277,6 +277,8 @@ fn proto_nbt_round_trips() {
             entities: Vec::new(),
             noise_biomes: None,
             retrogen: None,
+            terrain_pending: false,
+            item_registry: None,
         },
         ctx.registry,
         ctx.biomes,
@@ -341,6 +343,17 @@ fn reads_c_zstd_frame() {
         nbt_bytes(&read_tag(&with_checksum(C_ZSTD_EMPTY_NBT.to_vec())).unwrap()),
         [10, 0, 0, 0]
     );
+}
+
+/// A chunk Anvil holds far past 32 MiB unpacked is one the native store holds too.
+#[test]
+fn a_record_past_64_mib_is_written_and_read() {
+    let tag = horizon_core::nbt::NamedTag {
+        name: Default::default(),
+        tag: Tag::compound([("data", Tag::ByteArray(vec![0; 70 << 20]))]),
+    };
+    let record = encode_tag(&tag, Codec::default()).unwrap();
+    assert!(read_tag(&record).unwrap() == tag);
 }
 
 #[test]
@@ -452,7 +465,7 @@ fn different_block_state_table_rejected() {
     let record = codec.encode_chunk(&empty(), None, &context()).unwrap();
     let alternate = assets("minecraft:oak_log");
     let different = BackendContext {
-        registry: alternate.registry,
+        registry: &alternate.registry,
         tables: None,
         ..context()
     };

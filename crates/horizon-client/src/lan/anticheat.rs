@@ -7,8 +7,8 @@ use super::prediction::{self, LagCredit};
 use crate::collisions::SceneCollisions;
 use horizon_anticheat::{
     AlertDecision, CaseStore, Check, CheckEvidence, CircuitBreaker, Config, EnglishCatalog,
-    ExportEvent, Exporter, FlagContext, FlagReport, GraceReason, MessageCatalog, MessageKey,
-    RuledOutFactors, SkipMetrics,
+    ExportEvent, Exporter, FlagContext, FlagReport, GlideLog, GraceReason, MessageCatalog,
+    MessageKey, RuledOutFactors, SkipMetrics,
 };
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
@@ -35,6 +35,8 @@ const LAG_MSPT_THRESHOLD_MS: f64 = 40.0;
 const MSPT_WINDOW: usize = 20;
 /// Bounded capacity for the async flag-log channel.
 const LOG_CHANNEL_CAP: usize = 4096;
+/// The server ticks between one player's glide lines.
+const GLIDE_LOG_GAP: u64 = 40;
 
 /// Whether a flag may issue a teleport setback to the player.
 enum Setback {
@@ -48,6 +50,32 @@ enum Setback {
 const RECENT_KEEP: Duration = Duration::from_secs(60 * 60);
 /// At most this many flags are kept; the oldest go first.
 const RECENT_CAP: usize = 4096;
+
+/// What the log says of `blatant`'s gross ticks in `over`.
+fn blatant_detail(over: &super::prediction::Over, dimension: &str, using: &str) -> String {
+    let ticks = if over.gross == 1 { "tick" } else { "ticks" };
+    let worst = over.gross_worst.map_or(String::new(), |p| {
+        format!("; {}, dim {dimension}, using {using}", p.describe())
+    });
+    let kind = if over.gross_air {
+        "air flight exceeded replay"
+    } else {
+        "ground speed exceeded replay"
+    };
+    format!("{kind} ({} {ticks}{worst})", over.gross)
+}
+
+/// What the log says of `prediction`'s ticks in `over`.
+fn prediction_detail(over: &super::prediction::Over, dimension: &str, using: &str) -> String {
+    let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
+    let worst = over.at_worst.map_or(String::new(), |p| {
+        format!("; {}, dim {dimension}, using {using}", p.describe())
+    });
+    format!(
+        "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
+        over.worst, over.ticks
+    )
+}
 
 /// What `/anticheat` reads and sets, shared with the anticheats of the resident regions.
 #[derive(Default)]
@@ -627,6 +655,9 @@ impl Hub {
                 ac.test_now_ms,
             )
         });
+        if self.anticheat.is_some() && !config.runs(Check::Ground) {
+            self.clear_lifts();
+        }
         self.anticheat = config.enabled.then(|| Box::new(Anticheat::new(config)));
         if let (Some(ac), Some(clock)) = (self.anticheat.as_mut(), clock) {
             ac.clock_ms = clock.0;
@@ -669,8 +700,14 @@ impl Hub {
         if runs_timer {
             ac.tick_rate = tick_rate;
         }
+        let ground = ac.config.runs(Check::Ground);
         let timer_cfg = &ac.config.timer;
         self.guests.update_all(|g| {
+            if let Some(lift) = &mut g.lift
+                && (!ground || !lift.advance())
+            {
+                g.lift = None;
+            }
             let lat = g.latency.load(Ordering::Relaxed).max(0);
             let diff = (lat - g.last_latency_ms).unsigned_abs();
             g.last_latency_ms = lat;
@@ -1686,6 +1723,10 @@ impl Hub {
         {
             return None;
         }
+        // The lift supports only this landing. Don't save it as stationary ground.
+        if self.on_lift(i, to, ctx) {
+            return None;
+        }
         if self.ghost_grace(i, to) {
             if allows_restrict
                 && self.guests[i]
@@ -1876,16 +1917,7 @@ impl Hub {
             return events;
         };
         if over.gross > 0 && runs_blatant {
-            let gticks = if over.gross == 1 { "tick" } else { "ticks" };
-            let gworst = over.gross_worst.map_or(String::new(), |p| {
-                format!("; {}, dim {dimension}, using {using}", p.describe())
-            });
-            let kind = if over.gross_air {
-                "air flight exceeded replay"
-            } else {
-                "ground speed exceeded replay"
-            };
-            let gdetail = format!("{kind} ({} {gticks}{gworst})", over.gross);
+            let gdetail = blatant_detail(over, dimension, using);
             let exp_speed = if eff_blatant_speed.is_finite() {
                 eff_blatant_speed
             } else {
@@ -1907,14 +1939,7 @@ impl Hub {
             self.blatant_shadow(i, over.gross, over.gross_weight);
         }
         if over.ticks > 0 && runs_prediction {
-            let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
-            let worst = over.at_worst.map_or(String::new(), |p| {
-                format!("; {}, dim {dimension}, using {using}", p.describe())
-            });
-            let detail = format!(
-                "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
-                over.worst, over.ticks
-            );
+            let detail = prediction_detail(over, dimension, using);
             let exp = if eff_tolerance.is_finite() {
                 eff_tolerance
             } else {
@@ -1935,6 +1960,93 @@ impl Hub {
             );
         }
         events
+    }
+
+    /// A glide's turn that landed off ([`Judged::Glide`]): a log line and a flag in the
+    /// recorder's window (`glide_prediction`, `glide_blatant`), whatever the checks' modes, each
+    /// check at most once in [`GLIDE_LOG_GAP`]: its next line tells of the turns held back. No
+    /// violation level, case, alert, shadow score, restriction, setback or kick.
+    ///
+    /// [`Judged::Glide`]: super::prediction::excuse::Judged::Glide
+    pub fn anticheat_glide(
+        &mut self,
+        conn: u32,
+        over: &super::prediction::Over,
+        dimension: &str,
+        using: &str,
+    ) {
+        let tick = self.ticks;
+        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
+            return;
+        };
+        let Some(ac) = self.anticheat.as_deref_mut() else {
+            return;
+        };
+        if !self.guests[i].left_reason.is_empty() {
+            return;
+        }
+        let now = ac.now_ms(tick);
+        let failed = [
+            (
+                Check::Blatant,
+                "glide_blatant",
+                over.gross,
+                over.gross as f32,
+                over.gross_worst.map_or(0.0, |p| p.offset),
+            ),
+            (
+                Check::Prediction,
+                "glide_prediction",
+                over.ticks,
+                over.weight,
+                over.worst,
+            ),
+        ];
+        for (n, (check, flag, ticks, weight, worst)) in failed.into_iter().enumerate() {
+            let grace = &self.guests[i].anticheat.grace;
+            if ticks == 0 || !ac.config.runs(check) || grace.active_for(check, now).is_some() {
+                continue;
+            }
+            let mut log = self.guests[i].anticheat.glides[n];
+            if log
+                .at
+                .is_some_and(|at| tick.saturating_sub(at) < GLIDE_LOG_GAP)
+            {
+                log.held = log.held.saturating_add(1);
+                log.worst = log.worst.max(worst);
+                self.guests.update(i, |g| g.anticheat.glides[n] = log);
+                continue;
+            }
+            let held = if log.held > 0 {
+                format!(
+                    " {} more turns not logged, up to {:.3} blocks off;",
+                    log.held, log.worst
+                )
+            } else {
+                String::new()
+            };
+            let detail = if check == Check::Blatant {
+                blatant_detail(over, dimension, using)
+            } else {
+                prediction_detail(over, dimension, using)
+            };
+            let guest = &self.guests[i];
+            ac.write_log(&format!(
+                "{} gliding, would fail {}: {detail};{held} log only {}",
+                guest.name,
+                check.name(),
+                client_context(guest)
+            ));
+            if let Some(recorder) = ac.recorder.as_deref_mut() {
+                recorder.flag(conn, flag, weight, 0.0, false, false, tick, false);
+            }
+            self.guests.update(i, |g| {
+                g.anticheat.glides[n] = GlideLog {
+                    at: Some(tick),
+                    ..GlideLog::default()
+                };
+            });
+        }
     }
 
     /// Blatant's shadow score ([`horizon_anticheat::shadow`]).
@@ -2301,10 +2413,11 @@ impl Hub {
                 self.guests.update(i, |g| {
                     let stationary = g.moves.is_empty()
                         && g.position == back
-                        && boundary.is_some_and(|id| g.movement_boundary == Some((id, back)));
+                        && boundary.is_some_and(|id| g.movement.boundary == Some((id, back)));
                     let boundary =
-                        boundary.filter(|_| g.moves_origin.teleport == g.teleport_counter);
-                    let at_start = boundary.is_some_and(|id| g.moves_origin.boundary == Some(id))
+                        boundary.filter(|_| g.movement.origin.teleport == g.teleport_counter);
+                    let at_start = boundary
+                        .is_some_and(|id| g.movement.origin.boundary == Some(id))
                         && g.moves.first().is_some_and(|m| m.from == back);
                     let keep = boundary
                         .and_then(|id| g.moves.iter().rposition(|m| m.boundary == Some(id)))
@@ -2321,14 +2434,14 @@ impl Hub {
                         g.set_known_movement(moved, false);
                     } else {
                         g.on_ground = at_start && g.moves_from_ground || stationary && g.on_ground;
-                        g.horizontal_collision = at_start && g.moves_origin.horizontal_collision
+                        g.horizontal_collision = at_start && g.movement.origin.horizontal_collision
                             || stationary && g.horizontal_collision;
-                        g.vertical_collision = at_start && g.moves_origin.vertical_collision
+                        g.vertical_collision = at_start && g.movement.origin.vertical_collision
                             || stationary && g.vertical_collision;
                         g.vertical_collision_below = at_start
-                            && g.moves_origin.vertical_collision_below
+                            && g.movement.origin.vertical_collision_below
                             || stationary && g.vertical_collision_below;
-                        g.rests_on_ground = at_start && g.moves_origin.rests_on_ground
+                        g.rests_on_ground = at_start && g.movement.origin.rests_on_ground
                             || stationary && g.rests_on_ground;
                         g.set_known_movement([0.0; 3], false);
                     }

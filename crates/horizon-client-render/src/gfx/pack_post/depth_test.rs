@@ -423,18 +423,51 @@ fn check(sampler: &str, stage: Stage, scene: Scene, expected: [u8; 4]) {
     if hand {
         frame.hand = &quad;
     }
-    let actual = gpu.render(
-        &mut post,
-        &color,
-        &depth,
-        &frame,
-        &mut |rp, list, _, _, _| {
-            if list == TerrainList::Solid || (water && list == TerrainList::Translucent) {
-                rp.set_vertex_buffer(0, vertices.slice(..));
-                rp.draw(0..6, 0..1);
-            }
-        },
-    );
+    let draw: &mut TerrainDraw<'_> = &mut |rp, list, _, _, _| {
+        if list == TerrainList::Solid || (water && list == TerrainList::Translucent) {
+            rp.set_vertex_buffer(0, vertices.slice(..));
+            rp.draw(0..6, 0..1);
+        }
+    };
+    let copies = wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES;
+    let read_depth = || {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let buf = super::weather_depth_tests::readback(&gpu.device, &mut encoder, depth.texture());
+        gpu.queue.submit([encoder.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let bytes = buf.slice(..).get_mapped_range().unwrap();
+        f32::from_le_bytes(bytes[..4].try_into().unwrap())
+    };
+    let skipped = (hand
+        && stage == Stage::Fragment
+        && gpu
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(copies))
+    .then(|| {
+        let pixels = gpu.render_with_mods(
+            &mut post,
+            (&color, &depth),
+            &frame,
+            draw,
+            ModFrame {
+                skip_depth_export: true,
+                ..Default::default()
+            },
+        );
+        assert!((read_depth() - 0.3).abs() < 1e-6, "seeded world depth");
+        pixels
+    });
+    let actual = gpu.render(&mut post, &color, &depth, &frame, draw);
+    if let Some(skipped) = skipped {
+        // A reader joining after a skipped export sees the hand (GL depth .2).
+        assert!((read_depth() - 0.8).abs() < 1e-6, "exported hand depth");
+        assert_eq!(skipped, actual);
+    }
     all_pixels(&actual, expected, &format!("{sampler} {stage:?} {scene:?}"));
 }
 
@@ -779,89 +812,9 @@ fn attached_compute_preserves_distinct_hand_snapshots() {
 // Frame literal adapted from MIT Horizon f700231 pack_uniforms.rs test API setup.
 pub(super) fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
     Frame {
-        eye: glam::DVec3::ZERO,
-        eye_rotation: [0.0; 2],
-        first_person: true,
-        shadow_scene_revision: (0, 0),
-        shadow_cache: false,
-        water_plane: None,
-        weather: &[],
-        weather_time: crate::weather::Time::new(0, 0.0),
-        camera: glam::DVec3::new(0.5, 100.0, 0.5),
-        yaw: 0.0,
         pitch: 0.0,
         fov_degrees: 90.0,
-        bob: glam::Mat4::IDENTITY,
-        spin: glam::Mat4::IDENTITY,
-        sky: crate::environment::Sky::default(),
-        celestial_visibility: Default::default(),
-        distance: 12.0,
-        detail_distance: 12.0,
-        world_warp: None,
-        depth_far: 1000.0,
-        underwater: false,
-        cave_culling: false,
-        title: true,
-        gui_only: false,
-        sky_blocked: false,
-        skybox: false,
-        end_sky: false,
-        end_sky_sprite: None,
-        boss_world_fog: false,
-        environment_fog: None,
-        water_fog: [0.0; 3],
-        fog: None,
-        dark_disc: false,
-        outline: Vec::new(),
-        outline_after_terrain: false,
-        outline_high_contrast: false,
-        look: Default::default(),
-        debug_lines: &[],
-        debug_lines_on_top: &[],
-        debug_crosshair: &[],
-        hud,
-        glint_alpha: 0.75,
-        glint_ticks: 0.0,
-        nether_lighting: false,
-        entities: &[],
-        static_block_entities: &[],
-        visible_static_block_entity_sections: &[],
-        static_block_entity_stats: crate::block_entity_render::StaticCacheFrameStats::default(),
-        still_skulls: None,
-        entity_motion: &[],
-        entity_motion_posed: &[],
-        colored_lights: &[],
-        emissive_layers: &[],
-        shadow_only: &[],
-        entity_spans: &[],
-        skin: None,
-        glowing: &[],
-        dynamic_lights: &[],
-        clouds: None,
-        lightning: Default::default(),
-        additive: &[],
-        see_through: &[],
-        world_primitives: Default::default(),
-        celestial: &[],
-        stars: None,
-        hand: &[],
-        hand_items: &[],
-        hand_fov_degrees: 70.0,
-        screen: &[],
-        pack: Default::default(),
-        border: None,
-        game_time: 0.0,
-        shader_game_time: 0.0,
-        end_portal_sprites: [[0.0; 4]; 2],
-        crumbling_sprite: [0.0; 4],
-        ticks: 0,
-        darkness: (0.0, 0.0),
-        night_vision: 0.0,
-        block_flicker: 0.0,
-        boss_darken: 0.0,
-        menu_blur: None,
-        chunk_fade: 0.0,
-        post_effects: crate::post_chain::Request::none(),
+        ..crate::gfx::pack_uniforms::initial_history_tests::frame(hud)
     }
 }
 

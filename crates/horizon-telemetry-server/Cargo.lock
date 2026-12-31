@@ -665,6 +665,7 @@ dependencies = [
  "prost",
  "prost-build",
  "protox",
+ "serde",
 ]
 
 [[package]]
@@ -704,6 +705,7 @@ dependencies = [
  "sha1",
  "sha2",
  "socket2 0.5.10",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

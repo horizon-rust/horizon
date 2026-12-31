@@ -25,7 +25,7 @@ use super::{
     mod_generators::VanillaStages,
     placement::{FeaturePlacer, LayerBlock, PlacementContext, PlacementQueryError},
     terrain::PreLightChunkStage,
-    write_zone::GenerationWriteZone,
+    write_zone::{GenerationWriteZone, UpgradeWriteHeight},
 };
 use super::{
     generator_blocks::BlockBehavior,
@@ -40,6 +40,7 @@ use crate::{
     dynamic_support::DynamicSupportWorld,
     fluid::{FluidKind, FluidState},
     heightmap::{HeightmapState, HeightmapType},
+    level::ticks::{CapturedTick, CapturedTickKind},
     registry::{BlockStateId, StateSet},
 };
 use horizon_core::random::{WorldgenRandom, XoroshiroRandom};
@@ -67,7 +68,7 @@ pub(super) struct Decoration {
     /// Placed features of each biome's generation settings, by BiomeId: a
     /// bit per FeatureIdentity.
     biome_features: Vec<Vec<u64>>,
-    bindings: FeatureBlockBindings<'static>,
+    bindings: FeatureBlockBindings,
     weather: Option<BiomeWeatherBindings>,
     blocks: FeatureBlocks,
     catalog: FeatureCatalog,
@@ -444,19 +445,18 @@ impl Decoration {
         if region.iter().any(|c| {
             c.terrain.min_y() != min_y
                 || c.terrain.height() != height
-                || !std::ptr::eq(c.terrain.registry(), registry)
+                || !c.terrain.registry().same_installation(registry)
         }) {
             return Err(resource(RegionError::InvalidChunks.to_string()));
         }
-        if !std::ptr::eq(registry, self.bindings.registry()) {
+        if !registry.same_installation(self.bindings.registry()) {
             return Err(resource(RegionError::InvalidBindings.to_string()));
         }
-        let mut biomes = Vec::with_capacity(9);
-        for chunk in region.iter() {
-            biomes.push(chunk.biomes().clone());
-        }
-        let biomes =
-            BiomeRegion::new(biomes, obfuscate_seed(seed)).map_err(|e| resource(e.to_string()))?;
+        let biomes = BiomeRegion::from_snapshots(
+            region.each_ref().map(ProtoChunk::biome_snapshot),
+            obfuscate_seed(seed),
+        )
+        .map_err(|e| resource(e.to_string()))?;
         // The blocks' facts: `BlockState.isSolidRender` and the rest, the
         // structure pieces ask them of the blocks around them.
         let tree_blocks = self
@@ -496,6 +496,14 @@ impl Decoration {
             })
             .map_err(|e| resource(e.to_string()))?;
         let structures_only = worker.structures_only;
+        // `WorldGenRegion.ensureCanWrite` around an upgrading chunk.
+        let upgrade_height = terrain
+            .chunk(center.x, center.z)
+            .map_err(|e| resource(e.to_string()))?;
+        let upgrade_height = upgrade_height.is_upgrading().then(|| {
+            let (min_y, height) = upgrade_height.height_for_generation();
+            UpgradeWriteHeight::new(min_y, height)
+        });
         let references = region[4].structure_starts.clone();
         let mut block_entities = Vec::new();
         for chunk in region.iter_mut() {
@@ -533,13 +541,15 @@ impl Decoration {
             floor_bounds: [None; 9],
             shape_capture: std::cell::RefCell::new(Vec::new()),
             full,
+            upgrade_height,
         };
         let mut stats = DecorateStats::default();
         let blocks = self.blocks;
         // ChunkGenerator.getWritableArea: the chunk's minimum Y + 1 to its maximum Y.
+        let (low, tall) = upgrade_height.map_or((min_y, height), |_| (-64, 64));
         let chunk_box = BoundingBox::new(
-            [center.x * 16, min_y + 1, center.z * 16],
-            [center.x * 16 + 15, min_y + height - 1, center.z * 16 + 15],
+            [center.x * 16, low + 1, center.z * 16],
+            [center.x * 16 + 15, low + tall - 1, center.z * 16 + 15],
         );
         let mut structure_errors = 0;
         let result = self.plan.decorate_salted(
@@ -793,7 +803,7 @@ struct World<'a> {
     starts: Vec<Arc<super::structure::start::StructureStart>>,
     biome_names: &'a [Arc<str>],
     blocks: Option<&'a BlockBehavior>,
-    region: TerrainRegion<'static, GenBlockStates>,
+    region: TerrainRegion<GenBlockStates>,
     biomes: BiomeRegion<BiomeId>,
     zone: GenerationWriteZone,
     /// The current placement pass's mask from `DecorationClip`.
@@ -816,7 +826,9 @@ struct World<'a> {
     /// Heightmaps change only through this world's writes, which raise it.
     floor_bounds: [Option<i32>; 9],
     /// Reusable capture storage for shape updates in this decoration region.
-    shape_capture: std::cell::RefCell<Vec<crate::level::ticks::CapturedTick>>,
+    shape_capture: std::cell::RefCell<Vec<CapturedTick>>,
+    /// The only heights written while the center chunk is upgrading.
+    upgrade_height: Option<UpgradeWriteHeight>,
 }
 /// Read-only `LevelAccess` view of the decoration region for
 /// `BlockState.updateShape` (writes go through `World::set_block`).
@@ -908,7 +920,7 @@ impl World<'_> {
         direction: Direction,
         neighbor_pos: [i32; 3],
         neighbor: BlockStateId,
-    ) -> (BlockStateId, Vec<crate::level::ticks::CapturedTick>) {
+    ) -> (BlockStateId, Vec<CapturedTick>) {
         let mut level = ShapeLevel {
             world: self,
             random: horizon_core::random::LegacyRandom::new(0),
@@ -954,20 +966,20 @@ impl World<'_> {
     fn schedule_captured(
         &mut self,
         behaviours: &crate::level::Behaviours,
-        mut ticks: Vec<crate::level::ticks::CapturedTick>,
+        mut ticks: Vec<CapturedTick>,
     ) -> Result<(), PlacementQueryError> {
         let result = (|| {
             for t in &ticks {
                 let at = [t.pos.x, t.pos.y, t.pos.z];
-                if t.fluid {
-                    if let Some(fluid) = crate::fluid::FluidKind::from_tick_id(t.kind) {
+                match t.kind {
+                    CapturedTickKind::Block(block) => {
+                        let state = behaviours.table.default_state(block);
+                        self.schedule_block_tick(at, state, t.delay)?;
+                    }
+                    CapturedTickKind::Fluid(fluid) => {
+                        // TerrainRegion uses tick_type_id, shared by source and flowing levels.
                         self.schedule_fluid_tick(at, fluid, t.delay)?;
                     }
-                } else {
-                    let state = behaviours
-                        .table
-                        .default_state(crate::level::BlockId(t.kind as u16));
-                    self.schedule_block_tick(at, state, t.delay)?;
                 }
             }
             Ok(())
@@ -1040,12 +1052,18 @@ impl World<'_> {
     fn is_full_chunk(&self, [x, _, z]: [i32; 3]) -> bool {
         self.full.iter().any(|p| p.x == x >> 4 && p.z == z >> 4)
     }
+    /// Whether an upgrading center chunk lets height `y` be written.
+    fn upgrade_allows(&self, y: i32) -> bool {
+        self.upgrade_height.is_none_or(|height| height.contains(y))
+    }
     #[inline]
     fn keeps(&self, [x, _, z]: [i32; 3]) -> bool {
         keeps_write(self.blocked, self.center, x >> 4, z >> 4)
     }
     fn can_write(&self, [x, y, z]: [i32; 3]) -> bool {
-        self.zone.contains_block(BlockPos::new(x, y, z)) && self.keeps([x, y, z])
+        self.zone.contains_block(BlockPos::new(x, y, z))
+            && self.keeps([x, y, z])
+            && self.upgrade_allows(y)
     }
 }
 impl journal::Sink for World<'_> {
@@ -1558,7 +1576,8 @@ impl PlacementContext for World<'_> {
         position: [i32; 3],
         nbt: horizon_core::nbt::Compound,
     ) -> Result<(), PlacementQueryError> {
-        if !self.keeps(position) {
+        // A refused block write keeps the old chunk's block entity too.
+        if !self.keeps(position) || !self.upgrade_allows(position[1]) {
             return Ok(());
         }
         self.block_entities.retain(|(p, _)| *p != position);
@@ -1723,6 +1742,10 @@ impl PlacementContext for World<'_> {
         rows: &[[u32; 32]],
         choose: &mut dyn FnMut(BlockStateId) -> Option<BlockStateId>,
     ) -> Result<Option<bool>, PlacementQueryError> {
+        // These rows are not asked per block: none while heights are limited.
+        if self.upgrade_height.is_some() {
+            return Ok(None);
+        }
         // One ore vein can cross several chunks. Check each destination separately.
         let (zone, center, blocked) = (self.zone, self.center, self.blocked);
         (self.region)

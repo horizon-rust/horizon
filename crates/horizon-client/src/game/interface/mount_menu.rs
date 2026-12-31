@@ -50,6 +50,17 @@ pub(super) fn mount_columns(m: &Mob) -> usize {
         0
     }
 }
+
+/// A llama's menu can cover fewer slots than its saved chest.
+fn store_cargo(saved: &mut Vec<Option<ItemStack>>, items: Vec<Option<ItemStack>>) {
+    if saved.len() < CHEST_SIZE {
+        saved.resize(CHEST_SIZE, None);
+    }
+    for (slot, item) in saved.iter_mut().zip(items) {
+        *slot = item;
+    }
+}
+
 /// Whether the mount has a horse inventory (`AbstractHorse`, `AbstractNautilus`).
 pub(super) fn has_mount_menu(species: Species) -> bool {
     equine::is_equine(species) || llama::is_llama(species) || nautilus::is_nautilus(species)
@@ -310,7 +321,7 @@ impl Game<'_> {
         };
         let (saddle, armor) = (open.saddle.clone(), open.armor.clone());
         let body = open.show_armor.then_some(armor);
-        let items = open.items.clone();
+        let items = open.items[..open.columns * 3].to_vec();
         self.mount_store(index, saddle, body, items);
     }
     /// The slots of mount `index` as its menu shows them: the saddle, the
@@ -387,10 +398,7 @@ impl Game<'_> {
         if let Some(body) = body {
             set(m, horizon_items::equipment::BODY, body);
         }
-        let mut items = items;
-        let keep = m.extra.items.len().max(CHEST_SIZE);
-        items.resize(keep, None);
-        m.extra.items = items;
+        store_cargo(&mut m.extra.items, items);
         let (x, z) = (at[0].floor() as i32 >> 4, at[2].floor() as i32 >> 4);
         self.world.mark_dirty((x, z));
         // `LivingEntity.onEquipItem`: `playSeededSound` at the mount's feet on
@@ -514,8 +522,9 @@ impl Game<'_> {
         if !m.silent
             && let Some(sound) = sound
         {
+            let (seed, source) = (m.random.next_long(), m.sound_source().index());
             self.audio
-                .play_seeded(&sound, Some(feet), 1.0, 1.0, m.random.next_long(), None);
+                .play_seeded(&sound, Some(feet), 1.0, 1.0, seed, Some(source));
         }
         self.consume_held_for_transfer();
         self.mob_equip_event(id, feet, true);
@@ -540,13 +549,7 @@ impl Game<'_> {
         if !self.mount_active() || self.remote.is_some() {
             return false;
         }
-        let Some(r) = self.renderer.as_ref() else {
-            return true;
-        };
-        let batch = HudBatch::new(
-            [r.config.width, r.config.height],
-            self.settings.gui_scale_inputs(),
-        );
+        let batch = HudBatch::new(self.slot_viewport(), self.settings.gui_scale_inputs());
         let Some(slot) = self.slot_at(&batch, self.cursor.input().0, self.cursor.input().1) else {
             return true;
         };
@@ -795,6 +798,24 @@ mod tests {
     use horizon_client::items::{ItemInfo, Items};
     use horizon_core::nbt::Tag;
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn hidden_cargo_survives_writes_to_a_smaller_llama_menu() {
+        let mut saved = vec![None; CHEST_SIZE];
+        saved[0] = Some(ItemStack::new("minecraft:stone", 1));
+        saved[3] = Some(ItemStack::new("minecraft:diamond", 7));
+        let apples = ItemStack::new("minecraft:apple", 2);
+        store_cargo(&mut saved, vec![None, Some(apples.clone()), None]);
+        assert_eq!(
+            &saved[..4],
+            &[
+                None,
+                Some(apples),
+                None,
+                Some(ItemStack::new("minecraft:diamond", 7))
+            ]
+        );
+    }
 
     fn test_items() -> Items {
         let mut items = Items::for_tests(Default::default());
