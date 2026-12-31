@@ -889,7 +889,7 @@ fn native_after_from(
                         // Only the replacement files. The build reads unchanged dependencies
                         // from the instance and these ones from the transaction.
                         let id = Package::read(&path).map_err(Stopped)?.manifest.id;
-                        if ours.is_some_and(|entry| in_native_folder(entry)) {
+                        if ours.is_some_and(in_native_folder) {
                             gone.push(id.clone());
                         }
                         let folder = out.join(horizon_platform::mod_package::mod_list::DIR);
