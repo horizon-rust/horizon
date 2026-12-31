@@ -249,11 +249,6 @@ impl Game<'_> {
         if greedy_meshing != prev_greedy {
             horizon_client_render::mesher::set_greedy_meshing(greedy_meshing);
         }
-        if !self.options.split_guest {
-            horizon_client_render::mesher::set_distant_merging(
-                self.streaming.distant_detail.from > 0 || self.streaming.distant_light.from > 0,
-            );
-        }
         if reload {
             self.all_sections_changed();
         }

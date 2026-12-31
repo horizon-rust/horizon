@@ -106,6 +106,13 @@ impl Renderer {
         self.follow_packed_layout(looks);
     }
 
+    /// Whether this renderer's game merges the faces of distant sections, so that a change in
+    /// whether merged faces can be read drops its sections. Per renderer: splitscreen
+    /// players keep their own distances.
+    pub fn set_distant_merging(&mut self, on: bool) {
+        self.distant_merging = on;
+    }
+
     pub(super) fn follow_packed_layout(&mut self, looks: terrain_layout::Looks) {
         if self.world_held {
             return;
@@ -149,7 +156,7 @@ impl Renderer {
         }
         // Widening the set of supported formats needs no remesh. On the reverse
         // transition only inspect groups whose old records can no longer be read.
-        if (greedy_changed && crate::mesher::merges_faces())
+        if (greedy_changed && (crate::mesher::greedy_meshing() || self.distant_merging))
             || (entering_pack && !self.sections.is_empty())
             || (old.packed()
                 && !next.packed()

@@ -1655,6 +1655,9 @@ pub struct Renderer {
     /// Every section and far tile was dropped to change the layout since the game
     /// last asked (`take_dropped_sections`).
     sections_dropped: bool,
+    /// Simplify Chunks Past or Simplify Lighting Past is on in the game whose sections these
+    /// are (`set_distant_merging`): some of them merge their faces.
+    distant_merging: bool,
     sorted_indices: arena::Arena,
     /// Buffers of released arena pages, freed a few frames later on a thread of their own.
     graveyard: arena::Graveyard<wgpu::Buffer>,
@@ -2652,6 +2655,7 @@ impl Renderer {
             translucent_arena,
             translucent_batching,
             sections_dropped: false,
+            distant_merging: false,
             sorted_indices,
             graveyard: Default::default(),
             translucent_sorter: translucency::Sorter::default(),

@@ -674,6 +674,10 @@ mod chunk_toast_tests;
 mod narrator_tests;
 
 #[cfg(test)]
+#[path = "players/distant_merge_tests.rs"]
+mod distant_merge_tests;
+
+#[cfg(test)]
 #[path = "players/mesher_tests.rs"]
 mod mesher_tests;
 

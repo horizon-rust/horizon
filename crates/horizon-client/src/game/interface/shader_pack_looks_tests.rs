@@ -76,7 +76,7 @@ fn mesh(game: &super::Game<'_>, sy: i32) -> SectionMesh {
 }
 
 /// A frame drawn, after the game's own work before it (the pack's inputs).
-fn frame(game: &mut super::Game<'_>) {
+pub(in crate::game) fn frame(game: &mut super::Game<'_>) {
     game.render_and_flip(Duration::from_secs_f64(1.0 / 60.0))
         .unwrap();
 }
@@ -112,7 +112,9 @@ fn held_as_handed(game: &mut super::Game<'_>, key: (i32, i32, i32), case: &str) 
 
 /// The offscreen game with a section of stone, water, glass, a torch and a lantern, whose
 /// uploads the renderer keeps copies of: the event loop holding the window, and the section.
-fn scene(game: &mut super::Game<'_>) -> (winit::event_loop::EventLoop<()>, (i32, i32, i32)) {
+pub(in crate::game) fn scene(
+    game: &mut super::Game<'_>,
+) -> (winit::event_loop::EventLoop<()>, (i32, i32, i32)) {
     let event_loop = frame_scene(game);
     for x in -1..=1 {
         for z in -1..=1 {
@@ -147,7 +149,7 @@ fn scene(game: &mut super::Game<'_>) -> (winit::event_loop::EventLoop<()>, (i32,
 }
 
 /// Section `key` meshed as the game asks now, uploaded, and a frame drawn.
-fn upload(game: &mut super::Game<'_>, key: (i32, i32, i32)) {
+pub(in crate::game) fn upload(game: &mut super::Game<'_>, key: (i32, i32, i32)) {
     let mesh = mesh(game, key.1);
     game.renderer.as_mut().unwrap().upload(key, &mesh);
     frame(game);
