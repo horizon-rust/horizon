@@ -6,7 +6,7 @@
 //! they go in one compute pass; without compute shaders each is a copy command.
 
 use super::Rect;
-use super::animate::{JobGroup, dispatch, group_of, job_offsets, pipeline, size_bucket};
+use super::animate::{GpuGroup, dispatch, group_of, job_offsets, pipeline, size_bucket};
 use smallvec::SmallVec;
 
 /// Bytes of `hud/copy_sprites.wgsl`'s `Job`.
@@ -25,7 +25,7 @@ struct Copy {
 struct Compute {
     pipeline: wgpu::ComputePipeline,
     jobs: wgpu::Buffer,
-    groups: Vec<JobGroup>,
+    groups: Vec<GpuGroup>,
 }
 
 pub(crate) struct SpriteCopies {
@@ -161,7 +161,7 @@ impl Compute {
                         },
                     ],
                 });
-                JobGroup::new(offset, bind_group, count * JOB_BYTES)
+                GpuGroup::new(offset, bind_group, count * JOB_BYTES)
             })
             .collect();
         let memory = pollster::block_on(memory.pop());

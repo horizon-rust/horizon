@@ -73,7 +73,7 @@ struct GpuSprite {
 }
 
 /// Jobs of one size bucket, dispatched together: one job per z of the workgroup grid.
-pub(super) struct JobGroup {
+pub(super) struct GpuGroup {
     offset: u64,
     bind_group: wgpu::BindGroup,
     jobs: Vec<u8>,
@@ -81,7 +81,7 @@ pub(super) struct JobGroup {
     max_h: u32,
 }
 
-impl JobGroup {
+impl GpuGroup {
     pub(super) fn new(offset: u64, bind_group: wgpu::BindGroup, bytes: usize) -> Self {
         Self {
             offset,
@@ -109,7 +109,7 @@ pub(super) fn dispatch(
     pipeline: &wgpu::ComputePipeline,
     jobs: &wgpu::Buffer,
     job_bytes: usize,
-    groups: &mut [JobGroup],
+    groups: &mut [GpuGroup],
 ) {
     if groups.iter().all(|group| group.jobs.is_empty()) {
         return;
@@ -187,7 +187,7 @@ pub(crate) struct HudGpuAnimator {
     /// The frame buffers of the [`Frames::Pair`] sprites.
     pairs: Vec<wgpu::Buffer>,
     scratch: Vec<u8>,
-    groups: Vec<JobGroup>,
+    groups: Vec<GpuGroup>,
     jobs: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
 }
@@ -438,7 +438,7 @@ impl HudGpuAnimator {
                         },
                     ],
                 });
-                JobGroup::new(offset, bind_group, count * JOB_BYTES)
+                GpuGroup::new(offset, bind_group, count * JOB_BYTES)
             })
             .collect();
 
