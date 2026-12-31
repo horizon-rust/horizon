@@ -36,6 +36,12 @@ def main():
         'crates/horizon-client/src/game/network/remote/movement_input_tests.rs',
         'crates/horizon-client/src/game/network/remote/player_state.rs',
         'crates/horizon-client/src/game/blocks/piston_push.rs', 'crates/horizon-client/src/motion.rs',
+        'crates/horizon-client/src/motion/displacement.rs',
+        'crates/horizon-client/src/motion/inside_effects.rs',
+        'crates/horizon-client/src/motion/player.rs',
+        'crates/horizon-client/src/motion/stationary.rs',
+        'crates/horizon-client/src/motion/travel.rs',
+        'crates/horizon-client/src/motion/world_traits.rs',
         'crates/horizon-world/src/entity_move.rs', 'crates/horizon-world/src/piston_movement.rs',
         'mods/horizon/src/test/java/dev/horizonlab/parity/VanillaPlayerTickOracle.java',
         f'mods/horizon/src/test/java/dev/horizonlab/parity/{ORACLE}.java'))]
