@@ -31,7 +31,9 @@ fn in_child(test: &str) -> bool {
     false
 }
 
-/// The game with a content mod whose block `bench:<name>` is templated on each vanilla `name`.
+/// The game with a content mod whose block `bench:<name>` is templated on each vanilla `name`,
+/// as are `bench:own_<name>`, with a menu of its own, and `bench:entity_<name>`, with a block
+/// entity of its own and no menu.
 fn with_templates(templates: &[&str], test: impl FnOnce(&mut Game<'_>)) {
     let scratch = tempfile::tempdir().unwrap();
     let module = scratch.path().join("module");
@@ -57,6 +59,11 @@ fn with_templates(templates: &[&str], test: impl FnOnce(&mut Game<'_>)) {
             format!(r#"{{"template": "minecraft:{name}", "menu": "bench:own"}}"#),
         )
         .unwrap();
+        std::fs::write(
+            blocks.join(format!("entity_{name}.json")),
+            format!(r#"{{"template": "minecraft:{name}"}}"#),
+        )
+        .unwrap();
     }
     std::fs::write(menus.join("own.json"), r#"{"slots": 27}"#).unwrap();
     // `BaseRailBlock.isRail` asks the tag, which a mod's rail joins as in vanilla.
@@ -70,7 +77,16 @@ fn with_templates(templates: &[&str], test: impl FnOnce(&mut Game<'_>)) {
         std::fs::write(tags.join("rails.json"), rails.to_string()).unwrap();
     }
     let package = horizon_mod_package::Package::read(&module).unwrap();
-    let content = horizon_mod_package::Content::read(&module, &package.manifest).unwrap();
+    let mut content = horizon_mod_package::Content::read(&module, &package.manifest).unwrap();
+    content
+        .block_entity_types
+        .push(horizon_mod_package::content::BlockEntityType {
+            id: "bench:entity".into(),
+            blocks: templates
+                .iter()
+                .map(|name| format!("bench:entity_{name}"))
+                .collect(),
+        });
     let mods = [horizon_client::mod_content::ContentMod {
         id: "bench".into(),
         content,
@@ -236,6 +252,17 @@ fn a_content_block_opens_its_templates_menu() {
         assert_eq!(game.craft_table, None, "a replaced table closes");
 
         opens_its_own_menu(game, "loom");
+
+        // A block entity of its own and no menu: nothing opens, by hand or for a spectator.
+        for name in names.iter().filter(|name| **name != "beacon") {
+            place(game, &format!("bench:entity_{name}"));
+            assert!(!game.block_opens_menu_at(AT), "{name}");
+            click(game, None);
+            game.spectator_open_menu(AT);
+            assert!(game.station.is_none(), "{name}");
+            assert_eq!(game.craft_table, None, "{name}");
+            assert_eq!(game.container, None, "{name}");
+        }
     });
 }
 
