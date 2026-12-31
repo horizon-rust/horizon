@@ -279,7 +279,7 @@ fn a_login_waits_until_the_last_session_is_saved() {
         std::thread::spawn(move || done.send(shared.try_admit(MEMORY_ADDRESS, uuid, "P")));
         admitted
     };
-    let (soon, late) = (Duration::from_millis(100), Duration::from_secs(5));
+    let (soon, late) = (Duration::from_millis(250), Duration::from_secs(5));
     let abandoned = Arc::new(AtomicBool::new(false));
     let saving = lan.shared.hold_logout(1, None);
     let _hung = lan.shared.hold_logout(2, Some(abandoned.clone()));

@@ -1355,9 +1355,8 @@ impl Hub {
                 }
                 // An older participating guest with this profile does not
                 // survive the new login either (vanilla's duplicate-login
-                // takeover): `try_admit`'s kick is only queued while the
-                // profile holds its place, and the old connection's Left
-                // can be lost with it, so without this the two rows would
+                // takeover). `try_admit` lets a login in only once no hub holds
+                // the player, so this is the backstop: without it two rows would
                 // load and save the same player as ghosts of each other.
                 while let Some(i) = self
                     .guests
@@ -1755,6 +1754,8 @@ impl Hub {
             ac.set_alerts_for(g.uuid, true);
         }
         if !g.placed {
+            // An entry that outlives them would keep their next login waiting (`Shared::still_leaving`).
+            self.lan.shared.roster_remove(g.conn);
             return g;
         }
         // `PlayerList.remove`: the entities it tracked stop (`removePairing`).
