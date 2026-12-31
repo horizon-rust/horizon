@@ -7,8 +7,9 @@ use crate::{
     gamepad::{self, GlyphOf, GlyphStyle, PadSettings},
     lang,
     options_ui::Event,
+    options_ui::Opt,
     pad_glyph::{Glyph, Glyphs},
-    settings::{Opt, Settings},
+    settings::Settings,
     settings_shell::{
         self as shell, Binding, Capture, Group, Output, Reset, Row, Screen, Sheet, Shown, Value,
     },
@@ -935,6 +936,7 @@ mod tests {
     /// A bound action shows its button's art; an unbound one, none.
     #[test]
     fn a_bound_action_draws_its_buttons_art_and_an_unbound_one_none() {
+        crate::pad_glyph::install();
         // The Xbox South button's art, a 16 pixel square (`pad_glyph`'s own test).
         const ART: f32 = 16.0;
         let arts = |batch: &HudBatch, [x, y, w, h]: [f32; 4]| {
