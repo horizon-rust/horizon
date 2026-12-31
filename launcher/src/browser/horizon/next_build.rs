@@ -874,6 +874,8 @@ fn native_after_from(
         }
         let mut new = Vec::new();
         let mut others = Vec::new();
+        // Native mods whose replacement isn't native: their old files stay out of the build.
+        let mut gone = Vec::new();
         if let Some((_, planner)) = made {
             let paths = &planner.downloads.as_ref().expect("set by plan").paths;
             for step in &planner.steps {
@@ -887,6 +889,9 @@ fn native_after_from(
                         // Only the replacement files. The build reads unchanged dependencies
                         // from the instance and these ones from the transaction.
                         let id = Package::read(&path).map_err(Stopped)?.manifest.id;
+                        if ours.is_some_and(|entry| in_native_folder(entry)) {
+                            gone.push(id.clone());
+                        }
                         let folder = out.join(horizon_platform::mod_package::mod_list::DIR);
                         std::fs::create_dir_all(&folder)
                             .and_then(|_| std::fs::copy(&path, folder.join(format!("{id}.hmod"))))
@@ -899,7 +904,7 @@ fn native_after_from(
                 }
             }
         }
-        copy_native(home, &new, out).map_err(Stopped)?;
+        copy_native(home, &new, &gone, out).map_err(Stopped)?;
         let ids = others.iter().map(String::as_str).collect::<Vec<_>>();
         if !ids.is_empty() {
             crate::browser::java::set_all_enabled(out, &ids, true).map_err(Stopped)?;
@@ -908,8 +913,18 @@ fn native_after_from(
     })
 }
 
-/// Copies the native mods of `home` to `out`, with the files `new` (by mod id) in place of theirs.
-fn copy_native(home: &Path, new: &[(String, PathBuf)], out: &Path) -> Result<(), String> {
+fn in_native_folder(entry: &installed::Entry) -> bool {
+    Path::new(&entry.file).starts_with(crate::native_mods::INSTALLED)
+}
+
+/// Copies the native mods of `home` to `out`, with the files `new` (by mod id) in place of theirs
+/// and without those of `gone`.
+fn copy_native(
+    home: &Path,
+    new: &[(String, PathBuf)],
+    gone: &[String],
+    out: &Path,
+) -> Result<(), String> {
     let folder = out.join(crate::native_mods::INSTALLED);
     let copy = |from: &Path, name: &std::ffi::OsStr| {
         std::fs::copy(from, folder.join(name))
@@ -922,7 +937,7 @@ fn copy_native(home: &Path, new: &[(String, PathBuf)], out: &Path) -> Result<(),
     for path in paths {
         // One that can't be read is the build's to report.
         let id = index::native::Bundle::read(&path).map(|b| b.manifest.id);
-        if !id.is_ok_and(|id| new.iter().any(|(new, _)| *new == id)) {
+        if !id.is_ok_and(|id| gone.contains(&id) || new.iter().any(|(new, _)| *new == id)) {
             copy(&path, path.file_name().unwrap_or_default())?;
         }
     }
@@ -951,7 +966,12 @@ fn add_fitting<'a>(
         return Ok(false);
     };
     // A file changed by hand is the player's: never replaced by another version.
-    if planner.installed_satisfying(p, None).is_none() {
+    // A native mod that became WebAssembly is replaced although its old version is no longer
+    // listed, unless its file was edited.
+    let became_wasm = p.kind == index::Kind::Mod
+        && in_native_folder(entry)
+        && !super::changed_by_hand(planner.home, entry);
+    if !became_wasm && planner.installed_satisfying(p, None).is_none() {
         return Ok(false);
     }
     // Planned already, as another mod needs it.
