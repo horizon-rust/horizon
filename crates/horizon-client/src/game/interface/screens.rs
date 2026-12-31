@@ -212,8 +212,19 @@ const FRIENDS_ICON: usize = 0;
 /// The icons' action ids, in row order: friends, other players, report
 /// bugs, feedback.
 const ICON_IDS: [u8; 4] = [10, 15, 12, 13];
-/// `CommonLinks.SNAPSHOT_BUGS_FEEDBACK`, behind `PauseScreen.REPORT_BUGS`.
-const BUGS_LINK: &str = "https://aka.ms/snapshotbugs?ref=game";
+/// The official game registers its issue tracker for the built-in Horizon entry.
+/// A plain game keeps `CommonLinks.SNAPSHOT_BUGS_FEEDBACK`.
+fn bugs_link(links: &[&horizon_hooks::mod_links::Links]) -> String {
+    if cfg!(feature = "horizon-extras")
+        && let Some(tracker) = links
+            .iter()
+            .find(|entry| entry.id == "horizon")
+            .and_then(|entry| entry.issues)
+    {
+        return format!("{}/new", tracker.trim_end_matches('/'));
+    }
+    "https://aka.ms/snapshotbugs?ref=game".into()
+}
 /// `CommonLinks.RELEASE_FEEDBACK` / `SNAPSHOT_FEEDBACK`, by `WorldVersion.stable()`.
 fn feedback_link() -> &'static str {
     if horizon_core::version::STABLE {
@@ -635,7 +646,10 @@ impl Game<'_> {
                 self.set_screen(Screen::ServerLinks);
             }
             // ConfirmLinkScreen.confirmLink(this, CommonLinks...) on the pause screen.
-            12 => self.confirm_trusted_link(BUGS_LINK, Screen::Paused),
+            12 => self.confirm_trusted_link(
+                &bugs_link(horizon_hooks::mod_links::engine::all()),
+                Screen::Paused,
+            ),
             13 => self.confirm_trusted_link(feedback_link(), Screen::Paused),
             // PauseScreen: `new SocialInteractionsScreen(this)`. A stale
             // focus does not press it off a multiplayer server.
@@ -1265,6 +1279,31 @@ mod tests {
             assert!(quit.5);
             assert!(buttons.iter().any(|b| b.4 == 9 && b.5));
         }
+    }
+
+    #[test]
+    fn report_bugs_uses_the_product_tracker_only_when_available() {
+        use horizon_hooks::mod_links::Links;
+
+        let minecraft = Links {
+            id: "minecraft",
+            license: None,
+            homepage: None,
+            issues: Some("https://example.org/minecraft"),
+        };
+        let horizon = Links {
+            id: "horizon",
+            issues: Some("https://example.org/project/issues/"),
+            ..minecraft
+        };
+        let vanilla = "https://aka.ms/snapshotbugs?ref=game";
+        assert_eq!(super::bugs_link(&[&minecraft]), vanilla);
+        let expected = if cfg!(feature = "horizon-extras") {
+            "https://example.org/project/issues/new"
+        } else {
+            vanilla
+        };
+        assert_eq!(super::bugs_link(&[&minecraft, &horizon]), expected);
     }
 
     #[test]
