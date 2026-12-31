@@ -267,7 +267,10 @@ def main():
                lab.ROOT / 'crates/horizon-client/src/merchant.rs', lab.ROOT / 'crates/horizon-client/src/menu.rs',
                lab.ROOT / 'crates/horizon-client/src/menu/merchant.rs',
                lab.ROOT / 'crates/horizon-client/src/menu/slots.rs',
-               lab.ROOT / 'crates/horizon-client/src/menu/quick_move.rs']
+               lab.ROOT / 'crates/horizon-client/src/menu/quick_move.rs',
+               lab.ROOT / 'crates/horizon-client/src/menu/layout.rs',
+               lab.ROOT / 'crates/horizon-client/src/menu/stations.rs',
+               lab.ROOT / 'crates/horizon-client/src/menu/helpers.rs']
     tested = base.source_hashes([s for s in sources if s.exists()])
     inputs = build / 'inputs.txt'
     cases = corpus(wanted(resources))
