@@ -3644,3 +3644,7 @@ horizon_client::game::state_digest::tape_write_report  kind=fn  cfg=feature = "s
 horizon_client::game::state_digest::tick0_unserved  kind=fn  cfg=feature = "state-digest"  #32291
 horizon_client::game::state_digest::uuid_string  kind=fn  cfg=feature = "state-digest"  #32291
 horizon_client::game::state_digest::vec3  kind=fn  cfg=feature = "state-digest"  #32291
+# Distant face merging is tracked per renderer now, not in a process-wide switch.
+horizon_client_render::mesher::DISTANT_MERGING  #32531
+horizon_client_render::mesher::merges_faces  #32531
+horizon_client_render::mesher::set_distant_merging  #32531
