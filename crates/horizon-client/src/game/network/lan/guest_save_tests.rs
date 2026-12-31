@@ -398,12 +398,15 @@ mod waiting_owner_save_tests {
         let adv = player_json(dir.path(), "advancements", [0, 0, 0, 1]);
         let stats = player_json(dir.path(), "stats", [0, 0, 0, 1]);
         let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(946684800);
-        fs::File::options()
-            .write(true)
-            .open(&adv)
-            .unwrap()
-            .set_modified(stamp)
-            .unwrap();
+        let mark_old = |path: &std::path::Path| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(stamp)
+                .unwrap();
+        };
+        mark_old(&adv);
         game.lan
             .as_mut()
             .unwrap()
@@ -419,6 +422,15 @@ mod waiting_owner_save_tests {
             crate::game::stats::Stats::read(&stats).get("custom", "minecraft:jump"),
             7
         );
+
+        // The owner now saves to a file that a LAN guest can also write.
+        game.level.player_uuid = Some([0, 0, 0, 2]);
+        let shared = player_json(dir.path(), "advancements", [0, 0, 0, 2]);
+        game.save_game_metadata(false, false).unwrap();
+        mark_old(&shared);
+        game.save_game_metadata(false, false).unwrap();
+        game.world_writes.flush().unwrap();
+        assert_ne!(fs::metadata(&shared).unwrap().modified().unwrap(), stamp);
     }
 
     /// A world closed while its owner waits for the land around them (this fixture streams no
