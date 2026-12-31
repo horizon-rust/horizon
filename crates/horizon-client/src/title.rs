@@ -66,9 +66,9 @@ use input::{EDIT_NAME, FLAT_SHARE, SEARCH, WORLD_NAME, WORLD_SEED};
 use logo::{draw_logo, fade_vertices_since};
 pub(crate) use narration::narration_text;
 use navigation::account_status;
-pub use navigation::{
-    apply_fetched_account_properties, clear_account_status_for_test, set_account_status_for_test,
-};
+pub use navigation::apply_fetched_account_properties;
+#[cfg(any(test, feature = "test-account-status"))]
+pub use navigation::{clear_account_status_for_test, set_account_status_for_test};
 use worlds::{
     GRAY, edit_top, recover_buttons_top, recover_info, world_info, world_narration,
     world_request_text,
