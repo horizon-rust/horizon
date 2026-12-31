@@ -482,6 +482,13 @@ fn read_reporting(
     Ok(rows)
 }
 
+fn holders(rows: &[ModRow]) -> impl Iterator<Item = &installed::Entry> {
+    rows.iter()
+        .filter(|r| r.on)
+        .filter_map(|r| r.entry.as_ref())
+        .filter(|e| !e.pinned_deps.is_empty())
+}
+
 /// What a Java instance's rows depend on: its manifest and its jars. The
 /// Horizon fingerprint names the manifest but not a Java instance's jars,
 /// whose folder a hand install changes without any launcher action.
@@ -699,6 +706,11 @@ impl Launcher {
             let _ = this.update(cx, |this, cx| {
                 match list {
                     Ok(list) => {
+                        // A rename outside the launcher leaves mod-browser.json unchanged.
+                        let old = &this.instance_mods;
+                        if java_instance && old.read_once && holders(&old.list).ne(holders(&list)) {
+                            this.mods.request_update_check();
+                        }
                         this.instance_mods
                             .complete_read(&home, &read_fingerprint, list);
                         let ids = this

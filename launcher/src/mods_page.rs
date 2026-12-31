@@ -324,7 +324,7 @@ impl Mods {
         self.installed = entries;
     }
 
-    fn request_update_check(&mut self) {
+    pub(super) fn request_update_check(&mut self) {
         self.updates.clear();
         self.update_check += 1;
         self.update_pending = true;
@@ -627,6 +627,9 @@ impl Mods {
     }
 
     fn reset_browse_context(&mut self) {
+        if matches!(&self.message, Some(Ok(line)) if self.report.as_ref() != Some(line)) {
+            self.message = None;
+        }
         self.everything = false;
         self.browse.filters = Default::default();
         self.reset_search();

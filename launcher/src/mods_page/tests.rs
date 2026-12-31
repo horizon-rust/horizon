@@ -166,6 +166,8 @@ fn enabling_either_end_of_a_pin_warns_but_leaves_both_on(cx: &mut gpui::TestAppC
                 "Iris needs a different version of Sodium. 1 is installed."
             );
         }
+        this.mods.set_target(Some("other".into()), None, None);
+        assert!(this.mods.message.is_none());
     });
 }
 

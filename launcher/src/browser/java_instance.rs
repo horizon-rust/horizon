@@ -140,31 +140,35 @@ impl Target {
 /// anywhere in the tree counts for all of it: a dependency another mod needs at any version
 /// takes the pinned one.
 pub fn plan(source: &dyn Source, target: &Target, project: &Project) -> Result<Vec<Step>, String> {
-    plan_with(source, target, project, Pins::new())
+    plan_with(source, target, project, None)
 }
 
 /// Pins by project id: the version id, and the title of the mod that pins it.
 type Pins = HashMap<String, (String, String)>;
 
-/// [`plan`] with `pins` already known, such as those of the mods installed ([`held`]).
+/// [`plan`] taking an existing instance and its active pins into account.
 fn plan_with(
     source: &dyn Source,
     target: &Target,
     project: &Project,
-    mut pins: Pins,
+    instance: Option<(&Path, &Installed)>,
 ) -> Result<Vec<Step>, String> {
+    let mut pins = instance
+        .map(|(home, list)| held(home, list, &project.id))
+        .unwrap_or_default();
     // A round that meets a pin of a project an earlier branch chose freely starts again with
     // that pin known. A project is pinned once at most, so the rounds end.
     loop {
         let mut planner = Planner {
             source,
             target,
+            instance,
             pins: &pins,
             steps: Vec::new(),
             pinned: HashMap::new(),
             resolving: Vec::new(),
         };
-        match planner.add(project.clone(), None, 0) {
+        match planner.add(project.clone(), None, 0, false) {
             Ok(()) => return Ok(planner.steps),
             Err(Planning::Fail(why)) => return Err(why),
             Err(Planning::Pin(id, pin)) => {
@@ -178,11 +182,10 @@ fn plan_with(
 
 /// The pins of the mods enabled in `home`, but `except`'s (being installed again, its new
 /// version brings its own).
-fn held(home: &Path, except: &str) -> Result<Pins, String> {
-    let installed = Installed::load(home)?;
+fn held(home: &Path, installed: &Installed, except: &str) -> Pins {
     let mut pins = Pins::new();
     for e in &installed.entries {
-        if e.project == except || e.pinned_deps.is_empty() || !is_on(home, e) {
+        if e.project == except || e.pinned_deps.is_empty() || !active_jar(home, e) {
             continue;
         }
         for (id, version) in &e.pinned_deps {
@@ -190,7 +193,7 @@ fn held(home: &Path, except: &str) -> Result<Pins, String> {
                 .or_insert_with(|| (version.clone(), e.title.clone()));
         }
     }
-    Ok(pins)
+    pins
 }
 
 enum Planning {
@@ -209,6 +212,7 @@ impl From<String> for Planning {
 struct Planner<'a> {
     source: &'a dyn Source,
     target: &'a Target,
+    instance: Option<(&'a Path, &'a Installed)>,
     pins: &'a Pins,
     steps: Vec<Step>,
     /// The projects of `steps` a pin chose the version of, and who pins each.
@@ -246,6 +250,7 @@ impl Planner<'_> {
         project: Project,
         need: Option<Option<(String, String)>>,
         depth: usize,
+        keep_installed: bool,
     ) -> Result<(), Planning> {
         let dependency = need.is_some();
         let pin = need
@@ -311,11 +316,25 @@ impl Planner<'_> {
         let title = &project.title;
         let pinned = (version.pinned.iter()).map(|(id, v)| (id, Some((v.clone(), title.clone()))));
         let any = version.required.iter().map(|id| (id, None));
+        // An update keeps a disabled jar off. Record its new requirements, but
+        // only fetch missing dependencies, including further down that branch.
+        let keep = self.instance.filter(|(home, list)| {
+            keep_installed
+                || list
+                    .find(project.source, &project.id)
+                    .is_some_and(|e| !is_on(home, e))
+        });
         for (id, pin) in pinned.chain(any) {
+            if keep.is_some_and(|(home, list)| {
+                list.find(project.source, id)
+                    .is_some_and(|e| active_jar(home, e) || !is_on(home, e))
+            }) {
+                continue;
+            }
             let needed = source
                 .project(id)
                 .map_err(|e| format!("{title} needs {id}: {e}"))?;
-            self.add(needed, Some(pin), depth + 1)?;
+            self.add(needed, Some(pin), depth + 1, keep.is_some())?;
         }
         self.resolving.pop();
         if let Some(by) = by {
@@ -341,7 +360,8 @@ pub fn install(
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
-    let steps = plan_with(source, target, project, held(home, &project.id)?)?;
+    let installed = Installed::load(home)?;
+    let steps = plan_with(source, target, project, Some((home, &installed)))?;
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
     installed::put(source, steps, home, &folder, progress)
 }
@@ -380,6 +400,11 @@ pub fn is_on(home: &Path, entry: &Entry) -> bool {
     entry.kind != Kind::Mod || !off(home, entry).is_some_and(|o| o.is_file())
 }
 
+/// Only a jar the loader sees can hold a pin. It still loads if both names exist.
+fn active_jar(home: &Path, entry: &Entry) -> bool {
+    entry.kind == Kind::Mod && entry.path(home).is_some_and(|path| path.is_file())
+}
+
 /// Turns the mod `entry` on or off by renaming its file; it stays installed.
 /// A pin mismatch is a warning, not a reason to refuse the switch.
 pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, String> {
@@ -408,7 +433,7 @@ pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<Option<String>, St
             let Some(pin) = holder.pinned_deps.get(&dep.project) else {
                 continue;
             };
-            if pin != &dep.version && is_on(home, other) && !installed::file_missing(home, other) {
+            if pin != &dep.version && active_jar(home, other) {
                 return Ok(Some(trf(
                     "{mod} needs a different version of {dep}. {version} is installed.",
                     &[
@@ -499,7 +524,8 @@ fn check_update(
     let project = source.project(&entry.project)?;
     let versions = source.versions(&project)?;
     let mut candidates = versions.as_slice();
-    if let Some((pinned, by)) = held(home, &entry.project)?.remove(&entry.project) {
+    let installed = Installed::load(home)?;
+    if let Some((pinned, by)) = held(home, &installed, &entry.project).remove(&entry.project) {
         let Some(index) = versions.iter().position(|v| v.id == pinned) else {
             return Ok(UpdateCheck::default());
         };
