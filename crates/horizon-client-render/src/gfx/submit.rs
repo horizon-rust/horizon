@@ -6,6 +6,7 @@
 //! frame's encoder to [`Queue::submit_later`] and goes on; every use of the queue
 //! ([`Deref`]) first waits for that frame to be submitted, so writes, copies and
 //! submissions keep the order they had on one thread.
+use horizon_threads::message_wait::{SetOnDrop, Signal};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -77,6 +78,9 @@ pub struct Queue {
     /// A frame went to the submit thread and has not been waited for.
     pending: AtomicBool,
     landing: Mutex<Option<Landing>>,
+    /// The submit thread is done with the frame `pending` stands for: the window's thread answers
+    /// its present's messages until then.
+    landed: Arc<Signal>,
     /// Nanoseconds the window's thread waited for the submit thread since the last
     /// [`take_waited`](Self::take_waited): the GPU or the display holding a frame back, not work.
     waited: AtomicU64,
@@ -103,6 +107,7 @@ impl Queue {
             thread: None,
             pending: AtomicBool::new(false),
             landing: Mutex::new(None),
+            landed: Arc::default(),
             waited: AtomicU64::new(0),
             worked: Arc::default(),
             lost: Arc::new(AtomicBool::new(false)),
@@ -117,9 +122,12 @@ impl Queue {
         let lost_frame = Arc::clone(&this.lost);
         let lost_copies = Arc::clone(&this.copies_lost);
         let worked = Arc::clone(&this.worked);
+        let landed = Arc::clone(&this.landed);
         let spawned = std::thread::Builder::new()
             .name("Render submit".into())
             .spawn(move || {
+                // However it ends, nobody waits for it any more.
+                let _ended = SetOnDrop(&landed);
                 for Sent { job, first, device } in job_rx {
                     let started = Instant::now();
                     let device = device.as_ref();
@@ -162,6 +170,7 @@ impl Queue {
                     if done_tx.send(submission).is_err() {
                         break;
                     }
+                    landed.set();
                 }
             });
         match spawned {
@@ -208,12 +217,16 @@ impl Queue {
             first,
             device: device.cloned(),
         };
+        self.landed.reset();
         match jobs.send(sent) {
             Ok(()) => {
                 self.pending.store(true, Ordering::Release);
                 Ok(())
             }
-            Err(mpsc::SendError(sent)) => Err((Box::new(sent.job), sent.first)),
+            Err(mpsc::SendError(sent)) => {
+                self.landed.set();
+                Err((Box::new(sent.job), sent.first))
+            }
         }
     }
     /// Whether the submit thread gave a frame up since the last call (#13624): what it uploaded
@@ -232,12 +245,14 @@ impl Queue {
         if !self.pending.load(Ordering::Acquire) {
             return;
         }
+        let started = Instant::now();
+        // Before the lock: a message's answer may come back here.
+        self.landed.answer_until_set();
         let mut landing = self.lock();
         if !self.pending.load(Ordering::Acquire) {
             return;
         }
         if let Some(l) = landing.as_mut() {
-            let started = Instant::now();
             // A thread that died (a wgpu panic on it) panics here, as it would have in place.
             // Clear `pending` first, so the `Drop` that follows this panic does not wait
             // (and panic) a second time.
