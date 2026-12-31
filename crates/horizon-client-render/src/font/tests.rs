@@ -519,25 +519,33 @@ fn true_type_glyphs_are_rasterized_at_the_provider_size() {
     assert!(texels.iter().any(|t| t[0] == 255));
 }
 
+fn bricolage_true_type_fixture(name: &str) -> TrueType {
+    let bytes = horizon_theme::fonts::BRICOLAGE_REGULAR;
+    let def = serde_json::json!({"type":"ttf","file":"minecraft:font.ttf","size":9,"oversample":2});
+    let root = root(name, &[("assets/minecraft/font/font.ttf", bytes)]);
+    let ttf = load_true_type(&ResourceSource::directory(root.clone()), &def).expect("TTF loads");
+    let _ = std::fs::remove_dir_all(&root);
+    ttf
+}
+
+#[test]
+fn true_type_advances_match_pinned_vanilla() {
+    let ttf = bricolage_true_type_fixture("ttf-vanilla-advance");
+    // Minecraft 26.4.1 TrueTypeGlyphProvider, then the old rounded ab_glyph path:
+    // Bricolage Regular at size 9 and oversample 2.
+    let advances = [('f', 3.0, 3.5), ('g', 5.5, 5.0)];
+    for (c, vanilla, unhinted_expected) in advances {
+        let id = ttf.glyph_id(c).expect("Bricolage fixture glyph");
+        assert_eq!(ttf.advance(id), vanilla, "Vanilla {c:?} advance");
+        let unhinted = ttf.font.as_scaled(ttf.scale).h_advance(id).round() / ttf.oversample;
+        assert_eq!(unhinted, unhinted_expected, "old rounded {c:?} advance");
+    }
+}
+
 #[test]
 fn true_type_advances_match_hinted_free_type() {
     let bytes = horizon_theme::fonts::BRICOLAGE_REGULAR;
-    if bytes.is_empty() {
-        eprintln!("skipping hinted advance test: no hintable font");
-        return;
-    }
-    let def = serde_json::json!({"type":"ttf","file":"minecraft:font.ttf","size":9,"oversample":2});
-    let root = root(
-        "ttf-hinted-advance",
-        &[("assets/minecraft/font/font.ttf", bytes)],
-    );
-    let ttf = load_true_type(&ResourceSource::directory(root.clone()), &def).expect("TTF loads");
-    let _ = std::fs::remove_dir_all(&root);
-
-    let f = ttf.glyph_id('f').expect("Bricolage has f");
-    let g = ttf.glyph_id('g').expect("Bricolage has g");
-    assert_eq!(ttf.advance(f), 3.0, "Bricolage 'f' advance at size 9");
-    assert_eq!(ttf.advance(g), 5.5, "Bricolage 'g' advance at size 9");
+    let ttf = bricolage_true_type_fixture("ttf-freetype-advance");
 
     let Ok(library) = freetype::Library::init() else {
         eprintln!("skipping hinted advance test: FreeType library unavailable");
@@ -569,6 +577,10 @@ fn true_type_advances_match_hinted_free_type() {
     if compared < 2 {
         eprintln!("skipping hinted advance test: font has no hinting difference");
     }
+    assert!(
+        compared > 0,
+        "FreeType comparison must check a hinted advance"
+    );
 }
 
 /// A pack's `size` and `oversample` are unbounded: a glyph larger than the atlas can hold is
