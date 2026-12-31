@@ -131,6 +131,14 @@ pub fn read_metadata(root: &ResourceSource) -> UiMetadata {
     }
     UiMetadata(map)
 }
+/// The installed nine-slice metadata for `sprite` (width, height, border,
+/// stretch_inner), when its `.png.mcmeta` declares one.
+pub fn installed_nine_slice(sprite: &str) -> Option<(u32, u32, [u32; 4], bool)> {
+    match scaling_metadata(sprite) {
+        Some(Scaling::NineSlice(n)) => Some((n.width, n.height, n.border, n.stretch_inner)),
+        _ => None,
+    }
+}
 /// The sprite's scaling metadata, when its `.png.mcmeta` has any.
 fn scaling_metadata(sprite: &str) -> Option<Scaling> {
     SCALING
@@ -832,12 +840,13 @@ fn button_with_room_and_sprites(
     narration: impl FnOnce([f32; 4]) -> crate::widgets::Narratable,
 ) {
     let plain = label.plain();
-    crate::widgets::record_with_id(
+    crate::widgets::record_focused(
         id,
         &plain,
         [x, y, w, h],
         active,
         crate::widgets::Kind::Button,
+        focused,
     );
     // An icon button has no label to record, and A presses it all the same.
     if active && plain.trim().is_empty() {
@@ -935,7 +944,7 @@ pub fn slider_ext(
         track: [x + 4.0, w - 8.0],
     };
     // The control socket's widget tree (`ui`): its label and value.
-    crate::widgets::record_with_id(id, &label.plain(), [x, y, w, 20.0], active, kind);
+    crate::widgets::record_focused(id, &label.plain(), [x, y, w, 20.0], active, kind, focused);
     crate::widgets::narratable(|| {
         crate::widgets::Narratable::slider(label.plain(), [x, y, w, 20.0], active).hovered(hover)
     });
@@ -1107,12 +1116,7 @@ fn scroller_height(height: f32, content: f32) -> f32 {
         .min(height - 8.0)
 }
 /// The visible scrollbar thumb, shared by painting and pointer input.
-pub(crate) fn scrollbar_thumb(
-    top: f32,
-    bottom: f32,
-    content: f32,
-    scroll: f32,
-) -> Option<(f32, f32)> {
+pub fn scrollbar_thumb(top: f32, bottom: f32, content: f32, scroll: f32) -> Option<(f32, f32)> {
     let height = bottom - top;
     if content <= height {
         return None;
@@ -1917,6 +1921,8 @@ impl EditBox {
         }
     }
     /// Keyboard editing shared by every text field. Returns true if handled.
+    /// Ctrl+A is a [`Self::shortcut`]: the layout says which key is A, and the
+    /// key in its US place is Q on French AZERTY.
     pub fn key(&mut self, key: winit::keyboard::KeyCode, ctrl: bool, shift: bool) -> bool {
         use mod_api::client::widgets::EditKey;
         use winit::keyboard::KeyCode as K;
@@ -1927,7 +1933,6 @@ impl EditBox {
             K::ArrowRight => EditKey::Right,
             K::Home => EditKey::Home,
             K::End => EditKey::End,
-            K::KeyA => EditKey::SelectAll,
             _ => return false,
         };
         if !self.editable && matches!(key, EditKey::Backspace | EditKey::Delete) {
@@ -2069,7 +2074,7 @@ impl EditBox {
         let rect = self
             .frame
             .unwrap_or([self.x, self.y, self.width, self.height]);
-        crate::widgets::target_as(rect, crate::widgets::Kind::Field);
+        crate::widgets::target_with_focus(rect, crate::widgets::Kind::Field, self.focused);
         crate::widgets::narratable(|| {
             let value = format.map_or_else(|| self.value.clone(), Text::plain);
             crate::widgets::Narratable::edit_box(self.message.clone(), value, rect)

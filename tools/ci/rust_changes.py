@@ -136,7 +136,7 @@ ANDROID_CHECK = {".github/workflows/android-arm64.yml", ".github/workflows/ci.ym
                  "tools/ci/rust_changes.py", "tools/ci/rust-version"}
 ANDROID_CHECK_PREFIXES = ("crates/horizon-threads/", "crates/horizon-system/", "crates/horizon-client-input/",
                           "crates/horizon-client-render/", "crates/horizon-client/", "crates/horizon-client-lib/",
-                          "crates/horizon-client-debug/", ".cargo/", "third_party/")
+                          "crates/horizon-client-debug/", "crates/horizon-client-services/", ".cargo/", "third_party/")
 
 
 def needs_android(paths):
@@ -154,8 +154,8 @@ UNKNOWN_CHANGE = "Cargo.lock"
 def needs_tooling(changes):
     paths = [path for _, path in changes]
     return needs_rust(paths) or any(
-        path.startswith(("tools/", "tests/", ".github/", "docs/modding/", "roadmap/"))
-        or path in {"README.md", "ROADMAP.md", "docs/README.md"}
+        path.startswith(("tools/", "tests/", ".github/", "docs/modding/"))
+        or path in {"README.md", "docs/README.md"}
         # Tests check linked target existence, even when they do not read its contents.
         or status != "M"
         for status, path in changes
@@ -176,7 +176,7 @@ MOD_API_FILES = {"crates/horizon-client/src/game.rs", "crates/horizon-client/src
                  "tools/check_mod_api_unchanged.py", "tools/mod_api_removed_internals.txt",
                  "tools/mod_api_hook_notes_updates.txt", "Cargo.lock",
                  ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/surface_report.py",
-                 "tools/ci/mod_api_baseline.py",
+                 "tools/ci/mod_api_baseline.py", "tools/ci/api_lifecycle.py", "tools/ci/api-lifecycle.json",
                  "tools/ci/surface.toml", "crates/horizon-core/src/nbt.rs",
                  # The toolchain the generator parses with and the layouts are compiled by.
                  "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml"}
@@ -217,7 +217,6 @@ PLATFORM_CODE = (r"target_(os|vendor|family|env|arch|endian)|macos|cfg.*[^a-z_](
 # tests/test_ci_rust_changes.py, which finds every such declaration in crates/.
 MACOS_MODULES = {
     "crates/horizon-client/src/game/interface/pad/hardware/steam_sdl/macos.rs",
-    "crates/horizon-mod-package/src/holder.rs",
     "crates/horizon-mod-package/src/local_control/windows.rs",
     "crates/horizon-mod-package/src/local_control/windows_tests.rs",
     "crates/horizon-narrator/src/speech/mac.rs",
