@@ -1178,7 +1178,7 @@ mod tests {
             eprintln!("no prepared resources: skipped");
             return;
         }
-        let types = MobTypes::load(&root).unwrap();
+        let mut types = MobTypes::load(&root).unwrap();
         let data = MobData {
             states: Vec::new(),
             placements: Default::default(),
@@ -1210,11 +1210,20 @@ mod tests {
         let mut frame = SkinFrame::default();
         let mut store: Vec<crate::gfx::entity_skin::SkinVertex> = Vec::new();
         let (mut posed, mut kept) = (0, 0);
+        let document = crate::mobs::EntityModelDocument::load(&root).unwrap();
+        // `MobTypes` has no player: `perspective::player_type` makes it, with these facts.
+        let mut player = types.types["minecraft:mannequin"].clone();
+        player.id = "minecraft:player".into();
+        player.species = crate::mobs::Species::Zombie;
+        player.anim = crate::mobs::Anim::Humanoid { zombie_arms: false };
+        let mut body = document.model("minecraft:player#main").unwrap();
+        body.split_limbs();
+        player.model = Arc::new(body);
+        types.types.insert("minecraft:player".into(), player);
         let mut ids: Vec<_> = types.types.keys().cloned().collect();
         ids.sort();
         // What a player or mannequin wears: a dyed layer with an overlay layer, a glint, a trim
         // over its piece, and an emissive layer.
-        let document = crate::mobs::EntityModelDocument::load(&root).unwrap();
         let pieces = ["helmet", "chestplate", "leggings", "boots"].map(|slot| {
             let mut part = document.model(&format!("minecraft:player#{slot}")).unwrap();
             part.split_limbs();
@@ -1230,9 +1239,10 @@ mod tests {
             (legs, [0.5, 0.1, 0.6, 0.2], 0xFFFF_FFFF, glint, false),
             (feet, [0.6, 0.1, 0.7, 0.2], 0xFFFF_FFFF, 0, true),
         ];
-        let mut armoured = 0;
-        // The mobs posed at least once, without and with the tagged layers.
+        // The mobs posed at least once, without and with the tagged layers, and those posed in
+        // armour.
         let mut taken = [std::collections::BTreeSet::new(), Default::default()];
+        let mut armoured = taken.clone();
         for eyes in [false, true] {
             for (n, id) in ids.iter().enumerate() {
                 let kind = Arc::new(types.types[id].clone());
@@ -1305,7 +1315,9 @@ mod tests {
                         continue;
                     }
                     posed += 1;
-                    armoured += usize::from(wears);
+                    if wears {
+                        armoured[usize::from(eyes)].insert(id.as_str());
+                    }
                     taken[usize::from(eyes)].insert(id.as_str());
                     assert!(gpu.is_empty(), "{id}: a posed mob left vertices on the CPU");
                     let expanded = expand(&store, &frame);
@@ -1331,7 +1343,12 @@ mod tests {
         }
         eprintln!("posed on the GPU: {posed} mob draws; kept on the CPU: {kept}");
         assert!(posed > 2 * 3 * 40, "only {posed} draws took the GPU path");
-        assert!(armoured > 0, "no armoured player took the GPU path");
+        // Their bodies are translucent, so they need the tagged layers, armour or not.
+        assert!(armoured[0].is_empty());
+        assert_eq!(
+            Vec::from_iter(&armoured[1]),
+            [&"minecraft:mannequin", &"minecraft:player"]
+        );
         let added: Vec<_> = taken[1].difference(&taken[0]).copied().collect();
         eprintln!("posed only with the tagged layers: {added:?}");
         for id in [
