@@ -169,7 +169,7 @@ struct StickSample {
 struct Context {
     screen: u64,
     inventory: bool,
-    pause_path: bool,
+    resume_path: bool,
     focus_navigation: bool,
     focused: bool,
     osk: bool,
@@ -479,9 +479,9 @@ impl Game<'_> {
         Context {
             screen,
             inventory: matches!(self.screen, Screen::Inventory | Screen::Creative),
-            pause_path: matches!(
+            resume_path: matches!(
                 self.screen,
-                Screen::Playing | Screen::Paused | Screen::Options
+                Screen::Playing | Screen::Paused | Screen::Options | Screen::Dead
             ) && self.title.is_none()
                 && !self.screen_over_playing(),
             focus_navigation: self.pad_navigation_mode(),
@@ -728,11 +728,11 @@ impl Game<'_> {
         if old.screen != new.screen {
             self.pad_remember_focus(old.screen);
         }
-        // Carry the original tilt through pause and its settings pages, just as
+        // Carry the original tilt through pause, settings and death, just as
         // through inventory. A small deadzone can miss neutral on every page.
-        let pause =
-            old.pause_path && new.pause_path && old.screen != new.screen && !old.osk && !new.osk;
-        let handoff = (old.inventory != new.inventory || pause)
+        let resume =
+            old.resume_path && new.resume_path && old.screen != new.screen && !old.osk && !new.osk;
+        let handoff = (old.inventory != new.inventory || resume)
             && old.focused == new.focused
             && old.enabled
             && new.enabled

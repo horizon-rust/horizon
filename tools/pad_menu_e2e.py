@@ -91,6 +91,7 @@ Cases:
 - pointer_event_same_place: a pointer event at the place the mouse was already at keeps the pad's focus and pointer;
   the mouse moving still takes them, and a click lands where the mouse is.
 - pause_stick_handoff: walk and aim after leaving pause and options without a neutral sample.
+- respawn_stick_handoff: aim after respawn without a perfect center sample.
 - inventory_fresh_push: take back the pointer after easing toward center with a small deadzone.
 - trackpad_shortcuts: hotbar wrap, recipe navigation and pointer ownership with trackpad keys.
 - mouse_slot_shortcuts: use the mouse to aim and controller shoulders to move and split stacks.
@@ -5043,6 +5044,41 @@ def pause_stick_handoff(args, name):
     return check.failures
 
 
+def respawn_stick_handoff(args, name):
+    """The death screen must not leave the camera waiting for an exact zero."""
+    def seed(home):
+        (home / 'horizon-controller.txt').write_text('moveDeadzone:0.02\nlookDeadzone:0\n')
+
+    game = Game(args, name, world=True, seed=seed)
+    check = Check()
+
+    def look(x):
+        game.ctl('pad', 'stick', 'right', x, 0)
+        time.sleep(SETTLE)
+        return game.ctl('pad', 'status')['right'][0]
+
+    try:
+        game.ctl('command', 'gamemode survival')
+        game.ctl('pad', 'stick', 'left', 0, 1)
+        check(look(1) == 1, 'cannot look before death')
+        game.ctl('command', 'kill @s')
+        game.ctl('wait-for', 'screen', 'dead', '--timeout', 10)
+        check(look(0.007) == 0, 'residual tilt was not blocked on the death screen')
+        # The death screen enables Respawn after 20 ticks.
+        game.ctl('wait', 25)
+        game.ctl('respawn')
+        game.ctl('wait-for', 'screen', 'playing', '--timeout', 10)
+        check(look(0.007) == 0, 'residual tilt leaked through respawn')
+        check(look(1) == 1, 'first look after respawn was lost')
+        check(game.ctl('pad', 'status')['left'] == [0, 0], 'unchanged walk leaked through respawn')
+        game.ctl('pad', 'stick', 'left', 0, -1)
+        time.sleep(SETTLE)
+        check(game.ctl('pad', 'status')['left'] == [0, -1], 'reversal after respawn was lost')
+    finally:
+        game.quit()
+    return check.failures
+
+
 def inventory_fresh_push(args, name):
     """A low point can differ from Activity's last significant stick movement."""
     def seed(home):
@@ -5600,6 +5636,7 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
          'first_press_lands': first_press_lands, 'keyboard_leaves_with_pad': keyboard_leaves_with_pad,
          'keyboard_closes_with_screen': keyboard_closes_with_screen,
          'pause_stick_handoff': pause_stick_handoff,
+         'respawn_stick_handoff': respawn_stick_handoff,
          'inventory_fresh_push': inventory_fresh_push,
          'trackpad_shortcuts': trackpad_shortcuts,
          'mouse_slot_shortcuts': mouse_slot_shortcuts,
