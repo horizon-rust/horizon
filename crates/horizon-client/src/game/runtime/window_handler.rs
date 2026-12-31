@@ -959,6 +959,16 @@ impl ApplicationHandler for Game<'_> {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         #[cfg(target_os = "android")]
         let event = back_as_escape(event);
+        // What was typed before it belongs to the text box that has the focus now.
+        #[cfg(target_os = "android")]
+        if matches!(
+            event,
+            WindowEvent::Touch(_)
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+        ) {
+            self.platform_typed(event_loop);
+        }
         // Splitscreen's own focus events go to `window_input`: it minimizes its windows itself.
         if matches!(event, WindowEvent::Focused(false))
             && let Some(window) = self.window.as_ref().filter(|w| w.id() == id)

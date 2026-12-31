@@ -350,3 +350,28 @@ fn shortcuts_act_only_when_the_finger_lifts_on_their_button() {
         assert_eq!(acted(&mut t), [control as usize]);
     }
 }
+
+#[test]
+fn a_drag_known_only_as_the_finger_lifts_is_no_tap() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    t.update(1, [0.6, 0.4], true, false);
+    t.update(1, [0.8, 0.4], false, true);
+    t.poll_state();
+    assert_eq!(t.take_tap(), None);
+}
+
+#[test]
+fn a_tap_beside_a_hold_aims_where_it_landed() {
+    let mut t = TouchControls::default();
+    t.settings.mode = Mode::Tap;
+    t.update(1, [0.7, 0.4], true, false);
+    age(&mut t, 1, 400);
+    t.update(2, [0.4, 0.3], true, false);
+    t.update(2, [0.4, 0.3], false, true);
+    t.poll_state();
+    assert_eq!(t.aim, Some([0.4, 0.3]));
+    assert_eq!(t.take_tap(), Some(false));
+    t.poll_state();
+    assert_eq!(t.aim, Some([0.7, 0.4]));
+}

@@ -628,7 +628,9 @@ impl Game<'_> {
         range: &serde_json::Value,
     ) -> Option<Option<(usize, f64, [f64; 3])>> {
         let eye = v3(self.eye_position()?);
-        let look = v3(super::view_vector(self.yaw, self.pitch));
+        let look = v3(self
+            .touch_aim()
+            .unwrap_or_else(|| super::view_vector(self.yaw, self.pitch)));
         let reach = attack_reach(range, self.creative);
         let boxes: Vec<_> = self.pickable_mobs().map(|(i, m)| (i, m.bounds())).collect();
         let hit =
