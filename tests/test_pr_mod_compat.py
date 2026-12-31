@@ -48,7 +48,7 @@ class CompatibilityTests(unittest.TestCase):
             meta["names"] = ["read"]
         (dest / "meta.json").write_text(json.dumps(meta))
 
-    def compare(self, answers=None):
+    def compare(self, answers=None, sources=()):
         def comparator(cmd, *, input, **kwargs):
             if cmd[1] == "dependencies":
                 return subprocess.CompletedProcess(cmd, 0, stdout=b"{}")
@@ -60,18 +60,56 @@ class CompatibilityTests(unittest.TestCase):
         (self.cache / "index.json").write_bytes(raw)
         with (patch.object(mod_catalog.subprocess, "run", side_effect=comparator),
               patch.object(mod_catalog, "package", side_effect=AssertionError("attempted network access"))):
-            report = impact.compare(self.work, self.cache, Path("catalog_fit"), self.commits, self.apis)
+            report = impact.compare(self.work, self.cache, Path("catalog_fit"), self.commits, self.apis, sources)
         self.assertEqual(report["registry_sha256"], hashlib.sha256(raw).hexdigest())
         return report
 
-    def test_only_changed_exports_or_content_api_need_a_comparison(self):
-        self.assertFalse(impact.changed(self.work, "0.2", "0.2"))
-        self.assertTrue(impact.changed(self.work, "0.2", "0.3"))
+    def test_scope_includes_changed_exports_and_content_api(self):
+        self.assertFalse(impact.changed(self.work, "0.2", "0.2", []))
+        self.assertTrue(impact.changed(self.work, "0.2", "0.3", []))
         for suffix in (".json", "-calls.json"):
             file = self.work / f"head{suffix}"
             file.write_text('{"revision":2}')
-            self.assertTrue(impact.changed(self.work, "0.2", "0.2"))
+            self.assertTrue(impact.changed(self.work, "0.2", "0.2", []))
             file.write_text("{}")
+
+    def test_rule_only_edits_trigger_comparison_but_cannot_establish_a_wasm_baseline(self):
+        self.add("guest", "wasm")
+        self.add("other_guest", "wasm")
+        self.add("addon", requires=["other_guest"])
+        self.add("native")
+        self.add("clean")
+        # The merge helper would reject the same guest on both runs even
+        # though the base's own rules may have allowed it.
+        denied = dict(reason="blocked Wasm import Host::read")
+        answers = {"guest": {"base": denied, "head": denied},
+                   "native": {"head": dict(reason="removed type")}}
+        with patch.object(impact.surface_report, "ROOT", self.work):
+            git = impact.surface_report.git
+            git("init", "--quiet")
+            for path in ("crates/horizon-mod-package/src/manifest/wasm.rs",
+                         "crates/horizon-mod-surface/src/boundary.rs"):
+                with self.subTest(path=path):
+                    base = git("write-tree").strip()
+                    (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+                    (self.work / path).write_text("changed rule")
+                    git("add", "--", path)
+                    sources = impact.changed_sources(dict(base=base, head=git("write-tree").strip()))
+                    self.assertTrue(impact.changed(self.work, "0.2", "0.2", sources))
+                    report = self.compare(answers, sources)
+                    rows = {r["id"]: r for r in report["results"]}
+                    self.assertEqual(report["wasm_rule_changes"], [path])
+                    self.assertEqual({name: row["group"] for name, row in rows.items()}, {
+                        "guest": "unknown", "other_guest": "unknown", "addon": "unknown",
+                        "native": "new", "clean": "fits",
+                    })
+                    self.assertIn("base Wasm rules unavailable", rows["guest"]["previous"])
+                    self.assertEqual(rows["guest"]["reason"], denied["reason"])
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        impact.summary(report)
+                    self.assertIn("Wasm baseline unavailable", output.getvalue())
+                    self.assertIn("blocked Wasm import Host::read", output.getvalue())
 
     def test_identical_packages_distinguish_new_existing_recovered_and_unknown(self):
         for name in ("library", "already", "restored", "inconclusive", "clean"):

@@ -178,7 +178,7 @@ def assess(row, status, reason, flag=False):
     row.update(status=status, reason=reason[:512], flag=flag)
 
 
-def scan(index, args, *, pr=False):
+def scan(index, args, *, pr=False, skip_wasm=False):
     """PRs use only cached evidence and distinguish direct mismatches before dependency propagation."""
     rows = current(index)
     changes = mod_impact.compare(args.base, args.surface)
@@ -203,6 +203,9 @@ def scan(index, args, *, pr=False):
             elif data.get("table_error"):
                 row["method"] = "table"
                 assess(row, "uncertain", data["table_error"], True)
+            elif skip_wasm and data["kind"] == "wasm":
+                # Exclude this package from the batch before propagating uncertainty to its consumers.
+                assess(row, "uncertain", "base Wasm rules unavailable because their sources changed", True)
             elif data["kind"] == "content":
                 if data["api"] == args.content_api:
                     assess(row, "fits", "content API matches")
