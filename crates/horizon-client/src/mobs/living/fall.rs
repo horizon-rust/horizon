@@ -96,7 +96,7 @@ impl Mob {
     /// damage from the current impulse (a mace smash), credited only below
     /// `impact` for the grace the context keeps (40 ticks, counted down in
     /// the tick beside `base_tick`).
-    pub(super) fn set_ignore_fall_damage(&mut self, ignore: bool, impact: Option<Vec3>) {
+    pub(in crate::mobs) fn set_ignore_fall_damage(&mut self, ignore: bool, impact: Option<Vec3>) {
         if ignore {
             self.impulse_grace_time = self.impulse_grace_time.max(40);
             self.impulse_impact_pos = impact;
@@ -105,19 +105,19 @@ impl Mob {
         }
     }
     /// `LivingEntity.resetCurrentImpulseContext`.
-    pub(super) fn reset_impulse(&mut self) {
+    pub(in crate::mobs) fn reset_impulse(&mut self) {
         self.impulse_grace_time = 0;
         self.impulse_impact_pos = None;
     }
     /// `LivingEntity.tryResetCurrentImpulseContext`: the context ends once
     /// its grace has run out.
-    pub(super) fn try_reset_impulse(&mut self) {
+    pub(in crate::mobs) fn try_reset_impulse(&mut self) {
         if self.impulse_grace_time == 0 {
             self.reset_impulse();
         }
     }
     /// Whether a fall waiver is in force (`isIgnoringFallDamageFromCurrentImpulse`).
-    pub(super) fn is_ignoring_fall_damage(&self) -> bool {
+    pub(in crate::mobs) fn is_ignoring_fall_damage(&self) -> bool {
         self.impulse_impact_pos.is_some()
     }
     /// Take back an impulse context recorded for a blow that turned out not
@@ -362,7 +362,7 @@ impl Mob {
         self.cause_fall_damage_at(context, level, distance, modifier, events, None, source);
     }
     /// True when the fall hurt (`causeFallDamage`'s result).
-    pub(super) fn cause_fall_damage_at(
+    pub(in crate::mobs) fn cause_fall_damage_at(
         &mut self,
         context: &LoopContext,
         level: &mut DamageLevel<'_>,

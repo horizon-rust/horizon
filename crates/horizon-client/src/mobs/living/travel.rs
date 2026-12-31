@@ -30,7 +30,10 @@ impl Mob {
         speed
     }
     /// `LivingEntity.getFlyingSpeed`, through the `living_flying_speed` hook.
-    fn flying_speed(&self, context: &horizon_world::native_load_context::LoopContext) -> f32 {
+    pub(super) fn flying_speed(
+        &self,
+        context: &horizon_world::native_load_context::LoopContext,
+    ) -> f32 {
         let mut speed = if super::super::equine::controlled(self) {
             self.ai.speed * 0.1
         } else {
@@ -51,7 +54,7 @@ impl Mob {
     pub fn effective_gravity(&self) -> f64 {
         self.with_slow_falling(self.gravity())
     }
-    pub(super) fn effective_gravity_in(&self, w: &MobWorld) -> f64 {
+    pub(in crate::mobs) fn effective_gravity_in(&self, w: &MobWorld) -> f64 {
         self.with_slow_falling(self.gravity_in(w.attributes))
     }
     fn with_slow_falling(&self, gravity: f64) -> f64 {
@@ -214,7 +217,7 @@ impl Mob {
     }
     /// The friction of the block at `[x, y, z]` under the mob, as the block's parts answer
     /// (`IBlockExtension.getFriction`).
-    pub(super) fn friction_at(&self, w: &MobWorld, [x, y, z]: [i32; 3]) -> f32 {
+    pub(in crate::mobs) fn friction_at(&self, w: &MobWorld, [x, y, z]: [i32; 3]) -> f32 {
         crate::motion::block_friction(
             w.loop_context,
             self.id,
@@ -317,7 +320,7 @@ impl Mob {
         let y = if v.y.is_nan() { v.y } else { v.y.max(-limit) };
         Vec3::new(v.x.clamp(-limit, limit), y, v.z.clamp(-limit, limit))
     }
-    fn travel_in_air(
+    pub(super) fn travel_in_air(
         &mut self,
         w: &MobWorld,
         level: &mut DamageLevel<'_>,

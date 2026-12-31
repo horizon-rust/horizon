@@ -373,7 +373,7 @@ pub struct NearestTarget {
     /// must touch to be a candidate (`ShulkerDefenseAttackGoal`). Players are
     /// found without it, as `findTarget` asks `getNearestPlayer`.
     pub area: Option<fn(&Mob, f64) -> Aabb>,
-    found: Option<Who>,
+    pub(super) found: Option<Who>,
     pub(super) target_goal: TargetState,
 }
 #[derive(Clone, Debug)]

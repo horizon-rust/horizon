@@ -321,7 +321,7 @@ pub use combat::{LeapAtTarget, MeleeAttack, MeleeTiming};
 pub use environment::{
     BreathAir, EatBlock, FleeSun, MoveToBlock, RestrictSun, TryFindWater, hide_pos,
 };
-pub use stroll::{RandomStroll, WaterAvoidingStroll};
+pub use stroll::Stroll;
 pub use targeting::{
     HurtByTarget, NearestTarget, Prey, TargetState, refuses_attack_type, target_continue,
 };

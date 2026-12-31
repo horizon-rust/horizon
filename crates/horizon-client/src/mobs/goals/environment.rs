@@ -365,7 +365,7 @@ impl MoveToBlock {
     }
     /// The cells [`Self::walk`] can reach from `base`, as a box (inclusive), or
     /// `None` when it walks none.
-    fn walk_bounds(&self, base: [i32; 3]) -> Option<([i32; 3], [i32; 3])> {
+    pub(super) fn walk_bounds(&self, base: [i32; 3]) -> Option<([i32; 3], [i32; 3])> {
         if self.range <= 0 || self.vertical_start > self.vertical_range {
             return None;
         }

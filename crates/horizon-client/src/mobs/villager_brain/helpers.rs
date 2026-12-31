@@ -34,7 +34,7 @@ pub(super) fn tracker_visible(m: &mut Mob, w: &MobWorld, t: Tracker) -> bool {
     }
 }
 /// `MoveToTargetSink.reachedTarget`.
-pub(super) fn reached(m: &Mob, w: &MobWorld, walk: &WalkTarget) -> bool {
+pub(in crate::mobs) fn reached(m: &Mob, w: &MobWorld, walk: &WalkTarget) -> bool {
     walk.target
         .block(w)
         .is_some_and(|p| manhattan(p, block_of(m.position)) <= walk.close)
@@ -42,7 +42,7 @@ pub(super) fn reached(m: &Mob, w: &MobWorld, walk: &WalkTarget) -> bool {
 /// `MoveToTargetSink.tryComputePath`, for the brains on these memories
 /// (villager, monster, warden): `cant_reach` is the brain's
 /// `CANT_REACH_WALK_TARGET_SINCE`.
-pub(super) fn compute_path(
+pub(in crate::mobs) fn compute_path(
     m: &mut Mob,
     w: &MobWorld,
     now: i64,

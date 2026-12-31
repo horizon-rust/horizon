@@ -50,7 +50,7 @@ pub(super) fn tickets(
     n + others.get(&p).copied().unwrap_or(0)
 }
 /// The tickets the other living villagers' POIs take, by POI.
-pub(super) fn others_tickets(
+pub(in crate::mobs) fn others_tickets(
     m: &Mob,
     w: &MobWorld,
 ) -> crate::fast_hash::FxHashMap<[i32; 3], usize> {
@@ -208,7 +208,7 @@ pub(super) fn pois_in_range(
 /// `PoiManager.getInRange(poiType -> true, center, radius, IS_OCCUPIED)`: the
 /// POIs within `radius` of `center` that some villager holds a ticket on
 /// (`taken`, from [`others_tickets`]), in scan order.
-pub(super) fn occupied_pois_in_range(
+pub(in crate::mobs) fn occupied_pois_in_range(
     w: &MobWorld,
     taken: &crate::fast_hash::FxHashMap<[i32; 3], usize>,
     center: [i32; 3],
@@ -261,7 +261,7 @@ pub(super) fn poi_exists(m: &Mob, w: &MobWorld, p: [i32; 3], f: PoiFilter) -> bo
     poi_at(w, p[0], p[1], p[2]).is_some_and(|poi| poi_matches(m, f, poi, w.professions))
 }
 /// `BlockPos.closerToCenterThan(position, d)`.
-pub(super) fn closer_to_center(p: [i32; 3], at: Vec3, d: f64) -> bool {
+pub(in crate::mobs) fn closer_to_center(p: [i32; 3], at: Vec3, d: f64) -> bool {
     let c = Vec3::new(
         f64::from(p[0]) + 0.5,
         f64::from(p[1]) + 0.5,
@@ -273,7 +273,10 @@ pub(super) fn manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
     super::super::brain::manhattan(a, b)
 }
 /// The village sections: sections holding a taken village POI.
-pub(super) fn village_sections(m: &Mob, w: &MobWorld) -> super::super::village_index::Villages {
+pub(in crate::mobs) fn village_sections(
+    m: &Mob,
+    w: &MobWorld,
+) -> super::super::village_index::Villages {
     let mut own = Vec::new();
     if let Some(mm) = mem_ref(m) {
         for s in [
@@ -293,7 +296,7 @@ pub(super) fn village_sections(m: &Mob, w: &MobWorld) -> super::super::village_i
 }
 /// `PoiManager.sectionsToVillage`: the Chebyshev distance in sections to a
 /// village section, at most 7.
-pub(super) fn sections_to_village(
+pub(in crate::mobs) fn sections_to_village(
     villages: &super::super::village_index::Villages,
     s: [i32; 3],
 ) -> i32 {
@@ -364,7 +367,7 @@ pub(super) fn pois_scan_order(_m: &Mob, found: &[(Poi, [i32; 3])]) -> Vec<usize>
 }
 
 /// `BehaviorUtils.findSectionClosestToVillage`.
-pub(super) fn closest_section(
+pub(in crate::mobs) fn closest_section(
     villages: &super::super::village_index::Villages,
     center: [i32; 3],
     radius: i32,

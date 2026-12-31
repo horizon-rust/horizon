@@ -2,13 +2,13 @@
 use super::*;
 
 /// `MemorySlot.NEVER_EXPIRE`.
-pub(super) const NEVER: i64 = i64::MAX;
+pub(in crate::mobs) const NEVER: i64 = i64::MAX;
 
 /// `MemorySlot`: a value and its time to live.
 #[derive(Clone, Debug)]
 pub struct Slot<T> {
-    v: Option<T>,
-    pub(super) ttl: i64,
+    pub(super) v: Option<T>,
+    pub(in crate::mobs) ttl: i64,
 }
 impl<T> Default for Slot<T> {
     fn default() -> Self {
@@ -20,12 +20,12 @@ impl<T> Default for Slot<T> {
 }
 impl<T> Slot<T> {
     /// `MemorySlot.tick` (`Brain.forgetOutdatedMemories`).
-    pub(super) fn tick(&mut self) {
+    pub(in crate::mobs) fn tick(&mut self) {
         self.tick_by(1);
     }
     /// Advance this memory's TTL by `delta` elapsed ticks (`delta >= 1`).
     /// Equivalent to calling [`Self::tick`] `delta` times.
-    pub(super) fn tick_by(&mut self, delta: i64) {
+    pub(in crate::mobs) fn tick_by(&mut self, delta: i64) {
         if self.v.is_some() && self.ttl != NEVER {
             if self.ttl < delta {
                 self.clear();
@@ -79,7 +79,7 @@ impl<T: Clone> Slot<T> {
 }
 impl<T> Slot<Vec<T>> {
     /// `Brain.setMemory` of a collection: an empty one erases the memory.
-    pub(super) fn set_list(&mut self, v: Vec<T>) {
+    pub(in crate::mobs) fn set_list(&mut self, v: Vec<T>) {
         if v.is_empty() {
             self.clear();
         } else {
@@ -139,7 +139,7 @@ pub struct WalkTarget {
     pub close: i32,
 }
 impl WalkTarget {
-    pub(super) fn block(p: [i32; 3], speed: f32, close: i32) -> Self {
+    pub(in crate::mobs) fn block(p: [i32; 3], speed: f32, close: i32) -> Self {
         Self {
             target: Tracker::Block(p),
             speed,
@@ -147,7 +147,7 @@ impl WalkTarget {
         }
     }
     /// `new WalkTarget(Vec3, ...)`: the block containing the point.
-    pub(super) fn point(p: [f64; 3], speed: f32, close: i32) -> Self {
+    pub(in crate::mobs) fn point(p: [f64; 3], speed: f32, close: i32) -> Self {
         Self::block(
             [
                 p[0].floor() as i32,
@@ -164,8 +164,8 @@ impl WalkTarget {
 /// cache of `Sensor.isEntityTargetable`.
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
-    pub(super) list: Vec<Who>,
-    pub(super) cache: Vec<(Who, bool)>,
+    pub(in crate::mobs) list: Vec<Who>,
+    pub(in crate::mobs) cache: Vec<(Who, bool)>,
 }
 
 /// The memories a villager's brain registers.

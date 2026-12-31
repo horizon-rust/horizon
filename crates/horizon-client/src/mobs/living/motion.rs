@@ -312,7 +312,7 @@ impl Mob {
         self.apply_bubbles_on_path(w, events, self.previous, self.position);
     }
     /// A step can teleport the mob. Its inside effects still use the recorded move.
-    pub(super) fn apply_bubbles_on_path(
+    pub(in crate::mobs) fn apply_bubbles_on_path(
         &mut self,
         w: &MobWorld,
         events: &mut Vec<MobEvent>,
@@ -356,7 +356,7 @@ impl Mob {
     }
     /// Entity.applyMovementEmissionAndPlaySound: walked distance, footsteps
     /// and swimming sounds.
-    pub(super) fn movement_emission(
+    pub(in crate::mobs) fn movement_emission(
         &mut self,
         w: &MobWorld,
         moved: Vec3,
@@ -586,7 +586,7 @@ impl Mob {
     }
     /// `Entity.getBlockStateOnLegacy`'s position: 0.2 below the feet, or the
     /// supporting block.
-    pub(super) fn block_on_legacy(&self, w: &MobWorld) -> [i32; 3] {
+    pub(in crate::mobs) fn block_on_legacy(&self, w: &MobWorld) -> [i32; 3] {
         self.supported_on_pos(w, self.supporting, 0.2)
     }
     /// `Entity.getOnPos(offset)` with a supporting block: its column, or the

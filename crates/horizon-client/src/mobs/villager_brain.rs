@@ -43,24 +43,26 @@ use horizon_core::{
 };
 pub(super) use restock::restock_if_due;
 
-use behaviors::{B, Gate, Interact, LookAt, Mem, Retry, mem_erase, mem_present, one, shuffle_kids};
+use behaviors::{B, Gate, Interact, LookAt, Mem, Retry};
 pub use helpers::lock_gaze_half;
 use helpers::{
-    breeding_possible, ceil_multiple, close_doors, crossed_period, door_open,
-    follow_trading_condition, follow_trading_player, happy_particles, hero_visible,
-    interact_with_doors, lock_gaze, manhattan_sq, next_multiple, panic_condition, play_work_sound,
-    remember_door, same_path, show_trades_condition, swim_condition, take_bed_for_child,
-    tracker_visible, villager_target_valid, walk_to_block_memory,
+    breeding_possible, ceil_multiple, close_doors, crossed_period, follow_trading_condition,
+    follow_trading_player, happy_particles, hero_visible, interact_with_doors, lock_gaze,
+    manhattan_sq, next_multiple, panic_condition, play_work_sound, same_path,
+    show_trades_condition, swim_condition, take_bed_for_child, tracker_visible,
+    villager_target_valid, walk_to_block_memory,
 };
 pub(super) use helpers::{compute_path, reached};
 use horizon_world::poi::{PoiIdentity as Poi, PoiType};
 pub(super) use memory::NEVER;
 use memory::block_of;
 pub use memory::{Act, Memories, Slot, Tracker, Visible, WalkTarget};
-use packages::packages;
+use packages::{attach_behaviors, packages};
+#[cfg(test)]
+use packages::{show_trades, timed};
 use poi::{
-    PoiMem, chunk_pois, dist_sqr, homes_in_range, manhattan, no_blocks_above, poi_exists,
-    pois_in_range, pois_scan_order, tickets,
+    PoiMem, dist_sqr, homes_in_range, manhattan, no_blocks_above, poi_exists, pois_in_range,
+    pois_scan_order,
 };
 pub(super) use poi::{
     closer_to_center, closest_section, occupied_pois_in_range, others_tickets, sections_to_village,
@@ -70,11 +72,8 @@ pub use poi::{pois_in_block_box, release_removed_pois, taken_poi_tickets, ticket
 use profession_jobs::*;
 pub use profession_jobs::{apply_yield_job_site, poi_at, poi_of_state};
 use secondary::sense_secondary;
-use sensors::{
-    FOLLOW_RANGE, find_closest, sense_babies, sense_bed, sense_golem, sense_hurt, sense_living,
-    sense_players, tick_sensors, visible_contains, visible_test,
-};
-pub use sensors::{bonemeal_grown, golem_detected};
+use sensors::{FOLLOW_RANGE, find_closest, tick_sensors, visible_contains, visible_test};
+pub use sensors::{FOLLOW_RANGE, find_closest, tick_sensors, visible_contains, visible_test};
 
 /// The scan rate of each sensor, in `BRAIN_PROVIDER` order.
 const SENSOR_RATES: [i64; 9] = [20, 20, 20, 20, 20, 20, 20, 40, 200];

@@ -1,7 +1,7 @@
 //! `VillagerGoalPackages`: activity behaviour package assembly and mod behaviour attachment.
 use super::*;
 
-fn timed(min: i32, max: i32) -> Timed {
+pub(super) fn timed(min: i32, max: i32) -> Timed {
     Timed::new(min, max)
 }
 fn run_one(seed: i64, kids: Vec<(B, i32)>) -> B {
@@ -75,7 +75,7 @@ fn gift() -> B {
         started: 0,
     }
 }
-fn show_trades() -> B {
+pub(super) fn show_trades() -> B {
     B::ShowTrades {
         t: timed(400, 1600),
         look_time: 0,
@@ -481,7 +481,7 @@ pub(super) fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
 /// The parts' behaviors for this villager's brain (arismoko/horizon#824): each joins the
 /// list with its activity and priority, refused where the villager brain has
 /// no such activity.
-fn attach_behaviors(mob_id: &str, list: &mut Vec<Entry>) {
+pub(super) fn attach_behaviors(mob_id: &str, list: &mut Vec<Entry>) {
     super::super::mod_behaviors::attach_with(mob_id, |r| {
         let act = act_of(r.activity)?;
         list.push(Entry {
