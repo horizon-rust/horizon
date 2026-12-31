@@ -559,6 +559,14 @@ impl QuadCull {
         }
     }
 
+    /// The terrain it was measured on is gone: what comes next, a new world of the same size
+    /// too, is measured for itself.
+    pub(super) fn forget_choice(&mut self) {
+        if let Some(tune) = &mut self.tune {
+            *tune = Tune::new(&QUADS);
+        }
+    }
+
     /// Before a frame that could cull quads: whether it should, which also forces `cull`'s
     /// section test. Where measured, this is one frame of the tuner's.
     pub(super) fn wants(&mut self, key: Key, now: Instant) -> bool {
