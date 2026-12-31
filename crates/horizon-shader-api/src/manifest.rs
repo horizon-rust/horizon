@@ -2056,7 +2056,7 @@ impl OptionKind {
     }
 
     /// Whether two pipeline constants represent the same valid option value, matching float
-    /// literals and slider grid stops that round to the same `f32` stop (within 2 ULPs) while
+    /// literals and slider grid stops that round to the same `f32` stop while
     /// keeping genuinely off-step values distinct.
     pub fn values_equal(&self, a: f64, b: f64) -> bool {
         match *self {
@@ -2083,8 +2083,7 @@ impl OptionKind {
 }
 
 /// Returns the snapped `f32` slider stop for `v` when it lies in `[min, max]` and rounds to a
-/// valid step of `step` from `min` (or equals `max`), tolerating up to 2 `f32` ULPs from
-/// decimal-to-binary32 rounding (such as `0.9` vs `9 * 0.1_f32` and `100.01` with `step = 0.01`).
+/// valid step of `step` from `min` (or equals `max`), allowing for rounding of decimal inputs to `f32`.
 fn float_grid_stop(v: f32, min: f32, max: f32, step: f32) -> Option<f32> {
     if !v.is_finite() || !(min..=max).contains(&v) {
         return None;
@@ -2097,7 +2096,14 @@ fn float_grid_stop(v: f32, min: f32, max: f32, step: f32) -> Option<f32> {
     if n < 0.0 {
         return None;
     }
-    let snapped = (min_d + n * step_d).min(max_d) as f32;
-    let tol = f64::from(v.abs().max(snapped.abs())) * f64::from(f32::EPSILON) * 2.0;
+    let offset = n * step_d;
+    let snapped = (min_d + offset).min(max_d) as f32;
+    // Near zero the sum can lose almost all significant digits. Account for rounding
+    // of both operands, but never let a large range blur distinct slider stops.
+    let scale = min_d
+        .abs()
+        .max(offset)
+        .max(f64::from(v.abs().max(snapped.abs())));
+    let tol = (scale * f64::from(f32::EPSILON) * 2.0).min(step_d / 16.0);
     (snapped == v || (f64::from(v) - f64::from(snapped)).abs() <= tol).then_some(snapped)
 }

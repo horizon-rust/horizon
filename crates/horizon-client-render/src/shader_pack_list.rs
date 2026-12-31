@@ -916,6 +916,21 @@ mod tests {
     }
 
     #[test]
+    fn zero_preset_still_matches_after_a_signed_slider_round_trip() {
+        let bias = OptionKind::Float {
+            default: 0.0,
+            min: -1.0,
+            max: 1.0,
+            step: 0.1,
+        };
+        let at = slider_position(&bias, bias.default_constant()).unwrap();
+        assert_eq!(at, 0.5);
+        let value = slider_value(&bias, at).unwrap();
+        assert!(profile_value_matches(&bias, value, 0.0));
+        assert!(!profile_value_matches(&bias, value, 0.1));
+    }
+
+    #[test]
     fn sliders_take_the_nearest_step_and_stop_at_the_ends() {
         let float = |default, max, step| OptionKind::Float {
             default,

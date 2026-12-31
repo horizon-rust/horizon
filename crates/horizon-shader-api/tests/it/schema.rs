@@ -776,6 +776,23 @@ fn settings_page_and_item_limits_are_independent() {
 }
 
 #[test]
+fn signed_float_profiles_accept_zero_but_reject_half_steps() {
+    let profile = |bias: f32| {
+        format!(
+            "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
+             [[post]]\nfile = \"p.wgsl\"\n\
+             [[options]]\nid = \"bias\"\nname = \"Bias\"\ntype = \"float\"\ndefault = 0.0\nmin = -1.0\nmax = 1.0\nstep = 0.1\n\
+             [[profiles]]\nid = \"a\"\nname = \"A\"\nvalues = {{ bias = {bias:?} }}\n"
+        )
+    };
+    let m = Manifest::parse(&profile(0.0)).unwrap();
+    assert_eq!(m.profiles[0].values, [(0, 0.0)]);
+    for half_step in [-0.05, 0.05] {
+        assert!(refused(&profile(half_step)).contains("not a step"));
+    }
+}
+
+#[test]
 fn reads_profiles_and_refuses_invalid_definitions() {
     let base = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n\
                 [[post]]\nfile = \"p.wgsl\"\n\

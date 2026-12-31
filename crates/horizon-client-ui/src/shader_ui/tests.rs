@@ -681,7 +681,7 @@ fn profiled_horizon_pack(with_pages: bool) -> Settings {
          [[profiles]]\nid = \"balanced\"\nname = \"Balanced\"\nvalues = {{ bloom = true, samples = 8 }}\n\
          [[profiles]]\nid = \"fast\"\nname = \"Fast\"\nvalues = {{ bloom = false, samples = 4 }}\n"
     );
-    let m = horizon_shader_api::Manifest::parse(&manifest).unwrap();
+    let m = crate::horizon_shader_api::Manifest::parse(&manifest).unwrap();
     let values = m
         .options
         .iter()
