@@ -84,10 +84,16 @@ mod tests {
             lod::Lod,
             streaming::{LodSampler, LodSource},
         };
+        struct Idle;
+        impl LodSampler for Idle {
+            fn sample(&mut self, _: i32, _: i32) -> Option<horizon_client::lod::Surface> {
+                None
+            }
+        }
         struct Source(Arc<AtomicBool>);
         impl LodSource for Source {
             fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
-                unreachable!("nothing asks for a tile")
+                Box::new(Idle)
             }
         }
         impl Drop for Source {
