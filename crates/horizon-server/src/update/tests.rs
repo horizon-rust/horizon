@@ -20,6 +20,17 @@ fn windows_updates_choose_the_machine_architecture() {
     );
 }
 
+#[test]
+fn linux_arm64_updates_take_the_server_archive_before_the_game_archive() {
+    assert_eq!(
+        assets_for("linux", "aarch64", false),
+        &[
+            "horizon-server-linux-arm64.tar.gz",
+            "horizon-linux-arm64.tar.gz"
+        ]
+    );
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "horizon-server-update-{name}-{}",

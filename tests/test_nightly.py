@@ -394,7 +394,7 @@ class UntrustedBuildTests(unittest.TestCase):
         # No persistent machine of ours, which keeps what an earlier job left behind (the Mac mini, gone since
         # 2026-12): only the named ephemeral images. The data jobs stay on GitHub.
         hosted = {"blacksmith-16vcpu-ubuntu-2204", "ubuntu-24.04", "blacksmith-16vcpu-windows-2025", "windows-11-vs2026-arm",
-                  "blacksmith-12vcpu-macos-15", "blacksmith-8vcpu-ubuntu-2204"}
+                  "blacksmith-12vcpu-macos-15", "blacksmith-8vcpu-ubuntu-2204", "blacksmith-8vcpu-ubuntu-2204-arm"}
 
         def problems(game):
             found = []
