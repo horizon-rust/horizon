@@ -885,7 +885,7 @@ use json_shapes::{
     vanilla_contexts,
 };
 use load_conditions::{TagLayers, TagMerge, merge_tag, tag_list};
-#[cfg(any(not(unix), test))]
+#[cfg(test)]
 use overlay::link_file;
 use overlay::{
     GENERATED_FILES, JAR_INPUTS, KEEP_ROOTS, Known, Overlay, ROOT_NAME, STAMP, WARNINGS,
