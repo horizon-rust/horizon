@@ -454,9 +454,27 @@ impl Game<'_> {
             }
             player.velocity = Vec3::ZERO;
             player.pitch = 0.0;
-            // LocalPlayer.aiStep still runs, and the bed's screen holds no sneak key: a
-            // sleeper doesn't crouch.
-            player.local_crouching = false;
+            // LocalPlayer.aiStep still runs: the flag takes the last tick's sneak sample
+            // (a sleeper has no low-ceiling crouch), then the keys are sampled again.
+            if player.shift_key_down {
+                MotionWorld {
+                    entities: &entity_collisions,
+                    player: &mut *player,
+                    scene: &mut self.world,
+                    assets: &self.pack.assets,
+                    collision_binding: self.collision,
+                    resources: self.motion,
+                    health: &self.health_resources,
+                    loop_context: &self.loop_context,
+                    damage_hooks: &self.damage_hooks,
+                    tag_items: None,
+                    block_registries: None,
+                }
+                .update_local_crouching()?;
+            } else {
+                player.local_crouching = false;
+            }
+            player.shift_key_down = keys.shift;
         } else if !dead && !riding {
             player.client_side = true;
             player.velocity = player.velocity.add_vector(pushed);

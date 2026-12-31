@@ -806,12 +806,17 @@ fn client_local_crouching_trails_the_pose_by_a_tick() {
         assert_eq!(crouching(game), (false, true), "the tick sneak is released");
         assert_eq!(crouching(game), (false, false));
 
-        // A tick asleep drops the flag: the bed's screen holds no sneak key.
+        // Into bed sneaking: the first tick asleep still takes the last sneak sample. The bed's
+        // screen holds no key, so the next is clear, and so is waking.
         game.keys.insert(KeyCode::ShiftLeft);
         crouching(game);
         assert_eq!(crouching(game), (true, true));
+        game.keys.remove(&KeyCode::ShiftLeft);
         game.sleeping = Some([0, 64, 0]);
-        assert!(!crouching(game).1);
+        assert!(crouching(game).1, "the first tick asleep");
+        assert!(!crouching(game).1, "the second");
+        game.sleeping = None;
+        assert!(!crouching(game).1, "awake again");
         drop(server);
     });
 }
