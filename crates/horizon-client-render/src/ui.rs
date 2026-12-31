@@ -131,6 +131,14 @@ pub fn read_metadata(root: &ResourceSource) -> UiMetadata {
     }
     UiMetadata(map)
 }
+/// The installed nine-slice metadata for `sprite` (width, height, border,
+/// stretch_inner), when its `.png.mcmeta` declares one.
+pub fn installed_nine_slice(sprite: &str) -> Option<(u32, u32, [u32; 4], bool)> {
+    match scaling_metadata(sprite) {
+        Some(Scaling::NineSlice(n)) => Some((n.width, n.height, n.border, n.stretch_inner)),
+        _ => None,
+    }
+}
 /// The sprite's scaling metadata, when its `.png.mcmeta` has any.
 fn scaling_metadata(sprite: &str) -> Option<Scaling> {
     SCALING
@@ -1108,12 +1116,7 @@ fn scroller_height(height: f32, content: f32) -> f32 {
         .min(height - 8.0)
 }
 /// The visible scrollbar thumb, shared by painting and pointer input.
-pub(crate) fn scrollbar_thumb(
-    top: f32,
-    bottom: f32,
-    content: f32,
-    scroll: f32,
-) -> Option<(f32, f32)> {
+pub fn scrollbar_thumb(top: f32, bottom: f32, content: f32, scroll: f32) -> Option<(f32, f32)> {
     let height = bottom - top;
     if content <= height {
         return None;
