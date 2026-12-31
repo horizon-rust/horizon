@@ -881,18 +881,34 @@ fn read_manifest(lock: &Lock, files: &GameFiles) -> Result<(Value, Vec<u8>), Str
 /// Asset commands may seed the offline cache, but must never replace a library set's
 /// manifest with the one that happens to accompany the asset index.
 pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, String> {
-    use std::io::Write;
     let (manifest, bytes) = read_manifest(lock, files)?;
-    let path = lock.directory.join("manifest.json");
-    if !path.exists() {
-        fs::create_dir_all(&lock.directory).map_err(|e| e.to_string())?;
-        match fs::File::create_new(&path) {
-            Ok(mut file) => file.write_all(&bytes).map_err(|e| e.to_string())?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+    let cached = lock.directory.join("manifest.json");
+    match fs::read_to_string(&cached) {
+        Ok(text) if pyjson::loads(&text).is_ok() => {}
+        Err(e)
+            if !matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            return Err(format!("{}: {e}", cached.display()));
         }
+        _ => publish_manifest(lock, &bytes)?,
     }
     Ok(manifest)
+}
+
+/// Under the preparation lock, retire the old source flags before switching manifests.
+/// Without flags, only a pinned Mojang manifest and a real server jar can verify.
+fn publish_manifest(lock: &Lock, bytes: &[u8]) -> Result<(), String> {
+    let staged = crate::files::Import::stage_bytes(&lock.directory.join("manifest.json"), bytes)?;
+    let prepared = lock.directory.join("prepared.json");
+    match fs::remove_file(&prepared) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", prepared.display())),
+    }
+    staged.commit().map(|_| ())
 }
 
 /// The server jar, or `None` when a Prism install has none and the client jar stands in for it
@@ -1334,6 +1350,7 @@ pub fn import(
                 (client.clone(), client_libraries.clone(), true)
             }
         };
+    publish_manifest(lock, &bytes)?;
     write_import_metadata(
         root,
         lock,
@@ -1344,9 +1361,7 @@ pub fn import(
         files.prism.is_some(),
         server_from_client,
         log,
-    )?;
-    // Only publish the version JSON once its jars and libraries are in place.
-    crate::write_if_changed(&lock.directory.join("manifest.json"), &bytes)
+    )
 }
 
 fn write_import_metadata(
@@ -1434,6 +1449,7 @@ pub struct Artifacts {
 
 /// Reuses checked imports from this root or another installed version beside it.
 pub fn reuse_imported(root: &Path, log: Log) -> Result<bool, String> {
+    let _local_lock = crate::hold_lock(&root.join(".local"), log)?;
     Ok(reuse_verified(root, log)?.is_some())
 }
 
@@ -1496,14 +1512,12 @@ pub(crate) fn reuse_verified(
             continue;
         };
         let mut files = vec![
-            source.join("prepared.json"),
             source.join("jars/client.jar"),
             source.join("jars/server.jar"),
             found.jars["server"].clone(),
         ];
         files.extend(found.libraries);
         files.extend(client);
-        files.push(source.join("manifest.json"));
         for file in files.into_iter().filter(|file| file.is_file()) {
             let relative = file.strip_prefix(&source).map_err(|e| e.to_string())?;
             import_copy(
@@ -1514,7 +1528,14 @@ pub(crate) fn reuse_verified(
                 "",
             )?;
         }
-        let found = verify(&lock)?;
+        publish_manifest(&lock, &crate::read(&source.join("manifest.json"))?)?;
+        // Never install a sibling's source flags until its copied files have verified.
+        let copied =
+            verify_with_sources(&lock, found.manifest_from_prism, found.server_from_client)?;
+        if copied.manifest != found.manifest {
+            return Err("Sibling manifest changed during preparation".into());
+        }
+        let found = copied;
         let client_libraries = client_libraries(&lock, &found.manifest)?;
         write_import_metadata(
             &root,
@@ -1538,13 +1559,6 @@ pub(crate) fn reuse_verified(
 }
 
 pub fn verify(lock: &Lock) -> Result<Artifacts, String> {
-    let manifest_path = lock.directory.join("manifest.json");
-    if !manifest_path.exists() {
-        return Err(format!(
-            "{} is missing: prepare with --prepare first",
-            manifest_path.display()
-        ));
-    }
     let prepared = read_json(&lock.directory.join("prepared.json")).ok();
     let source = |key: &str| {
         prepared
@@ -1554,6 +1568,21 @@ pub fn verify(lock: &Lock) -> Result<Artifacts, String> {
     };
     let manifest_from_prism = source("manifest_source") == Some("prism");
     let server_from_client = source("server_source") == Some("client");
+    verify_with_sources(lock, manifest_from_prism, server_from_client)
+}
+
+fn verify_with_sources(
+    lock: &Lock,
+    manifest_from_prism: bool,
+    server_from_client: bool,
+) -> Result<Artifacts, String> {
+    let manifest_path = lock.directory.join("manifest.json");
+    if !manifest_path.exists() {
+        return Err(format!(
+            "{} is missing: prepare with --prepare first",
+            manifest_path.display()
+        ));
+    }
     // Hashed and parsed from one read: a file changed between two reads is never half trusted.
     let bytes = crate::read(&manifest_path)?;
     let accepted =
@@ -1934,6 +1963,44 @@ mod tests {
         assert!(client_libraries(&lock, &manifest)
             .unwrap_err()
             .contains("checksum changed"));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_sibling_copy_cannot_lend_prism_flags_to_an_old_manifest() {
+        let f = Imports::new();
+        assert!(reuse_imported(&f.target, &|_| {}).unwrap());
+        let lock = Lock::read(&f.target).unwrap();
+        let source = f.imported(&f.source);
+        let old = fs::read_to_string(source.join("manifest.json"))
+            .unwrap()
+            .replacen('{', r#"{"javaVersion":{"majorVersion":25},"#, 1);
+        fs::write(lock.directory.join("manifest.json"), &old).unwrap();
+        assert!(verify(&lock).is_err());
+        // The sibling is a valid Prism import. Block copying its new library.
+        fs::write(
+            source.join("manifest.json"),
+            old.replace("client.jar", "other.jar"),
+        )
+        .unwrap();
+        fs::write(
+            source.join("prepared.json"),
+            r#"{"manifest_source":"prism","server_source":"client"}"#,
+        )
+        .unwrap();
+        fs::rename(
+            source.join("libraries/client/client.jar"),
+            source.join("libraries/client/other.jar"),
+        )
+        .unwrap();
+        let blocked = lock.directory.join("libraries/client/other.jar");
+        fs::create_dir(&blocked).unwrap();
+        assert!(reuse_imported(&f.target, &|_| {}).is_err());
+        assert!(verify(&lock).is_err());
+        fs::remove_dir(blocked).unwrap();
+        assert!(reuse_imported(&f.target, &|_| {}).unwrap());
+        let copied = verify(&lock).unwrap();
+        assert!(copied.manifest_from_prism && copied.server_from_client);
     }
 
     #[test]

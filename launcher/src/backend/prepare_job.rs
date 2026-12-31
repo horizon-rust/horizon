@@ -229,7 +229,7 @@ fn run(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let (cmd, minecraft, manifest) = super::preparer(tag, minecraft, from, log, stop)?;
+        let (cmd, minecraft, sounds) = super::preparer(tag, minecraft, from, log, stop)?;
         if stop.requested() {
             return Err(cancelled());
         }
@@ -255,7 +255,7 @@ fn run(
         super::prepare::before_prepare(&resources, id, &say)?;
         let stdout = |line: String| println!("{line}");
         let sound_log = if output.is_some() { log } else { &stdout };
-        super::sounds(tag, &minecraft, manifest.as_deref(), sound_log, stop);
+        super::sounds(tag, &minecraft, sounds, sound_log, stop);
         if stop.requested() {
             return Err(cancelled());
         }
