@@ -1391,6 +1391,7 @@ impl Game<'_> {
             assets
                 .player
                 .get(if baby { "elytra_baby" } else { "elytra" })
+                .map(|part| &**part)
         }) else {
             return;
         };
