@@ -10,6 +10,9 @@ fn tracked_entity_span_name(id: &str) -> Option<&'static str> {
         "minecraft:item_frame" => "minecraft:item_frame",
         "minecraft:glow_item_frame" => "minecraft:glow_item_frame",
         "minecraft:painting" => "minecraft:painting",
+        "minecraft:interaction" => "minecraft:interaction",
+        "minecraft:leash_knot" => "minecraft:leash_knot",
+        "minecraft:cushion" => "minecraft:cushion",
         _ => return None,
     })
 }
@@ -940,6 +943,11 @@ impl Game<'_> {
             // Armor stands: ClientLevel.tickNonPassenger's setOldPosAndRot,
             // then their SteppedInterpolationHandler's step, as the mobs'.
             if let Some(r) = self.remote.as_mut() {
+                // The later object pass counts each stand once. Attribute this
+                // earlier batch to the same type without moving either pass.
+                let _interpolation = (!self.armor_stands.is_empty()
+                    && horizon_client::spans::recording_here())
+                .then(|| horizon_client::spans::guard("ct_armor_stand_interpolation"));
                 for a in &mut self.armor_stands {
                     let step = r
                         .stepped

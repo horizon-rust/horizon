@@ -178,6 +178,7 @@ impl FrameProfile {
                 // These disjoint intervals add time to an existing type without
                 // counting another entity tick. Keep their raw parents intact.
                 "ct_player_resume" => ("minecraft:player", false),
+                "ct_armor_stand_interpolation" => ("minecraft:armor_stand", false),
                 "ct_tnt_smoke" => ("minecraft:tnt", false),
                 "ct_item_splash" => ("minecraft:item", false),
                 "ct_fang_particles" => ("minecraft:evoker_fangs", false),
@@ -632,11 +633,14 @@ mod tests {
             span("ct_player_resume", 3.0, 2),
             span("minecraft:evoker_fangs", 1.0, 2),
             span("ct_fang_particles", 3.0, 2),
-            span("entities", 16.0, 1),
-            span("tick", 16.0, 0),
+            span("ct_armor_stand_interpolation", 3.0, 3),
+            span("minecraft:armor_stand", 1.0, 3),
+            span("ct_objects", 4.0, 2),
+            span("entities", 20.0, 1),
+            span("tick", 20.0, 0),
         ];
         let mut profile = FrameProfile::default();
-        profile.add_frame(Duration::from_millis(16), &spans);
+        profile.add_frame(Duration::from_millis(20), &spans);
         let mut visits = Vec::new();
         FrameProfile::visit_sections(&spans, |_, section, start| {
             if start {
@@ -646,10 +650,11 @@ mod tests {
         });
         let sections = rows(&profile.times(&["tick", "entities"]));
         for (name, percent) in [
-            ("minecraft:item", 18.75),
-            ("minecraft:player", 31.25),
-            ("minecraft:oak_boat", 25.0),
-            ("minecraft:evoker_fangs", 25.0),
+            ("minecraft:item", 15.0),
+            ("minecraft:player", 25.0),
+            ("minecraft:oak_boat", 20.0),
+            ("minecraft:evoker_fangs", 20.0),
+            ("minecraft:armor_stand", 20.0),
         ] {
             assert_eq!(visits.iter().filter(|&&s| s == name).count(), 1);
             assert!(sections.contains(&(name.into(), percent, percent)));

@@ -180,6 +180,16 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
                 .entities
                 .insert(7, tracked("minecraft:item_frame", None));
         }
+        let tracking_only = [
+            (8, "minecraft:interaction"),
+            (9, "minecraft:leash_knot"),
+            (10, "minecraft:cushion"),
+        ];
+        for (id, kind) in tracking_only {
+            let at = [8.5, 81.0, 8.5];
+            game.spawn_entity(id, id as u128, kind, at, [0.0; 3]);
+            assert!(game.spawn_remote_object(id, kind, at, (0.0, 0.0, 0.0), 0));
+        }
         let entity_counts = capture(game, true);
         assert_eq!(entity_counts["root.tick.entities.minecraft:item_frame"], 2);
         assert_eq!(entity_counts["root.tick.entities.minecraft:player"], 1);
@@ -192,6 +202,13 @@ fn client_tick_profiler_paths_match_recorded_vanilla_fixture() {
         }
         assert!(!entity_counts.contains_key("root.tick.entities.minecraft:trident"));
 
+        let frozen = capture(game, false);
+        for (id, kind) in tracking_only {
+            let path = format!("root.tick.entities.{kind}");
+            assert_eq!(entity_counts[&path], 1, "{kind}");
+            assert!(!frozen.contains_key(&path), "{kind}");
+            game.remove_remote_object(id as u32);
+        }
         game.armor_stands.clear();
         game.remote
             .as_mut()
