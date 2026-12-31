@@ -669,6 +669,15 @@ impl Streaming {
                         }
                         wait.waits_for(nx, nz)
                     });
+                    debug_assert_eq!(
+                        waits.is_some(),
+                        self.decoration_order
+                            .blocked_stored(x, z, stored, |nx, nz| {
+                                needed.as_ref().is_none_or(|n| n.contains(&(nx, nz)))
+                                    && wait.waits_for(nx, nz)
+                            }),
+                        "({x}, {z}) and the chunk it waited for last: {last:?}"
+                    );
                     if let Some(waits) = waits {
                         if last != Some(waits) {
                             self.decoration_waits.insert((x, z), waits);
