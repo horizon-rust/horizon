@@ -1,7 +1,16 @@
 //! Lazy canonical section palette caching for vanilla chunk saves.
-use super::{Biomes, BlockRegistry, BlockStateId, SaveTables, Section, Tag, string};
-use horizon_core::paletted::SavedPaletteBudget;
-use std::sync::Arc;
+use super::{
+    Biomes, BlockRegistry, BlockStateId, Chunk, LevelShape, SaveTables, Section, Tag,
+    saved_sections, string,
+};
+use horizon_core::{
+    nbt::{self, Limits},
+    paletted::SavedPaletteBudget,
+};
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+};
 
 /// Default byte cap for retained canonical section palettes: one per world,
 /// shared by its levels' `SaveDir`s ([`SaveDir::share_section_palettes`]).
@@ -110,13 +119,8 @@ pub(super) fn palettes(
         .blocks
         .pack_nbt(budget, |id| block_state_nbt(id, registry, tables));
     let name = |id| string(&biomes.saved_name(id as u16));
-    let biomes = if section.biomes.strategy().entries() == 64 && section.biomes.uniform().is_none()
-    {
-        // A custom generator can still supply quart cells. A mixed 26.4
-        // palette must contain an index for every block in the section.
-        let values: [u32; 4096] = std::array::from_fn(|i| section.biome_at_block(i));
-        super::PalettedContainer::from_values(super::BLOCK_BIOME_STRATEGY, &values)
-            .pack_nbt(None, name)
+    let biomes = if mixed_biomes(section) {
+        block_biomes(section).pack_nbt(None, name)
     } else {
         section.biomes.pack_nbt(budget, name)
     };
@@ -124,6 +128,223 @@ pub(super) fn palettes(
         report(budget);
     }
     (blocks, biomes)
+}
+
+/// A chunk root's `sections` entry written straight to bytes, as the NBT writer writes
+/// [`encode_sections`](super::chunk_encode::encode_sections)' list: a tree of tags for it cost more than the rest
+/// of the record. Returns the tags in it.
+pub(super) fn write_sections(
+    out: &mut Vec<u8>,
+    chunk: &Chunk,
+    registry: &BlockRegistry,
+    biomes: &Biomes,
+    tables: Option<&SaveTables>,
+    shape: LevelShape,
+    budget: Option<&Arc<SavedPaletteBudget>>,
+) -> io::Result<usize> {
+    named(out, 9, "sections");
+    let header = out.len();
+    out.extend_from_slice(&[0; 5]);
+    let (mut count, mut tags) = (0_u32, 1);
+    for (y, section, block_light, sky_light) in saved_sections(chunk, shape) {
+        count += 1;
+        tags += 2;
+        for (name, sky, wanted) in [
+            ("BlockLight", false, block_light),
+            ("SkyLight", true, sky_light),
+        ] {
+            if wanted {
+                tags += 1;
+                named(out, 7, name);
+                out.extend_from_slice(&2048_i32.to_be_bytes());
+                section.light.extend_layer(sky, out);
+            }
+        }
+        named(out, 1, "Y");
+        out.push(y as u8);
+
+        let biome_name = |out: &mut Vec<u8>, id: u32| {
+            palette_string(out, &biomes.saved_name(id as u16))?;
+            Ok((8, 1))
+        };
+        named(out, 10, "biomes");
+        tags += if mixed_biomes(section) {
+            block_biomes(section)
+                .pack_saved(None, |ids, data| container(out, ids, data, biome_name))?
+        } else {
+            (section.biomes)
+                .pack_saved(budget, |ids, data| container(out, ids, data, biome_name))?
+        };
+
+        named(out, 10, "block_states");
+        tags += section.blocks.pack_saved(budget, |ids, data| {
+            container(out, ids, data, |out, id| {
+                state_entry(out, id, registry, tables)
+            })
+        })?;
+        out.push(0);
+        if let Some(budget) = budget {
+            report(budget);
+        }
+    }
+    if count > 0 {
+        out[header] = 10;
+        out[header + 1..header + 5].copy_from_slice(&count.to_be_bytes());
+    }
+    Ok(tags)
+}
+
+/// A block state as an entry of a section's palette: its tag's type, how many tags it is, and its payload.
+struct StateEntry {
+    kind: u8,
+    tags: usize,
+    payload: Box<[u8]>,
+}
+
+/// The [`StateEntry`] of each block state saved so far, by id.
+#[derive(Default)]
+pub(super) struct StateEntries(Box<[OnceLock<Box<StateEntry>>]>);
+
+impl StateEntries {
+    pub(super) fn new(states: usize) -> Self {
+        Self((0..states).map(|_| OnceLock::new()).collect())
+    }
+}
+
+/// Writes what [`block_state_nbt`] is as a palette's entry, for [`container`].
+fn state_entry(
+    out: &mut Vec<u8>,
+    id: u32,
+    registry: &BlockRegistry,
+    tables: Option<&SaveTables>,
+) -> io::Result<(u8, usize)> {
+    let kept = tables.and_then(|tables| tables.state_entries.0.get(id as usize));
+    if let Some(entry) = kept.and_then(OnceLock::get) {
+        out.extend_from_slice(&entry.payload);
+        return Ok((entry.kind, entry.tags));
+    }
+    let start = out.len();
+    let (kind, tags) = match block_state_nbt(id, registry, tables) {
+        Tag::String(_) => {
+            let state = registry.state(BlockStateId(id));
+            palette_string(out, state.map_or("minecraft:air", |state| &state.name))?;
+            (8, 1)
+        }
+        tag => {
+            let mut bytes = Vec::new();
+            nbt::write_network_into(&tag, Limits::saved(), &mut bytes)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            out.extend_from_slice(&bytes[1..]);
+            (bytes[0], tag_count(&tag))
+        }
+    };
+    if let Some(kept) = kept {
+        let payload = out[start..].into();
+        let _ = kept.set(Box::new(StateEntry {
+            kind,
+            tags,
+            payload,
+        }));
+    }
+    Ok((kind, tags))
+}
+
+/// A paletted container's compound after its name; `entry` writes one palette entry's payload and
+/// returns its type and tags. Returns the tags in the compound.
+fn container(
+    out: &mut Vec<u8>,
+    ids: &[u32],
+    data: Option<Vec<i64>>,
+    mut entry: impl FnMut(&mut Vec<u8>, u32) -> io::Result<(u8, usize)>,
+) -> io::Result<usize> {
+    let mut tags = 2;
+    if let Some(words) = data {
+        tags += 1;
+        named(out, 12, "data");
+        out.extend_from_slice(&(words.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.resize(start + words.len() * 8, 0);
+        for (to, word) in out[start..].as_chunks_mut().0.iter_mut().zip(&words) {
+            *to = word.to_be_bytes();
+        }
+    }
+    named(out, 9, "palette");
+    let header = out.len();
+    out.push(0);
+    out.extend_from_slice(&(ids.len() as u32).to_be_bytes());
+    let mut kinds = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let start = out.len();
+        let (kind, count) = entry(out, id)?;
+        tags += count;
+        kinds.push((start, kind));
+    }
+    let first = kinds.first().map_or(0, |&(_, kind)| kind);
+    if kinds.iter().all(|&(_, kind)| kind == first) {
+        out[header] = first;
+    } else {
+        // A mixed list is one of compounds, each other value in one under the empty name.
+        out[header] = 10;
+        let mut end = out.len();
+        for &(start, kind) in kinds.iter().rev() {
+            if kind != 10 {
+                tags += 1;
+                out.insert(end, 0);
+                out.splice(start..start, [kind, 0, 0]);
+            }
+            end = start;
+        }
+    }
+    out.push(0);
+    Ok(tags)
+}
+
+/// A tag's type and its name, which is ASCII.
+pub(super) fn named(out: &mut Vec<u8>, id: u8, name: &str) {
+    out.push(id);
+    string_bytes(out, name);
+}
+
+/// Retained names from a save need not be valid identifiers. Let the NBT writer
+/// handle modified UTF-8 and its encoded length limit outside the ASCII fast path.
+fn palette_string(out: &mut Vec<u8>, text: &str) -> io::Result<()> {
+    if text.len() <= u16::MAX as usize && text.is_ascii() && !text.as_bytes().contains(&0) {
+        string_bytes(out, text);
+    } else {
+        let root = nbt::NamedTag {
+            name: Default::default(),
+            tag: string(text),
+        };
+        let bytes = nbt::write_named(&root, Limits::saved())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        // Skip the tag type and empty root name, leaving the disk string payload.
+        out.extend_from_slice(&bytes[3..]);
+    }
+    Ok(())
+}
+
+fn string_bytes(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn tag_count(tag: &Tag) -> usize {
+    1 + match tag {
+        Tag::Compound(map) => map.values().map(tag_count).sum(),
+        Tag::List(list) => list.iter().map(tag_count).sum(),
+        _ => 0,
+    }
+}
+
+/// A custom generator can still supply quart cells.
+fn mixed_biomes(section: &Section) -> bool {
+    section.biomes.strategy().entries() == 64 && section.biomes.uniform().is_none()
+}
+
+/// A mixed 26.4 palette must contain an index for every block in the section.
+fn block_biomes(section: &Section) -> super::PalettedContainer {
+    let values: [u32; 4096] = std::array::from_fn(|i| section.biome_at_block(i));
+    super::PalettedContainer::from_values(super::BLOCK_BIOME_STRATEGY, &values)
 }
 
 #[cfg(test)]
@@ -159,6 +380,55 @@ pub(super) mod tests {
             ),
         ]))
         .expect("build synthetic registry")
+    }
+
+    #[test]
+    fn sections_written_straight_are_the_tag_writers_bytes() {
+        let registry = static_registry();
+        let biomes = test_biomes(&["minecraft:plains", "minecraft:desert"]);
+        let tables = super::super::backend_tests::tables();
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.lit = true;
+        // Default states are written as names, the last state as a compound: a mixed list.
+        chunk.set(1, 70, 2, 1);
+        chunk.set(2, 70, 2, registry.len() as u32 - 1);
+        chunk.set(3, 70, 2, 1);
+        let section = Arc::make_mut(&mut chunk.sections[8]);
+        section.biomes.set(5, 1);
+        section
+            .biomes
+            .set(6, u32::from(biomes.saved_id("gone:\0😀")));
+        // NUL takes two bytes in modified UTF-8. The disk writer keeps 65535 bytes
+        // and substitutes an empty string for 65536.
+        let limit = "\0".repeat(32767);
+        section
+            .biomes
+            .set(7, u32::from(biomes.saved_id(&format!("{limit}x"))));
+        section
+            .biomes
+            .set(8, u32::from(biomes.saved_id(&format!("{limit}\0"))));
+        section.light = crate::chunk::Light::Uniform(0x3c);
+        for tables in [None, Some(&tables)] {
+            let shape = LevelShape::OVERWORLD;
+            let list = encode_sections(&chunk, registry, &biomes, tables, shape, None);
+            let root = NamedTag {
+                name: Default::default(),
+                tag: Tag::compound([("sections", Tag::List(list))]),
+            };
+            let mut out = Vec::new();
+            let nodes =
+                1 + super::write_sections(&mut out, &chunk, registry, &biomes, tables, shape, None)
+                    .unwrap();
+            let whole = horizon_core::nbt::write_named(&root, Limits::saved()).unwrap();
+            assert_eq!(out, whole[3..whole.len() - 1]);
+            for (max_nodes, fits) in [(nodes, true), (nodes - 1, false)] {
+                let limits = Limits {
+                    max_nodes,
+                    ..Limits::saved()
+                };
+                assert_eq!(horizon_core::nbt::write_named(&root, limits).is_ok(), fits);
+            }
+        }
     }
 
     /// The registry for saves that queue an `Encoding`, which holds it as
