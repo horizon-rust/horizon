@@ -1386,6 +1386,7 @@ mod tests {
             assert_eq!(item.tick_count(game), Some(77));
 
             game.orbs.push(ExperienceOrb {
+                stuck: horizon_core::geometry::Vec3::ZERO,
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
@@ -1471,6 +1472,7 @@ mod tests {
             game.spawn_item(ItemStack::new("minecraft:stone", 1), [0.0; 3], [0.0; 3], 0);
             let item = game.dropped[0].id;
             game.orbs.push(ExperienceOrb {
+                stuck: horizon_core::geometry::Vec3::ZERO,
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
@@ -1607,7 +1609,7 @@ mod tests {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             game.settings.simulation_distance = 4;
             game.settings.render_distance = 12;
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let stone = registry.default_state("minecraft:stone").unwrap();
             let portal = registry.default_state("minecraft:nether_portal").unwrap();
             let zombie = game

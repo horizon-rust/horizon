@@ -50,7 +50,12 @@ impl Hooks for Turns {
     }
     fn item_spawn(&self, host: &mut dyn ServerHost, event: &mut mod_api::ItemSpawnEvent<'_>) {
         if event.item == "minecraft:egg" && host.entity(CHICKEN).is_some() {
-            panic!("interrupted egg delivery");
+            let mut turns = self.0.lock().unwrap();
+            if !turns.contains(&(CHICKEN, "egg")) {
+                turns.push((CHICKEN, "egg"));
+                drop(turns);
+                panic!("interrupted egg delivery");
+            }
         }
     }
     fn entity_tick_pre(
@@ -652,6 +657,94 @@ fn a_trident_meets_a_waiting_cart_on_the_right_side_of_its_move() {
                 let t = game.tridents.iter().find(|t| t.position.z == z).unwrap();
                 assert!((t.position.x - x).abs() < 1e-6, "{z}: {:?}", t.position);
             }
+        },
+    );
+}
+
+/// Both chickens lay on their passenger turn. An interrupted first
+/// delivery must leave the other egg queued across the outer pass.
+#[test]
+#[ignore = "daily"]
+fn a_passenger_delivery_keeps_the_second_egg_on_unwind() {
+    with_turns(
+        "game::ordered_cart_tests::a_passenger_delivery_keeps_the_second_egg_on_unwind",
+        |game, _| {
+            game.load_server_loot();
+            let [rail, stone] = ["minecraft:rail", "minecraft:stone"]
+                .map(|name| game.pack.assets.registry.default_state(name).unwrap());
+            for z in 6..=11 {
+                game.world.set(8, 63, z, stone).unwrap();
+                game.world.set(8, 64, z, rail).unwrap();
+            }
+            for id in [CHICKEN, CHILD] {
+                let mut mob = Mob::new(
+                    id,
+                    game.res.mob_types()["minecraft:chicken"].clone(),
+                    Vec3::new(9.2, 64.0625, 8.8),
+                    0.,
+                );
+                mob.extra.egg_time = 2;
+                mob.no_gravity = true;
+                game.mobs.push(mob);
+            }
+            assert!(game.try_mount_mob(CHILD, CHICKEN));
+            let mut cart = Minecart::new(CARRIER, CartKind::Rideable, Vec3::new(8.5, 64.0625, 8.5));
+            cart.velocity.z = 0.3;
+            game.carts.push(cart);
+            pig(game, PIG, 12.5);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                game.tick_world(true).unwrap();
+            }));
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<&str>(),
+                Some(&"interrupted egg delivery")
+            );
+            assert_eq!(
+                game.mobs
+                    .iter()
+                    .find(|mob| mob.id == CHICKEN)
+                    .unwrap()
+                    .extra
+                    .mount,
+                Some(CARRIER)
+            );
+            let eggs = |game: &crate::game::Game<'_>| {
+                game.dropped
+                    .iter()
+                    .filter(|item| item.stack.item.as_ref() == "minecraft:egg")
+                    .map(|item| item.stack.count)
+                    .sum::<u32>()
+            };
+            assert_eq!(eggs(game), 1);
+            game.tick_world(true).unwrap();
+            assert_eq!(eggs(game), 2);
+        },
+    );
+}
+
+/// The first shot breaks the only cart before the mob pass starts.
+/// The second still precedes its victim, which counts down its hurt timer.
+#[test]
+#[ignore = "daily"]
+fn a_shot_after_the_last_destroyed_cart_precedes_the_next_mob() {
+    with_turns(
+        "game::ordered_cart_tests::a_shot_after_the_last_destroyed_cart_precedes_the_next_mob",
+        |game, _| {
+            game.set_allow_commands(true);
+            assert!(game.run_command("fill 0 63 0 15 63 15 bedrock"));
+            pig(game, PIG, 12.5);
+            for command in [
+                "summon trident 3.5 64.35 2.5 {NoGravity:1b,Motion:[1.5d,0d,0d]}",
+                "summon minecart 4.5 64 2.5 {NoGravity:1b}",
+                "summon trident 3.5 64.35 8.5 {NoGravity:1b,Motion:[1.5d,0d,0d]}",
+            ] {
+                assert!(game.run_command(command));
+            }
+            pig(game, STANDING, 4.5);
+            game.tick_world(true).unwrap();
+            assert!(game.carts.is_empty());
+            let victim = game.mobs.iter().find(|mob| mob.id == STANDING).unwrap();
+            assert_eq!((victim.health, victim.hurt_time), (2., 9));
         },
     );
 }

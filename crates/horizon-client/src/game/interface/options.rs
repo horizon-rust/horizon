@@ -871,11 +871,11 @@ impl Game<'_> {
         }
         let mut volumes = s.volumes;
         volumes[0] = 1.0;
-        // Splitscreen: the speakers are P1's, and so are their volumes.
+        // Splitscreen: the speakers are P1's, and so are their volumes and the narrator.
         if !self.options.split_guest {
             horizon_client::settings::set_source_volumes(volumes);
+            super::narrator::sync(s);
         }
-        super::narrator::sync(s);
         let chat = s.chat_options();
         let rescale = {
             let o = &self.ui.chat.options;
@@ -1090,6 +1090,14 @@ impl Game<'_> {
                 let mut clock = horizon_client::window::SleepingClock(self.frame_clock);
                 horizon_client::window::end_frame_on_grid(&mut self.limiter, limit, &mut clock);
             }
+        }
+    }
+    /// Waits here for the GPU and the display, so that the next frame, which would wait for
+    /// them once it has read its input, reads newer input (`horizon_client_render::low_latency`).
+    pub(super) fn hold_next_frame(&mut self, drawn: bool) {
+        let on = self.settings.horizon.low_latency;
+        if let Some(r) = self.renderer.as_mut() {
+            horizon_client_render::low_latency::hold(r.hold_next_frame(drawn, on));
         }
     }
 }

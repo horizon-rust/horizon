@@ -443,7 +443,7 @@ impl Game<'_> {
                 // dose. A callback ahead of the dose sees the old health.
                 if let Some(result) = cart_result.as_deref_mut()
                     && result.is_ok()
-                    && self.ordered.next_turn_before(join).is_some()
+                    && self.next_turn_before(join).is_some()
                 {
                     doses.restore_clouds(self);
                     *result = self.advance_to_mob_turn(join, &mut pass);
@@ -506,7 +506,7 @@ impl Game<'_> {
         doses.restore_clouds(self);
         // A cloud a dose used up takes its `noPhysics` write with it.
         for id in std::mem::take(&mut doses.removed) {
-            self.forget_entity(id);
+            self.forget_destroyed_entity(id);
         }
         for (name, mob, amp, new) in std::mem::take(&mut doses.added) {
             self.mod_effect_added(name, Some(mob as i32), amp, new);

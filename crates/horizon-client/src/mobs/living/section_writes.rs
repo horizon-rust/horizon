@@ -61,6 +61,18 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
+/// Suspend the lifted pass around a callback which may run its own mob
+/// pass. Preserve pending writes as well as the capture flag on unwind.
+pub fn suspend() -> impl Drop {
+    struct Restore(State);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STATE.with(|state| *state.borrow_mut() = std::mem::take(&mut self.0));
+        }
+    }
+    Restore(STATE.with(RefCell::take))
+}
+
 /// Start collecting writes for one lifted creature tick.
 pub fn begin(enabled: bool) {
     STATE.with(|state| {
@@ -122,6 +134,28 @@ pub fn finish() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nested_pass_restores_the_outer_teleports_and_capture_on_unwind() {
+        let join = JoinSeq::next();
+        let middle = Vec3::new(16.5, 64.0, 0.5);
+        let end = Vec3::new(32.5, 64.0, 0.5);
+        begin(true);
+        record(7, join, Vec3::ZERO, middle);
+        let result = std::panic::catch_unwind(|| {
+            let _guard = suspend();
+            begin(true);
+            record(8, JoinSeq::next(), Vec3::ZERO, middle);
+            finish();
+            panic!("interrupted passenger");
+        });
+        assert!(result.is_err());
+        record(7, join, middle, end);
+        let mut out = Vec::new();
+        drain_for(7, &mut out);
+        finish();
+        assert_eq!(out.iter().map(|w| w.to).collect::<Vec<_>>(), [middle, end]);
+    }
 
     #[test]
     fn keeps_multiple_writes_for_one_mob_in_order() {

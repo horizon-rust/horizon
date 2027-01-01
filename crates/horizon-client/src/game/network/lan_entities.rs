@@ -309,7 +309,7 @@ impl Game<'_> {
             }
             let p = c.position;
             let shown = c.custom_display.as_ref().and_then(|t| {
-                horizon_client::entity_nbt::state_from_nbt(self.pack.assets.registry, t)
+                horizon_client::entity_nbt::state_from_nbt(&self.pack.assets.registry, t)
             });
             let default = super::minecarts::default_display_offset(c.kind) as i32;
             let e = add_state(
@@ -531,7 +531,10 @@ impl Game<'_> {
                     .push((10, serializer::INT, Value::Int(i32::from(f.rotation))));
             }
         }
-        for (p, &id) in self.knot_ids.iter().filter(|&(_, &id)| id > after) {
+        // A summoned knot that holds leads is listed with the other entities.
+        let summoned: Vec<u32> = self.summoned_knots().map(|(id, _)| id).collect();
+        let own = |id: &u32| *id > after && !summoned.contains(id);
+        for (p, &id) in self.knot_ids.iter().filter(|&(_, id)| own(id)) {
             // LeashFenceKnotEntity.getAddEntityPacket: the fence's block.
             add_state(
                 out,

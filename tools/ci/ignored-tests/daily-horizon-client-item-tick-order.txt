@@ -3,8 +3,10 @@ horizon-client game::ordered_cart_tests::a_delayed_trident_drops_loot_when_its_v
 horizon-client game::ordered_cart_tests::a_destroyed_bundle_spills_once_after_interrupted_mob_delivery lib daily resources
 horizon-client game::ordered_cart_tests::a_discarded_mob_cannot_spend_the_last_cloud_dose lib daily resources
 horizon-client game::ordered_cart_tests::a_later_item_callback_cannot_lose_a_completed_spill lib daily resources
+horizon-client game::ordered_cart_tests::a_passenger_delivery_keeps_the_second_egg_on_unwind lib daily resources
 horizon-client game::ordered_cart_tests::a_resumed_mob_remembers_the_target_spawned_by_an_item_hook lib daily resources
 horizon-client game::ordered_cart_tests::a_rider_waits_for_its_later_cart_behind_a_standing_mob lib daily resources
+horizon-client game::ordered_cart_tests::a_shot_after_the_last_destroyed_cart_precedes_the_next_mob lib daily resources
 horizon-client game::ordered_cart_tests::a_standing_mob_precedes_the_item_and_the_cart_that_can_collect_it lib daily resources
 horizon-client game::ordered_cart_tests::a_trident_meets_a_waiting_cart_on_the_right_side_of_its_move lib daily resources
 horizon-client game::ordered_cart_tests::a_waiting_cart_keeps_a_trident_ahead_of_a_later_rocket lib daily resources

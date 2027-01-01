@@ -6,7 +6,7 @@ use super::{Game, Hit, dragon::FightWho, item_draw::owner_at, view_vector};
 use horizon_assets::item_model::DisplayContext;
 use horizon_client::{
     block_entity_render::vertex_light,
-    collisions::SceneCollisions,
+    collisions::{PowderSnowSubject, SceneCollisions},
     health::Attack,
     items::ItemStack,
     join_seq::JoinSeq,
@@ -88,8 +88,11 @@ impl Game<'_> {
         in_lava: bool,
     ) {
         let original = horizon_client::entities::move_applies(wanted, moved).then_some(wanted);
+        if r.on_ground {
+            self.body_steps_on_ore(r.position, r.support.supporting_block);
+        }
         let (world, facts) = (&self.world, self.res.facts());
-        let (registry, collision) = (self.pack.assets.registry, self.collision);
+        let (registry, collision) = (&self.pack.assets.registry, self.collision);
         let mut tops = Vec::new();
         let dims = r.dims();
         let rocket = |p| Rocket::bounds_for_dims(p, dims);
@@ -299,7 +302,7 @@ impl Game<'_> {
         // getLookAngle reads Mth's float sine table, as the server does; the
         // f64 sin/cos of super::view_vector drift the boost off the server's
         // path and trip the movement check while gliding under a rocket.
-        let look = horizon_world::view_direction::view_vector(self.pitch, self.yaw);
+        let look = self.movement_trig().view_vector(self.pitch, self.yaw);
         let Some(p) = self.player.as_mut() else {
             return;
         };
@@ -394,7 +397,12 @@ impl Game<'_> {
         self.native_rocket_sizes();
         let joins = super::ordered_tick::split_shots(
             self.rockets.iter().map(|shot| shot.join),
-            &self.ordered.waiting_tridents,
+            self.ordered
+                .waiting_carts
+                .last()
+                .into_iter()
+                .chain(self.ordered.waiting_tridents.last())
+                .min(),
             &mut self.ordered.waiting_rockets,
         );
         self.tick_rocket_joins(joins);
@@ -486,7 +494,7 @@ impl Game<'_> {
                 let mut scene = SceneCollisions {
                     world: &self.world,
                     binding: self.collision,
-                    subject: None,
+                    subject: Some(PowderSnowSubject::falling(r.fall_distance)),
                 };
                 if let Some(flight) = r.free_flight(&mut scene, &self.loop_context) {
                     self.rocket_moved(&mut r, flight, water > 0.0, lava > 0.0);
@@ -499,6 +507,11 @@ impl Game<'_> {
                 r.velocity,
                 false,
             );
+            // One that can go off below may be gone before the entities'
+            // contacts run.
+            if !r.attached && (!matches!(hit, ProjectileHit::None) || r.life >= r.lifetime) {
+                self.leaving_body_contacts(super::block_ticks::BodyContact::of(&r));
+            }
             // hitTargetOrDeflectSelf on an entity: a breeze turns it back
             // (ProjectileDeflection.REVERSE), anything else sets it off.
             // onHitBlock: only a rocket with explosions (hasExplosion) goes
@@ -553,6 +566,15 @@ impl Game<'_> {
                         );
                     }
                     ProjectileHit::Block { pos, at, face } if !canceled => {
+                        // `FireworkRocketEntity.onHitBlock` runs the block's `entityInside`
+                        // first: of the blocks a rocket hits, powder snow holds it.
+                        let state = self.world.block(pos[0], pos[1], pos[2]);
+                        if let Some(stuck) = horizon_client::projectiles::stuck_speed_of(
+                            &self.res.facts().get(state).name,
+                        ) {
+                            r.stuck = stuck;
+                            r.fall_distance = 0.0;
+                        }
                         burst = !r.explosions.is_empty();
                         let shot = self.rocket_shot(&r);
                         if burst {
@@ -864,7 +886,7 @@ impl Game<'_> {
             targets: &[],
             border: Some(self.border.bounds()),
         })
-        .clip(from, to);
+        .clip_falling(from, to, r.fall_distance);
         if let Some((at, ..)) = block {
             to = at;
         }

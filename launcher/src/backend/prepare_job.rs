@@ -69,6 +69,20 @@ impl Preparation {
         })
     }
 
+    /// Like `start`, but the picker still owns the unpublished version.
+    pub(crate) fn pending(tag: String, minecraft: PathBuf, tx: mpsc::Sender<Msg>) -> Self {
+        Self::spawn(tag, tx, move |tag, log, stop| {
+            run(
+                tag,
+                &minecraft,
+                MinecraftFrom::Install,
+                log,
+                Some(&mut |_, line| log(line)),
+                &Stop::Pending(stop.downloads()),
+            )
+        })
+    }
+
     fn spawn(
         tag: String,
         tx: mpsc::Sender<Msg>,
@@ -140,13 +154,14 @@ pub fn cancelled() -> String {
 
 pub(super) enum Stop<'a> {
     Window(&'a AtomicBool),
+    Pending(&'a AtomicBool),
     Terminal(Cell<Option<i32>>, AtomicBool),
 }
 
 impl Stop<'_> {
     pub(super) fn downloads(&self) -> &AtomicBool {
         match self {
-            Self::Window(flag) => flag,
+            Self::Window(flag) | Self::Pending(flag) => flag,
             Self::Terminal(_, flag) => flag,
         }
     }
@@ -155,9 +170,17 @@ impl Stop<'_> {
         self.downloads().load(Ordering::Acquire)
     }
 
+    pub(super) fn pause(&self) -> Result<(), String> {
+        std::thread::sleep(POLL);
+        if self.requested() {
+            return Err(cancelled());
+        }
+        Ok(())
+    }
+
     fn interrupt_code(&self) -> Option<i32> {
         match self {
-            Self::Window(_) => None,
+            Self::Window(_) | Self::Pending(_) => None,
             Self::Terminal(signal, _) => signal.get().map(|number| 128 + number),
         }
     }
@@ -214,15 +237,35 @@ fn run(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let (cmd, minecraft) = super::preparer(tag, minecraft, from, log, stop)?;
+        use horizon_platform::mod_package::locks::{locked, LockMode};
+        let (cmd, minecraft, sounds) = super::preparer(tag, minecraft, from, log, stop)?;
         if stop.requested() {
             return Err(cancelled());
         }
-        if output.is_some() {
-            super::sounds(tag, &minecraft, log, stop);
-        } else {
-            super::sounds(tag, &minecraft, &|line| println!("{line}"), stop);
-        }
+        // An older child takes the preparer's lock itself. Serialize the whole
+        // launcher job separately, including the time on either side of it.
+        let version = super::version_dir(tag);
+        let local = version.join(".local");
+        let lock = local.join(".launcher-prepare.lock");
+        let job = std::fs::create_dir_all(&local)
+            .and_then(|_| {
+                std::fs::File::options()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&lock)
+            })
+            .map_err(|e| format!("{}: {e}", lock.display()))?;
+        // Unlocked when done: a process the launcher starts meanwhile must not keep the job.
+        let _job =
+            locked(job, LockMode::Exclusive).map_err(|e| format!("{}: {e}", lock.display()))?;
+        let resources = super::resources_at(&version);
+        let say = |line: &str| log(line.to_string());
+        let id = getrandom::u64().map_err(|e| e.to_string())?;
+        super::prepare::before_prepare(&resources, id, &say)?;
+        let stdout = |line: String| println!("{line}");
+        let sound_log = if output.is_some() { log } else { &stdout };
+        super::sounds(tag, &minecraft, sounds, sound_log, stop);
         if stop.requested() {
             return Err(cancelled());
         }
@@ -231,7 +274,11 @@ fn run(
         if let Some(warning) = runtime.warning.take() {
             log(warning);
         }
-        execute(cmd, output, stop)
+        let status = execute(cmd, output, stop)?;
+        if status.success() {
+            super::prepare::after_prepare(&resources, id, &say)?;
+        }
+        Ok(status)
     }
 }
 

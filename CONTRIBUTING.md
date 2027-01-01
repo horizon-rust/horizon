@@ -13,14 +13,18 @@ Its API reference comes from this repository's `docs/api/`.
 
 - **Bugs** belong in [GitHub issues](https://github.com/horizon-rust/horizon/issues). Include the steps to
   reproduce, what you expected, what happened, your Horizon version and your operating system.
-- **Missing mod API hooks or calls** go in a GitHub issue titled `mod API: ...`. Name the call or hook and
-  explain what your mod does with it.
+- **Mod-first design.** Keep specialized algorithms in shared Rust libraries and finished features in mods.
+  When moving [an existing client Extra](docs/design/mod-first.md#moving-an-existing-client-extra),
+  explain whether players control a setting or manage a separate package.
+  For new mod APIs, platform capabilities or built-in gameplay, [propose the smallest missing primitive](docs/design/mod-first.md)
+  before claiming or coding, even for a small PR. Check the [Modding Roadmap](docs/design/mod-api/roadmap.md)
+  and [API direction](docs/design/mod-api/direction.md) first.
 - **Other ideas** go in #suggestions on [Discord](https://discord.gg/playhorizon) or in an issue labelled
   `suggestion`.
 
 **Mod-related pull requests are opened here, like every other.** That covers the mod API, native hooks and events
 for mods, native mods, content mods (`.hmod`), mixins, wasm mods, `cargo horizon-mod`, `horizon-mods`, mod builds and
-the registry, and their docs ([mods](docs/mods.md), [native mods](docs/native-mods.md)).
+the registry, and their docs ([mods](docs/mods.md), [Modding Roadmap](docs/design/mod-api/roadmap.md), [native mods](docs/native-mods.md)).
 
 ## Build it
 
@@ -149,10 +153,14 @@ and #translations on Horizon's Discord. Never mark machine-written text as revie
 
 ## Claim before you start
 
+For [full designs](docs/design/mod-first.md#full-design), wait for independent approval of the issue before `/claim`.
+For ordinary work and [internal integrations](docs/design/mod-first.md#internal-integration) a short issue is enough.
+Link a new internal integration for an existing feature with `Architecture: #123` on the PR for one independent review.
+
 Work is tracked in GitHub issues, and an issue that is assigned is taken (so is one with the `in progress` label:
 claimed on Discord with Kira's `/claim`): pick another, or ask its holder in the thread. Before you start, comment
-**`/claim`** on the issue; you are assigned at once, no role needed. No issue for your work yet? Open one (a line is
-enough), then claim it. `/unclaim` gives it back. Issues labelled `tracker`, `proposal` or `not claimable` aren't
+**`/claim`** on the issue; you are assigned at once, no role needed. No issue for your work yet? Open one,
+then claim it. `/unclaim` gives it back. Issues labelled `tracker`, `proposal` or `not claimable` aren't
 claimed whole: claim one of the issues a tracker lists, or open one for the part you take. For the first hour after
 an issue is filed only its author can claim it, so whoever found a problem gets to fix it (issues filed by bots have no such hour).
 
@@ -177,7 +185,9 @@ it (edited on every push, never repeated): talk to its author in the thread befo
   Cleanups that change no behaviour go in one pull request per area, with one issue for all of them; skip those that
   only change how the code is spelled.
 - **Adding to the mod API?** Read [what new API looks like](docs/design/mod-api/direction.md#what-new-api-looks-like)
-  first: once a Nightly has it, it stays.
+  first. Once a Nightly has it, it stays. Link the approved issue with `Design: #123` on its own line.
+  Add new exported IDs and Wasm calls to a [Preview group](docs/design/mod-api/lifecycle.md).
+  A reviewer checks the actual PR scope against that proposal before merge.
 - **Fill in the template**: what and why, the vanilla reference, the pr_ready block, screenshots for anything you
   can see.
 - **Prove an in-game change before you open the pull request.** If players would see or feel the change in the
@@ -198,7 +208,8 @@ it (edited on every push, never repeated): talk to its author in the thread befo
   through a save`. The kind is one of the words below; the area is an area label, several with commas
   (`perf(chunks,rendering): ...`), or leave it out (`docs: ...`). Release notes drop the prefix.
 - **Tick its kind** in the template: `parity` (Horizon now does what vanilla does), `bug` (a crash or breakage),
-  `perf`, `feature` (new for players), `extra` (Horizon-only, off by default), `tooling` or `docs`. A workflow sets
+  `perf`, `feature` (new for players), `extra` (new Horizon feature, off by default), `refactor` (reorganize existing
+  behavior), `tooling` or `docs`. A workflow sets
   that label from the box, else from the title, and area labels (`launcher`, `mobs`, `worldgen`, `rendering`, `translations`...)
   from the title and the paths you change. A size label (`size: XS` up to 50 lines, `S` 150, `M` 500, `L` 3000,
   `XL` over) counts the lines GitHub shows as added and removed outside Markdown, test and translation files: what
@@ -219,8 +230,8 @@ is verified fixed on the current head, another `@horizon-rust/horizon-team` revi
 PRs do not collide.
 A bot, CodeRabbit, also comments when a pull request opens. Treat it like any reviewer: fix what's right, say why
 when it isn't, and resolve the thread. It can't block a merge; `@coderabbitai review` asks it to look again.
-A second bot, Greptile, reviews only when asked: comment `@greptileai` on a pull request with risky changes. Its
-reviews come from a small monthly allowance, and its findings are advice too.
+Use the [Greptile architecture review](docs/design/mod-first.md#optional-second-opinion) selectively.
+Reviews draw on a small allowance and give advice only.
 Stay with your pull request after opening it: watch it until CI passes and CodeRabbit's first round of comments
 is fixed or answered, so reviewers find it green and ready.
 
