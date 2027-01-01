@@ -6,6 +6,8 @@ use horizon_hooks::{Hooks, Server, disconnect};
 fn a_native_menu_and_the_connection_share_one_retry_budget() {
     disconnect::register(&horizon_reconnect::HOOKS).unwrap();
     horizon_hooks::register(&HOOKS).unwrap();
+    horizon_hooks::engine::seal();
+    assert!(disconnect::register(&horizon_reconnect::HOOKS).is_err());
 
     let mut last = LastServer::default();
     let timeout =
