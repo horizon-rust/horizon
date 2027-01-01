@@ -4503,8 +4503,15 @@ fn client_chunk_storage_parity_fixture() {
         Op::Radius(2),    // storage_range = 5 -> drops out-of-range columns around (-8, -5)
         Op::Center(2, -4),
         Op::Load(7, -2), // view_range 11: evicts the surviving (-4, -2)
-        // 6. In-range forget.
+        // 6. An in-range forget drops the column.
         Op::Forget(7, -2),
+        // 7. A forget after a distant centre change leaves the old slot intact.
+        // On return the floor is available before its replacement arrives.
+        Op::Center(20, 0),
+        Op::Load(20, 0),
+        Op::Center(40, 0),
+        Op::Forget(20, 0),
+        Op::Center(20, 0),
     ];
 
     let mut op_lines = Vec::with_capacity(ops.len());
@@ -4557,6 +4564,8 @@ fn client_chunk_storage_parity_fixture() {
         assert!(!game.world.chunks.contains_key(&(-19, -2)));
         assert!(!game.world.chunks.contains_key(&(-16, -12)));
         assert!(!game.world.chunks.contains_key(&(-4, -2)));
+        assert!(!game.world.chunks.contains_key(&(7, -2)));
+        assert!(game.world.chunks.contains_key(&(20, 0)));
     });
 
     if let Ok(dir) = std::env::var("HORIZON_CHUNK_STORAGE_FIXTURE") {

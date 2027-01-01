@@ -6,9 +6,8 @@ LevelChunkWithLight, ForgetLevelChunk) over a fixed script and compares the
 sorted resident column coordinates after each operation against vanilla's
 ClientChunkCache$Storage.
 
-Note: Vanilla ignores ForgetLevelChunk for out-of-range columns while Horizon
-removes them; that difference is pre-existing and out of scope, so all forget
-operations in this script are kept in range.
+The script covers both an in-range forget and one received after the view
+centre moved away from the column.
 """
 import os
 from pathlib import Path
