@@ -457,12 +457,11 @@ impl Launcher {
                     .child(ui::icon(icon, 17., white(ink::FULL))),
                 &t,
             );
-            let b =
-                crate::a11y::role(id, b, gpui::Role::Button).a11y_name(if delta < 0 {
-                    tr("Fewer")
-                } else {
-                    tr("More")
-                });
+            let b = crate::a11y::role(id, b, gpui::Role::Button).a11y_name(if delta < 0 {
+                tr("Fewer")
+            } else {
+                tr("More")
+            });
             if enabled {
                 b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(c) = &mut this.servers.create {
