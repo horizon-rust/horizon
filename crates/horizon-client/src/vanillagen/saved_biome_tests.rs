@@ -105,7 +105,7 @@ fn a_stand_in_stays_one_until_it_is_finished() {
 fn a_record_moved_over_the_tables_first_biome_is_told_from_a_sound_one() {
     let (first, forest, desert) = ([0; 64], [1; 64], [2; 64]);
     let mut both = first;
-    both[63] = 1;
+    both[21] = 1;
     for generated in [
         vec![first, forest, desert],
         vec![first, first, forest],
@@ -119,10 +119,12 @@ fn a_record_moved_over_the_tables_first_biome_is_told_from_a_sound_one() {
                 .map(|values| PalettedContainer::from_values(BIOME_STRATEGY, values))
                 .collect()
         };
-        // The block biomes in the middle of each section, as they were made from `generated`.
-        let middle = |i: usize| generated[i][42];
+        // The block biomes as they were made from `generated`, but for the blocks' zoom.
+        let block = |i: usize, [x, y, z]: [i32; 3]| {
+            generated[i][(y >> 2 << 4 | z >> 2 << 2 | x >> 2) as usize]
+        };
         let too_high = |saved: &[PalettedContainer], step| {
-            noise_biomes_saved_too_high(saved, step, middle, || generated.clone())
+            noise_biomes_saved_too_high(saved, step, block, || generated.clone())
         };
         for times in 1..=3 {
             assert!(too_high(&saved(times), 1), "{generated:?} {times}");

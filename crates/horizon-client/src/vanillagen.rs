@@ -306,19 +306,17 @@ fn add_default_block_entities(kinds: &[Option<&str>], out: &mut Chunk, raw: &mut
 /// Whether `saved` was written by a Horizon build of December 2026 that had loaded the chunk
 /// before. Each time it counted the record's sections from the column's floor and wrote them from
 /// the level's, `step` sections above it: the biomes moved up by the difference and the table's
-/// first biome filled the sections below. The block biomes stayed in place (`middle`, the one in
-/// the middle of a section), so somewhere the two contradict each other, which they never do in a
-/// sound record. Only such a record, whose other sections are the generator's own, moved, is taken
-/// for one.
+/// first biome filled the sections below. The block biomes stayed in place (`block`, in a section),
+/// so they contradict that filling, which they never do in a sound record. Only such a record,
+/// whose other sections are the generator's own, moved, is taken for one.
 fn noise_biomes_saved_too_high(
     saved: &[PalettedContainer],
     step: usize,
-    middle: impl Fn(usize) -> u32,
+    block: impl Fn(usize, [i32; 3]) -> u32,
     generated: impl FnOnce() -> Vec<[u32; 64]>,
 ) -> bool {
-    // A section's middle takes its biome from a cell of that section.
-    let sound = |(i, s): (usize, &PalettedContainer)| crate::save::has_biome(s, middle(i));
-    if step == 0 || saved.iter().enumerate().all(sound) {
+    let mut sections = saved.iter().enumerate();
+    if step == 0 || !sections.any(|(i, s)| crate::save::is_only_filled(s, |at| block(i, at))) {
         return false;
     }
     let generated = generated();
@@ -1932,7 +1930,10 @@ impl ChunkGenerator for VanillaTerrain {
             && !noise_biomes_saved_too_high(
                 &noise_biomes,
                 usize::try_from((chunk.terrain.min_y() - column.min_y()) >> 4).unwrap_or(0),
-                |i| u32::from(column.biome(8, chunk.terrain.min_y() + i as i32 * 16 + 8, 8)),
+                |i, [x, y, z]| {
+                    let floor = chunk.terrain.min_y() + i as i32 * 16;
+                    u32::from(column.biome(x, floor + y, z))
+                },
                 || self.generated_noise_biomes(chunk),
             )
         {
