@@ -96,7 +96,7 @@ impl Streaming {
     }
 
     /// Forgets the edits every light job in flight has seen.
-    fn prune_light_log(&mut self) {
+    pub(super) fn prune_light_log(&mut self) {
         match self.light_snapshots.values().copied().min() {
             Some(oldest) => self.light_log.retain(|(sequence, _)| *sequence > oldest),
             None => self.light_log.clear(),
