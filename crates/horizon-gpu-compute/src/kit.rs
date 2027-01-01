@@ -137,7 +137,11 @@ impl Kit {
             awake: None,
             release: None,
         };
-        kit.make()?;
+        if let Err(why) = kit.make() {
+            // The try stays counted: a driver that never takes the program isn't asked at every start.
+            kit.settled = true;
+            return Err(why);
+        }
         gpu.save_pipelines();
         Ok(kit)
     }
@@ -273,7 +277,8 @@ impl Kit {
         (self.proven, self.settled) = (true, true);
         self.proof.prove();
     }
-    /// Says that a result was not the CPU's: the program is refused from now on.
+    /// Says that a result was not the CPU's: the program can't be opened again. Who uses it stops the kits
+    /// that are already open.
     pub fn refuse(&mut self) {
         self.settled = true;
         self.proof.refuse();
@@ -328,7 +333,10 @@ impl Kit {
             // SAFETY: the set is in no command buffer that still runs, and the buffer is live.
             unsafe { gpu.device.update_descriptor_sets(&write, &[]) };
         }
-        self.fill(&buffers)?;
+        let filled = self.fill(&buffers);
+        // As in `run`.
+        self.settled |= filled.is_err();
+        filled?;
         self.awake = Some(Awake {
             buffers,
             frames: frames.clone(),
@@ -489,17 +497,20 @@ impl Kit {
             return Err("too many timestamps for the query pool".into());
         }
         self.active_clocks = 0;
-        let done = self.steps(frame, used);
+        let mut done = self.steps(frame, used);
         if done.is_ok() && times != 0 && self.clock != vk::QueryPool::null() {
             // SAFETY: the run that wrote them was waited for.
-            unsafe {
+            let read = unsafe {
                 self.gpu.device.get_query_pool_results(
                     self.clock,
                     0,
                     &mut self.clocks[..times],
                     vk::QueryResultFlags::TYPE_64,
-                )?;
-                self.active_clocks = times;
+                )
+            };
+            match read {
+                Ok(()) => self.active_clocks = times,
+                Err(why) => done = Err(why.into()),
             }
         }
         // An error counts as a failed try.

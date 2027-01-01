@@ -50,7 +50,9 @@ impl ProgramProof {
         if tries >= TRIES {
             return Err("it failed or crashed on this driver before".into());
         }
-        write(&self.folder, mark, (tries + 1).to_string().as_bytes());
+        if !write(&self.folder, mark, (tries + 1).to_string().as_bytes()) {
+            return Err("its tries can't be counted: the folder can't be written".into());
+        }
         Ok(false)
     }
     pub fn prove(&self) {
@@ -83,9 +85,14 @@ impl ProgramProof {
         }
         write(&self.folder, mark, TRIES.to_string().as_bytes());
     }
-    /// A start that ended well, but too soon to prove anything, is no try.
+    /// A start that ended well, but too soon to prove anything, is no try. Those of others stay, and so
+    /// does what another kit has proven since.
     pub fn forget(&self) {
-        write(&self.folder, &self.mark, b"0");
+        let said = fs::read_to_string(self.folder.join(&self.mark)).unwrap_or_default();
+        if let Ok(tries) = said.parse::<u32>() {
+            let others = tries.saturating_sub(1).to_string();
+            write(&self.folder, &self.mark, others.as_bytes());
+        }
     }
 }
 
@@ -97,4 +104,35 @@ pub(crate) fn write(folder: &Path, name: &str, data: &[u8]) -> bool {
     fs::create_dir_all(folder).is_ok()
         && fs::write(&part, data).is_ok()
         && fs::rename(&part, folder.join(name)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forgetting_a_try_takes_back_only_that_one() {
+        let folder = std::env::temp_dir().join(format!("horizon-proof-{}", std::process::id()));
+        let open = |program| ProgramProof::new(&folder, 1, program);
+        let crashed = open(1);
+        for _ in 0..TRIES - 1 {
+            assert!(!crashed.start().unwrap());
+        }
+        assert!(!crashed.start().unwrap());
+        crashed.forget();
+        assert!(!crashed.start().unwrap());
+        assert!(crashed.start().is_err());
+
+        let proven = open(2);
+        assert!(!proven.start().unwrap());
+        proven.prove();
+        proven.forget();
+        assert!(proven.start().unwrap());
+
+        // A file where the folder should be.
+        let file = folder.join("file");
+        fs::write(&file, b"").unwrap();
+        assert!(ProgramProof::new(&file, 1, 1).start().is_err());
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }
