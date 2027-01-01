@@ -73,6 +73,15 @@ or half a second and one round trip after the last prediction. A slot changed ag
 in a menu or by the game's own use of the item, is left to the ordinary updates. All predictions end with the level and with the
 connection.
 
+A block and its block entity go back to the server's before the click is answered when:
+
+- the player respawns, in the same level too, or the chunk unloads. The answer then changes nothing there,
+  also when the chunk has loaded again;
+- a 65th update of the block entity arrives, or another block replaces it after an update was kept.
+
+`block_entity_data_received` hears every update the server sent, one call each and in order, however the
+prediction ends. Fields meant to be seen once, such as a sound to play, are safe to send while a click waits.
+
 ## When a call is refused
 
 Every refusal is a `PredictionError`, and changes nothing.

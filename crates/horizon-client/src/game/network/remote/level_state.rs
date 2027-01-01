@@ -490,6 +490,9 @@ impl Game<'_> {
         if gone.is_empty() {
             return Vec::new();
         }
+        // What callbacks predicted there ends while the columns are still in: an old click's
+        // answer must not write over a column sent later.
+        self.end_callback_blocks_early(|[x, _, z]| gone.contains(&(x >> 4, z >> 4)));
         // The client chunk seam: one unload per column still resident, with
         // its data still there, before `take_remote_columns` frees it.
         let freed_at: Vec<(i32, i32)> = gone
@@ -525,8 +528,6 @@ impl Game<'_> {
             for &pos in &freed_at {
                 r.chunk_slots.remove(view_distance, pos);
             }
-            r.callback_predictions
-                .forget_columns(|column| gone.contains(&column));
             r.attachments.retain(|holder, _| match *holder {
                 Holder::Chunk([x, z]) => !gone.contains(&(x, z)),
                 Holder::BlockEntity([x, _, z]) => !gone.contains(&(x >> 4, z >> 4)),

@@ -85,6 +85,31 @@ impl Game<'_> {
         }
         self.set_block(pos, state, false);
     }
+    /// The bites predicted from the cake at `pos`, once the server's `state` stands there.
+    pub(super) fn settle_cake_bites(&mut self, pos: [i32; 3], state: i32) {
+        // A refused bite leaves server vitals unchanged, so there may be
+        // no SetHealth. Confirm only the bites through the state the
+        // server kept, then reapply still-pending clicks on other cakes.
+        if let Some(r) = self.remote.as_mut()
+            && let Some(cake) = r.cake_prediction.as_mut()
+            && let Some(bites) = cake.bites.remove(&pos)
+        {
+            if let Some(last) = bites.iter().rposition(|s| s.0 as i32 == state) {
+                for _ in 0..=last {
+                    Self::eat_cake_slice(&mut cake.confirmed);
+                }
+            }
+            let mut food = cake.confirmed;
+            for _ in cake.bites.values().flatten() {
+                Self::eat_cake_slice(&mut food);
+            }
+            (r.health.1, r.health.2) = (food.food, food.saturation);
+            if cake.bites.is_empty() {
+                r.cake_prediction = None;
+            }
+            self.apply_remote_health();
+        }
+    }
     /// BlockStatePredictionHandler.endPredictionsUpTo (ClientboundBlockChangedAckPacket): the
     /// actions up to `sequence` are settled, so the blocks they predicted take the state the
     /// server gave them (a break the server refused comes back).
@@ -102,28 +127,8 @@ impl Game<'_> {
         for (pos, prediction) in settled {
             if let Some(r) = self.remote.as_mut() {
                 r.predictions.remove(&pos);
-                // A refused bite leaves server vitals unchanged, so there may be
-                // no SetHealth. Confirm only the bites through the state the
-                // server kept, then reapply still-pending clicks on other cakes.
-                if let Some(cake) = r.cake_prediction.as_mut()
-                    && let Some(bites) = cake.bites.remove(&pos)
-                {
-                    if let Some(last) = bites.iter().rposition(|s| s.0 as i32 == prediction.state) {
-                        for _ in 0..=last {
-                            Self::eat_cake_slice(&mut cake.confirmed);
-                        }
-                    }
-                    let mut food = cake.confirmed;
-                    for _ in cake.bites.values().flatten() {
-                        Self::eat_cake_slice(&mut food);
-                    }
-                    (r.health.1, r.health.2) = (food.food, food.saturation);
-                    if cake.bites.is_empty() {
-                        r.cake_prediction = None;
-                    }
-                    self.apply_remote_health();
-                }
             }
+            self.settle_cake_bites(pos, prediction.state);
             if self.world.block(pos[0], pos[1], pos[2]).0 as i32 == prediction.state {
                 continue;
             }

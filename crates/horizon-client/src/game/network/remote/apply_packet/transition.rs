@@ -129,6 +129,9 @@ impl Game<'_> {
     }
 
     pub(super) fn apply_respawn_packet(&mut self, p: play::Respawn) {
+        // The level may stay, or be kept as a viewed one: with the server's blocks and block
+        // entities, not what callbacks predicted.
+        self.settle_callback_blocks(|_| true);
         if (self.remote.as_ref()).is_some_and(|r| r.level != p.spawn.dimension) {
             self.tell_client_level_entities_leave();
         }

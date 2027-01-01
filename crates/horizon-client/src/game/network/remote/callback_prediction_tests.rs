@@ -250,6 +250,18 @@ fn column_packet(count: i32) -> play::LevelChunkWithLight {
         },
     }
 }
+/// The server sends column 0, 0 with `state` at [`AT`] and its block entity counting `count`.
+fn server_column(game: &mut Game<'_>, state: BlockStateId, count: i32) {
+    let mut column = Chunk::empty(0, 0);
+    column.set(AT[0], AT[1], AT[2], state.0);
+    let format = game.remote.as_ref().unwrap().chunk_format.clone();
+    let shared = horizon_client::chunk::shared_generation();
+    let decoded = DecodedColumn::new(format, shared, Ok(column));
+    game.remote_chunk(&column_packet(count), Some(decoded));
+}
+fn received(callbacks: &Callbacks) -> Vec<Tag> {
+    std::mem::take(&mut callbacks.0.lock().unwrap().received)
+}
 fn ack(game: &mut Game<'_>, sequence: i32) {
     game.handle_packet(C::BlockChangedAck(play::BlockChangedAck { sequence }))
         .unwrap();
@@ -361,20 +373,29 @@ fn a_block_swapped_away_and_back_does_not_bring_its_old_entity() {
     with_client(
         "a_block_swapped_away_and_back_does_not_bring_its_old_entity",
         |game, callbacks, world| {
-            // Two clicks, dirt and stone again, both done by the server before it answers.
-            predict_machine(callbacks, world.dirt, 7);
-            assert!(game.remote_use_item_on(Hand::Main));
-            predict_machine(callbacks, world.stone, 6);
-            assert!(game.remote_use_item_on(Hand::Main));
-            let click = sequence(game);
-            server_data(game, AT, 5);
-            server_block(game, AT, world.dirt);
-            ack(game, click - 1);
-            server_block(game, AT, world.stone);
-            assert_eq!(count(game, AT), Some(7));
-            ack(game, click);
-            assert_eq!(block(game, AT), world.stone);
-            assert_eq!(count(game, AT), None, "a new entity without data");
+            // Two clicks, dirt and stone again, both done by the server before it answers. An
+            // update of the old entity ends the guess with it, to be heard while it is there.
+            for (update, shown) in [(None, Some(7)), (Some(5), None)] {
+                server_data(game, AT, 1);
+                predict_machine(callbacks, world.dirt, 7);
+                assert!(game.remote_use_item_on(Hand::Main));
+                predict_machine(callbacks, world.stone, 6);
+                assert!(game.remote_use_item_on(Hand::Main));
+                let click = sequence(game);
+                received(callbacks);
+                if let Some(count) = update {
+                    server_data(game, AT, count);
+                }
+                server_block(game, AT, world.dirt);
+                ack(game, click - 1);
+                server_block(game, AT, world.stone);
+                assert_eq!(count(game, AT), shown);
+                ack(game, click);
+                assert_eq!(block(game, AT), world.stone);
+                assert_eq!(count(game, AT), None, "a new entity without data");
+                let heard: Vec<_> = update.into_iter().map(Tag::Int).collect();
+                assert_eq!(received(callbacks), heard);
+            }
 
             // Data alone was predicted: the server's other block shows at once.
             server_data(game, AT, 1);
@@ -383,9 +404,11 @@ fn a_block_swapped_away_and_back_does_not_bring_its_old_entity() {
             });
             assert!(game.remote_use_item_on(Hand::Main));
             let click = sequence(game);
+            received(callbacks);
             server_data(game, AT, 5);
             server_block(game, AT, world.dirt);
             server_data(game, AT, 30);
+            assert_eq!(received(callbacks), [5, 30].map(Tag::Int));
             assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(30)));
             ack(game, click);
             assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(30)));
@@ -482,7 +505,7 @@ fn an_entity_keeps_its_identity_its_attachments_and_every_update() {
                 .collect();
             assert_eq!(holders, [mod_api::AttachmentHolder::BlockEntity(entity)]);
 
-            // More updates than are kept one by one: none of the fields is lost.
+            // More updates than are kept: none of the fields is lost.
             predict_machine(callbacks, world.stone, 7);
             assert!(game.remote_use_item_on(Hand::Main));
             let click = sequence(game);
@@ -746,19 +769,9 @@ fn a_column_sent_again_a_new_level_and_a_disconnect_end_predictions() {
             callbacks.0.lock().unwrap().received.clear();
             server_data(game, AT, 39);
             assert!(callbacks.0.lock().unwrap().received.is_empty(), "held");
-            let mut column = Chunk::empty(0, 0);
-            column.set(AT[0], AT[1], AT[2], world.dirt.0);
-            let packet = column_packet(40);
-            let format = game.remote.as_ref().unwrap().chunk_format.clone();
-            let decoded = DecodedColumn::new(
-                format,
-                horizon_client::chunk::shared_generation(),
-                Ok(column),
-            );
-            game.remote_chunk(&packet, Some(decoded));
+            server_column(game, world.dirt, 40);
             assert_eq!(count(game, AT), Some(40), "the column's own data");
-            let received = std::mem::take(&mut callbacks.0.lock().unwrap().received);
-            assert_eq!(received, [39, 40].map(Tag::Int));
+            assert_eq!(received(callbacks), [39, 40].map(Tag::Int));
             ack(game, click);
             assert_eq!(block(game, AT), world.dirt, "the column's own block");
             server_data(game, AT, 41);
@@ -807,6 +820,105 @@ fn a_column_sent_again_a_new_level_and_a_disconnect_end_predictions() {
                 );
             });
             assert!(game.remote.is_none());
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_respawn_in_the_same_level_puts_the_servers_block_entity_back() {
+    with_client(
+        "a_respawn_in_the_same_level_puts_the_servers_block_entity_back",
+        |game, callbacks, world| {
+            for (correction, settled) in [(None, 1), (Some(9), 9)] {
+                predict_machine(callbacks, world.dirt, 7);
+                assert!(game.remote_use_item_on(Hand::Main));
+                let click = sequence(game);
+                received(callbacks);
+                if let Some(count) = correction {
+                    server_data(game, AT, count);
+                }
+                assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(7)));
+                // The level stays and its columns are not sent again.
+                let dimension = game.remote.as_ref().unwrap().level.clone();
+                game.handle_packet(C::Respawn(play::Respawn {
+                    spawn: play::SpawnInfo {
+                        dimension_type: 0,
+                        dimension,
+                        game_type: 0,
+                        previous_game_type: None,
+                        flat: true,
+                        last_death: None,
+                        portal_cooldown: 0,
+                        sea_level: 63,
+                    },
+                    keep: 0,
+                }))
+                .unwrap();
+                let servers = (world.stone, Some(settled));
+                assert_eq!((block(game, AT), count(game, AT)), servers);
+                let heard: Vec<_> = correction.into_iter().map(Tag::Int).collect();
+                assert_eq!(received(callbacks), heard);
+                ack(game, click);
+                assert_eq!((block(game, AT), count(game, AT)), servers);
+                stand(game);
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_old_clicks_answer_leaves_a_column_loaded_again_alone() {
+    with_client(
+        "an_old_clicks_answer_leaves_a_column_loaded_again_alone",
+        |game, callbacks, world| {
+            predict_machine(callbacks, world.dirt, 7);
+            assert!(game.remote_use_item_on(Hand::Main));
+            let click = sequence(game);
+            received(callbacks);
+            server_data(game, AT, 9);
+            let forget = play::ForgetLevelChunk { pos: [0, 0] };
+            game.handle_packet(C::ForgetLevelChunk(forget)).unwrap();
+            let heard = received(callbacks);
+
+            // The block changed while the column was out of view.
+            server_column(game, world.dirt, 40);
+            assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(40)));
+            ack(game, click);
+            assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(40)));
+            assert_eq!(heard, [Tag::Int(9)], "accepted before the column left");
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn more_updates_than_are_kept_end_the_prediction_and_are_each_heard() {
+    with_client(
+        "more_updates_than_are_kept_end_the_prediction_and_are_each_heard",
+        |game, callbacks, world| {
+            predict_machine(callbacks, world.dirt, 7);
+            assert!(game.remote_use_item_on(Hand::Main));
+            let click = sequence(game);
+            received(callbacks);
+            for n in 100..164 {
+                server_data(game, AT, n);
+            }
+            assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(7)));
+            assert_eq!(received(callbacks), [], "64 wait for the answer");
+            server_data(game, AT, 164);
+            assert_eq!((block(game, AT), count(game, AT)), (world.stone, Some(164)));
+            let heard: Vec<_> = (100..=164).map(Tag::Int).collect();
+            assert_eq!(received(callbacks), heard);
+            // The server's next block shows at once, and the click's answer changes nothing.
+            server_block(game, AT, world.dirt);
+            server_data(game, AT, 165);
+            assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(165)));
+            assert_eq!(held(game), sticks(7), "the slot waits for the answer");
+            ack(game, click);
+            assert_eq!((block(game, AT), count(game, AT)), (world.dirt, Some(165)));
+            assert_eq!(held(game), sticks(8));
         },
     );
 }

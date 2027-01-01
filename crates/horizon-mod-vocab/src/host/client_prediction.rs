@@ -22,7 +22,8 @@ pub trait ClientPredictionClientHost {
     /// `Level.setBlock(pos, state, 3)` does inside `MultiPlayerGameMode.startPrediction`: the
     /// neighbours' shapes follow, `on_block_state_change` hears each block with `predicted` set,
     /// and every block changed goes back to the server's when the answer comes. Another prediction
-    /// at `pos` from a later click waits for that click's answer.
+    /// at `pos` from a later click waits for that click's answer. A prediction ends before its
+    /// answer, with the server's block back, when the player respawns or the chunk unloads.
     ///
     /// Refused, with nothing changed: [`PredictionError::OutsideUse`],
     /// [`PredictionError::NoSequence`], [`PredictionError::Unloaded`],
@@ -34,8 +35,8 @@ pub trait ClientPredictionClientHost {
     /// answers this click. The fields replace those of the same names, as an update tag's do
     /// (`BlockEntity.getUpdateTag`), and the block is drawn again. The server's own updates of the
     /// block entity are kept in order and loaded over the copy from before the prediction.
-    /// `block_entity_data_received` hears those, not the prediction. Past 64 updates of one block
-    /// entity before the answer, the two oldest become one.
+    /// `block_entity_data_received` hears each of those, not the prediction. A 65th update of one
+    /// block entity before the answer ends what is predicted at `pos`, its block included.
     ///
     /// Refused, with nothing changed: as [`Self::predict_block`], and
     /// [`PredictionError::NoBlockEntity`] where no mod's block entity stands (one

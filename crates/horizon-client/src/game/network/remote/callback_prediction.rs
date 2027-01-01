@@ -13,8 +13,8 @@ use std::result::Result;
 const LAST_SLOT: u32 = 40;
 /// The ticks past a round trip a use over time waits for the server's stack.
 const TICK_USE_GRACE: u64 = 10;
-/// The server's updates of one block entity kept while a prediction stands. Past it the two
-/// oldest become one.
+/// The server's updates of one block entity kept while a prediction stands. One more ends the
+/// prediction there, so that each is still heard.
 const HELD_UPDATES: usize = 64;
 
 /// The callback running now: what it may predict.
@@ -57,7 +57,7 @@ pub(super) struct DataPrediction {
     /// Whether data was predicted, not the block alone.
     edited: bool,
     /// The server's updates since, in order.
-    held: std::collections::VecDeque<BlockEntityData>,
+    held: Vec<BlockEntityData>,
 }
 
 #[derive(Default)]
@@ -65,14 +65,6 @@ pub(in crate::game) struct CallbackPredictions {
     scope: Option<Scope>,
     pub(super) data: HashMap<[i32; 3], DataPrediction>,
     slots: std::collections::BTreeMap<u32, SlotPrediction>,
-}
-
-impl CallbackPredictions {
-    /// The columns whose block entities the server sent anew or took away: their copies are the
-    /// server's own now.
-    pub(in crate::game) fn forget_columns(&mut self, gone: impl Fn((i32, i32)) -> bool) {
-        self.data.retain(|&[x, _, z], _| !gone((x >> 4, z >> 4)));
-    }
 }
 
 /// The player inventory slot a menu's screen slot `internal` is (`Inventory`'s numbers).
@@ -257,48 +249,28 @@ impl Game<'_> {
     }
 
     /// The server's `packet` for a block entity, kept while a prediction there waits. Gives it
-    /// back when none does.
+    /// back when none does, or when as many wait as are kept and the prediction ends here.
     pub(super) fn hold_block_entity_data(
         &mut self,
         packet: BlockEntityData,
     ) -> Option<BlockEntityData> {
-        let types = self
-            .remote
-            .as_ref()?
-            .builtin
-            .get("minecraft:block_entity_type");
-        let of_mod = (types.and_then(|t| t.name(packet.kind)))
-            .is_some_and(|name| !name.starts_with("minecraft:"));
-        let Some(kept) = self.data_prediction(packet.pos) else {
+        let pos = packet.pos;
+        let Some(kept) = self.data_prediction(pos) else {
             return Some(packet);
         };
-        kept.held.push_back(packet);
-        if kept.held.len() > HELD_UPDATES
-            && let Some(oldest) = kept.held.pop_front()
-            && let Some(next) = kept.held.front_mut()
-            // A vanilla update carries all of its entity's fields, a mod's the changed ones.
-            && of_mod
-            && next.kind == oldest.kind
-            && let Tag::Compound(older) = oldest.tag
-        {
-            match &mut next.tag {
-                Tag::Compound(fields) => {
-                    for (name, value) in older {
-                        if fields.get(&name).is_none() {
-                            fields.insert(name, value);
-                        }
-                    }
-                }
-                none => *none = Tag::Compound(older),
-            }
+        if kept.held.len() < HELD_UPDATES {
+            kept.held.push(packet);
+            return None;
         }
-        None
+        self.end_callback_blocks_early(|at| at == pos);
+        Some(packet)
     }
 
     /// The server put `state` at `pos`: another block's entity is a new one, so nothing of the old
     /// one comes back when the prediction there ends.
     pub(super) fn server_replaced_block_entity(&mut self, pos: [i32; 3], state: BlockStateId) {
-        let Some(old) = self.data_prediction(pos).map(|kept| kept.state) else {
+        let kept = self.data_prediction(pos);
+        let Some((old, none_held)) = kept.map(|kept| (kept.state, kept.held.is_empty())) else {
             return;
         };
         let name = |game: &Self, state| game.res.facts().get(state).name.clone();
@@ -306,12 +278,11 @@ impl Game<'_> {
         if name(self, old) == new {
             return;
         }
-        // With no block predicted, the server's shows at once with its own entity.
+        // With no block predicted, the server's shows at once with its own entity. So it does when
+        // updates of the old entity wait: they are heard while that one is still there.
         let waits = (self.remote.as_ref()).is_some_and(|r| r.predictions.contains_key(&pos));
-        if !waits {
-            if let Some(r) = self.remote.as_mut() {
-                r.callback_predictions.data.remove(&pos);
-            }
+        if !waits || !none_held {
+            self.end_callback_blocks_early(|at| at == pos);
             return;
         }
         let shown = self.block_name(pos) == new;
@@ -327,7 +298,6 @@ impl Game<'_> {
             kept.before = before;
             kept.attachments = Some(Attachments::default());
             kept.swapped = !shown;
-            kept.held.clear();
         }
     }
 
@@ -392,6 +362,17 @@ impl Game<'_> {
             self.settle_block_entity(pos, kept);
         }
         at
+    }
+
+    /// Ends what callbacks predicted where `ends` says so before the server answers: its blocks
+    /// and block entities show, and the clicks' answers find nothing to put back there.
+    pub(super) fn end_callback_blocks_early(&mut self, ends: impl Fn([i32; 3]) -> bool) {
+        for pos in self.settle_callback_blocks(ends) {
+            let waiting = (self.remote.as_mut()).and_then(|r| r.predictions.remove(&pos));
+            if let Some(waiting) = waiting {
+                self.settle_cake_bites(pos, waiting.state);
+            }
+        }
     }
 
     /// The server sent the column of `blocks` anew: clicks waiting there go back to its blocks.
