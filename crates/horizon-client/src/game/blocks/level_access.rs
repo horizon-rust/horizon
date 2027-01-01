@@ -1053,7 +1053,14 @@ impl LevelAccess for GameLevel<'_> {
                         .mod_container(self.world.block(pos.x, pos.y, pos.z).0)
                         .is_some()
             }
-            Some(entity) => !entity.slots().is_empty(),
+            Some(entity) => {
+                let state = self.world.block(pos.x, pos.y, pos.z);
+                !entity.slots().is_empty()
+                    && self
+                        .registry
+                        .state(state)
+                        .is_none_or(|s| s.name != horizon_client::containers::ENDER_CHEST)
+            }
             None => false,
         }
     }
@@ -1149,14 +1156,14 @@ impl LevelAccess for GameLevel<'_> {
         )
     }
     fn biome_name(&self, pos: BlockPos) -> Option<&str> {
-        let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
+        let chunk = self.world.visible_chunk(pos.x >> 4, pos.z >> 4)?;
         Some(&self.biomes.get(chunk.biome(pos.x, pos.y, pos.z)).name)
     }
     fn biome_temperature(
         &self,
         pos: BlockPos,
     ) -> Option<horizon_world::worldgen::biome_temperature::BiomeTemperatureSettings> {
-        let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
+        let chunk = self.world.visible_chunk(pos.x >> 4, pos.z >> 4)?;
         Some(
             self.biomes
                 .get(chunk.biome(pos.x, pos.y, pos.z))
@@ -1190,8 +1197,7 @@ impl LevelAccess for GameLevel<'_> {
     fn creaking_active(&self, pos: BlockPos) -> Option<bool> {
         let noise = self
             .world
-            .chunks
-            .get(&(pos.x >> 4, pos.z >> 4))
+            .visible_chunk(pos.x >> 4, pos.z >> 4)
             .map(|c| &self.biomes.get(c.biome(pos.x, pos.y, pos.z)).attributes);
         let clock = |name: &str| {
             self.clock_times
@@ -1312,8 +1318,7 @@ impl LevelAccess for GameLevel<'_> {
         use horizon_world::environment_attributes::Value;
         let noise = self
             .world
-            .chunks
-            .get(&(pos.x >> 4, pos.z >> 4))
+            .visible_chunk(pos.x >> 4, pos.z >> 4)
             .map(|chunk| {
                 let info = self.biomes.get(chunk.biome(pos.x, pos.y, pos.z));
                 self.environment

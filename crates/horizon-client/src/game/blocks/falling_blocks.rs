@@ -476,6 +476,10 @@ impl Game<'_> {
             let (from, to) = (original.position, f.position);
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         }
+        // `Entity.move`'s block effects come before the landing below.
+        if !matches!(step, Ok(FallStep::Falling) | Err(_)) && !self.res.facts().is_air(f.state) {
+            self.leaving_body_contacts(block_ticks::BodyContact::of(&f));
+        }
         match step {
             Ok(FallStep::Falling) => {
                 let state = f.state;
@@ -716,6 +720,10 @@ impl Game<'_> {
         let moved = movement.length_squared();
         let recorded =
             !gate.skipped() && (moved > 1.0e-7 || wanted.length_squared() - moved < 1.0e-7);
+        // applyEffectsFromBlocks steps on the block below before the blocks of the move.
+        if on_ground {
+            self.body_steps_on_ore(f.position, f.support.supporting_block);
+        }
         let world = &self.world;
         let facts = self.res.facts();
         let (registry, collision) = (&self.pack.assets.registry, self.collision);

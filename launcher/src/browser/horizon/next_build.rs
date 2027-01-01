@@ -1,8 +1,9 @@
 //! What moving a game folder to another installed build does to the mods turned on in it, by the
 //! checks an install and the game's loader go by. Nothing here changes the folder.
-use super::{auto, installed, loaded, package_refusal, trf, wasm};
+use super::{auto, installed, loaded, package_refusal_for, trf, wasm};
 use super::{Downloads, InstallPlanner, Loaded};
 use crate::browser::SourceId;
+use crate::native_mods::sdk_cache::History;
 use crate::native_mods::{fit, needing};
 use horizon_platform::mod_package::{dependencies, index, manifest::Side, Manifest, Package};
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,8 @@ pub struct Checked {
     pub version: String,
     pub patch: bool,
     pub untested: bool,
+    /// The source release when retaining this mod depends on expanded compatibility.
+    pub earlier_game: Option<String>,
 }
 
 /// The mods turned on in a game folder, against a build.
@@ -72,6 +75,11 @@ impl Mods {
         self.checked.iter().filter(|m| {
             !self.fitting.iter().any(|f| f.id == m.id) && !self.unfit.iter().any(|u| u.id == m.id)
         })
+    }
+
+    pub fn earlier_releases(&self) -> impl Iterator<Item = (&Checked, &str)> {
+        self.unchanged()
+            .filter_map(|m| m.earlier_game.as_deref().map(|game| (m, game)))
     }
 
     pub fn untested(&self, m: &Unfit) -> bool {
@@ -109,7 +117,7 @@ impl Mods {
     }
 }
 
-fn packages(folder: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
+fn packages(folder: &Path, paths: &mut Vec<PathBuf>, directories: bool) -> Result<(), String> {
     let dir = match std::fs::read_dir(folder) {
         Ok(dir) => dir,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !folder.is_symlink() => return Ok(()),
@@ -120,7 +128,9 @@ fn packages(folder: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
         let path = entry
             .map_err(|e| format!("{}: {e}", folder.display()))?
             .path();
-        if path.extension().is_some_and(|e| e == "hmod") {
+        if path.extension().is_some_and(|e| e == "hmod")
+            || (directories && path.is_dir() && Package::has_manifest(&path))
+        {
             paths.push(path);
         }
     }
@@ -130,10 +140,23 @@ fn packages(folder: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /// The switches and the complete list of packages: content mods, then native ones.
 pub(crate) fn inventory(home: &Path) -> Result<(String, Vec<PathBuf>), String> {
+    inventory_in(home, false)
+}
+
+/// Both follower holds and compatibility checks need unpacked content mods.
+/// The picker also checks for native projects that cannot be staged as archives.
+pub(super) fn inventory_in(
+    home: &Path,
+    native_directories: bool,
+) -> Result<(String, Vec<PathBuf>), String> {
     let on = crate::browser::java::mods_list_checked(home)?;
     let mut paths = Vec::new();
-    packages(&home.join(crate::browser::java::MODS_DIR), &mut paths)?;
-    packages(&home.join(crate::native_mods::INSTALLED), &mut paths)?;
+    packages(&home.join(crate::browser::java::MODS_DIR), &mut paths, true)?;
+    packages(
+        &home.join(crate::native_mods::INSTALLED),
+        &mut paths,
+        native_directories,
+    )?;
     Ok((on, paths))
 }
 
@@ -148,6 +171,7 @@ struct Found {
     untested: bool,
     trial: bool,
     retry: bool,
+    earlier_game: Option<String>,
     /// Why the build doesn't load it, when it is known not to.
     why: Option<String>,
 }
@@ -198,6 +222,7 @@ fn read<'a>(
         untested: false,
         trial: false,
         retry: false,
+        earlier_game: None,
         manifest,
         why: None,
     };
@@ -216,13 +241,13 @@ fn required(manifest: &Manifest) -> impl Iterator<Item = &String> {
 /// only: it reads the build's SDK files and the registry. Err when they can't be compared now, or
 /// the registry doesn't answer for one that doesn't load, which says nothing about the mods: a
 /// later check decides.
-pub(crate) fn check(home: &Path, tag: &str) -> Result<Mods, String> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+pub(crate) fn check(home: &Path, tag: &str, history: History) -> Result<Mods, String> {
+    let _game = crate::game_shader_api::for_build(home, tag, history);
     check_from(home, crate::nightly::date_of(tag).is_some(), false, loaded)
 }
 
 pub(crate) fn check_follower(home: &Path, tag: &str) -> Result<Mods, String> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+    let _game = crate::game_shader_api::for_build(home, tag, History::default());
     check_from(home, crate::nightly::date_of(tag).is_some(), true, loaded)
 }
 
@@ -289,6 +314,7 @@ fn plan<R>(
                 version: m.version.clone(),
                 patch: m.patch,
                 untested: m.untested || m.retry,
+                earlier_game: m.earlier_game.clone(),
             })
             .collect(),
         trials: found
@@ -500,7 +526,19 @@ fn look<'a>(
                     let p = l.index.project(&e.project)?;
                     Some((p, p.versions.iter().find(|v| v.version == e.version)?))
                 });
-                wasm_refusal(&path, listed, place.published, &mut m.untested)?
+                let target_game = listed
+                    .map(|_| {
+                        crate::game_shader_api::wasm_target()
+                            .and_then(|target| target.native()?.game_release())
+                            .ok_or_else(unread_sdk)
+                    })
+                    .transpose()?;
+                let listed = listed.zip(target_game.as_deref());
+                let why = wasm_refusal(&path, listed, place.published, &mut m.untested)?;
+                if why.is_none() {
+                    m.earlier_game = listed.and_then(|((_, v), game)| earlier_game(&v.game, game));
+                }
+                why
             }
         };
         found.push(m);
@@ -656,6 +694,16 @@ fn no_answer(why: &str) -> String {
     )
 }
 
+fn earlier_game(source: &str, target: &str) -> Option<String> {
+    (index::earlier_release(source, target) && !index::previous_game(source, target))
+        .then(|| source.to_owned())
+}
+
+fn unread_sdk() -> String {
+    crate::i18n::tr("The build's mod tools couldn't be read. Check your internet connection.")
+        .to_owned()
+}
+
 /// Why the build of this operation leaves native mod `bundle` out.
 fn native_refusal(
     bundle: index::native::Bundle,
@@ -664,14 +712,19 @@ fn native_refusal(
 ) -> Result<Option<String>, String> {
     let target = crate::game_shader_api::wasm_target();
     let build = target.as_ref().and_then(|target| target.native());
-    let pin = bundle.manifest.native.as_ref().map(|n| n.horizon.as_str());
+    let game = build.and_then(|build| build.game_release());
+    let pin = bundle
+        .manifest
+        .native
+        .as_ref()
+        .filter(|n| super::ordinary_game(&n.game, game.as_deref().unwrap_or(super::GAME)))
+        .map(|n| n.horizon.as_str());
     if build.is_some_and(|build| pin == Some(build.commit.as_str())) {
         return Ok(None);
     }
-    let build = build.filter(|build| build.prepare()).ok_or_else(|| {
-        crate::i18n::tr("The build's mod tools couldn't be read. Check your internet connection.")
-            .to_owned()
-    })?;
+    let build = build
+        .filter(|build| build.prepare())
+        .ok_or_else(unread_sdk)?;
     let patch = bundle
         .manifest
         .native
@@ -684,6 +737,14 @@ fn native_refusal(
             None
         }
         Some(verdict) => {
+            if matches!(verdict, fit::Verdict::Fits { .. }) {
+                let target_game = build.sdk_game().ok_or_else(unread_sdk)?;
+                found.earlier_game = found
+                    .manifest
+                    .native
+                    .as_ref()
+                    .and_then(|source| earlier_game(&source.game, &target_game));
+            }
             found.retry = verdict.retry();
             found.untested = matches!(
                 verdict,
@@ -705,24 +766,21 @@ fn native_refusal(
 /// the registry says of that file.
 fn wasm_refusal(
     path: &Path,
-    listed: Option<(&index::Project, &index::Version)>,
+    listed: Option<((&index::Project, &index::Version), &str)>,
     published: bool,
     untested: &mut bool,
 ) -> Result<Option<String>, String> {
     let package = Package::read(path)?;
     let code = index::Wasm::inspect(&package, path)?.is_some();
     if published && code && !wasm::comparable() {
-        return Err(crate::i18n::tr(
-            "The build's mod tools couldn't be read. Check your internet connection.",
-        )
-        .to_owned());
+        return Err(unread_sdk());
     }
     let why = match listed {
-        Some((p, v)) => package_refusal(p, v, &package, path)?.map(|why| {
+        Some(((p, v), game)) => package_refusal_for(p, v, &package, path, game)?.map(|why| {
             why.strip_prefix(&format!("{}: ", p.name))
                 .map_or(why.clone(), str::to_owned)
         }),
-        None => wasm::inspect(&package, path)?,
+        None => wasm::inspect(&package, path, false)?,
     };
     *untested = why.is_none() && code && (!wasm::comparable() || wasm::unverified(&package, path)?);
     Ok(why)
@@ -750,7 +808,7 @@ pub(crate) fn install_fitting(
     progress: &dyn Fn(&str, f32),
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), NotInstalled> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+    let _game = crate::game_shader_api::for_build(home, tag, History::default());
     let published = crate::nightly::date_of(tag).is_some();
     install_all(home, published, shown, &loaded, before, progress, stop)
 }
@@ -794,6 +852,7 @@ fn install_all(
                 version: step.version,
                 as_dependency: Some(step.dependency),
                 staged: paths.get(&step.version.file.sha256).map(PathBuf::as_path),
+                allow_explicit_target: false,
             })
             .collect();
         let on = |_: usize, _: &Path| Ok(Some(true));
@@ -823,7 +882,7 @@ pub(crate) fn native_after(
     shown: &Mods,
     out: &Path,
 ) -> Result<Vec<crate::native_status::Mod>, NotInstalled> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+    let _game = crate::game_shader_api::for_build(home, tag, History::default());
     let published = crate::nightly::date_of(tag).is_some();
     native_after_from(
         home,
@@ -859,6 +918,8 @@ fn native_after_from(
         }
         let mut new = Vec::new();
         let mut others = Vec::new();
+        // Native mods whose replacement isn't native: their old files stay out of the build.
+        let mut gone = Vec::new();
         if let Some((_, planner)) = made {
             let paths = &planner.downloads.as_ref().expect("set by plan").paths;
             for step in &planner.steps {
@@ -872,6 +933,9 @@ fn native_after_from(
                         // Only the replacement files. The build reads unchanged dependencies
                         // from the instance and these ones from the transaction.
                         let id = Package::read(&path).map_err(Stopped)?.manifest.id;
+                        if ours.is_some_and(in_native_folder) {
+                            gone.push(id.clone());
+                        }
                         let folder = out.join(horizon_platform::mod_package::mod_list::DIR);
                         std::fs::create_dir_all(&folder)
                             .and_then(|_| std::fs::copy(&path, folder.join(format!("{id}.hmod"))))
@@ -884,7 +948,7 @@ fn native_after_from(
                 }
             }
         }
-        copy_native(home, &new, out).map_err(Stopped)?;
+        copy_native(home, &new, &gone, out).map_err(Stopped)?;
         let ids = others.iter().map(String::as_str).collect::<Vec<_>>();
         if !ids.is_empty() {
             crate::browser::java::set_all_enabled(out, &ids, true).map_err(Stopped)?;
@@ -893,8 +957,18 @@ fn native_after_from(
     })
 }
 
-/// Copies the native mods of `home` to `out`, with the files `new` (by mod id) in place of theirs.
-fn copy_native(home: &Path, new: &[(String, PathBuf)], out: &Path) -> Result<(), String> {
+fn in_native_folder(entry: &installed::Entry) -> bool {
+    Path::new(&entry.file).starts_with(crate::native_mods::INSTALLED)
+}
+
+/// Copies the native mods of `home` to `out`, with the files `new` (by mod id) in place of theirs
+/// and without those of `gone`.
+fn copy_native(
+    home: &Path,
+    new: &[(String, PathBuf)],
+    gone: &[String],
+    out: &Path,
+) -> Result<(), String> {
     let folder = out.join(crate::native_mods::INSTALLED);
     let copy = |from: &Path, name: &std::ffi::OsStr| {
         std::fs::copy(from, folder.join(name))
@@ -903,11 +977,11 @@ fn copy_native(home: &Path, new: &[(String, PathBuf)], out: &Path) -> Result<(),
     };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut paths = Vec::new();
-    packages(&home.join(crate::native_mods::INSTALLED), &mut paths)?;
+    packages(&home.join(crate::native_mods::INSTALLED), &mut paths, false)?;
     for path in paths {
         // One that can't be read is the build's to report.
         let id = index::native::Bundle::read(&path).map(|b| b.manifest.id);
-        if !id.is_ok_and(|id| new.iter().any(|(new, _)| *new == id)) {
+        if !id.is_ok_and(|id| gone.contains(&id) || new.iter().any(|(new, _)| *new == id)) {
             copy(&path, path.file_name().unwrap_or_default())?;
         }
     }
@@ -936,7 +1010,12 @@ fn add_fitting<'a>(
         return Ok(false);
     };
     // A file changed by hand is the player's: never replaced by another version.
-    if planner.installed_satisfying(p, None).is_none() {
+    // A native mod that became WebAssembly is replaced although its old version is no longer
+    // listed, unless its file was edited.
+    let became_wasm = p.kind == index::Kind::Mod
+        && in_native_folder(entry)
+        && !super::changed_by_hand(planner.home, entry);
+    if !became_wasm && planner.installed_satisfying(p, None).is_none() {
         return Ok(false);
     }
     // Planned already, as another mod needs it.
@@ -978,6 +1057,10 @@ pub(crate) struct Started {
     /// The hold it has once it moved, when it follows its channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub then: Option<crate::instances::Held>,
+    /// The native build the instance leaves when no native mod remains and the version it has
+    /// then (none when it follows its channel); `then` is its hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpinned: Option<(String, Option<String>)>,
 }
 
 /// In the game folder, under its lock, as the files it is about.

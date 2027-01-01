@@ -76,6 +76,7 @@ impl Launcher {
         if self.native_step.is_some() {
             return;
         }
+        self.ask_if_unfetched();
         self.native_along = None;
         let Some(instance) = self.selected_instance().cloned() else {
             return;
@@ -122,6 +123,11 @@ impl Launcher {
                             this.native_error = Some(error);
                         }
                     }
+                    Ok(held_update::NativePlan::Ready(after))
+                        if held_update::needs_no_build(&instance, &check, &after) =>
+                    {
+                        this.update_unbuilt(instance, check, cx);
+                    }
                     Ok(held_update::NativePlan::Ready(after)) => {
                         this.native_along = Some(Along {
                             instance: instance.clone(),
@@ -142,6 +148,51 @@ impl Launcher {
             });
         })
         .detach();
+    }
+
+    /// The rest of [`Self::update_native`] when no native mod remains: the new mods are put in
+    /// place and the instance leaves its native build, with nothing to compile.
+    fn update_unbuilt(
+        &mut self,
+        instance: instances::Instance,
+        check: held_update::Check,
+        cx: &mut Context<Self>,
+    ) {
+        // This update owns the card: a tools install for an earlier build must not end on it.
+        self.native_tools_install = None;
+        self.native_step = Some(tr("Downloading the new mod versions…").into());
+        let work = cx
+            .background_executor()
+            .spawn(async move { held_update::switch_unbuilt(&instance, &check) });
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.unbuilt_done(done);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ends [`Self::update_unbuilt`] on the card.
+    fn unbuilt_done(&mut self, done: Result<(), String>) {
+        self.native_step = None;
+        self.native_stopping = false;
+        *self.mods.native_update.borrow_mut() = None;
+        match done {
+            Ok(()) => {
+                self.instance_mods_changed();
+                self.mods.reload_pending = true;
+            }
+            Err(error) if error == native_mods::CANCELLED => {
+                self.native_done = Some(tr(native_mods::CANCELLED).into());
+            }
+            Err(error) => {
+                self.native_log_preflight(&error);
+                self.native_error = Some(error);
+            }
+        }
+        self.reload_instances();
     }
 
     /// The update a build of instance `id` on `base` is, when its mods change with it.
@@ -192,7 +243,16 @@ impl Launcher {
     /// build stays on the Horizon the instance plays (`native_mods::base_for`), unless the
     /// warning was Update's: then it moves to that newer Horizon.
     pub(super) fn build_native(&mut self) {
+        self.ask_if_unfetched();
         self.build_native_on(None, BackUp::Ask)
+    }
+
+    /// A build is pressed again: after one that ended on the lists or the mod tools, the lists are
+    /// asked for now. Any other failure, a compile error say, needs no network.
+    fn ask_if_unfetched(&mut self) {
+        if std::mem::take(&mut self.native_unfetched) {
+            backend::ask_lists_again();
+        }
     }
 
     /// [`Self::build_native`] on `base` when given (an update's newer release or Nightly) instead
@@ -214,7 +274,7 @@ impl Launcher {
         base: Option<String>,
         back_up: BackUp,
     ) {
-        if self.native_step.is_some() {
+        if self.picker.builds.busy() || self.native_step.is_some() {
             return;
         }
         // A build starting now owns the card: an Install still running for an earlier
@@ -731,6 +791,72 @@ mod tests {
             assert_eq!(this.play_after_build.as_ref(), Some(&id));
             this.cancel_native_consent();
             assert!(this.play_after_build.is_none());
+        });
+    }
+
+    /// Only a build that ended on the lists or the mod tools makes the next press ask for the
+    /// lists: after a compile error an offline author waits for nothing.
+    #[gpui::test]
+    fn only_an_unfetched_build_asks_for_the_lists_again(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_UNFETCHED_BUILD_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            crate::launcher_messages::tests::run_status_test(
+                "native_build::tests::only_an_unfetched_build_asks_for_the_lists_again",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        use native_mods::Failed;
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            let mut ended = |this: &mut Launcher, failed| {
+                this.tx.send(Msg::Native(Err(failed))).unwrap();
+                this.drain(window, cx);
+                assert!(this.native_error.is_some());
+                this.native_unfetched
+            };
+            assert!(ended(this, Failed::Unfetched("No connection".into())));
+            // Nothing is installed, so the press ends before a build starts.
+            this.build_native();
+            assert!(!this.native_unfetched, "asked once");
+            assert!(ended(this, Failed::Unfetched("No connection".into())));
+            assert!(!ended(this, Failed::Other("error[E0308]".into())));
+        });
+    }
+
+    #[gpui::test]
+    fn an_update_without_a_build_ends_the_card_like_a_build(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_UNBUILT_CARD_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            crate::launcher_messages::tests::run_status_test(
+                "native_build::tests::an_update_without_a_build_ends_the_card_like_a_build",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let instance = instances::selected();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        launcher.update(cx, |this, cx| {
+            this.unbuilt_done(Err(native_mods::CANCELLED.into()));
+            assert!(this.native_error.is_none());
+            assert!(this.native_done.is_some());
+
+            this.mods.reload_pending = false;
+            this.unbuilt_done(Ok(()));
+            assert!(this.mods.reload_pending);
+
+            this.native_tools_install = Some(("other".into(), None, BackUp::Ask));
+            let check = held_update::Check {
+                on: "nightly-a".into(),
+                to: "nightly-b".into(),
+                mods: Default::default(),
+                worlds: Vec::new(),
+            };
+            this.update_unbuilt(instance, check, cx);
+            assert!(this.native_tools_install.is_none());
         });
     }
 

@@ -98,12 +98,14 @@ impl Game<'_> {
     /// (a proxy's reconfiguration too), but the chat: joining clears it and a
     /// reconfiguration keeps it (`ChatComponent.storeState`).
     pub(super) fn hud_disconnected_body(&mut self) {
+        self.score.clear_sidebar_cache();
         self.tab_list.reset();
         self.boss_overlay.reset();
         self.adv.toasts.clear();
         self.debug_charts.reset();
         self.titles.clear();
         self.titles.reset_times();
+        self.end_chat_peek();
     }
 
     /// Whether this action was queued, including the carried-slot check before the action.

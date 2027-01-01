@@ -14,6 +14,7 @@ use std::sync::{
 
 #[derive(Default)]
 struct Recorded {
+    detonations: Mutex<Vec<Option<u32>>>,
     cancel_ticks_left: AtomicUsize,
     ticks: Mutex<Vec<LevelRef>>,
     stages: Mutex<Vec<(LevelRef, DragonRespawnStage)>>,
@@ -24,6 +25,18 @@ struct FightRecorder(Arc<Recorded>);
 
 #[mod_api::__subscriptions]
 impl Hooks for FightRecorder {
+    fn explosion_detonate(
+        &self,
+        host: &mut dyn ServerHost,
+        _: &mut mod_api::ExplosionDetonateEvent<'_>,
+    ) {
+        self.0
+            .detonations
+            .lock()
+            .unwrap()
+            .push(host.detonating_entity().map(|entity| entity.id()));
+    }
+
     fn dragon_fight_tick(&self, _: &mut dyn ServerHost, event: &mut DragonFightTickEvent) -> Flow {
         self.0.ticks.lock().unwrap().push(event.level);
         let left = self.0.cancel_ticks_left.load(Ordering::Relaxed);
@@ -240,7 +253,10 @@ fn end_fight_hooks_cancel_track_stages_crystals_and_level_reads() {
             game.fight.respawn = Some((Respawn::Pillars, 400));
             game.tick_fight(); // SummoningPillars -> SummoningDragon
             game.fight.respawn = Some((Respawn::Summoning, 100));
+            rec.detonations.lock().unwrap().clear();
             game.tick_fight(); // SummoningDragon -> End (new dragon flies)
+            // The first portal crystal is already gone when the blast is heard.
+            assert_eq!(rec.detonations.lock().unwrap().first(), Some(&Some(700)));
             assert_eq!(
                 *rec.stages.lock().unwrap(),
                 vec![

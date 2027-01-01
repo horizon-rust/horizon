@@ -32,7 +32,7 @@ pub(super) fn biomes() -> &'static Arc<Biomes> {
     })
 }
 
-fn tables() -> SaveTables {
+pub(super) fn tables() -> SaveTables {
     SaveTables {
         block_names: vec!["minecraft:air".into(), "minecraft:bell".into()],
         block_ids: HashMap::from([("minecraft:air".into(), 0), ("minecraft:bell".into(), 1)]),
@@ -1490,7 +1490,7 @@ fn a_26_4_proto_is_never_loaded_as_a_completed_chunk() {
     let mut root = encode(&Chunk::empty(0, 0), registry(), biomes());
     put(&mut root.tag, "status", string("minecraft:terrain"));
     assert!(decode(&root, registry(), biomes()).is_none());
-    let proto = decode_proto(&root, registry(), biomes(), None, ColumnLayout::VANILLA).unwrap();
+    let proto = decode_proto(&root, registry(), biomes(), None, LevelShape::OVERWORLD).unwrap();
     assert!(!proto.decorated);
     let saved = encode_proto(&proto, registry(), biomes(), None, LevelShape::OVERWORLD);
     assert_eq!(
