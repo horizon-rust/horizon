@@ -50,7 +50,11 @@ fn offline_inventory_lock(world_root: &Path, uuid: u128) -> Arc<Mutex<()>> {
     lock
 }
 
-fn with_offline_inventory_locks<R>(world_root: &Path, uuids: &[u128], f: impl FnOnce() -> R) -> R {
+pub(in crate::game) fn with_offline_inventory_locks<R>(
+    world_root: &Path,
+    uuids: &[u128],
+    f: impl FnOnce() -> R,
+) -> R {
     let mut sorted = uuids.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
