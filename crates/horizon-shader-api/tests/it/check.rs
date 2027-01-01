@@ -778,6 +778,38 @@ fn block_emission_is_opt_in_and_shared_with_the_material() {
 }
 
 #[test]
+fn block_center_is_opt_in_and_shared_with_the_material() {
+    let mut files = sample().files;
+    let manifest = String::from_utf8(files[MANIFEST].clone()).unwrap();
+    files.insert(
+        MANIFEST.into(),
+        format!("{manifest}\n[vertex]\nfile = \"corner.wgsl\"\n").into_bytes(),
+    );
+    for (input, enabled) in [
+        ("i.position", false),
+        ("i.position /* block_center: vec4<f32> */", false),
+        ("i.position // block_center: vec4<f32>\n", false),
+        ("i.position + i.block_center.xyz * i.block_center.w", true),
+    ] {
+        files.insert(
+            "corner.wgsl".into(),
+            format!("fn vertex(i: VertexInput) -> vec3<f32> {{ return {input}; }}").into_bytes(),
+        );
+        let report = check(&Pack::from_files(files.clone()).unwrap()).unwrap();
+        for kind in [StageKind::Vertex, StageKind::Material] {
+            let stage = report.stages.iter().find(|s| s.kind == kind).unwrap();
+            if kind == StageKind::Vertex {
+                assert_eq!(stage.reads_looks(), enabled);
+            }
+            assert_eq!(
+                horizon_shader_api::stages::has_owner_input(&stage.source),
+                enabled
+            );
+        }
+    }
+}
+
+#[test]
 fn a_material_reads_its_block_texture() {
     let mut files = sample().files;
     let pack = Pack::from_files(files.clone()).unwrap();
@@ -1274,6 +1306,45 @@ fn a_traced_post_stage_is_checked_without_the_scene_and_with_it() {
         (problems[0].file.as_str(), problems[0].line),
         ("post.wgsl", 3)
     );
+}
+
+#[test]
+fn post_hit_tint_and_optional_frame_fields_do_not_expand_the_pixel_input() {
+    let report = lit("fn post(input: PostInput) -> vec4<f32> {
+            let hit = trace(view_position(input.uv, input.depth), frame.sun_direction, 16.0);
+            return hit.shaded_tint * (frame.previous_jitter.x + f32(frame.boss_battle));
+        }")
+    .unwrap();
+    let post = &report.stages[0];
+    assert!(!post.traces_lights() && !post.traces_entities() && !post.traces_looks());
+    let has = |module: &naga::Module, ty: &str, field: &str| {
+        let (_, ty) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some(ty))
+            .unwrap();
+        let naga::TypeInner::Struct { members, .. } = &ty.inner else {
+            panic!("expected a struct");
+        };
+        members.iter().any(|m| m.name.as_deref() == Some(field))
+    };
+    for module in [&post.module, post.scene.as_ref().unwrap()] {
+        assert!(has(module, "RayHit", "shaded_tint"));
+        assert!(!has(module, "PostInput", "shaded_tint"));
+    }
+    let tonemap = &report.stages[1];
+    assert!(tonemap.scene.is_none());
+    for module in [&post.module, post.scene.as_ref().unwrap(), &tonemap.module] {
+        for field in [
+            "has_ray_tracing",
+            "jitter",
+            "previous_jitter",
+            "boss_battle",
+        ] {
+            assert!(has(module, "Frame", field), "{field}");
+        }
+        assert!(!has(module, "Frame", "moon_phase"));
+    }
 }
 
 /// Spec #16011 item 5: turning its rays off is the pack's choice. A bool option's `override` may

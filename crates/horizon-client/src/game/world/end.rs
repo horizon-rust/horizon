@@ -2,6 +2,7 @@
 //! gateway travel, the obsidian arrival platform, the exit portal and the End
 //! sky. The dragon fight itself lives in game/mobs/dragon.rs: the podium is
 //! inactive until the dragon dies.
+use super::initial_spawn::{SpawnChunkFailed, SpawnWait};
 use super::{Dim, Game};
 use horizon_client::{
     Result,
@@ -261,7 +262,9 @@ pub(super) fn end_arrival_transition(
         .respawn_config
         .filter(|c| own_point && c.dim == game.dim)
     {
-        if let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)? {
+        if !game.respawn_point_fails(c)
+            && let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)?
+        {
             return Ok(Some(EndArrival {
                 at,
                 yaw: Some(yaw),
@@ -289,10 +292,11 @@ pub(super) fn end_arrival_transition(
     if let Some(world) = game.level.world_spawn.filter(|w| w[0] == x && w[2] == z) {
         return Ok(match game.search_spawn(world, finder) {
             Ok(at) => Some(arrival(at)),
-            Err(chunk) => {
+            Err(SpawnWait::Loading(chunk)) => {
                 game.spawn_wait.push((game.dim, chunk));
                 None
             }
+            Err(SpawnWait::Failed(chunk)) => return Err(SpawnChunkFailed(chunk).into()),
         });
     }
     let y = game.land_column(x, z).map_or(target.y, f64::from);
@@ -923,7 +927,7 @@ impl Game<'_> {
         if &*stack.item != "minecraft:ender_eye" {
             return Ok(false);
         }
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let target = self.pick().and_then(|hit| {
             let state = registry.state(self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]))?;
             (state.name == "minecraft:end_portal_frame").then(|| (hit, state.clone()))
@@ -994,7 +998,7 @@ impl Game<'_> {
     /// ring (corners free) of filled frames, all facing the centre or all
     /// facing away from it. Returns the centre of the 3×3 opening.
     fn portal_ring_center(&self, frame: [i32; 3]) -> Option<[i32; 3]> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         // (offset from the centre, facing when the frames face the centre)
         let mut ring = Vec::with_capacity(12);
         for i in -1..=1 {
@@ -1322,7 +1326,7 @@ impl Game<'_> {
                 &[],
             )?;
         }
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry.clone();
         for (facing, d) in [
             ("north", [0, -1]),
             ("south", [0, 1]),
@@ -2735,7 +2739,7 @@ mod tests {
                 horizon_client::vanillagen::TerrainResources {
                     dir: &root.join("worldgen"),
                     data: Some(&game.pack.data_changes),
-                    registry: game.pack.assets.registry,
+                    registry: &game.pack.assets.registry,
                     biomes: &game.res.core.biomes,
                     item_data: &game.res.core.item_data,
                 },

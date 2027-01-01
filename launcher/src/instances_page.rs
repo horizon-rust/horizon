@@ -170,6 +170,8 @@ impl Launcher {
     }
 
     pub(super) fn select_instance(&mut self, instance: &Instance) {
+        self.picker.open = false;
+        self.picker.builds.select(&instance.id);
         // A native build's warning names the mods of the instance it was opened for.
         self.pending_consent = None;
         self.settings.instance =
@@ -1069,10 +1071,6 @@ impl Launcher {
                 ),
             )
             .children(self.delete_button(&instance, cx));
-        #[cfg(target_os = "linux")]
-        let actions = div()
-            .child(actions)
-            .child(self.steam_shortcuts(&instance, cx));
         Some(index_row(
             n,
             tr("Instance"),

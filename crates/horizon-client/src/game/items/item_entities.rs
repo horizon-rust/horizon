@@ -54,7 +54,7 @@ macro_rules! item_refuses {
         };
         horizon_client::health::DamageLevel::of(
             $world,
-            $s.pack.assets.registry,
+            &$s.pack.assets.registry,
             Some(world_items!($s)),
             Some(&$s.pack.block_registries),
             &$s.damage_hooks,
@@ -249,6 +249,12 @@ fn with_fire_answer<F: Fn(&ItemStack, &str) -> bool>(
     }
 }
 
+/// [`Game::entity_joined_this_pass`] from the ids it reads, for a caller that
+/// has lent the game out.
+pub(super) fn joined_this_pass(id: u32, ticked_through: u32, id_end: u32, last_id: u32) -> bool {
+    id > ticked_through && (id_end == 0 || id <= last_id)
+}
+
 impl Game<'_> {
     /// `Player.aiStep`'s `pickupArea`, shared by item and orb pickup:
     /// standing, the player's box inflated by (1, 0.5, 1); riding, the union
@@ -388,14 +394,18 @@ impl Game<'_> {
     /// Locally allocated IDs during the pass always lie in
     /// `(self.ticked_entities_through, self.next_entity]`.
     pub(super) fn entity_joined_this_pass(&self, id: u32) -> bool {
-        id > self.ticked_entities_through
-            && (self.regions.entity_id_end == 0 || id <= self.next_entity)
+        joined_this_pass(
+            id,
+            self.ticked_entities_through,
+            self.regions.entity_id_end,
+            self.next_entity,
+        )
     }
 
     /// An item that joined during this tick's entity pass: it first ticks on
     /// the next one.
     pub(super) fn joined_during_entity_pass(&self, id: u32) -> bool {
-        self.entity_joined_this_pass(id) || self.contact_drops.contains(&id)
+        self.entity_joined_this_pass(id)
     }
 
     /// Standalone item pass for fixtures and the tick benchmark. It uses
@@ -710,7 +720,7 @@ impl Game<'_> {
             } else if merging {
                 bubble_tops.extend(horizon_client::motion::bubble_column_surfaces(
                     &self.world,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     self.res.facts(),
                     self.collision,
                     item.bounds(),
@@ -918,9 +928,20 @@ impl Game<'_> {
                 self.note_leave(item.id, mod_api::LeaveReason::Discarded, Some(&item.stack));
             }
         }
+        // One that merged away or ran out of time had its
+        // `applyEffectsFromBlocks` first; a burnt one never moved.
+        let left: Vec<_> = items
+            .iter()
+            .zip(&work.removed)
+            .filter(|(item, gone)| **gone && !item.destroyed)
+            .map(|(item, _)| super::block_ticks::BodyContact::of(item))
+            .collect();
         let mut mask = work.removed.iter();
         items.retain(|_| !mask.next().copied().unwrap_or(false));
         self.put_back_dropped(items);
+        for body in left {
+            self.leaving_body_contacts(body);
+        }
         work.removed.clear();
         work.cells_at = None;
     }
@@ -1220,7 +1241,16 @@ impl Game<'_> {
             let age = self.orbs[j].age;
             self.orbs[i].count = count;
             self.orbs[i].age = self.orbs[i].age.min(age);
-            self.orbs.remove(j);
+            let gone = self.orbs.remove(j);
+            self.merged_orb_contacts(&gone);
+        }
+    }
+    /// The `applyEffectsFromBlocks` an orb had before it merged away. One that
+    /// joined in this pass has not ticked; what an older one reached last tick
+    /// is pressed already.
+    fn merged_orb_contacts(&mut self, gone: &ExperienceOrb) {
+        if !self.entity_joined_this_pass(gone.id) {
+            self.leaving_body_contacts(super::block_ticks::BodyContact::of(gone));
         }
     }
     /// `ExperienceOrb.unstuckIfPossible`, which the orb's constructor runs on an
@@ -1718,6 +1748,20 @@ impl Game<'_> {
         randomly: bool,
         thrown_from_hand: bool,
     ) -> Option<u32> {
+        let (at, v) = self.throw_path(eye, randomly);
+        let uuid = thrown_from_hand.then(|| self.acting_player_uuid());
+        // Only `drop(.., false)` tosses ask `item_toss`: a death's scatter (`randomly`) does not.
+        let id = if randomly {
+            self.spawn_item(thrown, at, v, 40)?
+        } else {
+            self.toss_item(thrown, at, v, uuid)?
+        };
+        let item = self.dropped_item_mut(id)?;
+        item.thrower = uuid;
+        Some(item.id)
+    }
+
+    pub(super) fn throw_path(&mut self, eye: [f64; 3], randomly: bool) -> ([f64; 3], [f64; 3]) {
         // `Player.drop` draws the spread from the player's own random. A throw with no player
         // in place (a `/give` remainder whose target this game doesn't hold) keeps a fresh one
         // rather than losing the item.
@@ -1735,17 +1779,7 @@ impl Game<'_> {
                 randomly,
             ),
         };
-        let at = [eye[0], eye[1] - f64::from(0.3f32), eye[2]];
-        let uuid = thrown_from_hand.then(|| self.acting_player_uuid());
-        // Only `drop(.., false)` tosses ask `item_toss`: a death's scatter (`randomly`) does not.
-        let id = if randomly {
-            self.spawn_item(thrown, at, v, 40)?
-        } else {
-            self.toss_item(thrown, at, v, uuid)?
-        };
-        let item = self.dropped_item_mut(id)?;
-        item.thrower = uuid;
-        Some(item.id)
+        ([eye[0], eye[1] - f64::from(0.3f32), eye[2]], v)
     }
 
     /// `AbstractFurnaceBlockEntity.awardUsedRecipesAndPopExperience`'s first half

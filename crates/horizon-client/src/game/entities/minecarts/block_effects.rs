@@ -18,9 +18,12 @@ impl Game<'_> {
         c.velocity = self
             .on_blocks(c.position, c.support.supporting_block)
             .slime_step(c.on_ground, c.velocity);
+        if c.on_ground {
+            self.body_steps_on_ore(c.position, c.support.supporting_block);
+        }
         if c.push_by_bubble_column(
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.res.facts(),
             self.collision,
         ) {

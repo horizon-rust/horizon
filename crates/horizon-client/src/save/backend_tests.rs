@@ -32,7 +32,7 @@ pub(super) fn biomes() -> &'static Arc<Biomes> {
     })
 }
 
-fn tables() -> SaveTables {
+pub(super) fn tables() -> SaveTables {
     SaveTables {
         block_names: vec!["minecraft:air".into(), "minecraft:bell".into()],
         block_ids: HashMap::from([("minecraft:air".into(), 0), ("minecraft:bell".into(), 1)]),
@@ -465,7 +465,7 @@ pub(super) fn streaming(save: Arc<SaveDir>) -> crate::streaming::Streaming {
     )
     .unwrap();
     let assets = Arc::new(crate::assets::Assets {
-        registry: registry(),
+        registry: registry().clone(),
         properties: tables().heightmaps,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),
@@ -655,7 +655,7 @@ fn a_saved_world_forgets_what_its_generator_keeps() {
             LevelShape::OVERWORLD,
         )),
         registry: Arc::new(crate::assets::Assets {
-            registry: registry(),
+            registry: registry().clone(),
             properties: tables().heightmaps,
             material_states: [BlockStateId(0); 6],
             blocks_fluid_flow: Default::default(),
@@ -1151,7 +1151,7 @@ fn native_backend_chunks_feed_far_loads_and_lod() {
         1
     );
     let assets = crate::assets::Assets {
-        registry: registry(),
+        registry: registry().clone(),
         properties: tables().heightmaps,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),
@@ -1490,7 +1490,7 @@ fn a_26_4_proto_is_never_loaded_as_a_completed_chunk() {
     let mut root = encode(&Chunk::empty(0, 0), registry(), biomes());
     put(&mut root.tag, "status", string("minecraft:terrain"));
     assert!(decode(&root, registry(), biomes()).is_none());
-    let proto = decode_proto(&root, registry(), biomes(), None, ColumnLayout::VANILLA).unwrap();
+    let proto = decode_proto(&root, registry(), biomes(), None, LevelShape::OVERWORLD).unwrap();
     assert!(!proto.decorated);
     let saved = encode_proto(&proto, registry(), biomes(), None, LevelShape::OVERWORLD);
     assert_eq!(

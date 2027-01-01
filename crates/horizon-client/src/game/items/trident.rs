@@ -24,7 +24,7 @@ use mod_api::SoundSource;
 
 pub(super) use horizon_gameplay::trident::ThrownTrident;
 use horizon_gameplay::trident::{
-    HALF, border_bounce, breeze_deflect, loyalty_from_item, segment_box,
+    HALF, border_bounce, breeze_deflect, loyalty_from_item_at, segment_box,
 };
 
 /// A player a trident can return to (its owner) or that can pick it up: this
@@ -276,7 +276,9 @@ impl Game<'_> {
                 self.hurt_held_without_breaking(1);
             }
             let spin_stack = self.held().cloned();
-            let push = horizon_world::view_direction::riptide_push(self.pitch, self.yaw, strength);
+            let push = self
+                .movement_trig()
+                .riptide_push(self.pitch, self.yaw, strength);
             if let Some(p) = self.player.as_mut() {
                 p.velocity = p.velocity.add_vector(push);
                 // Player.startAutoSpinAttack(20, 8, stack).
@@ -376,10 +378,10 @@ impl Game<'_> {
             self.persist.uuids.insert(id, uuid);
         }
         let owner_uuid = self.acting_player_uuid();
-        let loyalty = loyalty_from_item(
+        let loyalty = loyalty_from_item_at(
             &world_stations!(self).enchantments,
             &thrown,
-            Some([start.x, start.y, start.z]),
+            &self.hit_place(Some([start.x, start.y, start.z])),
             &mut self.world.random,
         );
         // ThrownTrident's AbstractArrow constructor: the thrown stack's
@@ -469,7 +471,9 @@ impl Game<'_> {
         // the trident is its own `firedFromWeapon`, so its Piercing
         // (`EnchantmentHelper.getPiercingCount`, `Math.max(0, count.intValue())`)
         // becomes the pierce level when above 0, cast to a byte.
+        let place = self.hit_place(None);
         let ctx = horizon_client::enchant::EffectContext {
+            place: Some(&place),
             tool: Some(&one),
             items: Some(world_items!(self)),
             ..Default::default()
@@ -483,10 +487,10 @@ impl Game<'_> {
         );
         let pierce = (pierce as i32).max(0);
         // The constructor's `getLoyaltyFromItem` draws from the level's random.
-        let loyalty = loyalty_from_item(
+        let loyalty = loyalty_from_item_at(
             &world_stations!(self).enchantments,
             &one,
-            Some([at.x, at.y, at.z]),
+            &self.hit_place(Some([at.x, at.y, at.z])),
             &mut self.world.random,
         );
         shot.shoot_own(dir, power, uncertainty);
@@ -1307,13 +1311,6 @@ impl Game<'_> {
                             direct_attacker: Some("minecraft:trident"),
                             is_direct: true,
                             damage_type: Some("minecraft:trident"),
-                            // `Enchantment.damageContext`: ORIGIN is the
-                            // victim's position, where it is a mob here.
-                            origin: self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| [m.position.x, m.position.y, m.position.z]),
                             ..Default::default()
                         };
                         let attacker = self
@@ -2007,7 +2004,7 @@ mod tests {
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let empty = horizon_client::chunk::Chunk::empty(0, 0);
             game.world.chunks.insert((0, 0), Arc::new(empty));
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let dripstone = registry.default_state("minecraft:pointed_dripstone");
             let dripstone = dripstone.unwrap();
             // The forced chunk ticks entities once its ticket is applied.
@@ -2468,10 +2465,9 @@ mod tests {
 
     /// `ThrownTrident.onHitEntity` into `SulfurCube.hurtServer`: a burning
     /// player-thrown trident primes an explosive cube inside the hurt, so
-    /// `entity.tnt.primed` sounds before the trident's own hit sound, and
-    /// before the knockback's hit sound (still pending its mob tick, after
-    /// the priming). `tick_tridents` runs before the mobs tick, so the
-    /// hurt drains the cube's outbox itself instead of leaving the priming
+    /// `entity.tnt.primed` sounds before the knockback's hit sound, and both
+    /// before the trident's own. `tick_tridents` runs before the mobs tick,
+    /// so the hurt drains the cube's outbox itself instead of leaving them
     /// to the deferred mob-tick drain.
     #[test]
     #[ignore = "daily"]
@@ -2511,10 +2507,11 @@ mod tests {
             let at = |name: &str| heard.iter().position(|s| s.event.contains(name));
             let primed_at = at("entity.tnt.primed").expect("the primed sound plays in the hurt");
             let hit_at = at("item.trident.hit").expect("the trident's hit sound plays");
-            assert!(primed_at < hit_at, "primed before the hit sound: {heard:?}");
+            let knock_at =
+                at("sulfur_cube.explosive.hit").expect("the knockback's sound plays in the hurt");
             assert!(
-                at("sulfur_cube.explosive.hit").is_none() && cube.extra.scratch[1] & 2 == 2,
-                "the knockback hit sound waits for the mob tick, after the priming: {heard:?}"
+                primed_at < knock_at && knock_at < hit_at,
+                "primed, knocked, then the trident's hit sound: {heard:?}"
             );
         });
     }
