@@ -21,6 +21,8 @@ FOLDERS = [ROOT / "crates" / part for part in (
     "horizon-gpu-terrain/shaders", "horizon-client-render/shaders/gpu_light")]
 SOURCES = "spv/sources.txt"  # each shader's name, and the hashes of what it was made of and of its .spv
 
+RULES = b"1"  # Raise it when `exact` or the flags of `compile_one` change: every .spv is out of date then.
+
 # SPIR-V's numbers.
 NAME, ENTRY_POINT, EXECUTION_MODE, CAPABILITY, FUNCTION, DECORATE = 5, 15, 16, 17, 54, 71
 DEBUG = {3, 4, 6, 7, 8, 317}  # OpSource, OpSourceExtension, OpMemberName, OpString, OpLine, OpNoLine
@@ -70,14 +72,14 @@ def sources(path, seen=None):
     seen = {} if seen is None else seen
     if path not in seen:
         seen[path] = path.read_bytes()
-        for name in re.findall(rb'^#include "(.+?)"', seen[path], re.M):
+        for name in re.findall(rb'^[ \t]*#[ \t]*include[ \t]+"(.+?)"', seen[path], re.M):
             sources(path.parent / name.decode(), seen)
     return seen
 
 
 def digest(path):
     found = sources(path)
-    return hashlib.sha1(b"\0".join(p.name.encode() + b"\0" + found[p].replace(b"\r\n", b"\n") for p in sorted(found))).hexdigest()
+    return hashlib.sha1(RULES + b"\0" + b"\0".join(p.name.encode() + b"\0" + found[p].replace(b"\r\n", b"\n") for p in sorted(found))).hexdigest()
 
 
 def compiled(path):
