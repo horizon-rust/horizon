@@ -111,7 +111,7 @@ fn item_modify_reads_binomial_counts_and_types_without_a_namespace() {
 }
 
 /// `LimitCount` and `SetItemDamageFunction` take any number provider, and one that divides by zero
-/// reads as 0. A bound Horizon can't evaluate keeps the stack.
+/// reads as 0, as does a storage that holds none.
 #[test]
 #[ignore = "daily"]
 fn item_modify_limits_and_damages_by_number_providers() {
@@ -141,7 +141,7 @@ fn item_modify_limits_and_damages_by_number_providers() {
                 (3, 0),
             ),
             ("stone 10", limit(&format!("{{max:{zero}}}")), (0, 0)),
-            ("stone 10", limit(&format!("{{max:{stored}}}")), (10, 0)),
+            ("stone 10", limit(&format!("{{max:{stored}}}")), (0, 0)),
             ("iron_sword", damage("0.5"), (1, 125)),
             ("iron_sword", damage("{min:0.5,max:0.5}"), (1, 125)),
             ("iron_sword", damage(half), (1, 125)),
@@ -170,6 +170,61 @@ fn item_modify_limits_and_damages_by_number_providers() {
                 .map(|s| (s.count, s.damage));
             assert_eq!(found.unwrap_or_default(), expected, "{modifier}");
         }
+    });
+}
+
+/// `StoredNumberAccess.getNumericTag`: a path that finds one number reads it, through
+/// `Number.intValue` or `floatValue`; anything else is the fallback.
+#[test]
+#[ignore = "daily"]
+fn item_modify_reads_numbers_from_command_storage() {
+    with_game(|game| {
+        assert!(game.run_command("setblock 4 200 4 chest"));
+        assert!(game.run_command(
+            r#"data merge storage test:numbers {a:4,d:3.9d,half:0.5f,text:"9",many:[1,2]}"#
+        ));
+        let stored = |path: &str| {
+            format!(r#"{{type:"storage",storage:"test:numbers",path:"{path}",fallback:6}}"#)
+        };
+        let count = |n: &str| format!(r#"{{type:"set_count",count:{n}}}"#);
+        for (item, modifier, expected) in [
+            ("stone", count(&stored("a")), (4, 0)),
+            ("stone", count(&stored("d")), (3, 0)),
+            ("stone", count(&stored("text")), (6, 0)),
+            ("stone", count(&stored("many[]")), (6, 0)),
+            ("stone", count(&stored("unset")), (6, 0)),
+            (
+                "stone 10",
+                format!(
+                    r#"{{type:"limit_count",limit:{{max:{{type:"add",inputs:[{},1]}}}}}}"#,
+                    stored("a")
+                ),
+                (5, 0),
+            ),
+            (
+                "iron_sword",
+                format!(r#"{{type:"set_damage",damage:{}}}"#, stored("half")),
+                (1, 125),
+            ),
+        ] {
+            assert!(game.run_command(&format!(
+                "item replace block 4 200 4 container.0 with minecraft:{item}"
+            )));
+            assert!(game.run_command(&format!("item modify block 4 200 4 container.0 {modifier}")));
+            let found = game
+                .slot_get(&Slot::Block([4, 200, 4], 0))
+                .map(|s| (s.count, s.damage));
+            assert_eq!(found, Some(expected), "{modifier}");
+        }
+        assert!(game.run_command(&format!(
+            r#"item modify block 4 200 4 container.0 {{type:"set_enchantments",enchantments:{{"minecraft:unbreaking":{}}}}}"#,
+            stored("d")
+        )));
+        let sword = game.slot_get(&Slot::Block([4, 200, 4], 0)).unwrap();
+        assert_eq!(
+            sword.crafting_enchantments(),
+            [("minecraft:unbreaking".into(), 3)]
+        );
     });
 }
 
