@@ -894,6 +894,51 @@ fn an_old_clicks_answer_leaves_a_column_loaded_again_alone() {
 
 #[test]
 #[ignore = "daily"]
+fn a_view_that_leaves_a_prediction_behind_ends_it_with_its_updates_heard() {
+    with_client(
+        "a_view_that_leaves_a_prediction_behind_ends_it_with_its_updates_heard",
+        |game, callbacks, world| {
+            let center = |game: &mut Game<'_>, x| {
+                let center = play::SetChunkCacheCenter { x, z: 0 };
+                game.handle_packet(C::SetChunkCacheCenter(center)).unwrap();
+            };
+            let radius = |game: &mut Game<'_>, distance| {
+                let radius = play::SetChunkCacheRadius { distance };
+                game.handle_packet(C::SetChunkCacheRadius(radius)).unwrap();
+            };
+            radius(game, 10);
+            center(game, 0);
+            predict_machine(callbacks, world.dirt, 7);
+            assert!(game.remote_use_item_on(Hand::Main));
+            let click = sequence(game);
+            received(callbacks);
+            server_data(game, AT, 9);
+            center(game, 8);
+            assert_eq!(received(callbacks), [], "still in view");
+
+            // The column stays, out of view, as the server had it.
+            center(game, 100);
+            assert_eq!(received(callbacks), [Tag::Int(9)]);
+            server_data(game, AT, 10);
+            ack(game, click);
+            center(game, 8);
+            assert_eq!((block(game, AT), count(game, AT)), (world.stone, Some(9)));
+            assert_eq!(received(callbacks), [], "10 came while it was out of view");
+
+            // A smaller view drops the column.
+            predict_machine(callbacks, world.dirt, 6);
+            assert!(game.remote_use_item_on(Hand::Main));
+            received(callbacks);
+            server_data(game, AT, 11);
+            radius(game, 2);
+            assert_eq!(received(callbacks), [Tag::Int(11)]);
+            assert_eq!(count(game, AT), None);
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn more_updates_than_are_kept_end_the_prediction_and_are_each_heard() {
     with_client(
         "more_updates_than_are_kept_end_the_prediction_and_are_each_heard",

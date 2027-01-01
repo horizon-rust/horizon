@@ -375,6 +375,14 @@ impl Game<'_> {
         }
     }
 
+    /// The view becomes `distance` chunks around `center`: the client's level answers nothing
+    /// outside it, so what callbacks predicted there ends while the server's word still lands.
+    pub(super) fn end_callback_blocks_outside(&mut self, center: (i32, i32), distance: i32) {
+        self.end_callback_blocks_early(|[x, _, z]| {
+            !Self::chunk_inside_remote_range(center, distance, x >> 4, z >> 4)
+        });
+    }
+
     /// The server sent the column of `blocks` anew: clicks waiting there go back to its blocks.
     pub(in crate::game) fn predictions_follow_column(&mut self, blocks: &[[i32; 3]]) {
         for &pos in blocks {

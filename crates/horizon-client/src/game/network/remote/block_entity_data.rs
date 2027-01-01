@@ -129,6 +129,11 @@ impl Game<'_> {
         &mut self,
         p: horizon_protocol::packets::play::BlockEntityData,
     ) {
+        // ClientPacketListener.handleBlockEntityData looks up the block entity
+        // through ClientChunkCache.getChunk, which is empty outside the window.
+        if !self.remote_chunk_in_range(p.pos[0] >> 4, p.pos[2] >> 4) {
+            return;
+        }
         let Some(p) = self.hold_block_entity_data(p) else {
             return;
         };

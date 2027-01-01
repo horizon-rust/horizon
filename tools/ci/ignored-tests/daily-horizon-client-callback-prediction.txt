@@ -6,6 +6,7 @@ horizon-client game::remote::callback_prediction_tests::a_later_clicks_guess_sta
 horizon-client game::remote::callback_prediction_tests::a_refused_click_puts_the_block_its_data_and_the_slot_back lib daily child-process
 horizon-client game::remote::callback_prediction_tests::a_respawn_in_the_same_level_puts_the_servers_block_entity_back lib daily child-process
 horizon-client game::remote::callback_prediction_tests::a_use_over_time_predicts_slots_and_settles_without_an_answer lib daily child-process
+horizon-client game::remote::callback_prediction_tests::a_view_that_leaves_a_prediction_behind_ends_it_with_its_updates_heard lib daily child-process
 horizon-client game::remote::callback_prediction_tests::an_entity_keeps_its_identity_its_attachments_and_every_update lib daily child-process
 horizon-client game::remote::callback_prediction_tests::an_old_clicks_answer_leaves_a_column_loaded_again_alone lib daily child-process
 horizon-client game::remote::callback_prediction_tests::every_slot_is_numbered_as_the_servers_and_creative_sends_none lib daily child-process
