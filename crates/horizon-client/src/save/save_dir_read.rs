@@ -439,10 +439,7 @@ impl SaveDir {
                     self.report_read_failure("region", x, z, &e);
                     Unread { whole: false }
                 })? {
-                Some(BackendChunk::Chunk(mut chunk)) => {
-                    filled_layers::restore(&mut chunk, self.shape, || self.biome_seed());
-                    return Ok(Some(*chunk));
-                }
+                Some(BackendChunk::Chunk(chunk)) => return Ok(Some(*chunk)),
                 Some(BackendChunk::Tag(root)) => root,
                 None => return Ok(None),
             }
@@ -472,28 +469,29 @@ impl SaveDir {
         }
         Ok(Some(chunk))
     }
-    fn biome_seed(&self) -> i64 {
-        self.datafix_context
-            .get_or_init(|| DatafixContext::of(&self.root))
-            .as_ref()
-            .map_or_else(|| horizon_core::biome::obfuscate_seed(0), |c| c.biome_seed)
-    }
     /// Complete datafix 5116 without regenerating player-edited terrain. Read only
     /// the neighbours' palettes, never recursively load or generate a chunk.
     pub(super) fn bake_upgraded_biomes(&self, tag: &Tag, chunk: &mut Chunk, biomes: &Biomes) {
         if !only_biomes_to_bake(tag) {
-            filled_layers::restore(chunk, self.shape, || self.biome_seed());
             return;
         }
+        let seed = self
+            .datafix_context
+            .get_or_init(|| DatafixContext::of(&self.root))
+            .as_ref()
+            .map_or_else(|| horizon_core::biome::obfuscate_seed(0), |c| c.biome_seed);
         let pos = ChunkPos::new(chunk.x, chunk.z);
         let layout = chunk.layout();
         // The level's lowest and highest block; the column may have more.
         let (floor, top) = (self.shape.min_y, self.shape.min_y + self.shape.height - 1);
-        // A finished neighbour may be filled there (`filled_layers`): its next layers count, which
-        // are in the same cells.
-        let past = |more: bool| i32::from(more) * filled_layers::FILLED_LAYERS;
-        let lowest = floor + past(layout.min_y() < floor);
-        let highest = top - past(layout.max_y() > top + 1);
+        // Horizon builds of December 2026 took the cells past the level from the sections a column
+        // has there, which hold the table's first biome. Where the upgrades of those builds left
+        // it, a neighbour does not say what is there; a level that has that biome itself does.
+        let filling_is_wrong = (layout.min_y() < floor || layout.max_y() > top + 1)
+            && !chunk.sections.iter().enumerate().any(|(index, section)| {
+                self.shape.has_section(layout.section_y(index) >> 4)
+                    && section.biomes.has(|id| id == 0)
+            });
         let mut neighbours = HashMap::new();
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -519,12 +517,20 @@ impl SaveDir {
             pos,
             layout.min_y(),
             layout.height(),
-            self.biome_seed(),
+            seed,
             |[x, y, z]| {
                 // `ChunkAccess.getBiome`: a cell above the level reads its highest block.
-                let y = (y * 4).clamp(lowest, highest);
+                let y = (y * 4).clamp(floor, top);
                 if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 4)) {
-                    return biome_at(palette, [x * 4, y, z * 4]);
+                    let found = biome_at(palette, [x * 4, y, z * 4]);
+                    if found != 0 || !filling_is_wrong {
+                        return found;
+                    }
+                    // The rest of the cell, from this layer on, then the chunk's own side.
+                    let others = (1..4).map(|layer| biome_at(palette, [x * 4, y ^ layer, z * 4]));
+                    if let Some(found) = others.into_iter().find(|&id| id != 0) {
+                        return found;
+                    }
                 }
                 // At the edge of saved terrain extend the last available cell.
                 let x = x.wrapping_sub(pos.x.wrapping_mul(4)).clamp(0, 3);
@@ -637,10 +643,7 @@ impl SaveDir {
         biomes: &Biomes,
     ) -> Option<Chunk> {
         let root = match self.far_chunk(x, z, registry, biomes)? {
-            BackendChunk::Chunk(mut chunk) => {
-                filled_layers::restore(&mut chunk, self.shape, || self.biome_seed());
-                return chunk.light_loaded.then_some(*chunk);
-            }
+            BackendChunk::Chunk(chunk) => return chunk.light_loaded.then_some(*chunk),
             BackendChunk::Tag(root) => root,
         };
         let tables = self.tables.get().map(|t| &**t);
