@@ -1000,7 +1000,7 @@ impl Launcher {
                 b,
                 gpui::Role::Button,
             )
-            .a11y_name(if id == "less" {
+            .a11y_name(if to < value {
                 tr("Decrease")
             } else {
                 tr("Increase")
