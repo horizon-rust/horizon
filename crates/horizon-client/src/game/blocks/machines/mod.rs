@@ -17,7 +17,7 @@ mod screen;
 use horizon_client::{
     Result,
     block_contact::sweep_movement_segments,
-    containers::{BlockEntity, HOPPER_SLOTS, ModContainer},
+    containers::{BlockEntity, ENDER_CHEST, HOPPER_SLOTS, ModContainer},
     fast_hash::FxHashMap,
     items::{ItemStack, Items},
     mobs::Mob,
@@ -525,7 +525,7 @@ impl Game<'_> {
     pub(super) fn dispense_from(&mut self, pos: BlockPos, state: BlockStateId) -> Result<()> {
         let key = (pos.x, pos.y, pos.z);
         let name = self.res.facts().get(state).name.clone();
-        if &*name == "minecraft:crafter" {
+        if horizon_client::block_entity_types::factory_acts_as(&name) == "minecraft:crafter" {
             return self.crafter_dispense(pos, state);
         }
         let dropper = &*name == "minecraft:dropper";

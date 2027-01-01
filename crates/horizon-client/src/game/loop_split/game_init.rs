@@ -163,6 +163,7 @@ impl<'a> Game<'a> {
             world,
             streaming,
             lod: None,
+            ending_lod: Default::default(),
             lod_request: None,
             lod_source_attempted: false,
             lod_cache_invalidated: false,
@@ -381,7 +382,6 @@ impl<'a> Game<'a> {
             next_entity: 0,
             regions: Default::default(),
             ticked_entities_through: u32::MAX,
-            contact_drops: 0..0,
             particles,
             pickups: Default::default(),
             sign_edit: None,
@@ -397,6 +397,7 @@ impl<'a> Game<'a> {
             spawn_hook_cancelled: false,
             world_spawn_pending: false,
             spawn_spiral: Default::default(),
+            spawn_beside_failure: None,
             player_spawn: None,
             pending_spawns: Vec::new(),
             spawn_wait: Vec::new(),
@@ -502,6 +503,8 @@ impl<'a> Game<'a> {
             world_debug: false,
             server_trips: Vec::new(),
             level_teleports: Vec::new(),
+            clicked_mob: None,
+            left_entities: Vec::new(),
             teleport_notes: Vec::new(),
             levels: Default::default(),
             level_pass: Default::default(),
@@ -587,6 +590,7 @@ impl<'a> Game<'a> {
             remote_knots: Default::default(),
             knot_ids: Default::default(),
             text_display_vertices: 0,
+            blended_texts: Vec::new(),
             skin_downloads: RefCell::new({
                 let mut downloads = horizon_client::skins::Downloader::new(
                     std::env::current_dir()
@@ -646,6 +650,7 @@ impl<'a> Game<'a> {
             loop_states: Default::default(),
             creative_screen: prepared.creative_screen,
             creative_narration: Default::default(),
+            slot_rules: Default::default(),
             creative_features: Arc::default(),
             creative_ignore_text: false,
             control: None,
@@ -1098,6 +1103,10 @@ pub(crate) fn run_with(
             horizon_client::options_file::V::Bool(false),
         );
         early_settings.save(&Game::options_path());
+        // A session an agent drives keeps the size it asked for.
+        if options.agent_session.is_none() {
+            options.window_size = window_size(&early_settings, options.window_size);
+        }
     }
     // Minecraft's constructor opens the narrator; a server has none.
     if options.execution_role.is_client() && options.agent_session.is_none() {

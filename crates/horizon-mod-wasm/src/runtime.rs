@@ -15,7 +15,7 @@ mod threads_tests;
 use crate::{
     Refusal,
     boundary::{Cx, Frame, serve},
-    link::{Group, Member},
+    link::{Group, Layout, Member},
 };
 use mod_api::{
     HookId,
@@ -252,13 +252,32 @@ pub(crate) fn test_engine() -> Engine {
 pub(crate) fn engine_config() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
     without_threads(&mut config);
+    // iOS forbids runtime executable code generation (W^X / JIT) on physical
+    // devices; target Pulley bytecode (already compiled into wasmtime).
+    // Physical iOS also rejects Wasmtime's default 4 GiB virtual memory
+    // reservation per linear memory with ENOMEM (os error 12), and Pulley's
+    // interpreter eagerly allocates `max_wasm_stack` per Store (128 MiB x 49
+    // mods OOMs `Store::new`).
+    #[cfg(target_os = "ios")]
+    let max_wasm_stack = 2 * 1024 * 1024;
+    #[cfg(not(target_os = "ios"))]
+    let max_wasm_stack = horizon_guest_stack::GUEST_STACK_BYTES;
+    #[cfg(target_os = "ios")]
+    {
+        config
+            .target("pulley64")
+            .expect("wasmtime pulley64 target is enabled");
+        config.signals_based_traps(false);
+        config.memory_reservation(0);
+        config.memory_guard_size(0);
+        config.memory_reservation_for_growth(1 << 20);
+        config.memory_may_move(true);
+    }
     config.epoch_interruption(ENGINE_CONFIG.1);
-    config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
+    config.max_wasm_stack(max_wasm_stack);
     // Wasmtime validates this bound even for synchronous engines. No async
     // support or fiber execution is enabled by setting its size.
-    config.async_stack_size(
-        horizon_guest_stack::GUEST_STACK_BYTES + horizon_guest_stack::HOST_HEADROOM,
-    );
+    config.async_stack_size(max_wasm_stack + horizon_guest_stack::HOST_HEADROOM);
     config
 }
 
@@ -1331,16 +1350,20 @@ impl WasmMod {
         members: &[Member<'_>],
         cache: Option<&crate::module_cache::ModuleCache>,
     ) -> Result<Vec<Self>, Refusal> {
-        Self::instantiate_using(engine, memory_mib, members, cache, None)
+        let layouts = Layout::read_together(engine, members, cache)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .map_err(Refusal::from_link)?;
+        Self::instantiate_using(engine, memory_mib, members, layouts, None)
     }
 
-    /// Links `members` into one group. `uses` names every call their sources use
+    /// Links `members`, read as `layouts`, into one group. `uses` names every call their sources use
     /// ([`crate::calls::check`]); without it any changed call refuses them.
     pub(crate) fn instantiate_using(
         engine: &Engine,
         memory_mib: u32,
         members: &[Member<'_>],
-        cache: Option<&crate::module_cache::ModuleCache>,
+        layouts: Vec<Layout>,
         uses: Option<&horizon_mod_package::manifest::UsedCalls>,
     ) -> Result<Vec<Self>, Refusal> {
         horizon_guest_stack::check_current().map_err(|error| Refusal::Runtime(error.into()))?;
@@ -1451,7 +1474,7 @@ impl WasmMod {
                 }
             }
         };
-        let mut group = Group::link_cached_with(store, members, cache, compiled, resolve)
+        let mut group = Group::link_read_with(store, members, layouts, compiled, resolve)
             .map_err(|error| denied.take().unwrap_or_else(|| Refusal::from_link(error)))?;
         let _epoch_guard = epoch_guard;
         group.store.data_mut().memory = Some(group.memory);
