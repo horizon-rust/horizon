@@ -710,6 +710,35 @@ fn a_silent_disc_joins_the_playlist_above_it() {
     });
 }
 
+/// `JukeboxBlockEntity.notifyItemChangedInJukebox` posts `BLOCK_CHANGE` only
+/// `if (!wasInserted || !isInPlaylistMode(..))`: under a playlist chest a disc
+/// goes in silently, and still comes out with its event.
+#[test]
+#[ignore = "daily"]
+fn a_disc_loaded_under_a_playlist_chest_posts_no_block_change() {
+    with_game(|game| {
+        place_playlist(game, false, &[(0, "minecraft:music_disc_13")]);
+        game.world
+            .block_entities
+            .insert((0, 64, 0), BlockEntity::Jukebox(Jukebox::default()));
+        let loaded = record(|| game.tick_jukebox((0, 64, 0)));
+        let j = game.jukebox([0, 64, 0]).unwrap();
+        assert_eq!(&*j.record().unwrap().item, "minecraft:music_disc_13");
+        assert!(loaded.is_empty(), "from the chest: {loaded:?}");
+        assert_eq!(
+            record(|| game.jukebox_set_item([0, 64, 0], None)),
+            vec![
+                ("minecraft:block_change", AT, None),
+                ("minecraft:jukebox_stop_play", AT, None),
+            ],
+            "taken out"
+        );
+        let disc = ItemStack::new("minecraft:music_disc_cat", 1);
+        let inserted = record(|| game.jukebox_set_item([0, 64, 0], Some(disc)));
+        assert!(inserted.is_empty(), "from a container: {inserted:?}");
+    });
+}
+
 /// `JukeboxBlockEntity.popOutTheItem` in playlist mode: the disc comes out
 /// above the chest, not inside it, by hand and when the jukebox breaks.
 #[test]

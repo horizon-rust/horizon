@@ -173,9 +173,15 @@ impl Game<'_> {
     fn set_has_record(&mut self, pos: [i32; 3], has: bool) -> bool {
         self.set_has_record_notify(pos, has, true)
     }
+    /// `JukeboxBlockEntity.isInPlaylistMode` of the jukebox at `pos`.
+    fn jukebox_in_playlist_mode(&mut self, pos: [i32; 3]) -> bool {
+        let p = BlockPos::new(pos[0], pos[1], pos[2]);
+        self.with_level_alone(|b, level, _| b.jukebox_is_in_playlist_mode(level, p))
+    }
     /// The state change alone (`level.setBlock` with flag 2); `notify` adds
     /// `notifyItemChangedInJukebox`'s `block_change`, which
-    /// `JukeboxBlock.setPlacedBy` does not post.
+    /// `JukeboxBlock.setPlacedBy` does not post, nor a disc that goes in
+    /// under a playlist container.
     fn set_has_record_notify(&mut self, pos: [i32; 3], has: bool, notify: bool) -> bool {
         let state = self.world.block(pos[0], pos[1], pos[2]);
         let registry = &self.pack.assets.registry;
@@ -193,7 +199,7 @@ impl Game<'_> {
         self.with_level(|b, level, ticks| {
             b.set_block(level, ticks, p, new, level_flags::UPDATE_CLIENTS)
         });
-        if notify {
+        if notify && (!has || !self.jukebox_in_playlist_mode(pos)) {
             let state = self.world.block(pos[0], pos[1], pos[2]);
             self.post_block_game_event("minecraft:block_change", pos, None, Some(state));
         }
@@ -210,7 +216,8 @@ impl Game<'_> {
             .is_some_and(|v| v == "true")
     }
     /// `JukeboxBlockEntity.notifyItemChangedInJukebox`: the block's
-    /// `has_record`, then `BLOCK_CHANGE` with the state it now has.
+    /// `has_record`, then `BLOCK_CHANGE` with the state it now has, unless a
+    /// playlist loads the disc.
     fn jukebox_record_changed(&mut self, pos: [i32; 3], has: bool) {
         self.set_has_record(pos, has);
     }
@@ -581,8 +588,7 @@ impl Game<'_> {
         if let Some(record) = record {
             // `new ItemEntity` moves it with its own random.
             let block = BlockPos::new(pos[0], pos[1], pos[2]);
-            let playlist =
-                self.with_level_alone(|b, level, _| b.jukebox_is_in_playlist_mode(level, block));
+            let playlist = self.jukebox_in_playlist_mode(pos);
             let at = horizon_world::level::removal::jukebox_pop_position(
                 &mut self.world.random,
                 block,
