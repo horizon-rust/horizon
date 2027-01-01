@@ -99,6 +99,7 @@ pub(super) fn until<T>(game: &mut Game<'_>, mut done: impl FnMut(&mut Game<'_>) 
             return answer;
         }
         assert!(Instant::now() < deadline, "still waiting");
+        game.lan_update_streaming();
         game.update_world();
         game.streaming.wait(Duration::from_millis(1));
     }
@@ -170,11 +171,11 @@ fn a_join_ends_when_chunks_of_its_spawn_fail_to_generate() {
             hub.update_guest(13, |g| g.placed = false).unwrap();
             game.lan_guest_joined(13, &[], [x, 64.0, 1000.5]);
             assert_eq!(game.pending_spawns.len(), 1);
-            let mut far = 0;
+            let mut turns = 0;
             until(game, |game| {
-                // Somebody exploring: something is always in flight.
-                far += 8;
-                game.streaming.center = (-far, -far);
+                // Somebody exploring, whose chunks are in flight meanwhile.
+                turns += 1;
+                game.streaming.center = (-turns / 8, -60);
                 game.resume_pending_spawns();
                 game.pending_spawns.is_empty().then_some(())
             });

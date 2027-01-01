@@ -2965,10 +2965,11 @@ fn a_failed_load_is_told_from_one_still_in_flight() {
 }
 
 /// A light job needs the 3x3 around its column finished, each of those its own 3x3 decorated, and
-/// decoration its 3x3 generated: a failure that far away, across an alias's seam too, keeps the
-/// light away for good. What is saved, decorated or still being read may do without.
+/// decoration its 3x3 generated: a failure that far away, across an alias's seam too, keeps a
+/// player from being sent the column for good. What is saved, decorated, another streamer's or
+/// still being read may do without, but nothing is sent beside a chunk that isn't there.
 #[test]
-fn a_failure_keeps_the_light_from_every_column_that_needs_it() {
+fn a_failure_holds_back_every_column_that_needs_it() {
     struct Generator;
     impl ChunkGenerator for Generator {
         type Worker = ();
@@ -3004,7 +3005,7 @@ fn a_failure_keeps_the_light_from_every_column_that_needs_it() {
             }
         }
         change(&mut streaming, &mut world);
-        streaming.never_lit(&world, 0, 0)
+        streaming.never_ready(&world, 0, 0)
     };
     let row = |x: i32| (-1..=1).map(move |z| (x, z));
     let as_is = |_: &mut Streaming, _: &mut World| {};
@@ -3027,16 +3028,28 @@ fn a_failure_keeps_the_light_from_every_column_that_needs_it() {
         }
     };
     assert!(!never(true, false, (3, 0), &saved));
+    // A generator that leaves decoration out beside a finished chunk.
+    let left_out = |s: &mut Streaming, w: &mut World| {
+        s.saves_beside_final = false;
+        w.chunks.insert((1, 1), Arc::new(Chunk::empty(1, 1)));
+        w.chunks.insert((1, -1), Arc::new(Chunk::empty(1, -1)));
+    };
+    assert!(!never(true, false, (3, 0), &left_out));
     let still_read = |s: &mut Streaming, _: &mut World| {
-        for key in row(1) {
-            s.protos.remove(&key);
-        }
+        s.protos.remove(&(0, 0));
     };
     assert!(!never(true, false, (2, 0), &still_read));
-    let lit = |s: &mut Streaming, _: &mut World| {
+    assert!(never(true, false, (1, 0), &still_read));
+    let lit = |s: &mut Streaming, w: &mut World| {
         s.lit.insert((0, 0));
+        w.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
     };
-    assert!(!never(true, false, (1, 0), &lit));
+    assert!(!never(true, false, (2, 0), &lit));
+    assert!(never(true, false, (1, 0), &lit));
+    let elsewhere = |s: &mut Streaming, _: &mut World| {
+        s.set_own(Some(Arc::new(|_, _| None)));
+    };
+    assert!(!never(true, false, (0, 0), &elsewhere));
 }
 
 /// Batches taken from the plan are the full scan's, as jobs finish,

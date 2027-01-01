@@ -569,11 +569,12 @@ impl Game<'_> {
         for &c in joins {
             if owned(c) {
                 w.regions.join_load.push(c);
-                if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
+                if w.streaming.never_ready(&w.world, c.0, c.1) {
+                    self.regions.join_ready.remove(&c);
+                    self.regions.join_failed.insert(c);
+                } else if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
                     self.regions.join_ready.insert(c);
                     self.regions.join_failed.remove(&c);
-                } else if w.streaming.never_lit(&w.world, c.0, c.1) {
-                    self.regions.join_failed.insert(c);
                 }
             }
         }

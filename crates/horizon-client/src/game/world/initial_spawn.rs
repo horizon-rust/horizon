@@ -335,7 +335,7 @@ impl Game<'_> {
         while let Some((dx, dz)) = self.spawn_spiral.current() {
             if self.spawn_spiral.tested() {
                 let (cx, cz) = (ox + dx, oz + dz);
-                if self.streaming.never_lit(&self.world, cx, cz) {
+                if self.streaming.never_ready(&self.world, cx, cz) {
                     log::warn!(
                         "Horizon: chunk ({cx}, {cz}) did not generate; the world spawn is searched past it"
                     );
@@ -534,8 +534,8 @@ impl Game<'_> {
                 SpawnCandidate::Suggestion => (suggestion[0], suggestion[2]),
             };
             let chunk = (x >> 4, z >> 4);
-            if !self.streaming.is_lit(chunk.0, chunk.1) {
-                let failed = self.spawn_chunk_fails(chunk);
+            let failed = self.spawn_chunk_fails(chunk);
+            if failed || !self.streaming.is_lit(chunk.0, chunk.1) {
                 if failed && candidate != SpawnCandidate::Suggestion {
                     continue;
                 }
@@ -650,7 +650,13 @@ impl Game<'_> {
     /// Whether chunk `key` cannot be loaded for a player, here or in the region that owns it.
     fn spawn_chunk_fails(&self, key: (i32, i32)) -> bool {
         self.regions.join_failed.contains(&key)
-            || self.streaming.never_lit(&self.world, key.0, key.1)
+            || self.streaming.never_ready(&self.world, key.0, key.1)
+    }
+    /// Whether a player's respawn block at `pos`, or a place beside it where they would stand up, is
+    /// in such a chunk.
+    pub(super) fn respawn_point_fails(&self, [x, _, z]: [i32; 3]) -> bool {
+        let sides = [(-2, -2), (-2, 2), (2, -2), (2, 2)];
+        (sides.iter()).any(|(dx, dz)| self.spawn_chunk_fails(((x + dx) >> 4, (z + dz) >> 4)))
     }
     /// Whether the chunks within `reach` of a place a player is put at are in: lit, or not coming
     /// because of a failure. An error when that is the place's own chunk.
@@ -659,7 +665,7 @@ impl Game<'_> {
         (cx, cz): (i32, i32),
         reach: i32,
     ) -> std::result::Result<bool, SpawnChunkFailed> {
-        let fails = |x, z| self.streaming.never_lit(&self.world, x, z);
+        let fails = |x, z| self.streaming.never_ready(&self.world, x, z);
         if fails(cx, cz) {
             return Err(SpawnChunkFailed((cx, cz)));
         }

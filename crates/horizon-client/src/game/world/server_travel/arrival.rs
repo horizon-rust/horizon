@@ -51,16 +51,17 @@ impl Game<'_> {
                 continue;
             }
             let mut trip = self.server_trips.remove(k);
-            if trip.placed {
-                self.tell_mods_changed_dimension(trip.conn, trip.left, trip.dim);
-                continue;
-            }
             // A respawn or the way out of the End still chooses its place.
-            let chooses = trip.world_spawn || trip.respawn.is_some() || trip.end && trip.dim != Dim::End;
+            let chooses =
+                trip.world_spawn || trip.respawn.is_some() || trip.end && trip.dim != Dim::End;
             if let Err(SpawnChunkFailed(chunk)) = ground
                 && !chooses
             {
                 self.refuse_without_ground(trip.conn, chunk);
+                continue;
+            }
+            if trip.placed {
+                self.tell_mods_changed_dimension(trip.conn, trip.left, trip.dim);
                 continue;
             }
             // A portal's trip (`start_server_trip`): its client waits to land.
@@ -81,7 +82,7 @@ impl Game<'_> {
             } else if let Some(config) = trip.respawn {
                 let (conn, consume) = (trip.conn, trip.consume);
                 // A point whose chunk cannot be generated is gone, like its block.
-                let found = (ground.is_ok())
+                let found = (!self.respawn_point_fails(config.pos))
                     .then(|| self.as_guest(conn, |g| g.resolve_server_respawn(config, consume)))
                     .flatten();
                 match found {
@@ -261,6 +262,10 @@ impl Game<'_> {
                     _ => (trip.target, yaw),
                 }
             };
+            if let Err(SpawnChunkFailed(chunk)) = self.ground_ready(Self::chunk_of(position), 0) {
+                self.refuse_without_ground(trip.conn, chunk);
+                continue;
+            }
             // PlayerRespawnPositionEvent: a deferred respawn's point is found.
             let mut pitch = None;
             let (position, yaw) = if trip.respawn.is_some() || trip.world_spawn {

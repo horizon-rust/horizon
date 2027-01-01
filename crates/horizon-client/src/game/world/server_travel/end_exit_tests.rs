@@ -296,6 +296,11 @@ fn a_trip_ends_when_chunks_of_its_destination_fail_to_generate() {
                 game.server_trips.push(trip);
             }
         }
+        // They are there already, and their own view loads the place.
+        let target = game.server_trips[0].target;
+        (game.lan.as_mut().unwrap().hub)
+            .update_guest(CONN, |g| g.position = [target.x, target.y, target.z])
+            .unwrap();
         until(game, |game| {
             game.arrive_server_trips();
             game.server_trips.is_empty().then_some(())

@@ -161,6 +161,34 @@ fn an_exit_portal_spanning_two_chunks_waits_for_both() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Half of a portal is in a chunk that cannot be generated, and nobody can be sent that one: the
+/// traveller gets another portal instead of waiting for it.
+#[test]
+#[ignore = "daily"]
+fn an_exit_portal_reaching_into_a_failed_chunk_is_replaced() {
+    use crate::game::initial_spawn_tests::{generate_floor_but, until};
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    let dir = temp_save("failed-half");
+    game.save = Arc::new(SaveDir::new(dir.clone(), LevelShape::OVERWORLD));
+    let portal = (game.pack.assets.registry).default_state("minecraft:nether_portal");
+    generate_floor_but(&mut game, |x, z| (x, z) == (2, 0));
+    let mut half = Chunk::empty(1, 0);
+    for y in 64..67 {
+        half.set(15, y, 8, portal.unwrap().0);
+    }
+    game.streaming.insert_remote(&mut game.world, half);
+    game.streaming.extra = vec![((1, 0), 2)];
+    let plan = plan_at(BlockPos::new(31, 64, 8));
+    let exit = until(&mut game, |game| match game.resolve_exit_portal(&plan) {
+        Exit::Waiting => None,
+        Exit::Found(rectangle) => Some(rectangle),
+        Exit::Missing => panic!("there is room for a portal"),
+    });
+    assert_eq!((exit.axis1_size, exit.axis2_size), (2, 3), "a whole one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The walk stops at the first position missing from `portals`, and that
 /// position is read by `largest_rectangle_around` to end the rectangle. When
 /// the portal-block scan was cut short, the position can be portal in the

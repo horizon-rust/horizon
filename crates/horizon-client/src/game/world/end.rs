@@ -262,8 +262,9 @@ pub(super) fn end_arrival_transition(
         .respawn_config
         .filter(|c| own_point && c.dim == game.dim)
     {
-        let there = game.ground_ready((c.pos[0] >> 4, c.pos[2] >> 4), 0).is_ok();
-        if there && let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)? {
+        if !game.respawn_point_fails(c.pos)
+            && let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)?
+        {
             return Ok(Some(EndArrival {
                 at,
                 yaw: Some(yaw),
