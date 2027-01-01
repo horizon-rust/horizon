@@ -142,6 +142,7 @@ mod block_entities;
 mod chunk_decode;
 mod chunk_encode;
 mod dat_io;
+mod filled_layers;
 mod level;
 mod level_player;
 mod level_storage;
@@ -834,6 +835,9 @@ mod biome_tests;
 
 #[cfg(test)]
 mod noise_biome_tests;
+
+#[cfg(test)]
+mod filled_layers_tests;
 
 #[cfg(test)]
 mod durable_batch_tests;

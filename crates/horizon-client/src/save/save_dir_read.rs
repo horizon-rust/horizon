@@ -439,7 +439,10 @@ impl SaveDir {
                     self.report_read_failure("region", x, z, &e);
                     Unread { whole: false }
                 })? {
-                Some(BackendChunk::Chunk(chunk)) => return Ok(Some(*chunk)),
+                Some(BackendChunk::Chunk(mut chunk)) => {
+                    filled_layers::restore(&mut chunk, self.shape, || self.biome_seed());
+                    return Ok(Some(*chunk));
+                }
                 Some(BackendChunk::Tag(root)) => root,
                 None => return Ok(None),
             }
@@ -469,21 +472,28 @@ impl SaveDir {
         }
         Ok(Some(chunk))
     }
+    fn biome_seed(&self) -> i64 {
+        self.datafix_context
+            .get_or_init(|| DatafixContext::of(&self.root))
+            .as_ref()
+            .map_or_else(|| horizon_core::biome::obfuscate_seed(0), |c| c.biome_seed)
+    }
     /// Complete datafix 5116 without regenerating player-edited terrain. Read only
     /// the neighbours' palettes, never recursively load or generate a chunk.
     pub(super) fn bake_upgraded_biomes(&self, tag: &Tag, chunk: &mut Chunk, biomes: &Biomes) {
         if !only_biomes_to_bake(tag) {
+            filled_layers::restore(chunk, self.shape, || self.biome_seed());
             return;
         }
-        let seed = self
-            .datafix_context
-            .get_or_init(|| DatafixContext::of(&self.root))
-            .as_ref()
-            .map_or_else(|| horizon_core::biome::obfuscate_seed(0), |c| c.biome_seed);
         let pos = ChunkPos::new(chunk.x, chunk.z);
         let layout = chunk.layout();
         // The level's lowest and highest block; the column may have more.
         let (floor, top) = (self.shape.min_y, self.shape.min_y + self.shape.height - 1);
+        // A finished neighbour may be filled there (`filled_layers`): its next layers count, which
+        // are in the same cells.
+        let past = |more: bool| i32::from(more) * filled_layers::FILLED_LAYERS;
+        let lowest = floor + past(layout.min_y() < floor);
+        let highest = top - past(layout.max_y() > top + 1);
         let mut neighbours = HashMap::new();
         for dx in -1..=1 {
             for dz in -1..=1 {
@@ -509,10 +519,10 @@ impl SaveDir {
             pos,
             layout.min_y(),
             layout.height(),
-            seed,
+            self.biome_seed(),
             |[x, y, z]| {
                 // `ChunkAccess.getBiome`: a cell above the level reads its highest block.
-                let y = (y * 4).clamp(floor, top);
+                let y = (y * 4).clamp(lowest, highest);
                 if let Some(palette) = neighbours.get(&((x >> 2, z >> 2), y >> 4)) {
                     return biome_at(palette, [x * 4, y, z * 4]);
                 }
@@ -627,7 +637,10 @@ impl SaveDir {
         biomes: &Biomes,
     ) -> Option<Chunk> {
         let root = match self.far_chunk(x, z, registry, biomes)? {
-            BackendChunk::Chunk(chunk) => return chunk.light_loaded.then_some(*chunk),
+            BackendChunk::Chunk(mut chunk) => {
+                filled_layers::restore(&mut chunk, self.shape, || self.biome_seed());
+                return chunk.light_loaded.then_some(*chunk);
+            }
             BackendChunk::Tag(root) => root,
         };
         let tables = self.tables.get().map(|t| &**t);

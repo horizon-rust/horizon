@@ -156,10 +156,11 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
             ("data", Tag::LongArray((0..64).map(word).collect())),
         ])
     };
-    let corners = mixed(|block| block & 0x333 == 0);
+    // The level's lowest cells are read above the layers a December build filled.
+    let corners = mixed(|block| block & 0x33 == 0 && [0, 2, 4, 8, 12].contains(&(block >> 8)));
     let valley = palette("minecraft:soul_sand_valley");
-    // Only cells above the level, which read its highest block, find the forest.
-    let forest_on_top = mixed(|block| block >> 8 != 15);
+    // Only cells above the level find the forest: they read its highest block below such layers.
+    let forest_on_top = mixed(|block| block >> 8 != 13);
     let crimson = biomes.saved_id("minecraft:crimson_forest");
     let nothing: &[u16] = &[];
     for (case, per_block, top, noise, also) in [
