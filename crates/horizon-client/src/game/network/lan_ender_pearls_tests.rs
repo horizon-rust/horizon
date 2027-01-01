@@ -110,14 +110,20 @@ fn a_leaving_guests_pearl_goes_into_their_file() {
     );
     assert_eq!(pearls_of(&game, OWNER), vec![[4.5, 101.0, 4.5]]);
     let holder = "00000007-0000-0007-0000-000700000001";
-    for command in [
-        "scoreboard objectives add points dummy".to_owned(),
-        "team add red".to_owned(),
-        format!("scoreboard players set {holder} points 5"),
-        format!("team join red {holder}"),
-    ] {
-        assert!(game.run_command(&command), "{command}");
-    }
+    let board = &mut game.score.board;
+    assert!(board.add_objective(
+        "points",
+        "dummy",
+        serde_json::json!("points"),
+        horizon_client::scoreboard::RenderType::Integer,
+        false,
+        None,
+    ));
+    board.set(holder, "points", 5);
+    board.add_team("red");
+    assert!(board.add_to_team(holder, "red"));
+    game.score_destroyed_entities();
+    assert!(game.score.board.score(holder, "points").is_some());
 
     let mut guest = game.lan.as_mut().unwrap().hub.guests.remove(0);
     game.take_ender_pearls(&mut guest);
