@@ -110,7 +110,7 @@ def publish(api, event, mode):
     if signals:
         info.append("Detected " + ", ".join(signals) + ".")
     if is_pr and decision.label in ("needs-architecture", "architecture-approved"):
-        info.append(f"Head `{item['head']['sha'][:12]}`. One review on this PR covers the internal change. "
+        info.append(f"Head `{item['head']['sha']}`. One review on this PR covers the internal change. "
                     "After approval, re-run any failed checks.")
     elif is_pr and decision.label:
         info.append(f"Head `{item['head']['sha'][:12]}`. After issue approval, comment `/design check` here. "
@@ -126,5 +126,8 @@ def publish(api, event, mode):
 
 if __name__ == "__main__":
     action = review if sys.argv[1:] == ["--review"] else publish
-    action(gate.Github(os.environ["REPO"]), json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()),
-           os.getenv("GREPTILE_ARCHITECTURE", ""))
+    try:
+        action(gate.Github(os.environ["REPO"]), json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()),
+               os.getenv("GREPTILE_ARCHITECTURE", ""))
+    except gate.ns.Refused as error:
+        sys.exit(str(error))

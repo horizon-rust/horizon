@@ -267,6 +267,22 @@ class InternalReviewTests(unittest.TestCase):
                        "+pub use horizon_hooks::Client;\n+pub use horizon_hooks::Server;")
         self.assertFalse(self.review(pr=self.ordinary, files=[helpers, exports]).blocked)
 
+    def test_an_observable_change_needs_a_scope_check_when_presented_as_a_refactor(self):
+        for change in (
+            file("launcher/lang/en.json", '+  "Cannot fetch releases": "Cannot fetch releases",'),
+            file("crates/horizon-client/src/menu.rs", '+    Text::tr("example.enabled")'),
+            file("crates/horizon-client/src/save.rs", '+    tag.insert("Custom", value);'),
+            file("crates/horizon-protocol/src/packets/play.rs", "+    w.write_var_int(id);"),
+        ):
+            with self.subTest(path=change["filename"]):
+                self.assertEqual(self.review(pr=self.ordinary, files=[change]).label, "needs-architecture")
+                for kind in ("bug", "parity", "perf"):
+                    pr = dict(self.ordinary, title=f"{kind}: existing behavior", body="")
+                    self.assertFalse(self.review(pr=pr, files=[change]).blocked)
+        moved = [file("crates/horizon-client/src/old.rs", '-Text::tr("existing")', "removed"),
+                 file("crates/horizon-client/src/new.rs", '+    Text::tr("existing")', "added")]
+        self.assertFalse(self.review(pr=self.ordinary, files=moved).blocked)
+
     def test_partial_diffs_use_the_current_file_to_distinguish_tests_and_interfaces(self):
         registration = "        hooks::register(&example::HOOKS);"
         change = dict(file("crates/horizon-official/src/lib.rs", "@@ -4,0 +4 @@\n+" + registration), sha="1" * 40)
@@ -298,6 +314,8 @@ class InternalReviewTests(unittest.TestCase):
         approved = [approve(self.review(pr=pr))]
         for change in [
             file("tools/layers.json", '+   "horizon-example": "platform",'),
+            file("crates/horizon-client-render/src/extras.rs", "+    pub new_toggle: bool,"),
+            file("crates/horizon-telemetry/src/lib.rs", "+    pub new_measurement: u64,"),
             file("crates/horizon-mod-vocab/src/lib.rs", "+pub trait New {}"),
             file("crates/horizon-mod-api-gen/src/wire.rs", "+handler!(New);"),
             file("crates/horizon-client/src/game.rs", "+#[mod_api::host_call]"),
@@ -344,6 +362,7 @@ class InternalReviewTests(unittest.TestCase):
             note = gh.call_args.args[-1]
             self.assertNotIn("After issue approval", note)
             self.assertIn("/design approve", note)
+            self.assertIn(pr["head"]["sha"], note)
         with self.assertRaisesRegex(gate.ns.Refused, "needs-architecture"):
             api.check(18, pr["head"]["sha"])
         comments.append(approve(api.evaluate(18)[0]))
@@ -444,6 +463,18 @@ class Decisions(unittest.TestCase):
         api.get = lambda path: dict(PR, title="fix: x", body="", changed_files=0)
         with self.assertRaisesRegex(gate.ns.Refused, "new public SDK"):
             api.check(18, PR["head"]["sha"], growth=True)
+
+    def test_unavailable_reviews_are_retryable_and_do_not_change_labels(self):
+        api = gate.Github("example/repo")
+        api.get = lambda path: PR
+        api.pages = mock.Mock(side_effect=RuntimeError("GitHub unavailable"))
+        with mock.patch.object(gate.pr_labels, "Api") as labels:
+            with self.assertRaisesRegex(gate.ns.Refused, "#18 .*re-run"):
+                design_note.publish(api, {"pull_request": PR}, "")
+            labels.assert_not_called()
+        api.get = lambda path: dict(PR, title="bug: fix clouds", body="", changed_files=0)
+        api.pages = lambda path: []
+        self.assertFalse(api.evaluate(18)[0].blocked)
 
     def test_incomplete_file_list_replaces_stale_approval_and_refuses_merge(self):
         api = gate.Github("example/repo")

@@ -35,6 +35,8 @@ LINK = re.compile(r"^Design:[ \t]*#([1-9][0-9]{0,8})[ \t]*$", re.I | re.M)
 ARCHITECTURE = re.compile(r"^Architecture:[ \t]*#([1-9][0-9]{0,8})[ \t]*$", re.I | re.M)
 INTERNAL = "internal integration point"
 GAME_KINDS = {"feature", "extra"}
+REFACTOR_SIGNALS = {INTERNAL, "player-facing text", "saved data", "network traffic"}
+LANG_FILES = {"crates/horizon-client/assets/horizon/lang/en_us.json", "launcher/lang/en.json"}
 COMMAND = re.compile(r"/design (hold|mod|approve [a-f0-9]{16})")
 API_SIGNALS = {"mod API declaration", "capability or wire contract", "engine extension point"}
 TEST_FILE = re.compile(r"/(?:tests?|fixtures)(?:[/.]|_|$)|_tests\.rs$")
@@ -257,6 +259,43 @@ def new_internal_integration(files, expand):
     return bool(added - removed)
 
 
+def refactor_signals(files):
+    """A refactor should preserve player behavior. Ask about observable changes even without a new hook."""
+    before, after = Counter(), Counter()
+    for f in files:
+        path = f["filename"]
+        if path in LANG_FILES:
+            lines = (f.get("patch") or "").splitlines()
+            if incomplete_patch(f, lines) or any(line.startswith('+') and line[1:].lstrip().startswith('"')
+                                                 for line in lines):
+                yield "player-facing text"
+            continue
+        if (not path.startswith(("crates/", "launcher/src/")) or not path.endswith(".rs")
+                or TEST_FILE.search(path) or moved(f)):
+            continue
+        lines = (f.get("patch") or "").splitlines()
+        for side, counts in [("-", before), ("+", after)]:
+            for hunk in production_hunks(lines, side):
+                for line in map(str.strip, hunk.splitlines()):
+                    if not line:
+                        continue
+                    if re.search(r'\b(?:Text::tr|lang::get(?:_or)?|trf?)\s*\(\s*"', line):
+                        counts["player-facing text", line] += 1
+                    if (path.endswith(("/extras.rs", "/settings.rs", "/options.rs"))
+                            and re.match(r"(?:pub \w+: |(?:pub )?const \w+_KEY: )", line)):
+                        counts["new setting", line] += 1
+                    if re.search(r"/(?:save|saves|storage|player_data|nbt)[/.]", path) and re.search(
+                            r"\b(?:write\w*|save\w*|insert|put\w*|set_\w+)\s*\(", line):
+                        counts["saved data", line] += 1
+                    if re.search(r"/(?:packets?|network|protocol)[/.]|^crates/horizon-protocol/", path) and re.search(
+                            r"\b(?:\w*Packet|send\w*|encode\w*|decode\w*|read\w*|write\w*)\b", line):
+                        counts["network traffic", line] += 1
+                    if "telemetry" in path and re.search(r"\b(?:pub \w+:|send\(|post\(|record\()", line):
+                        counts["telemetry change", line] += 1
+    for signal, _ in after - before:
+        yield signal
+
+
 def reasons(pr, files, growth=False, read_blob=None):
     """Early signals for the issue/PR bot and queue. verify also has the actual SDK comparison."""
     found = set()
@@ -270,6 +309,8 @@ def reasons(pr, files, growth=False, read_blob=None):
     # Multiple ticks are ambiguous for labelling. A checked gameplay kind still needs review.
     kinds = set(pr_labels.kind_of(pr.get("body"), pr.get("title"))) | labels(pr)
     kinds.update(pr_labels.ticked(pr.get("body")))
+    if "refactor" in kinds:
+        found.update(refactor_signals(files))
     # File splits often move whole modules under modding/. Ignore declarations moved verbatim.
     removed = {line[1:].strip() for f in files if f["filename"].endswith(".rs")
                for line in (f.get("patch") or "").splitlines() if line.startswith("-")}
@@ -413,9 +454,10 @@ def pull_decision(pr, signals, comments, reviewers, issue_lookup):
         command = latest(comments, reviewers, {author})
     if command == "mod":
         return decide(command, "")
-    if not links and (architecture or INTERNAL in signals) and set(signals) <= {INTERNAL} and command != "hold":
+    if not links and (architecture or signals) and set(signals) <= REFACTOR_SIGNALS and command != "hold":
         if len(architecture) != 1:
-            return Decision("needs-architecture", "Link one open task with `Architecture: #123` on its own line.")
+            return Decision("needs-architecture", "Check the PR kind. For an internal change, link one open task "
+                            "with `Architecture: #123` on its own line.")
         return architecture_decision(pr, comments, reviewers, issue_lookup, int(architecture[0]))
     if architecture:
         return Decision("needs-design", "Full design review is required. Replace the review links with one "
@@ -464,6 +506,13 @@ class Github:
         return self.get(f"issues/{number}"), self.comments(number)
 
     def evaluate(self, n, expected=None, growth=False):
+        try:
+            return self._evaluate(n, expected, growth)
+        except (RuntimeError, ValueError, KeyError) as error:
+            raise ns.Refused(f"#{n} could not check the current diff, linked issue or reviews on GitHub. "
+                             "Check the issue link and re-run the design check.") from error
+
+    def _evaluate(self, n, expected, growth):
         pr = self.get(f"pulls/{n}")
         head = pr["head"]["sha"]
         if expected and head != expected:
@@ -472,14 +521,15 @@ class Github:
         comments = self.comments(n)
         if len(files) != pr["changed_files"] or len(files) >= ns.LISTING_CAP:
             signals = []
-            decision = Decision("needs-design", "GitHub returned an incomplete file list. Split the PR before design review.")
+            action = "Split the PR before design review." if len(files) >= ns.LISTING_CAP else "Re-run the design check."
+            decision = Decision("needs-design", f"GitHub returned an incomplete file list. {action}")
         else:
             signals = reasons(pr, files, growth, self.read_blob)
             decision = pull_decision(pr, signals, comments, self.reviewers, self.issue)
         fresh = self.get(f"pulls/{n}")
         if (fresh["head"]["sha"] != head or fresh["title"] != pr["title"]
                 or fresh.get("body") != pr.get("body") or fresh["base"]["ref"] != pr["base"]["ref"]
-                or (labels(fresh) ^ labels(pr)) & GAME_KINDS):
+                or (labels(fresh) ^ labels(pr)) & (GAME_KINDS | {"refactor"})):
             raise ns.Refused(f"#{n} changed during design review.")
         return decision, pr, comments, signals
 
