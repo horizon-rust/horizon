@@ -471,7 +471,11 @@ pub fn terrain(parts: &Parts<'_>) -> Result<Terrain, Error> {
         modules.set(name, Value::Bool(value))?;
     }
     for (i, id) in end.into_iter().flatten().enumerate() {
-        modules.set(&format!("B_END_{i}"), Value::Uint(id.0))?;
+        // The shaders keep a biome in a byte.
+        modules.set(
+            &format!("B_END_{i}"),
+            Value::Uint(u8::try_from(id.0)?.into()),
+        )?;
     }
     for (name, value) in [
         ("NOISE_HEIGHT", level.noise_height as u32),
