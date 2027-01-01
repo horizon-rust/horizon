@@ -108,9 +108,9 @@ impl Game<'_> {
         let mut found = Vec::new();
         for chunk_x in chunk_min[0]..=chunk_max[0] {
             for chunk_z in chunk_min[1]..=chunk_max[1] {
-                if !world.chunks.contains_key(&(chunk_x, chunk_z)) {
+                let Some(chunk) = world.chunks.get_chunk(chunk_x, chunk_z) else {
                     continue;
-                }
+                };
                 for &pos in world.block_entities.in_chunk((chunk_x, chunk_z)) {
                     if !inside(pos) {
                         continue;
@@ -123,7 +123,8 @@ impl Game<'_> {
                         continue;
                     };
                     let (x, y, z) = pos;
-                    let Some(block) = self.pack.assets.registry.state(world.block(x, y, z)) else {
+                    let state = chunk.block(x & 15, y, z & 15);
+                    let Some(block) = self.pack.assets.registry.state(state) else {
                         continue;
                     };
                     let id = save::block_entity_id(entity, &block.name).to_owned();
