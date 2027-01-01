@@ -236,7 +236,7 @@ fn held_modifiers(
     }
 }
 
-/// Whether `idle` runs the frame itself instead of waiting for the window to be drawn.
+/// Whether `idle` runs a frame itself before returning to the window loop.
 /// Offscreen always does (the window is a prop). A normal window does when its last
 /// request drew nothing: an occluded or minimised window's compositor can stop
 /// delivering redraws altogether, and waiting would stop the ticks too — vanilla's
@@ -254,8 +254,12 @@ fn synthesizes_the_frame(
     offscreen || (!paced_by_split && !scripted && !drew)
 }
 
-fn requests_window_redraw(synthesized: bool, _offscreen: bool, _drew: bool) -> bool {
-    !synthesized
+/// A successful fallback must put the next paint back in the queue before
+/// `redraw_flow` consumes `frame_drawn`. Otherwise every frame depends on
+/// reaching idle again, which continuous Windows input can delay indefinitely
+/// without a pending paint for the menu redraw handler to service (#30712).
+fn requests_window_redraw(synthesized: bool, offscreen: bool, drew: bool) -> bool {
+    !offscreen && (!synthesized || drew)
 }
 
 impl Game<'_> {
@@ -1589,15 +1593,20 @@ mod tests {
     fn a_presented_fallback_requests_the_next_window_frame() {
         // A missed native paint leaves idle driving the next frame. Once it
         // presents, there must be a request before the next batch of input.
-        let mut drawn = false;
-        let fallback = synthesizes_the_frame(false, false, false, drawn);
-        assert!(fallback);
-        assert!(!requests_window_redraw(fallback, false, drawn));
-        drawn = true;
-        let requested = requests_window_redraw(fallback, false, drawn);
-        event_loop::redraw_flow(&mut drawn, false, Instant::now());
-        assert!(requested, "input can starve the next idle callback");
-        assert!(!requests_window_redraw(fallback, true, true));
+        let mut drawn = true;
+        let mut idle = |offscreen, presented| {
+            let fallback = synthesizes_the_frame(offscreen, false, false, drawn);
+            if fallback {
+                drawn = presented;
+            }
+            let request = requests_window_redraw(fallback, offscreen, drawn);
+            event_loop::redraw_flow(&mut drawn, offscreen, Instant::now());
+            request
+        };
+        assert!(idle(false, false)); // Request a native paint that never arrives.
+        assert!(!idle(false, false)); // Still hidden.
+        assert!(idle(false, true)); // The fallback presented.
+        assert!(!idle(true, true)); // Offscreen never needs native paints.
     }
 
     #[test]
