@@ -139,7 +139,7 @@ impl Game<'_> {
             },
             with: None,
             gateway_warned: false,
-            exit_moved: false,
+            past_failure: false,
         });
         if let Err(e) = self.enter_level(source) {
             log::error!("could not reopen {}: {e}", source.id());
@@ -195,7 +195,7 @@ impl Game<'_> {
             cause: None,
             with: None,
             gateway_warned: false,
-            exit_moved: false,
+            past_failure: false,
         });
     }
 
@@ -273,7 +273,7 @@ impl Game<'_> {
             cause: None,
             with: None,
             gateway_warned: false,
-            exit_moved: false,
+            past_failure: false,
         });
     }
 
@@ -448,7 +448,7 @@ impl Game<'_> {
             cause: Some("end_gateway"),
             with: None,
             gateway_warned: false,
-            exit_moved: false,
+            past_failure: false,
         });
     }
 
@@ -509,7 +509,7 @@ impl Game<'_> {
                 cause: Some("end_gateway"),
                 with: None,
                 gateway_warned: false,
-                exit_moved: false,
+                past_failure: false,
             });
         }
     }

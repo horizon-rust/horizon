@@ -109,8 +109,8 @@ pub(super) struct Trip {
     /// A gateway trip's exit resolve failed once already: logged, so a trip
     /// waiting on a failing resolve does not warn every tick.
     gateway_warned: bool,
-    /// A Nether portal's trip went on to another exit past a chunk that failed to generate.
-    exit_moved: bool,
+    /// It goes on past a chunk that failed to generate: to another exit or the world spawn.
+    past_failure: bool,
 }
 
 /// A vehicle a player rides: an animal, a boat or a minecart. It travels
@@ -347,7 +347,7 @@ impl Game<'_> {
             cause: None,
             with: None,
             gateway_warned: false,
-            exit_moved: false,
+            past_failure: false,
         });
     }
     /// A command hold follows the player where a mod sent them (`native_player_teleport` may

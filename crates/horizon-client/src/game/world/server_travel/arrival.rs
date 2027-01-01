@@ -62,12 +62,12 @@ impl Game<'_> {
             {
                 // Once: a failure is forgotten when nobody asks for the chunk any more, and two
                 // such exits would take turns.
-                let exit = trip.plan.filter(|_| !trip.placed && !trip.exit_moved);
+                let exit = trip.plan.filter(|_| !trip.placed && !trip.past_failure);
                 if let Some(at) = exit.and_then(|plan| self.exit_past(&plan, chunk)) {
                     // Their own view loads the place.
                     let host = self.lan.as_mut().unwrap();
                     (host.hub.guests).update(i, |g| g.position = [at.x, at.y, at.z]);
-                    (trip.target, trip.exit_moved) = (at, true);
+                    (trip.target, trip.past_failure) = (at, true);
                     self.server_trips.insert(k, trip);
                     k += 1;
                 } else {
@@ -164,7 +164,9 @@ impl Game<'_> {
                             yaw,
                             pitch,
                         };
-                        if let Some(d) = self.respawn_position(trip.conn, found, trip.missing) {
+                        let moved = (!trip.past_failure)
+                            .then(|| self.respawn_position(trip.conn, found, trip.missing));
+                        if let Some(d) = moved.flatten() {
                             self.apply_respawn_copy(trip.conn, &d, trip.missing);
                             if d.moved && d.to.dim != trip.dim {
                                 self.respawn_into_other_level(trip.conn, d.to);
@@ -283,7 +285,10 @@ impl Game<'_> {
             }
             // PlayerRespawnPositionEvent: a deferred respawn's point is found.
             let mut pitch = None;
-            let (position, yaw) = if trip.respawn.is_some() || trip.world_spawn {
+            // A trip sent here past a failure is no respawn, and a mod that moves it to such a
+            // place again would do so for good.
+            let respawns = (trip.respawn.is_some() || trip.world_spawn) && !trip.past_failure;
+            let (position, yaw) = if respawns {
                 let pitch_now = self.lan.as_ref().map_or(0.0, |h| h.hub.guests[i].pitch);
                 let found = Respawn {
                     dim: trip.dim,
@@ -411,6 +416,7 @@ impl Game<'_> {
         self.respawn_at_world_spawn(trip.conn, None);
         if let Some(t) = self.server_trips.iter_mut().find(|t| t.is(trip.conn)) {
             t.left = trip.left.or(t.left);
+            t.past_failure = true;
         }
     }
 
@@ -727,7 +733,7 @@ impl Game<'_> {
                 cause: None,
                 with: None,
                 gateway_warned: false,
-                exit_moved: false,
+                past_failure: false,
             });
             if let Err(e) = self.enter_level(place) {
                 log::error!("could not reopen {}: {e}", place.id());

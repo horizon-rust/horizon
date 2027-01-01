@@ -188,7 +188,7 @@ impl Game<'_> {
             // Taken along by the entity it watched: it used no portal itself.
             cause: None,
             gateway_warned: false,
-            exit_moved: false,
+            past_failure: false,
         });
         // setCamera(null): the view back to the spectator, where it now is.
         self.guest_set_camera(gi, None);
