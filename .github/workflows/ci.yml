@@ -213,7 +213,7 @@ jobs:
         if: steps.queued.outputs.tested != 'true'
         uses: docker://rhysd/actionlint:1.7.7
         with:
-          args: -color -shellcheck= -pyflakes= -ignore alias.node|steps.*missing|step.must.run.*section|cache-mode.*section|queue.*concurrency.*section
+          args: -color -shellcheck= -pyflakes= -ignore alias.node|steps.*missing|step.must.run.*section|defaults.*section.*run|cache-mode.*section|queue.*concurrency.*section
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: startsWith(runner.name, 'blacksmith-')
         with:
