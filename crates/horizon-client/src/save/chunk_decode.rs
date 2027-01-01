@@ -482,8 +482,8 @@ pub(super) fn decode_after_sections(
 
 /// The noise biomes in a chunk's record ([`SaveDir::saved_noise_biomes`]).
 pub(crate) struct SavedNoiseBiomes {
-    pub layout: ColumnLayout,
-    /// One container per section of the level.
+    pub shape: LevelShape,
+    /// One container per section of the level, from its floor up.
     pub sections: Vec<PalettedContainer>,
     /// The status the record is at.
     pub status: ChunkStatus,
@@ -491,11 +491,13 @@ pub(crate) struct SavedNoiseBiomes {
     /// has yet to reach `noise_biomes`, whatever it saved.
     pub upgrading: bool,
 }
-/// The `noise_biomes` of a record's sections, one container per section of the level.
+/// The `noise_biomes` of a record's sections, one container per section of the level from its own
+/// floor up, as the generator and [`encode_proto`] count them. A column's sections
+/// ([`LevelShape::column`]) can start lower.
 pub(super) fn noise_biomes(
     tag: &Tag,
     biomes: &Biomes,
-    layout: ColumnLayout,
+    shape: LevelShape,
 ) -> Option<Vec<PalettedContainer>> {
     let Some(Tag::List(sections)) = tag.get("sections") else {
         return None;
@@ -503,15 +505,16 @@ pub(super) fn noise_biomes(
     if !sections.iter().any(|s| s.get("noise_biomes").is_some()) {
         return None;
     }
-    let mut values = vec![PalettedContainer::new(BIOME_STRATEGY, 0); layout.sections()];
+    let mut values = vec![PalettedContainer::new(BIOME_STRATEGY, 0); shape.section_count()];
     for section in sections {
         if let Some(y) = number(section.get("Y"))
-            && let Some(si) = layout.section_index(y as i32 * 16)
+            && let Ok(si) = usize::try_from(y as i32 - shape.min_section())
+            && let Some(value) = values.get_mut(si)
             && let Some(container) = section
                 .get("noise_biomes")
                 .and_then(|b| biome_palette(b, biomes, false))
         {
-            values[si] = container;
+            *value = container;
         }
     }
     Some(values)
@@ -547,21 +550,9 @@ pub fn decode_proto(
     registry: &BlockRegistry,
     biomes: &Biomes,
     tables: Option<&SaveTables>,
-    layout: ColumnLayout,
+    shape: LevelShape,
 ) -> Option<SavedProto> {
-    decode_proto_with_biomes(root, registry, biomes, tables, layout, layout)
-}
-
-// Block columns may have padding down to the Overworld floor. The generator and
-// encode_proto both count noise-biome sections from the dimension's own minimum Y.
-pub(super) fn decode_proto_with_biomes(
-    root: &NamedTag,
-    registry: &BlockRegistry,
-    biomes: &Biomes,
-    tables: Option<&SaveTables>,
-    layout: ColumnLayout,
-    noise_layout: ColumnLayout,
-) -> Option<SavedProto> {
+    let layout = shape.column();
     let status = ChunkStatus::parse(&chunk_status(&root.tag)?).ok()?;
     let retrogen = root
         .tag
@@ -599,7 +590,7 @@ pub(super) fn decode_proto_with_biomes(
         && retrogen
             .as_ref()
             .is_some_and(|data| data.reruns(ChunkStatus::Terrain));
-    let noise_biomes = noise_biomes(&root.tag, biomes, noise_layout);
+    let noise_biomes = noise_biomes(&root.tag, biomes, shape);
     let base = number(root.tag.get("yPos")).map_or(column.min_y(), |y| y as i32 * 16);
     if let Some(Tag::List(sections)) = root.tag.get("PostProcessing") {
         for (si, marks) in sections.iter().enumerate() {

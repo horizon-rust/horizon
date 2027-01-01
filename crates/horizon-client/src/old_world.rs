@@ -125,7 +125,7 @@ impl SavedOldWorld {
         z: i32,
         saved: &SavedNoiseBiomes,
     ) -> Option<Arc<BiomeChunk<BiomeId>>> {
-        let (min, height) = (saved.layout.min_y(), saved.layout.height());
+        let (min, height) = (saved.shape.min_y, saved.shape.height);
         let mut noise = BiomeChunk::new(ChunkPos::new(x, z), min, height, BiomeId(0)).ok()?;
         noise
             .fill(min, min + height - 1, |[qx, qy, qz]| {

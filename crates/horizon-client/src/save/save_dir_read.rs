@@ -666,15 +666,14 @@ impl SaveDir {
     ) -> Option<SavedNoiseBiomes> {
         let root = self.read_record("region", x, z)?;
         let status = ChunkStatus::parse(&record_status(&root.tag)?).ok()?;
-        let layout = ColumnLayout::new(self.shape.min_y, self.shape.height).ok()?;
         Some(SavedNoiseBiomes {
-            layout,
-            sections: noise_biomes(&root.tag, biomes, layout)?,
+            shape: self.shape,
+            sections: noise_biomes(&root.tag, biomes, self.shape)?,
             status,
             // `decode_proto` upgrades saved blocks even when it cannot read the retrogen.
             upgrading: (root.tag.get("retrogen")).is_some_and(|data| {
                 BelowZeroRetrogen::from_nbt(data).is_ok()
-                    || holds_saved_blocks(&root.tag, registry, layout)
+                    || holds_saved_blocks(&root.tag, registry, self.shape.column())
             }),
         })
     }
@@ -701,16 +700,8 @@ impl SaveDir {
             return Ok(None);
         };
         let tables = self.tables.get().map(|t| &**t);
-        let noise_layout =
-            ColumnLayout::new(self.shape.min_y, self.shape.height).expect("validated level shape");
-        let Some(mut proto) = chunk_decode::decode_proto_with_biomes(
-            &root,
-            registry,
-            biomes,
-            tables,
-            self.shape.column(),
-            noise_layout,
-        ) else {
+        let Some(mut proto) = decode_proto(&root, registry, biomes, tables, self.shape)
+        else {
             if self.backend.is_none() && self.decode_full_chunk(&root, registry, biomes).is_some() {
                 return Err(Unread { whole: true });
             }

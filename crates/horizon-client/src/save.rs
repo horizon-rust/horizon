@@ -833,6 +833,9 @@ mod calculated_blending_save_tests;
 mod biome_tests;
 
 #[cfg(test)]
+mod noise_biome_tests;
+
+#[cfg(test)]
 mod durable_batch_tests;
 
 #[cfg(test)]

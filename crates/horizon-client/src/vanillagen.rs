@@ -332,6 +332,25 @@ impl VanillaTerrain {
             })
             .collect()
     }
+    /// Whether `saved` was written by a Horizon build of December 2026 that had loaded the chunk
+    /// before. It counted the record's sections from the column's floor and wrote them from the
+    /// level's: in a level with a higher floor than the column's, the biomes moved up by the
+    /// difference and the first biome of the table filled the sections below. The generator's own
+    /// are what the record held before that.
+    fn noise_biomes_saved_too_high(
+        &self,
+        saved: &[PalettedContainer],
+        chunk: &ProtoChunk,
+        column_min_y: i32,
+    ) -> bool {
+        let moved = usize::try_from((chunk.terrain.min_y() - column_min_y) >> 4).unwrap_or(0);
+        let filler = |id: &horizon_world::worldgen::biome::BiomeId| {
+            self.biome_map.get(id.0 as usize) == Some(&0)
+        };
+        moved > 0
+            && saved.iter().take(moved).all(|section| section.is_uniform(0))
+            && !chunk.noise_biome_sections().take(moved).all(|s| s.iter().all(filler))
+    }
     /// Generated native entities use their declared type; undeclared signs
     /// keep their template's vanilla type and start with editable text.
     pub fn add_mod_signs(&mut self, facts: &crate::blocks::BlockFacts) {
@@ -1887,7 +1906,10 @@ impl ChunkGenerator for VanillaTerrain {
                 .is_some_and(|extras| extras.root.contains_key(&"blending_data".into()));
         chunk.old_structures = upgraded.then(|| column.structure_refs.clone());
         chunk.terrain.set_below_zero_retrogen(retrogen.clone());
-        if !terrain_pending && let Some(noise_biomes) = noise_biomes {
+        if !terrain_pending
+            && let Some(noise_biomes) = noise_biomes
+            && !self.noise_biomes_saved_too_high(&noise_biomes, chunk, column.min_y())
+        {
             let sections = self
                 .generator_biomes(&noise_biomes)
                 .iter()
