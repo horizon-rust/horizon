@@ -54,6 +54,10 @@ const CELLS: i32 = 8;
 /// How far outside its cell the camera may be, in sections: the eye bobs, the
 /// ranges are rounded, and the next search takes a moment to land.
 const SLACK: f32 = 1.0 / 16.0;
+/// How many blocks outside its cell the camera may be before the graph is
+/// dropped instead of used until the next search lands: a teleport, not
+/// movement, which would lose its culling at a low frame rate.
+const JUMP: f64 = 8.0;
 
 /// The least and the most a search waits after the last one landed when only
 /// closed sections are behind it, and between the two [`SEARCH_REST`] times as
@@ -536,6 +540,8 @@ struct QueueNode {
 #[derive(Default)]
 struct Graph {
     from: SectionKey,
+    /// The camera's cell of that section (`Eye`).
+    cell: [i32; 3],
     radius: i32,
     /// Precomputed `from.0 - radius` and `from.2 - radius` for branch-minimal indexing.
     origin_x: i32,
@@ -714,6 +720,19 @@ impl Graph {
     fn index(&self, key: SectionKey) -> Option<usize> {
         self.node(key).map(|n| n.index as usize)
     }
+    /// Whether the camera is more than [`JUMP`] outside the searched cell.
+    fn jumped(&self, camera: DVec3) -> bool {
+        let size = 16.0 / f64::from(CELLS);
+        let corner = [
+            self.from.0 * 16,
+            self.from.1 * 16 + self.min_y,
+            self.from.2 * 16,
+        ];
+        camera.to_array().into_iter().enumerate().any(|(a, at)| {
+            let low = f64::from(corner[a]) + f64::from(self.cell[a]) * size;
+            at < low - JUMP || at > low + size + JUMP
+        })
+    }
     /// Whether cell `i` was reached, reading the 8x denser L1-resident `bits`
     /// array kept in lockstep with `directions` by `set_reached`.
     #[inline(always)]
@@ -760,6 +779,7 @@ impl Graph {
         let origin_z = from.2 - radius;
         let side = (2 * radius + 1) as usize;
         self.from = from;
+        self.cell = eye.cell;
         self.radius = radius;
         self.origin_x = origin_x;
         self.origin_z = origin_z;
@@ -970,9 +990,9 @@ impl Graph {
     /// A partial update, as vanilla's `runUpdates`: take nodes from the queue
     /// and step through every face their entry faces connect to, away from the
     /// camera. A step into a section already reached adds the face it enters
-    /// through. It keeps no directions, so it also reaches sections out of
-    /// sight, until the next full search lands. Whether it reached a cell it
-    /// had not.
+    /// through, and leads on from there again. It keeps no directions, so it
+    /// also reaches sections out of sight, until the next full search lands.
+    /// Whether it reached a cell it had not.
     fn propagate(
         &mut self,
         queue: &mut VecDeque<QueueNode>,
@@ -1076,8 +1096,15 @@ impl Graph {
                         uz: nuz,
                     });
                     grew = true;
-                } else {
+                } else if self.entered[n] & 1 << (d ^ 1) == 0 {
+                    // Another way in may lead on to more.
                     self.entered[n] |= 1 << (d ^ 1);
+                    queue.push_back(QueueNode {
+                        index: n as u32,
+                        ux: nux,
+                        uy: nuy,
+                        uz: nuz,
+                    });
                 }
             }
         }
@@ -1438,11 +1465,12 @@ impl Occlusion {
             self.start(eye, radius);
         }
         // A graph that never reached the camera's section hides everything
-        // around it: until the new one lands, cull by the frustum alone.
+        // around it, and one from far off hides what is in sight here: until
+        // the new one lands, cull by the frustum alone.
         if self
             .graph
             .as_ref()
-            .is_some_and(|g| g.from != from && !g.contains_bit(from))
+            .is_some_and(|g| g.jumped(camera) || (g.from != from && !g.contains_bit(from)))
             && let Some(graph) = self.graph.take()
         {
             self.spare = graph;

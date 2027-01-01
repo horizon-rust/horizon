@@ -160,6 +160,47 @@ fn frames_never_wait_and_partial_updates_open_at_once() {
     assert!(!o.contains((2, 1, 0)));
 }
 
+/// An opening leads on through a section the graph already has.
+#[test]
+fn an_opening_shows_what_is_behind_a_section_already_reached() {
+    let mut o = Occlusion::new(0, 4);
+    for x in -6..=6 {
+        for z in -6..=6 {
+            for y in [0, 2, 3] {
+                o.set((x, y, z), 0);
+            }
+        }
+    }
+    o.set((1, 1, -1), 0);
+    o.set((1, 1, -2), 0);
+    let camera = DVec3::new(1.0, 24.0, 1.0);
+    o.settle(camera, 6);
+    assert!(o.contains((2, 1, -1)) && !o.contains((2, 1, -2)));
+    // The line to (47, 24, -17) now gets there.
+    o.set((1, 1, -1), ALL_VISIBLE);
+    o.propagate_changes();
+    assert!(o.contains((2, 1, -2)));
+}
+
+/// A teleport within the section leaves the old graph's sight behind.
+#[test]
+fn a_jump_within_the_section_hides_nothing_in_sight() {
+    let mut o = Occlusion::new(0, 4);
+    for y in 0..4 {
+        o.set((1, y, 0), 0);
+    }
+    o.settle(DVec3::new(1.0, 24.0, 1.0), 6);
+    assert!(!o.contains((3, 1, 1)), "behind the wall");
+    // From here the line to (56, 24, 24) passes around it.
+    o.update(DVec3::new(15.0, 24.0, 15.9), 6);
+    assert!(o.contains((3, 1, 1)));
+    // A step beyond the margin keeps the graph until the next one.
+    o.settle(DVec3::new(1.0, 24.0, 1.0), 6);
+    o.settle(DVec3::new(1.0, 24.0, 1.0), 6);
+    o.update(DVec3::new(5.0, 24.0, 1.0), 6);
+    assert!(o.graph.is_some());
+}
+
 /// Sections that only closed leave a search due for later; anything that
 /// opened, or a step to another section, starts one at once.
 #[test]
@@ -1277,7 +1318,10 @@ fn differential_propagate_changes_matches_reference_partial_update() {
                     continue;
                 }
                 if let Some(existing) = nodes.get_mut(&next) {
-                    existing.entered |= 1 << (d ^ 1);
+                    if existing.entered & (1 << (d ^ 1)) == 0 {
+                        existing.entered |= 1 << (d ^ 1);
+                        queue.push_back(next);
+                    }
                 } else {
                     nodes.insert(
                         next,
