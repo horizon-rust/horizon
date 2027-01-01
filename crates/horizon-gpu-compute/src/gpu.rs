@@ -80,7 +80,8 @@ struct Found {
 
 impl Gpu {
     /// The process's computing GPU, opened by the first call. `folder` is where the driver's compiled
-    /// shaders are kept, and which programs have proven themselves. An error says why there is none.
+    /// shaders are kept, and which programs have proven themselves: one for the whole game, as later calls
+    /// get the first one's. An error says why there is none.
     pub fn get(folder: &Path) -> Result<Arc<Self>, Error> {
         // Never closed: drivers have crashed when the process ended while a device was being destroyed.
         static GPU: OnceLock<Result<Arc<Gpu>, String>> = OnceLock::new();
