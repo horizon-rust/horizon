@@ -300,7 +300,10 @@ impl H {
             H::LeafCulling => labelled("Leaf Culling", g.leaf_culling.label()),
             H::OpaqueIce => labelled("Opaque Ice", on_off(g.opaque_ice)),
             H::GreedyMeshing => labelled("Greedy Meshing", on_off(g.greedy_meshing)),
-            H::GpuChunkLoading => labelled("GPU Chunk Loading", on_off(g.gpu_chunk_loading)),
+            H::GpuChunkLoading => labelled(
+                "GPU Chunk Loading (Experimental)",
+                on_off(g.gpu_chunk_loading),
+            ),
             H::ParallelTick => labelled("Parallel Tick", g.parallel_tick.label()),
             H::ChunkUpdates => match g.chunk_updates {
                 0 => labelled("Chunk Updates", "Unlimited"),
