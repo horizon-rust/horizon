@@ -168,6 +168,11 @@ impl Item {
             Item::Horizon(H::TargetFps) if !s.horizon.dynamic_resolution => {
                 Some("Turn on Dynamic Resolution.")
             }
+            Item::Horizon(H::UpscalingSharpness) if out.pack_enlarges => {
+                let g = &s.horizon;
+                (g.resolution_scale >= 100 && !(g.taa && g.upscaling != Upscaling::Native))
+                    .then_some("Set Resolution Scale below 100%.")
+            }
             Item::Horizon(H::UpscalingSharpness) if out.pack_lights && !out.pack_sharpens => {
                 Some("Turn off shaders or use a pack that allows sharpening.")
             }
@@ -474,7 +479,11 @@ fn parent_on(item: Item, s: &Settings) -> Option<bool> {
     Some(match item {
         // Both are listed only while they apply (`shown`).
         Item::Vanilla(Opt::ExclusiveMode) | Item::Horizon(H::Upscaling) => true,
-        Item::Horizon(H::UpscalingSharpness) => g.taa && g.upscaling != Upscaling::Native,
+        // A `shaders/` pack's picture is sharpened at any scale below the window's too.
+        Item::Horizon(H::UpscalingSharpness) => {
+            g.taa && g.upscaling != Upscaling::Native
+                || s.running_pack.is_some() && g.resolution_scale < 100
+        }
         Item::Horizon(H::TargetFps) => g.dynamic_resolution,
         Item::Vanilla(Opt::CloudRange) => s.clouds != "false",
         Item::Vanilla(Opt::WeatherRadius) => g.weather,

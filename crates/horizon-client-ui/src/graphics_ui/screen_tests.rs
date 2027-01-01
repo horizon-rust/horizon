@@ -706,6 +706,16 @@ fn inactive_video_rows_can_be_edited_before_they_take_effect() {
     assert!(sharp.inactive(&s, &pack).is_none());
     assert!(shadow.inactive(&s, &pack).is_none());
     assert!(shadow.inactive(&s, &pack.shown(false)).is_some());
+    // A `shaders/` pack's smaller picture is sharpened without TAA.
+    let mut classic = NONE.with_pack(true);
+    classic.pack_enlarges = true;
+    let mut scaled = s.clone();
+    scaled.horizon.taa = false;
+    scaled.horizon.resolution_scale = 100;
+    assert!(sharp.inactive(&scaled, &classic).is_some());
+    scaled.horizon.resolution_scale = 75;
+    assert!(sharp.inactive(&scaled, &classic).is_none());
+    assert!(sharp.inactive(&scaled, &classic.shown(false)).is_some());
     Item::Horizon(H::LodDistance).set_slider(&mut s, 1.0, &NONE);
     for item in [zoom, Item::Horizon(H::FarDetail)] {
         assert!(find(&s, item).why.is_none());

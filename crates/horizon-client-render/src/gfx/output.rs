@@ -233,6 +233,8 @@ pub struct EffectiveOutput {
     /// The running pack permits shadow reuse and/or Horizon's sharpening pass.
     pub cacheable_shadows: bool,
     pub pack_sharpens: bool,
+    /// A `shaders/` pack runs, whose smaller picture is enlarged at the Upscaling Sharpness.
+    pub pack_enlarges: bool,
     pub no_gpu_timer: bool,
     /// The active device limits the block texture sampler to 1x anisotropy.
     pub no_anisotropy: bool,
@@ -293,6 +295,7 @@ impl EffectiveOutput {
         pack_lights: false,
         cacheable_shadows: false,
         pack_sharpens: false,
+        pack_enlarges: false,
         no_gpu_timer: false,
         no_anisotropy: false,
         msaa: false,
@@ -306,6 +309,7 @@ impl EffectiveOutput {
             pack_lights: pack,
             cacheable_shadows: pack && self.cacheable_shadows,
             pack_sharpens: pack && self.pack_sharpens,
+            pack_enlarges: pack && self.pack_enlarges,
             ..self
         }
     }
@@ -439,6 +443,7 @@ pub(crate) fn resolve_output(
         pack_lights: false,
         cacheable_shadows: false,
         pack_sharpens: false,
+        pack_enlarges: false,
         no_gpu_timer: false,
         no_anisotropy: false,
         msaa: false,
