@@ -81,12 +81,16 @@ fn with_a_waiting_login(test: impl FnOnce(&mut Game<'_>, &mut Game<'_>) + Send +
     });
 }
 
-/// The chunks come, they join, and leave again, saved.
-fn join_and_leave(a: &mut Game<'_>) {
+/// The chunks come, they join, seen from `b`, and leave again, saved.
+fn join_and_leave(a: &mut Game<'_>, b: &mut Game<'_>) {
     load_join_area(a);
     a.resume_pending_spawns();
     let hub = &mut a.lan.as_mut().unwrap().hub;
     assert!(hub.guest(14).unwrap().placed, "they joined");
+    let seen = b.server_player_inventory(WAITING, KIND);
+    assert!(matches!(seen, Err(Error::Elsewhere)));
+    assert!(a.server_player_inventory(WAITING, KIND).unwrap().online);
+    let hub = &mut a.lan.as_mut().unwrap().hub;
     let index = hub.guests.connection_index(14).unwrap();
     let mut guest = hub.guests.remove(index);
     let shared = hub.lan.shared.clone();
@@ -115,7 +119,7 @@ fn a_stack_taken_from_a_player_who_waits_to_join_stays_theirs() {
         let request = PlayerInventoryMove::new((WAITING, KIND, 0), api(apples()), (PLAYING, KIND));
         let read = b.server_player_inventory(WAITING, KIND);
         let taken = b.server_move_inventory_stack(&request);
-        join_and_leave(a);
+        join_and_leave(a, b);
         assert_eq!(owned(a, b, "minecraft:apple"), APPLES);
         assert_eq!(taken, Err(Error::LoggingIn));
         assert!(matches!(read, Err(Error::LoggingIn)));
@@ -131,7 +135,7 @@ fn a_stack_given_to_a_player_who_waits_to_join_is_not_lost() {
     with_a_waiting_login(|a, b| {
         let request = PlayerInventoryMove::new((PLAYING, KIND, 0), api(bread()), (WAITING, KIND));
         let given = b.server_move_inventory_stack(&request);
-        join_and_leave(a);
+        join_and_leave(a, b);
         assert_eq!(owned(a, b, "minecraft:bread"), BREAD);
         assert_eq!(given, Err(Error::LoggingIn));
     });
@@ -147,7 +151,7 @@ fn half_a_move_with_a_player_who_waits_to_join_is_refused() {
         let sticks = ItemStack::new("minecraft:stick", 3);
         let given = b.server_give_inventory_stack(WAITING, KIND, &sticks);
         let kept = if given.is_ok() { 0 } else { 3 };
-        join_and_leave(a);
+        join_and_leave(a, b);
         assert_eq!(owned(a, b, "minecraft:apple") + in_hand, APPLES);
         assert_eq!(owned(a, b, "minecraft:stick") + kept, 3);
         assert_eq!(
@@ -165,11 +169,20 @@ fn the_file_of_a_player_who_waits_to_join_is_not_replaced() {
         let mut data = b.offline_player_data(WAITING).unwrap();
         data.insert("XpLevel".into(), Tag::Int(9));
         let set = b.set_offline_player_data(WAITING, data);
-        join_and_leave(a);
-        let _ = a.server_player_inventory(WAITING, KIND).unwrap();
+        join_and_leave(a, b);
+        // Waits until the save of their leave is in the file.
+        a.server_player_inventory(WAITING, KIND).unwrap();
         let file = read_dat(&playerdata::path(&a.world_root, WAITING)).unwrap();
         assert_eq!(set.is_ok(), file.get("XpLevel") == Some(&Tag::Int(9)));
         assert_eq!(set, Err(OfflinePlayerDataRefusal::Online));
+
+        // Nor is that of a player who left and is not saved yet.
+        let data = b.offline_player_data(WAITING).unwrap();
+        let leaving = (a.lan.as_mut().unwrap().hub).hold_player_logout(WAITING);
+        let set = b.set_offline_player_data(WAITING, data.clone());
+        assert_eq!(set, Err(OfflinePlayerDataRefusal::Online));
+        drop(leaving);
+        b.set_offline_player_data(WAITING, data).unwrap();
 
         // Nor does a player whose first login is under way get a file.
         let shared = a.lan.as_ref().unwrap().hub.lan.shared.clone();
@@ -181,12 +194,50 @@ fn the_file_of_a_player_who_waits_to_join_is_not_replaced() {
     });
 }
 
+/// Their connection ends while they wait, and this region places them before it hears of that: what it read from their
+/// file is saved.
+#[test]
+#[ignore = "daily"]
+fn the_file_of_a_player_whose_connection_ends_as_they_wait_is_not_changed() {
+    with_a_waiting_login(|a, b| {
+        a.lan.as_ref().unwrap().hub.lan.shared.release(WAITING);
+        let taken = b.server_take_inventory_stack(WAITING, KIND, 0, &apples());
+        let data = b.offline_player_data(WAITING).unwrap();
+        let set = b.set_offline_player_data(WAITING, data);
+        join_and_leave(a, b);
+        assert_eq!(taken, Err(Error::LoggingIn));
+        assert_eq!(set, Err(OfflinePlayerDataRefusal::Online));
+    });
+}
+
+/// The region whose mod changes the file has hung and was let go: its own players are not saved any more, so neither
+/// is the change.
+#[test]
+#[ignore = "daily"]
+fn a_region_that_was_let_go_changes_no_players_file() {
+    with_a_waiting_login(|a, b| {
+        join_and_leave(a, b);
+        a.server_player_inventory(WAITING, KIND).unwrap();
+        let file = playerdata::path(&a.world_root, WAITING);
+        let old = std::fs::read(&file).unwrap();
+        let data = b.offline_player_data(WAITING).unwrap();
+        b.regions.abandoned = Some(std::sync::Arc::new(true.into()));
+        let request = PlayerInventoryMove::new((WAITING, KIND, 0), api(apples()), (PLAYING, KIND));
+        assert!(b.server_move_inventory_stack(&request).is_err());
+        assert!((b.server_take_inventory_stack(WAITING, KIND, 0, &apples())).is_err());
+        let refused = Err(OfflinePlayerDataRefusal::Online);
+        assert_eq!(b.set_offline_player_data(WAITING, data), refused);
+        assert_eq!(b.create_offline_player_data(77, "new"), refused);
+        assert!(std::fs::read(&file).unwrap() == old);
+    });
+}
+
 /// A login that starts while the whole file is being replaced keeps the file it is about to read.
 #[test]
 #[ignore = "daily"]
 fn a_login_during_a_whole_file_write_keeps_the_old_file() {
     with_a_waiting_login(|a, b| {
-        join_and_leave(a);
+        join_and_leave(a, b);
         let shared = a.lan.as_ref().unwrap().hub.lan.shared.clone();
         let world = a.world_root.clone();
         let file = playerdata::path(&world, WAITING);
