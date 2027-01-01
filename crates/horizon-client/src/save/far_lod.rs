@@ -31,32 +31,7 @@ impl SavedFar {
     }
 }
 
-/// A [`SavedFar`] as `lod_decoded` keeps it: a thousand decoded chunks held over a hundred
-/// megabytes while the view moved, packed about thirty.
-#[derive(Clone)]
-pub(super) enum KeptFar {
-    Columns(crate::lod::packed_columns::PackedColumns),
-    Reduced(Arc<far_summaries::Reduced>),
-}
-impl KeptFar {
-    pub(super) fn new(saved: &SavedFar) -> Self {
-        match saved {
-            SavedFar::Columns(columns) => {
-                Self::Columns(crate::lod::packed_columns::PackedColumns::new(columns))
-            }
-            SavedFar::Reduced(reduced) => Self::Reduced(reduced.clone()),
-        }
-    }
-    /// Unpacks: not under `lod_decoded`'s lock, which every far sampling thread takes.
-    pub(super) fn read(&self) -> SavedFar {
-        match self {
-            Self::Columns(columns) => SavedFar::Columns(columns.unpack()),
-            Self::Reduced(reduced) => SavedFar::Reduced(reduced.clone()),
-        }
-    }
-}
-
-/// Saved chunks kept read for far terrain ([`KeptFar`]),
+/// Saved chunks kept read for far terrain (each up to tens of kilobytes),
 /// and for how long: edits saved later show after it.
 const LOD_DECODED: usize = 1024;
 const LOD_DECODED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -443,12 +418,6 @@ impl SaveDir {
         }
         Some(self.far_saved_at(x, z)?.is_some())
     }
-    /// Chunk `x z` as `lod_decoded` has it, unless it is too old.
-    fn kept_far(&self, x: i32, z: i32) -> Option<KeptFar> {
-        let decoded = self.lod_decoded.lock().unwrap();
-        let (at, kept) = decoded.chunks.get(&(x, z))?;
-        (at.elapsed() < LOD_DECODED_TTL).then(|| kept.clone())
-    }
     /// Chunk `x z`'s saved columns reduced to a single `16`-wide column for
     /// coarse tiles (`stride = 32, 64`). Reads `lod_decoded` and
     /// `far_summaries` without inserting into (or evicting) `lod_decoded`.
@@ -459,8 +428,13 @@ impl SaveDir {
         assets: &crate::assets::Assets,
         biomes: &Biomes,
     ) -> Option<crate::lod::Column> {
-        if let Some(kept) = self.kept_far(x, z) {
-            return kept.read().reduced(0, 0, 16);
+        if let Some((at, saved)) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
+            && at.elapsed() < LOD_DECODED_TTL
+        {
+            return match saved {
+                SavedFar::Reduced(reduced) => reduced.column(0, 0, 16).cloned(),
+                SavedFar::Columns(columns) => Some(crate::lod::Column::reduced(columns, 0, 0, 16)),
+            };
         }
         let before = self.far_changes().end();
         let pending = (self.pending.lock().ok()?).contains_key(&(Folder::Region, x, z));
@@ -500,14 +474,14 @@ impl SaveDir {
         assets: &crate::assets::Assets,
         biomes: &Biomes,
     ) -> Option<SavedFar> {
-        if let Some(kept) = self.kept_far(x, z)
-            && (!full || matches!(kept, KeptFar::Columns(_)))
+        if let Some((at, columns)) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
+            && at.elapsed() < LOD_DECODED_TTL
+            && (!full || matches!(columns, SavedFar::Columns(_)))
         {
-            return Some(kept.read());
+            return Some(columns.clone());
         }
         let before = self.far_changes().end();
         let columns = self.lod_saved(x, z, full, assets, biomes)?;
-        let kept = KeptFar::new(&columns);
         let mut decoded = self.lod_decoded.lock().unwrap();
         // Queued to be saved again while it was read: what was read may be
         // the old save, not kept (`far_saved` logs the change under this
@@ -524,7 +498,7 @@ impl SaveDir {
         if needs_prune {
             prune_lod_decoded(&mut decoded);
         }
-        let fresh = (std::time::Instant::now(), kept);
+        let fresh = (std::time::Instant::now(), columns.clone());
         if decoded.chunks.insert((x, z), fresh).is_none() {
             decoded.order.push_back((x, z));
             while decoded.order.len() > LOD_DECODED {

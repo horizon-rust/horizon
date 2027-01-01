@@ -207,18 +207,16 @@ fn prune_expired_lod_decoded_evicts_expired_cleans_stale_order_and_shrinks() {
         let mut decoded = save.lod_decoded.lock().unwrap();
         for i in 0..200 {
             let key = (i, 0);
-            decoded.chunks.insert(
-                key,
-                (expired_at, KeptFar::new(&SavedFar::Columns(empty.clone()))),
-            );
+            decoded
+                .chunks
+                .insert(key, (expired_at, SavedFar::Columns(empty.clone())));
             decoded.order.push_back(key);
         }
         for i in 0..4 {
             let key = (1000 + i, 0);
-            decoded.chunks.insert(
-                key,
-                (fresh_at, KeptFar::new(&SavedFar::Columns(empty.clone()))),
-            );
+            decoded
+                .chunks
+                .insert(key, (fresh_at, SavedFar::Columns(empty.clone())));
             decoded.order.push_back(key);
         }
         (decoded.chunks.capacity(), decoded.order.capacity())
@@ -858,10 +856,7 @@ fn coarse_saved_strides_32_and_64_preserve_builds_invalidate_and_respect_caps() 
         let mut decoded = save.lod_decoded.lock().unwrap();
         decoded.chunks.insert(
             sentinel,
-            (
-                std::time::Instant::now(),
-                KeptFar::new(&SavedFar::Columns(empty)),
-            ),
+            (std::time::Instant::now(), SavedFar::Columns(empty)),
         );
         decoded.order.push_back(sentinel);
     }
