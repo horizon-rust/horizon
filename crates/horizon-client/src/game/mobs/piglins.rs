@@ -149,7 +149,7 @@ impl Game<'_> {
             }
         }
         let accepted = self.set_event_ai_target(mob, Some(target), player);
-        self.apply_piglin_anger_target(mob, previous_angry, accepted);
+        self.apply_piglin_anger_target(mob, previous_angry, accepted, player);
     }
     /// `PiglinAi.setAngerTarget` for a piglin or brute handed a target (a
     /// broadcast recipient, or an alert's recipient): `ANGRY_AT` for 600
@@ -168,6 +168,7 @@ impl Game<'_> {
         mob: u32,
         previous_angry: Option<Who>,
         accepted: bool,
+        player: Option<u32>,
     ) {
         let hunt = {
             let changed_to_hoglin = {
@@ -200,11 +201,19 @@ impl Game<'_> {
             // Only a guarded hoglin anger target draws the hunt wait:
             // `set_anger_target` samples it from the level random supplied
             // here, and leaves any standing wait alone otherwise.
-            horizon_client::mobs::piglin::set_anger_target(
-                &mut self.mobs[at],
-                who,
-                hunt.then_some(&mut self.world.random),
-            );
+            if who == Who::Player {
+                let uuid = self.connection_player_uuid(player);
+                horizon_client::mobs::piglin::set_guarded_anger_target(
+                    &mut self.mobs[at],
+                    uuid,
+                );
+            } else {
+                horizon_client::mobs::piglin::set_anger_target(
+                    &mut self.mobs[at],
+                    who,
+                    hunt.then_some(&mut self.world.random),
+                );
+            }
             // `PiglinAi.setAngerTarget`: a player anger target under the
             // `universal_anger` rule also starts the piglin's
             // `UNIVERSAL_ANGER` memory for 600 ticks (a brute's brain has
@@ -1323,6 +1332,12 @@ mod tests {
                 let m = game.mobs.iter().find(|m| m.id == id).unwrap();
                 assert_eq!(m.ai.target, Some(Who::Player), "piglin {id}");
                 assert!(m.extra.piglin.universal_anger > 0, "piglin {id}");
+                let uuid = game
+                    .lan
+                    .as_ref()
+                    .and_then(|lan| lan.hub.guest(conn))
+                    .map(|g| horizon_client::lan::playerdata::uuid_ints(g.uuid));
+                assert_eq!(m.extra.piglin.guarded_angry_at, Some(uuid));
                 assert_eq!(
                     game.lan.as_ref().unwrap().mob_players.get(&id),
                     Some(&conn),

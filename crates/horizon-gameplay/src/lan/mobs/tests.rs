@@ -362,6 +362,28 @@ fn angry_piglin_follows_the_sensed_gold_less_target() {
         player_for(&piglin, None, &guests, Some(7)),
         (Some(8), false)
     );
+    assert_eq!(
+        player_for(&piglin, None, &guests, Some(8)),
+        (Some(8), false)
+    );
+}
+
+#[test]
+fn angry_piglin_switches_to_a_second_close_attacker_uuid() {
+    let mut first = view(10.0, false);
+    first.uuid = [1, 2, 3, 4];
+    let mut second = view(12.0, false);
+    second.uuid = [5, 6, 7, 8];
+    let mut piglin = make_mob(Species::Piglin, "minecraft:piglin");
+    piglin.extra.anger = 600;
+    piglin.extra.piglin.angry_at = Some(Who::Player);
+    piglin.extra.piglin.guarded_angry_at = Some(Some(first.uuid));
+    piglin.ai.target = Some(Who::Player);
+    piglin.ai.last_hurt_by = Some(Who::Player);
+    piglin.ai.last_hurt_by_uuid = Some(second.uuid);
+
+    let guests = vec![(7, first), (8, second)];
+    assert_eq!(player_for(&piglin, None, &guests, Some(7)), (Some(8), true));
 }
 
 #[test]

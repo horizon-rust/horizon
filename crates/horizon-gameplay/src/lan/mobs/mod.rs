@@ -105,6 +105,46 @@ pub fn player_for(
         && piglin_angry
         && let Some(Some(uuid)) = m.extra.piglin.guarded_angry_at
     {
+        if hurt
+            && let Some(incoming_uuid) = m.ai.last_hurt_by_uuid
+            && incoming_uuid != uuid
+        {
+            let incoming = host
+                .filter(|v| v.uuid == incoming_uuid && angry_attackable(v))
+                .map(|_| None)
+                .or_else(|| {
+                    guests
+                        .iter()
+                        .find(|(_, v)| v.uuid == incoming_uuid && angry_attackable(v))
+                        .map(|(conn, _)| Some(*conn))
+                });
+            if let Some(incoming) = incoming {
+                let incoming_at = host
+                    .filter(|v| v.uuid == incoming_uuid)
+                    .map(|v| v.position)
+                    .or_else(|| {
+                        guests
+                            .iter()
+                            .find(|(_, v)| v.uuid == incoming_uuid)
+                            .map(|(_, v)| v.position)
+                    });
+                let current_at =
+                    host.filter(|v| v.uuid == uuid)
+                        .map(|v| v.position)
+                        .or_else(|| {
+                            guests
+                                .iter()
+                                .find(|(_, v)| v.uuid == uuid)
+                                .map(|(_, v)| v.position)
+                        });
+                if incoming_at.is_some_and(|at| {
+                    current_at
+                        .is_none_or(|current| m.distance_sqr(at) <= m.distance_sqr(current) + 16.0)
+                }) {
+                    return (incoming, true);
+                }
+            }
+        }
         if let Some((new_conn, v)) = guests.iter().find(|(_, v)| v.uuid == uuid)
             && angry_attackable(v)
         {
@@ -128,9 +168,12 @@ pub fn player_for(
             conn
         };
         let keep = !piglin_angry
-            || guests
-                .iter()
-                .any(|(id, v)| *id == resolved && angry_attackable(v));
+            || match m.extra.piglin.guarded_angry_at.flatten() {
+                Some(uuid) => guests
+                    .iter()
+                    .any(|(id, v)| *id == resolved && v.uuid == uuid && angry_attackable(v)),
+                None => false,
+            };
         if keep {
             return (Some(resolved), true);
         }
@@ -267,13 +310,15 @@ fn choose_inner(
     preferred_uuid: Option<[i32; 4]>,
 ) -> (Option<u32>, bool) {
     let targetable = |v: &PlayerView| v.alive && !v.creative && !v.spectator && !v.hidden;
-    let eligible =
-        |v: &PlayerView| targetable(v) && excluded_uuid.is_none_or(|uuid| v.uuid != uuid);
+    let excluded = |v: &PlayerView| excluded_uuid.is_none_or(|uuid| v.uuid != uuid);
     if let Some(uuid) = preferred_uuid {
-        if host.is_some_and(|v| v.uuid == uuid && eligible(v)) {
+        if host.is_some_and(|v| v.uuid == uuid && targetable(v) && excluded(v)) {
             return (None, false);
         }
-        if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == uuid && eligible(v)) {
+        if let Some((conn, _)) = guests
+            .iter()
+            .find(|(_, v)| v.uuid == uuid && targetable(v) && excluded(v))
+        {
             return (Some(*conn), false);
         }
     }
@@ -309,8 +354,8 @@ fn choose_inner(
     }
     let d = |v: &PlayerView| at.distance_squared(v.position);
     let nearest = |ok: &dyn Fn(&PlayerView) -> bool| {
-        let mut best = host.filter(|v| eligible(v) && ok(v)).map(|v| (None, d(v)));
-        for (conn, v) in guests.iter().filter(|(_, v)| eligible(v) && ok(v)) {
+        let mut best = host.filter(|v| excluded(v) && ok(v)).map(|v| (None, d(v)));
+        for (conn, v) in guests.iter().filter(|(_, v)| excluded(v) && ok(v)) {
             if best.is_none_or(|(_, b)| d(v) < b) {
                 best = Some((Some(*conn), d(v)));
             }

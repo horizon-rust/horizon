@@ -18,7 +18,7 @@ impl Game<'_> {
         let accepted = self.set_event_ai_target(mob, Some(target), player);
         // `PiglinAi.setAngerTarget` where the recipient is a
         // piglin or brute (see `apply_piglin_anger_target`).
-        self.apply_piglin_anger_target(mob, previous_angry, accepted);
+        self.apply_piglin_anger_target(mob, previous_angry, accepted, player);
     }
 
     pub(super) fn defer_piglin_hunt(&mut self, mob: u32) {

@@ -311,9 +311,15 @@ pub(super) fn player_visible_attackable(m: &Mob, w: &MobWorld) -> bool {
 /// The `ANGRY_AT` player, while the anger lasts and it stays attackable
 /// ignoring line of sight: the first branch of both find-target functions.
 pub(super) fn angry_player_valid(m: &Mob, w: &MobWorld) -> bool {
-    m.extra.anger > 0
-        && m.extra.piglin.angry_at == Some(Who::Player)
-        && player_attackable_ignoring_los(m, w)
+    if m.extra.anger <= 0 || m.extra.piglin.angry_at != Some(Who::Player) {
+        return false;
+    }
+    if let Some(Some(uuid)) = m.extra.piglin.guarded_angry_at
+        && w.selected_player().is_none_or(|p| p.uuid != uuid)
+    {
+        return false;
+    }
+    player_attackable_ignoring_los(m, w)
 }
 /// An `ANGRY_AT` mob, while the anger lasts and it stays attackable ignoring
 /// line of sight. While one stands, `findNearestValidAttackTarget` returns
