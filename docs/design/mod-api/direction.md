@@ -14,7 +14,8 @@ same vanilla call site are one hook, and the old one is deleted, unless
 [an SDK has published it](#what-is-published-stays). A veto before an action and a notice after it stay separate
 when vanilla runs code between them. A hook whose vanilla call site is gone leaves the catalog.
 
-What no published SDK has may still change freely: no aliases, deprecated names or fallback paths for it.
+Try unpublished experiments in development checkouts. Once a public ID lands on main,
+the [lifecycle checks](lifecycle.md) protect it for the next SDK.
 Removing a path updates every caller, the catalog, these docs, the tests and the sample mod in the same change.
 A hook with no NeoForge counterpart is judged on its merits like any other.
 
@@ -25,7 +26,8 @@ editing match arms.
 
 ## What is published stays
 
-Once an SDK is published, its functions, hooks and types keep their shape. Something new gets a name of its own:
+Once an SDK is published, its functions, hooks and types keep their shape. This includes Preview
+and deprecated entries. Something new gets a name of its own:
 
 - **A function or hook** keeps its arguments and its answer. One that needs more is a second one beside it.
   `neighbor_changed_v2`, `use_animation_v2` and `critical_hit_v2` replace the hooks they are named after: a mod or
@@ -43,6 +45,10 @@ A published part goes only when keeping it would be wrong or unsafe, or when the
 change note then says what breaks and how a mod moves.
 
 ## What new API looks like
+
+[Get design approval](../mod-first.md) before implementation. First try an existing native or Wasm hook,
+a shared Rust library or a mod-defined capability. Keep domain behavior with the mod. Propose only the
+primitive that still needs Horizon and measure any claimed performance constraint.
 
 These keep the next published mistakes away. The surface gate (`tools/ci/surface_report.py`) reminds you of them for what
 a pull request adds. It goes by names, so it can miss one; an exception needs a reason under `[allowed_new]` in
@@ -137,6 +143,7 @@ and [Parts](../../modding/src/concepts/parts.md).
 | Entity layers | `register_entity_layers` adds an `EntityRenderLayer` to a living entity type or a player model | Client, on every resource load after the entity renderers resolve | When a frame draws a mob or player of the target, after its model and vanilla layers ([entity layers](../../modding/src/how-to/client/entity-layers.md)). |
 | Special item model renderers | `register_special_model_renderer` registers a `SpecialModelRenderer` per special model type, the last registration of a type winning | Client startup before resource loading; a failed renderer is asked again, and kept answers dropped, on every resource load | When an item whose definition holds a `minecraft:special` model of the type is drawn with a stack that model node has no kept answer for; every display context draws that answer ([special item renderers](../../modding/src/how-to/client/special-item-renderers.md)). |
 | Data map types | `data_map_types` | Server, at world data load and each reload | After the server publishes the loaded data maps. |
+| Recipe types and serializers | `register_recipe_type`, `register_crafting_recipe_serializer`, `register_crafting_recipe_serializer_v2`, `register_read_only_recipe_serializer`, `register_raw_recipe_serializer`, `register_special_raw_recipe_serializer` | Startup declarations on the sides that load the mod (native and wasm) | When server data loads and reloads recipes; crafting serializers run in crafting grids, while read-only/raw serializers publish through `recipes_of_type` and datapack sync. |
 | Recipe property additions | `recipe_property_sets` | Server data load and client preload, after recipes resolve, and again on reload | When station slot checks use the published sets. |
 | Feature and placement types | `register_feature_type`, `register_placement_modifier_type` | Startup declarations, consumed by server worldgen data loading | When worldgen feature and placement JSON resolves them. |
 | Data pack registries | `declare_datapack_registry` | Startup declarations on the sides that load the mod | When server data loading and reloads resolve registered data-pack entries. |

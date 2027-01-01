@@ -1,3 +1,4 @@
+pub(crate) use super::installation::move_fresh_folder;
 use super::pipeline::pipeline;
 use super::*;
 use crate::instances;
@@ -537,7 +538,7 @@ fn a_sweep_keeps_an_old_version_a_killed_install_moved_aside() {
         .join(format!(".{tag}.partial-killed"));
     fs::create_dir_all(&killed).unwrap();
     fs::write(killed.join(".lock"), b"").unwrap();
-    fs::rename(&target, killed.join("replaced")).unwrap();
+    move_fresh_folder(&target, &killed.join("replaced"));
     install_release(tag, "second").unwrap();
     let kept = killed.join("replaced/horizon-ctl");
     assert_eq!(fs::read_to_string(kept).unwrap(), "first");
@@ -954,6 +955,33 @@ pub(crate) fn save_world(home: &Path, name: &str, id: &str) {
     )
     .unwrap();
     fs::write(world.join("level.dat"), bytes).unwrap();
+}
+
+#[test]
+fn a_native_build_needs_a_complete_world_inventory_only_when_leaving_mods_out() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let guard = |left: &[LeftOut]| guard_worlds(home, left, &[], "next", &BackUp::All, &|_| {});
+    let left = [LeftOut {
+        id: "greeter".into(),
+        version: "1".into(),
+        why: isolate::Why::Unfit("changed".into()),
+    }];
+    guard(&left).unwrap();
+    let saves = home.join("saves");
+    fs::write(&saves, b"not a directory").unwrap();
+    guard(&[]).unwrap();
+    assert!(matches!(guard(&left), Err(Failed::Other(why)) if why.contains("saves")));
+    fs::remove_file(&saves).unwrap();
+    fs::create_dir_all(saves.join("unrelated")).unwrap();
+    fs::write(saves.join("notes.txt"), b"notes").unwrap();
+    guard(&left).unwrap();
+
+    save_world(home, "Home", "greeter");
+    let old = saves.join("Home/level.dat_old");
+    fs::create_dir(&old).unwrap();
+    assert!(matches!(guard(&left), Err(Failed::Other(why)) if why.contains("level.dat_old")));
+    assert!(!home.join("backups").exists());
 }
 
 #[test]
