@@ -1,7 +1,7 @@
-//! What two touching blocks make of a fluid, as mods declare it
-//! (`data/<id>/horizon/fluid_interaction/`): NeoForge's `FluidInteractionRegistry`, keyed by the
-//! fluid that reacts, with a reaction for flowing down as well. Vanilla's own reactions are code
-//! (`level/fluids.rs`) and come first.
+//! What two touching blocks make of a fluid, as mods declare it in code
+//! (`Registrar::fluid_interaction`) or in `data/<id>/horizon/fluid_interaction/`: NeoForge's
+//! `FluidInteractionRegistry`, keyed by the fluid that reacts, with a reaction for flowing down as
+//! well. Vanilla's own reactions are code (`level/fluids.rs`) and come first.
 use std::sync::{PoisonError, RwLock};
 
 /// How the source fluid touches the other block, and so which of the two cells changes.
@@ -30,7 +30,7 @@ pub struct FluidInteraction {
     pub source: String,
     pub contact: FluidContact,
     pub with: FluidNeighbour,
-    /// The block the changed cell becomes, in its default state.
+    /// The block the changed cell becomes, in its default state, or the source of a world fluid.
     pub result: String,
     /// What it becomes instead where the reacting fluid is not a source.
     pub flowing_result: Option<String>,

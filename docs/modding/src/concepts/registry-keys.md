@@ -133,6 +133,72 @@ using `mod_api::WorldFluid`, the code form of a fluid file's `world` object ([co
 describes its appearance. `r.fluid_part("mymod:oil", Part)` attaches a `FluidPart`, whose `fluid_rules` can change the
 declared values by position on the server. It is asked for every cell a spread looks at, so answer fast.
 
+### World fluid contacts
+
+Native and Wasm mods can declare reactions in `Hooks::register`. For example, brine touching
+acid horizontally turns into granite at a source and calcite in a stream. Brine falling onto
+acid leaves clay **in place of the acid**. Packed ice beside brine changes the brine to a
+water source without replacing the ice.
+
+```rust
+fn register_contacts(r: &mut dyn mod_api::Registrar) {
+    use mod_api::{FluidBecomes, FluidInteraction, FluidNeighbour, WorldFluid};
+
+    let brine = r.declare_world_fluid("brine", WorldFluid::default());
+    let acid = r.declare_world_fluid("acid", WorldFluid::default());
+    let water = r.fluid_key("minecraft:water");
+    let ice = r.block_key("minecraft:packed_ice");
+    let granite = r.block_key("minecraft:granite");
+    let calcite = r.block_key("minecraft:calcite");
+    let clay = r.block_key("minecraft:clay");
+    let beside = FluidInteraction::new(
+        FluidNeighbour::Fluid(acid),
+        FluidBecomes::by_source(granite, calcite),
+    );
+    let falling = FluidInteraction::new(
+        FluidNeighbour::Fluid(acid),
+        FluidBecomes::always(clay),
+    ).below();
+    r.fluid_interaction(brine, beside);
+    r.fluid_interaction(brine, falling);
+    r.fluid_interaction(brine, FluidInteraction::new(
+        FluidNeighbour::Block(ice),
+        FluidBecomes::always(water),
+    ));
+}
+```
+
+Use source keys, not flowing aliases, empty or tank-only fluids. A fluid neighbour matches
+sources and streams of its family, in liquid blocks and in blocks that hold the fluid
+(waterlogged). A block neighbour matches any state of that non-liquid block, beside or above
+the reacting fluid, and cannot be used with `.below()`. A block result uses its default state;
+a fluid result creates a source. The first key passed to `by_source` is for the reacting
+source and the second for its flow, including falling flow. A fluid result's source must be a
+world fluid; tank-only fluids and flowing aliases are refused.
+
+The same rules can be written in a content mod's `data/<id>/horizon/fluid_interaction/` files
+([content mods](../how-to/content-mods.md)); both share one table.
+
+Vanilla contacts are reserved and checked first. Side rules run on placement and neighbour
+updates, in vanilla's face order (above, north, south, west, east), so a newly arriving stream
+reacts in that spread. A tick on a cell that never ran `onPlace`, such as a loaded or generated
+one, settles its side contact before the fluid flows. Downward rules run when the liquid spreads
+down, before ordinary flow, so a fluid below is changed even though the spreading liquid could
+not replace it. A duplicate match, competing side rules on opposite sides of the same pair, a
+self-contact or a cycle of side fluid conversions refuses registration.
+
+`fluid_place_block` can change or cancel the result. For a side reaction `pos` and `liquid_pos`
+are the reacting cell. For a downward reaction `pos` is the destination and `liquid_pos` is
+above it; `block_spread` can also cancel the spread. A cancelled reaction does not try another
+result; downward, the liquid then spreads aside instead of into the cell. To preview one
+contact without changing the level or running hooks, call
+`host.fluid_interaction_result(reacting, neighbour, direction, support)` on a server host. Pass
+block states, with the direction pointing toward the neighbour and the support state taken from
+under the reacting cell. The preview answers vanilla's reaction first, then a mod's, and is
+`None` where nothing reacts; it does not check shapes between the cells.
+
+### Stored fluids and effects
+
 A saved tank whose fluid's mod is absent carries an opaque unresolved identity. Its stack's
 `key()` is `None`; `UnresolvedFluid::id(host)` reads its saved name. It can move between
 name-backed mod tanks, but not into vanilla buckets or cauldrons.

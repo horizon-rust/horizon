@@ -13,6 +13,105 @@ pub mod tests {
     use crate::*;
 
     #[test]
+    fn fluid_interactions_refuse_conflicts_and_reserved_contacts() {
+        use crate::FluidNeighbour::{Block, Fluid};
+        let mut r = super::PartRegistrar::new("maker");
+        let oil = r.declare_world_fluid("oil", WorldFluid::default());
+        let acid = r.declare_world_fluid("acid", WorldFluid::default());
+        let lava = r.fluid_key("lava");
+        let water = r.fluid_key("water");
+        let ice = r.block_key("blue_ice");
+        let stone = r.block_key("stone");
+        let rule = |neighbour| FluidInteraction::new(neighbour, FluidBecomes::always(stone));
+        r.fluid_interaction(oil, rule(Fluid(acid)));
+        r.fluid_interaction(oil, rule(Fluid(acid)).below());
+        r.fluid_interaction(oil, rule(Block(ice)));
+        r.validate_fluid_interactions();
+        assert!(r.refused.is_empty(), "{:?}", r.refused);
+
+        r.mod_id = "other";
+        r.fluid_interaction(
+            oil,
+            FluidInteraction::new(Fluid(acid), FluidBecomes::always(ice)),
+        );
+        r.fluid_interaction(acid, rule(Fluid(oil)));
+        r.fluid_interaction(oil, rule(Block(ice)).below());
+        r.fluid_interaction(lava, rule(Fluid(water)));
+        r.fluid_interaction(lava, rule(Fluid(water)).below());
+        r.fluid_interaction(lava, rule(Block(ice)));
+        r.fluid_interaction(water, rule(Block(ice)));
+        r.validate_fluid_interactions();
+        assert_eq!(r.refused.len(), 7, "{:?}", r.refused);
+        assert!(
+            r.refused[..2]
+                .iter()
+                .all(|e| e.contains("maker") && e.contains("other"))
+        );
+        assert!(r.refused[2].contains("below"));
+        assert!(r.refused[3..].iter().all(|e| e.contains("vanilla")));
+    }
+
+    #[test]
+    fn fluid_interactions_reject_tanks_and_flowing_aliases_after_forward_requests() {
+        struct Request;
+        #[mod_api::__subscriptions]
+        impl Hooks for Request {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                let oil = r.fluid_key("maker:oil");
+                let tank = r.fluid_key("maker:stored");
+                let alias = r.fluid_key("maker:stream");
+                let water = r.fluid_key("water");
+                let stone = r.block_key("stone");
+                for key in [oil, tank, alias] {
+                    r.fluid_interaction(
+                        key,
+                        FluidInteraction::new(
+                            FluidNeighbour::Fluid(water),
+                            FluidBecomes::always(stone),
+                        ),
+                    );
+                }
+            }
+        }
+        struct Declare;
+        #[mod_api::__subscriptions]
+        impl Hooks for Declare {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                let mut options = WorldFluid::default();
+                options.flowing = Some("maker:stream".into());
+                r.declare_world_fluid("oil", options);
+                r.declare_fluid("stored");
+            }
+        }
+        let mods = [
+            ModEntry::new("reader", Box::new(Request)),
+            ModEntry::new("maker", Box::new(Declare)),
+        ];
+        let errors =
+            install_parts(&mods, &crate::parts::tests::rule_schema(), |_| false).unwrap_err();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().all(|e| e.contains("reader")));
+        assert!(errors.iter().any(|e| e.contains("maker:stored")));
+        assert!(errors.iter().any(|e| e.contains("maker:stream")));
+    }
+
+    #[test]
+    fn fluid_interactions_reject_cycles_but_rollback_drops_the_edges() {
+        let mut r = super::PartRegistrar::new("maker");
+        let oil = r.declare_world_fluid("oil", WorldFluid::default());
+        let acid = r.declare_world_fluid("acid", WorldFluid::default());
+        let ice = FluidNeighbour::Block(r.block_key("ice"));
+        r.fluid_interaction(oil, FluidInteraction::new(ice, FluidBecomes::always(acid)));
+        let rollback = r.registration_checkpoint();
+        r.fluid_interaction(acid, FluidInteraction::new(ice, FluidBecomes::always(oil)));
+        r.validate_fluid_interactions();
+        assert!(r.refused.iter().any(|e| e.contains("cycle")));
+        rollback(&mut r);
+        r.validate_fluid_interactions();
+        assert!(r.refused.is_empty(), "{:?}", r.refused);
+    }
+
+    #[test]
     fn world_fluid_declarations_refuse_generated_names() {
         for (first, second) in [("oil", "flowing_oil"), ("flowing_oil", "oil")] {
             let mut registrar = super::PartRegistrar::new("maker");
@@ -630,6 +729,140 @@ pub mod tests {
 }
 
 impl PartRegistrar {
+    /// Check the whole registration, including cross-mod rules and forward references.
+    /// The resource load checks world forms against the actual liquid blocks, including
+    /// those from content files that have no code declaration.
+    pub(crate) fn validate_fluid_interactions(&mut self) {
+        use crate::{FluidNeighbour, FluidProduct};
+        use mod_vocab::__private::parts_installation::{block_key_slot, fluid_key_slot};
+
+        if self.fluid_interactions.is_empty() {
+            return;
+        }
+        let keys = self.registry_keys.borrow();
+        let sources: std::collections::HashSet<_> = self
+            .world_fluids
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let fluid = |key| keys.fluids.id(fluid_key_slot(key));
+        let source_key = |id: &str| {
+            !matches!(
+                id,
+                "minecraft:empty" | "minecraft:flowing_water" | "minecraft:flowing_lava"
+            ) && (!keys.declared_fluids.contains_key(id) || sources.contains(id))
+        };
+        let block = |key| keys.blocks.id(block_key_slot(key));
+        let mut seen = HashMap::new();
+        let mut edges = HashMap::<_, Vec<_>>::new();
+        let mut incoming = HashMap::<_, usize>::new();
+        for &(owner, source, rule) in &self.fluid_interactions {
+            let Some(name) = fluid(source) else {
+                self.refused
+                    .push(format!("mod {owner}: invalid interaction source"));
+                continue;
+            };
+            let invalid = |reason| format!("mod {owner}: fluid interaction on {name}: {reason}");
+            if !source_key(name) {
+                self.refused.push(invalid("expected a world fluid source"));
+                continue;
+            }
+            let other = match rule.neighbour {
+                FluidNeighbour::Fluid(key) => fluid(key).filter(|id| source_key(id)),
+                FluidNeighbour::Block(_) if rule.below => {
+                    self.refused.push(invalid("below requires a fluid"));
+                    continue;
+                }
+                FluidNeighbour::Block(key) => block(key),
+                _ => None,
+            };
+            let Some(other) = other else {
+                self.refused.push(invalid("unknown neighbour"));
+                continue;
+            };
+            let reserved = match rule.neighbour {
+                FluidNeighbour::Fluid(_) => {
+                    (name == "minecraft:lava" && other == "minecraft:water")
+                        || (!rule.below && name == "minecraft:water" && other == "minecraft:lava")
+                }
+                FluidNeighbour::Block(_) => {
+                    matches!(name, "minecraft:water" | "minecraft:lava")
+                        && other == "minecraft:blue_ice"
+                }
+                _ => false,
+            };
+            if reserved {
+                self.refused.push(invalid("reserved vanilla contact"));
+                continue;
+            }
+            if rule.neighbour == FluidNeighbour::Fluid(source) {
+                self.refused
+                    .push(invalid("cannot react with the same fluid"));
+                continue;
+            }
+            let contact = (source, rule.neighbour, rule.below);
+            let opposite = match rule.neighbour {
+                FluidNeighbour::Fluid(key) if !rule.below => {
+                    (key, FluidNeighbour::Fluid(source), false)
+                }
+                _ => contact,
+            };
+            if let Some(first) = seen.get(&contact).or_else(|| seen.get(&opposite)) {
+                self.refused.push(format!(
+                    "fluid interaction {name} with {other} conflicts between {first} and {owner}"
+                ));
+                continue;
+            }
+            seen.insert(contact, owner);
+            for product in [rule.becomes.source, rule.becomes.flowing] {
+                match product {
+                    FluidProduct::Block(key) if block(key).is_some() => {}
+                    FluidProduct::Fluid(key) if fluid(key).is_some_and(source_key) => {
+                        if rule.below {
+                            if rule.neighbour == FluidNeighbour::Fluid(key) {
+                                self.refused
+                                    .push(invalid("result leaves the destination unchanged"));
+                            }
+                        } else {
+                            edges.entry(source).or_default().push(key);
+                            incoming.entry(source).or_default();
+                            *incoming.entry(key).or_default() += 1;
+                        }
+                    }
+                    _ => self.refused.push(invalid("unknown result")),
+                }
+            }
+        }
+
+        // A new liquid runs onPlace immediately. A cycle of side conversions could
+        // recurse forever between two catalysts. Downward reactions need a new spread.
+        let mut ready: Vec<_> = incoming
+            .iter()
+            .filter_map(|(&k, &n)| (n == 0).then_some(k))
+            .collect();
+        while let Some(key) = ready.pop() {
+            if let Some(next) = edges.remove(&key) {
+                for to in next {
+                    let count = incoming.get_mut(&to).unwrap();
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(to);
+                    }
+                }
+            }
+        }
+        if let Some((owner, key, _)) = self
+            .fluid_interactions
+            .iter()
+            .find(|(_, key, _)| edges.contains_key(key))
+        {
+            self.refused.push(format!(
+                "mod {owner}: fluid interaction cycle involving {}",
+                fluid(*key).unwrap()
+            ));
+        }
+    }
+
     // Only callers that have resolved ownership may insert a declaration.
     fn insert_declared_fluid(&mut self, id: String) -> crate::FluidKey {
         let previous = self
@@ -740,6 +973,10 @@ impl FluidsRegistrar for PartRegistrar {
             self.world_fluids.push((id, fluid));
         }
         key
+    }
+
+    fn fluid_interaction(&mut self, source: crate::FluidKey, rule: crate::FluidInteraction) {
+        self.fluid_interactions.push((self.mod_id, source, rule));
     }
 
     fn attach_fluid_part(&mut self, fluid: &str, kind: &'static str, part: Arc<dyn FluidPart>) {

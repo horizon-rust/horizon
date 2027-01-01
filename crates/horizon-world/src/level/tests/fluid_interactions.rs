@@ -155,3 +155,88 @@ fn a_failed_downward_reaction_over_air_still_lets_the_fluid_spread_aside() {
     let bottom = World::new(&f).level.min_y();
     assert_eq!(run(bottom, "0", false).1, aside("1").1);
 }
+
+/// A contact may make another fluid's source; the preview answers what the simulation does.
+#[test]
+#[ignore = "daily"]
+fn a_side_contact_can_make_a_fluid_source_and_the_preview_agrees() {
+    let f = declaring(&[
+        rule("lava", FluidContact::Side, block("packed_ice"), "water"),
+        rule("lava", FluidContact::Side, block("dirt"), "tuff"),
+    ]);
+    let mut w = World::new(&f);
+    let (lava, ice, water) = (
+        w.id("lava", &[]),
+        w.id("packed_ice", &[]),
+        w.id("water", &[]),
+    );
+    let preview = |reacting, neighbour, direction, support| {
+        w.b()
+            .fluid_interaction_result(reacting, neighbour, direction, support)
+    };
+    assert_eq!(
+        preview(lava, ice, Direction::East, w.id("stone", &[])),
+        Some(water)
+    );
+    // Vanilla's own contacts stay first: lava beside water is obsidian, never the mod rule.
+    assert_eq!(
+        preview(lava, water, Direction::East, w.id("stone", &[])),
+        Some(w.id("obsidian", &[]))
+    );
+    // Water over blue ice is not a contact, beside it is; lava over water makes stone.
+    let blue_ice = w.id("blue_ice", &[]);
+    assert_eq!(
+        preview(water, blue_ice, Direction::Up, w.id("stone", &[])),
+        None
+    );
+    assert_eq!(
+        preview(water, blue_ice, Direction::East, w.id("stone", &[])),
+        Some(w.id("brittle_ice", &[]))
+    );
+    assert_eq!(
+        preview(lava, water, Direction::Down, w.id("stone", &[])),
+        Some(w.id("stone", &[]))
+    );
+
+    // Placed, the new water runs onPlace and schedules its own tick.
+    w.set(BESIDE, ice);
+    w.set(AT, lava);
+    assert_eq!(w.get(AT), water);
+    assert_eq!(w.get(BESIDE), ice);
+    assert_eq!(w.ticks.fluids.count(), 1);
+}
+
+/// Raw storage and loaded cells never ran onPlace: the tick settles the contact first.
+#[test]
+#[ignore = "daily"]
+fn a_contact_already_in_the_world_resolves_on_its_tick() {
+    let f = declaring(&[rule(
+        "lava",
+        FluidContact::Side,
+        block("packed_ice"),
+        "tuff",
+    )]);
+    let mut w = World::new(&f);
+    w.floor(1, 3, "stone");
+    w.put(BESIDE, w.id("packed_ice", &[]));
+    w.put(AT, w.id("lava", &[]));
+    w.b().scheduled_fluid_tick(&mut w.level, &mut w.ticks, AT);
+    assert_eq!(w.name(AT), "tuff[]");
+}
+
+/// A side rule whose fluid result leads back to its own source is left out: the new liquid
+/// would run onPlace and turn one fluid into the other forever.
+#[test]
+#[ignore = "daily"]
+fn side_rules_whose_fluid_results_form_a_cycle_are_left_out() {
+    let f = declaring(&[
+        rule("lava", FluidContact::Side, block("packed_ice"), "water"),
+        rule("water", FluidContact::Side, block("packed_ice"), "lava"),
+    ]);
+    let mut w = World::new(&f);
+    let ice = w.id("packed_ice", &[]);
+    w.set(BESIDE, ice);
+    w.set(AT, w.id("lava", &[]));
+    assert_eq!(w.name(AT), "lava[level=0]");
+    assert_eq!(w.get(BESIDE), ice);
+}

@@ -10,6 +10,192 @@ use std::sync::Arc;
 
 const THICK_ROW: i32 = 8;
 
+struct Reagents(Arc<std::sync::Mutex<Vec<(BlockPos, BlockPos)>>>);
+
+#[mod_api::__subscriptions]
+impl Hooks for Reagents {
+    fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+        use mod_api::{FluidBecomes, FluidInteraction, FluidNeighbour};
+        let brine = r.declare_world_fluid("brine", WorldFluid::default());
+        let acid = r.declare_world_fluid("acid", WorldFluid::default());
+        let water = r.fluid_key("water");
+        let lava = r.fluid_key("lava");
+        let ice = r.block_key("packed_ice");
+        let granite = r.block_key("granite");
+        let calcite = r.block_key("calcite");
+        let clay = r.block_key("clay");
+        r.fluid_interaction(
+            brine,
+            FluidInteraction::new(
+                FluidNeighbour::Fluid(acid),
+                FluidBecomes::by_source(granite, calcite),
+            ),
+        );
+        for other in [acid, water] {
+            r.fluid_interaction(
+                brine,
+                FluidInteraction::new(FluidNeighbour::Fluid(other), FluidBecomes::always(clay))
+                    .below(),
+            );
+        }
+        r.fluid_interaction(
+            brine,
+            FluidInteraction::new(FluidNeighbour::Block(ice), FluidBecomes::always(water)),
+        );
+        r.fluid_interaction(
+            lava,
+            FluidInteraction::new(FluidNeighbour::Block(ice), FluidBecomes::always(granite)),
+        );
+    }
+
+    fn fluid_place_block(
+        &self,
+        _: &dyn LevelHost,
+        event: &mut mod_api::FluidPlaceBlockEvent<'_>,
+    ) -> mod_api::Flow {
+        self.0.lock().unwrap().push((event.pos, event.liquid_pos));
+        if event.pos.x == 6 {
+            mod_api::Flow::Cancel
+        } else {
+            mod_api::Flow::Continue
+        }
+    }
+
+    fn block_spread(
+        &self,
+        _: &dyn LevelHost,
+        event: &mut mod_api::BlockSpreadEvent<'_>,
+    ) -> mod_api::Flow {
+        if event.to.x == 10 {
+            mod_api::Flow::Cancel
+        } else {
+            mod_api::Flow::Continue
+        }
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn registered_fluid_contacts_resolve_on_arrival_and_respect_cancellation() {
+    if run_fresh_cases(
+        "game::world_fluid_tests::registered_fluid_contacts_resolve_on_arrival_and_respect_cancellation",
+        "HORIZON_FLUID_CONTACT_CHILD",
+        &["registered"],
+    ) {
+        return;
+    }
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mods: mod_api::Mods =
+        vec![ModEntry::new("reagents", Box::new(Reagents(heard.clone())))].into();
+    mod_platform::__private::install(mods.clone());
+    crate::game::api_values::install_parts(&mods).unwrap();
+    let base = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let root = super::mods::content_root(&base, &Default::default())
+        .unwrap()
+        .prepared()
+        .to_path_buf();
+    with_game_at(root, |game| {
+        game.options.dedicated = Some(Vec::new());
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                game.world
+                    .chunks
+                    .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
+            }
+        }
+        let registry = game.pack.assets.registry.clone();
+        let id = |name| registry.default_state(name).unwrap();
+        let brine = id("reagents:brine");
+        let acid = id("reagents:acid");
+        let water = id("minecraft:water");
+        let ice = id("minecraft:packed_ice");
+        let stone = id("minecraft:stone");
+        let clay = id("minecraft:clay");
+        let tick = |game: &mut super::Game<'_>, pos| {
+            game.with_level(|b, level, ticks| b.scheduled_fluid_tick(level, ticks, pos));
+        };
+
+        // One tick, including the spread onto the last air cell beside the other
+        // fluid. The arriving *flow*, not the source or its neighbour, solidifies.
+        for x in -4..20 {
+            for z in -4..20 {
+                game.world.set(x, 63, z, stone).unwrap();
+            }
+        }
+        game.world.set(2, 64, 7, brine).unwrap();
+        game.world.set(4, 64, 7, acid).unwrap();
+        tick(game, BlockPos::new(2, 64, 7));
+        assert_eq!(game.world.block(2, 64, 7), brine);
+        assert_eq!(game.world.block(3, 64, 7), id("minecraft:calcite"));
+        assert_eq!(game.world.block(4, 64, 7), acid);
+
+        // A pre-existing contact would be rejected by ordinary replacement. The
+        // source branch runs before normal flow, and cancellation consumes it too.
+        for (x, expected) in [(2, id("minecraft:granite")), (6, brine)] {
+            game.world.set(x, 64, 11, brine).unwrap();
+            game.world.set(x + 1, 64, 11, acid).unwrap();
+            let at = BlockPos::new(x, 64, 11);
+            tick(game, at);
+            assert_eq!(game.world.block(x, 64, 11), expected);
+            assert_eq!(game.world.block(x + 1, 64, 11), acid);
+            assert_eq!(game.world.block(x, 64, 12), id("minecraft:air"));
+            assert!(heard.lock().unwrap().contains(&(at, at)));
+        }
+
+        // Acid is non-replaceable. Water *is* replaceable from above, so cancellation
+        // here also detects falling through to an ordinary destructive spread.
+        for (x, old, expected) in [(2, acid, clay), (6, water, water), (10, acid, acid)] {
+            let from = BlockPos::new(x, 66, 2);
+            let dest = BlockPos::new(x, 65, 2);
+            game.world.set(x, 65, 2, old).unwrap();
+            game.world.set(x, 66, 2, brine).unwrap();
+            tick(game, from);
+            assert_eq!(game.world.block(x, 66, 2), brine);
+            assert_eq!(game.world.block(x, 65, 2), expected);
+            assert_eq!(heard.lock().unwrap().contains(&(dest, from)), x != 10);
+        }
+
+        // A block is a predicate only. Its result can itself be a world fluid.
+        game.world.set(9, 64, 7, brine).unwrap();
+        game.world.set(10, 64, 7, ice).unwrap();
+        tick(game, BlockPos::new(9, 64, 7));
+        assert_eq!(game.world.block(9, 64, 7), water);
+        assert_eq!(game.world.block(10, 64, 7), ice);
+        game.world.set(13, 64, 7, ice).unwrap();
+        game.world.set(13, 65, 7, brine).unwrap();
+        tick(game, BlockPos::new(13, 65, 7));
+        assert_eq!(game.world.block(13, 64, 7), ice);
+        assert_eq!(game.world.block(13, 65, 7), brine);
+
+        // Even when the custom match is north, vanilla wins on a later face.
+        game.world.set(11, 64, 12, ice).unwrap();
+        game.world.set(12, 64, 13, water).unwrap();
+        game.level_set([11, 64, 13], id("minecraft:lava")).unwrap();
+        assert_eq!(game.world.block(11, 64, 13), id("minecraft:obsidian"));
+
+        let host: &dyn mod_api::ServerHost = game;
+        let state = |name| host.block_state_id(name).unwrap();
+        assert_eq!(
+            host.fluid_interaction_result(
+                state("reagents:brine"),
+                state("reagents:acid"),
+                mod_api::Direction::Down,
+                state("reagents:acid")
+            ),
+            Some(state("minecraft:clay"))
+        );
+        assert_eq!(
+            host.fluid_interaction_result(
+                state("reagents:brine"),
+                state("minecraft:packed_ice"),
+                mod_api::Direction::Down,
+                state("minecraft:packed_ice")
+            ),
+            None
+        );
+    });
+}
+
 /// Loses twice as much in one row of the world, whatever the fluid declares.
 struct Thick;
 #[mod_api::horizon_part]

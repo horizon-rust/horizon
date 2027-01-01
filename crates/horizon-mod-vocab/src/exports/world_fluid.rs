@@ -1,1 +1,3 @@
-pub use world::world_fluid::WorldFluid;
+pub use world::world_fluid::{
+    FluidBecomes, FluidInteraction, FluidNeighbour, FluidProduct, WorldFluid,
+};

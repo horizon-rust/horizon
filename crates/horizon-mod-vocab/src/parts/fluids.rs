@@ -4,6 +4,12 @@ pub fn declared_world_fluids() -> Lookup<[(String, crate::WorldFluid)]> {
     installed_field(&[], |installed| &installed.world_fluids)
 }
 
+/// Registration-order declarations and their owners. Keys belong to this installation.
+pub fn declared_fluid_interactions()
+-> Lookup<[(&'static str, crate::FluidKey, crate::FluidInteraction)]> {
+    installed_field(&[], |installed| &installed.fluid_interactions)
+}
+
 impl HookParts {
     pub(crate) fn fluid<'k>(
         &self,
@@ -37,6 +43,12 @@ pub trait FluidsRegistrar {
     /// `RegisterEvent` for a `FluidType`), with its block and, as `fluid` says, its bucket. Its
     /// `data/<mod id>/horizon/fluid/<path>.json`, if any, says how it looks.
     fn declare_world_fluid(&mut self, path: &str, fluid: crate::WorldFluid) -> crate::FluidKey;
+
+    /// Register a contact rule for the world fluid `source`, including its flowing form.
+    /// Use source keys for all fluids. Vanilla contacts are reserved. Duplicate matches,
+    /// competing side reactions on opposite sides of the same pair and cycles of side fluid
+    /// conversions refuse registration.
+    fn fluid_interaction(&mut self, source: crate::FluidKey, rule: crate::FluidInteraction);
 
     /// Attach `part`, of kind `kind`, to the world fluid `fluid`.
     fn attach_fluid_part(&mut self, fluid: &str, kind: &'static str, part: Arc<dyn FluidPart>);

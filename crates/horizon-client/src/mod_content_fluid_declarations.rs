@@ -27,8 +27,62 @@ pub fn native_world_bucket(
     Ok(Some(bucket))
 }
 
-/// Hands the mods' fluid reactions, already checked, to the simulation.
-pub(super) fn set_fluid_interactions(mods: &[ContentMod]) {
+/// The code mods' declared fluid reactions as the simulation takes them, keyed by canonical
+/// ids. Rules of the owners `enabled` refuses are left out.
+pub fn code_fluid_interactions(
+    enabled: impl Fn(&str) -> bool,
+) -> Vec<horizon_world::fluid_interactions::FluidInteraction> {
+    use horizon_world::fluid_interactions::{FluidContact, FluidInteraction, FluidNeighbour};
+    use mod_api::__private::{block_key_id, declared_fluid_interactions, fluid_id};
+    use mod_api::{FluidNeighbour as Neighbour, FluidProduct};
+
+    let mut rules = Vec::new();
+    for &(owner, source, rule) in declared_fluid_interactions().iter() {
+        if !enabled(owner) {
+            continue;
+        }
+        let product = |value| match value {
+            FluidProduct::Fluid(key) => fluid_id(key),
+            FluidProduct::Block(key) => block_key_id(key),
+            _ => None,
+        };
+        let neighbour = match rule.neighbour {
+            Neighbour::Fluid(key) => fluid_id(key).map(|id| FluidNeighbour::Fluid(id.to_owned())),
+            Neighbour::Block(key) => {
+                block_key_id(key).map(|id| FluidNeighbour::Block(id.to_owned()))
+            }
+            _ => None,
+        };
+        let (Some(source), Some(with), Some(result), Some(flowing)) = (
+            fluid_id(source),
+            neighbour,
+            product(rule.becomes.source),
+            product(rule.becomes.flowing),
+        ) else {
+            log::warn!("Horizon: mod {owner}: a fluid interaction key did not resolve");
+            continue;
+        };
+        rules.push(FluidInteraction {
+            source: source.to_owned(),
+            contact: if rule.below {
+                FluidContact::Down
+            } else {
+                FluidContact::Side
+            },
+            with,
+            result: result.to_owned(),
+            flowing_result: Some(flowing.to_owned()),
+        });
+    }
+    rules
+}
+
+/// Hands the mods' fluid reactions, already checked, to the simulation: the content mods'
+/// files and the code mods' registrations `code` holds.
+pub(super) fn set_fluid_interactions(
+    mods: &[ContentMod],
+    code: Vec<horizon_world::fluid_interactions::FluidInteraction>,
+) {
     use horizon_mod_package::content::FluidContact as Contact;
     use horizon_world::fluid_interactions::{
         FluidContact, FluidInteraction, FluidNeighbour, set_fluid_interactions,
@@ -49,6 +103,7 @@ pub(super) fn set_fluid_interactions(mods: &[ContentMod]) {
                     flowing_result: rule.flowing_result.clone(),
                 })
             })
+            .chain(code)
             .collect(),
     );
 }

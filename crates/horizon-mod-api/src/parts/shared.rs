@@ -64,6 +64,7 @@ pub struct PartRegistrar {
     pub(crate) block_entity_transforms: HashMap<String, Arc<dyn crate::BlockEntityTransform>>,
     pub(crate) entity_attributes: Vec<EntityAttributeDeclaration>,
     pub(crate) world_fluids: Vec<(String, crate::WorldFluid)>,
+    pub(crate) fluid_interactions: Vec<(&'static str, crate::FluidKey, crate::FluidInteraction)>,
     pub(crate) entity_attribute_modifications: Vec<EntityAttributeModification>,
     pub(crate) attributes: Vec<AttributeDeclaration>,
     pub(crate) attribute_widenings: Vec<AttributeBoundsWidening>,
@@ -124,6 +125,7 @@ impl PartRegistrar {
             block_entity_transforms: HashMap::new(),
             entity_attributes: Vec::new(),
             world_fluids: Vec::new(),
+            fluid_interactions: Vec::new(),
             entity_attribute_modifications: Vec::new(),
             attributes: Vec::new(),
             attribute_widenings: Vec::new(),
@@ -297,6 +299,7 @@ pub(crate) fn install_registrar(
     let mod_hooks = registrar.resolve_mod_hooks();
     registrar.validate_recipe_types();
     validate_services(&mut registrar);
+    registrar.validate_fluid_interactions();
     if !registrar.refused.is_empty() {
         return Err(registrar.refused);
     }
@@ -325,6 +328,7 @@ pub(crate) fn install_registrar(
         block_entity_transforms: registrar.block_entity_transforms,
         entity_attributes: registrar.entity_attributes,
         world_fluids: registrar.world_fluids,
+        fluid_interactions: registrar.fluid_interactions,
         attributes: registrar.attributes,
         attribute_widenings: registrar.attribute_widenings,
         general_entity_types: registrar.general_entity_types,
