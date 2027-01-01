@@ -4572,6 +4572,15 @@ fn client_chunk_storage_parity_fixture() {
 
         // Repeat via the live batch with a floor and a mesh waiting for upload.
         let pos = [320, 64, 0];
+        let mut lit = chunk_pkt(20, 0);
+        let C::LevelChunkWithLight(packet) = &mut lit else {
+            unreachable!()
+        };
+        // Y=64 is section 8, after the light layer below the world.
+        packet.light.block_mask = vec![0, 0b10];
+        packet.light.block = vec![vec![0xff; 2048]];
+        game.handle_packet(lit).unwrap();
+        assert_eq!(game.world.light(320, 64, 0) & 15, 15);
         game.server_block(pos, 1);
         game.pending_uploads.push_batch_for_chunks(
             vec![((20, 4, 0), Default::default())],
@@ -4592,6 +4601,7 @@ fn client_chunk_storage_parity_fixture() {
             ));
         }
         game.poll_remote().unwrap();
+        assert_eq!(game.world.light(320, 64, 0) & 15, 0);
         assert_eq!(
             (game.world.block(320, 64, 0).0, game.pending_uploads.len()),
             (1, 0)
