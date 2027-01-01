@@ -309,7 +309,12 @@ pub(super) mod tests {
 
     #[test]
     fn retained_remote_column_waits_for_new_light_even_after_a_bulk_edit() {
-        let mut level = Level::new(&[], None);
+        let mut level = Level::new(&[((15, 0, 8), TORCH)], None);
+        // Complete the east neighbour's 3x3 light region.
+        for z in -1..=1 {
+            let job = level.hand_out((2, z));
+            level.land(job);
+        }
         let _old_job = level.hand_out(WAITING);
         let Level { streaming, world } = &mut level;
         streaming.remote = true;
@@ -319,15 +324,25 @@ pub(super) mod tests {
         assert!(!world.dirty_light.contains(&WAITING));
         assert!(!streaming.light_snapshots.contains_key(&WAITING));
 
-        // A bulk update to a neighbour queues all nine columns again.
+        // The server removed the torch while away. The east neighbour
+        // arrives dark first. A bulk edit queues both columns for relighting.
+        assert_ne!(world.light(16, 0, 8) & 15, 0);
+        streaming.insert_remote(world, Chunk::empty(1, 0));
         world.dirty_light.extend([WAITING, BESIDE]);
         let _ = streaming.update(world);
-        assert!(streaming.lighting.contains_key(&BESIDE));
+        assert!(world.dirty_light.contains(&BESIDE));
+        assert_eq!(world.light(16, 0, 8) & 15, 0);
         assert!(!streaming.lighting.contains_key(&WAITING));
         assert!(!world.dirty_light.contains(&WAITING));
         assert!(!streaming.is_lit(0, 0));
         streaming.replace_remote(world, Chunk::empty(0, 0));
         assert!(streaming.is_lit(0, 0));
+        let _ = streaming.update(world);
+        assert!(streaming.lighting.contains_key(&BESIDE));
+        streaming.wait(std::time::Duration::from_secs(10));
+        let _ = streaming.update(world);
+        assert!(!streaming.lighting.contains_key(&BESIDE));
+        assert_eq!(world.light(16, 0, 8) & 15, 0);
     }
 
     /// A clock beside a column changes the light during each of its jobs: the column is lit all
