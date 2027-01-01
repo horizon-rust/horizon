@@ -3018,20 +3018,24 @@ fn a_failure_keeps_the_light_from_every_column_that_needs_it() {
         assert!(never(decorates, true, (15, 0), &as_is), "one to the west");
         assert!(!never(decorates, true, (11, 0), &as_is), "five to the west");
     }
-    assert!(!never(true, false, (3, 0), &|s, _| s
-        .decorated
-        .extend(row(2))));
-    assert!(!never(true, false, (3, 0), &|_, w| {
+    let decorated = |s: &mut Streaming, _: &mut World| s.decorated.extend(row(2));
+    assert!(!never(true, false, (3, 0), &decorated));
+    let saved = |_: &mut Streaming, w: &mut World| {
         for (x, z) in row(1) {
             w.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
         }
-    }));
-    assert!(!never(true, false, (2, 0), &|s, _| {
-        row(1).for_each(|key| drop(s.protos.remove(&key)));
-    }));
-    assert!(!never(true, false, (1, 0), &|s, _| drop(
-        s.lit.insert((0, 0))
-    )));
+    };
+    assert!(!never(true, false, (3, 0), &saved));
+    let still_read = |s: &mut Streaming, _: &mut World| {
+        for key in row(1) {
+            s.protos.remove(&key);
+        }
+    };
+    assert!(!never(true, false, (2, 0), &still_read));
+    let lit = |s: &mut Streaming, _: &mut World| {
+        s.lit.insert((0, 0));
+    };
+    assert!(!never(true, false, (1, 0), &lit));
 }
 
 /// Batches taken from the plan are the full scan's, as jobs finish,
