@@ -1067,18 +1067,17 @@ impl Launcher {
                     }
                     cx.notify();
                 }));
+        let label: SharedString = match &face {
+            Some(_) => {
+                horizon_launcher::i18n::trf("Switch player: {name}", &[("name", &player)]).into()
+            }
+            None => horizon_launcher::i18n::tr("Account menu").into(),
+        };
         let chip = crate::a11y::control(
             "account",
             chip,
             gpui::Role::Button,
-            match &face {
-                Some(_) => horizon_launcher::i18n::trf(
-                    "Switch player: {name}",
-                    &[("name", &player)],
-                )
-                .into(),
-                None => horizon_launcher::i18n::tr("Account menu").into(),
-            },
+            label,
         );
         let account = div()
             .relative()

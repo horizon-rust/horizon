@@ -656,7 +656,7 @@ impl Launcher {
             SharedString::from(format!("mod-route-{}", row.file)),
             button,
             gpui::Role::Button,
-            facts.headline.clone(),
+            word,
         );
         let menu = open.then(|| {
             gpui::deferred(

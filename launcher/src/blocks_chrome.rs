@@ -80,15 +80,16 @@ impl Launcher {
                 }
                 cx.notify();
             }));
+        let label: SharedString = if self.accounts.selected().is_some() {
+            horizon_launcher::i18n::trf("Switch player: {name}", &[("name", &player)]).into()
+        } else {
+            horizon_launcher::i18n::tr("Account menu").into()
+        };
         let account = crate::a11y::control(
             "account",
             account,
             gpui::Role::Button,
-            if self.accounts.selected().is_some() {
-                horizon_launcher::i18n::trf("Switch player: {name}", &[("name", &player)]).into()
-            } else {
-                horizon_launcher::i18n::tr("Account menu").into()
-            },
+            label,
         );
         let account = div()
             .relative()
