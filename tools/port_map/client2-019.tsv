@@ -31,16 +31,16 @@ TelemetryEventWidget.ContentBuilder.build	skip:service		telemetry event list bui
 TelemetryInfoScreen.getNarrationMessage	skip:ui		narration text only
 TelemetryInfoScreen.init	skip:service		telemetry info screen: privacy, feedback, opt-in, view data
 TelemetryInfoScreen.repositionElements	skip:ui		layout only
-AbstractGameRulesScreen.createAndConfigureSearchBox	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::build	search box made with the screen; the search text filters through rows()
-AbstractGameRulesScreen.init	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::build	title, search box and rule list; Done and Cancel are handled by RulesScreen::click
+AbstractGameRulesScreen.createAndConfigureSearchBox	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::build	search box made with the screen; the search text filters through rows()
+AbstractGameRulesScreen.init	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::build	title, search box and rule list; Done and Cancel are handled by RulesScreen::click
 AbstractGameRulesScreen.repositionElements	skip:ui		layout only
-AbstractGameRulesScreen.filterGameRules	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::rows	gap: minor: the scroll reset to the top is in RulesScreen::edited, not here
-AbstractGameRulesScreen.BooleanRuleEntry.extractContent	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::draw_contents	draws the on/off button of a boolean rule
-AbstractGameRulesScreen.CategoryRuleEntry.extractContent	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::draw_contents	draws the category header row
-AbstractGameRulesScreen.GameRuleEntry.extractLabel	port	crates/horizon-client/src/game_rules_screen.rs::lines	wraps the rule label to 170 px (one or two lines); drawn by RulesScreen::draw_contents
-AbstractGameRulesScreen.IntegerRuleEntry.extractContent	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::draw_contents	draws the 44 px number box; invalid text turns red in RulesScreen::edited
-AbstractGameRulesScreen.RuleList.matchesFilter	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::rows	matches id, name, category and description, as rows() does
-AbstractGameRulesScreen.RuleList.extractWidgetRenderState	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::draw_contents	rule rows and the hovered tooltip's id, description and default; the returned tooltip is painted by the screen caller after Foreground
+AbstractGameRulesScreen.filterGameRules	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::rows	gap: minor: the scroll reset to the top is in RulesScreen::edited, not here
+AbstractGameRulesScreen.BooleanRuleEntry.extractContent	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::draw_contents	draws the on/off button of a boolean rule
+AbstractGameRulesScreen.CategoryRuleEntry.extractContent	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::draw_contents	draws the category header row
+AbstractGameRulesScreen.GameRuleEntry.extractLabel	port	crates/horizon-client-ui/src/game_rules_screen.rs::lines	wraps the rule label to 170 px (one or two lines); drawn by RulesScreen::draw_contents
+AbstractGameRulesScreen.IntegerRuleEntry.extractContent	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::draw_contents	draws the 44 px number box; invalid text turns red in RulesScreen::edited
+AbstractGameRulesScreen.RuleList.matchesFilter	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::rows	matches id, name, category and description, as rows() does
+AbstractGameRulesScreen.RuleList.extractWidgetRenderState	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::draw_contents	rule rows and the hovered tooltip's id, description and default; the returned tooltip is painted by the screen caller after Foreground
 ConfirmExperimentalFeaturesScreen.getNarrationMessage	skip:ui		narration text only
 ConfirmExperimentalFeaturesScreen.init	port	crates/horizon-client/src/title/confirm_experiments.rs::ConfirmExperimentsScreen::new	the picked selection's feature packs, each with the flags it asks for
 ConfirmExperimentalFeaturesScreen.repositionElements	skip:ui		layout only
@@ -112,7 +112,7 @@ WorldCreationContext.withSettings	skip:java		immutable copy-with helper; Horizon
 WorldCreationContext.withOptions	skip:java		immutable copy-with helper; Horizon's WorldOptions is changed in place
 WorldCreationContext.withDimensions	skip:java		immutable copy-with helper; Horizon has no dimension settings to copy
 WorldCreationContext.validate	skip:data		validates datapack dimension generators; Horizon has no datapack dimensions
-WorldCreationGameRulesScreen.initContent	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::for_creation	creation rule list
+WorldCreationGameRulesScreen.initContent	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::for_creation	creation rule list
 WorldCreationUiState.<init>	port	crates/horizon-client/src/title/navigation.rs::Title::new_world	gap: minor: builds the defaults only; Re-Create and preset starts are in click_action and WorldOptions::of_world
 WorldCreationUiState.onChanged	skip:ui		listener refresh; Horizon's buttons read WorldOptions every frame, bonus chest via WorldOptions::bonus_chest
 WorldCreationUiState.setName	port	crates/horizon-client/src/title/input.rs::Title::edit_field	name text kept in Mode::Create.name; gap: minor: target folder is not recomputed per keystroke (create_tooltip and create_action compute it)

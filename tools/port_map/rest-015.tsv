@@ -117,24 +117,24 @@ SayCommand.register	port	crates/horizon-command/src/vanilla.rs::registered	say l
 ScheduleCommand.remove	port	crates/horizon-client/src/game/administration/functions/execution.rs::Game::cmd_schedule	schedule.clear branch: removes by id, failure when none
 ScoreboardCommand.createRenderTypeModify	port	crates/horizon-command/src/tree_scoreboard.rs::scoreboard	rendertype literal per render type
 ScoreboardCommand.suggestTriggers	port	crates/horizon-command/src/lib.rs::Suggests::suggest	lists trigger objectives that are unlocked for the targets
-ScoreboardCommand.getScore	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players get branch
-ScoreboardCommand.performOperation	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players operation branch applying apply_operation per target and source
-ScoreboardCommand.enableTrigger	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players enable branch
-ScoreboardCommand.resetScores	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players reset without objective
-ScoreboardCommand.resetScore	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players reset with objective
-ScoreboardCommand.setScore	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players set branch
-ScoreboardCommand.setScoreDisplay	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players display name branch
-ScoreboardCommand.setScoreNumberFormat	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players display numberformat branch
-ScoreboardCommand.addScore	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players add branch
-ScoreboardCommand.removeScore	port	crates/horizon-client/src/scoreboard_cmd.rs::players	players remove branch
-ScoreboardCommand.clearDisplaySlot	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives setdisplay branch without objective
-ScoreboardCommand.setDisplaySlot	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives setdisplay branch with objective
-ScoreboardCommand.setDisplayName	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives modify displayname branch
-ScoreboardCommand.setDisplayAutoUpdate	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives modify displayautoupdate branch
-ScoreboardCommand.setObjectiveFormat	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives modify numberformat branch
-ScoreboardCommand.setRenderType	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives modify rendertype branch
-ScoreboardCommand.removeObjective	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives remove branch
-ScoreboardCommand.addObjective	port	crates/horizon-client/src/scoreboard_cmd.rs::scoreboard	objectives add branch
+ScoreboardCommand.getScore	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players get branch
+ScoreboardCommand.performOperation	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players operation branch applying apply_operation per target and source
+ScoreboardCommand.enableTrigger	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players enable branch
+ScoreboardCommand.resetScores	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players reset without objective
+ScoreboardCommand.resetScore	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players reset with objective
+ScoreboardCommand.setScore	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players set branch
+ScoreboardCommand.setScoreDisplay	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players display name branch
+ScoreboardCommand.setScoreNumberFormat	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players display numberformat branch
+ScoreboardCommand.addScore	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players add branch
+ScoreboardCommand.removeScore	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::players	players remove branch
+ScoreboardCommand.clearDisplaySlot	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives setdisplay branch without objective
+ScoreboardCommand.setDisplaySlot	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives setdisplay branch with objective
+ScoreboardCommand.setDisplayName	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives modify displayname branch
+ScoreboardCommand.setDisplayAutoUpdate	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives modify displayautoupdate branch
+ScoreboardCommand.setObjectiveFormat	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives modify numberformat branch
+ScoreboardCommand.setRenderType	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives modify rendertype branch
+ScoreboardCommand.removeObjective	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives remove branch
+ScoreboardCommand.addObjective	port	crates/horizon-client-rules/src/scoreboard_cmd.rs::scoreboard	objectives add branch
 SeedCommand.register	port	crates/horizon-command/src/vanilla.rs::registered	seed literal; the seed text is the seed arm of execute_command
 ServerPackCommand.register	port	crates/horizon-command/src/vanilla.rs::registered_with_features	serverpack literal (dev builds, LEVEL_GAMEMASTERS) with push <url> [<uuid> [<hash>]] and pop <uuid>
 ServerPackCommand.sendToAllConnections	port	crates/horizon-client/src/game/administration/commands/world_cmds.rs::Game::cmd_serverpack	gap: minor: the packet goes to every player in play over the hub, the acting player's copy queued with their other packets; connections still in the configuration state, the host's own local player and the no-host single-player case get nothing, where vanilla iterates every accepted Connection

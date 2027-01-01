@@ -1,0 +1,18 @@
+[package]
+name = "horizon-client-rules"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Game rules for block interactions, entity behavior, raids and commands"
+
+[dependencies]
+horizon-client-core = { path = "../horizon-client-core" }
+horizon-command = { path = "../horizon-command" }
+horizon-core = { path = "../horizon-core" }
+horizon-items = { path = "../horizon-items" }
+horizon-world = { path = "../horizon-world" }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+
+[lints]
+workspace = true

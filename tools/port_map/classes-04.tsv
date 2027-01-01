@@ -130,7 +130,7 @@ WeightedPressurePlateBlock.getSignalStrength	port	crates/horizon-world/src/level
 WetSpongeBlock.animateTick	port	crates/horizon-client/src/animate_tick.rs::block_animate_tick	wet sponge drip
 WetSpongeBlock.onPlace	port	crates/horizon-world/src/level/hooks.rs::Sim::on_place	wet sponge drying arm
 WitherRoseBlock.animateTick	port	crates/horizon-client/src/animate_tick.rs::block_animate_tick	three smoke puffs about the centre of the pick shape, moved by the flower's per-column model offset
-BannerPatternLayers.removeLast	inline	crates/horizon-client/src/cauldron.rs::interact	banner wash pops the last pattern in its arm
+BannerPatternLayers.removeLast	inline	crates/horizon-client-rules/src/cauldron.rs::interact	banner wash pops the last pattern in its arm
 BannerPatternLayers.Builder	skip:java		builder for banner pattern layers
 BannerPatterns	skip:data		registry bootstrap
 BarrelBlockEntity.loadAdditional	port	crates/horizon-client-core/src/block_entity_nbt.rs::canonical	gap: minor: canonical NBT form only, no load step of its own
@@ -183,9 +183,9 @@ StateDefinition	skip:java		codecs and state builders; states come from the gener
 StateDefinition.Builder	skip:java		state builder
 StateDefinition.StateCollection	skip:data		neighbour tables of the state graph are generated data
 BlockInWorld	skip:java		accessor over the level's state and block entity
-BlockPattern.matches	port	crates/horizon-client/src/block_pattern.rs::BlockPattern::matches	the wither's, the golems' and the dispenser's patterns all go through it
-BlockPattern.find	port	crates/horizon-client/src/block_pattern.rs::BlockPattern::find	every corner of the search cube (x fastest, then y, then z), then every forwards/up pair in Direction order
-BlockPattern.translateAndRotate	port	crates/horizon-client/src/block_pattern.rs::translate_and_rotate	x along forwards x up, y against up, z along forwards
+BlockPattern.matches	port	crates/horizon-client-rules/src/block_pattern.rs::BlockPattern::matches	the wither's, the golems' and the dispenser's patterns all go through it
+BlockPattern.find	port	crates/horizon-client-rules/src/block_pattern.rs::BlockPattern::find	every corner of the search cube (x fastest, then y, then z), then every forwards/up pair in Direction order
+BlockPattern.translateAndRotate	port	crates/horizon-client-rules/src/block_pattern.rs::translate_and_rotate	x along forwards x up, y against up, z along forwards
 BlockPattern.BlockPatternMatch	skip:java		match result accessor
 BlockPatternBuilder	skip:java		builder for block patterns
 BlockStatePredicate	skip:java		predicate builder

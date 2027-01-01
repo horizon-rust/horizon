@@ -1,12 +1,12 @@
-ConfirmLinkScreen.confirmMessage	port	crates/horizon-client/src/confirm_screen.rs::confirm_link_layout	the trusted text is chat.link.confirmTrusted and the untrusted chat.link.confirm, with the url as the message
-ConfirmLinkScreen.addAdditionalText	port	crates/horizon-client/src/confirm_screen.rs::confirm_link_layout	the red chat.link.warning is drawn only for an untrusted link
+ConfirmLinkScreen.confirmMessage	port	crates/horizon-client-ui/src/confirm_screen.rs::confirm_link_layout	the trusted text is chat.link.confirmTrusted and the untrusted chat.link.confirm, with the url as the message
+ConfirmLinkScreen.addAdditionalText	port	crates/horizon-client-ui/src/confirm_screen.rs::confirm_link_layout	the red chat.link.warning is drawn only for an untrusted link
 ConfirmLinkScreen.addButtons	port	crates/horizon-client/src/game/network/server_links.rs::Game::confirm_link_click	Yes opens the browser, Copy Link copies, No goes back; 100 wide
 ConfirmLinkScreen.confirmLinkNow	port	crates/horizon-client/src/game/network/server_links.rs::Game::click_link	opens the prompt when Prompt on Links is on; gap: minor: the trusted flag is not passed
 ConfirmLinkScreen.confirmLink	inline	crates/horizon-client/src/game/network/server_links.rs::Game::click_link	the button's action, folded into click_link
 ConfirmScreen.getNarrationMessage	port	crates/horizon-client/src/game/interface/screen_info.rs::confirm	the title and the message joined for the narrator (PackConfirmScreen, ConfirmLinkScreen, DialogScreen.WarningScreen); the confirm screens the menus build narrate themselves in title.rs::Title::narration and multiplayer.rs::Screen::narration
-ConfirmScreen.addMessage	port	crates/horizon-client/src/confirm_screen.rs::Confirm::new	message wrapped to width - 50, 15 rows at most, centred
-ConfirmScreen.addButtons	port	crates/horizon-client/src/confirm_screen.rs::Confirm::answer_at	Yes and No buttons; the answer comes from the click position
-ConfirmScreen.tick	inline	crates/horizon-client/src/confirm_screen.rs::Confirm::draw_active	the 20-tick delay is a 1000 ms timer kept by the caller; buttons are greyed while it runs
+ConfirmScreen.addMessage	port	crates/horizon-client-ui/src/confirm_screen.rs::Confirm::new	message wrapped to width - 50, 15 rows at most, centred
+ConfirmScreen.addButtons	port	crates/horizon-client-ui/src/confirm_screen.rs::Confirm::answer_at	Yes and No buttons; the answer comes from the click position
+ConfirmScreen.tick	inline	crates/horizon-client-ui/src/confirm_screen.rs::Confirm::draw_active	the 20-tick delay is a 1000 ms timer kept by the caller; buttons are greyed while it runs
 ConnectScreen.connect	port	crates/horizon-client/src/net.rs::Session::connect	background connect on its own thread (Session::start)
 ConnectScreen.tick	port	crates/horizon-client/src/game/network/remote/tick.rs::Game::tick_remote_body	ticks the pending session while it opens; game.rs tick sends remote sessions here
 ConnectScreen.init	port	crates/horizon-client-render/src/level_loading.rs::draw_connecting	the status centred at (width / 2, height / 2 - 50) and Cancel at `connect_cancel`'s corner while the connection can still be cancelled; unsure whether Escape aborts the join
@@ -132,12 +132,12 @@ Screen.extractMenuBackground	port	crates/horizon-client-render/src/ui.rs::menu_b
 Screen.extractMenuBackgroundTexture	port	crates/horizon-client-render/src/ui.rs::menu_background	gap: minor: only the standard background texture
 Screen.isValidCharacterForName	port	crates/horizon-client/src/game/interface/block_editor.rs::valid_character_for_name	structure and command block editors' name field: one `:` before any `/`, `/` only after it
 Screen.scheduleNarration	port	crates/horizon-narrator/src/screen.rs::ScreenNarration::schedule	the delay, the suppression and the trigger of one narration; schedule_now, after_mouse_move, after_mouse_action, after_keyboard_action and after_status_change are the vanilla entry points
-Screen.shouldRunNarration	port	crates/horizon-client/src/screen_narrator.rs::ScreenNarrator::frame_with	GameNarrator.isActive decides it: while the narrator cannot speak the screens still record and the narration is marked said, so turning it on says only what changed
+Screen.shouldRunNarration	port	crates/horizon-client-ui/src/screen_narrator.rs::ScreenNarrator::frame_with	GameNarrator.isActive decides it: while the narrator cannot speak the screens still record and the narration is marked said, so turning it on says only what changed
 Screen.handleDelayedNarration	port	crates/horizon-narrator/src/screen.rs::ScreenNarration::due	the trigger of a narration due now, once the delay and the suppression have passed; the frame says it
 Screen.runNarration	port	crates/horizon-narrator/src/screen.rs::ScreenNarration::run	rebuilds the narration and returns what to say now, empty for nothing
-Screen.updateNarratedWidget	port	crates/horizon-client/src/screen_narrator.rs::update_narrated_widget	the active narratables in tab order, the one findNarratableWidget picks, with its position or how to navigate
+Screen.updateNarratedWidget	port	crates/horizon-client-ui/src/screen_narrator.rs::update_narrated_widget	the active narratables in tab order, the one findNarratableWidget picks, with its position or how to navigate
 Screen.findNarratableWidget	port	crates/horizon-narrator/src/screen.rs::find_narratable	the first focused narratable that is not the last said, else the highest priority one, else the last said focused one
-Screen.updateNarratorStatus	port	crates/horizon-client/src/screen_narrator.rs::ScreenNarrator::status_changed	once the narrator is turned on the open screen is narrated two seconds later (after_status_change)
+Screen.updateNarratorStatus	port	crates/horizon-client-ui/src/screen_narrator.rs::ScreenNarrator::status_changed	once the narrator is turned on the open screen is narrated two seconds later (after_status_change)
 TitleScreen.tick	skip:service		Realms notifications and the friend request count (social)
 TitleScreen.init	port	crates/horizon-client/src/title/preset_buttons.rs::Title::buttons	main menu buttons (Mode::Main arm); the splash text is chosen at load (choose_splash)
 TitleScreen.getHorizontalPosition	skip:ui		layout of the icon row only

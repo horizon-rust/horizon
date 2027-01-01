@@ -10,13 +10,11 @@ pub mod advancements;
 pub mod ambience;
 pub mod animate_tick;
 pub mod arrows;
-pub mod bed_geometry;
 pub mod block_contact;
 pub mod block_sounds;
 pub mod item_damage;
 pub mod packet_source;
 pub mod parallel;
-pub mod powder_snow;
 pub mod stack_memo;
 #[cfg(test)]
 mod test_log;
@@ -61,12 +59,18 @@ pub use horizon_client_render::{
     test_block, test_instance_block, testgen, title_edition, trims, ui, vault, weather, widgets,
     world, worldborder, zip,
 };
+pub use horizon_client_rules::{
+    bed_geometry, block_pattern, cauldron, cushion, data_cmd, gossip, legacy_combat, nether_portal,
+    pick_item, powder_snow, raid, scoreboard_cmd,
+};
 pub use horizon_client_services::{
     api_text, chunk_ref_net, chunk_store, desktop, menu_extra_net, viewed_levels_net,
 };
 pub use horizon_client_ui::{
-    controller_ui, graphics_ui, mods_screen, multiline_edit, options_ui, pack_options_ui,
-    radial_editor, radial_overlay, settings_shell, shader_ui, split_profiles, split_ui, touch,
+    boss_overlay, confirm_screen, controller_ui, dialog, dialog_screen, game_mode_switcher,
+    game_rules_screen, graphics_ui, gui_layers, locator_bar, mods_screen, multiline_edit,
+    options_ui, pack_options_ui, radial_editor, radial_overlay, screen_narrator, settings_shell,
+    shader_ui, spectator_menu, split_profiles, split_ui, touch, win_screen,
 };
 
 /// The old `horizon_client::settings` path. `Opt` now lives in the UI crate.
@@ -81,28 +85,20 @@ pub mod banner;
 pub mod beehive;
 pub mod benchmark;
 pub mod block_entity_item;
-pub mod block_pattern;
 pub mod block_transform;
-pub mod boss_overlay;
 pub mod breathing;
 pub mod build_mismatch;
-pub mod cauldron;
 pub mod chunk_io;
 pub mod clock;
 pub mod command_storage;
-pub mod confirm_screen;
 pub mod container_screen;
 pub mod content_identity;
 pub mod control;
 pub mod crafting;
 pub mod creative;
-pub mod cushion;
-pub mod data_cmd;
 pub mod data_maps_net;
 pub mod datapack_net;
 pub mod debugworld;
-pub mod dialog;
-pub mod dialog_screen;
 pub mod dispense_behavior;
 pub mod enchantment_levels;
 pub mod end_crystal;
@@ -119,12 +115,8 @@ pub mod first_person;
 pub mod flatgen;
 pub mod fluid_tooltip;
 pub mod furnace;
-pub mod game_mode_switcher;
-pub mod game_rules_screen;
 pub mod gameplay_knobs;
 pub mod gizmos;
-pub mod gossip;
-pub mod gui_layers;
 pub mod health;
 pub mod hotbar;
 pub mod hunger;
@@ -140,9 +132,7 @@ pub use horizon_core::json_nbt;
 pub mod lan;
 pub mod landing;
 pub mod last_server;
-pub mod legacy_combat;
 pub mod living_attributes;
-pub mod locator_bar;
 pub mod lod_net;
 pub mod map_decoration_types;
 pub mod menu;
@@ -158,13 +148,11 @@ pub mod native_client_hooks;
 pub mod native_stack_hooks;
 pub mod neoforge_mob_maps;
 pub mod net;
-pub mod nether_portal;
 pub mod no_resources;
 pub mod offline_name;
 pub mod old_world;
 pub mod osk;
 pub mod patrol;
-pub mod pick_item;
 pub mod player_sync;
 pub mod portal_sections;
 pub mod pose;
@@ -172,7 +160,6 @@ pub mod postprocess_ready;
 pub mod pregen;
 pub mod projectile_reach;
 pub mod projectiles;
-pub mod raid;
 pub mod random_tick_sections;
 pub mod raw_payloads;
 pub mod realms;
@@ -188,9 +175,7 @@ mod carrier_recover_tests;
 pub mod carrier_store;
 #[cfg(test)]
 mod carrier_store_tests;
-pub mod scoreboard_cmd;
 pub mod screen_layout;
-pub mod screen_narrator;
 pub mod skull_models;
 pub mod social_screen;
 pub mod world_geometry;
@@ -200,7 +185,6 @@ pub mod server_packs;
 pub mod shadows;
 pub mod spawn_chunk_order;
 pub mod spear;
-pub mod spectator_menu;
 pub mod splashes;
 pub mod sprint;
 pub mod stand_up;
@@ -222,7 +206,6 @@ pub mod voxel_occlusion;
 // Keep the old path for native callers while giving the implementation a name
 // that does not collide with the gameplay adapter in `game/interface/entity_culling/mod.rs`.
 pub use voxel_occlusion as entity_culling;
-pub mod win_screen;
 pub mod world_primitives;
 pub mod world_spawn;
 pub use horizon_client_core::Result;

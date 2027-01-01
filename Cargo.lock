@@ -2467,6 +2467,7 @@ dependencies = [
  "horizon-client-input",
  "horizon-client-lib",
  "horizon-client-render",
+ "horizon-client-rules",
  "horizon-client-ui",
  "horizon-command",
  "horizon-core",
@@ -2614,6 +2615,7 @@ dependencies = [
  "horizon-client-input",
  "horizon-client-perf",
  "horizon-client-render",
+ "horizon-client-rules",
  "horizon-client-services",
  "horizon-client-ui",
  "horizon-command",
@@ -2760,6 +2762,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-client-rules"
+version = "0.1.0"
+dependencies = [
+ "horizon-client-core",
+ "horizon-command",
+ "horizon-core",
+ "horizon-items",
+ "horizon-world",
+ "serde_json",
+]
+
+[[package]]
 name = "horizon-client-services"
 version = "0.1.0"
 dependencies = [
@@ -2785,17 +2799,20 @@ dependencies = [
  "horizon-client-core",
  "horizon-client-input",
  "horizon-client-render",
+ "horizon-command",
  "horizon-core",
  "horizon-hooks",
  "horizon-mod-package",
  "horizon-mod-vocab",
  "horizon-narrator",
+ "horizon-protocol",
  "horizon-pvp-hud",
  "horizon-splitscreen",
  "horizon-system",
  "horizon-theme",
  "horizon-threads",
  "horizon-winit-ios",
+ "log",
  "png",
  "serde",
  "serde_json",

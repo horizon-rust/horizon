@@ -57,8 +57,8 @@ ChatOptionsScreen.options	port	crates/horizon-client-ui/src/options_ui/rows.rs::
 FontOptionsScreen.options	port	crates/horizon-client-ui/src/options_ui/rows.rs::OptionsUi::list_rows	Force Unicode Font and Japanese glyph variants
 InWorldGameRulesScreen.initContent	port	crates/horizon-client/src/game/network/lan_screen.rs::Game::world_options_click	GameRules button: a remote world sends REQUEST_GAMERULE_VALUES (action 2); a local world builds RulesScreen from its rules
 InWorldGameRulesScreen.onDone	port	crates/horizon-client/src/game/network/lan_screen.rs::Game::close_game_rules	Done sends only the changed rules, and only with permission 2 on a remote world
-InWorldGameRulesScreen.collectChangedGameRule	port	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::changes	rules whose value differs from the initial one
-InWorldGameRulesScreen.hasGameRuleChanged	inline	crates/horizon-client/src/game_rules_screen.rs::RulesScreen::changes	comparison against the initial value
+InWorldGameRulesScreen.collectChangedGameRule	port	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::changes	rules whose value differs from the initial one
+InWorldGameRulesScreen.hasGameRuleChanged	inline	crates/horizon-client-ui/src/game_rules_screen.rs::RulesScreen::changes	comparison against the initial value
 InWorldGameRulesScreen.onGameRuleValuesUpdated	port	crates/horizon-client/src/game/network/lan_screen.rs::Game::remote_world_options_rules	server values for the rules view (GameRuleValues)
 InWorldGameRulesScreen.initializeGameRuleValue	inline	crates/horizon-client/src/game/network/lan_screen.rs::Game::remote_world_options_rules	each server value parsed into the rules
 InWorldGameRulesScreen.onGamemasterPermissionChanged	port	crates/horizon-client/src/game/network/lan_screen.rs::Game::remote_world_options_permission	gap: minor: closes the rules only for a remote world; vanilla closes on any lost permission

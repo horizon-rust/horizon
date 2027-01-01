@@ -58,13 +58,13 @@ Settings.get	port	crates/horizon-server-files/src/properties.rs::Reader::get	rea
 Settings.getMutable	port	crates/horizon-server-files/src/properties.rs::Reader::get	gap: minor: no mutable handle; ServerProperties::update changes one key instead
 Dialogs.bootstrap	skip:data		registry bootstrap of the built-in dialogs; Horizon builds its dialogs in code
 Action.ValueGetter.of	skip:other		fixed-string overload with no vanilla caller in the sources (only the Supplier overload is used); live values come from Control::substitution
-CommandTemplate.createAction	port	crates/horizon-client/src/dialog.rs::Action::click	the RunCommand arm: substitute over the input values
-CustomAll.createAction	port	crates/horizon-client/src/dialog.rs::Action::click	the Custom arm: additions plus each input's tag
-ParsedTemplate.parse	inline	crates/horizon-client/src/dialog.rs::Action::parse	gap: minor: the dynamic/run_command template is kept without a StringTemplate syntax check
+CommandTemplate.createAction	port	crates/horizon-client-ui/src/dialog.rs::Action::click	the RunCommand arm: substitute over the input values
+CustomAll.createAction	port	crates/horizon-client-ui/src/dialog.rs::Action::click	the Custom arm: additions plus each input's tag
+ParsedTemplate.parse	inline	crates/horizon-client-ui/src/dialog.rs::Action::parse	gap: minor: the dynamic/run_command template is kept without a StringTemplate syntax check
 DialogBodyTypes.bootstrap	skip:data		registers the item and plain_message body codecs; Body::parse dispatches them in dialog.rs
-NumberRangeInput.computeLabel	inline	crates/horizon-client/src/dialog.rs::Control::message	a slider's text is label_format with the label and the scaled value, as the cycle button's is options.generic_value
-NumberRangeInput.RangeInfo.isOutOfRange	inline	crates/horizon-client/src/dialog.rs::Control::scaled	the range test that keeps the snapped value inside the slider
-NumberRangeInput.RangeInfo.initialScaledValue	inline	crates/horizon-client/src/dialog.rs::Control::scaled	the first value (initial or the midpoint) used by the step snap
+NumberRangeInput.computeLabel	inline	crates/horizon-client-ui/src/dialog.rs::Control::message	a slider's text is label_format with the label and the scaled value, as the cycle button's is options.generic_value
+NumberRangeInput.RangeInfo.isOutOfRange	inline	crates/horizon-client-ui/src/dialog.rs::Control::scaled	the range test that keeps the snapped value inside the slider
+NumberRangeInput.RangeInfo.initialScaledValue	inline	crates/horizon-client-ui/src/dialog.rs::Control::scaled	the first value (initial or the midpoint) used by the step snap
 MinecraftServerGui.showFrameFor	skip:server		server window (Swing); Horizon has no server GUI
 MinecraftServerGui.buildInfoPanel	skip:server		server window (Swing); Horizon has no server GUI
 MinecraftServerGui.buildPlayerPanel	skip:server		server window (Swing); Horizon has no server GUI

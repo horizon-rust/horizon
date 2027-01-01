@@ -11,14 +11,17 @@ horizon-assets = { path = "../horizon-assets" }
 horizon-client-core = { path = "../horizon-client-core" }
 horizon-client-input = { path = "../horizon-client-input" }
 horizon-client-render = { path = "../horizon-client-render", default-features = false }
+horizon-command = { path = "../horizon-command" }
 horizon-core = { path = "../horizon-core" }
 horizon-hooks = { path = "../horizon-hooks" }
 horizon-mod-package = { path = "../horizon-mod-package" }
 horizon-narrator = { path = "../horizon-narrator" }
+horizon-protocol = { path = "../horizon-protocol" }
 horizon-pvp-hud = { path = "../horizon-pvp-hud" }
 horizon-splitscreen = { path = "../horizon-splitscreen" }
 horizon-system = { path = "../horizon-system" }
 horizon-threads = { path = "../horizon-threads" }
+log = "0.4"
 mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
 bytemuck = { version = "1.24", features = ["derive"] }
 png = "0.18"
@@ -38,6 +41,7 @@ horizon-winit-ios = { path = "../../ios/rust/winit" }
 test-support = ["horizon-client-render/test-support"]
 
 [dev-dependencies]
+horizon-client-core = { path = "../horizon-client-core", features = ["test-language-publication"] }
 horizon-client-render = { path = "../horizon-client-render", features = ["test-support"] }
 horizon-theme = { path = "../horizon-theme" }
 tempfile = "3"

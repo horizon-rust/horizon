@@ -14,21 +14,21 @@ AbstractLayout.setX	skip:ui		moves a layout's children with it; Horizon computes
 AbstractLayout.setY	skip:ui		moves a layout's children with it; Horizon computes positions each frame (dialog_screen.rs Layout::new)
 AbstractLayout.AbstractChildWrapper.getHeight	skip:ui		padded child height, layout bookkeeping only
 AbstractLayout.AbstractChildWrapper.getWidth	skip:ui		padded child width, layout bookkeeping only
-AbstractLayout.AbstractChildWrapper.setX	inline	crates/horizon-client/src/dialog_screen.rs::Layout::new	gap: minor: only centred alignment (0.5) is modelled; xAlignment and per-child padding are not
-AbstractLayout.AbstractChildWrapper.setY	inline	crates/horizon-client/src/dialog_screen.rs::Layout::new	gap: minor: only centred alignment (0.5) is modelled; yAlignment and per-child padding are not
+AbstractLayout.AbstractChildWrapper.setX	inline	crates/horizon-client-ui/src/dialog_screen.rs::Layout::new	gap: minor: only centred alignment (0.5) is modelled; xAlignment and per-child padding are not
+AbstractLayout.AbstractChildWrapper.setY	inline	crates/horizon-client-ui/src/dialog_screen.rs::Layout::new	gap: minor: only centred alignment (0.5) is modelled; yAlignment and per-child padding are not
 EqualSpacingLayout	skip:ui		equal-gap layout; its only user is WorldOptionsScreen, placing its buttons; layout only, no behaviour
 EqualSpacingLayout.Orientation	skip:ui		horizontal or vertical helpers of EqualSpacingLayout; layout only
-FrameLayout.arrangeElements	inline	crates/horizon-client/src/dialog_screen.rs::Layout::new	gap: minor: frame centring is done for the header title and the footer buttons only; no general minimum size
+FrameLayout.arrangeElements	inline	crates/horizon-client-ui/src/dialog_screen.rs::Layout::new	gap: minor: frame centring is done for the header title and the footer buttons only; no general minimum size
 FrameLayout.addChild	skip:ui		adds a child to the frame's list; no behaviour of its own
 FrameLayout.visitChildren	skip:ui		visits children for layout; no behaviour of its own
-FrameLayout.centerInRectangle	port	crates/horizon-client/src/dialog_screen.rs::centre	gap: minor: one axis at a time through centre; the 2D call is not a separate fn
-FrameLayout.alignInRectangle	inline	crates/horizon-client/src/dialog_screen.rs::Layout::new	gap: minor: only the centre alignment (0.5); PauseScreen's 0.25 vertical alignment is not modelled
-GridLayout.arrangeElements	port	crates/horizon-client/src/dialog_screen.rs::columns	gap: minor: only the dialog button grids (2 px apart, 22 px rows); general row and column spans and spacing are not modelled
+FrameLayout.centerInRectangle	port	crates/horizon-client-ui/src/dialog_screen.rs::centre	gap: minor: one axis at a time through centre; the 2D call is not a separate fn
+FrameLayout.alignInRectangle	inline	crates/horizon-client-ui/src/dialog_screen.rs::Layout::new	gap: minor: only the centre alignment (0.5); PauseScreen's 0.25 vertical alignment is not modelled
+GridLayout.arrangeElements	port	crates/horizon-client-ui/src/dialog_screen.rs::columns	gap: minor: only the dialog button grids (2 px apart, 22 px rows); general row and column spans and spacing are not modelled
 GridLayout.addChild	skip:ui		adds a cell to the grid's list; no behaviour of its own
 GridLayout.visitChildren	skip:ui		visits children for layout; no behaviour of its own
-GridLayout.RowHelper.addChild	inline	crates/horizon-client/src/dialog_screen.rs::columns	gap: minor: rows fill left to right and a full row is cut from the list by columns(); a row that does not fit moves down, as RowHelper does
+GridLayout.RowHelper.addChild	inline	crates/horizon-client-ui/src/dialog_screen.rs::columns	gap: minor: rows fill left to right and a full row is cut from the list by columns(); a row that does not fit moves down, as RowHelper does
 HeaderAndFooterLayout.visitChildren	skip:ui		visits children for layout; no behaviour of its own
-HeaderAndFooterLayout.arrangeElements	port	crates/horizon-client/src/dialog_screen.rs::Layout::new	header 33 high, body at header + 30 clamped above the footer, footer at the bottom; server_links.rs list_top and lan_screen.rs WorldOptions::top do the same for their screens
+HeaderAndFooterLayout.arrangeElements	port	crates/horizon-client-ui/src/dialog_screen.rs::Layout::new	header 33 high, body at header + 30 clamped above the footer, footer at the bottom; server_links.rs list_top and lan_screen.rs WorldOptions::top do the same for their screens
 HeaderAndFooterLayout.addToHeader	skip:ui		adds to the header frame; no behaviour of its own
 HeaderAndFooterLayout.addToFooter	skip:ui		adds to the footer frame; no behaviour of its own
 HeaderAndFooterLayout.addToContents	skip:ui		adds to the contents frame; no behaviour of its own

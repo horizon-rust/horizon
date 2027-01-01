@@ -280,7 +280,7 @@ def main():
     sources = [
         Path(__file__).resolve(),
         PARITY / 'VanillaDialogTextHoverOracle.java',
-        lab.ROOT / 'crates/horizon-client/src/dialog_screen.rs',
+        lab.ROOT / 'crates/horizon-client-ui/src/dialog_screen.rs',
         lab.ROOT / 'crates/horizon-client/examples/probe/dialog_text_hover_probe.rs',
     ]
     tested = base.source_hashes(sources)

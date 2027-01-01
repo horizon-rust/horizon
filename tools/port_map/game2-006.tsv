@@ -102,13 +102,13 @@ ThrownEnderpearl.playSound	port	crates/horizon-client/src/game/mobs/creatures/pr
 ThrownEnderpearl.teleport	port	crates/horizon-client/src/game/mobs/creatures/projectile_hits.rs::Game::projectile_hit	moves the player to the pearl's previous position and clears velocity and fall distance
 ThrownEnderpearl.canTeleport	missing		no seen-credits test: a pearl whose owner came from the End teleports them back to the Overworld regardless
 ThrownEnderpearl.onInsideBlock	port	crates/horizon-client/src/game/world/end.rs::Game::pearl_owner_in_gateway	a pearl that flies into an End gateway sends its owner through and fires enter_block
-Raid.<init>	port	crates/horizon-client/src/raid.rs::Raid::new	centre, difficulty-based group count, cooldown and active flag
+Raid.<init>	port	crates/horizon-client-rules/src/raid.rs::Raid::new	centre, difficulty-based group count, cooldown and active flag
 Raid.getAllRaiders	port	crates/horizon-client/src/game/mobs/raids/mod.rs::Game::raid_members	the raiders of this raid, from the mobs carrying its id
-Raid.getValidSpawnPos	port	crates/horizon-client/src/raid.rs::Raid::find_spawn_pos	eight tries around the centre, as findRandomSpawnPos(level, 8)
-Raid.getHealthOfLivingRaiders	port	crates/horizon-client/src/raid.rs::living_health	sum of the living raiders' health
+Raid.getValidSpawnPos	port	crates/horizon-client-rules/src/raid.rs::Raid::find_spawn_pos	eight tries around the centre, as findRandomSpawnPos(level, 8)
+Raid.getHealthOfLivingRaiders	port	crates/horizon-client-rules/src/raid.rs::living_health	sum of the living raiders' health
 Raid.getBannerComponentPatch	port	crates/horizon-client/src/mobs/raider.rs::ominous_banner	the ominous banner stack: its patterns, hidden tooltip, name and rarity
-Raid.getDefaultNumSpawns	port	crates/horizon-client/src/raid.rs::Raid::wave_count	gap: minor: the base count is in the same fn as the bonus and extra rolls
-Raid.getPotentialBonusSpawns	port	crates/horizon-client/src/raid.rs::Raid::wave_count	extra roll per type and difficulty: vindicators and pillagers, witches after wave 2, ravagers on the bonus wave
+Raid.getDefaultNumSpawns	port	crates/horizon-client-rules/src/raid.rs::Raid::wave_count	gap: minor: the base count is in the same fn as the bonus and extra rolls
+Raid.getPotentialBonusSpawns	port	crates/horizon-client-rules/src/raid.rs::Raid::wave_count	extra roll per type and difficulty: vindicators and pillagers, witches after wave 2, ravagers on the bonus wave
 Raider.hasRaid	port	crates/horizon-client/src/mobs/raider.rs::in_raid	gap: minor: checks only the raid id the raider holds; vanilla also looks for a raid at its position
 Raider.readAdditionalSaveData	port	crates/horizon-client/src/mobs/raider.rs::read_nbt	PatrolLeader, Patrolling, Wave, CanJoinRaid and RaidId, the same fields write_nbt saves
 Raider.pickUpItem	inline	crates/horizon-client/src/game/mobs/raids/mod.rs::Game::sync_raiders	the banner pickup branch makes the raider the wave leader; gap: minor: the item already worn in the head slot is not dropped first
@@ -119,7 +119,7 @@ Raider.RaiderMoveThroughVillageGoal.hasNotVisited	inline	crates/horizon-client/s
 Raider.RaiderMoveThroughVillageGoal.updateVisited	inline	crates/horizon-client/src/mobs/raider.rs::MoveThroughVillage::can_use	the visited list is trimmed first in can_use, as vanilla canUse does
 Raids.getId	skip:other		raids are looked up by their id, so no reverse lookup from a raid to its id is needed
 Raids.canJoinRaid	inline	crates/horizon-client/src/game/mobs/raids/mod.rs::Game::sync_raiders	alive, the join flag and no action for 2400 ticks are checked in the raider sync
-Raids.getOrCreateRaid	port	crates/horizon-client/src/raid.rs::Raids::create_or_extend	the raid at the position is reused, otherwise a new one is made
+Raids.getOrCreateRaid	port	crates/horizon-client-rules/src/raid.rs::Raids::create_or_extend	the raid at the position is reused, otherwise a new one is made
 Raids.getRaidCentersInChunk	skip:debug		the raid centres per chunk feed the debug raid markers only
 PriorityProvider.Selector.codec	skip:java		record codec for a variant selector's condition and priority
 VariantUtils.getDefaultOrAny	port	crates/horizon-client/src/mobs/finalize/variants.rs::variant_index	gap: minor: name to index with unknown names falling back to index 0; no registry holder lookup
