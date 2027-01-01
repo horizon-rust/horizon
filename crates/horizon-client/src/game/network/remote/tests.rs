@@ -8011,6 +8011,7 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
         }))
         .unwrap();
         game.handle_packet(chunk_pkt(0, 0)).unwrap();
+        game.handle_packet(chunk_pkt(1, 0)).unwrap();
         // (0, 0) is where the player is; (40, 0) is left behind. The centre then sits on
         // (20, 0), as it briefly does on an old place during a proxy switch.
         for x in [40, 20] {
@@ -8024,6 +8025,13 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
         for x in [0, 40] {
             assert!(game.world.chunks.contains_key(&(x, 0)));
         }
+
+        // A forgotten slot still holds blocks, but writing it as a new
+        // LevelChunkWithLight would restore its old mesh on playback.
+        game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [1, 0] }))
+            .unwrap();
+        assert!(game.world.chunks.contains_key(&(1, 0)));
+        assert!(!game.streaming.is_lit(1, 0));
 
         let recorder = StudioRecorder::start(mcpr_path.clone(), Metadata::default()).unwrap();
         game.dump_world_snapshot_to_recorder(&recorder);
