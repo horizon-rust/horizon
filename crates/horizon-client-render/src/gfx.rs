@@ -1658,6 +1658,10 @@ pub struct Renderer {
     /// Simplify Chunks Past or Simplify Lighting Past is on in the game whose sections these
     /// are (`set_distant_merging`): some of them merge their faces.
     distant_merging: bool,
+    /// Held while this renderer cannot read merged faces (`follow_packed_layout`).
+    greedy_veto: crate::mesher::packed::GreedyVeto,
+    /// `greedy_decodable` as this renderer last followed it.
+    greedy_followed: bool,
     sorted_indices: arena::Arena,
     /// Buffers of released arena pages, freed a few frames later on a thread of their own.
     graveyard: arena::Graveyard<wgpu::Buffer>,
@@ -2656,6 +2660,8 @@ impl Renderer {
             translucent_batching,
             sections_dropped: false,
             distant_merging: false,
+            greedy_veto: Default::default(),
+            greedy_followed: crate::mesher::packed::greedy_decodable(),
             sorted_indices,
             graveyard: Default::default(),
             translucent_sorter: translucency::Sorter::default(),

@@ -137,8 +137,12 @@ impl Renderer {
         // Rays store corners with 16-bit UVs: no repeats. The first frame with a
         // pack also needs sources missing from sections uploaded before it ran.
         let material = self.executor.is_some_and(|c| c.material);
-        let greedy_changed =
-            packed::set_greedy_decodable(!self.pack_needs_solid_sources() && !material && !rays);
+        self.greedy_veto
+            .set(self.pack_needs_solid_sources() || material || rays);
+        // What the workers, shared with other views, mesh by; changed for this renderer only
+        // since it last looked, so views that differ don't undo each other every frame.
+        let greedy = packed::greedy_decodable();
+        let greedy_changed = std::mem::replace(&mut self.greedy_followed, greedy) != greedy;
         narrow::source_quads(pack);
         let entering_pack = pack && !self.pack_laid_out;
         self.pack_laid_out = pack;

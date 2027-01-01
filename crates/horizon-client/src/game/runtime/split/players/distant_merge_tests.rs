@@ -14,10 +14,14 @@ fn kept_through_a_decode_change(game: &mut Game<'_>, key: (i32, i32, i32)) -> bo
     frame(game);
     upload(game, key);
     assert!(game.renderer.as_ref().unwrap().has_section(key), "resident");
-    packed::set_greedy_decodable(false);
+    let mut other_view = packed::GreedyVeto::default();
+    other_view.set(true);
     frame(game);
-    assert!(packed::greedy_decodable(), "the renderer follows");
-    game.renderer.as_ref().unwrap().has_section(key)
+    let kept = game.renderer.as_ref().unwrap().has_section(key);
+    drop(other_view);
+    frame(game);
+    assert!(packed::greedy_decodable(), "no view vetoes");
+    kept
 }
 
 #[test]

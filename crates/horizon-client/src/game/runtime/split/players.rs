@@ -678,6 +678,10 @@ mod narrator_tests;
 mod distant_merge_tests;
 
 #[cfg(test)]
+#[path = "players/decode_loop_tests.rs"]
+mod decode_loop_tests;
+
+#[cfg(test)]
 #[path = "players/mesher_tests.rs"]
 mod mesher_tests;
 
