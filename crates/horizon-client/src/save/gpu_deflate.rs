@@ -12,6 +12,10 @@ impl BatchDeflater for Deflater {
     fn checked(&mut self, right: u64, wrong: bool) {
         Deflater::checked(self, right, wrong);
     }
+
+    fn closed(&self) -> bool {
+        Deflater::closed(self)
+    }
 }
 
 impl SaveDir {

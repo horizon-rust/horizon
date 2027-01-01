@@ -15,6 +15,8 @@ pub trait BatchDeflater {
     fn deflate(&mut self, streams: &[&[u8]]) -> Vec<Option<Vec<u8>>>;
     /// How many streams so far inflated to their input, and whether one did not: then it must make no more.
     fn checked(&mut self, _right: u64, _wrong: bool) {}
+    /// Whether it has given up, as after a GPU error: it will make no more streams.
+    fn closed(&self) -> bool;
 }
 
 /// Makes the deflater, on the deflate thread, when a save first wants one.
@@ -336,8 +338,8 @@ fn make(
         verdict.tell(&mut **deflater);
         let inputs: Vec<&[u8]> = job.raws.iter().map(|(_, raw)| &raw[..]).collect();
         let streams = deflater.deflate(&inputs);
-        // Nothing of a whole batch: the deflater has given up, as after a GPU error.
-        if streams.iter().all(Option::is_none) {
+        // A batch with nothing made may only hold records too long for the deflater, which stays open.
+        if deflater.closed() && streams.iter().all(Option::is_none) {
             log::warn!("Horizon: chunks are compressed on the CPU: the deflater returned none");
             return;
         }
@@ -402,6 +404,9 @@ mod tests {
             (streams.iter().enumerate())
                 .map(|(i, raw)| (i % 2 == 0).then(|| Compression::Zlib.encode(raw).unwrap()))
                 .collect()
+        }
+        fn closed(&self) -> bool {
+            false
         }
     }
 
@@ -476,6 +481,9 @@ mod tests {
         fn checked(&mut self, _: u64, wrong: bool) {
             self.1.fetch_or(wrong, Ordering::Relaxed);
         }
+        fn closed(&self) -> bool {
+            self.1.load(Ordering::Relaxed)
+        }
     }
 
     #[test]
@@ -513,5 +521,63 @@ mod tests {
             }
         }
         assert!(batches.load(Ordering::Relaxed) >= 3);
+    }
+
+    /// Leaves inputs over the GPU deflater's limit to the writer, as it does, and counts what it makes.
+    struct Limited(Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+    impl BatchDeflater for Limited {
+        fn deflate(&mut self, streams: &[&[u8]]) -> Vec<Option<Vec<u8>>> {
+            let fits = |raw: &&[u8]| raw.len() <= horizon_gpu_deflate::Deflater::LARGEST;
+            let made: Vec<_> = (streams.iter())
+                .map(|raw| fits(raw).then(|| Compression::Zlib.encode(raw).unwrap()))
+                .collect();
+            let count = made.iter().flatten().count();
+            self.1.fetch_add(count, Ordering::Release);
+            self.0.fetch_add(1, Ordering::Release);
+            made
+        }
+        fn closed(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_batch_of_oversized_records_leaves_the_deflater_running() {
+        let _codec = super::super::compression_pool::holding_selected_codec();
+        let dir = tempfile::tempdir().unwrap();
+        let mut save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+        let (batches, made) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counted, streams) = (batches.clone(), made.clone());
+        save.deflate_in_batches(16, move || {
+            Ok(Box::new(Limited(counted.clone(), streams.clone())))
+        });
+        save.batch_switch().unwrap().set(true);
+        let write = |save: &mut SaveDir, bytes: usize| {
+            let records = (0..16).map(|x| {
+                let root = NamedTag {
+                    name: Default::default(),
+                    tag: Tag::compound([("data", Tag::ByteArray(vec![0; bytes]))]),
+                };
+                ((x, 0), Some(root))
+            });
+            save.write_records("region", records.collect(), false)
+                .unwrap();
+            save.flush().unwrap();
+        };
+        // Until the deflater is open.
+        for _ in 0..10_000 {
+            if batches.load(Ordering::Acquire) > 0 {
+                break;
+            }
+            write(&mut save, 16);
+        }
+        let opened = batches.load(Ordering::Acquire);
+        assert!(opened > 0, "no batch reached the deflater");
+        write(&mut save, horizon_gpu_deflate::Deflater::LARGEST);
+        assert!(batches.load(Ordering::Acquire) > opened);
+        let before = made.load(Ordering::Acquire);
+        write(&mut save, 16);
+        assert_eq!(made.load(Ordering::Acquire), before + 16);
     }
 }

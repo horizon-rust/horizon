@@ -235,6 +235,11 @@ impl Deflater {
         out
     }
 
+    /// Whether it makes no more streams, after a GPU error or a wrong result.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
     /// How the checks of this deflater's streams went: `right` were their input, and `wrong` says that one
     /// was not, after which it makes no more.
     pub fn checked(&mut self, right: u64, wrong: bool) {
