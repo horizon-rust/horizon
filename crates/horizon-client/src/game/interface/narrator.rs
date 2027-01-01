@@ -12,7 +12,7 @@ use horizon_client::{
     toasts::SystemToast,
 };
 use horizon_narrator::{Status, screen::Trigger};
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// `Minecraft`'s constructor: `new GameNarrator`, then
@@ -158,6 +158,20 @@ pub(super) fn narrate_key(narration: &mut ScreenNarrator, key: KeyCode, pressed:
     }
 }
 
+/// The onboarding screen's Narrator button (`CycleButton.onPress`): the next
+/// status, or with Shift the one before.
+pub(super) fn step_status(settings: &mut Settings, back: bool) {
+    let step = if back { -1 } else { 1 };
+    settings.set_narrator(Status::by_id(settings.narrator().id() + step));
+}
+
+/// `AccessibilityOnboardingScreen.handleInitialNarrationDelay`'s prompt.
+pub(super) fn say_onboarding_prompt() {
+    horizon_narrator::say_always(&horizon_client::lang::get(
+        "accessibility.onboarding.screen.narrator",
+    ));
+}
+
 /// The hotkey's step: `options.narrator().set(byId(getId() + 1))`. Whether
 /// the narrator was off before (`wasDisabled`).
 pub(super) fn cycle_status(settings: &mut Settings) -> bool {
@@ -204,22 +218,30 @@ impl Game<'_> {
     }
     /// The narrator option changed, on the options screen or by its hotkey.
     pub(super) fn narrator_status_changed(&mut self) {
+        // Splitscreen: the narrator is P1's (`apply_settings`).
+        if self.options.split_guest {
+            return;
+        }
         let mut toast = self.narrator_toast.take();
         update_status(self.settings.narrator(), &mut toast, |toast| {
             self.add_system_toast(toast)
         });
         self.narrator_toast = toast;
     }
-    /// The narrator hotkey on a key press or repeat, before the screen or
-    /// the game takes the key (it doesn't consume it): the next status,
-    /// announced with its toast, saved, then the screen hears of it.
-    pub(super) fn narrator_hotkey(&mut self, event: &KeyEvent) {
-        let letter = clipboard::shortcut_letter(&event.logical_key, event.physical_key);
+    /// `narrator_hotkey` on a key's fields, for a press no window event
+    /// carries (the touch aux grid's synthetic keys).
+    pub(in crate::game) fn narrator_hotkey_key(
+        &mut self,
+        logical_key: &winit::keyboard::Key,
+        physical_key: winit::keyboard::PhysicalKey,
+        pressed: bool,
+    ) {
+        let letter = clipboard::shortcut_letter(logical_key, physical_key);
         if letter != Some('b') {
             return;
         }
         let hotkey = is_hotkey(
-            event.state == ElementState::Pressed,
+            pressed,
             self.has_control_down_with_quirk(),
             letter,
             self.edit_box_focused(),

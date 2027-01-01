@@ -154,7 +154,8 @@ impl Game<'_> {
     /// `wait` makes this save synchronous: `level.dat` is written here, and a pending autosave
     /// write of it is waited for. The autosave queues the tag its tick built and lets the
     /// metadata writer put the file in place.
-    pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
+    /// Closing and control saves queue level.dat but still sync every player record.
+    pub(super) fn save_game_metadata(&mut self, wait: bool, full_records: bool) -> Result<()> {
         // A closing or control save also supersedes any deferred announcement.
         self.pending_autosave_notification = false;
         self.save.check_storage()?;
@@ -168,8 +169,8 @@ impl Game<'_> {
         self.save_wandering_trader();
         self.save_portal_arrivals(wait);
         if !self.keep_owner_files {
-            self.save_stats();
-            self.save_advancements();
+            self.save_stats(full_records);
+            self.save_advancements(full_records);
         }
         self.save_scoreboard();
         self.save_bossbars();
@@ -194,7 +195,7 @@ impl Game<'_> {
         let stored_owner = if owner_saved {
             None
         } else {
-            self.store_owner()
+            self.store_owner(full_records)
         };
         // An owner still waiting for the land around them (`lan_guest_joined`) is not saved, like
         // any player who is not placed: the level has no position or level of theirs, and their
@@ -227,7 +228,15 @@ impl Game<'_> {
             self.world_writes.write(dat)?;
         }
         // PlayerEvent.SaveToFile for the owner, once level.dat is written.
+        let mut saved_stats = None;
         if let Some((uuid, name)) = stored_owner {
+            // With a listener, keep the second snapshot after the hook as well.
+            if !full_records
+                && !self.adv.tree.list.is_empty()
+                && !mod_api::__private::listened(mod_api::HookId::PlayerSaveToFile)
+            {
+                saved_stats = Some(uuid);
+            }
             let directory = horizon_client::lan::playerdata::directory(&self.world_root);
             self.native_player_save_to_file(uuid, &name, &directory);
         }
@@ -295,7 +304,7 @@ impl Game<'_> {
         if self.options.execution_role.is_logical_server()
             && let Some(host) = self.lan.as_ref()
         {
-            self.save_connected_guest_statistics(host);
+            self.save_connected_guest_statistics(host, full_records, saved_stats);
             for guest in host.hub.guests.iter() {
                 if host
                     .owner
@@ -305,7 +314,7 @@ impl Game<'_> {
                 {
                     continue;
                 }
-                self.save_guest_advancements(host, guest);
+                self.save_guest_advancements(host, guest, full_records);
             }
         }
         self.save_world_state();
@@ -323,6 +332,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             return Ok(());
         }
+        let tick_due = (!terminal_shutdown).then(|| self.tick_was_due());
         // Supersede the old announcement even if this save fails before reaching metadata.
         self.pending_autosave_notification = false;
         self.admit_level_save()?;
@@ -371,7 +381,7 @@ impl Game<'_> {
         };
         // A chunk whose stored entities do not read holds up nobody who landed elsewhere.
         self.arrivals_saved_here(arrivals, region_round.unwrap_or(0));
-        startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
+        startup::quiet_time("save.metadata", || self.save_game_metadata(wait, wait))?;
         let players_finished =
             startup::quiet_time("save.players", || self.finish_player_autosaves(wait))
                 .inspect_err(|_| {
@@ -382,10 +392,14 @@ impl Game<'_> {
         self.publish_saved_chunks(players_finished);
         if wait {
             let mut region_flush = Ok(());
+            let mut regions_saved = Ok(());
             if let Some(round) = region_round {
-                startup::quiet_time("save.region_wait", || self.wait_for_region_saves(round));
+                regions_saved = startup::quiet_time("save.region_wait", || {
+                    self.wait_for_region_saves(round, tick_due)
+                });
                 for save in self.level_saves() {
-                    // Drain every level even after an error, keeping the first failure.
+                    // Drain every level even after an error, keeping the first failure. Until nothing is queued at all:
+                    // only then `finish_arrivals_save` takes off its list what has landed.
                     region_flush = region_flush.and(save.flush());
                 }
                 // An entity may have landed in a region between that region's save and the file above.
@@ -404,6 +418,8 @@ impl Game<'_> {
                 return Err(error);
             }
             self.check_portal_arrivals_saved()?;
+            // After all the rest is on the disk: a region that missed the save keeps nothing else back.
+            regions_saved?;
             self.notify_game_saved(true);
         } else {
             if let Some(error) = limbo_error {
@@ -459,6 +475,13 @@ impl Game<'_> {
         }
         match self.save_game_inner(wait, terminal_shutdown) {
             Err(error) if error.is::<horizon_client::save::StorageFailed>() => Ok(false),
+            // A region that missed this save writes its part with the next one, or the watchdog lets it go.
+            Err(error)
+                if !terminal_shutdown && error.is::<super::region_saves::RegionsNotSaved>() =>
+            {
+                log::error!("{error}; the next save tries again");
+                Ok(false)
+            }
             // A running server keeps unsaved tickets and attachments in memory for the
             // next save. A shutdown must report the incomplete save.
             Err(error) if !terminal_shutdown && super::persist::is_partial_save(error.as_ref()) => {

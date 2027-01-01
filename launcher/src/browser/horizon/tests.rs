@@ -266,6 +266,127 @@ fn update_rejects_a_changed_kind_without_removing_the_installed_file() {
     fs::remove_dir_all(&home).unwrap();
 }
 
+/// A tracked native mod `coords_hud` 0.0.9 in `horizon-native-mods/`, as an update finds one.
+fn installed_native(index: &Index, home: &Path) -> PathBuf {
+    put(index, &Files::LOCAL, home).unwrap();
+    let mut list = installed::Installed::load(home).unwrap();
+    fs::remove_file(home.join(&list.entries[0].file)).unwrap();
+    let file = "horizon-native-mods/coords_hud.hmod".to_owned();
+    let path = home.join(&file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let manifest = format!(
+        "id='coords_hud'\nname='HUD'\nversion='0.0.9'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='26.3'\nhorizon='{}'\nmixins='{}'\n",
+        "a".repeat(40),
+        "b".repeat(40)
+    );
+    let files: &[(&str, &[u8])] = &[
+        ("Cargo.toml", b"[package]\nname='hud'\nversion='1'\n"),
+        ("src/lib.rs", b"pub fn hooks() {}"),
+    ];
+    let bytes = horizon_platform::mod_package::Package::write_files(&manifest, files).unwrap();
+    fs::write(&path, bytes).unwrap();
+    list.entries[0].checksum = format!("SHA-256:{}", index::sha256_file(&path).unwrap());
+    list.entries[0].version = "0.0.9".into();
+    list.entries[0].number = "0.0.9".into();
+    list.entries[0].file = file;
+    list.save(home).unwrap();
+    path
+}
+
+#[test]
+fn a_native_mod_that_became_wasm_replaces_its_native_file() {
+    let index = sample();
+    let home = scratch("native-to-wasm");
+    let old = installed_native(&index, &home);
+    let p = index.project("coords_hud").unwrap();
+    install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
+    assert!(!old.exists(), "the native file is gone");
+    assert!(home.join("horizon-mods/coords_hud.hmod").is_file());
+    let list = installed::Installed::load(&home).unwrap();
+    assert_eq!(list.entries.len(), 1);
+    assert_eq!(list.entries[0].file, "horizon-mods/coords_hud.hmod");
+    assert_eq!(list.entries[0].version, p.versions[0].version);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// The pin goes even when the replaced mod was switched off. In its own launcher folders,
+/// since it installs versions and pins one.
+#[test]
+fn replacing_a_switched_off_native_mod_ends_the_native_build() {
+    const CHILD: &str = "HORIZON_TEST_SWITCHED_OFF_NATIVE";
+    let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) else {
+        let root = scratch("switched-off-native");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                "browser::horizon::tests::replacing_a_switched_off_native_mod_ends_the_native_build",
+                "--nocapture",
+            ])
+            .env(CHILD, &root)
+            .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
+            .env("HORIZON_HOME", root.join("game"))
+            .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{said}");
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    };
+    let base = "nightly-2026-11-21-aaaaaaa";
+    let record = serde_json::json!({
+        "base": base, "horizon": "a".repeat(40), "target": "client", "mods": [], "left_out": []
+    });
+    for tag in [base, "native-old"] {
+        let dir = crate::backend::version_dir(tag);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(crate::backend::COMPLETE), "").unwrap();
+        if tag != base {
+            fs::write(dir.join("native-mods.json"), record.to_string()).unwrap();
+        }
+    }
+    let index = sample();
+    let home = root.join("game");
+    fs::create_dir_all(&home).unwrap();
+    installed_native(&index, &home);
+    java::set_enabled(&home, "coords_hud", false).unwrap();
+    let id = crate::instances::DEFAULT;
+    let pinned = || {
+        let all = crate::instances::list();
+        all.into_iter().find(|i| i.id == id).unwrap()
+    };
+    crate::instances::use_version_for(id, "native-old").unwrap();
+    assert_eq!(pinned().home, home);
+    assert_eq!(pinned().version.as_deref(), Some("native-old"));
+    let p = index.project("coords_hud").unwrap();
+    // As the launcher installs: `install_version` leaves the pins alone.
+    let pick = Pick::default();
+    install_planned(&index, &Files::LOCAL, p, &home, pick, || Ok(()), &|_, _| {}).unwrap();
+    assert!(!home.join("horizon-native-mods/coords_hud.hmod").exists());
+    assert_eq!(pinned().version.as_deref(), Some(base));
+}
+
+#[test]
+fn a_native_file_changed_by_hand_is_not_replaced_by_wasm() {
+    let index = sample();
+    let home = scratch("native-to-wasm-edited");
+    let old = installed_native(&index, &home);
+    let mut list = installed::Installed::load(&home).unwrap();
+    list.entries[0].checksum = format!("SHA-256:{}", "0".repeat(64));
+    list.save(&home).unwrap();
+    let before = fs::read(&old).unwrap();
+    let p = index.project("coords_hud").unwrap();
+    let error =
+        install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap_err();
+    assert!(error.contains("changed by hand"), "{error}");
+    assert_eq!(fs::read(&old).unwrap(), before);
+    assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
+    fs::remove_dir_all(&home).unwrap();
+}
+
 #[test]
 fn installed_kind_comes_from_the_archive_not_its_folder() {
     for native in [false, true] {
@@ -3358,7 +3479,7 @@ fn project_and_versions_explain_releases_blocked_by_missing_dependency_build() {
     lib.id = "core_lib".into();
     lib.name = "Core Lib".into();
     lib.versions[0].version = "2.0.0".into();
-    lib.versions[0].game = "26.1".into(); // no build for GAME
+    lib.versions[0].game = "99.1".into(); // future game, no build for GAME
 
     let mut app = template.clone();
     app.id = "dep_app".into();
@@ -3485,6 +3606,7 @@ fn staged_install_activates_mod_with_dependency_or_leaves_previous_set_untouched
         project: &pinned.projects[i],
         version: &pinned.projects[i].versions[j],
         as_dependency: None,
+        allow_explicit_target: false,
         staged: None,
     });
     let why = install_staged(
@@ -3563,6 +3685,38 @@ fn staged_install_activates_mod_with_dependency_or_leaves_previous_set_untouched
     let after_fail = installed::Installed::load(&home).unwrap();
     assert_eq!(after_fail.entries.len(), 1);
     assert_eq!(after_fail.entries[0].version, "1.0.0");
+
+    // The same upgrade cannot introduce a library made for an earlier game.
+    let mut earlier_library = sample();
+    earlier_library.projects = vec![app_proj.clone(), core_proj.clone()];
+    earlier_library.projects[1].versions[0].game = "26.2".into();
+    let app = &earlier_library.projects[0];
+    let core = &earlier_library.projects[1];
+    assert!(fits_explicitly(&earlier_library, core, &core.versions[0]));
+    let app_browser = project_of(&earlier_library, app).unwrap();
+    let no_download =
+        |_: &str, _: f32| panic!("an earlier dependency must be refused before download");
+    let why = install_from(
+        &earlier_library,
+        &Files::LOCAL,
+        &app_browser,
+        &home,
+        &no_download,
+    )
+    .unwrap_err();
+    assert!(
+        why.contains("Core Lib ^2") && why.contains("2.0.0"),
+        "{why}"
+    );
+    assert_eq!(
+        installed::Installed::load(&home).unwrap().entries,
+        after_fail.entries
+    );
+    assert_eq!(
+        fs::read(home.join("horizon-mods/core_lib.hmod")).unwrap(),
+        core_v1_bytes
+    );
+    assert!(!home.join("horizon-mods/app_mod.hmod").exists());
 
     // 3. Valid staged install activates both `core_lib` 2.0.0 and `app_mod` 1.0.0 together.
     let mut ok_index = sample();
