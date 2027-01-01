@@ -1174,81 +1174,6 @@ horizon_client::game::transactions::entities::Game<'_>::discard_joined_since  ki
 horizon_client_render::block_entity_render::CacheOptions  kind=struct  #31380
 # WebSocket numbers count on across worlds in one counter, no longer in each queue.
 horizon_client::game::native_websocket::WebSocketQueue::next_id  kind=field  #31468
-# The graphics benchmark suggests extra settings instead of searching presets: its journal, preset and undo
-# items are gone, and no game signature reaches the report types any more.
-horizon_bench::App  #31502
-horizon_bench::Conditions  #31502
-horizon_bench::Frames  #31502
-horizon_bench::Kind  #31502
-horizon_bench::Mod  #31502
-horizon_bench::Report  #31502
-horizon_bench::Summary  #31502
-horizon_bench::autotune::Failure  #31502
-horizon_bench::autotune::Identity  #31502
-horizon_bench::autotune::Limit  #31502
-horizon_bench::autotune::Measurement  #31502
-horizon_bench::autotune::Mode  #31502
-horizon_bench::autotune::Outcome  #31502
-horizon_bench::autotune::Preset  #31502
-horizon_bench::autotune::Profile  #31502
-horizon_bench::autotune::Session  #31502
-horizon_bench::autotune::Trial  #31502
-horizon_bench::compare::Ab  #31502
-horizon_bench::compare::Paired  #31502
-horizon_bench::compare::Verdict  #31502
-horizon_bench::hardware::Display  #31502
-horizon_bench::hardware::Gpu  #31502
-horizon_bench::hardware::Hardware  #31502
-horizon_client::game::graphics_tuning::GENERATION_LIMIT  #31502
-horizon_client::game::graphics_tuning::Journal  #31502
-horizon_client::game::graphics_tuning::Journal::_lock  #31502
-horizon_client::game::graphics_tuning::Journal::dir  #31502
-horizon_client::game::graphics_tuning::Journal::generate_world  #31502
-horizon_client::game::graphics_tuning::Journal::load  #31502
-horizon_client::game::graphics_tuning::Journal::lock  #31502
-horizon_client::game::graphics_tuning::Journal::path  #31502
-horizon_client::game::graphics_tuning::Journal::preserve_invalid  #31502
-horizon_client::game::graphics_tuning::Journal::run_trial  #31502
-horizon_client::game::graphics_tuning::Journal::save  #31502
-horizon_client::game::graphics_tuning::Plan  #31502
-horizon_client::game::graphics_tuning::Plan::Fresh::mode  #31502
-horizon_client::game::graphics_tuning::Plan::Fresh::old  #31502
-horizon_client::game::graphics_tuning::Plan::Resume::0  #31502
-horizon_client::game::graphics_tuning::Tuning::progress  #31502
-horizon_client::game::graphics_tuning::Tuning::recommendation  #31502
-horizon_client::game::graphics_tuning::Tuning::running  #31502
-horizon_client::game::graphics_tuning::Tuning::session  #31502
-horizon_client::game::graphics_tuning::Tuning::undo  #31502
-horizon_client::game::graphics_tuning::Tuning::world_error  #31502
-horizon_client::game::graphics_tuning::Undo  #31502
-horizon_client::game::graphics_tuning::Undo::after  #31502
-horizon_client::game::graphics_tuning::Undo::before  #31502
-horizon_client::game::graphics_tuning::action  #31502
-horizon_client::game::graphics_tuning::api_label  #31502
-horizon_client::game::graphics_tuning::commit_profile  #31502
-horizon_client::game::graphics_tuning::profile  #31502
-horizon_client::game::graphics_tuning::publish_progress  #31502
-horizon_client::game::graphics_tuning::publish_session  #31502
-horizon_client::game::graphics_tuning::read_report  #31502
-horizon_client::game::graphics_tuning::run  #31502
-horizon_client::game::graphics_tuning::session_path  #31502
-horizon_client::game::graphics_tuning::set_profile  #31502
-horizon_client::game::graphics_tuning::short_hash  #31502
-horizon_client::game::graphics_tuning::undo_path  #31502
-horizon_client::game::graphics_tuning::wait_for_report  #31502
-horizon_client::game::graphics_tuning::world::Cache::ensure  #31502
-horizon_client::game::graphics_tuning::world::EXTEND_LIMIT_SECONDS  #31502
-horizon_client::game::graphics_tuning::world::FULL_RADIUS  #31502
-horizon_client::game::graphics_tuning::world::Meta::chunks_per_second  #31502
-horizon_client::game::graphics_tuning::world::Meta::extension_fits  #31502
-horizon_client::game::graphics_tuning::world::QUICK_RADIUS  #31502
-horizon_client_lib::benchmark::autotune::WorldGeneration  #31502
-horizon_client_render::graphics_ui::benchmark::BenchmarkChange  #31502
-horizon_client_render::graphics_ui::benchmark::BenchmarkOutcome  #31502
-horizon_client_render::graphics_ui::benchmark::BenchmarkPreset  #31502
-horizon_client_render::graphics_ui::benchmark::BenchmarkPresetView  #31502
-horizon_client_render::graphics_ui::benchmark::BenchmarkReason  #31502
-horizon_client_render::graphics_ui::benchmark::BenchmarkResult  #31502
 # Park portal processes, palette indexes and gateway travel with each dimension.
 horizon_client::game::levels::Parked::portal_sections  kind=field  #28905
 horizon_client::game::levels::Parked::portal_states  kind=field  #28905
@@ -2575,7 +2500,6 @@ horizon_client::game::graphics_tuning::session_path  kind=fn  #32292
 horizon_client::game::graphics_tuning::set_profile  kind=fn  #32292
 horizon_client::game::graphics_tuning::short_hash  kind=fn  #32292
 horizon_client::game::graphics_tuning::spawn_worker  kind=fn  #32292
-horizon_client::game::graphics_tuning::start  kind=fn  #32292
 horizon_client::game::graphics_tuning::title_redraw  kind=fn  #32292
 horizon_client::game::graphics_tuning::undo_path  kind=fn  #32292
 horizon_client::game::graphics_tuning::view  kind=fn  #32292
@@ -3747,3 +3671,10 @@ horizon_client::game::Game<'_>::contact_drops  kind=field  #32640
 horizon_client::game::server_travel::Game<'_>::carries_guest_on_trip  #32608
 # What a client's boat answers a click now also depends on the held item and the lead: leash::BoatClick::client_answer.
 horizon_client::game::remote::boat_interact_passes  #32641
+# The graphics benchmark suggests extra settings instead of searching presets: its preset report types are gone.
+horizon_client_ui::graphics_ui::benchmark::BenchmarkChange  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkOutcome  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkPreset  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkPresetView  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkReason  #31502
+horizon_client_ui::graphics_ui::benchmark::BenchmarkResult  #31502
