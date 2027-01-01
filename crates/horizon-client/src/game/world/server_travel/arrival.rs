@@ -60,12 +60,14 @@ impl Game<'_> {
             if let Err(SpawnChunkFailed(chunk)) = ground
                 && !chooses
             {
-                let exit = trip.plan.filter(|_| !trip.placed);
+                // Once: a failure is forgotten when nobody asks for the chunk any more, and two
+                // such exits would take turns.
+                let exit = trip.plan.filter(|_| !trip.placed && !trip.exit_moved);
                 if let Some(at) = exit.and_then(|plan| self.exit_past(&plan, chunk)) {
                     // Their own view loads the place.
                     let host = self.lan.as_mut().unwrap();
                     (host.hub.guests).update(i, |g| g.position = [at.x, at.y, at.z]);
-                    trip.target = at;
+                    (trip.target, trip.exit_moved) = (at, true);
                     self.server_trips.insert(k, trip);
                     k += 1;
                 } else {
@@ -725,6 +727,7 @@ impl Game<'_> {
                 cause: None,
                 with: None,
                 gateway_warned: false,
+                exit_moved: false,
             });
             if let Err(e) = self.enter_level(place) {
                 log::error!("could not reopen {}: {e}", place.id());

@@ -161,37 +161,45 @@ fn an_exit_portal_spanning_two_chunks_waits_for_both() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Half of a portal is in a chunk that cannot be generated, and nobody can be sent that one: the
-/// traveller gets another portal instead of waiting for it.
+/// A portal reaches into a chunk that cannot be generated or not lit for a failed one, and nobody
+/// can be sent that one: the traveller gets another portal instead of waiting for it.
 #[test]
 #[ignore = "daily"]
 fn an_exit_portal_reaching_into_a_failed_chunk_is_replaced() {
     use crate::game::initial_spawn_tests::{generate_floor_but, until};
-    let mut resources = None;
-    let mut game = server_game(&mut resources);
-    let dir = temp_save("failed-half");
-    game.save = Arc::new(SaveDir::new(dir.clone(), LevelShape::OVERWORLD));
-    let portal = (game.pack.assets.registry).default_state("minecraft:nether_portal");
-    generate_floor_but(&mut game, |x, z| (x, z) == (2, 0));
-    let mut half = Chunk::empty(1, 0);
-    for y in 64..67 {
-        half.set(15, y, 8, portal.unwrap().0);
+    type Fails = fn(i32, i32) -> bool;
+    // The portal's blocks along x, where the traveller comes from, and the first chunk waited for.
+    let half: (Fails, _, _, _) = (|x, z| (x, z) == (2, 0), 31..=31, -8, -2);
+    let whole: (Fails, _, _, _) = (|x, z| (x, z) == (3, 0), 14..=16, 18, -1);
+    for (fails, portal_x, from, first) in [half, whole] {
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        let dir = temp_save("failed-half");
+        game.save = Arc::new(SaveDir::new(dir.clone(), LevelShape::OVERWORLD));
+        let portal = (game.pack.assets.registry).default_state("minecraft:nether_portal");
+        generate_floor_but(&mut game, fails);
+        if fails(2, 0) {
+            let half = Chunk::empty(1, 0);
+            game.streaming.insert_remote(&mut game.world, half);
+        }
+        game.streaming.extra = vec![((-1, 0), 4)];
+        until(&mut game, |game| {
+            let around = (-1..=1).flat_map(|z| (first..=first + 2).map(move |x| (x, z)));
+            let there = |at| game.world.chunks.contains_key(&at);
+            around.into_iter().all(there).then_some(())
+        });
+        for (x, y) in portal_x.clone().flat_map(|x| (64..67).map(move |y| (x, y))) {
+            game.world.set(x, y, 8, portal.unwrap()).unwrap();
+        }
+        let plan = plan_at(BlockPos::new(from, 64, 8));
+        let exit = until(&mut game, |game| match game.resolve_exit_portal(&plan) {
+            Exit::Waiting => None,
+            Exit::Found(rectangle) => Some(rectangle),
+            Exit::Missing => panic!("there is room for a portal"),
+        });
+        assert!(!portal_x.contains(&exit.min_corner.x), "{exit:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
-    game.streaming.insert_remote(&mut game.world, half);
-    game.streaming.extra = vec![((-1, 0), 4)];
-    until(&mut game, |game| {
-        let around = (-1..=1).flat_map(|z| (-2..=0).map(move |x| (x, z)));
-        let there = |at| game.world.chunks.contains_key(&at);
-        around.into_iter().all(there).then_some(())
-    });
-    let plan = plan_at(BlockPos::new(-8, 64, 8));
-    let exit = until(&mut game, |game| match game.resolve_exit_portal(&plan) {
-        Exit::Waiting => None,
-        Exit::Found(rectangle) => Some(rectangle),
-        Exit::Missing => panic!("there is room for a portal"),
-    });
-    assert!(exit.min_corner.x < 0, "not the one at 31: {exit:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The walk stops at the first position missing from `portals`, and that

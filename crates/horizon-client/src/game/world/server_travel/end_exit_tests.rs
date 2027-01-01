@@ -128,6 +128,7 @@ fn exit_trip(game: &mut Game<'_>) -> Trip {
         cause: Some("end_portal"),
         with: None,
         gateway_warned: false,
+        exit_moved: false,
     }
 }
 

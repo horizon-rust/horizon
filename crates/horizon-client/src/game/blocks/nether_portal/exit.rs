@@ -303,11 +303,12 @@ impl Game<'_> {
     ) -> std::result::Result<ExitSearch, mod_api::PortalError> {
         let to_nether = plan.dim == Dim::Nether;
         let radius = if to_nether { 16 } else { 128 };
-        let mut portals = self.portal_blocks_in(side, plan.approximate, radius, include_saved)?;
+        let portals = self.portal_blocks_in(side, plan.approximate, radius, include_saved)?;
         let (min_section, max_section) = if to_nether { (0, 15) } else { (-4, 19) };
+        let mut left = std::borrow::Cow::Borrowed(&portals);
         let (found, chunks) = loop {
             let Some(found) = closest_portal(
-                &portals,
+                &left,
                 plan.approximate,
                 to_nether,
                 &side.border,
@@ -322,7 +323,7 @@ impl Game<'_> {
             if !include_saved || !chunks.iter().any(never) {
                 break (found, chunks);
             }
-            portals.retain(|p| *p != found);
+            left.to_mut().retain(|p| *p != found);
         };
         if include_saved {
             // `PoiManager.ensureLoadedAndValid` loads every chunk the search reads,

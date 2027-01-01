@@ -649,7 +649,7 @@ impl Game<'_> {
     }
     /// Whether chunk `key` cannot be loaded for a player, here or in the region that owns it.
     fn spawn_chunk_fails(&self, key: (i32, i32)) -> bool {
-        self.regions.join_failed.contains(&key)
+        self.dim == super::Dim::Overworld && self.regions.join_failed.contains(&key)
             || self.streaming.never_ready(&self.world, key.0, key.1)
     }
     /// Whether a player's respawn block, or the place beside it where they would stand up, is in
