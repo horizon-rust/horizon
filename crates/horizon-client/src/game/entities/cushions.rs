@@ -489,6 +489,7 @@ impl Game<'_> {
         if self.riding == Some(c.id) {
             self.dismount_removed_vehicle(p.y);
         }
+        self.dismount_removed_passengers(c.id, Some(p.y));
         if killed {
             // BlockAttachedEntity.kill, before dropItem.
             self.entity_killed_event_by([p.x, p.y, p.z], source);
@@ -551,7 +552,7 @@ impl Game<'_> {
         // Guest actions temporarily take self.lan; flush once the hub is back.
         // Queue before resolving a sprite: a dedicated server has no renderer.
         if self.audio.capture.is_some() {
-            self.lan_cushion_breaks.push((state, particle_at));
+            self.hub_outbox.cushion_breaks.push((state, particle_at));
         }
         let at = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let Some((sprite, tint)) = self.particle_sprite(state, at) else {
@@ -724,17 +725,18 @@ impl Game<'_> {
         at
     }
 
+    /// Whether the block at `at` is in `#minecraft:portals`.
+    pub(in crate::game) fn in_portal_block(&self, at: Vec3) -> bool {
+        let pos = at.components().map(|v| v.floor() as i32);
+        self.named_block_in_tag("minecraft:portals", &self.block_name(pos))
+    }
+
     /// `LivingEntity.dismountVehicle` from a live vehicle at `vehicle` whose
     /// block (`blockPosition`) is in `#minecraft:portals`: the rider leaves by
     /// the same free-position branch as from a removed vehicle, not beside it.
     /// True when it did.
     pub(super) fn dismount_in_portal(&mut self, vehicle: Vec3) -> bool {
-        let pos = [
-            vehicle.x.floor() as i32,
-            vehicle.y.floor() as i32,
-            vehicle.z.floor() as i32,
-        ];
-        if !self.named_block_in_tag("minecraft:portals", &self.block_name(pos)) {
+        if !self.in_portal_block(vehicle) {
             return false;
         }
         self.dismount_removed_vehicle(vehicle.y);
@@ -780,7 +782,7 @@ impl Game<'_> {
             self.get_up_from_cushion(&c);
             return true;
         }
-        let seat = c.seat();
+        let seat = c.seat(self.rider_attachment());
         if let Some(p) = self.player.as_mut() {
             self.previous_position = p.position;
             p.position = seat;
