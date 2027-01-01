@@ -82,6 +82,11 @@ impl Program {
                 bytes.iter().copied().for_each(&mut add);
             }
         }
+        // The order is which buffer each shader finds at which place.
+        for name in &self.bind {
+            length(name.as_bytes()).into_iter().for_each(&mut add);
+            name.bytes().for_each(&mut add);
+        }
         self.data.iter().copied().for_each(&mut add);
         hash
     }
@@ -110,5 +115,13 @@ mod tests {
         assert_eq!(first, program(1, 1, 2).fingerprint());
         assert_ne!(first, program(1, 2, 1).fingerprint());
         assert_ne!(first, program(2, 1, 1).fingerprint());
+        let bound = |bind| {
+            let program = Program {
+                bind,
+                ..program(1, 1, 1)
+            };
+            program.fingerprint()
+        };
+        assert_ne!(bound(vec!["table", "room"]), bound(vec!["room", "table"]));
     }
 }
