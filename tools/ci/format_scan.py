@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # Files outside those packages that are held to the same formatting: fixtures, and what a `#[path]` includes.
 DISCOVERED = ("packaging/**/*.rs",
+              "docs/modding/examples/*/src/**/*.rs",
               "crates/horizon-mod-wasm/tests/fixture/**/*.rs",
               "crates/horizon-mod-wasm/tests/mixed-output-fixture/**/*.rs",
               "crates/horizon-mod-api-gen/dispatch-tests/src/fixtures/*.rs",
