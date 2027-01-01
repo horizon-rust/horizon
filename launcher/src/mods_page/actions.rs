@@ -38,6 +38,30 @@ impl Launcher {
             changed = true;
             let m = &mut self.mods;
             match event {
+                Event::Switched(home, result) => {
+                    let count = m.saving.get_mut(&home).expect("pending mod switch");
+                    *count -= 1;
+                    let finished = *count == 0;
+                    if finished {
+                        m.saving.remove(&home);
+                        if m.saving.is_empty() {
+                            m.switches = None;
+                        }
+                    }
+                    if m.home() == home {
+                        if let Err(error) = result {
+                            m.message = Some(Err(error));
+                        }
+                        if finished {
+                            self.instance_mods.invalidate();
+                        }
+                    } else if let Err(error) = result {
+                        glass_toast::say(error);
+                    }
+                    if finished {
+                        self.recheck_held();
+                    }
+                }
                 Event::Found(search, offset, result) if search == m.search => {
                     m.searching = false;
                     m.searched = true;
@@ -413,19 +437,11 @@ impl Launcher {
         });
     }
 
-    /// Turns a Horizon mod the browser installed on or off, as the game's Options > Mods does;
-    /// in a Java instance, renames its file.
-    pub(crate) fn mods_switch(&mut self, e: &installed::Entry) {
+    /// Apply the requested state even while the folder is being rescanned. Inverting
+    /// the disk value could turn a mod back on when the visible row was stale.
+    pub(crate) fn mods_switch(&mut self, e: &installed::Entry, on: bool) {
+        self.mods.message = None;
         let home = self.mods.home();
-        // An update holds the folder: the window doesn't wait for it.
-        let Some(_lock) = browser::try_lock_home(&home) else {
-            self.mods.message = Some(Err(tr("Wait for the current operation to finish.").into()));
-            return;
-        };
-        let Some(id) = horizon::mod_id(e) else {
-            return;
-        };
-        let on = !java::is_enabled(&home, id);
         if on
             && native_status::is_native_file(&e.file)
             && self.settings.native_mods_allowed_at.is_none()
@@ -433,21 +449,38 @@ impl Launcher {
             self.pending_consent = Some(PendingConsent::Toggle(e.clone()));
             return;
         }
-        let revoked = horizon::known_index().and_then(|index| {
-            let hash = e.checksum.trim_start_matches("SHA-256:");
-            index.revoked(&e.project, hash).map(|r| r.reason.clone())
-        });
-        self.mods.message = Some(match revoked.filter(|_| on) {
-            Some(reason) => Err(format!("{} was taken down: {reason}", e.title)),
-            None => java::set_enabled(&home, id, on).map(|()| {
-                format!(
-                    "{} is {}. The game reads this when it starts.",
-                    e.title,
-                    if on { "on" } else { "off" }
-                )
-            }),
-        });
-        self.recheck_held();
+        // A scan or update can own the folder for seconds. Serialize requests in
+        // click order off the UI thread, keeping the target home with each write.
+        let tx = self.mods.tx.clone();
+        let writer = self.mods.switches.get_or_insert_with(|| Switch::writer(tx));
+        if writer
+            .send(Switch {
+                home: home.clone(),
+                entry: e.clone(),
+                on,
+            })
+            .is_err()
+        {
+            self.mods.message = Some(Err(tr("Could not save mod changes.").into()));
+            self.mods.switches = None;
+            self.instance_mods.invalidate();
+            return;
+        }
+        *self.mods.saving.entry(home).or_default() += 1;
+        // A success notice above the list would move the next switch under the pointer.
+        self.mark_switched(on, |row| row.file == e.file);
+        self.instance_mods.invalidate();
+    }
+
+    pub(crate) fn waiting_for_switches(&self) -> bool {
+        if self
+            .selected_instance()
+            .is_some_and(|i| self.mods.saving_switches(&i.home))
+        {
+            glass_toast::say(tr("Saving mod changes. Try again in a moment."));
+            return true;
+        }
+        false
     }
 
     /// Checks the Java mods among `found` that aren't checked yet, a few at a time, on threads:
@@ -654,5 +687,90 @@ impl Launcher {
         }
         self.mods.message = None;
         true
+    }
+}
+
+impl Switch {
+    fn writer(tx: Sender<Event>) -> Sender<Self> {
+        let (send, receive) = channel::<Self>();
+        std::thread::spawn(move || {
+            for request in receive {
+                let result = request.save();
+                let _ = tx.send(Event::Switched(request.home, result));
+            }
+        });
+        send
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let home = &self.home;
+        let e = &self.entry;
+        let _lock = browser::lock_home(home).map_err(|error| error.to_string())?;
+        // Never apply a queued click to a replacement installed under the same name.
+        let current = installed::Installed::load(home)?;
+        let id = horizon::mod_id(e)
+            .filter(|_| current.entries.contains(e))
+            .ok_or_else(|| {
+                tr("The installed mod changed. Try again after the list refreshes.").to_string()
+            })?;
+        if self.on {
+            if let Some(reason) = horizon::known_index().and_then(|index| {
+                let hash = e.checksum.trim_start_matches("SHA-256:");
+                index.revoked(&e.project, hash).map(|r| r.reason.clone())
+            }) {
+                return Err(format!("{} was taken down: {reason}", e.title));
+            }
+        }
+        java::set_enabled(home, id, self.on)
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn switches_wait_for_a_locked_folder_and_apply_the_last_choice_for_each_mod() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let lock = browser::lock_home(home).unwrap();
+        let entries = ["first", "second"].map(|id| {
+            serde_json::from_value::<installed::Entry>(serde_json::json!({
+                "source":"horizon","project":id,"slug":id,"title":id,"kind":"mod",
+                "version":"1","number":"1","file":format!("horizon-mods/{id}.hmod"),
+                "checksum":"","page":""
+            }))
+            .unwrap()
+        });
+        installed::Installed {
+            entries: entries.to_vec(),
+        }
+        .save(home)
+        .unwrap();
+        java::set_all_enabled(home, &["first", "second"], true).unwrap();
+        let (tx, rx) = channel();
+        let writer = Switch::writer(tx);
+        let clicks = [(0, false), (1, false), (0, true), (1, false)];
+        for (index, on) in clicks {
+            writer
+                .send(Switch {
+                    home: home.to_owned(),
+                    entry: entries[index].clone(),
+                    on,
+                })
+                .unwrap();
+        }
+        drop(writer);
+        drop(lock);
+        for _ in clicks {
+            let Event::Switched(_, result) =
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+            else {
+                panic!("unexpected event")
+            };
+            result.unwrap();
+        }
+        assert!(java::is_enabled(home, "first"));
+        assert!(!java::is_enabled(home, "second"));
     }
 }

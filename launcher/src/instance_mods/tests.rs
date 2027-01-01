@@ -687,3 +687,36 @@ fn a_hmod_copied_by_hand_into_horizon_mods_is_listed_with_its_switch() {
         "a content mod needs no native build"
     );
 }
+
+#[test]
+fn a_second_switch_during_a_scan_keeps_its_state_until_the_next_read() {
+    let scratch = TestHome::new();
+    let home = &scratch.0;
+    installed::Installed {
+        entries: vec![
+            entry("alpha", "horizon-mods/alpha.hmod"),
+            entry("beta", "horizon-mods/beta.hmod"),
+        ],
+    }
+    .save(home)
+    .unwrap();
+    java::set_enabled(home, "beta", true).unwrap();
+    let mut mods = InstanceMods {
+        home: Some(home.clone()),
+        list: read(home),
+        read_once: true,
+        ..InstanceMods::default()
+    };
+    let fingerprint = mods.begin_read();
+    let previous = read(home);
+    assert!(previous.iter().any(|r| r.on));
+    java::set_enabled(home, "beta", false).unwrap();
+    mods.list.iter_mut().find(|r| r.name == "beta").unwrap().on = false;
+    mods.invalidate();
+    mods.complete_read(home, &fingerprint, previous);
+    assert!(mods.listed() && !mods.fresh && !mods.reading);
+    assert!(mods.list.iter().all(|r| !r.on));
+    let fingerprint = mods.begin_read();
+    mods.complete_read(home, &fingerprint, read(home));
+    assert!(mods.fresh && mods.list.iter().all(|r| !r.on));
+}

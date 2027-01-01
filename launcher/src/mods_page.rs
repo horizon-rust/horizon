@@ -35,7 +35,14 @@ mod glass_mods;
 
 pub(super) use install::{auto_update, auto_update_at_play, AutoTarget};
 
+struct Switch {
+    home: PathBuf,
+    entry: installed::Entry,
+    on: bool,
+}
+
 pub(super) enum Event {
+    Switched(PathBuf, Result<(), String>),
     /// A search's answer, for the search it was (stale answers are dropped) at that offset.
     Found(u64, usize, Result<browser::SearchPage, String>),
     /// The game's description arrived after that search went without it: the page is asked again.
@@ -196,6 +203,8 @@ pub(super) struct Mods {
     pub(super) browse: super::mods_project::Browse,
     pub(super) tx: Sender<Event>,
     rx: Receiver<Event>,
+    switches: Option<Sender<Switch>>,
+    saving: HashMap<PathBuf, usize>,
 }
 
 impl Mods {
@@ -263,6 +272,10 @@ impl Mods {
             }
         }
         self.chosen = horizon::chosen(&home);
+    }
+
+    pub(super) fn saving_switches(&self, home: &Path) -> bool {
+        self.saving.contains_key(home)
     }
 
     pub(super) fn home(&self) -> PathBuf {
@@ -355,6 +368,8 @@ impl Mods {
             browse: Default::default(),
             tx,
             rx,
+            switches: None,
+            saving: HashMap::new(),
         }
     }
 

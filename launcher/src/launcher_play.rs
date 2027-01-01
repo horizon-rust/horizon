@@ -441,6 +441,9 @@ impl Launcher {
     }
 
     pub(super) fn prepare_and_play(&mut self) {
+        if self.waiting_for_switches() {
+            return;
+        }
         if self.pending_build_import.is_some() || self.play_blocked_by_migration() {
             return;
         }
@@ -509,6 +512,9 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
+        if self.waiting_for_switches() {
+            return;
+        }
         if self.picker.builds.busy() || self.pending_build_import.is_some() {
             return;
         }

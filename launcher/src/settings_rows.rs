@@ -359,7 +359,7 @@ impl Launcher {
                             Err(error) => this.consent_error = Some(error),
                             Ok(Some(action)) => { this.consent_error = None; this.storage_revoke_error = None; match action {
                                 PendingConsent::Build(build) => this.build_native_allowed(*build),
-                                PendingConsent::Toggle(entry) => this.mods_switch(&entry),
+                                PendingConsent::Toggle(entry) => this.mods_switch(&entry, true),
                                 PendingConsent::Install(request) => this.mods_install(request),
                                 PendingConsent::Github(found, only) => this.github_install(found, only),
                                 PendingConsent::Local(m) => {
