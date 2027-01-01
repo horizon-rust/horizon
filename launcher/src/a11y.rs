@@ -18,9 +18,11 @@
 //! reads the log and fails on a control with no name. Release builds compile the
 //! log out, so drawing a frame costs nothing.
 //!
-//! What remains: every page's own inline controls still need roles and names, the
-//! tree should be checked with a real screen reader on each platform, and headings
-//! and the remaining lists and popovers still need their structure. See
+//! What remains: popovers and context menus built by pages still need roles and
+//! names, larger inline buttons and checkboxes need them too, the tree should be
+//! checked with a real screen reader on each platform, and headings and the
+//! remaining lists and popovers still need their structure. Sliders, steppers,
+//! dropdown triggers and disclosure toggles are covered where they exist. See
 //! `docs/launcher-accessibility.md`.
 
 use gpui::{prelude::*, Div, Role, SharedString, Stateful};
@@ -108,6 +110,24 @@ pub(crate) fn text_input(
     value: impl Into<SharedString>,
 ) -> Stateful<Div> {
     control(id, el, Role::TextInput, name).aria_value(value)
+}
+
+/// `el` as a slider named later, showing `value`.
+pub(crate) fn slider(
+    id: impl Into<SharedString>,
+    el: Stateful<Div>,
+    value: impl Into<SharedString>,
+) -> Stateful<Div> {
+    role(id, el, Role::Slider).aria_value(value)
+}
+
+/// `el` as a disclosure or expand/collapse toggle named later, open when `expanded`.
+pub(crate) fn disclosure(
+    id: impl Into<SharedString>,
+    el: Stateful<Div>,
+    expanded: bool,
+) -> Stateful<Div> {
+    role(id, el, Role::Button).aria_expanded(expanded)
 }
 
 /// `el` as a list named `name`, whose rows are `ListItem`s or other choices.
@@ -221,6 +241,36 @@ mod tests {
                 "Search",
                 "horizon",
             ))
+            .child(
+                slider("sample-slider", gpui::div().id("sample-slider"), "50")
+                    .a11y_name(tr("Glass")),
+            )
+            .child(
+                disclosure(
+                    "sample-disclosure",
+                    gpui::div().id("sample-disclosure"),
+                    false,
+                )
+                .a11y_name(tr("Filters")),
+            )
+            .child(control(
+                "sample-inline-icon",
+                gpui::div().id("sample-inline-icon"),
+                Role::Button,
+                tr("Close"),
+            ))
+            .child(control(
+                "sample-chip",
+                gpui::div().id("sample-chip"),
+                Role::Button,
+                tr("Add instance"),
+            ))
+            .child(radio(
+                "sample-swatch",
+                gpui::div().id("sample-swatch"),
+                tr("Automatic"),
+                true,
+            ))
             .child(list(
                 "sample-list",
                 gpui::div().id("sample-list"),
@@ -233,7 +283,7 @@ mod tests {
             ));
         let controls = recorded();
         assert!(
-            controls.len() >= 11,
+            controls.len() >= 16,
             "each sample control records one: {controls:?}"
         );
         for (id, role) in [("sample-list", Role::List), ("sample-dialog", Role::Dialog)] {

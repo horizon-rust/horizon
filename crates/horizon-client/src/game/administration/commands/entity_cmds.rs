@@ -6,6 +6,10 @@ impl Game<'_> {
         let _ = self.in_target_level(t, |g| g.kill_target_in_level(t));
     }
     pub(super) fn kill_target_in_level(&mut self, t: Target) {
+        // Only the entity that stayed behind dies (`LivingEntity.die` ignores a removed one).
+        if self.left_entity(t).is_some() {
+            return;
+        }
         // Entity.kill (BlockAttachedEntity.kill; ArmorStand's generic_kill hit,
         // which bypasses its invulnerability; a vehicle is no LivingEntity):
         // removed, then ENTITY_DIE by the entity itself. Mobs post theirs as
@@ -170,7 +174,8 @@ impl Game<'_> {
             }
             Target::Other(id) => {
                 self.others.retain(|o| o.id != id);
-                self.forget_entity(id);
+                self.summoned_knot_removed(id);
+                self.forget_destroyed_entity(id);
             }
             Target::Fangs(id) => self.fangs.list.retain(|f| f.id != id),
             Target::Crystal(id) => self.kill_crystal(id),
@@ -186,6 +191,27 @@ impl Game<'_> {
             Target::Knot(_) => {}
             // No command names a part, and `kill` on one would not stop its dragon.
             Target::DragonPart(_) => {}
+        }
+        // `ServerLevel.EntityCallbacks.onDestroyed`: their scores and team leave with them, so
+        // the next command of the same tick no longer sees those.
+        if let Target::Item(id)
+        | Target::Orb(id)
+        | Target::Stand(id)
+        | Target::Frame(id)
+        | Target::Painting(id)
+        | Target::Boat(id)
+        | Target::Cart(id)
+        | Target::Fangs(id)
+        | Target::Crystal(id)
+        | Target::Cushion(id)
+        | Target::Dragon(id)
+        | Target::Tnt(id)
+        | Target::Falling(id)
+        | Target::Rocket(id)
+        | Target::Trident(id)
+        | Target::Hook(id) = t
+        {
+            self.score_destroyed_vehicle_once(id);
         }
         if let Some((id, y)) = vehicle {
             self.dismount_removed_passengers(id, Some(y));
@@ -309,10 +335,12 @@ impl Game<'_> {
             // With an NBT argument the entity is built from it, unfinalized.
             let before = self.spawned_mark();
             let name = match self.summon_with_nbt(&kind, pos, &nbt)? {
+                // Their saved compound keeps a CustomName that `Entity.load` refuses.
+                Some(Target::Fangs(_) | Target::Cloud(_) | Target::Orb(_)) => {
+                    summon_custom_name(&nbt).unwrap_or_else(|| data::summon_type_name(&kind))
+                }
                 Some(target) => self.target_name(target),
-                // Spawned as a kind no command target stands for (evoker
-                // fangs, area effect clouds, experience orbs):
-                // `Entity.getDisplayName`, its loaded CustomName, else its type's name.
+                // An item with no stack, which never joins the level.
                 None if self.spawned_mark() != before => {
                     summon_custom_name(&nbt).unwrap_or_else(|| data::summon_type_name(&kind))
                 }

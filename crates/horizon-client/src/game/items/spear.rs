@@ -379,7 +379,7 @@ impl Game<'_> {
         };
         let actor = self.lan_acting;
         if self.audio.capture.is_some() {
-            self.lan_kinetic_hits.push(actor);
+            self.hub_outbox.kinetic_hits.push(actor);
         }
         let who = actor.map_or(OWN, |conn| conn as i32);
         self.kinetic_hit_feedback(who, kinetic, [feet.x, feet.y, feet.z]);
@@ -630,11 +630,8 @@ impl Game<'_> {
             return false;
         }
         let mob = &self.mobs[index];
-        let (feet, width, height) = (
-            [mob.position.x, mob.position.y, mob.position.z],
-            mob.kind.width,
-            mob.kind.height,
-        );
+        let feet = [mob.position.x, mob.position.y, mob.position.z];
+        let (width, height, _) = mob.dims();
         // attackVisualEffects: no attack sound, the enchantments' magic crit.
         if magic_boost > 0.0 {
             self.critical_hit(self.lan_acting, id as i32, feet, width, height, true);

@@ -396,6 +396,8 @@ pub(super) enum Job {
 /// A chunk's columns on their way to the tiles over it: what `Lod::receive`
 /// defers when a frame's [`DETAIL_BUDGET`] is spent.
 pub(super) enum Summary {
+    /// Reapply the current observed reduction to newly ready tiles.
+    Cached((i32, i32)),
     /// A chunk's detail, and the `refreshes` of the request it answers.
     Detail((i32, i32), ReducedColumns, u64),
     /// A visited chunk's summary.
@@ -576,6 +578,17 @@ pub(super) fn help_observe(jobs: &mut VecDeque<Job>) -> Option<SampleJob> {
         }
     }
     None
+}
+
+/// Rests `sampler` once when it has had no job since `idle` for
+/// [`horizon_threads::RELEASE_POLL`]. Threads also wake for jobs they don't get, so the time
+/// decides and not the wake.
+pub(super) fn rest_when_idle(idle: &mut Option<std::time::Instant>, sampler: &mut dyn LodSampler) {
+    if idle.is_some_and(|since| since.elapsed() >= horizon_threads::RELEASE_POLL) {
+        *idle = None;
+        sampler.rest();
+        horizon_threads::release_free_memory();
+    }
 }
 
 /// Pops the next sample job from `shared.jobs`, releasing the queue lock

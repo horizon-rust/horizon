@@ -205,8 +205,18 @@ fn cross(from: &mut Game<'_>, to: &mut Game<'_>, dx: f64, ids: &[u32]) {
 #[test]
 #[ignore = "daily"]
 fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
+    use horizon_client::mobs::WhoLookup;
     crate::game::region_teleport_tests::on_server_stack(|| {
         region_of_two_far_players(|a, spare, _shared, spares| {
+            // An owner watching the End credits is out of every level.
+            for credits in [true, false] {
+                let hub = &mut a.lan.as_mut().unwrap().hub;
+                hub.update_guest(13, |g| (g.won_game, g.loaded) = (credits, true))
+                    .unwrap();
+                assert_eq!(a.player_in_level([0, 0, 0, 13]), !credits);
+                let seen = a.lan_guest_views().iter().any(|(conn, _)| *conn == 13);
+                assert_eq!(seen, !credits, "credits: {credits}");
+            }
             spares.give(spare);
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.lan.as_ref().unwrap().hub.publish_roster();
@@ -228,6 +238,10 @@ fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
             a.hand_off_strays(None);
             b.run_region_tasks();
             assert_eq!(mob_ids(a), [101, 611, 612, 613]);
+            // The owner is in this level all the same, so the pets do not sit
+            // down as they do for one who is offline.
+            assert!(a.player_in_level([0, 0, 0, 13]));
+            assert!(!a.player_in_level([0, 0, 0, 99]));
 
             let stone = b
                 .pack
@@ -522,6 +536,57 @@ fn entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubl
             // The players stayed where they were: a tree with no player in it is all that moves.
             assert_eq!(guest_conns(a), [12]);
             assert_eq!(guest_conns(&b), [13]);
+        });
+    });
+}
+
+/// A player's mount and all it rides wait for the player, with the others aboard.
+#[test]
+#[ignore = "daily"]
+fn what_a_players_mount_rides_stays_until_the_player_goes() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let _b = a.region_topology().born.into_iter().next().unwrap().game;
+            let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let at = Vec3::new(FAR + 2.5, 64.0, 5.5);
+            a.spawn_primed_tnt(
+                horizon_core::position::BlockPos::new(at.x as i32, 64, 5),
+                false,
+                None,
+                None,
+            );
+            let tnt = a.tnts.iter().last().unwrap().id;
+            let boat = 710;
+            (a.boats).push(super::boats::Boat::new(boat, "oak".into(), at, 0.0));
+            for (id, vehicle) in [(701, tnt), (702, boat), (703, boat)] {
+                let mut m = Mob::new(id, cow.clone(), at, 0.0);
+                m.extra.mount = Some(vehicle);
+                a.mobs.push(m);
+            }
+            let ride = |a: &mut Game<'_>, conn, mount| {
+                let hub = &mut a.lan.as_mut().unwrap().hub;
+                hub.update_guest(conn, |g| g.vehicle = mount).unwrap();
+            };
+            ride(a, 12, Some(701));
+            a.hand_off_strays(None);
+            assert_eq!(mob_ids(a), [101, 701]);
+            assert_eq!((a.tnts.len(), a.boats.len()), (1, 0));
+            ride(a, 12, None);
+            a.hand_off_strays(None);
+            assert_eq!(mob_ids(a), [101]);
+            assert_eq!(a.tnts.len(), 0);
+
+            (a.boats).push(super::boats::Boat::new(boat, "oak".into(), at, 0.0));
+            for id in [704, 705] {
+                let mut m = Mob::new(id, cow.clone(), at, 0.0);
+                m.extra.mount = Some(boat);
+                a.mobs.push(m);
+            }
+            ride(a, 12, Some(704));
+            a.hand_off_strays(None);
+            assert_eq!(mob_ids(a), [101, 704, 705]);
+            assert_eq!(a.boats.len(), 1);
         });
     });
 }

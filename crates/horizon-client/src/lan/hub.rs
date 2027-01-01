@@ -30,7 +30,7 @@ use horizon_protocol::{
     packets::play::{self, Clientbound as C, Serverbound as S},
     text::{literal, translatable},
 };
-use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 use {
     horizon_core::nbt::{JavaString, Tag},
     horizon_mod_runtime::attachments::Holder,
@@ -388,7 +388,6 @@ pub struct Hub {
     pub chunk_watches: ChunkWatchLog,
     /// Kicks waiting for the game thread to notify native mods.
     pending_kicks: Vec<HostEvent>,
-    pending_logouts: crate::fast_hash::FxHashMap<u128, Weak<()>>,
     /// The disk copy can be stale until this player's next successful logout save.
     failed_logout_saves: crate::fast_hash::FxHashSet<u128>,
     /// A native mod listens to `player_move`: a changed report waits for the game ([`pending_move`]).
@@ -483,10 +482,10 @@ pub struct Hub {
     pub(super) provenance: Option<Arc<Mutex<super::provenance::ProvenanceHost>>>,
     /// The watchdog's mark of the region this hub is of; None for the server's.
     pub abandoned: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
-    /// nothing else asks it; chat is the chat-guard mod's. One for the whole server: the server's hub
-    /// and every resident region's hold the same one ([`SharedChatGuard`]).
+    /// A legacy guard installed explicitly by a host. Native mods may declare its types.
     pub chat_filter: Option<SharedChatGuard>,
+    /// Dedicated servers and their regions share an immutable matcher for `text_allowed`.
+    word_list: Option<horizon_server_files::chat_guard::WordList>,
     /// The far ring, when `server.toml`'s `max_view_distance` turns it on (dedicated servers).
     pub far: Option<super::far::Far>,
     /// The `immediate_respawn` game rule, as the players were last told.
@@ -587,8 +586,8 @@ pub struct Hub {
     /// `away_inbox` for it (a resident region, `regions.rs`).
     pub away: std::collections::HashSet<u32>,
     /// Players who logged in again from another place while a region holds them: the server's game asks their
-    /// region to kick them (`Game::kick_away_duplicates`).
-    pub away_duplicates: Vec<u128>,
+    /// region to kick them off the connection they had (`Game::kick_away_duplicates`).
+    pub away_duplicates: Vec<(u128, u32)>,
     /// The events of away players, by connection, shared by the server's hub and every region's
     /// ([`AwayInbox`]).
     pub(crate) away_inbox: Arc<AwayInbox>,
@@ -742,6 +741,7 @@ impl Hub {
             provenance: None,
             abandoned: None,
             chat_filter: None,
+            word_list: None,
             far: None,
             singleplayer_owner: None,
             split_players: Default::default(),
@@ -803,7 +803,6 @@ impl Hub {
             packet_drain: None,
             deferred_payloads: Vec::new(),
             pending_kicks: Vec::new(),
-            pending_logouts: Default::default(),
             failed_logout_saves: Default::default(),
             moves_listened: false,
             packets_listened: false,
@@ -985,6 +984,27 @@ impl Hub {
             self.publish_guest(g);
         }
     }
+    /// Notes in the shared roster that this hub holds its players now: a region the watchdog lets go loses those,
+    /// and no others ([`Hub::drop_away_players`]).
+    pub fn hold_guests(&self) {
+        let mine = |conn| self.guest(conn).is_some();
+        (self.lan.shared).roster_hold(mine, self.abandoned.as_ref());
+    }
+    /// The player on `conn` is on the way to another game: none holds them until it takes them in.
+    pub fn hold_on_the_way(&self, conn: u32) {
+        self.lan.shared.roster_hold(|c| c == conn, None);
+    }
+    /// The player on `conn`, whose region was let go while it handed them over: no game takes them in any more.
+    pub fn drop_on_the_way(&self, conn: u32, reason: &Tag) {
+        let sender = {
+            let roster = self.lan.shared.roster.lock().unwrap();
+            (roster.iter().find(|e| e.conn == conn)).map(|e| e.sender.clone())
+        };
+        if let Some(sender) = sender {
+            sender.disconnect(reason.clone());
+        }
+        self.lan.shared.roster_remove(conn);
+    }
     pub(super) fn publish_guest(&self, g: &Guest) {
         self.lan.shared.roster_set(super::RosterEntry {
             conn: g.conn,
@@ -1008,6 +1028,7 @@ impl Hub {
                 won_game: g.won_game,
                 seen_credits: g.seen_credits,
             }),
+            held_by: self.abandoned.clone(),
         });
     }
     fn broadcast_to<'g>(&self, packet: &C, guests: impl IntoIterator<Item = &'g Guest>) {
@@ -1207,10 +1228,6 @@ impl Hub {
         // A player back from a region: a region's own hub is told in `copy_region_settings`.
         self.tell_missed_distances();
         self.end_refreshes();
-        if !self.pending_logouts.is_empty() {
-            self.pending_logouts
-                .retain(|_, guard| guard.strong_count() != 0);
-        }
         self.anticheat_tick(ctx.tick_rate);
         let mut events = self.begin_payload_poll();
         self.finish_fake_kicks(&mut events);
@@ -1339,9 +1356,8 @@ impl Hub {
                 }
                 // An older participating guest with this profile does not
                 // survive the new login either (vanilla's duplicate-login
-                // takeover): `try_admit`'s kick is only queued while the
-                // profile holds its place, and the old connection's Left
-                // can be lost with it, so without this the two rows would
+                // takeover). `try_admit` lets a login in only once no hub holds
+                // the player, so this is the backstop: without it two rows would
                 // load and save the same player as ghosts of each other.
                 while let Some(i) = self
                     .guests
@@ -1425,8 +1441,9 @@ impl Hub {
                 }
                 // The player is away in a region: the server's game asks it to kick them (a task that follows the
                 // player), and the new login waits for the leave as it does here.
-                if self.remote_roster().iter().any(|e| e.uuid == uuid) {
-                    self.away_duplicates.push(uuid);
+                let away = (self.remote_roster().into_iter()).find(|e| e.uuid == uuid);
+                if let Some(conn) = away.map(|e| e.conn) {
+                    self.away_duplicates.push((uuid, conn));
                 }
             }
         }
@@ -1438,7 +1455,22 @@ impl Hub {
     /// here in arrival order: the client counts them as acknowledged, and its next
     /// message after the freeze would not validate otherwise.
     pub(crate) fn keep_acknowledgements(&mut self, i: usize, events: &mut Vec<HostEvent>) {
-        let inbox = self.guests.update(i, |g| std::mem::take(&mut g.inbox));
+        // Chat waiting for the services' keys came first; only the session goes on waiting.
+        let inbox = self.guests.update(i, |g| {
+            let mut inbox = std::collections::VecDeque::new();
+            for entry in std::mem::take(&mut g.chat_waits) {
+                match entry {
+                    InboxItem::Kept(packet, credit)
+                        if !matches!(packet, S::ChatSessionUpdate(_)) =>
+                    {
+                        inbox.push_back(InboxItem::Packet(packet, credit));
+                    }
+                    session => g.chat_waits.push_back(session),
+                }
+            }
+            inbox.append(&mut g.inbox);
+            inbox
+        });
         let mut credits = Vec::new();
         let mut inbox = inbox.into_iter();
         while let Some(entry) = inbox.next() {
@@ -1657,9 +1689,7 @@ impl Hub {
         );
     }
     pub fn player_logout_pending(&self, uuid: u128) -> bool {
-        self.pending_logouts
-            .get(&uuid)
-            .is_some_and(|guard| guard.strong_count() != 0)
+        self.lan.shared.logout_pending(uuid)
     }
     pub fn player_logout_save_failed(&self, uuid: u128) -> bool {
         self.failed_logout_saves.contains(&uuid)
@@ -1672,23 +1702,35 @@ impl Hub {
         }
     }
     /// An offline reader must wait until every queued logout for this player finishes saving.
-    pub fn hold_player_logout(&mut self, uuid: u128) -> Arc<()> {
-        let guard = self.pending_logouts.entry(uuid).or_default();
-        guard.upgrade().unwrap_or_else(|| {
-            let pending = Arc::new(());
-            *guard = Arc::downgrade(&pending);
-            pending
-        })
+    pub fn hold_player_logout(&mut self, uuid: u128) -> Arc<super::Logout> {
+        self.lan.shared.hold_logout(uuid, self.abandoned.clone())
+    }
+    /// The player on `conn` is about to read their file: it stays theirs until they are placed
+    /// ([`Hub::release_login`]) or gone, also when their connection ends before.
+    pub fn hold_login(&mut self, conn: u32) {
+        let waiting = (self.guest(conn)).filter(|g| !g.placed && g.participates_online());
+        if let Some(uuid) = waiting.map(|g| g.uuid) {
+            let guard = self.hold_player_logout(uuid);
+            self.update_guest(conn, |g| g.logout_guard = Some(guard));
+        }
+    }
+    /// The guest at `i` is placed and in the roster, which says from here that their file is theirs.
+    pub(super) fn release_login(&mut self, i: usize) {
+        self.guests.update(i, |g| drop(g.logout_guard.take()));
     }
     /// The event owns the guard even if the game drops the event without handling it.
     pub fn leave_event(&mut self, mut guest: Guest) -> HostEvent {
-        if guest.participates_online() {
+        if guest.participates_online() && guest.logout_guard.is_none() {
             guest.logout_guard = Some(self.hold_player_logout(guest.uuid));
         }
         HostEvent::Left(Box::new(guest))
     }
     pub(super) fn remove_guest(&mut self, i: usize, reason: &str) -> Guest {
         let mut g = self.guests.remove(i);
+        // Before the roster forgets them: a new login of theirs waits for the one or the other.
+        if g.participates_online() {
+            g.logout_guard = Some(self.hold_player_logout(g.uuid));
+        }
         // The connection's debug subscriptions die with it, as
         // `ServerDebugSubscribers.tick` prunes a gone player's entries.
         g.debug_subscriptions.clear();
@@ -1742,6 +1784,8 @@ impl Hub {
             ac.set_alerts_for(g.uuid, true);
         }
         if !g.placed {
+            // An entry that outlives them would keep their next login waiting (`Shared::still_leaving`).
+            self.lan.shared.roster_remove(g.conn);
             return g;
         }
         // `PlayerList.remove`: the entities it tracked stop (`removePairing`).
@@ -1768,18 +1812,26 @@ impl Hub {
         }
         n
     }
-    /// The players of a region the watchdog let go while its thread still held them (a hang): `(connection,
-    /// uuid, entity id, name, sender)`. Each is disconnected with `reason`, and every other player sees them go;
-    /// nothing of theirs is saved.
+    /// The players the region with the mark `region` still held when the watchdog let it go and its hub could not
+    /// drop them itself (a hang: its thread has it). Each is disconnected with `reason`, and every other player
+    /// sees them go; nothing of theirs is saved. Their connections.
     pub fn drop_away_players(
         &mut self,
-        gone: Vec<(u32, u128, i32, String, super::PlayerSender)>,
+        region: &Arc<std::sync::atomic::AtomicBool>,
         reason: &Tag,
-    ) {
-        for (conn, uuid, entity_id, name, sender) in gone {
-            sender.disconnect(reason.clone());
-            self.player_gone(conn, uuid, entity_id, &name, false);
+    ) -> Vec<u32> {
+        let theirs = |e: &&super::RosterEntry| {
+            (e.held_by.as_ref()).is_some_and(|by| Arc::ptr_eq(by, region))
+        };
+        let gone: Vec<super::RosterEntry> = {
+            let roster = self.lan.shared.roster.lock().unwrap();
+            roster.iter().filter(theirs).cloned().collect()
+        };
+        for e in &gone {
+            e.sender.disconnect(reason.clone());
+            self.player_gone(e.conn, e.uuid, e.entity_id as i32, &e.name, false);
         }
+        gone.iter().map(|e| e.conn).collect()
     }
     /// Takes the frozen player `uuid` out of the world because a proxy moved it to another
     /// server, for the hand-over `id`: the others see it go (its entity and its player-list

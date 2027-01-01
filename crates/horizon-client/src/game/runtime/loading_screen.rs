@@ -164,6 +164,21 @@ fn leave_exclusive(settings: &mut Settings, os: &str) -> bool {
     true
 }
 
+// winit buffers WM_SIZE while creating a window and changing fullscreen. By
+// delivery the same HWND can already have its final client size. Keep zero
+// sizes so minimising still suspends the renderer.
+#[cfg(any(windows, test))]
+fn windows_loading_size(
+    event: winit::dpi::PhysicalSize<u32>,
+    client: winit::dpi::PhysicalSize<u32>,
+) -> winit::dpi::PhysicalSize<u32> {
+    if event.width == 0 || event.height == 0 {
+        event
+    } else {
+        client
+    }
+}
+
 /// The window the game opens in, `size` in winit's units.
 fn create_window(
     event_loop: &ActiveEventLoop,
@@ -400,12 +415,14 @@ impl Loading {
         id: WindowId,
         mut event: WindowEvent,
     ) {
-        if self.window.as_ref().is_none_or(|w| w.id() != id) {
+        let Some(window) = self.window.as_ref().filter(|w| w.id() == id) else {
             return;
+        };
+        #[cfg(windows)]
+        if let WindowEvent::Resized(size) = &mut event {
+            *size = windows_loading_size(*size, window.inner_size());
         }
-        if matches!(event, WindowEvent::Focused(false))
-            && let Some(window) = &self.window
-        {
+        if matches!(event, WindowEvent::Focused(false)) {
             horizon_client::window::minimize_on_focus_lost(window);
         }
         follow_keymap(&mut event);
@@ -1116,6 +1133,17 @@ pub(super) fn damaged_prepared(root: &std::path::Path) -> Option<String> {
     None
 }
 
+/// `Minecraft.<init>`'s `gameConfig.display.withSize`: options.txt's overrideWidth and
+/// overrideHeight, when both are set, are the window's size whatever the command line asked for.
+/// Past 8192 (an agent session's limit too) X11 has no such window.
+pub(super) fn window_size(settings: &Settings, asked: [u32; 2]) -> [u32; 2] {
+    match ["overrideWidth", "overrideHeight"].map(|key| settings.file.int(key)) {
+        [w, h] if w > 0 && h > 0 => [w as u32, h as u32],
+        _ => asked,
+    }
+    .map(|size| size.min(8192))
+}
+
 /// `Minecraft.<init>`: `startedCleanly` left false means the previous start
 /// died before `onGameLoadFinished`. Vanilla then leaves fullscreen
 /// ("resetting fullscreen mode") so a start that died on the display mode can
@@ -1139,6 +1167,20 @@ pub(super) fn unclean_start_recovery(settings: &mut Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffered_windows_resizes_follow_the_current_client_area() {
+        use winit::dpi::PhysicalSize;
+        let initial = PhysicalSize::new(1424, 714);
+        let windowed = PhysicalSize::new(1280, 720);
+        let fullscreen = PhysicalSize::new(1920, 1080);
+        let minimized = PhysicalSize::new(0, 0);
+        for current in [fullscreen, windowed] {
+            assert_eq!(windows_loading_size(initial, current), current);
+            assert_eq!(windows_loading_size(current, current), current);
+            assert_eq!(windows_loading_size(minimized, current), minimized);
+        }
+    }
 
     #[test]
     fn only_a_windows_exclusive_loss_starts_windowed_next_time() {
@@ -1184,6 +1226,19 @@ mod tests {
         let (preferred, fallback) = recovery_apis(1, Some(Vulkan), Auto).unwrap();
         assert_eq!(preferred, Some(fallback));
         assert_ne!(fallback, Vulkan);
+    }
+
+    #[test]
+    fn options_txt_overrides_the_window_size_only_with_both_dimensions() {
+        use horizon_client::options_file::V::Int;
+        let mut settings = Settings::default();
+        assert_eq!(window_size(&settings, [1280, 720]), [1280, 720]);
+        settings.file.set("overrideWidth", Int(1600));
+        assert_eq!(window_size(&settings, [1280, 720]), [1280, 720]);
+        settings.file.set("overrideHeight", Int(900));
+        assert_eq!(window_size(&settings, [1280, 720]), [1600, 900]);
+        settings.file.set("overrideWidth", Int(70_000));
+        assert_eq!(window_size(&settings, [1280, 720]), [8192, 900]);
     }
 
     #[test]

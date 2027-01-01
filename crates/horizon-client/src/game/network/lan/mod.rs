@@ -86,8 +86,8 @@ pub(super) struct LanHost {
     pub play: horizon_client::fast_hash::FxHashMap<u32, super::lan_actions::GuestPlay>,
     /// Each guest's menu owners, outside `play` (`as_guest` lifts that).
     pub menus: horizon_client::fast_hash::FxHashMap<u32, super::lan_menus::GuestMenus>,
-    /// Blocks broken this tick (their sound is a level event for the guests).
-    pub broken: Vec<[f64; 3]>,
+    /// Blocks broken this tick and their break sounds (a level event for the guests).
+    pub broken: Vec<([f64; 3], std::sync::Arc<str>)>,
     /// Hurt time, death and swing time (while swinging) of the mobs guests
     /// see; the players' hurt time by entity id.
     pub(in crate::game) mob_state: HashMap<super::Dim, HashMap<u32, (i32, bool, Option<i32>)>>,
@@ -215,6 +215,7 @@ impl LanHost {
             guest.trace_handoff("split");
         }
         r.hub.guests.extend(guests);
+        r.hub.hold_guests();
         for conn in conns {
             if let Some(p) = self.play.remove(conn) {
                 r.play.insert(*conn, p);
@@ -253,6 +254,7 @@ impl LanHost {
         }
         let mut guest = self.hub.hand_guests(&[conn]).pop()?;
         self.hub.keep_scoreboard_away(&guest);
+        self.hub.hold_on_the_way(conn);
         let (theirs, others) = std::mem::take(&mut self.events)
             .into_iter()
             .partition(|event| event.follows(&guest));
@@ -294,6 +296,7 @@ impl LanHost {
         }
         kit.guest.trace_handoff("transfer");
         self.hub.guests.push(kit.guest);
+        self.hub.hold_guests();
         self.hub.restore_guest_order();
     }
 
@@ -538,7 +541,7 @@ impl Game<'_> {
             }
         }
         if let Some(host) = self.lan.as_ref() {
-            self.save_guest_records(host, guest);
+            self.save_guest_records(host, guest, true);
         }
     }
 
@@ -553,6 +556,7 @@ impl Game<'_> {
         if !guest.placed {
             return;
         }
+        self.finish_vehicle_trip(guest, vehicle);
         let Some(host) = self.lan.as_ref() else {
             return;
         };
@@ -600,6 +604,7 @@ impl Game<'_> {
             let _ = host.hub.update_guest(conn, |g| {
                 let mut progress = horizon_client::advancements::Progress::from_json(&json);
                 // PlayerAdvancements.applyFrom: advancements this server lacks are dropped.
+                progress.warn_unknown(&tree, &path);
                 progress
                     .criteria
                     .retain(|id, _| tree.by_id.contains_key(id));
@@ -1347,7 +1352,7 @@ impl Game<'_> {
             // before them (`lan_broadcast_changes`): the guest re-runs a
             // piston's `triggerEvent` on the blocks as they were before the
             // move, a base the last tick restored included.
-            for (pos, b0, b1, state) in std::mem::take(&mut self.lan_block_events) {
+            for (pos, b0, b1, state) in std::mem::take(&mut self.level_outbox.block_events) {
                 host.hub.block_event(&self.world, pos, b0, b1, state);
             }
             let entities = states.as_slice();
@@ -1359,7 +1364,7 @@ impl Game<'_> {
             // ChunkMap.TrackedEntity sends to its current viewers. Drain before
             // tick_level changes those pairs, including before equipment clears
             // and removals. Only an entity still awaiting AddEntity has to wait.
-            self.lan_entity_events.retain(|queued| {
+            self.level_outbox.entity_events.retain(|queued| {
                 let (id, event) = queued.packet;
                 if !host.hub.tracks(id)
                     && horizon_client::mobs::item_break::equipment_break_slot(event).is_none()
@@ -1569,6 +1574,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
+        host.hub.hold_login(conn);
         let default_mode = host.hub.config.default_game_mode;
         // `ServerPlayer.calculateGameModeForNewPlayer`: a player new to the
         // world takes the default mode; a known one keeps its own unless the
@@ -1658,28 +1664,32 @@ impl Game<'_> {
         {
             return;
         }
-        if self.dim == super::Dim::Overworld {
-            // ServerPlayer.adjustSpawnLocation searches only for new players.
-            // A returning player waits around their saved Overworld position.
-            let placement = if known {
-                host.hub
-                    .guest(conn)
-                    .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
-                    .map(|g| super::initial_spawn::JoinSpawn::Returning(g.position))
-            } else {
-                Some(super::initial_spawn::JoinSpawn::Searching(None))
-            };
-            if let Some(mut placement) = placement {
-                let Some(feet) = placement.ready(self, spawn) else {
+        // ServerPlayer.adjustSpawnLocation searches only for new players.
+        // A returning player waits around their saved Overworld position. Read while another
+        // level is in place, a join goes on in the Overworld's next turn.
+        let placement = if known {
+            host.hub
+                .guest(conn)
+                .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
+                .map(|g| super::initial_spawn::JoinSpawn::Returning(g.position))
+        } else {
+            Some(super::initial_spawn::JoinSpawn::Searching(None))
+        };
+        if let Some(mut placement) = placement {
+            let feet = match placement.ready(self, spawn) {
+                Ok(Some(feet)) => feet,
+                Ok(None) => {
                     placement.defer(self, conn, entities.to_vec(), spawn, None);
                     return;
-                };
-                if !known && !self.place_new_guest_at(conn, feet) {
+                }
+                Err(chunk) => {
+                    self.refuse_without_ground(conn, chunk);
                     return;
                 }
+            };
+            if !known && !self.place_new_guest_at(conn, feet) {
+                return;
             }
-        } else if !known && !self.place_new_guest_at(conn, spawn) {
-            return;
         }
         self.finish_guest_joined(conn, entities);
     }
@@ -1759,7 +1769,7 @@ impl Game<'_> {
     pub(super) fn lan_block_event(&mut self, pos: [i32; 3], b0: i32, b1: i32) {
         if self.audio.capture.is_some() {
             let state = self.world.block(pos[0], pos[1], pos[2]).0;
-            self.lan_block_events.push((pos, b0, b1, state));
+            self.level_outbox.block_events.push((pos, b0, b1, state));
         }
     }
 }

@@ -56,6 +56,11 @@ impl Game<'_> {
         // `CreativeModeInventoryScreen.keyPressed` clears `ignoreTextInput` on
         // every key, before it decides anything.
         self.creative_ignore_text = false;
+        // Vanilla's screen is the loading screen here, so the key is that
+        // screen's: no mapping clicks, and it does not close on Escape.
+        if self.loading_screen_up() && key != KeyCode::F11 {
+            return Ok(false);
+        }
         if self.sleeping.is_some()
             && self.screen == Screen::Playing
             && !matches!(
@@ -131,6 +136,7 @@ impl Game<'_> {
                 Screen::DebugOptions => self.close_debug_options(),
                 Screen::Mod => self.close_mod_screen(),
                 Screen::HudEditor => self.close_hud_editor(),
+                Screen::TouchEditor => self.close_touch_editor(),
             },
             // `checkHotbarKeyPressed`: the keys the controls bind to the off
             // hand and the hotbar slots, so a rebound key swaps instead of

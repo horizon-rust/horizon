@@ -1386,6 +1386,7 @@ mod tests {
             assert_eq!(item.tick_count(game), Some(77));
 
             game.orbs.push(ExperienceOrb {
+                stuck: horizon_core::geometry::Vec3::ZERO,
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
@@ -1471,6 +1472,7 @@ mod tests {
             game.spawn_item(ItemStack::new("minecraft:stone", 1), [0.0; 3], [0.0; 3], 0);
             let item = game.dropped[0].id;
             game.orbs.push(ExperienceOrb {
+                stuck: horizon_core::geometry::Vec3::ZERO,
                 attachment_lifetime: Default::default(),
                 fall_distance: 0.0,
                 rotation: [0.0, 0.0],
@@ -2809,6 +2811,15 @@ mod pose_tests {
             );
             assert!((host_ref.eye_height(game).unwrap() - 0.4).abs() < 1e-5);
             assert!(game.player.as_ref().unwrap().held_pose);
+            // `Avatar.POSES` gives the swimming pose no vehicle attachment, at any scale.
+            let p = game.player.as_mut().unwrap();
+            assert_eq!(p.vehicle_attachment(), 0.0);
+            p.held_pose = false;
+            p.scale = 3.0;
+            assert!((p.vehicle_attachment() - 1.8).abs() < 1e-12);
+            p.held_pose = true;
+            assert_eq!(p.vehicle_attachment(), 0.0);
+            p.scale = 1.0;
 
             // Mob-only poses are refused on players without disturbing state.
             assert!(!host_ref.set_pose(game, Pose::Roaring, true));

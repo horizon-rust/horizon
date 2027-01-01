@@ -14,6 +14,8 @@ Its API reference comes from this repository's `docs/api/`.
 - **Bugs** belong in [GitHub issues](https://github.com/horizon-rust/horizon/issues). Include the steps to
   reproduce, what you expected, what happened, your Horizon version and your operating system.
 - **Mod-first design.** Keep specialized algorithms in shared Rust libraries and finished features in mods.
+  When moving [an existing client Extra](docs/design/mod-first.md#moving-an-existing-client-extra),
+  explain whether players control a setting or manage a separate package.
   For new mod APIs, platform capabilities or built-in gameplay, [propose the smallest missing primitive](docs/design/mod-first.md)
   before claiming or coding, even for a small PR. Check the [Modding Roadmap](docs/design/mod-api/roadmap.md)
   and [API direction](docs/design/mod-api/direction.md) first.
@@ -151,8 +153,9 @@ and #translations on Horizon's Discord. Never mark machine-written text as revie
 
 ## Claim before you start
 
-For [design work](docs/design/mod-first.md), wait for independent approval of the issue before `/claim`.
-For ordinary work a short issue is enough.
+For [full designs](docs/design/mod-first.md#full-design), wait for independent approval of the issue before `/claim`.
+For ordinary work and [internal integrations](docs/design/mod-first.md#internal-integration) a short issue is enough.
+Link a new internal integration for an existing feature with `Architecture: #123` on the PR for one independent review.
 
 Work is tracked in GitHub issues, and an issue that is assigned is taken (so is one with the `in progress` label:
 claimed on Discord with Kira's `/claim`): pick another, or ask its holder in the thread. Before you start, comment
@@ -205,7 +208,8 @@ it (edited on every push, never repeated): talk to its author in the thread befo
   through a save`. The kind is one of the words below; the area is an area label, several with commas
   (`perf(chunks,rendering): ...`), or leave it out (`docs: ...`). Release notes drop the prefix.
 - **Tick its kind** in the template: `parity` (Horizon now does what vanilla does), `bug` (a crash or breakage),
-  `perf`, `feature` (new for players), `extra` (Horizon-only, off by default), `tooling` or `docs`. A workflow sets
+  `perf`, `feature` (new for players), `extra` (new Horizon feature, off by default), `refactor` (reorganize existing
+  behavior), `tooling` or `docs`. A workflow sets
   that label from the box, else from the title, and area labels (`launcher`, `mobs`, `worldgen`, `rendering`, `translations`...)
   from the title and the paths you change. A size label (`size: XS` up to 50 lines, `S` 150, `M` 500, `L` 3000,
   `XL` over) counts the lines GitHub shows as added and removed outside Markdown, test and translation files: what
@@ -236,17 +240,10 @@ How agents, checks, releases and signed updates keep this safe: [security](docs/
 
 ### Large pull requests
 
-3000 lines of code ([what counts](#pull-requests)) stays the default. A pull request that can't be split below it
-starts from a spec:
-
-1. **Open an issue with the spec** before the code: what changes, the files it touches, the behaviour players and
-   other code will see, and the tests or harnesses that prove it.
-2. **A maintainer approves the spec** in the issue. Code written before that may have to change or wait.
-3. **The pull request links the approved issue** (`Spec: #123` in the description) and stays within it; a change of
-   plan goes back to the issue first.
-4. **An agent check compares the code with the spec**, run by the maintainers' agents: anything the spec doesn't
-   cover, or that it promises and the code doesn't do, comes back to you.
-5. **Then the normal review**, as for any pull request.
+3000 lines of code ([what counts](#pull-requests)) stays the default. If a pull request can't be split below it, put a
+short plan in its issue before the code: what changes, the files it touches and the tests or harnesses that prove it.
+Keep the plan up to date. It needs no approval, unless the change needs a
+[design](docs/design/mod-first.md#before-implementation) at any size: then that issue holds the plan too.
 
 ## Parity checks on forks
 
