@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The repository's formatting scan used by `tools/pr_ready.py`.
+"""The repository's formatting scan, used by `tools/pr_ready.py` and CI.
 
     python3 tools/ci/format_scan.py          # show every unformatted file
     python3 tools/ci/format_scan.py --fix    # format them
