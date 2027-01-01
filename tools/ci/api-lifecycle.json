@@ -82,7 +82,7 @@
     {
       "name": "Entity draw distance and frustum culling",
       "owner": "Rendering",
-      "design": 31460,
+      "design": 32858,
       "level": "preview",
       "items": [
         "method:EntityRenderers::set_frustum_culling",
