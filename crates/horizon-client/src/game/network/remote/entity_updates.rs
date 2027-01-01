@@ -379,6 +379,9 @@ impl Game<'_> {
             }
             None => {
                 let mut player = PlayerMotion::new(self.motion, position)?;
+                if let Some(remote) = &self.remote {
+                    player.movement_version = remote.session.server_version();
+                }
                 // The id the server gave, for the hooks the motion fires.
                 player.entity_id = self.own_entity_id();
                 // Player.tick derives noPhysics from the current game mode.

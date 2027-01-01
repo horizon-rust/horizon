@@ -13,6 +13,7 @@ use horizon_core::{
     position::BlockPos,
     random::RandomSource,
 };
+use horizon_protocol::adapter::ServerVersion;
 use horizon_world::native_load_context::LoopContext;
 use horizon_world::{
     attribute_map::ValueKind,
@@ -462,6 +463,8 @@ pub struct PlayerMotion {
     /// `Entity.pistonDeltas` and `pistonDeltasGameTime`: how far a moving
     /// block has pushed this entity this tick (0.51 at most on any axis).
     pub piston: horizon_world::piston_movement::PistonMovement,
+    /// The local player's movement math follows the protocol chosen at join.
+    pub movement_version: ServerVersion,
     pub yaw: f32,
     pub head_yaw: f32,
     pub jumping: bool,
@@ -1046,11 +1049,21 @@ pub fn trapdoor_blocks(facts: &crate::blocks::BlockFacts) -> BTreeSet<String> {
     out
 }
 
+fn movement_rotation(version: ServerVersion, yaw: f32) -> (f32, f32) {
+    let angle = f64::from(yaw * trig::DEG_TO_RAD);
+    match version {
+        ServerVersion::V1_21_11
+        | ServerVersion::V26_1
+        | ServerVersion::V26_2
+        | ServerVersion::V26_3 => trig::sin_cos_26_3(angle),
+        // Earlier clients scaled in float. Keep their existing behavior.
+        _ => trig::sin_cos(angle),
+    }
+}
+
 /// `LocalPlayer.isHorizontalCollisionMinor` for the input `[xxa, zza]`.
-fn horizontal_collision_minor(yaw: f32, input: [f32; 2], movement: Vec3) -> bool {
-    let rad = yaw * (std::f32::consts::PI / 180.0);
-    let sin = f64::from(horizon_core::geometry::trig::sin(f64::from(rad)));
-    let cos = f64::from(horizon_core::geometry::trig::cos(f64::from(rad)));
+fn horizontal_collision_minor((sin, cos): (f32, f32), input: [f32; 2], movement: Vec3) -> bool {
+    let (sin, cos) = (f64::from(sin), f64::from(cos));
     let (xxa, zza) = (f64::from(input[0]), f64::from(input[1]));
     let global_x = xxa * cos - zza * sin;
     let global_z = zza * cos + xxa * sin;

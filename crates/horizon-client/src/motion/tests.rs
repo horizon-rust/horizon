@@ -49,22 +49,22 @@ fn horizontal_collision_minor_by_angle() {
     // Yaw 0 looks along +z; forward input.
     let fwd = [0.0, 1.0];
     assert!(horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.02, 0.0, 0.2)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.2, 0.0, 0.05)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         fwd,
         Vec3::new(0.0, 0.0, 0.0)
     ));
     assert!(!horizontal_collision_minor(
-        0.0,
+        (0.0, 1.0),
         [0.0, 0.0],
         Vec3::new(0.0, 0.0, 0.2)
     ));
@@ -3939,4 +3939,19 @@ fn predict_player_displacement_off_platform_clears_ground_and_supporting_block()
     assert!(!player.ground.on_ground);
     assert_eq!(player.ground.supporting_block, None);
     assert!(!player.ground.on_ground_no_blocks);
+}
+
+#[test]
+fn diagonal_walk_uses_the_connected_versions_yaw() {
+    // First forward packet from rest at (18.5, 70, 0.5), yaw -45, on stone.
+    // 26.3 and 1.21.11 quantize cosine one entry below positive 45 degrees.
+    let first_z = |version| {
+        let input = Vec3::new(0.0, 0.0, f64::from(0.98_f32));
+        0.5 + living_air::input_vector_with_rotation(input, 0.1, movement_rotation(version, -45.0))
+            .z
+    };
+    assert_eq!(first_z(ServerVersion::V26_3), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V1_21_11), 0.5692898242442431);
+    assert_eq!(first_z(ServerVersion::V26_4), 0.5692964657516201);
+    assert_eq!(first_z(ServerVersion::Current), 0.5692964657516201);
 }

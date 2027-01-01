@@ -66,6 +66,7 @@ impl PlayerMotion {
             block_landing: None,
             stuck_multiplier: Vec3::ZERO,
             piston: Default::default(),
+            movement_version: ServerVersion::Current,
             yaw: 0.0,
             head_yaw: 0.0,
             jumping: false,

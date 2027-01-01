@@ -55,6 +55,19 @@ pub fn sin_cos(angle: f64) -> (f32, f32) {
     }
 }
 
+/// 1.21.11 through 26.3 `Mth` truncates each signed index *after* adding
+/// the cosine offset. At negative angles the two indices can be 16383 apart.
+pub fn sin_cos_26_3(angle: f64) -> (f32, f32) {
+    let table = sine_table();
+    let sample = |index: i64| match (index & 65535) as usize {
+        // The only cardinal entry whose generated value changed in 26.4.
+        32768 => std::f64::consts::PI.sin() as f32,
+        i => table[i],
+    };
+    let scaled = angle * SCALE;
+    (sample(scaled as i64), sample((scaled + 16384.0) as i64))
+}
+
 /// `Mth.atan2`: vanilla's table-driven arctangent.
 pub fn atan2(mut y: f64, mut x: f64) -> f64 {
     static TABLES: OnceLock<(Vec<f64>, Vec<f64>)> = OnceLock::new();
