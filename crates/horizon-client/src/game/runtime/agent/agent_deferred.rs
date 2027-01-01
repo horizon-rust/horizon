@@ -49,7 +49,7 @@ pub(super) struct PendingChat {
     /// A client mod has already turned the command down.
     mods_passed: bool,
     deadline: Instant,
-    /// When it stops waiting for the level loading screen, set once it had to.
+    /// When it stops waiting for the level loading screen, set while that is up.
     loading_deadline: Option<Instant>,
     /// The tick count when its turn came.
     since: Option<u64>,
@@ -254,14 +254,16 @@ impl Game<'_> {
         let Some(since) = chat.since else {
             // The level loading screen takes the keys.
             let loading = self.player.is_some() && self.loading_screen_up();
-            if loading {
-                let now = Instant::now();
-                if now >= *chat.loading_deadline.get_or_insert(now + LOADING_WAIT) {
-                    let why = "the level loading screen did not close; nothing was sent";
-                    self.abandon_chat(chat, &json!({ "error": why }));
-                    self.advance_chat();
-                    return;
-                }
+            let now = Instant::now();
+            for waiting in self.agent.chats.iter_mut().chain([&mut chat]) {
+                let deadline = waiting.loading_deadline.unwrap_or(now + LOADING_WAIT);
+                waiting.loading_deadline = loading.then_some(deadline);
+            }
+            if chat.loading_deadline.is_some_and(|deadline| now >= deadline) {
+                let why = "the level loading screen did not close; nothing was sent";
+                self.abandon_chat(chat, &json!({ "error": why }));
+                self.advance_chat();
+                return;
             }
             // A turn in flight ends first: a player does not turn and type at once.
             if self.agent.glide.is_none() && !loading {
