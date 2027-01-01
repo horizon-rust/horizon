@@ -1253,6 +1253,13 @@ impl Streaming {
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
                         if let Some(view) = self.light_views.get(&n) {
                             Some(view.clone())
+                        } else if self
+                            .shared
+                            .aborted
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            // No worker would make the view: the proto chunk stays for the save.
+                            return None;
                         } else {
                             let proto = self.protos.get_mut(&n)?.take()?;
                             self.viewing.insert(n);

@@ -78,6 +78,17 @@ pub(super) enum Job {
     /// is given back here, not in the frame.
     Free(Vec<((i32, i32, i32), SectionMesh)>),
 }
+impl Job {
+    /// Whether a worker runs it after `abort_generation`: a save, and what holds a column no
+    /// proto chunk brings back. A generated chunk to check, and a proto chunk to finish that
+    /// another streamer may have saved over, which only a worker can look for.
+    pub(super) fn runs_after_abort(&self) -> bool {
+        matches!(
+            self,
+            Job::Save(..) | Job::Recheck(..) | Job::Finish(.., true)
+        )
+    }
+}
 /// What decoration wrote into the final chunks of its region.
 #[derive(Default)]
 pub struct FinalWrites {
@@ -358,7 +369,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             .load(std::sync::atomic::Ordering::Relaxed)
         {
             for q in queue.iter() {
-                if matches!(q.job, Job::Save(..)) {
+                if q.job.runs_after_abort() {
                     return Some(Rank::new(Class::Urgent, q.priority));
                 }
             }
@@ -380,9 +391,10 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             .aborted
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            // Only saves run while aborted, one worker per save: reporting
-            // two when two are pending lets the first save's worker wake a
-            // peer instead of running both saves in series.
+            // Only saves and what a save waits for run while aborted, one
+            // worker per job: reporting two when two are pending lets the
+            // first one's worker wake a peer instead of running both in
+            // series.
             return self
                 .shared
                 .queue
@@ -390,7 +402,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
                 .unwrap()
                 .pending
                 .iter()
-                .filter(|q| matches!(q.job, Job::Save(..)))
+                .filter(|q| q.job.runs_after_abort())
                 .take(2)
                 .count();
         }
@@ -412,7 +424,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         };
         // A cancelled job spends no mesh worker time. Return to the pool so
         // the next job is ranked against every other source as usual.
-        if cancelled || (aborted && !matches!(job.job, Job::Save(..))) {
+        if cancelled || (aborted && !job.job.runs_after_abort()) {
             return true;
         }
         let started = (job_stats::enabled() || matches!(job.job, Job::Mesh(..))).then(|| {
