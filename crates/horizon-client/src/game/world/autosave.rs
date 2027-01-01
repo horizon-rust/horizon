@@ -395,7 +395,7 @@ impl Game<'_> {
                 startup::quiet_time("save.region_wait", || self.wait_for_region_saves(round));
                 for save in self.level_saves() {
                     // Drain every level even after an error, keeping the first failure.
-                    region_flush = region_flush.and(save.flush());
+                    region_flush = region_flush.and(save.flush_queued());
                 }
                 // An entity may have landed in a region between that region's save and the file above.
                 self.finish_arrivals_save();
