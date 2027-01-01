@@ -25,13 +25,13 @@ else:
 LABELS = {
     "needs-design": ("fbca04", "Waiting for a mod-first design decision"),
     "design-approved": ("0e8a16", "Design approved for this revision"),
-    "needs-architecture": ("fbca04", "Waiting for an independent review of an internal integration"),
+    "needs-architecture": ("fbca04", "A person must approve this internal change on the PR"),
     "architecture-approved": ("0e8a16", "Internal integration reviewed for this PR revision"),
     "belongs-in-mod": ("5319e7", "Build this in a mod or shared library"),
 }
 QUESTIONS = ("Limitation", "Existing API", "Mod or library", "Smallest primitive",
              "Other uses", "Compatibility", "Performance")
-LINK = re.compile(r"^Design:[ \t]*#([1-9][0-9]{0,8})[ \t]*$", re.I | re.M)
+LINK = re.compile(r"^(Design|Spec):[ \t]*#([1-9][0-9]{0,8})[ \t]*$", re.I | re.M)  # `Spec:` is the old word.
 ARCHITECTURE = re.compile(r"^Architecture:[ \t]*#([1-9][0-9]{0,8})[ \t]*$", re.I | re.M)
 INTERNAL = "internal integration point"
 GAME_KINDS = {"feature", "extra"}
@@ -71,8 +71,14 @@ def labels(item):
 
 
 def proposal(issue):
-    return bool(re.match(r"^(mod api|design)\s*:", issue.get("title", "").strip(), re.I)
+    return bool(re.match(r"^(mod api|design|spec)\s*:", issue.get("title", "").strip(), re.I)
                 or "### Smallest primitive" in visible(issue.get("body")))
+
+
+def optional_design(issue, command):
+    """An old `Spec:` title alone: big refactors used it too, so it gets the bot's hint and holds nothing up."""
+    return bool(not command and re.match(r"^spec\s*:", issue.get("title", "").strip(), re.I)
+                and "### Smallest primitive" not in visible(issue.get("body")))
 
 
 def game_change(path, patch):
@@ -376,6 +382,91 @@ def reasons(pr, files, growth=False, read_blob=None):
     return sorted(found)
 
 
+# The crates a published mod is built against or called through. Bundled providers register elsewhere.
+# The mod API also names types of these horizon-core modules (tests/test_design_gate.py compares the list).
+CORE_MODULES = {"bounding_box", "connection_kind", "convention_tags", "dimension", "equipment_slot", "game_mode",
+                "geometry", "identifier", "jmath", "json_nbt", "level_id", "level_key", "nbt", "nbt_snbt",
+                "neighbour_update", "position", "provenance", "random", "snbt_text", "text", "trading",
+                "use_animation"}
+CONTRACT_PATH = re.compile(r"crates/horizon-mod-(?:vocab|api|api-gen|api-macros|render|runtime|wasm|points)/"
+                           r"|crates/horizon-core/src/(?:random\.rs$|(?:"  # random/ holds world generation's own.
+                           + "|".join(sorted(CORE_MODULES - {"random"})) + r")(?:\.rs$|/))")
+CONTRACT_MARK = re.compile(r"#!?\s*\[[^\]]*\b(?:replaceable|host_call|horizon_loop)\b"
+                           r"|#\s*\[\s*(?:\w+::)*extension\s*[\](]")
+MARK_IMPORT = re.compile(r"::\s*(?:\{[^}]*\b)?(?:replaceable|host_call|horizon_loop)\b"
+                         r"|\b(?:mod_api|horizon_mod_api_macros)::(?:\{[^}]*\b)?extension\b")
+MARKED_ITEM = re.compile(r"\b(fn|const|static|type|struct|enum|trait|mod)\b")
+
+
+def marked_lines(text):
+    """The lines of each contract mark and of the signature, or the whole type or trait, it marks."""
+    code = re.sub(r"//[^\n]*", lambda m: " " * len(m[0]), text)
+    if MARK_IMPORT.search(CONTRACT_MARK.sub("", code)):
+        yield range(1, text.count("\n") + 2)  # A mark can go by another name here.
+    for mark in CONTRACT_MARK.finditer(text):
+        item = MARKED_ITEM.search(code, code.find("]", mark.start()) + 1)
+        end, depth = item.end() if item else len(code), 0
+        whole = item and item[1] in ("struct", "enum", "trait", "mod")
+        while end < len(code):
+            c = code[end]
+            if depth == 0 and (c == ";" or c == "{" and not whole):
+                break
+            depth += (c in "([{") - (c in ")]}")
+            if depth == 0 and c == "}":
+                break
+            end += 1
+        yield range(text.count("\n", 0, mark.start()) + 1, text.count("\n", 0, end) + 2)
+
+
+def touched_lines(patch):
+    """The head's lines a patch adds, and those that follow a removed one."""
+    pos = 0
+    for line in patch.split("\n"):
+        if match := re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line):
+            pos = int(match[1]) + (match[2] == "0")
+            continue
+        if line.startswith(("+", "-")):
+            yield pos
+        pos += line.startswith(("+", " "))
+
+
+def contract_change(files, signals, read_blob, growth=False):
+    """Whether a PR needs its own approval on top of its plan's: it may change what published mods rely on.
+
+    Wider than `reasons` on purpose. It looks at the diff alone, never at the title, labels or kind, and doesn't
+    cancel a declaration against one removed elsewhere. What it can't read counts as a change.
+    """
+    if growth or API_SIGNALS.intersection(signals):
+        return True
+    unmarked = []
+    for f in files:
+        path, patch = f["filename"], f.get("patch") or ""
+        if CONTRACT_PATH.match(path) or CONTRACT_PATH.match(f.get("previous_filename") or ""):
+            return True
+        # A binary file has no patch either, but GitHub counts no lines for it.
+        if any(sum(line.startswith(side) for line in patch.splitlines()) < (f.get(count) or 0)
+               for side, count in (("+", "additions"), ("-", "deletions"))):
+            return True
+        if not path.endswith(".rs"):
+            continue
+        shown = "\n".join(line[1:] for line in patch.splitlines())
+        if not patch and f["status"] != "renamed" or CONTRACT_MARK.search(shown) or MARK_IMPORT.search(shown):
+            return True
+        if f["status"] not in ("added", "removed"):
+            unmarked.append(f)
+    # A mark above a long signature is outside the patch, and a renamed file changes the path mods use.
+    if len(unmarked) > 100:
+        return True
+    for f in unmarked:
+        text = read_blob(f.get("sha"))
+        if text is None:
+            return True
+        touched = set(touched_lines(f.get("patch") or ""))
+        if any(f["status"] == "renamed" or touched.intersection(lines) for lines in marked_lines(text)):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class Decision:
     label: str = ""
@@ -465,10 +556,11 @@ def architecture_decision(pr, comments, reviewers, issue_lookup, n):
                     f"here with `/design approve {token}`.", token)
 
 
-def pull_decision(pr, signals, comments, reviewers, issue_lookup):
+def pull_decision(pr, signals, comments, reviewers, issue_lookup, contract=lambda: True):
     author = pr["user"]["id"]
     body = visible(pr.get("body"))
-    links = LINK.findall(body)
+    named = LINK.findall(body)
+    links = {n for word, n in named if word.lower() == "design"}
     architecture = ARCHITECTURE.findall(body)
     if not (signals or links or architecture):
         command = restriction(comments, reviewers, {author})
@@ -478,6 +570,11 @@ def pull_decision(pr, signals, comments, reviewers, issue_lookup):
         command = latest(comments, reviewers, {author})
     if command == "mod":
         return decide(command, "")
+    # Big refactors linked their plan with the old word too, so on its own it never asks for a design.
+    # A hold does, also once lifted: the approval that lifts it belongs to the linked design.
+    if links or restriction(comments, reviewers, {author}) == "hold" or set(signals) - REFACTOR_SIGNALS:
+        links = {n for _, n in named}
+        command = latest(comments, reviewers, {author}) if links else command
     if not links and (architecture or signals) and set(signals) <= REFACTOR_SIGNALS and command != "hold":
         if len(architecture) != 1:
             return Decision("needs-architecture", "Check the PR kind. For an internal change, link one open task "
@@ -488,15 +585,34 @@ def pull_decision(pr, signals, comments, reviewers, issue_lookup):
                         "`Design: #123` line linking the approved proposal.")
     if len(links) != 1:
         return Decision("needs-design", "Add one line `Design: #123` linking the approved proposal.")
-    n = int(links[0])
+    n = int(links.pop())
     issue, discussion = issue_lookup(n)
     design = issue_decision(issue, discussion, reviewers, author)
     if design.blocked:
-        return Decision(design.label, f"Resolve the design on #{n} first. "
-                        "Its approval must be independent of the PR author.")
-    # A different proposal, a different PR or any push requires a new scope check.
-    token = revision("pr", pr["number"], author, pr["head"]["sha"], n, design.token)
-    return decide(command, token)
+        if "pull_request" in issue or issue.get("state") != "open":
+            return Decision(design.label, f"#{n} can't be used. {design.message}")
+        # Without a recognised title the issue itself may have no design note, so name what is missing here too.
+        title = (f" Start the title of #{n} with `Design:` so that the bot keeps a design note there."
+                 if design.label == "needs-design" and not proposal(issue) else "")
+        return Decision(design.label, f"Resolve the design on #{n} first, in that issue. {design.message}{title} "
+                        "The issue's approval must be independent of the PR author.")
+    if contract():
+        # A different proposal, a different PR or any push requires a new scope check.
+        decision = decide(command, revision("pr", pr["number"], author, pr["head"]["sha"], n, design.token))
+        if decision.label != "needs-design":
+            return decision
+        return Decision(decision.label, f"The plan in #{n} is approved. This PR may also change what published mods "
+                        "rely on (mod API, host calls or extension points), or its diff can't be fully checked, so "
+                        f"each revision needs its own approval here. {decision.message}", decision.token)
+    # The plan's approval is enough and a push keeps it. This token only lifts a hold on the PR.
+    token = revision("plan", pr["number"], author, n, design.token)
+    held = restriction(comments, reviewers, {author}, token)
+    if held == "mod":
+        return decide(held, "")
+    if held == "hold":
+        return Decision("needs-design", f"A reviewer put this PR on hold. {decide(held, token).message}", token)
+    return Decision("design-approved", f"The plan in #{n} is approved, and pushes here keep that approval. "
+                    "The normal reviewer also checks that this PR stays within the plan.", token)
 
 
 class Github:
@@ -549,7 +665,8 @@ class Github:
             decision = Decision("needs-design", f"GitHub returned an incomplete file list. {action}")
         else:
             signals = reasons(pr, files, growth, self.read_blob)
-            decision = pull_decision(pr, signals, comments, self.reviewers, self.issue)
+            decision = pull_decision(pr, signals, comments, self.reviewers, self.issue,
+                                     lambda: contract_change(files, signals, self.read_blob, growth))
         fresh = self.get(f"pulls/{n}")
         if (fresh["head"]["sha"] != head or fresh["title"] != pr["title"]
                 or fresh.get("body") != pr.get("body") or fresh["base"]["ref"] != pr["base"]["ref"]
@@ -568,7 +685,8 @@ class Github:
 def claim_refusal(repo, issue, claimant):
     api = Github(repo)
     comments = api.comments(issue["number"])
-    if not proposal(issue) and not latest(comments, api.reviewers, {issue["user"]["id"]}):
+    command = latest(comments, api.reviewers, {issue["user"]["id"]})
+    if not proposal(issue) and not command or optional_design(issue, command):
         return None
     result = issue_decision(issue, comments, api.reviewers, claimant)
     if result.blocked:

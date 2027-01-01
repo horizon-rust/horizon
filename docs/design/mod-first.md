@@ -71,14 +71,15 @@ For an existing issue, use the same seven `###` headings. A short answer to each
 | --- | --- | --- |
 | Existing behavior moves behind the same interfaces | Choose `refactor` and describe what stays the same | Ordinary code review |
 | An existing feature needs a new internal hook, registration or settings connection | Link the work issue with `Architecture: #123` | One independent check on the PR |
-| New gameplay, a bundled provider, a platform crate or a public API, host or wire change | Link the approved proposal with `Design: #123` | Design approval before claiming and a scope check on the PR |
+| New gameplay, a bundled provider, a platform crate or a built-in feature | Link the approved proposal with `Design: #123` | Design approval before claiming, then ordinary code review |
+| A public mod API, host call, wire contract or engine extension point | Link the approved proposal with `Design: #123` | Design approval before claiming and a scope check on each PR revision |
 
 Use the strongest applicable review for the whole PR. A `refactor` checkbox cannot excuse a new public
 contract or a bundled provider. Ordinary code review, proof requirements and CODEOWNERS always apply.
 If a fix, parity change or optimization affects player-facing text, saves or packets, use its actual kind.
 For a refactor touching those areas, explain how the behavior stays the same. A reviewer should check
 the evidence before accepting that explanation. New settings, telemetry, systems and very large features
-need an explicit maintainer decision before implementation.
+that vanilla doesn't have need a [full design](#full-design) before implementation.
 
 ### Internal integration
 
@@ -113,13 +114,16 @@ code. The author's account cannot grant its own approval, even with a separate a
    For [mod APIs](mod-api/direction.md#what-new-api-looks-like), name the closest existing call, its gap
    and a concrete example. For always-running callbacks, world-changing calls and new subsystems, also
    identify a published mod, someone building one or the design decision that needs it.
-   Large changes can use the same issue for [the spec](../../CONTRIBUTING.md#large-pull-requests).
-3. A reviewer compares the actual diff to the approved scope and uses the **PR's** approval command on the PR.
+   Large changes can use the same issue for [the plan](../../CONTRIBUTING.md#large-pull-requests).
+3. The plan is approved once: pushes to the PR keep that approval, and the normal reviewer also checks that the
+   PR stays within the plan. Changing the issue's title or text cancels it.
+   A PR that may change what published mods rely on also needs the **PR's** approval command after each push.
+   The bot decides that from the diff, and asks when it can't read all of it. If only the SDK comparison in
+   `verify` finds the addition, the failed check shows the command.
    For SDK changes, check the [published mod comparison](../nightly-mod-check.md#before-merge) for
    affected packages, their dependents and gaps in coverage.
-   The same independent reviewer can do both checks. A push requires a new scope check. A changed proposal
-   needs approval on the issue again. After an issue decision, comment `/design check` on the PR to refresh
-   its note. After approval, re-run failed jobs on the current head. No empty commit is necessary.
+   The same independent reviewer can do both checks. After an issue decision, comment `/design check` on
+   the PR to refresh its note. After approval, re-run failed jobs on the current head. No empty commit is necessary.
 4. For a missed case or a change of plan, reviewers use `/design hold`. Use `/design mod` to redirect a feature.
    To reconsider a smaller proposal, update it and have a reviewer post `/design hold` to get the new
    approval command. Use a fresh comment for every decision. Leave earlier commands intact.
@@ -131,11 +135,11 @@ code. The author's account cannot grant its own approval, even with a separate a
 | Label | Next step |
 | --- | --- |
 | `needs-design` | Read the bot note. Fill in missing answers, link the proposal or get an independent decision. |
-| `design-approved` | The current issue or PR revision has a design decision. Continue normal review and CI. |
+| `design-approved` | The design is approved for this issue or PR. Continue normal review and CI. |
 | `needs-architecture` | Link the open work issue and get one independent review of the internal change on the PR. |
 | `architecture-approved` | The current PR revision and linked task have passed internal review. |
 | `belongs-in-mod` | Move the feature to a mod or library. A reviewer can reopen a narrower proposal with `/design hold`. |
-| `architecture-review` | Greptile was requested separately. Its advice cannot grant or block approval. |
+| `architecture-review` | Nothing to do. An optional AI opinion from Greptile was requested. It decides nothing. |
 
 **Already open PRs** keep their claims. An explicit `Design:` link still requests full review. For a move
 that only adds internal wiring, update the title and kind to `refactor` and replace the design link with
@@ -175,7 +179,7 @@ return the current diff, linked issue or decisions, check the link and retry the
 A **new bundled provider** triggers review regardless of the PR title, kind or labels. The gate checks
 for a new `extras/mods/<name>/horizon-mod.toml`, a new mod ID or enabling `builtin` in an existing
 manifest. It also checks for new built-in registrations in `horizon-official` and `horizon-mod-host`,
-so wiring up a previously added package gets its own scope check. A version bump, a fix inside an
+so wiring up a previously added package needs a design too. A version bump, a fix inside an
 existing mod or moving an unchanged registration within its crate does not trigger this rule.
 If GitHub omits a patch needed to check a manifest or registration, the gate requests review.
 
