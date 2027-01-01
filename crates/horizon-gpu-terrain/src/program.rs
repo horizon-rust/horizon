@@ -6,7 +6,10 @@ use crate::{
     world::{Climate, Palette, World},
 };
 use horizon_core::{
-    density::{Beardifier, BinaryOp, SamplerShape, UnaryOp},
+    density::{
+        Beardifier, BinaryOp, SamplerShape, UnaryOp,
+        graph::{UpscaleAxis, UpscaleMode},
+    },
     geometry::trig::sine_table,
     noise::SimplexNoise,
     random::LegacyRandom,
@@ -579,6 +582,14 @@ fn corners<'a>(
     Ok(())
 }
 
+/// Whether an upscale of what has no height is `walk.comp`'s, between the chunks' corners.
+fn bilinear(axes: [UpscaleAxis; 3]) -> bool {
+    axes.map(|axis| axis.cell_size) == [16, 1, 16]
+        && [axes[0], axes[2]].iter().all(|axis| axis.mode == UpscaleMode::InterpolateLinear)
+        // Its weights add up to 1 only nearly.
+        && axes[1].mode != UpscaleMode::BSplineCubic
+}
+
 /// The highest block of the ground, which the aquifers and the surface rules search for in the same way.
 fn surface<'a>(
     modules: &mut Modules,
@@ -603,7 +614,7 @@ fn surface<'a>(
             input,
             cell_size: [16, 1, 16],
         } => input,
-        SamplerShape::Upscale { input, axes } if axes.map(|a| a.cell_size) == [16, 1, 16] => input,
+        SamplerShape::Upscale { input, axes } if bilinear(axes) => input,
         _ => return Err(other.into()),
     };
     if !Arc::ptr_eq(graph.unwrapped(input)?, search) {
@@ -864,6 +875,14 @@ fn steps(counts: &Counts, size: [i32; 2]) -> Vec<Step> {
 
 #[cfg(test)]
 mod tests {
+    use crate::density::{Graph, Kind, Sampler};
+    use horizon_core::{
+        density::{
+            GradientSampler, SliceAxes, SliceSampler, TilingMode,
+            graph::{UpscaleAxis, UpscaleMode},
+        },
+        geometry::Axis,
+    };
     use horizon_world::{
         level::data::load_registry,
         worldgen::{
@@ -896,6 +915,66 @@ mod tests {
             };
             assert!(size > 0, "{name}");
         }
+    }
+
+    fn gradient(axis: Axis) -> Sampler {
+        let sampler = GradientSampler::compile(axis, TilingMode::ClampToEdge, 0, 64, 1.0, -1.0);
+        std::sync::Arc::new(sampler)
+    }
+
+    /// `surface.comp` passes a height, and 0 for X and Z.
+    #[test]
+    fn a_surface_search_may_only_read_the_height() {
+        let (spirv_name, spirv) = (super::SHADERS.iter())
+            .find(|(name, _)| *name == "surface")
+            .unwrap();
+        let density = |axis| {
+            let module = super::Module::new(spirv).unwrap();
+            let mut modules = super::Modules([(*spirv_name, module)].into());
+            let sampler = gradient(axis);
+            let mut graph = Graph::default();
+            (modules.density(
+                "surface",
+                "surface_density",
+                &mut graph,
+                Kind::Step,
+                &sampler,
+            ))
+            .map_err(|why| why.to_string())
+        };
+        assert_eq!(density(Axis::Y), Ok(()));
+        let refused = Err("a surface search that reads X or Z".to_owned());
+        assert_eq!(density(Axis::X), refused);
+        assert_eq!(density(Axis::Z), refused);
+    }
+
+    /// A slice at one X or Z is another function than what is in it.
+    #[test]
+    fn only_a_slice_at_a_height_is_looked_through() {
+        let input = gradient(Axis::X);
+        let sliced = |axes| -> Sampler {
+            let input = input.clone();
+            std::sync::Arc::new(SliceSampler { input, axes })
+        };
+        let (at_y, at_x) = (sliced(SliceAxes::Y(0)), sliced(SliceAxes::X(0)));
+        let mut graph = Graph::default();
+        let inside = graph.unwrapped(&at_y).unwrap();
+        assert!(std::sync::Arc::ptr_eq(inside, &input));
+        let inside = graph.unwrapped(&at_x).unwrap();
+        assert!(std::sync::Arc::ptr_eq(inside, &at_x));
+    }
+
+    /// `walk.comp` mixes the chunks' corners linearly.
+    #[test]
+    fn only_a_linear_upscale_is_the_walk_s() {
+        let axes = |x, y| {
+            [(16, x), (1, y), (16, UpscaleMode::InterpolateLinear)]
+                .map(|(cell_size, mode)| UpscaleAxis { cell_size, mode })
+        };
+        let linear = UpscaleMode::InterpolateLinear;
+        assert!(super::bilinear(axes(linear, UpscaleMode::NearestNeighbor)));
+        assert!(!super::bilinear(axes(UpscaleMode::NearestNeighbor, linear)));
+        assert!(!super::bilinear(axes(UpscaleMode::BSplineCubic, linear)));
     }
 
     /// Shaders proven with one pack's numbers must not count as proven with another's.
