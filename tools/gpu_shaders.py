@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the compute shaders of the GPU chunk loader into the .spv files the game carries (docs/gpu-chunk-loading.md).
+"""Compile the compute shaders of the GPU chunk loader into the .spv files the game carries.
 
     gpu_shaders.py            compile what changed (needs glslc and spirv-tools)
     gpu_shaders.py --check    only say whether every .spv is made of the sources beside it (needs neither)
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDERS = [ROOT / "crates/horizon-gpu-terrain/shaders"]
-SOURCES = "spv/sources.txt"  # each shader's name and the hash of what it was made of
+SOURCES = "spv/sources.txt"  # each shader's name, and the hashes of what it was made of and of its .spv
 
 # SPIR-V's numbers.
 NAME, ENTRY_POINT, EXECUTION_MODE, CAPABILITY, FUNCTION, DECORATE = 5, 15, 16, 17, 54, 71
@@ -79,6 +79,12 @@ def digest(path):
     return hashlib.sha1(b"\0".join(p.name.encode() + b"\0" + found[p].replace(b"\r\n", b"\n") for p in sorted(found))).hexdigest()
 
 
+def compiled(path):
+    """The hash of the shader's .spv, or None without one."""
+    target = path.parent / "spv" / f"{path.stem}.spv"
+    return hashlib.sha1(target.read_bytes()).hexdigest() if target.exists() else None
+
+
 def compile_one(path):
     target = path.parent / "spv" / f"{path.stem}.spv"
     # Keep the last validated shader until both compilation and validation succeed.
@@ -99,9 +105,9 @@ def main():
     for folder in FOLDERS:
         (folder / "spv").mkdir(exist_ok=True)
         listed = folder / SOURCES
-        known = dict(line.split() for line in listed.read_text().splitlines()) if listed.exists() else {}
+        known = dict(line.split(maxsplit=1) for line in listed.read_text().splitlines()) if listed.exists() else {}
         now = {path.stem: digest(path) for path in sorted(folder.glob("*.comp"))}
-        changed = [name for name in now if known.get(name) != now[name] or not (folder / "spv" / f"{name}.spv").exists()]
+        changed = [name for name in now if known.get(name) != f"{now[name]} {compiled(folder / f'{name}.comp')}"]
         old = [p for p in (folder / "spv").glob("*.spv") if p.stem not in now]
         stale += [str((folder / f"{name}.comp").relative_to(ROOT)) for name in changed] + [str(p.relative_to(ROOT)) for p in old]
         if not args.check:
@@ -109,7 +115,7 @@ def main():
                 list(pool.map(compile_one, [folder / f"{name}.comp" for name in changed]))
             for path in old:
                 path.unlink()
-            listed.write_text("".join(f"{name} {now[name]}\n" for name in now))
+            listed.write_text("".join(f"{name} {now[name]} {compiled(folder / f'{name}.comp')}\n" for name in now))
     if args.check and stale:
         sys.exit("These shaders' .spv files are out of date; run tools/gpu_shaders.py: " + ", ".join(stale))
     print(f"{len(stale)} compiled" if not args.check else "Every .spv is up to date.")
