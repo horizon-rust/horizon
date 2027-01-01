@@ -231,9 +231,9 @@ impl Game<'_> {
                 if kind == "minecraft:storage" {
                     let stored = v["path"]
                         .as_str()
-                        .and_then(|path| horizon_client::nbt_path::NbtPath::parse(path).ok())
+                        .and_then(|path| horizon_client::nbt_path::NbtPath::parse_prefix(path).ok())
                         .zip(v["storage"].as_str())
-                        .and_then(|(path, id)| path.get(&self.score.storage.get(&full(id))).ok());
+                        .and_then(|((path, _), id)| path.get(&self.score.storage.get(&full(id))).ok());
                     return match stored.as_deref() {
                         Some([tag]) => boxed_number(tag, int),
                         _ => None,
@@ -379,6 +379,7 @@ impl Game<'_> {
                                 f as f32
                             } else if let (Some(lo), Some(hi)) =
                                 (damage["min"].as_f64(), damage["max"].as_f64())
+                                && lo < hi
                             {
                                 lo as f32 + rng.next_float() * (hi as f32 - lo as f32)
                             } else {
