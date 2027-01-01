@@ -1,0 +1,32 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// A lane a piece: greedy with one step of lazy matching. The tokens take the place of the matches, never ahead of
+// what is still to be read.
+layout(local_size_x = 32) in;
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= count) return;
+    Piece p = pieces[id];
+    uint row = id * SYMBOLS, extra = 0u, n = 0u;
+    uint end = p.start + p.len;
+    for (uint i = p.start; i < end;) {
+        uint found = best[i], len = found >> 16, token;
+        if (len > 0u && len < 128u && i + 1u < end && best[i + 1u] >> 16 > len) len = 0u;
+        if (len == 0u) {
+            token = byte_at(i);
+            hist[row + token]++;
+            i++;
+        } else {
+            uint v = len - 3u, d = (found & 0xFFFFu) - 1u;
+            token = MATCH | v << 16 | d;
+            hist[row + length_code(v)]++;
+            hist[row + DISTS + distance_code(d)]++;
+            extra += length_bits(v) + distance_bits(d);
+            i += len;
+        }
+        best[p.start + n++] = token;
+    }
+    hist[row + EXTRA] = extra;
+    hist[row + TOKENS] = n;
+}

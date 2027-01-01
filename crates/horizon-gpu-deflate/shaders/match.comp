@@ -1,0 +1,46 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// A lane a byte: the longest match among the newest places of its hash. Dispatched (32, pieces).
+layout(local_size_x = 256) in;
+const uint OWN = 8u;
+uint at, most, first, len = 0u, dist = 0u;
+void candidate(uint c) {
+    if (load4(c) != first || (len > 0u && byte_at(c + len) != byte_at(at + len))) return;
+    uint n = 4u;
+    while (n < most) {
+        uint differ = load4(at + n) ^ load4(c + n);
+        if (differ != 0u) {
+            n += uint(findLSB(differ)) >> 3;
+            break;
+        }
+        n += 4u;
+    }
+    n = min(n, most);
+    if (n > len) {
+        len = n;
+        dist = at - c;
+    }
+}
+void main() {
+    uint id = gl_WorkGroupID.y;
+    Piece p = pieces[id];
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.len) return;
+    at = p.start + i;
+    most = min(258u, p.len - i);  // a match ends with its piece
+    if (most >= 4u && at + 4u <= p.end) {
+        first = load4(at);
+        uint c = uint(prev_[at]);
+        for (uint n = 0u; n < OWN && c != NONE && len < most; n++) {
+            candidate(p.start + c);
+            c = uint(prev_[p.start + c]);
+        }
+        uint h = hash4(first);
+        for (uint back = 1u; back <= min(3u, p.k) && len < most; back++) {
+            uint head = uint(heads[(id - back) * HEADS + h]);
+            if (head != NONE) candidate(p.start - back * PIECE + head);
+        }
+    }
+    best[at] = len << 16 | dist;
+}

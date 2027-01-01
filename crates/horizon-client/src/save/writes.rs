@@ -11,6 +11,8 @@ pub(super) struct Submission {
     pub(super) reply: Option<mpsc::Sender<Vec<String>>>,
     /// Edits of entity records, written with nothing else.
     pub(super) together: Option<super::together::Running>,
+    /// Batches deflating ahead of the writer ([`super::batched`]).
+    pub(super) deflated: Vec<super::batched::Deflated>,
     pub(super) receipt: Option<Receipt>,
 }
 
@@ -442,6 +444,7 @@ impl SaveDir {
             poi,
             reply: None,
             together: None,
+            deflated: Vec::new(),
             receipt: None,
         })
     }
@@ -482,6 +485,10 @@ impl SaveDir {
     }
     fn start_writer(&self) -> Writer {
         let (send, receive) = mpsc::channel::<Submission>();
+        let send = match &self.batching {
+            Some(batching) if self.backend.is_none() => batching.clone().start(send),
+            _ => send,
+        };
         let root = self.root.clone();
         let (regions, entity_regions, poi_regions) = (
             self.regions.clone(),
@@ -508,6 +515,7 @@ impl SaveDir {
                     mut poi,
                     reply,
                     mut together,
+                    mut deflated,
                     receipt,
                 } = if let Some(next) = buffer.pop_front() {
                     next
@@ -540,6 +548,7 @@ impl SaveDir {
                     {
                         batch.extend(next.batch.1);
                         poi.extend(next.poi);
+                        deflated.extend(next.deflated);
                         let mut merged = next.receipt.expect("submitted batch");
                         receipt.jobs += std::mem::take(&mut merged.jobs);
                         receipt.chunks += merged.chunks;
@@ -568,6 +577,7 @@ impl SaveDir {
                     }
                     let mut resolved = Vec::new();
                     let mut records = Vec::with_capacity(batch.len());
+                    let mut sequences = Vec::with_capacity(batch.len());
                     let mut claims = Vec::with_capacity(poi.len());
                     let mut current_seqs = std::collections::HashSet::with_capacity(batch.len());
                     {
@@ -595,6 +605,7 @@ impl SaveDir {
                             }
                             current_seqs.insert(seq);
                             records.push((key, &*record));
+                            sequences.push(seq);
                             if let Some(snapshot) = poi.get(index) {
                                 claims.push((key, snapshot));
                             }
@@ -607,12 +618,21 @@ impl SaveDir {
                                 .is_ok()
                         });
                     }
+                    // What was deflated ahead, aligned with `records`. Waited for without any lock.
+                    let ready = match deflated.is_empty() {
+                        true => Vec::new(),
+                        false => sequences
+                            .iter()
+                            .map(|seq| deflated.iter().find_map(|d| d.wait().get(seq).cloned()))
+                            .collect(),
+                    };
                     write_region_batch(
                         &root,
                         cache,
                         folder,
                         backend.as_deref(),
                         &records,
+                        ready,
                         &mut failures,
                     );
                     if !claims.is_empty() {
@@ -641,6 +661,7 @@ impl SaveDir {
                             "poi",
                             backend.as_deref(),
                             &records,
+                            Vec::new(),
                             &mut poi_failures,
                         );
                     }

@@ -77,7 +77,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Paper event parity](paper-parity.md) & [Paper/Bukkit porting ledger](paper-ledger.md): trace comparisons against Paper and mapping Paper/Bukkit services to Horizon native-mod routes.
 - [CI runners](ci-runners.md): GitHub vs self-hosted runners, `SELF_HOSTED_CI`, and fork PR execution rules.
 - Area notes: [section meshing](parity/meshing.md), [redstone tick-by-tick diff](parity/redstone-diff.md), [seed comparison](parity/world-compare.md).
-- [Chunk loading on the GPU](gpu-chunk-loading.md): terrain and light in compute shaders, CPU fallbacks, checks and measurements.
+- [Chunk loading on the GPU](gpu-chunk-loading.md): terrain, light and `/pregen`'s save compression in compute shaders, CPU fallbacks, checks and measurements.
 - [Version ports](version-ports.md): detecting, diffing, and porting new Minecraft releases.
 - [World generation](world-generation.md): the pipeline from noise to features and per-stage parity harnesses.
 - [World height](world-height.md): dimension-type level shapes and taller data-pack worlds.

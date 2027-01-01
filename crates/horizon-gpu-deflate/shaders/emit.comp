@@ -1,0 +1,48 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "common.glsl"
+// A lane a piece: its tokens' bits, where the pieces before it end.
+layout(local_size_x = 32) in;
+struct Emit {
+    uint bit;  // in `bits`
+    uint tokens;
+    uint stream;
+};
+layout(std430, binding = 7) readonly buffer Codes { uint codes[]; };  // a row a stream: length << 16 | reversed code
+layout(std430, binding = 8) readonly buffer Emits { Emit emits[]; };
+layout(std430, binding = 9) buffer Out { uint bits[]; };
+uint word, used;
+uint64_t held = 0ul;
+// Neighbours share their first and last words.
+void put(uint value, uint n) {
+    held |= uint64_t(value) << used;
+    used += n;
+    if (used >= 32u) {
+        atomicOr(bits[word++], uint(held));
+        held >>= 32;
+        used -= 32u;
+    }
+}
+void symbol(uint at) { put(codes[at] & 0xFFFFu, codes[at] >> 16); }
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= count) return;
+    Emit m = emits[id];
+    uint row = m.stream * SYMBOLS, start = pieces[id].start;
+    word = m.bit >> 5;
+    used = m.bit & 31u;
+    for (uint k = 0u; k < m.tokens; k++) {
+        uint token = best[start + k];
+        if (token < MATCH) {
+            symbol(row + token);
+        } else {
+            uint v = token >> 16 & 255u, d = token & 0xFFFFu;
+            symbol(row + length_code(v));
+            put(v & ((1u << length_bits(v)) - 1u), length_bits(v));
+            symbol(row + DISTS + distance_code(d));
+            put(d & ((1u << distance_bits(d)) - 1u), distance_bits(d));
+        }
+    }
+    if (used > 0u && uint(held) != 0u) atomicOr(bits[word], uint(held));
+}

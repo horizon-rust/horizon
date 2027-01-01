@@ -1634,7 +1634,12 @@ pub(super) fn make_streaming(
     // One section palette budget per world, not one per level.
     if let Some(open) = same_world {
         save.share_section_palettes(open);
+        save.share_deflater(open);
         save.set_provenance(open.provenance_on());
+    } else if let Some((folder, _)) = settings.gpu_chunk_loading()
+        && !options.execution_role.is_dedicated_server()
+    {
+        save.deflate_on_gpu(folder);
     }
     let save = Arc::new(save);
     let configure_seeds = |inner: &VanillaTerrain| -> Result<()> {

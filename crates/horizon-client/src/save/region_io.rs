@@ -161,7 +161,15 @@ pub(super) fn write_region_records(
     records: &[((i32, i32), &Record)],
 ) -> Result<()> {
     let mut failures = WriteFailures::default();
-    write_region_batch(root, cache, folder, backend, records, &mut failures);
+    write_region_batch(
+        root,
+        cache,
+        folder,
+        backend,
+        records,
+        Vec::new(),
+        &mut failures,
+    );
     match failures
         .batch
         .or_else(|| failures.records.into_values().next())
@@ -208,6 +216,8 @@ pub(super) fn write_region_batch(
     folder: &str,
     backend: Option<&dyn Backend>,
     records: &[((i32, i32), &Record)],
+    // Empty, or per record its zlib stream if it was deflated ahead.
+    ready: Vec<Option<Vec<u8>>>,
     failures: &mut WriteFailures,
 ) {
     if records.is_empty() {
@@ -294,8 +304,24 @@ pub(super) fn write_region_batch(
         .unwrap_or(timestamp);
     let compressed = if folder == "entities" {
         compression_pool::compress_entity_records(records, timestamp)
-    } else {
+    } else if ready.is_empty() {
         compress_records(records, timestamp)
+    } else {
+        let rest: Vec<_> = (records.iter().zip(&ready))
+            .filter(|(_, ready)| ready.is_none())
+            .map(|(record, _)| *record)
+            .collect();
+        let mut rest = compress_records(&rest, timestamp).into_iter();
+        (ready.into_iter())
+            .filter_map(|ready| match ready {
+                Some(compressed) => Some(Ok(Some(ChunkRecord {
+                    compression: Compression::Zlib,
+                    compressed,
+                    timestamp,
+                }))),
+                None => rest.next(),
+            })
+            .collect()
     };
     let mut by_region: BTreeMap<(i32, i32), Vec<(ChunkPos, Option<ChunkRecord>)>> = BTreeMap::new();
     // Files one of whose records does not encode.

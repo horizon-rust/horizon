@@ -1,0 +1,29 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// A lane a piece: its hash chains, and its part of the stream's Adler-32.
+layout(local_size_x = 32) in;
+layout(std430, binding = 6) writeonly buffer Sums { uvec2 sums[]; };
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= count) return;
+    Piece p = pieces[id];
+    uint a = 0u, b = 0u;
+    for (uint i = 0u; i < p.len; i++) {
+        uint at = p.start + i;
+        a += byte_at(at);
+        b += a;
+        if ((i & 2047u) == 2047u) {
+            a %= 65521u;
+            b %= 65521u;
+        }
+        if (at + 4u <= p.end) {
+            uint h = id * HEADS + hash4(load4(at));
+            prev_[at] = heads[h];
+            heads[h] = uint16_t(i);
+        } else {
+            prev_[at] = uint16_t(NONE);
+        }
+    }
+    sums[id] = uvec2(a % 65521u, b % 65521u);
+}

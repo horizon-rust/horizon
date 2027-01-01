@@ -2620,6 +2620,7 @@ dependencies = [
  "horizon-core",
  "horizon-game-discovery",
  "horizon-gpu-compute",
+ "horizon-gpu-deflate",
  "horizon-gpu-terrain",
  "horizon-guest-stack",
  "horizon-hooks",
@@ -2983,6 +2984,15 @@ name = "horizon-gpu-compute"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "log",
+]
+
+[[package]]
+name = "horizon-gpu-deflate"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "horizon-gpu-compute",
  "log",
 ]
 
