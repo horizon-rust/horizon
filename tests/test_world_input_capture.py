@@ -165,7 +165,8 @@ impl EventLoopCtl for Loop {}
 #[derive(Default)]
 struct Clicks { miss_time: i32 }
 #[derive(Default)]
-struct HandInput { clicks: Clicks }
+struct HandInput { clicks: Clicks, grab_suppressed: bool }
+impl HandInput { SUPPRESS_ATTACK }
 #[derive(Default)]
 struct Mouse { ignore_first: bool }
 impl Mouse { fn set_ignore_first_move(&mut self) { self.ignore_first = true; } }
@@ -792,6 +793,8 @@ fn main() {
     }
 }
 '''
+        hand = (ROOT / "crates/horizon-client/src/game/items/hand.rs").read_text(encoding="utf-8")
+        fixture = fixture.replace("SUPPRESS_ATTACK", method(hand, "suppress_attack"))
         capture = method(source, "capture_inner").replace(
             "horizon_client::mouse::mouse_position_after_grab_change",
             "mouse_position_after_grab_change")
