@@ -224,6 +224,15 @@ impl Game<'_> {
                     let Some(world) = remote.viewed.get_mut(level) else {
                         return Ok(());
                     };
+                    // The run codec only accepts the group sidecar as a custom payload.
+                    if let C::CustomPayload(p) = packet {
+                        if remote.registries.connection_groups {
+                            world
+                                .world
+                                .receive_connection_groups(&remote.group_budget, &p.data);
+                        }
+                        continue;
+                    }
                     if let C::BlockEvent(p) = packet {
                         let [x, y, z] = p.pos;
                         let state = world.world.block(x, y, z);

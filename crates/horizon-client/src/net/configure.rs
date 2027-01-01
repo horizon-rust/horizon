@@ -112,6 +112,18 @@ pub(super) fn configure(
             cfg::Clientbound::CustomPayload(p) if crate::viewed_levels_net::asked(&p) => {
                 reply(crate::viewed_levels_net::answer(&p.data).map_err(Reason::plain)?)?
             }
+            cfg::Clientbound::CustomPayload(p)
+                if p.channel == horizon_protocol::connection_groups::CHANNEL =>
+            {
+                use horizon_protocol::connection_groups::{ANSWER, QUERY};
+                registries.connection_groups = p.data == QUERY;
+                if registries.connection_groups {
+                    reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                        channel: p.channel,
+                        data: ANSWER.to_vec(),
+                    }))?;
+                }
+            }
             cfg::Clientbound::CustomPayload(p) if crate::menu_extra_net::asked(&p) => {
                 reply(crate::menu_extra_net::answer(&p.data).map_err(Reason::plain)?)?;
                 registries.menu_extra_revision =

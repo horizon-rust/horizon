@@ -227,6 +227,39 @@ pub(in crate::game) mod tests {
         assert_eq!(game.world.block(3, 70, 5), STONE);
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn connection_groups_follow_negotiated_columns_and_view_bindings() {
+        use horizon_protocol::connection_groups::packet;
+        let mut resources = None;
+        let mut game = client(&mut resources);
+        let pos = [3, 70, 5];
+        let groups = |n| payload(&packet((0, 0), &[((70 << 8) | 83, (STONE.0, n))].into()));
+        game.handle_packet(column(0, 0)).unwrap();
+        game.handle_packet(groups(7)).unwrap();
+        assert_eq!(game.world.connection_group(pos), None, "not negotiated");
+        Arc::get_mut(&mut game.remote.as_mut().unwrap().registries)
+            .unwrap()
+            .connection_groups = true;
+        game.handle_packet(groups(8)).unwrap();
+        game.handle_packet(open(1, "minecraft:the_nether")).unwrap();
+        game.handle_packet(run(1, &[column(0, 0), groups(9)]))
+            .unwrap();
+        assert_eq!(viewed(&game, 1).unwrap().connection_group(pos), Some(9));
+        assert_eq!(game.world.connection_group(pos), Some(8));
+
+        let forget = C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [0, 0] });
+        game.handle_packet(run(1, &[forget, groups(10), column(0, 0)]))
+            .unwrap();
+        assert_eq!(viewed(&game, 1).unwrap().connection_group(pos), None);
+        game.handle_packet(column(0, 0)).unwrap();
+        assert_eq!(
+            game.world.connection_group(pos),
+            None,
+            "same blocks, new column"
+        );
+    }
+
     /// An `open` makes a world for the level, a `run` fills it, and a `close` drops it and
     /// releases the slot: a late `run` of that binding is dropped, and makes no world.
     #[test]

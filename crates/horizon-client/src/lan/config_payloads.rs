@@ -51,6 +51,16 @@ impl ConfigSender {
     }
 }
 
+/// One answer to a query made on this connection only. A silent or incompatible client
+/// gets ordinary chunks. Do not treat a brand, or an unsolicited answer, as an opt-in.
+#[derive(Default)]
+pub(super) enum GroupSupport {
+    #[default]
+    Unasked,
+    Asked,
+    Answered(bool),
+}
+
 /// The engine's channels that every configuration loop reads itself, kept into play.
 #[derive(Default)]
 pub(super) struct EngineChannels {
@@ -61,6 +71,7 @@ pub(super) struct EngineChannels {
     pub viewed_levels: super::viewed_levels::capability::Capability,
     /// Its `horizon:menu_extra` revision answer.
     pub menu_extra_rev: super::menu_extra_rev::Capability,
+    pub connection_groups: GroupSupport,
     /// Its `horizon:chunk_cache` answer: the chunks it holds.
     pub chunk_ref: super::chunk_ref::Capability,
 }
@@ -88,12 +99,40 @@ impl EngineChannels {
                 .map_err(|error| error.to_string())?;
             return Ok(true);
         }
+        if payload.channel == horizon_protocol::connection_groups::CHANNEL {
+            if !matches!(self.connection_groups, GroupSupport::Asked) {
+                return Err("connection groups: unexpected answer".into());
+            }
+            self.connection_groups =
+                GroupSupport::Answered(payload.data == horizon_protocol::connection_groups::ANSWER);
+            return Ok(true);
+        }
         if payload.channel == horizon_protocol::chunk_ref::CHANNEL {
             self.chunk_ref.receive(&payload.data)?;
             return Ok(true);
         }
         Ok(false)
     }
+}
+
+#[test]
+fn connection_groups_require_one_solicited_compatible_answer() {
+    use horizon_protocol::connection_groups::{ANSWER, CHANNEL};
+    let mut channels = EngineChannels::default();
+    let mut reply = cfg::CustomPayload {
+        channel: CHANNEL.into(),
+        data: ANSWER.to_vec(),
+    };
+    assert!(channels.receive(&reply).is_err());
+    channels.connection_groups = GroupSupport::Asked;
+    reply.data[1] += 1;
+    assert_eq!(channels.receive(&reply), Ok(true));
+    assert!(matches!(
+        channels.connection_groups,
+        GroupSupport::Answered(false)
+    ));
+    reply.data = ANSWER.to_vec();
+    assert!(channels.receive(&reply).is_err());
 }
 
 pub(super) struct ConfigIo<'a> {
@@ -143,6 +182,17 @@ impl<'a> ConfigIo<'a> {
     pub fn ask_menu_extra_rev(&mut self) -> horizon_protocol::Result<()> {
         let query = self.channels.menu_extra_rev.query();
         self.send(&cfg::Clientbound::CustomPayload(query).encode())
+    }
+    pub(super) fn ask_connection_groups(&mut self) -> horizon_protocol::Result<()> {
+        use horizon_protocol::connection_groups::{CHANNEL, QUERY};
+        self.channels.connection_groups = GroupSupport::Asked;
+        self.send(
+            &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                channel: CHANNEL.into(),
+                data: QUERY.to_vec(),
+            })
+            .encode(),
+        )
     }
     /// Asks a Horizon-branded client which chunks of the server's `world` it holds.
     pub fn ask_chunk_ref(&mut self, world: u64) -> horizon_protocol::Result<()> {

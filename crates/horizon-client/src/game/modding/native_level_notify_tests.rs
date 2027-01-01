@@ -300,6 +300,151 @@ fn an_aborted_biome_write_puts_back_every_block_of_a_mixed_cell() {
 
 #[test]
 #[ignore = "daily"]
+fn connection_groups_cross_border_and_abort_with_staged_blocks() {
+    use horizon_assets::resource_source::ResourceSource;
+    use horizon_client_render::{
+        connected::{ConnectedTextures, Pick, TileLayer},
+        sprites::Sprites,
+    };
+    use horizon_optifine::ctm::connect::Face;
+    use mod_api::ServerHost;
+
+    with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        let level = game.level(game.dim.id()).unwrap();
+        let registry = &game.pack.assets.registry;
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let glass = registry.default_state("minecraft:glass").unwrap();
+        let a = [15, 63, 5];
+        let b = [16, 63, 5];
+        for [x, y, z] in [a, b] {
+            let mut chunk = Chunk::empty(x >> 4, z >> 4);
+            chunk.set(x & 15, y, z & 15, stone.0);
+            game.world.chunks.insert((x >> 4, z >> 4), Arc::new(chunk));
+        }
+        game.world.block_log = Some(Vec::new());
+        // Load a real horizontal rule: either end uses 0.png; no join keeps the face.
+        let pack = tempfile::tempdir().unwrap();
+        let dir = pack.path().join("assets/minecraft/optifine/ctm");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("stone.properties"),
+            "matchBlocks=minecraft:stone\nmethod=horizontal\ntiles=0 0 0 <default>\nhorizon.connectGroup=true\n",
+        )
+        .unwrap();
+        let mut png = png::Encoder::new(std::fs::File::create(dir.join("0.png")).unwrap(), 1, 1);
+        png.set_color(png::ColorType::Rgba);
+        png.set_depth(png::BitDepth::Eight);
+        png.write_header()
+            .unwrap()
+            .write_image_data(&[255; 4])
+            .unwrap();
+        let source = ResourceSource::directory(pack.path().to_owned());
+        let rules = ConnectedTextures::load(
+            &source,
+            horizon_optifine::ctm::load(&source),
+            registry,
+            &mut Sprites::new(source.clone()),
+            |_| false,
+            |_, _| None,
+            |_| None,
+        );
+        let joined = |world: &horizon_client::world::World| {
+            matches!(
+                rules.pick_with_groups(
+                    stone.0,
+                    0,
+                    Face::South,
+                    a,
+                    |[x, y, z]| world.block(a[0] + x, a[1] + y, a[2] + z).0,
+                    |pos| world.connection_group(pos),
+                    || None,
+                    || None,
+                    |_| {},
+                ),
+                Pick::Tile(TileLayer::Layer { .. })
+            )
+        };
+        assert!(!joined(&game.world));
+        let host: &mut dyn ServerHost = game;
+        assert!(
+            !level.set_connection_group(host, [1, 64, 0], Some(0)),
+            "air"
+        );
+        assert!(
+            !level.set_connection_group(host, [-1, 64, 0], Some(0)),
+            "unloaded"
+        );
+        assert!(level.set_connection_group(host, a, Some(0)));
+        let stale = mod_api::LevelRef::new(
+            mod_api::WorldEpoch::new(level.epoch().get() + 1),
+            level.dimension(),
+        );
+        assert_eq!(stale.connection_group(host, a), None);
+        assert!(!stale.set_connection_group(host, a, None));
+        assert_eq!(level.connection_group(host, a), Some(0));
+        assert!(!level.set_connection_group(host, a, Some(0)));
+        assert!(level.set_connection_group(host, b, Some(u64::MAX)));
+        assert!(!joined(&game.world));
+        assert!(level.set_connection_group(game, b, Some(0)));
+        assert!(joined(&game.world));
+        game.world.dirty_sections.clear();
+        game.world.connection_group_log.clear();
+
+        let outer = game.transaction_open();
+        assert!(game.journal_set_block(a, glass));
+        assert_eq!(level.connection_group(game, a), None);
+        let inner = game.transaction_open();
+        assert!(level.set_connection_group(game, a, Some(99)));
+        assert!(game.journal_set_block(b, glass));
+        game.transaction_close(&inner, true);
+        assert_eq!(level.connection_group(game, a), Some(99));
+        assert_eq!(level.connection_group(game, b), None);
+        game.transaction_close(&outer, false);
+        assert_eq!(game.world.block(15, 63, 5), stone);
+        assert_eq!(game.world.block(16, 63, 5), stone);
+        assert!(joined(&game.world));
+        assert!(game.world.dirty_sections.is_empty());
+        assert!(game.world.connection_group_log.is_empty());
+        assert!(game.world.block_log.as_ref().unwrap().is_empty());
+
+        let outer = game.transaction_open();
+        assert!(level.set_connection_group(game, b, Some(1)));
+        let inner = game.transaction_open();
+        assert!(game.journal_set_block(b, glass));
+        game.transaction_close(&inner, false);
+        assert_eq!(level.connection_group(game, b), Some(1));
+        assert!(game.world.dirty_sections.is_empty());
+        assert!(game.world.connection_group_log.is_empty());
+        game.transaction_close(&outer, true);
+        assert!(!joined(&game.world));
+        assert_eq!(game.world.connection_group_log.len(), 1);
+        assert!(game.world.connection_group_log.contains(&(1, 0)));
+        let sy = game.world.layout().section_index(a[1]).unwrap() as i32;
+        for x in 0..=1 {
+            for y in sy..=sy + 1 {
+                assert!(game.world.dirty_sections.contains(&(x, y, 0)));
+            }
+        }
+
+        game.world.connection_group_log.clear();
+        let outer = game.transaction_open();
+        let inner = game.transaction_open();
+        assert!(game.journal_set_block(a, glass));
+        assert!(level.set_connection_group(game, a, Some(0)));
+        assert!(game.journal_set_block(b, glass));
+        game.transaction_close(&inner, true);
+        assert!(game.world.connection_group_log.is_empty());
+        game.transaction_close(&outer, true);
+        assert_eq!(game.world.block(15, 63, 5), glass);
+        assert_eq!(level.connection_group(game, a), Some(0));
+        assert_eq!(level.connection_group(game, b), None);
+        assert_eq!(game.world.connection_group_log.len(), 2);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn biome_writes_roll_back_and_only_the_root_commit_notifies_clients() {
     use super::native_guest_turn_tests::with_guests;
     use horizon_client::lan::PlayerSender;

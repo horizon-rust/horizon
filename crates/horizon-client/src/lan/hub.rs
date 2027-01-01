@@ -1564,6 +1564,7 @@ impl Hub {
                     far.forget_level();
                 }
                 ctx.world.bulk_log.clear();
+                ctx.world.connection_group_log.clear();
             }
             return events;
         }

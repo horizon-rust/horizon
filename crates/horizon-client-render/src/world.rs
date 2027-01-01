@@ -10,6 +10,8 @@ use horizon_core::random::{LegacyRandom, LevelRandom};
 use horizon_world::registry::BlockStateId;
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod connection_groups;
+pub use connection_groups::GroupBudget;
 mod path_type_cache;
 mod pending_entity;
 mod remesh;
@@ -237,6 +239,8 @@ pub struct World {
     /// The chunks changed in bulk (`edit_runs`) since the log was last
     /// drained, kept while `block_log` is: sent to the players whole.
     pub bulk_log: FxHashSet<(i32, i32)>,
+    /// Resident columns whose final group snapshot must follow this tick's block changes.
+    pub connection_group_log: FxHashSet<(i32, i32)>,
     /// The sections whose light changed since the log was last drained, as
     /// a bit per section of each column, kept while `block_log` is
     /// (`ChunkHolder.sectionLightChanged`).
@@ -467,6 +471,7 @@ impl World {
             path_writes: None,
             recorder_writes: None,
             bulk_log: Default::default(),
+            connection_group_log: Default::default(),
             light_log: None,
             moving_piston_fallback: Vec::new(),
             moving_pistons: Vec::new(),
@@ -595,6 +600,14 @@ impl World {
                 out[r].block_log_held.push(p);
             }
         }
+        for key in self
+            .connection_group_log
+            .extract_if(|key| region_of(*key).is_some())
+        {
+            if let Some(r) = region_of(key) {
+                out[r].connection_group_log.insert(key);
+            }
+        }
         for key in self.bulk_log.extract_if(|key| region_of(*key).is_some()) {
             if let Some(r) = region_of(key) {
                 out[r].bulk_log.insert(key);
@@ -668,6 +681,7 @@ impl World {
             block_log_held,
             path_writes,
             bulk_log,
+            connection_group_log,
             light_log,
             attachment_syncs,
             attachment_landings,
@@ -703,6 +717,7 @@ impl World {
         self.inhabited.extend(inhabited);
         self.block_log_held.extend(block_log_held);
         self.bulk_log.extend(bulk_log);
+        self.connection_group_log.extend(connection_group_log);
         self.attachment_syncs.extend(attachment_syncs);
         self.attachment_landings.extend(attachment_landings);
         if let (Some(all), Some(log)) = (self.block_log.as_mut(), block_log) {
@@ -1076,12 +1091,17 @@ impl World {
                 return Err("write outside world height");
             }
             let lit = chunk.lit;
+            let groups = chunk.connection_groups().map_or(0, |g| g.len());
             let previous = Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
-            Ok((min_y, sections, lit, previous))
+            let cleared = groups != 0 && groups != chunk.connection_groups().map_or(0, |g| g.len());
+            Ok((min_y, sections, lit, previous, cleared))
         }) else {
             return Err("write outside resident chunks".into());
         };
-        let (min_y, sections, lit, previous) = write?;
+        let (min_y, sections, lit, previous, cleared) = write?;
+        if cleared && self.block_log.is_some() {
+            self.connection_group_log.insert((x >> 4, z >> 4));
+        }
         if previous != state.0 {
             // The composed walk type reads neighbours even for non-notifying writes.
             self.invalidate_static_path_types(horizon_core::position::BlockPos::new(x, y, z));

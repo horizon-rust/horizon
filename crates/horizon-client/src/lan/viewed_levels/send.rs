@@ -370,6 +370,13 @@ impl Hub {
         for body in self.terrain_overlays(guest.conn, world, taken.iter().map(|&i| queue[i])) {
             overlays.push(&body);
         }
+        if guest.sender.connection_groups && matches!(level, viewed_levels::Level::Bound { .. }) {
+            for &idx in &taken {
+                if let Some(body) = self.group_packet(guest.conn, world, queue[idx], false) {
+                    overlays.push(&body);
+                }
+            }
+        }
         let overlays = overlays.finish();
         let size = taken.len();
         self.guests.update(i, |g| {

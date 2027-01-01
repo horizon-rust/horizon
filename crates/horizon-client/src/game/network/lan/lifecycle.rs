@@ -299,6 +299,7 @@ impl Game<'_> {
             }
         }
         self.world.block_log = None;
+        self.world.connection_group_log.clear();
         self.world.light_log = None;
         self.audio.capture = None;
         self.bound_sounds.clear();

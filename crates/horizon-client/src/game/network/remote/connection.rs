@@ -625,6 +625,7 @@ impl Game<'_> {
             facts_cache: Default::default(),
             added_levels: Default::default(),
             viewed: Default::default(),
+            group_budget: Default::default(),
             hashed_seed: 0,
             chunk_format: Arc::new(if replay {
                 ChunkFormat::for_replay(super::super::remote_chunks::default_biome_map(

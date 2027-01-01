@@ -141,7 +141,7 @@ fn setup() -> (Hub, [Receiver<Out>; 3], World) {
     (hub, [first, second, third], world)
 }
 
-fn drain(rx: &Receiver<Out>) -> Vec<C> {
+pub(super) fn drain(rx: &Receiver<Out>) -> Vec<C> {
     rx.try_iter()
         .flat_map(|out| match out {
             Out::Packet(body) => vec![body],
@@ -215,6 +215,37 @@ fn wait_for_chunks(hub: &mut Hub, world: &mut World, players: &[&Receiver<Out>])
         std::thread::yield_now();
     }
     all
+}
+
+#[test]
+fn connection_groups_hide_even_the_positions_of_projected_blocks_until_revealed() {
+    use horizon_protocol::connection_groups::{CHANNEL, decode};
+    let (mut hub, rx, mut world) = setup();
+    for i in 0..3 {
+        hub.guests.update(i, |g| g.sender.connection_groups = true);
+    }
+    assert!(world.store_connection_group(CHEST, Some(10)));
+    assert!(world.store_connection_group(MACHINE, Some(11)));
+    hub.broadcast_block_changes(&mut world);
+    let groups = |packets: &[C]| {
+        packets.iter().find_map(|p| match p {
+            C::CustomPayload(p) if p.channel == CHANNEL => Some(decode(&p.data).unwrap().1),
+            _ => None,
+        })
+    };
+    let packets = wait_for_chunks(&mut hub, &mut world, &rx.iter().collect::<Vec<_>>());
+    assert_eq!(groups(&packets[0]), None);
+    assert_eq!(groups(&packets[1]), None);
+    assert_eq!(groups(&packets[2]).unwrap().len(), 2);
+
+    // Air across the chunk border exposes the chest, not the machine behind it.
+    world.set(16, 64, 1, BlockStateId(0)).unwrap();
+    hub.broadcast_block_changes(&mut world);
+    let chest = ((64 << 8) | 31, (2, 10));
+    assert_eq!(groups(&drain(&rx[0])), Some([chest].into()));
+    world.set(16, 64, 1, BlockStateId(1)).unwrap();
+    hub.broadcast_block_changes(&mut world);
+    assert_eq!(groups(&drain(&rx[0])), Some(Default::default()));
 }
 
 #[test]

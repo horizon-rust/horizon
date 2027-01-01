@@ -399,6 +399,8 @@ pub struct Rule {
     /// the block above self or above the neighbour) must satisfy to join, read from the collision
     /// table. OptiFine ignores this key.
     pub connect_height: Option<CollisionHeightRule>,
+    /// `horizon.connectGroup=true`: both cells must also have the same published group.
+    pub connect_group: bool,
     pub inner_seams: bool,
     /// One per tile (`random`); empty when every tile counts the same.
     pub weights: Vec<u32>,
@@ -589,6 +591,12 @@ impl Rule {
                 .filter(|_| !method.is_overlay())
                 .map_or_else(Vec::new, BlockMatch::parse_list),
             connect_height,
+            connect_group: match props.get("horizon.connectGroup") {
+                None => false,
+                Some(v) if v.eq_ignore_ascii_case("true") => true,
+                Some(v) if v.eq_ignore_ascii_case("false") => false,
+                Some(v) => return Err(format!("bad horizon.connectGroup {v}")),
+            },
             inner_seams: flag("innerSeams") == Some(true),
             weights,
             random_loops: int("randomLoops", 0).clamp(0, 9) as u32,
@@ -1138,6 +1146,23 @@ mod tests {
         );
         assert!(rules[2].applies_at(faces::UP, 0, "plains", Some("Épée")));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn connection_group_option_does_not_weaken_an_existing_join() {
+        let parse = |option: &str| {
+            rule(
+                "glass.properties",
+                &format!("matchBlocks=glass\nmethod=ctm\ntiles=0-46\nconnect=state\n{option}"),
+            )
+        };
+        let enabled = parse("horizon.connectGroup=true").unwrap().unwrap();
+        assert!(enabled.connect_group);
+        assert_eq!(enabled.connect, Connect::State);
+        for option in ["", "horizon.connectGroup=false"] {
+            assert!(!parse(option).unwrap().unwrap().connect_group);
+        }
+        assert!(parse("horizon.connectGroup=some").is_err());
     }
 
     #[test]

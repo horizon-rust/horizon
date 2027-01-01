@@ -76,6 +76,10 @@ fn world() -> World {
 /// [`world`], with a pack's connected-texture rule that draws every face of a casing with a tile
 /// of its own when `ctm`: the layer [`World::ctm_tile`].
 fn world_with(ctm: bool) -> World {
+    world_with_rule(ctm.then_some("matchBlocks=fixture:casing\nmethod=fixed\ntiles=0\n"))
+}
+
+fn world_with_rule(rule: Option<&str>) -> World {
     let scratch = tempfile::tempdir().unwrap();
     let path = scratch.path();
     let write = |name: &str, value: serde_json::Value| {
@@ -122,13 +126,9 @@ fn world_with(ctm: bool) -> World {
         .map(|b| (b.to_string(), json!({"schema":{},"states":[{}]})))
         .collect();
     let ctm_dir = path.join("assets/fixture/optifine/ctm");
-    if ctm {
+    if let Some(rule) = rule {
         std::fs::create_dir_all(&ctm_dir).unwrap();
-        std::fs::write(
-            ctm_dir.join("casing.properties"),
-            "matchBlocks=fixture:casing\nmethod=fixed\ntiles=0\n",
-        )
-        .unwrap();
+        std::fs::write(ctm_dir.join("casing.properties"), rule).unwrap();
         let mut encoder =
             png::Encoder::new(std::fs::File::create(ctm_dir.join("0.png")).unwrap(), 1, 1);
         encoder.set_color(png::ColorType::Rgba);
@@ -162,7 +162,7 @@ fn world_with(ctm: bool) -> World {
         |_, _| Some(u32::from(casing)),
         |_| None,
     );
-    assert_eq!(connected.is_empty(), !ctm);
+    assert_eq!(connected.is_empty(), rule.is_none());
     let ctm_tile = sprites
         .layers
         .iter()
@@ -298,6 +298,10 @@ impl World {
             [None, Some(&chunk), None],
             [None, None, None],
         ];
+        self.mesh_quads(&region)
+    }
+
+    fn mesh_quads(&self, region: &[[Option<&Chunk>; 3]; 3]) -> Vec<([i32; 3], u16, [[f32; 2]; 4])> {
         let mut mesher = Mesher {
             hidden_states: &[],
             model_data: &[],
@@ -320,7 +324,7 @@ impl World {
             translucent_layers: &[],
             leaf_culling: LeafCullingMode::Off,
         };
-        let mesh = mesher.mesh(&region, 0);
+        let mesh = mesher.mesh(region, 0);
         mesh.solid
             .as_chunks::<4>()
             .0
@@ -394,6 +398,67 @@ fn a_picker_changes_a_face_only_where_its_neighbour_joins() {
             assert!(close(bounds(&uvs), [0.0, 0.0, 1.0, 1.0]), "{uvs:?}");
         }
     }
+}
+
+#[test]
+fn connection_groups_are_frozen_across_the_picker_region_border() {
+    use std::sync::Arc;
+    struct Grouped;
+    impl FaceSpritePicker for Grouped {
+        fn pick(&self, face: &PickedFace<'_>, level: &dyn BlockAndTintGetter) -> SpritePick {
+            let [x, y, z] = face.pos;
+            if let Some(own) = level.connection_group(face.pos)
+                && level.connection_group([x + 1, y, z]) == Some(own)
+            {
+                return JoinEast.pick(face, level);
+            }
+            SpritePick::Keep
+        }
+    }
+    let mut draw = world();
+    draw.pick_with(|r| {
+        r.register(
+            Arc::new(Grouped),
+            vec!["fixture:casing".into()],
+            vec![CASING_SPRITE.into(), SHEET_SPRITE.into()],
+        )
+    });
+    let mut level = crate::world::World::new(BlockStateId(0), 0);
+    for x in [15, 16] {
+        let mut chunk =
+            Chunk::with_layout(x >> 4, 0, crate::chunk::ColumnLayout::new(0, 16).unwrap());
+        chunk.set(x & 15, 4, 3, CASING);
+        level.chunks.insert((x >> 4, 0), Arc::new(chunk));
+    }
+    let left = [15, 4, 3];
+    let right = [16, 4, 3];
+    assert!(level.store_connection_group(left, Some(88)));
+    let centre = Arc::clone(&level.chunks[&(0, 0)]);
+    let layers = |east: &Chunk| {
+        draw.mesh_quads(&[[None; 3], [None, Some(&centre), Some(east)], [None; 3]])
+            .into_iter()
+            .map(|(_, layer, _)| layer)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layers(&level.chunks[&(1, 0)]), [draw.casing; 6]);
+    assert!(level.store_connection_group(right, Some(88)));
+    let snapshot = Arc::clone(&level.chunks[&(1, 0)]);
+    assert!(level.store_connection_group(right, Some(89)));
+    assert_eq!(layers(&snapshot), [SHEET; 6]);
+    assert_eq!(layers(&level.chunks[&(1, 0)]), [draw.casing; 6]);
+
+    // The resource-rule path must use the same region and absolute neighbouring cell.
+    let ctm = world_with_rule(Some(
+        "matchBlocks=fixture:casing\nmethod=horizontal\ntiles=0 0 0 <default>\nhorizon.connectGroup=true\n",
+    ));
+    let joined = |east: &Chunk| {
+        ctm.mesh_quads(&[[None; 3], [None, Some(&centre), Some(east)], [None; 3]])
+            .into_iter()
+            .filter(|(_, layer, _)| Some(*layer) == ctm.ctm_tile)
+            .count()
+    };
+    assert!(joined(&snapshot) >= 2, "north and south faces join");
+    assert_eq!(joined(&level.chunks[&(1, 0)]), 0);
 }
 
 /// Counts the faces it is asked about and keeps them.

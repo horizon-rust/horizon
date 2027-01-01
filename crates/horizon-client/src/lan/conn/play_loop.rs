@@ -50,6 +50,10 @@ pub(super) fn play(
         announced: parts.channels.announced.clone().unwrap_or_default(),
         viewed_levels: parts.channels.viewed_levels.answer(),
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
+        connection_groups: matches!(
+            parts.channels.connection_groups,
+            super::super::config_payloads::GroupSupport::Answered(true)
+        ),
         // Not for a client whose packets a mod rewrites or an older release reads.
         chunk_holds: (rewriter.is_none()
             && c.older_client().is_none()

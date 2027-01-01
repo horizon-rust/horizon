@@ -28,7 +28,10 @@ const MENU_EXTRA_REVISION_CHANNEL: &str = "horizon:menu_extra_revision";
 pub fn packets(registries: &Dynamic) -> Vec<TimestampedPacket> {
     // A session that never synchronized anything (a replay playing an older file) has nothing to
     // keep; an empty list would only replace vanilla's registries with none at all.
-    if registries.registries.is_empty() && registries.tags.is_empty() {
+    if registries.registries.is_empty()
+        && registries.tags.is_empty()
+        && !registries.connection_groups
+    {
         return Vec::new();
     }
     let mut sent = Vec::new();
@@ -36,6 +39,12 @@ pub fn packets(registries: &Dynamic) -> Vec<TimestampedPacket> {
         sent.push(C::CustomPayload(CustomPayload {
             channel: CUSTOM_COMPONENTS_CHANNEL.into(),
             data: Vec::new(),
+        }));
+    }
+    if registries.connection_groups {
+        sent.push(C::CustomPayload(CustomPayload {
+            channel: horizon_protocol::connection_groups::CHANNEL.into(),
+            data: horizon_protocol::connection_groups::QUERY.to_vec(),
         }));
     }
     if registries.menu_extra_revision != 0 {
@@ -109,6 +118,12 @@ pub fn registries(packets: &[TimestampedPacket]) -> Option<Dynamic> {
             Ok(C::CustomPayload(payload)) if payload.channel == CUSTOM_COMPONENTS_CHANNEL => {
                 dynamic.custom_components = true;
             }
+            Ok(C::CustomPayload(payload))
+                if payload.channel == horizon_protocol::connection_groups::CHANNEL =>
+            {
+                dynamic.connection_groups =
+                    payload.data == horizon_protocol::connection_groups::QUERY;
+            }
             Ok(C::CustomPayload(payload)) if payload.channel == MENU_EXTRA_REVISION_CHANNEL => {
                 dynamic.menu_extra_revision = payload.data.first().copied().unwrap_or(0);
             }
@@ -119,7 +134,7 @@ pub fn registries(packets: &[TimestampedPacket]) -> Option<Dynamic> {
             ),
         }
     }
-    any.then_some(dynamic)
+    (any || dynamic.connection_groups).then_some(dynamic)
 }
 
 #[cfg(test)]
@@ -170,6 +185,7 @@ mod tests {
         });
         dynamic.custom_components = true;
         dynamic.menu_extra_revision = 1;
+        dynamic.connection_groups = true;
         dynamic
     }
 
@@ -206,6 +222,7 @@ mod tests {
         );
         assert!(played.custom_components);
         assert_eq!(played.menu_extra_revision, 1);
+        assert!(played.connection_groups);
     }
 
     #[test]

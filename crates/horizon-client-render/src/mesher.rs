@@ -1023,12 +1023,13 @@ impl Mesher<'_> {
             Pick::Keep
         } else {
             let tints = &*tints;
-            connected.pick(
+            connected.pick_with_groups(
                 id,
                 face.layer as u16,
                 CtmFace::ALL[q.facing as usize],
                 [world.x, world.y, world.z],
                 neighbour,
+                |p| tints.connection_group(p),
                 || Some(tints.biome(pos[0], pos[1], pos[2])),
                 // A pane's tiles are drawn with the cube's UVs (below), so that is its texture.
                 || {

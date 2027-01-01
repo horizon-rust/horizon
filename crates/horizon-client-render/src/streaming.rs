@@ -797,6 +797,9 @@ impl Streaming {
             return self.insert_remote(world, chunk);
         }
         world.end_column_ghosts(key);
+        if let Some(groups) = old.connection_groups() {
+            world.dirty_group_neighbours(key, groups);
+        }
         self.light_backlog_first(world, [key]);
         take_resent_column(world, key, &old, chunk, self.relight_resent);
     }
@@ -835,6 +838,12 @@ impl Streaming {
         let mut chunks = Vec::with_capacity(gone.len());
         for key in gone {
             world.end_column_ghosts(*key);
+            if let Some(chunk) = world.chunks.get(key)
+                && chunk.groups.is_some()
+            {
+                let chunk = Arc::clone(chunk);
+                world.dirty_group_neighbours(*key, chunk.connection_groups().unwrap());
+            }
             chunks.extend(world.chunks.remove(key));
         }
         chunks

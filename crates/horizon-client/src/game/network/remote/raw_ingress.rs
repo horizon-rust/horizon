@@ -117,12 +117,14 @@ fn reconfigured_registries(mut previous: Arc<Dynamic>, incoming: Arc<Dynamic>) -
     if incoming.tags.is_empty()
         && previous.custom_components == incoming.custom_components
         && previous.menu_extra_revision == incoming.menu_extra_revision
+        && previous.connection_groups == incoming.connection_groups
     {
         return previous;
     }
     let current = Arc::make_mut(&mut previous);
     current.custom_components = incoming.custom_components;
     current.menu_extra_revision = incoming.menu_extra_revision;
+    current.connection_groups = incoming.connection_groups;
     // Configuration already bounded its snapshot. Only old Play keys compete
     // for the remaining slots, and a repeated key replaces its entire tag set.
     let mut tags = Arc::unwrap_or_clone(incoming).tags;

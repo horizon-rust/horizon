@@ -524,6 +524,9 @@ impl Hub {
             guest
                 .sender
                 .send_many(self.terrain_reveal_packets(world, pos).map(|p| p.encode()));
+            if world.connection_group([pos.0, pos.1, pos.2]).is_some() {
+                world.connection_group_log.insert(terrain_view::column(pos));
+            }
             if matches!(world.block_entities.get(&pos), Some(crate::containers::BlockEntity::Mod(entity))
                 if entity.has_client_update_fields())
                 && let Some(log) = world.block_log.as_mut()
