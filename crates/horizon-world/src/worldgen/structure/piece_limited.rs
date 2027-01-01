@@ -257,6 +257,9 @@ pub fn assemble(
         None => start[1],
     };
     first.moved(cy - (b.min[1] + first.ground_level_delta));
+    if !first.element.corners_allow(first.bounding_box, context) {
+        return None;
+    }
     let start_box = first.bounding_box;
     let (start_position, start_rotation) = (first.position, first.rotation);
     let counts = Counts::new(limits, resources);
@@ -884,6 +887,9 @@ impl Assembler<'_> {
                     if !ignore_bounds && !slot.free.borrow().fits(&target_box) {
                         continue;
                     }
+                    if !target.corners_allow(target_box, context) {
+                        continue;
+                    }
                     let target_ground = if target_rigid {
                         source_ground - delta_y
                     } else {
@@ -1066,6 +1072,7 @@ mod tests {
             waterlogging: None,
             enhanced_terrain: None,
             ground_level: 1,
+            corner_constraint: None,
         });
         let piece = || PoolPiece {
             bounding_box: BoundingBox::new([0; 3], [4; 3]),
