@@ -399,14 +399,7 @@ class MergeGroupTests(unittest.TestCase):
             growth = {entry.squash: False for entry in entries}
         mc.verify_group(self.api, self.base, entries[-1].squash, APP_BOT_ID, growth)
 
-    def test_generated_additions_are_checked_only_on_the_responsible_squash(self):
-        self.write("tools/layering/fixture", "data")
-        self.write("crates/items", '["type:AnimationError"]')
-        self.base = self.commit()
-        self.write("crates/items", '["type:AnimationError","variant:AnimationError::New"]')
-        first = self.entry(self.commit(), number=4, head="b" * 40, bot_id=None)
-        self.write(self.INSIDE, "unrelated edit")
-        last = self.entry(self.commit(), parent=first.squash, bot_id=None)
+    def growth_through(self, head):
         tool = [sys.executable, "-c", """
 import json, sys
 from pathlib import Path
@@ -416,7 +409,35 @@ Path(surface).write_text(json.dumps([{"id": key} for key in keys]))
 Path(calls).write_text('{"calls":[]}')
 """]
         with mock.patch.object(surface_report, "ROOT", Path.cwd()):
-            growth = surface_report.queued_growth(tool, self.base, last.squash)
+            return surface_report.queued_growth(tool, self.base, head)
+
+    def test_rollout_after_an_older_squash_keeps_growth_and_rejects_later_catalog_deletion(self):
+        self.write("tools/layering/fixture", "data")
+        self.write("crates/items", '["type:Dial"]')
+        self.base = self.commit()
+        self.write("crates/items", '["type:Dial","type:Clock"]')
+        older = self.commit()
+        catalog = Path("tools/ci/api-lifecycle.json")
+        self.write(catalog, '{"schema":1,"groups":[]}')
+        rollout = self.commit()
+        self.assertEqual(self.growth_through(rollout), {older: True, rollout: False})
+        catalog.unlink()
+        deletion = self.commit()
+        with self.assertRaises(FileNotFoundError):
+            self.growth_through(deletion)
+
+    def test_generated_additions_are_checked_only_on_the_responsible_squash(self):
+        self.write("tools/layering/fixture", "data")
+        self.write("crates/items", '["type:AnimationError"]')
+        self.base = self.commit()
+        self.write("crates/items", '["type:AnimationError","variant:AnimationError::New"]')
+        self.write("tools/ci/api-lifecycle.json", json.dumps({"schema": 1, "groups": [{
+            "name": "Animation error", "owner": "Animation", "design": 123, "level": "preview",
+            "items": ["variant:AnimationError::New"]}]}))
+        first = self.entry(self.commit(), number=4, head="b" * 40, bot_id=None)
+        self.write(self.INSIDE, "unrelated edit")
+        last = self.entry(self.commit(), parent=first.squash, bot_id=None)
+        growth = self.growth_through(last.squash)
         self.assertEqual(growth, {first.squash: True, last.squash: False})
         self.check(first, last, growth=growth)
         self.assertEqual(self.api.check_design.call_args_list, [mock.call(4, "b" * 40, True), mock.call(5, HEAD, False)])
@@ -459,8 +480,10 @@ Path(calls).write_text('{"calls":[]}')
         self.api.queue_entries.return_value = (self.base, [entry])
         env = {"REPO": "horizon-rust/horizon", "BASE_SHA": self.base, "HEAD_SHA": entry.squash,
                "QUEUE_GROWTH": json.dumps({entry.squash: False})}
-        with patched_environment(env, clear=True), mock.patch.object(mc, "Api", return_value=self.api), \
+        with patched_environment(env), mock.patch.object(mc, "Api", return_value=self.api), \
                 redirect_stdout(io.StringIO()):
+            # Keep PATH for the real Git calls on Windows.
+            os.environ.pop("MERGE_APP_BOT_ID", None)
             self.assertEqual(mc.verify_merge_group(), 0)
         self.api.check_design.assert_called_once_with(5, HEAD, False)
         self.api.delegation_answers.assert_not_called()
