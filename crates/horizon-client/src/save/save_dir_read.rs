@@ -501,9 +501,10 @@ impl SaveDir {
                     continue;
                 };
                 let per_block = number(root.tag.get("DataVersion")).is_some_and(|v| v >= 5116);
+                let baked = has_block_biomes(&root.tag);
                 for section in sections {
                     if let Some(y) = number(section.get("Y"))
-                        && let Some(palette) = section_biomes(section, biomes, per_block)
+                        && let Some(palette) = section_biomes(section, biomes, per_block, baked)
                     {
                         neighbours.insert((key, y as i32), palette);
                     }

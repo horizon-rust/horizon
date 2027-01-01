@@ -158,6 +158,7 @@ pub(super) fn decode_column(
 ) -> Option<Chunk> {
     let tag = &root.tag;
     let block_biomes = number(tag.get("DataVersion")).is_some_and(|v| v >= 5116);
+    let baked = has_block_biomes(tag);
     let Tag::Int(x) = tag.get("xPos")? else {
         return None;
     };
@@ -197,7 +198,7 @@ pub(super) fn decode_column(
                 target.blocks = blocks;
             }
         }
-        if let Some(container) = section_biomes(section, biomes, block_biomes) {
+        if let Some(container) = section_biomes(section, biomes, block_biomes, baked) {
             Arc::make_mut(&mut chunk.sections[si]).biomes = container;
         }
     }
@@ -209,12 +210,21 @@ pub(super) fn section_biomes(
     section: &Tag,
     biomes: &Biomes,
     per_block: bool,
+    baked: bool,
 ) -> Option<PalettedContainer> {
-    if let Some(b) = section.get("biomes") {
-        biome_palette(b, biomes, per_block)
-    } else {
-        biome_palette(section.get("noise_biomes")?, biomes, false)
+    let noise = section.get("noise_biomes");
+    match section.get("biomes") {
+        Some(b) if baked || noise.is_none() => biome_palette(b, biomes, per_block),
+        _ => biome_palette(noise?, biomes, false),
     }
+}
+
+/// Whether a record's block biomes were made: before its `biomes` status they are only the
+/// default ones, which vanilla saves too.
+pub(super) fn has_block_biomes(tag: &Tag) -> bool {
+    record_status(tag)
+        .and_then(|status| ChunkStatus::parse(&status).ok())
+        .is_none_or(|status| status >= ChunkStatus::Biomes)
 }
 
 pub(super) fn biome_palette(

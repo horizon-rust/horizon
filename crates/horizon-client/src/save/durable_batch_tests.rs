@@ -106,5 +106,35 @@ fn bake_upgraded_biomes_handles_extreme_chunk_coords_without_overflow() {
     for (x, y, z) in blocks() {
         assert_eq!(chunk.biome(x, y, z), wastes, "{x} {y} {z}");
     }
+    // Vanilla saves such a chunk again before its block biomes are made: with the default ones.
+    let palette = |id: &str| Tag::compound([("palette", Tag::List(vec![Tag::String(id.into())]))]);
+    let section = |y: i8| {
+        Tag::compound([
+            ("Y", Tag::Byte(y)),
+            ("biomes", palette("minecraft:plains")),
+            ("noise_biomes", palette("minecraft:nether_wastes")),
+        ])
+    };
+    let mut record = tag.clone();
+    let Tag::Compound(fields) = &mut record else {
+        unreachable!()
+    };
+    fields.insert(
+        "DataVersion".into(),
+        Tag::Int(horizon_world::WORLD_DATA_VERSION),
+    );
+    fields.insert("xPos".into(), Tag::Int(0));
+    fields.insert("zPos".into(), Tag::Int(0));
+    fields.insert("sections".into(), Tag::List((0..16).map(section).collect()));
+    let record = NamedTag {
+        name: "".into(),
+        tag: record,
+    };
+    let chunk = save
+        .decode_full_chunk(&record, backend_tests::registry(), &biomes)
+        .expect("finished but for its biomes");
+    for (x, y, z) in blocks() {
+        assert_eq!(chunk.biome(x, y, z), wastes, "{x} {y} {z}");
+    }
     let _ = fs::remove_dir_all(&dir);
 }
