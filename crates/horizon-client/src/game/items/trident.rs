@@ -369,7 +369,7 @@ impl Game<'_> {
             join: Default::default(),
             id,
             loyalty,
-            stack: thrown,
+            stack: thrown.clone(),
             position: start,
             previous: start,
             velocity: projectile.velocity,
@@ -413,6 +413,7 @@ impl Game<'_> {
             last_state: None,
             size_answer: None,
         });
+        self.apply_on_projectile_spawned(id, &thrown);
         self.player_projectile_shot();
         // level.playSound(null, trident, sound, PLAYERS, 1, 1).
         let throw = LevelSound::new(&sound, [start.x, start.y, start.z], 1.0, 1.0)
@@ -492,6 +493,7 @@ impl Game<'_> {
         }
         t.owner_uuid = spawner_owner;
         self.tridents.push(t);
+        self.apply_on_projectile_spawned(id, stack);
     }
     /// The thrower's `PLAYER_HURT_ENTITY` for a trident hit: run as the
     /// guest that threw it, and not at all once they have left.
@@ -1605,14 +1607,27 @@ impl Game<'_> {
                         // stack's datapack hit-block effects at the struck
                         // block, as on the generic trident path.
                         if let Some(at) = hit_at {
-                            self.hit_block_enchantment_effects(
-                                &t.stack,
-                                block,
-                                at,
-                                "minecraft:trident",
-                                owner.map(|_| Who::Player),
-                                owner.and_then(|c| c.guest),
-                            );
+                            let hit = super::enchant_world::BlockHit {
+                                target: super::enchant_world::HitProjectile::Trident(id),
+                                kind: "minecraft:trident",
+                                movement: t.velocity,
+                                cause: owner.map(|c| c.guest),
+                            };
+                            if self.has_world_hit_effects(&t.stack) {
+                                let stack = t.stack.clone();
+                                self.tridents.insert(i.min(self.tridents.len()), t);
+                                self.hit_block_enchantment_effects(&stack, block, at, hit);
+                                if self.persist.removals.contains(&Target::Trident(id)) {
+                                    continue;
+                                }
+                                let Some(index) = self.tridents.iter().position(|t| t.id == id)
+                                else {
+                                    continue;
+                                };
+                                t = self.tridents.remove(index);
+                            } else {
+                                self.hit_block_enchantment_effects(&t.stack, block, at, hit);
+                            }
                         }
                         // 0.05 back along signum(movement), stopped, stuck, shaking.
                         t.position = stop;

@@ -23,7 +23,7 @@ pub(in crate::game) use horizon_gameplay::enchant_effects::{
     untargeted_enchanted_damage,
 };
 pub(super) use horizon_gameplay::enchant_effects::{
-    MobWeapon, location_disks, look_impulse, soul_speed_modifiers, soul_speed_tick,
+    MobWeapon, location_requirements, look_impulse, soul_speed_modifiers, soul_speed_tick,
     stack_enchanted_damage,
 };
 #[cfg(test)]
@@ -32,7 +32,32 @@ use horizon_gameplay::enchant_effects::{
     repaired_and_left, weapon_post_attack,
 };
 
+use super::commands::Target;
+#[cfg(test)]
+use gp::location_and_repair::{LOCATION, worn_effects};
+use gp::{BlockHit, HitProjectile};
+
 impl EnchantEffectsHost for Game<'_> {
+    fn equipment_enchantments(&self) -> std::sync::Arc<Enchantments> {
+        self.stations().enchantments.clone()
+    }
+    fn apply_equipment_effects(&mut self, effects: Vec<(&Value, u32)>, stand: Option<u32>) {
+        self.apply_worn_effects(effects, stand.map_or(Target::Player, Target::Stand));
+    }
+    fn stand_index_by_id(&self, id: u32, hint: usize) -> Option<usize> {
+        self.stand_index_by_id(id, hint)
+    }
+    fn hit_requirements_supported(&self, requirements: &Value) -> bool {
+        super::projectile_spawned_validation::requirements_supported(requirements)
+    }
+    fn apply_hit_world_effect(&mut self, effect: &Value, at: [f64; 3], hit: BlockHit) {
+        let target = match hit.target {
+            HitProjectile::Projectile(id) => Target::Projectile(id),
+            HitProjectile::Trident(id) => Target::Trident(id),
+        };
+        self.apply_world_effect(effect, target, at, Some(hit.movement));
+    }
+
     fn player(&self) -> Option<&PlayerMotion> {
         self.player.as_ref()
     }
@@ -585,11 +610,9 @@ impl Game<'_> {
         weapon: &ItemStack,
         pos: BlockPos,
         location: Vec3,
-        projectile: &str,
-        owner: Option<Who>,
-        guest: Option<u32>,
+        hit: BlockHit,
     ) {
-        gp::hit_block_enchantment_effects(self, weapon, pos, location, projectile, owner, guest);
+        gp::hit_block_enchantment_effects(self, weapon, pos, location, hit);
     }
     pub(in crate::game) fn hit_place(&self, origin: Option<[f64; 3]>) -> LootPlace {
         let biome = origin.and_then(|p| self.loot_biome(p.map(|v| v.floor() as i32)));
@@ -711,8 +734,8 @@ impl Game<'_> {
     ) {
         gp::location_changed_effects(self, from, was_on_ground, force);
     }
-    pub(super) fn armor_stand_location_effects(&mut self, index: usize, landed: bool) {
-        gp::armor_stand_location_effects(self, index, landed);
+    pub(super) fn armor_stand_location_effects(&mut self, index: usize, landed: bool) -> bool {
+        gp::armor_stand_location_effects(self, index, landed)
     }
     pub(in crate::game) fn stack_broken(&self, stack: &ItemStack) -> bool {
         gp::stack_broken(self, stack)

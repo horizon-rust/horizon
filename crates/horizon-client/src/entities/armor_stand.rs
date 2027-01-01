@@ -415,6 +415,7 @@ impl ArmorStand {
             pose: Self::DEFAULT_POSE,
             vehicle: None,
             disabled_slots: 0,
+            enchantment_random: None,
             enchantment_block: None,
             enchantment_fall_distance: 0.0,
             stuck: Vec3::ZERO,

@@ -1138,11 +1138,10 @@ impl Game<'_> {
                 velocity,
                 on_ground,
             );
-            self.spawn_projectile(arrow, &ammo);
-            let (player, name, projectile) = (
+            let projectile = self.spawn_projectile(arrow, &ammo);
+            let (player, name) = (
                 horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid()),
                 self.acting_player_name().to_owned(),
-                self.next_entity,
             );
             self.native_entity_shoot_bow(player, &name, projectile, power * 3.0);
             // ProjectileWeaponItem.shoot: one point of wear per arrow, and a

@@ -67,6 +67,15 @@ impl Game<'_> {
     pub(super) fn tick_armor_stands(&mut self) -> Result<()> {
         self.tick_armor_stands_if(|_| true).map(|_| ())
     }
+    /// Commands and hooks may remove any stand and compact the list mid-tick.
+    pub(super) fn stand_index_by_id(&self, id: u32, hint: usize) -> Option<usize> {
+        if self.armor_stands.get(hint).is_some_and(|a| a.id == id) {
+            Some(hint)
+        } else {
+            self.armor_stands.iter().position(|a| a.id == id)
+        }
+    }
+
     /// Ticks, in list order, the stands `take` accepts, sharing one obstacle
     /// grid and rest-key answer across the pass (`StandTickPass`), and
     /// returns the ids of the stands the pass moved. `tick_world` splits the
@@ -104,11 +113,7 @@ impl Game<'_> {
         let ids: Vec<u32> = self.armor_stands.iter().map(|a| a.id).collect();
         let mut hint = 0;
         for id in ids {
-            let Some(i) = (if self.armor_stands.get(hint).is_some_and(|a| a.id == id) {
-                Some(hint)
-            } else {
-                self.armor_stands.iter().position(|a| a.id == id)
-            }) else {
+            let Some(i) = self.stand_index_by_id(id, hint) else {
                 continue;
             };
             hint = i + 1;
@@ -236,11 +241,7 @@ impl Game<'_> {
             return Ok(());
         }
         // The hook had `&mut self`: find the stand again by id.
-        let Some(i) = (if self.armor_stands.get(i).is_some_and(|a| a.id == id) {
-            Some(i)
-        } else {
-            self.armor_stands.iter().position(|a| a.id == id)
-        }) else {
+        let Some(i) = self.stand_index_by_id(id, i) else {
             return Ok(());
         };
         // A Pre hook may have discarded this stand: removal is only
@@ -275,7 +276,14 @@ impl Game<'_> {
         // Entity.baseTick: the saved invulnerability window counts down
         // (arismoko/horizon#916).
         self.tick_saved_invulnerable_time(self.armor_stands[i].id);
-        self.armor_stand_location_effects(i, false);
+        // A function can summon a boat or remove an earlier stand before travel.
+        if self.armor_stand_location_effects(i, false) {
+            pass.obstacles = None;
+            pass.obstacle_free = None;
+        }
+        let Some(i) = self.stand_index_by_id(id, i) else {
+            return Ok(());
+        };
         // The living counters, in vanilla's order (`LivingEntity.baseTick`
         // over `Entity.baseTick`): air, then hurt time, then death.
         // (PortalCooldown counts down in the portal pass, which owns it.)
@@ -564,7 +572,7 @@ impl Game<'_> {
             self.bubble_column_particles(pos);
         }
         let in_water = in_water || entered;
-        let Some(i) = self.stand_steps_on_ore(i) else {
+        let Some(mut i) = self.stand_steps_on_ore(i) else {
             return Ok(());
         };
         // Entity.applyEffectsFromBlocks (26.4): the blocks the stand is inside
@@ -588,7 +596,14 @@ impl Game<'_> {
         // LivingEntity.checkFallDamage: onChangedBlock before the block's fallOn.
         loud |= landed;
         if landed {
-            self.armor_stand_location_effects(i, true);
+            if self.armor_stand_location_effects(i, true) {
+                pass.obstacles = None;
+                pass.obstacle_free = None;
+            }
+            let Some(current) = self.stand_index_by_id(id, i) else {
+                return Ok(());
+            };
+            i = current;
         }
         self.armor_stand_turtle_eggs(i, landed)?;
         if landed {

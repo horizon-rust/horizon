@@ -357,18 +357,28 @@ impl Game<'_> {
         guest: Option<u32>,
         pos: [i32; 3],
     ) {
-        let thrower = guest
-            .and_then(|conn| self.lan.as_ref()?.hub.guest(conn))
-            .map(|g| horizon_client::lan::playerdata::uuid_ints(g.uuid));
         let state = Some(self.world.block(pos[0], pos[1], pos[2]));
-        let player = owner == Some(Who::Player) || self.rides_player(owner);
         let ctx = Context {
             affected_state: state,
             dampening_state: self.state_dampens(state),
-            ..sculk::projectile_land_context(id, owner, thrower, player)
+            ..self.projectile_event_context(id, owner, guest)
         };
         let at = pos.map(|v| f64::from(v) + 0.5);
         self.post_game_event("minecraft:projectile_land", at, ctx);
+    }
+    /// A vibration caused by a projectile carries its own identity and that
+    /// of its shooter, even outside the shooter's turn.
+    pub(super) fn projectile_event_context(
+        &self,
+        id: u32,
+        owner: Option<Who>,
+        guest: Option<u32>,
+    ) -> Context {
+        let thrower = guest
+            .and_then(|conn| self.lan.as_ref()?.hub.guest(conn))
+            .map(|g| horizon_client::lan::playerdata::uuid_ints(g.uuid));
+        let player = owner == Some(Who::Player) || self.rides_player(owner);
+        sculk::projectile_land_context(id, owner, thrower, player)
     }
     /// A projectile's own event (`gameEvent(event)`, `Context.of(this, state)`):
     /// its owner as the projectile's owner, `state` the affected state. A

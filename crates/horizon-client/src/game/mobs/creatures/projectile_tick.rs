@@ -833,8 +833,18 @@ impl Game<'_> {
                 .in_source(SoundSource::Hostile);
             self.play_bound_sound(sound, breeze, None);
         }
+        // A weapon effect can replace the struck block. Defer it until that
+        // projectile's original block reaction has run and the live flight
+        // pass is back in the level for functions that select the projectile.
+        let mut block_effects = std::collections::HashMap::new();
         for (at, event) in arrow_events {
-            self.arrow_event(at, event);
+            if let horizon_client::arrows::ArrowEvent::HitBlock { id, weapon, .. } = &event
+                && self.has_world_hit_effects(weapon)
+            {
+                block_effects.insert(*id, (at, event));
+            } else {
+                self.arrow_event(at, event);
+            }
         }
         // `Entity.applyEffectsFromBlocks` sweeps the original cohort by join identity:
         // settlement can remove rows or append hook spawns. Contacts need the lent
@@ -969,6 +979,9 @@ impl Game<'_> {
                 }
                 _ => self.projectile_hit(&p, hit)?,
             }
+            if let Some((at, event)) = block_effects.remove(&p.id) {
+                self.arrow_event(at, event);
+            }
             // ShulkerBullet.onHit ends with `destroy`, whatever the bullet hit.
             if matches!(p.kind, ProjectileKind::ShulkerBullet { .. }) {
                 self.shulker_bullet_destroyed(&p);
@@ -1021,6 +1034,7 @@ impl Game<'_> {
         let mut proj = Projectile::new(kind.clone(), start, Some(Who::Player));
         proj.set_thrown_stack(stack);
         proj.shoot_from_rotation(self.pitch, self.yaw, 0.0, 1.5, 1.0, velocity, on_ground);
+        let slot = self.held_slot();
         self.spawn_projectile(proj, stack);
         // SnowballItem.use / EggItem.use / EnderpearlItem.use: awardStat(ITEM_USED).
         self.award_stat("used", item, 1);
@@ -1038,14 +1052,7 @@ impl Game<'_> {
         let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
         self.audio.play(sound, Some(feet), 0.5, pitch);
         self.swing_arm();
-        if !self.creative
-            && let Some(s) = self.held_mut().as_mut()
-        {
-            s.count -= 1;
-            if s.count == 0 {
-                *self.held_mut() = None;
-            }
-        }
+        self.consume_thrown_item(slot, stack);
         if kind == ProjectileKind::Egg
             && let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone())
         {

@@ -543,6 +543,8 @@ impl Game<'_> {
             // `AbstractArrow.hitBlockEnchantmentEffects`: the weapon's
             // datapack hit-block effects where the arrow stuck.
             ArrowEvent::HitBlock {
+                id,
+                movement,
                 pos,
                 location,
                 weapon,
@@ -550,9 +552,13 @@ impl Game<'_> {
                 owner,
                 guest,
             } => {
-                self.hit_block_enchantment_effects(
-                    &weapon, pos, location, projectile, owner, guest,
-                );
+                let hit = super::enchant_world::BlockHit {
+                    target: super::enchant_world::HitProjectile::Projectile(id),
+                    kind: projectile,
+                    movement,
+                    cause: (owner == Some(Who::Player)).then_some(guest),
+                };
+                self.hit_block_enchantment_effects(&weapon, pos, location, hit);
             }
             ArrowEvent::SplashEvent => {
                 self.projectile_event("minecraft:splash", None, [at.x, at.y, at.z]);

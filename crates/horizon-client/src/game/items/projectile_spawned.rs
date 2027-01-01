@@ -3,7 +3,7 @@
 //! made from, then of an arrow's weapon, run on it
 //! (`EnchantmentHelper.onProjectileSpawned`). One path for every spawn site:
 //! bows, crossbows, thrown items, dispensers, mobs and the mod host.
-use super::{Game, enchant_effects::look_impulse};
+use super::{Game, commands::Target, enchant_effects::look_impulse, enchant_world::world_effect};
 use horizon_client::{
     enchant::{EffectContext, level_value},
     items::ItemStack,
@@ -23,6 +23,7 @@ enum SpawnedEffect {
     Ignite,
     Impulse,
     Sound,
+    World,
     /// `ApplyMobEffect` and `ApplyExhaustion` act on a living entity or a
     /// player only: on a projectile they do nothing and draw nothing.
     Inert,
@@ -37,6 +38,7 @@ fn spawned_effect(effect: &Value) -> Option<SpawnedEffect> {
         "ignite" => SpawnedEffect::Ignite,
         "apply_impulse" => SpawnedEffect::Impulse,
         "play_sound" => SpawnedEffect::Sound,
+        _ if world_effect(effect) => SpawnedEffect::World,
         "apply_mob_effect" | "apply_exhaustion" => SpawnedEffect::Inert,
         _ => return None,
     })
@@ -78,6 +80,17 @@ pub(super) fn float_provider(v: &Value) -> Option<FloatProvider> {
 }
 
 impl Game<'_> {
+    /// SnowballItem.use and WindChargeItem.use consume the stack they launched
+    /// from. A launch function can switch slots or put a different stack there.
+    pub(super) fn consume_thrown_item(&mut self, slot: usize, original: &ItemStack) {
+        if self
+            .stack_in(slot)
+            .is_some_and(|stack| stack.stack_id == original.stack_id && stack == original)
+        {
+            self.consume_slot_for_transfer(slot);
+        }
+    }
+
     /// `Projectile.spawnProjectile` once the shot is aimed: adds `projectile`
     /// to the level, then runs `applyOnProjectileSpawned` with `stack`, the
     /// item it was made from (the held or dispensed stack, an arrow's ammo).
@@ -181,6 +194,14 @@ impl Game<'_> {
                         )
                     })
                     .or_else(|| {
+                        self.tridents.iter().find(|t| t.id == id).map(|t| {
+                            (
+                                "minecraft:trident",
+                                [t.position.x, t.position.y, t.position.z],
+                            )
+                        })
+                    })
+                    .or_else(|| {
                         self.rockets.iter().find(|r| r.id == id).map(|r| {
                             (
                                 "minecraft:firework_rocket",
@@ -210,7 +231,7 @@ impl Game<'_> {
                     )
                 });
                 if matches {
-                    self.apply_spawned_effect(id, &conditional["effect"], *level);
+                    self.apply_spawned_effect(id, &conditional["effect"], *level, origin);
                 }
             }
         }
@@ -218,14 +239,27 @@ impl Game<'_> {
 
     /// `EnchantmentEntityEffect.apply` on the new projectile `id`, at its
     /// position.
-    fn apply_spawned_effect(&mut self, id: u32, effect: &Value, level: u32) {
+    fn apply_spawned_effect(&mut self, id: u32, effect: &Value, level: u32, origin: [f64; 3]) {
         let Some(kind) = spawned_effect(effect) else {
             return;
         };
         if let SpawnedEffect::AllOf = kind {
             for e in effect["effects"].as_array().into_iter().flatten() {
-                self.apply_spawned_effect(id, e, level);
+                self.apply_spawned_effect(id, e, level, origin);
             }
+            return;
+        }
+        if let SpawnedEffect::World = kind {
+            let target = if self.spawned_projectile(id).is_some() {
+                Target::Projectile(id)
+            } else if self.tridents.iter().any(|t| t.id == id) {
+                Target::Trident(id)
+            } else if self.rockets.iter().any(|r| r.id == id) {
+                Target::Rocket(id)
+            } else {
+                return;
+            };
+            self.apply_world_effect(effect, target, origin, None);
             return;
         }
         let sound = if let Some(index) = self.creatures.projectiles.iter().position(|p| p.id == id)
@@ -260,7 +294,35 @@ impl Game<'_> {
                         pitch,
                     ))
                 }
-                SpawnedEffect::AllOf | SpawnedEffect::Inert => None,
+                SpawnedEffect::AllOf | SpawnedEffect::World | SpawnedEffect::Inert => None,
+            }))
+        } else if let Some(index) = self.tridents.iter().position(|t| t.id == id) {
+            Some(self.tridents.update(index, |t| match kind {
+                SpawnedEffect::Ignite => {
+                    let ticks = (level_value(&effect["duration"], level) * 20.0).floor() as i32;
+                    t.fire_ticks = t.fire_ticks.max(ticks);
+                    None
+                }
+                SpawnedEffect::Impulse => {
+                    let impulse = look_impulse(effect, level, t.yaw, t.pitch);
+                    if impulse.is_finite() {
+                        t.velocity = t.velocity.add_vector(impulse);
+                    }
+                    t.needs_sync = true;
+                    None
+                }
+                SpawnedEffect::Sound => {
+                    let sound = level_sound(effect, level)?;
+                    let volume = float_provider(&effect["volume"])?;
+                    let pitch = float_provider(&effect["pitch"])?;
+                    Some((
+                        sound,
+                        origin,
+                        volume.sample(&mut t.random),
+                        pitch.sample(&mut t.random),
+                    ))
+                }
+                SpawnedEffect::AllOf | SpawnedEffect::World | SpawnedEffect::Inert => None,
             }))
         } else if let Some(index) = self.rockets.iter().position(|r| r.id == id) {
             // A firework rocket is a `Projectile` too: the same effects, on its
@@ -293,7 +355,7 @@ impl Game<'_> {
                         pitch,
                     ))
                 }
-                SpawnedEffect::AllOf | SpawnedEffect::Inert => None,
+                SpawnedEffect::AllOf | SpawnedEffect::World | SpawnedEffect::Inert => None,
             }))
         } else {
             return;

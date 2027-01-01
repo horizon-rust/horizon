@@ -262,11 +262,8 @@ pub fn location_changed_effects<H: EnchantEffectsHost + ?Sized>(
     let cell = |v: [f64; 3]| v.map(|c| c.floor() as i32);
     let changed = h.location_equipment_changes();
     let moved = force || cell(from) != cell(at) || (on_ground && !was_on_ground);
-    if !moved && !changed.iter().any(|c| *c) {
-        return;
-    }
-    let riding = h.is_riding();
-    let disks = {
+    let enchantments = h.equipment_enchantments();
+    let (tick, location) = {
         let current: [Option<&ItemStack>; 8] = [
             h.player_slot(PlayerSlot::Main).as_ref(),
             h.player_slot(PlayerSlot::Off).as_ref(),
@@ -277,46 +274,73 @@ pub fn location_changed_effects<H: EnchantEffectsHost + ?Sized>(
             h.player_body_equipment(),
             h.player_saddle_equipment(),
         ];
-        let worn = current
-            .iter()
-            .zip(horizon_items::equipment::SLOT_NAMES)
-            .enumerate()
-            .filter(|(i, _)| moved || changed[*i])
-            .filter(|(_, (stack, _))| moved || !stack.is_some_and(|stack| stack_broken(h, stack)))
-            .map(|(_, (stack, slot))| (*stack, slot));
-        location_disks(h.res_enchantments(), worn, on_ground, riding)
+        let worn = || {
+            current
+                .into_iter()
+                .zip(horizon_items::equipment::SLOT_NAMES)
+        };
+        // Tick effects apply even if the wearer and the equipment are stationary.
+        let tick = worn_effects(&enchantments, worn(), TICK);
+        let location = if moved || changed.iter().any(|c| *c) {
+            let slots = worn()
+                .enumerate()
+                .filter(|(i, _)| moved || changed[*i])
+                .filter(|(_, (stack, _))| moved || !stack.is_some_and(|s| stack_broken(h, s)))
+                .map(|(_, pair)| pair);
+            worn_effects(&enchantments, slots, LOCATION)
+        } else {
+            Vec::new()
+        };
+        (tick, location)
     };
-    for (effect, level) in disks {
-        replace_disk(h, &effect, level, at, Who::Player);
-    }
+    h.apply_equipment_effects(tick, None);
+    h.apply_equipment_effects(location, None);
 }
 
 /// `LivingEntity.onChangedBlock`, landing and `collectEquipmentChanges`
 /// for an armor stand.
 pub fn armor_stand_location_effects<H: EnchantEffectsHost + ?Sized>(
     h: &mut H,
-    index: usize,
+    mut index: usize,
     landed: bool,
-) {
+) -> bool {
+    let mut may_change_world = false;
+    let enchantments = h.equipment_enchantments();
+    if !landed && !h.armor_stands()[index].equipment.is_empty() {
+        let stand = &h.armor_stands()[index];
+        let id = stand.id;
+        let slots = stand
+            .equipment
+            .iter()
+            .map(Option::as_ref)
+            .zip(horizon_items::equipment::SLOT_NAMES);
+        let tick = worn_effects(&enchantments, slots, TICK);
+        may_change_world = !tick.is_empty();
+        h.apply_equipment_effects(tick, Some(id));
+        let Some(current) = h.stand_index_by_id(id, index) else {
+            return may_change_world;
+        };
+        index = current;
+    }
     {
         let stand = &h.armor_stands()[index];
         if !landed
             && stand.enchantment_block == Some(BlockPos::containing(stand.position))
             && (0..8).all(|i| stand.equipment[i] == stand.enchantment_equipment[i])
         {
-            return;
+            return may_change_world;
         }
     }
     let (id, moved, changed, told) = {
         let Some(stand) = h.armor_stand_mut(index) else {
-            return;
+            return may_change_world;
         };
         let block = BlockPos::containing(stand.position);
         let moved = !landed && stand.enchantment_block.replace(block) != Some(block);
         let changed: [bool; 8] =
             std::array::from_fn(|i| stand.equipment[i] != stand.enchantment_equipment[i]);
         if !moved && !landed && !changed.iter().any(|c| *c) {
-            return;
+            return may_change_world;
         }
         let id = stand.id;
         let told: Vec<_> = (0..changed.len())
@@ -334,6 +358,7 @@ pub fn armor_stand_location_effects<H: EnchantEffectsHost + ?Sized>(
         (id, moved, changed, told)
     };
     if !h.is_remote() && !h.is_client_execution_role() {
+        may_change_world |= !told.is_empty();
         for (slot, from, to) in told {
             h.native_living_equipment_change(
                 id,
@@ -344,6 +369,9 @@ pub fn armor_stand_location_effects<H: EnchantEffectsHost + ?Sized>(
             );
         }
     }
+    let Some(index) = h.stand_index_by_id(id, index) else {
+        return true;
+    };
     let run: [bool; 8] = {
         let stand = &h.armor_stands()[index];
         std::array::from_fn(|i| {
@@ -352,28 +380,18 @@ pub fn armor_stand_location_effects<H: EnchantEffectsHost + ?Sized>(
         })
     };
     h.stand_soul_speed(index, changed, run);
-    let (at, who, disks) = {
-        let stand = &h.armor_stands()[index];
-        let at = [stand.position.x, stand.position.y, stand.position.z];
-        let who = Who::Mob(stand.id);
-        let equipment = stand
-            .equipment
-            .iter()
-            .zip(horizon_client::entities::ArmorStand::SLOTS)
-            .enumerate()
-            .filter(|(i, _)| run[*i])
-            .map(|(_, (stack, slot))| (stack.as_ref(), slot));
-        let disks = location_disks(
-            h.res_enchantments(),
-            equipment,
-            stand.on_ground,
-            stand.vehicle.is_some(),
-        );
-        (at, who, disks)
-    };
-    for (effect, level) in disks {
-        replace_disk(h, &effect, level, at, who);
-    }
+    let stand = &h.armor_stands()[index];
+    let equipment = stand
+        .equipment
+        .iter()
+        .zip(horizon_items::equipment::SLOT_NAMES)
+        .enumerate()
+        .filter(|(i, _)| run[*i])
+        .map(|(_, (stack, slot))| (stack.as_ref(), slot));
+    let effects = worn_effects(&enchantments, equipment, LOCATION);
+    may_change_world |= !effects.is_empty();
+    h.apply_equipment_effects(effects, Some(id));
+    may_change_world
 }
 
 /// `ItemStack.isBroken`: damageable and worn to its last point, which
@@ -575,42 +593,66 @@ pub fn stack_is_broken(stack: &ItemStack, item_max_damage: u32) -> bool {
         && stack.damage >= max_damage
 }
 
-/// `EnchantmentHelper.runLocationChangedEffects`: the replace-disk effects of
-/// active equipment slots, with the wearer's ground/passenger requirements.
-pub fn location_disks<'a>(
-    enchantments: &Enchantments,
-    equipment: impl IntoIterator<Item = (Option<&'a ItemStack>, &'static str)>,
-    on_ground: bool,
-    riding: bool,
-) -> Vec<(Value, u32)> {
-    let mut disks = Vec::new();
+/// `EquipmentSlotGroup.test` for an enchantment's slot groups.
+pub fn slot_matches(groups: &[String], slot: &str) -> bool {
+    let armor = matches!(slot, "head" | "chest" | "legs" | "feet" | "body");
+    let hand = matches!(slot, "mainhand" | "offhand");
+    groups
+        .iter()
+        .any(|g| g == slot || g == "any" || (g == "armor" && armor) || (g == "hand" && hand))
+}
+
+pub const TICK: &str = "minecraft:tick";
+pub const LOCATION: &str = "minecraft:location_changed";
+
+pub fn world_effect(effect: &Value) -> bool {
+    matches!(
+        effect["type"].as_str(),
+        Some(
+            "minecraft:replace_block"
+                | "minecraft:set_block_properties"
+                | "minecraft:run_function"
+                | "minecraft:spawn_particles"
+        )
+    )
+}
+
+pub fn affects_world(effect: &Value) -> bool {
+    world_effect(effect)
+        || (effect["type"] == "minecraft:all_of"
+            && effect["effects"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(affects_world)))
+}
+
+/// `EnchantmentHelper.runIterationOnEquipment` in slot order. Keep the
+/// conditions with the effects so each sees what earlier effects changed.
+pub fn worn_effects<'a, 's>(
+    enchantments: &'a Enchantments,
+    equipment: impl IntoIterator<Item = (Option<&'s ItemStack>, &'static str)>,
+    component: &str,
+) -> Vec<(&'a Value, u32)> {
+    let mut effects = Vec::new();
     for (stack, slot) in equipment {
         let Some(stack) = stack else { continue };
         for (id, level) in stack.all_enchantments().iter() {
             let Some(def) = enchantments.get(id) else {
                 continue;
             };
-            let armor = matches!(slot, "head" | "chest" | "legs" | "feet" | "body");
-            let hand = matches!(slot, "mainhand" | "offhand");
-            if !def.slots.iter().any(|s| {
-                s == slot || s == "any" || (s == "armor" && armor) || (s == "hand" && hand)
-            }) {
+            if !slot_matches(&def.slots, slot) {
                 continue;
             }
-            for effect in def.effects["minecraft:location_changed"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                if effect["effect"]["type"] == "minecraft:replace_disk"
-                    && location_requirements(&effect["requirements"], on_ground, riding)
+            for entry in def.effects[component].as_array().into_iter().flatten() {
+                let effect = &entry["effect"];
+                if affects_world(effect)
+                    || (component == LOCATION && effect["type"] == "minecraft:replace_disk")
                 {
-                    disks.push((effect["effect"].clone(), *level));
+                    effects.push((entry, *level));
                 }
             }
         }
     }
-    disks
+    effects
 }
 
 /// Soul Speed's `attribute` effects at `level` (attribute, id, amount, operation),

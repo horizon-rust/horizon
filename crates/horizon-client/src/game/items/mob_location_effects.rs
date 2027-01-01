@@ -3,11 +3,13 @@
 //! freezes the water around a mob's feet (`minecraft:replace_disk`), and Soul Speed gives
 //! it its speed on soul sand and soil, wears its boots there and throws up soul particles.
 use super::Game;
-use super::enchant_effects::{location_disks, soul_speed_modifiers, soul_speed_tick};
+use super::commands::Target;
+use super::enchant_effects::{soul_speed_modifiers, soul_speed_tick};
 use horizon_client::items::ItemStack;
-use horizon_client::mobs::{MobEvent, Who, finalize, gear::LocationEffects};
+use horizon_client::mobs::{MobEvent, finalize, gear::LocationEffects};
 use horizon_core::position::BlockPos;
 use horizon_core::random::RandomSource;
+use horizon_gameplay::enchant_effects::location_and_repair::{LOCATION, TICK, worn_effects};
 use horizon_items::equipment::{FEET, HEAD, SLOT_NAMES};
 
 const SOUL_SPEED: &str = "minecraft:soul_speed";
@@ -94,7 +96,7 @@ impl Game<'_> {
         if landed {
             self.mob_location_changed(wearer, &mut state, all);
         }
-        self.mob_tick_effects(wearer, index);
+        self.mob_tick_effects(wearer);
         if moved && alive {
             self.mob_location_changed(wearer, &mut state, all);
         }
@@ -140,10 +142,9 @@ impl Game<'_> {
             return;
         };
         let m = &self.mobs[index];
-        let at = [m.position.x, m.position.y, m.position.z];
         let (on_ground, riding, flying) =
             (m.on_ground, m.extra.mount.is_some(), m.extra.fall_flying);
-        let enchantments = &self.stations().enchantments;
+        let enchantments = self.stations().enchantments.clone();
         let worn = wearer
             .stacks
             .iter()
@@ -151,11 +152,9 @@ impl Game<'_> {
             .enumerate()
             .filter(|(i, _)| run[*i])
             .map(|(_, (stack, slot))| (stack.as_ref(), slot));
-        let disks = location_disks(enchantments, worn, on_ground, riding);
-        let level = soul_speed_level(enchantments, &wearer.stacks, run);
-        for (effect, level) in disks {
-            self.replace_disk(&effect, level, at, Who::Mob(wearer.id));
-        }
+        let effects = worn_effects(&enchantments, worn, LOCATION);
+        self.apply_worn_effects(effects, Target::Mob(wearer.id));
+        let level = soul_speed_level(&enchantments, &wearer.stacks, run);
         if level == 0 {
             return;
         }
@@ -244,8 +243,15 @@ impl Game<'_> {
     /// `EnchantmentHelper.tickEffects`: Soul Speed's `minecraft:tick` effects, a soul
     /// particle every fifth tick the mob walks on a soul speed block, and sometimes a
     /// sound. The sound's 35% chance draws from the level random every tick.
-    fn mob_tick_effects(&mut self, wearer: &Wearer, index: usize) {
-        let level = soul_speed_level(&self.stations().enchantments, &wearer.stacks, [true; 8]);
+    fn mob_tick_effects(&mut self, wearer: &Wearer) {
+        let enchantments = self.stations().enchantments.clone();
+        let slots = wearer.stacks.iter().map(Option::as_ref).zip(SLOT_NAMES);
+        let effects = worn_effects(&enchantments, slots, TICK);
+        self.apply_worn_effects(effects, Target::Mob(wearer.id));
+        let Some(index) = self.mob_index.find(&self.mobs, wearer.id) else {
+            return;
+        };
+        let level = soul_speed_level(&enchantments, &wearer.stacks, [true; 8]);
         if level == 0 {
             return;
         }
@@ -330,11 +336,7 @@ fn soul_speed_level<'a>(
 
 /// `EquipmentSlotGroup.test` for an enchantment's slot groups.
 fn slot_matches(groups: &[String], slot: &str) -> bool {
-    let armor = matches!(slot, "head" | "chest" | "legs" | "feet" | "body");
-    let hand = matches!(slot, "mainhand" | "offhand");
-    groups
-        .iter()
-        .any(|g| g == slot || g == "any" || (g == "armor" && armor) || (g == "hand" && hand))
+    horizon_gameplay::enchant_effects::location_and_repair::slot_matches(groups, slot)
 }
 
 /// Whether the mob wears or holds an enchantment with `location_changed` or `tick`

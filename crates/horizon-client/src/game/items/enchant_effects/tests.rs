@@ -121,11 +121,10 @@ fn a_hand_slot_location_changed_enchantment_gives_its_disk() {
         .unwrap();
     let mut held = ItemStack::new("minecraft:iron_boots", 1);
     held.set_crafting_enchantments(vec![("test:hand_frost".into(), 2)]);
-    let disks = super::location_disks(
+    let disks = super::worn_effects(
         &enchantments,
         [(Some(&held), "mainhand"), (None, "offhand")],
-        true,
-        false,
+        super::LOCATION,
     );
     assert_eq!(disks.len(), 1, "the held stack's disk");
     assert_eq!(disks[0].1, 2);

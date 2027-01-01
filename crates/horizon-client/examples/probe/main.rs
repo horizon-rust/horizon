@@ -47,6 +47,7 @@ mod dialog_text_hover_probe;
 mod emitter_particles_probe;
 mod enchant_durability_fixture;
 mod enchanting_fixture;
+mod enchantment_world_probe;
 mod entity_anim_fixture;
 mod entity_components_probe;
 mod entity_death_loot_fixture;
@@ -188,6 +189,7 @@ probes! {
     emitter_particles_probe,
     enchant_durability_fixture,
     enchanting_fixture,
+    enchantment_world_probe,
     falling_block_fixture,
     entity_anim_fixture,
     entity_components_probe,

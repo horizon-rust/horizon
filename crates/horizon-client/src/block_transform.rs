@@ -10,7 +10,7 @@ use horizon_core::{
     random::{LegacyRandom, RandomSource, WorldgenRandom},
 };
 use horizon_world::{
-    chunk::BlockState,
+    chunk::{BlockProperties, BlockState},
     registry::BlockRegistry,
     worldgen::{
         anchor::{VerticalAnchor, WorldGenerationContext},
@@ -137,7 +137,13 @@ impl Transform {
     fn bind(t: &Value, registry: &BlockRegistry, named: &HashMap<&str, &Value>) -> Option<Self> {
         let text = |k: &str, d: &str| t[k].as_str().unwrap_or(d).to_owned();
         Some(Self {
-            provider: provider(&t["block_state_provider"], registry, named, &mut 65536, 0)?,
+            provider: provider(
+                &t["block_state_provider"],
+                registry,
+                &|id| named.get(id).copied(),
+                &mut 65536,
+                0,
+            )?,
             disallowed_faces: t["disallowed_faces"]
                 .as_array()
                 .into_iter()
@@ -369,6 +375,53 @@ pub trait Around {
             .wrapping_mul(42317861)
             .wrapping_add(i.wrapping_mul(11));
         i >> 16
+    }
+}
+
+/// `BlockPos.containing(position).offset(offset)` for a block enchantment effect.
+/// The effect uses Vec3i, while a predicate's own offsets are bounded to 16.
+pub fn effect_position(effect: &Value, position: [f64; 3]) -> Option<[i32; 3]> {
+    let pos = position.map(|x| x.floor() as i32);
+    match effect.get("offset") {
+        Some(offset) => Some(add_offset(pos, vec3i(offset)?)),
+        None => Some(pos),
+    }
+}
+
+/// `ReplaceBlock.apply` and `SetBlockProperties.apply`: the state to write at
+/// the effect's offset position. A failed predicate consumes no entity random.
+pub fn enchantment_state<'a>(
+    effect: &Value,
+    items: &Items,
+    registry: &BlockRegistry,
+    named: impl Fn(&str) -> Option<&'a Value>,
+    around: &dyn Around,
+    random: &mut impl RandomSource,
+) -> Option<BlockState> {
+    let kind = effect["type"].as_str()?;
+    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+        "replace_block" => {
+            if let Some(test) = effect.get("predicate")
+                && !predicate(test, registry, &mut 65536, 0)?.test(items, around, [0; 3])
+            {
+                return None;
+            }
+            let source = provider(&effect["block_state"], registry, &named, &mut 65536, 0)?;
+            Some(source.get_state(items, registry, around, random))
+        }
+        "set_block_properties" => {
+            let state = around.state([0; 3]);
+            // BlockItemStateProperties.apply ignores unknown properties and
+            // values individually, leaving every other property untouched.
+            let props = effect["properties"]
+                .as_object()?
+                .iter()
+                .map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect::<Option<BlockProperties>>()?;
+            let next = with_properties_of(registry, state.clone(), &props)?;
+            (next != state).then_some(next)
+        }
+        _ => None,
     }
 }
 
@@ -643,10 +696,10 @@ fn parse_noise_provider(
     })
 }
 
-fn provider(
+fn provider<'a>(
     value: &Value,
     registry: &BlockRegistry,
-    named: &HashMap<&str, &Value>,
+    named: &impl Fn(&str) -> Option<&'a Value>,
     budget: &mut usize,
     depth: usize,
 ) -> Option<Provider> {
@@ -656,7 +709,7 @@ fn provider(
     *budget -= 1;
     let nested = |v: &Value, budget: &mut usize| provider(v, registry, named, budget, depth + 1);
     if let Some(key) = value.as_str() {
-        return nested(named.get(parse_identifier(key)?.as_str())?, budget);
+        return nested(named(&parse_identifier(key)?)?, budget);
     }
     let Some(kind) = value.get("type") else {
         return state_of(value, registry).map(Provider::State);
@@ -799,12 +852,12 @@ pub(crate) fn sound_id(sound: &Value) -> Option<String> {
 fn with_properties_of(
     registry: &BlockRegistry,
     mut state: BlockState,
-    old: &BlockState,
+    properties: &BlockProperties,
 ) -> Option<BlockState> {
     let defaults = registry
         .default_state(&state.name)
         .and_then(|id| registry.state(id))?;
-    for (k, v) in &old.properties {
+    for (k, v) in properties {
         if defaults.properties.contains_key(k) {
             let mut candidate = state.clone();
             candidate.properties.insert(k.clone(), v.clone());
@@ -1047,7 +1100,7 @@ impl Provider {
             Self::State(state) => Some(state.clone()),
             Self::Copy(source) => {
                 let state = source.get_state(items, registry, around, rng);
-                with_properties_of(registry, state, &around.state([0, 0, 0]))
+                with_properties_of(registry, state, &around.state([0, 0, 0]).properties)
             }
             Self::Weighted(list) => list.sample(rng).ok().cloned(),
             Self::RandomBlock(set) => {
@@ -1201,7 +1254,7 @@ impl Transformers {
                         .default_state(waxed)
                         .and_then(|id| registry.state(id))?
                         .clone();
-                    return with_properties_of(registry, target, old);
+                    return with_properties_of(registry, target, &old.properties);
                 }
             }
         }

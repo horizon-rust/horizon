@@ -12,7 +12,7 @@ use horizon_world::chunk::BlockState;
 use horizon_world::loot::PackOverlay;
 use std::{fs, path::Path};
 
-fn parse(text: &str) -> BlockState {
+pub(super) fn parse(text: &str) -> BlockState {
     let (name, props) = text.split_once('|').unwrap_or((text, ""));
     BlockState {
         name: name.to_owned(),
@@ -25,7 +25,7 @@ fn parse(text: &str) -> BlockState {
     }
 }
 
-fn describe(state: &BlockState) -> String {
+pub(super) fn describe(state: &BlockState) -> String {
     let props: Vec<String> = state
         .properties
         .iter()
@@ -34,9 +34,9 @@ fn describe(state: &BlockState) -> String {
     format!("{}|{}", state.name, props.join(","))
 }
 
-struct Column {
-    clicked: BlockState,
-    above: BlockState,
+pub(super) struct Column {
+    pub(super) clicked: BlockState,
+    pub(super) above: BlockState,
 }
 
 impl Around for Column {

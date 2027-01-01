@@ -5,7 +5,7 @@ pub(super) fn requirements_supported(value: &Value) -> bool {
     if value.is_null() {
         return true;
     }
-    match value["condition"].as_str() {
+    match value["type"].as_str().or(value["condition"].as_str()) {
         Some("minecraft:entity_properties") => {
             value["entity"] == "this"
                 && value["predicate"].as_object().is_some_and(|p| {

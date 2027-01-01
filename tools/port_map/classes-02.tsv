@@ -113,9 +113,9 @@ ItemEnchantments.getTagOrEmpty	skip:java
 TargetedConditionalEffect.equipmentDropsCodec	skip:java
 TargetedConditionalEffect.matches	port	crates/horizon-world/src/loot/eval.rs::Context::equipment_drops	equipment_drops (Looting) checks the requirements per enchanted slot
 AllOf.codec	skip:java
-AllOf.EntityEffects.apply	inline	crates/horizon-gameplay/src/enchant_effects/post_attack.rs::apply_piercing_effect	gap: minor: nested all_of is walked only for the post-piercing hook
-AllOf.LocationBasedEffects.onChangedBlock	inline	crates/horizon-gameplay/src/enchant_effects/location_and_repair.rs::location_changed_effects	gap: minor: only the replace_disk effect is handled; the nested list is not walked
-AllOf.LocationBasedEffects.onDeactivated	inline	crates/horizon-gameplay/src/enchant_effects/location_and_repair.rs::location_changed_effects	gap: minor: only the replace_disk effect is handled; the nested list is not walked
+AllOf.EntityEffects.apply	inline	crates/horizon-client/src/game/items/enchant_world.rs::Game::apply_world_effect	Walks the world effects in order, with separate loops for combat and projectile hooks
+AllOf.LocationBasedEffects.onChangedBlock	inline	crates/horizon-client/src/game/items/enchant_world.rs::Game::apply_world_effect	gap: minor: descends through world effects, other location effects still have dedicated handlers
+AllOf.LocationBasedEffects.onDeactivated	inline	crates/horizon-client/src/game/items/enchant_effects.rs::Game::tick_soul_speed	gap: minor: the new world effects have no deactivation, attribute cleanup handles Soul Speed only
 AllOf.ValueEffects.process	port	crates/horizon-items/src/enchant/effects.rs::Enchantments::modify_value_with	each value effect in turn
 ApplyEntityImpulse.apply	port	crates/horizon-gameplay/src/enchant_effects.rs::look_impulse	impulse along the look direction, for the post-piercing hook and a new projectile
 ApplyExhaustion.apply	port	crates/horizon-gameplay/src/enchant_effects/post_attack.rs::apply_piercing_effect	food exhaustion on the post-piercing hook
@@ -124,13 +124,13 @@ ExplodeEffect.apply	port	crates/horizon-gameplay/src/enchant_effects/retaliation
 ExplodeEffect.getDamageSource	inline	crates/horizon-gameplay/src/enchant_effects/retaliation.rs::post_attack_bursts	gap: minor: the burst builds no damage source; it knocks back and triggers blocks only
 PlaySoundEffect.apply	port	crates/horizon-gameplay/src/enchant_effects/post_attack.rs::apply_piercing_effect	sound by level, heard by all
 RemoveBinomial.process	port	crates/horizon-world/src/loot/item_helpers.rs::apply_value_effect	the binomial drop count for unbreaking
-ReplaceBlock.apply	missing		minor: no enchantment in the pinned data uses replace_block
-RunFunction.apply	missing		minor: no enchantment in the pinned data uses run_function
+ReplaceBlock.apply	port	crates/horizon-client/src/game/items/enchant_world.rs::Game::enchantment_block	Offset, predicate, state provider sampled with the entity random, event on change
+RunFunction.apply	port	crates/horizon-client/src/game/administration/functions/execution.rs::Game::run_enchantment_function	Named pack function as the affected entity at the effect position with suppressed output and gamemaster permission
 ScaleExponentially.process	inline	crates/horizon-world/src/loot/item_helpers.rs::apply_value_effect	exponential arm
-SetBlockProperties.apply	missing		minor: no enchantment in the pinned data uses set_block_properties
-SpawnParticlesEffect.apply	port	crates/horizon-gameplay/src/enchant_effects/location_and_repair.rs::tick_soul_speed	gap: minor: soul speed's particles are hardcoded, not read from the effect data
-SpawnParticlesEffect.PositionSource.getCoordinate	inline	crates/horizon-gameplay/src/enchant_effects/location_and_repair.rs::tick_soul_speed	gap: minor: the particle position is hardcoded
-SpawnParticlesEffect.VelocitySource.getVelocity	inline	crates/horizon-gameplay/src/enchant_effects/location_and_repair.rs::tick_soul_speed	gap: minor: the particle velocity is hardcoded
+SetBlockProperties.apply	port	crates/horizon-client/src/game/items/enchant_world.rs::Game::enchantment_block	Apply recognized values to the current state at the offset, event on change
+SpawnParticlesEffect.apply	port	crates/horizon-client/src/game/items/enchant_world.rs::Game::enchantment_particle	Samples positions, velocities and speed in order and sends a count-zero particle. Soul Speed retains its dedicated path
+SpawnParticlesEffect.PositionSource.getCoordinate	port	crates/horizon-client/src/enchantment_particles.rs::PositionSource::coordinate	Effect position or a random point in the scaled entity dimensions, plus offset
+SpawnParticlesEffect.VelocitySource.getVelocity	port	crates/horizon-client/src/enchantment_particles.rs::VelocitySource::velocity	Scale entity movement then add the sampled base
 SummonEntityEffect.apply	port	crates/horizon-client/src/game/items/trident.rs::Game::channel_lightning	gap: minor: only the lightning bolt of channeling; other summon_entity types are not ported
 EnchantmentProviderTypes.bootstrap	skip:data		registry bootstrap
 EnchantmentsByCost.enchant	port	crates/horizon-world/src/loot/functions.rs::Context::select_enchantments	EnchantmentHelper.selectEnchantment with a cost budget

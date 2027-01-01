@@ -144,6 +144,9 @@ pub enum ArrowEvent {
     /// from, for the weapon's `minecraft:hit_block` enchantment effects.
     /// Server only: a client's arrows never run them.
     HitBlock {
+        /// Entity and movement before onHitBlock backs off and zeroes the arrow.
+        id: u32,
+        movement: Vec3,
         pos: BlockPos,
         location: Vec3,
         /// `AbstractArrow.getWeaponStack`: the bow or crossbow the arrow was
@@ -1463,6 +1466,8 @@ impl Ticker<'_, '_, '_> {
             };
             if let Some(weapon) = weapon {
                 self.st.events.push(ArrowEvent::HitBlock {
+                    id: self.p.id,
+                    movement: self.p.velocity,
                     pos,
                     location,
                     weapon,

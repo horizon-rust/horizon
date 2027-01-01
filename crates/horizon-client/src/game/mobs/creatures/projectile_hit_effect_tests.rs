@@ -322,6 +322,8 @@ fn a_stuck_arrow_runs_its_weapons_hit_block_effects() {
             game.arrow_event(
                 Vec3::new(4.5, 200.5, 4.5),
                 ArrowEvent::HitBlock {
+                    id: 0,
+                    movement: Vec3::ZERO,
                     pos: BlockPos::new(4, 200, 4),
                     location: Vec3::new(4.25, 200.25, 4.75),
                     weapon,
@@ -336,6 +338,8 @@ fn a_stuck_arrow_runs_its_weapons_hit_block_effects() {
         game.arrow_event(
             Vec3::new(9.5, 200.5, 4.5),
             ArrowEvent::HitBlock {
+                id: 0,
+                movement: Vec3::ZERO,
                 pos: BlockPos::new(9, 200, 4),
                 location: Vec3::new(9.25, 200.25, 4.75),
                 weapon: bow_with(Some(("testhit:storm_on_block_located", 1))),

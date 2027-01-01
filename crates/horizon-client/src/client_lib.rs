@@ -105,6 +105,7 @@ pub mod dialog;
 pub mod dialog_screen;
 pub mod dispense_behavior;
 pub mod enchantment_levels;
+pub mod enchantment_particles;
 pub mod end_crystal;
 pub mod end_gateway;
 pub mod entities;

@@ -5,7 +5,9 @@ use crate::game::living_attributes::AttributeWrite;
 use crate::game::minecarts::CartHit;
 use crate::game::vehicle_teleport::TeleportMotion;
 use horizon_client::{
+    enchantment_particles::ParticleSpawn,
     mobs::{Damage, DamageKind, MobEvent, NamedDamage, Who, finalize, spawn_rules},
+    particles::{ParticleOptions, ParticleType},
     text::{self, Text},
 };
 use horizon_core::geometry::trig;
@@ -97,7 +99,6 @@ fn particle_invalid_options(
     ty: horizon_client::particles::ParticleType,
     opts: &Option<horizon_core::nbt::Compound>,
 ) -> horizon_client::command::CommandError {
-    use horizon_client::particles::ParticleType;
     let tag = Tag::Compound(opts.clone().unwrap_or_default());
     let message = horizon_client::command::args::particle_options(&ty.id(), &tag, registries)
         .err()
@@ -140,7 +141,6 @@ fn particle_invalid_options(
 /// Whether `ty`'s options codec requires its fields: without them there is
 /// no particle to draw, so `/particle` reports the codec's refusal instead.
 fn particle_needs_options(ty: horizon_client::particles::ParticleType) -> bool {
-    use horizon_client::particles::ParticleType;
     matches!(
         ty,
         ParticleType::Trail
@@ -526,7 +526,6 @@ impl Game<'_> {
     // ---- /particle ----------------------------------------------------------------------
 
     pub(super) fn cmd_particle(&mut self, ctx: &Context) -> R<i32> {
-        use horizon_client::particles::{ParticleOptions, ParticleType};
         let Some(Arg::Str(spec)) = ctx.get("name").cloned() else {
             return Ok(0);
         };
@@ -540,6 +539,56 @@ impl Game<'_> {
             Ok(Tag::Compound(c)) if !options_text.is_empty() => Some(c),
             _ => None,
         };
+        if !options_text.is_empty() && opts.is_none() {
+            return Err(particle_invalid_options(&self.ui.registries, ty, &opts));
+        }
+        let pos = self
+            .position_arg(ctx, "pos")
+            .unwrap_or_else(|| self.source_position());
+        // Vec3Argument.getVec3: the spread as given (relative parts from the
+        // source), not a position to measure from the source.
+        let delta = self.position_arg(ctx, "delta").unwrap_or([0.0; 3]);
+        let speed = match ctx.get("speed") {
+            Some(Arg::Float(v)) => *v,
+            _ => 0.0,
+        };
+        let count = match ctx.get("count") {
+            Some(Arg::Int(c)) => *c,
+            _ => 0,
+        };
+        let viewers = if ctx.get("viewers").is_some() {
+            Some(self.entities(ctx, "viewers", true)?)
+        } else {
+            None
+        };
+        let reached = self.send_typed_particles(
+            ty,
+            opts,
+            ParticleSpawn { pos, delta, speed },
+            count,
+            ctx.has("force"),
+            viewers,
+        )?;
+        self.feedback(Text::translate(
+            "commands.particle.success",
+            // ParticleCommand.sendParticles: the type's registry key, not the
+            // text the player typed.
+            &[Text::literal(ty.id())],
+        ));
+        Ok(reached)
+    }
+
+    /// `ParticleTypes.CODEC` and `ServerLevel.sendParticles` for both
+    /// /particle and enchantments. Only the command emits command feedback.
+    pub(in crate::game) fn send_typed_particles(
+        &mut self,
+        ty: ParticleType,
+        opts: Option<horizon_core::nbt::Compound>,
+        ParticleSpawn { pos, delta, speed }: ParticleSpawn,
+        count: i32,
+        force: bool,
+        viewers: Option<Vec<Target>>,
+    ) -> R<i32> {
         let field = |key: &str| opts.as_ref().and_then(|c| c.get(&key.into()).cloned());
         // The block state of a block particle, for its packet.
         let mut block_state = None;
@@ -581,10 +630,7 @@ impl Game<'_> {
                     Ok(Arg::Block(b)) => {
                         let state = self.block_state(&b)?;
                         block_state = Some(state);
-                        let at = self
-                            .position_arg(ctx, "pos")
-                            .unwrap_or_else(|| self.source_position())
-                            .map(|c| c.floor() as i32);
+                        let at = pos.map(|c| c.floor() as i32);
                         let (sprite, tint) = self
                             .particle_sprite(state, at)
                             .unwrap_or_else(|| ("block/stone".into(), 0xFFFFFF));
@@ -594,7 +640,7 @@ impl Game<'_> {
                     Err(e) => return Err(e),
                 }
             }
-            ParticleType::BubbleColumnUp if options_text.is_empty() => {
+            ParticleType::BubbleColumnUp if opts.is_none() => {
                 ParticleOptions::bubble_column_up(0.0)
             }
             // Every other type with options decodes its own codec
@@ -603,9 +649,7 @@ impl Game<'_> {
             // defaults; one whose codec refuses its options (and so would
             // draw nothing) is an error, as `ParticleArgument` reports it.
             _ => match opts.as_ref() {
-                None if options_text.is_empty() && !particle_needs_options(ty) => {
-                    ParticleOptions::simple(ty)
-                }
+                None if !particle_needs_options(ty) => ParticleOptions::simple(ty),
                 None => return Err(particle_invalid_options(&self.ui.registries, ty, &opts)),
                 // Options were given and the type's codec refuses them: no
                 // particle, whatever the type (`effect`'s all-optional codec
@@ -616,26 +660,8 @@ impl Game<'_> {
                 },
             },
         };
-        let pos = self
-            .position_arg(ctx, "pos")
-            .unwrap_or_else(|| self.source_position());
-        // Vec3Argument.getVec3: the spread as given (relative parts from the
-        // source), not a position to measure from the source.
-        let delta = self.position_arg(ctx, "delta").unwrap_or([0.0; 3]);
-        let speed = match ctx.get("speed") {
-            Some(Arg::Float(v)) => *v,
-            _ => 0.0,
-        };
-        let count = match ctx.get("count") {
-            Some(Arg::Int(c)) => *c,
-            _ => 0,
-        };
-        // ParticleCommand.sendParticles: the viewers it reached, each within
-        // 32 blocks (512 with `force`) of the particle's block centre.
-        // Without viewers, every player (PlayerList.getPlayers).
-        let viewers = if ctx.get("viewers").is_some() {
-            self.entities(ctx, "viewers", true)?
-        } else {
+        // Without an explicit selector, send to every player in range.
+        let viewers = viewers.unwrap_or_else(|| {
             let acting = self.lan_acting;
             let guests = self.lan.iter().flat_map(|h| h.hub.online_players());
             self.player
@@ -649,8 +675,7 @@ impl Game<'_> {
                         .map(|g| Target::Guest(g.conn)),
                 )
                 .collect()
-        };
-        let force = ctx.has("force");
+        });
         let limit = if force { 512.0 } else { 32.0 };
         let reached: Vec<Target> = viewers
             .into_iter()
@@ -720,12 +745,6 @@ impl Game<'_> {
                 self.particles.create(&options, p, v);
             }
         }
-        self.feedback(Text::translate(
-            "commands.particle.success",
-            // ParticleCommand.sendParticles: the type's registry key, not the
-            // text the player typed.
-            &[Text::literal(ty.id())],
-        ));
         Ok(reached)
     }
 

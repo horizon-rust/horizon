@@ -42,10 +42,10 @@ pub use combat_damage::{
 };
 pub use location_and_repair::{
     apply_enchantment_attributes, armor_stand_location_effects, cell_offset, disk_predicate,
-    equipment_changes, location_changed_effects, location_disks, location_requirements, mending,
-    mending_entries, pick_mending_slot, process_ammo_use, repair_from_xp, repaired_and_left,
-    replace_disk, soul_speed_modifiers, soul_speed_tick, stack_broken, stack_is_broken,
-    tick_soul_speed, wear_boots, wears_burn_from_stepping_immunity, xp_repair,
+    equipment_changes, location_changed_effects, location_requirements, mending, mending_entries,
+    pick_mending_slot, process_ammo_use, repair_from_xp, repaired_and_left, replace_disk,
+    soul_speed_modifiers, soul_speed_tick, stack_broken, stack_is_broken, tick_soul_speed,
+    wear_boots, wears_burn_from_stepping_immunity, xp_repair,
 };
 pub use post_attack::{
     apply_hit_block_effect, apply_mob_effect, apply_piercing_effect, apply_player_mob_effect,
@@ -345,9 +345,30 @@ pub struct HitSource<'a> {
     pub direct_motion: Option<(f64, bool)>,
 }
 
+#[derive(Clone, Copy)]
+pub enum HitProjectile {
+    Projectile(u32),
+    Trident(u32),
+}
+
+/// The actor remains the projectile. A summoned bolt credits its player owner.
+#[derive(Clone, Copy)]
+pub struct BlockHit {
+    pub target: HitProjectile,
+    pub kind: &'static str,
+    pub movement: Vec3,
+    pub cause: Option<Option<u32>>,
+}
+
 /// Host surface needed by enchantment effects to read/mutate the player,
 /// mobs, armor stands, world state, and dispatch game/mod callbacks.
 pub trait EnchantEffectsHost {
+    fn equipment_enchantments(&self) -> Arc<Enchantments>;
+    fn apply_equipment_effects(&mut self, effects: Vec<(&Value, u32)>, stand: Option<u32>);
+    fn stand_index_by_id(&self, id: u32, hint: usize) -> Option<usize>;
+    fn hit_requirements_supported(&self, requirements: &Value) -> bool;
+    fn apply_hit_world_effect(&mut self, effect: &Value, at: [f64; 3], hit: BlockHit);
+
     fn player(&self) -> Option<&PlayerMotion>;
     fn player_mut(&mut self) -> Option<&mut PlayerMotion>;
     fn armor(&self) -> &[Option<ItemStack>; 4];

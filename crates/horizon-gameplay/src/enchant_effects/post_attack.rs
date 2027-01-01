@@ -413,9 +413,7 @@ pub fn hit_block_enchantment_effects<H: EnchantEffectsHost + ?Sized>(
     weapon: &ItemStack,
     pos: BlockPos,
     location: Vec3,
-    projectile: &str,
-    owner: Option<Who>,
-    guest: Option<u32>,
+    hit: super::BlockHit,
 ) {
     let edge = f64::from(1.0e-5f32);
     let clamp =
@@ -430,7 +428,7 @@ pub fn hit_block_enchantment_effects<H: EnchantEffectsHost + ?Sized>(
     let mut random = h.world_random_clone();
     {
         let ctx = EffectContext {
-            this: Some(projectile),
+            this: Some(hit.kind),
             items: Some(h.world_items()),
             origin: Some(at),
             place: Some(&place),
@@ -446,6 +444,11 @@ pub fn hit_block_enchantment_effects<H: EnchantEffectsHost + ?Sized>(
                 .into_iter()
                 .flatten()
             {
+                if super::location_and_repair::affects_world(&effect["effect"])
+                    && !h.hit_requirements_supported(&effect["requirements"])
+                {
+                    continue;
+                }
                 let ok = effect
                     .get("requirements")
                     .is_none_or(|r| enchantments.condition(r, *level, &ctx, &mut random));
@@ -456,9 +459,8 @@ pub fn hit_block_enchantment_effects<H: EnchantEffectsHost + ?Sized>(
         }
     }
     h.set_world_random(random);
-    let cause = (owner == Some(Who::Player)).then_some(guest);
     for (effect, level) in &run {
-        apply_hit_block_effect(h, effect, *level, at, cause);
+        apply_hit_block_effect(h, effect, *level, at, hit);
     }
 }
 
@@ -468,7 +470,7 @@ pub fn apply_hit_block_effect<H: EnchantEffectsHost + ?Sized>(
     effect: &Value,
     level: u32,
     at: [f64; 3],
-    cause: Option<Option<u32>>,
+    hit: super::BlockHit,
 ) {
     match effect["type"]
         .as_str()
@@ -476,11 +478,11 @@ pub fn apply_hit_block_effect<H: EnchantEffectsHost + ?Sized>(
     {
         Some("all_of") => {
             for e in effect["effects"].as_array().into_iter().flatten() {
-                apply_hit_block_effect(h, e, level, at, cause);
+                apply_hit_block_effect(h, e, level, at, hit);
             }
         }
         Some("summon_entity") if effect["entity"] == "minecraft:lightning_bolt" => {
-            h.spawn_lightning_bolt(at, cause);
+            h.spawn_lightning_bolt(at, hit.cause);
         }
         Some("play_sound") => {
             let Some(sound) = h.level_sound_from_effect(effect, level).map(str::to_owned) else {
@@ -504,7 +506,7 @@ pub fn apply_hit_block_effect<H: EnchantEffectsHost + ?Sized>(
             };
             h.play_audio(&sound, Some(at), volume, pitch);
         }
-        _ => {}
+        _ => h.apply_hit_world_effect(effect, at, hit),
     }
 }
 
