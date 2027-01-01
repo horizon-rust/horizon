@@ -321,6 +321,25 @@ pub trait EntityRenderers {
     /// whichever mod made it. A type the game does not know is logged with its id when resources
     /// load, and nothing is drawn by it.
     fn register(&mut self, entity_type: String, renderer: Arc<dyn EntityRenderer>);
+
+    /// Set the client draw distance of this type in blocks, with or without a custom renderer.
+    /// This replaces the final distance, including the Entity Distance option and any per-entity
+    /// scaling. Types left alone keep their usual dynamic distances. The server's tracking range
+    /// still limits which entities the client has. The last valid distance for each type wins.
+    /// Returns false for an invalid namespaced id, a nonpositive or nonfinite distance, or a
+    /// registry without this capability. A well-formed unknown id has no effect.
+    fn set_view_distance(&mut self, _entity_type: &str, _blocks: f64) -> bool {
+        false
+    }
+
+    /// Set whether the client may reject this type by its box against the view frustum
+    /// (`EntityRenderer.affectedByCulling`). Pass false for a model larger than its box, true
+    /// to restore the usual checks. Distance and other visibility rules still apply. Independent
+    /// of [`Self::register`] and [`Self::set_view_distance`]. The last valid setting wins.
+    /// Returns false for an invalid namespaced id or a registry without this capability.
+    fn set_frustum_culling(&mut self, _entity_type: &str, _enabled: bool) -> bool {
+        false
+    }
 }
 
 // no wire: process-local listener or callback storage; trait objects are invoked through host dispatch, not serialized.
@@ -329,15 +348,43 @@ pub trait EntityRenderers {
 // exhaustive: its field is private; the game builds it
 pub struct EntityRendererRegistry {
     renderers: BTreeMap<String, Arc<dyn EntityRenderer>>,
+    // Distance in blocks, and whether to skip the frustum test.
+    views: BTreeMap<String, (Option<f64>, bool)>,
 }
 
 impl EntityRenderers for EntityRendererRegistry {
     fn register(&mut self, entity_type: String, renderer: Arc<dyn EntityRenderer>) {
         self.renderers.insert(entity_type, renderer);
     }
+
+    fn set_view_distance(&mut self, entity_type: &str, blocks: f64) -> bool {
+        if !crate::world::datapack_registry::valid_namespaced(entity_type)
+            || !blocks.is_finite()
+            || blocks <= 0.0
+        {
+            return false;
+        }
+        self.views.entry(entity_type.to_owned()).or_default().0 = Some(blocks);
+        true
+    }
+
+    fn set_frustum_culling(&mut self, entity_type: &str, enabled: bool) -> bool {
+        if !crate::world::datapack_registry::valid_namespaced(entity_type) {
+            return false;
+        }
+        self.views.entry(entity_type.to_owned()).or_default().1 = !enabled;
+        true
+    }
 }
 
 impl EntityRendererRegistry {
+    /// The distance and frustum bypass registered for each type.
+    // hidden: transfers the registration data to the game's culling table.
+    #[doc(hidden)]
+    pub fn take_views(&mut self) -> BTreeMap<String, (Option<f64>, bool)> {
+        std::mem::take(&mut self.views)
+    }
+
     /// Each type's renderer, the last registration for a type winning.
     pub fn into_renderers(self) -> BTreeMap<String, Arc<dyn EntityRenderer>> {
         self.renderers

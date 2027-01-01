@@ -2044,6 +2044,7 @@ impl Game<'_> {
         );
         let mut poses = Poses::pooled();
         let mut patch_poses = Option::<horizon_client::mobs::anim::PooledPoses>::None;
+        let views = super::native_entity_renderers::views();
         move |b, out| {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
             if self.hides_as_camera(b.id) {
@@ -2051,6 +2052,7 @@ impl Game<'_> {
             }
             // EntityRenderer.shouldRender.
             let (previous, position) = (at(b.previous), at(b.position));
+            let range = views.boat(b).range(range);
             let Some(sight) = self.standing_entity_sight(
                 camera, previous, position, alpha, WIDTH, HEIGHT, range, 0.0,
             ) else {

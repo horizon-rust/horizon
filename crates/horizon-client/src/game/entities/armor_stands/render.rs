@@ -11,6 +11,7 @@ impl Game<'_> {
         let skinning = self.skinning();
         let epoch = skinning.then(|| self.stand_epoch());
         let hooks = self.stand_hooks();
+        let view = super::native_entity_renderers::views().get("minecraft:armor_stand");
         move |a, out| {
             if self.hides_as_camera(a.id) {
                 return;
@@ -36,7 +37,7 @@ impl Game<'_> {
                 alpha,
                 width,
                 height,
-                range,
+                view.range(range),
                 if dragon { 0.5 } else { 0.0 },
             ) else {
                 return;

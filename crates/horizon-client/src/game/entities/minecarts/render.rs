@@ -127,6 +127,7 @@ impl Game<'_> {
         // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's mean
         // edge, scaled by the view scale.
         let range = (WIDTH + HEIGHT + WIDTH) / 3.0 * 64.0 * self.view_scale();
+        let views = super::native_entity_renderers::views();
         move |c, out| {
             let Some(uv) = uv else { return };
             let Some(model) = self.cart_models.models.get(&c.kind) else {
@@ -151,7 +152,8 @@ impl Game<'_> {
             };
             if self.riding != Some(c.id) {
                 let d = glam::DVec3::new(c.position.x, c.position.y, c.position.z) - camera;
-                if d.length_squared() >= range * range {
+                let range = views.get(c.kind.id()).range(range);
+                if d.length_squared() >= range.squared {
                     return;
                 }
                 // Looked up once, past the distance cut: the cull and the draw both use it.
@@ -168,7 +170,7 @@ impl Game<'_> {
                 let p = glam::DVec3::new(x, y, z) - camera;
                 let lo = p - glam::DVec3::new(WIDTH / 2.0 + 0.5, 0.5, WIDTH / 2.0 + 0.5);
                 let hi = p + glam::DVec3::new(WIDTH / 2.0 + 0.5, top + 0.5, WIDTH / 2.0 + 0.5);
-                match self.sight(lo.as_vec3(), hi.as_vec3()) {
+                match self.sight(lo.as_vec3(), hi.as_vec3(), range.skip_frustum) {
                     Some(seen) => sight = seen,
                     None => return,
                 }

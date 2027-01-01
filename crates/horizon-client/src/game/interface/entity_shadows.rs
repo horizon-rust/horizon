@@ -19,26 +19,33 @@ impl Game<'_> {
     /// `render_non_living_pre` was canceled.
     pub(in crate::game) fn entity_shadow_casters(
         &self,
+        camera: DVec3,
         alpha: f64,
     ) -> impl Iterator<Item = Caster> + '_ {
+        let views = super::native_entity_renderers::views();
+        let in_range = move |view: super::entity_culling::EntityView, position| {
+            !view.too_far(camera, super::entity_culling::at(position))
+        };
         let lerp = move |p: Vec3, q: Vec3| DVec3::from_array(p.lerp(q, alpha).components());
         let item = shadow_params("minecraft:item");
+        let item_view = views.get("minecraft:item");
         let items = self
             .dropped
             .iter()
-            .filter(move |i| !self.render_canceled(i.id))
+            .filter(move |i| !self.render_canceled(i.id) && in_range(item_view, i.position))
             .map(move |i| Caster::new(lerp(i.previous, i.position), item.0, item.1));
         let orb = shadow_params("minecraft:experience_orb");
+        let orb_view = views.get("minecraft:experience_orb");
         let orbs = self
             .orbs
             .iter()
-            .filter(move |o| !self.render_canceled(o.id))
+            .filter(move |o| !self.render_canceled(o.id) && in_range(orb_view, o.position))
             .map(move |o| Caster::new(lerp(o.previous, o.position), orb.0, orb.1));
         let displays = self
             .text_displays
             .iter()
             .filter(move |(id, _)| !self.render_canceled(**id as u32))
-            .filter_map(move |(_, d)| d.shadow(alpha))
+            .filter_map(move |(_, d)| d.shadow(camera, alpha))
             .map(|(pos, radius, strength)| Caster::new(pos, radius, strength));
         let object = move |id: u32, kind: &str, previous: Vec3, position: Vec3| {
             if self.hides_as_camera(id) || self.render_canceled(id) {
@@ -50,29 +57,41 @@ impl Game<'_> {
         let boats = self
             .boats
             .iter()
+            .filter(move |b| in_range(views.boat(b), b.position))
             .filter_map(move |b| object(b.id, "minecraft:boat", b.previous, b.position));
         let carts = self
             .carts
             .iter()
+            .filter(move |c| {
+                self.riding == Some(c.id) || in_range(views.get(c.kind.id()), c.position)
+            })
             .filter_map(move |c| object(c.id, "minecraft:minecart", c.previous, c.position));
         let tnt = self
             .tnts
             .iter()
+            .filter(move |t| in_range(views.get("minecraft:tnt"), t.position))
             .filter_map(move |t| object(t.id, "minecraft:tnt", t.previous, t.position));
         let falling = self
             .falling
             .iter()
+            .filter(move |f| in_range(views.get("minecraft:falling_block"), f.position))
             .filter_map(move |f| object(f.id, "minecraft:falling_block", f.previous, f.position));
         // An end crystal never moves itself (`EndCrystal.tick`).
         let crystals = self
             .crystals
             .iter()
+            .filter(move |c| in_range(views.get("minecraft:end_crystal"), c.position))
             .filter_map(move |c| object(c.id, "minecraft:end_crystal", c.position, c.position));
         let dragons = self
             .dragon
             .iter()
+            .filter(move |d| in_range(views.get("minecraft:ender_dragon"), d.position))
             .filter_map(move |d| object(d.id, "minecraft:ender_dragon", d.previous, d.position));
-        mob_casters(&self.mobs, alpha)
+        let mobs = self
+            .mobs
+            .iter()
+            .filter(move |m| in_range(views.get(&m.kind.id), m.position));
+        mob_casters(mobs, alpha)
             .chain(items)
             .chain(orbs)
             .chain(displays)
@@ -163,7 +182,7 @@ mod tests {
             dragon.previous = Vec3::new(50.0, 82.0, 0.0);
             game.dragon.replace(dragon);
 
-            let casters: Vec<_> = game.entity_shadow_casters(0.5).collect();
+            let casters: Vec<_> = game.entity_shadow_casters(DVec3::ZERO, 0.5).collect();
             for (pos, radius, what) in [
                 (DVec3::new(1.5, 64.0, 0.0), 0.8, "raft"),
                 (DVec3::new(10.0, 64.5, 0.0), 0.7, "tnt minecart"),

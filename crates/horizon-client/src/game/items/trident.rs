@@ -1709,6 +1709,9 @@ impl Game<'_> {
                 glam::DVec3::splat(2.0 * HALF),
                 self.view_scale(),
             );
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:trident")
+            .range(range);
         let draw = self.draw_tridents(camera);
         move |t, out| {
             // EntityRenderer.shouldRender; ThrownTridentRenderer grows the box by 1.5. One

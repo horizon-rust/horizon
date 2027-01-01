@@ -76,6 +76,10 @@ impl Game<'_> {
         let Some(model) = self.dragon_model.as_ref() else {
             return;
         };
+        let view = super::native_entity_renderers::views().get("minecraft:ender_dragon");
+        if view.too_far(camera, super::entity_culling::at(d.position)) {
+            return;
+        }
         let a = alpha as f32;
         let sprite = |n: &str| {
             self.gui

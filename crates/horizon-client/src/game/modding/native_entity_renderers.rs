@@ -17,8 +17,9 @@
 //! Each load also asks for the layers of the living renderers (`native_entity_layers`), which draw
 //! through the same guard ([`Game::guarded_entity_draw`]).
 use super::{
-    Game, entity::RenderEntityBounds, general::GeneralRow, host::draw::GameBlockEntityDrawContext,
-    native_block_entity_draw::BlockEntityDraw, remote::general::RemoteGeneralEntity,
+    Game, entity::RenderEntityBounds, entity_culling::EntityView, general::GeneralRow,
+    host::draw::GameBlockEntityDrawContext, native_block_entity_draw::BlockEntityDraw,
+    remote::general::RemoteGeneralEntity,
 };
 use glam::{DVec3, Mat4};
 use horizon_client::{
@@ -39,7 +40,41 @@ use std::{
 };
 
 /// The registrations, by entity type, the last one for a type winning: kept once at start.
-static REGISTERED: OnceLock<BTreeMap<String, Arc<dyn EntityRenderer>>> = OnceLock::new();
+static REGISTERED: OnceLock<Registrations> = OnceLock::new();
+
+struct Registrations {
+    renderers: BTreeMap<String, Arc<dyn EntityRenderer>>,
+    views: FxHashMap<String, EntityView>,
+    // By wood, with and without a chest. Building the type name for every boat in the model,
+    // leash and shadow passes would allocate in the very scenes a mod wants to speed up.
+    boats: FxHashMap<String, [EntityView; 2]>,
+}
+
+/// Snapshot once per draw pass. Types without a registered setting keep their own per-entity
+/// calculations. With no overrides a frame does no lookup, even when a renderer was registered.
+#[derive(Clone, Copy)]
+pub(super) struct EntityViews(Option<&'static Registrations>);
+
+pub(super) fn views() -> EntityViews {
+    EntityViews(REGISTERED.get().filter(|r| !r.views.is_empty()))
+}
+
+impl EntityViews {
+    pub(super) fn boat(self, boat: &super::boats::Boat) -> EntityView {
+        self.0
+            .and_then(|r| r.boats.get(boat.wood.as_ref()))
+            .map(|pair| pair[usize::from(boat.chest)])
+            .unwrap_or_default()
+    }
+
+    #[inline]
+    pub(super) fn get(self, kind: &str) -> EntityView {
+        self.0
+            .and_then(|r| r.views.get(kind))
+            .copied()
+            .unwrap_or_default()
+    }
+}
 
 /// The registrations when no mod registered any (and before the start registered them).
 static NO_RENDERERS: BTreeMap<String, Arc<dyn EntityRenderer>> = BTreeMap::new();
@@ -79,8 +114,31 @@ const EXPERIENCE_ORB: &str = "minecraft:experience_orb";
 const ITEM: &str = "minecraft:item";
 
 /// Keeps the mods' registrations, once per process (false when they already were).
-pub(super) fn register(renderers: BTreeMap<String, Arc<dyn EntityRenderer>>) -> bool {
-    REGISTERED.set(renderers).is_ok()
+pub(super) fn register(mut registry: mod_api::EntityRendererRegistry) -> bool {
+    let mut views = FxHashMap::default();
+    let mut boats = FxHashMap::<String, [EntityView; 2]>::default();
+    for (kind, (distance, skip_frustum)) in registry.take_views() {
+        if distance.is_none() && !skip_frustum {
+            continue;
+        }
+        let view = EntityView {
+            distance,
+            skip_frustum,
+        };
+        if let Some((wood, chest)) = super::boats::any_boat_wood(&kind)
+            && (wood == "bamboo") == kind.ends_with("_raft")
+        {
+            boats.entry(wood.to_owned()).or_default()[usize::from(chest)] = view;
+        }
+        views.insert(kind, view);
+    }
+    REGISTERED
+        .set(Registrations {
+            renderers: registry.into_renderers(),
+            views,
+            boats,
+        })
+        .is_ok()
 }
 
 /// A mod's renderer or layer as a load resolved it, and whether it has failed (then it is asked no
@@ -337,7 +395,7 @@ impl Game<'_> {
     /// asks for the living renderers' layers: at the first load and on every reload after it. A
     /// registration for no entity type is logged with its id.
     pub(in crate::game) fn resolve_entity_renderers(&self) {
-        let registered = REGISTERED.get().unwrap_or(&NO_RENDERERS);
+        let registered = REGISTERED.get().map_or(&NO_RENDERERS, |r| &r.renderers);
         let rows = super::entity_type_rows::entity_type_rows(&self.options.resources);
         let general = &super::general::general_type_catalog();
         let (table, unknown) = EntityRendererTable::resolve(
@@ -469,6 +527,7 @@ impl Game<'_> {
         let catalog = super::general::general_type_catalog();
         let partial = alpha as f32;
         let scale = self.view_scale();
+        let views = views();
         move |body, out| {
             let id = body.render_id();
             let (slot, ticks, transform) = match &body {
@@ -530,10 +589,14 @@ impl Game<'_> {
             let lo = DVec3::new(min.x, min.y, min.z);
             let hi = DVec3::new(max.x, max.y, max.z);
             let infinite_bounds = !lo.is_finite() || !hi.is_finite();
+            let view = views.get(kind);
             let culling = if infinite_bounds {
+                if view.too_far(camera, at_d) {
+                    return;
+                }
                 super::entity_culling::EntityCullDecision::Bypass
             } else {
-                let range = super::entity_culling::default_range(hi - lo, scale);
+                let range = view.range(super::entity_culling::default_range(hi - lo, scale));
                 let Some(sight) = self.entity_sight(camera, at_d, range, lo, hi) else {
                     return;
                 };

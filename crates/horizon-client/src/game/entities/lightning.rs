@@ -579,7 +579,10 @@ impl Game<'_> {
     }
 
     fn bolts_in_range(&self, camera: glam::DVec3) -> impl Iterator<Item = &Bolt> {
-        let range = 64.0 * self.view_scale();
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:lightning_bolt")
+            .distance
+            .unwrap_or(64.0 * self.view_scale());
         self.bolts
             .iter()
             .filter(move |b| glam::DVec3::from(b.at).distance_squared(camera) < range * range)

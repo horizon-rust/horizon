@@ -66,7 +66,7 @@ fn what_the_camera_drops_within_reach_goes_to_the_layer_and_nothing_else_changes
 
     // The layer off: the camera's view alone decides, and a hidden entity stays hidden.
     game.native_shaders.ray_reach = None;
-    let front = game.sight(front_lo, front_hi);
+    let front = game.sight(front_lo, front_hi, false);
     assert_eq!(
         front,
         Some(Sight {
@@ -74,7 +74,7 @@ fn what_the_camera_drops_within_reach_goes_to_the_layer_and_nothing_else_changes
             rays: false
         })
     );
-    assert_eq!(game.sight(back_lo, back_hi), None);
+    assert_eq!(game.sight(back_lo, back_hi, false), None);
     assert!(game.sighted_decision(front.unwrap(), hidden) == D::Hidden);
     assert!(game.sighted_decision(front.unwrap(), || D::CheckVertices) == D::CheckVertices);
     // Occlusion drops a model as before, kept for the layer or not.
@@ -87,7 +87,7 @@ fn what_the_camera_drops_within_reach_goes_to_the_layer_and_nothing_else_changes
     // view that occlusion hides; the far one is no one's.
     let reach = Frustum::boxed(glam::Vec3::splat(-144.0), glam::Vec3::splat(144.0));
     game.native_shaders.ray_reach = Some(reach);
-    let front = game.sight(front_lo, front_hi).unwrap();
+    let front = game.sight(front_lo, front_hi, false).unwrap();
     assert_eq!(
         front,
         Sight {
@@ -95,7 +95,10 @@ fn what_the_camera_drops_within_reach_goes_to_the_layer_and_nothing_else_changes
             rays: true
         }
     );
-    let back = game.sight(back_lo, back_hi).unwrap();
+    let exempt = game.sight(back_lo, back_hi, true).unwrap();
+    assert!(exempt.camera);
+    assert!(game.sighted_decision(exempt, hidden) == D::Rays);
+    let back = game.sight(back_lo, back_hi, false).unwrap();
     assert_eq!(
         back,
         Sight {
@@ -103,7 +106,7 @@ fn what_the_camera_drops_within_reach_goes_to_the_layer_and_nothing_else_changes
             rays: true
         }
     );
-    assert_eq!(game.sight(far_lo, far_hi), None);
+    assert_eq!(game.sight(far_lo, far_hi, false), None);
     let mut asked = false;
     assert!(
         game.sighted_decision(back, || {

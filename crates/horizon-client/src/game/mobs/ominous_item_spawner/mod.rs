@@ -284,10 +284,14 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
     ) -> impl FnMut(&OminousItemSpawner, &mut Vec<Vertex>) + '_ {
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:ominous_item_spawner")
+            .distance
+            .unwrap_or(64.0);
         move |s, out| {
             self.mark_entity(out.len(), "minecraft:ominous_item_spawner");
             let at = glam::DVec3::from_array(s.position);
-            if at.distance_squared(camera) >= 64.0 * 64.0 {
+            if at.distance_squared(camera) >= range * range {
                 return;
             }
             if !self.mod_entity_pre(camera, out, || {

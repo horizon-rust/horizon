@@ -168,6 +168,10 @@ impl NamesHost for Game<'_> {
     fn entity_uuid(&self, id: u32) -> Option<[i32; 4]> {
         self.persist.uuids.get(&id).copied()
     }
+    fn entity_view(&self, kind: &str) -> (Option<f64>, bool) {
+        let view = super::native_entity_renderers::views().get(kind);
+        (view.distance, view.skip_frustum)
+    }
     fn view_frustum(&self) -> Option<&JoinedFrusta> {
         self.view_frustum.as_ref()
     }

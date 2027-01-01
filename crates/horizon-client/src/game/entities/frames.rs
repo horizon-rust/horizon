@@ -1231,6 +1231,7 @@ impl Game<'_> {
         // ItemFrame.shouldRenderAtSqrDistance: 1024 blocks at a view scale
         // of 1.
         let range = 16.0 * 64.0 * self.view_scale();
+        let views = super::native_entity_renderers::views();
         // `extractRenderState`: FIXED, seeded by the frame entity.
         let skinning = self.skinning();
         let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
@@ -1258,7 +1259,10 @@ impl Game<'_> {
                 };
                 (prepared.culling, Some(prepared))
             } else {
-                (self.frame_culling(f, camera, range, false), None)
+                (
+                    self.frame_culling(f, camera, views.get(f.kind()).range(range), false),
+                    None,
+                )
             };
             if culling.hides_entity() {
                 return;
@@ -1507,7 +1511,7 @@ impl Game<'_> {
         &self,
         f: &ItemFrame,
         camera: glam::DVec3,
-        range: f64,
+        range: super::entity_culling::DrawRange,
         map: bool,
     ) -> super::entity_culling::EntityCullDecision {
         // EntityRenderer.shouldRender: its box (a block wide with a map),
@@ -1547,6 +1551,7 @@ impl Game<'_> {
         let out = &mut scratch.map_vertices;
         out.clear();
         let range = 16.0 * 64.0 * self.view_scale();
+        let views = super::native_entity_renderers::views();
         let facing_rotations = frame_facing_rotations();
         let moved = self.gui.atlas.text_shaders.has_normal();
         for f in &self.item_frames {
@@ -1556,7 +1561,7 @@ impl Game<'_> {
             if self.hides_as_camera(f.id) {
                 continue;
             }
-            let culling = self.frame_culling(f, camera, range, true);
+            let culling = self.frame_culling(f, camera, views.get(f.kind()).range(range), true);
             if culling.hides_entity() {
                 continue;
             }

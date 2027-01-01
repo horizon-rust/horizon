@@ -743,8 +743,15 @@ impl Game<'_> {
         fire_view: Option<&horizon_client::gfx::JoinedFrusta>,
         out: &mut Vec<Vertex>,
     ) {
+        let views = super::native_entity_renderers::views();
         for m in &self.mobs {
             if m.is_on_fire_by_type() && !m.removed {
+                if views
+                    .get(&m.kind.id)
+                    .too_far(camera, super::entity_culling::at(m.position))
+                {
+                    continue;
+                }
                 let frame = m.render_pose(alpha as f32);
                 let at = frame.feet;
                 let origin = frame.origin(camera).to_array();

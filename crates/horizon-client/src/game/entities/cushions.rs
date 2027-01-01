@@ -798,6 +798,7 @@ impl Game<'_> {
         key: &'a mut String,
     ) -> impl FnMut(&Cushion, &mut Vec<horizon_client_render::render_geometry::Vertex>) + 'a {
         let scale = self.view_scale();
+        let view = super::native_entity_renderers::views().get("minecraft:cushion");
         let sprites = &self.gui.atlas.sprites;
         let model = self.cushion_model.as_ref();
         let mut poses = Poses::pooled();
@@ -812,7 +813,7 @@ impl Game<'_> {
                 glam::DVec3::new(lo.x, lo.y, lo.z),
                 glam::DVec3::new(hi.x, hi.y, hi.z),
             );
-            let range = default_range(hi - lo, scale);
+            let range = view.range(default_range(hi - lo, scale));
             let Some(sight) = self.entity_sight(camera, (lo + hi) / 2.0, range, lo, hi) else {
                 return;
             };

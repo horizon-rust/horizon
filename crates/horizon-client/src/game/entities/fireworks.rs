@@ -958,6 +958,9 @@ impl Game<'_> {
         alpha: f64,
     ) -> impl FnMut(&Rocket, &mut Vec<Vertex>) + '_ {
         let orientation = glam::Mat4::from_quat(self.camera_orientation());
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:firework_rocket")
+            .range(64.0);
         // shouldRender: not while attached to an entity (`isAttachedToEntity`).
         move |r, out| {
             if r.attached || r.attached_to.is_some() {
@@ -972,7 +975,7 @@ impl Game<'_> {
                 alpha,
                 0.25,
                 0.25,
-                64.0,
+                range,
                 0.0,
             ) {
                 return;

@@ -156,8 +156,12 @@ fn remote_mob_frame_and_tick_sample_the_same_step() {
         let halfway = glam::DVec3::new(2.0, 64.5, 6.0);
         assert!(model_feet(game).abs_diff_eq(halfway, 1e-6));
         assert!(flame_feet(game).abs_diff_eq(halfway, 1e-6));
-        let shadow_at =
-            |game: &Game<'_>, alpha| game.entity_shadow_casters(alpha).next().unwrap().position;
+        let shadow_at = |game: &Game<'_>, alpha| {
+            game.entity_shadow_casters(glam::DVec3::ZERO, alpha)
+                .next()
+                .unwrap()
+                .position
+        };
         assert_eq!(shadow_at(game, 0.5), halfway);
         // A fraction that rounds to the very same float must not leave the
         // shadow or light probe in the previous cell while the model crosses.
@@ -220,7 +224,11 @@ fn remote_mob_frame_and_tick_sample_the_same_step() {
             .unwrap();
         game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![40] }))
             .unwrap();
-        assert!(game.entity_shadow_casters(0.5).next().is_none());
+        assert!(
+            game.entity_shadow_casters(glam::DVec3::ZERO, 0.5)
+                .next()
+                .is_none()
+        );
         let spawn = glam::DVec3::new(5.0, 64.0, 8.0);
         game.spawn_entity(40, 41, "minecraft:enderman", spawn.to_array(), [0.0; 3]);
         game.tick_remote_entities(true);

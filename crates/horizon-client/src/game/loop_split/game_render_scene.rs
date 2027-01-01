@@ -677,7 +677,7 @@ impl Game<'_> {
             self.skin_frame.get_mut().clear_draws();
         }
         // After the entities: a mod may have hidden a bobber, and its line with it.
-        let fishing = self.fishing_line(alpha, size);
+        let fishing = self.fishing_line(camera, alpha, size);
         let fishing_end = fishing.len();
         lines.splice(0..0, fishing);
         pr.lap("pr_entities");

@@ -39,6 +39,12 @@ impl Game<'_> {
         entities: bool,
     ) -> impl Fn(OrbFrame<'_>, &mut Vec<Vertex>) + 'a {
         let mod_renderer = super::native_entity_renderers::experience_orb_renderer();
+        let view = if entities {
+            super::native_entity_renderers::views().get("minecraft:experience_orb")
+        } else {
+            Default::default()
+        };
+        let orb_view = orb_view.filter(|_| !view.skip_frustum);
         let sprite = self
             .gui
             .atlas
@@ -61,7 +67,8 @@ impl Game<'_> {
                 position,
                 partial,
             } = frame;
-            if mod_renderer.is_none() && sprite.is_none() {
+            if (mod_renderer.is_none() && sprite.is_none()) || view.too_far(camera, position.into())
+            {
                 return;
             }
             let p = glam::DVec3::new(at[0], at[1] + 0.1, at[2]) - camera;

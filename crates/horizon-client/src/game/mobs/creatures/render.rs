@@ -254,6 +254,7 @@ impl Game<'_> {
             viewer,
             precheck,
             section_precheck,
+            views: super::native_entity_renderers::views(),
         };
         // An ordinary scene's bodies are posed ahead on the frame pool.
         let mut ahead = (skinning && !mob_packs.has_cem() && mod_api::__private::mods().is_empty())
@@ -699,7 +700,14 @@ impl Game<'_> {
         alpha: f64,
     ) -> impl FnMut(&Projectile, &mut Vec<Vertex>) + '_ {
         let draw = self.projectile_geometry(camera, alpha);
+        let views = super::native_entity_renderers::views();
         move |a, out| {
+            if views
+                .get(a.entity_type())
+                .too_far(camera, super::entity_culling::at(a.position))
+            {
+                return;
+            }
             let at = [
                 a.previous.x + (a.position.x - a.previous.x) * alpha,
                 a.previous.y + (a.position.y - a.previous.y) * alpha,

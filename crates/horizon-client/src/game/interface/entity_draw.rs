@@ -461,6 +461,14 @@ impl Game<'_> {
         fire_view: Option<&horizon_client::gfx::JoinedFrusta>,
         out: &mut Vec<Vertex>,
     ) {
+        let view = super::native_entity_renderers::views().get("minecraft:player");
+        if self
+            .player_model
+            .as_ref()
+            .is_some_and(|m| view.too_far(camera, super::entity_culling::at(m.position)))
+        {
+            return;
+        }
         let player_alpha = self.own_player_alpha();
         let first_person = self.first_person_body(player_alpha as f32);
         // Without opt-in, a first-person player only goes into the pack's shadow pass.
@@ -494,10 +502,10 @@ impl Game<'_> {
     ) -> impl Fn(&Box<super::FallingBlock>, &mut Vec<Vertex>) + '_ {
         // Packs can move vertices or draw another view; otherwise only depth
         // planes are used, which TAA's X/Y projection jitter cannot change.
-        let falling_view = self
-            .view_frustum
-            .as_ref()
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
+        let view = super::native_entity_renderers::views().get("minecraft:falling_block");
+        let falling_view = self.view_frustum.as_ref().filter(|_| {
+            !view.skip_frustum && self.pack_ids.is_none() && self.native_shaders.picked.is_empty()
+        });
         let tables = &self.pack.context.tables;
         // Nor as instances when a mod hooks the draw or an entity's outline is drawn.
         let instanced = self.instances_blocks()
@@ -510,6 +518,9 @@ impl Game<'_> {
         // looking its model up for each.
         let last_tint = std::cell::Cell::new(None);
         move |f, out| {
+            if view.too_far(camera, super::entity_culling::at(f.position)) {
+                return;
+            }
             let p = f.model_origin(alpha, |state, x, z| tables.offset(state, x, z)) - camera;
             let o = p.as_vec3();
             // Only rear-origin models pay for the envelope/depth check. The

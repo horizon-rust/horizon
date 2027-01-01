@@ -20,6 +20,36 @@ pub(super) fn orb_in_view(view: &horizon_client::gfx::JoinedFrusta, origin: glam
     view.intersects_sphere(origin, orb_billboard_radius(origin))
 }
 
+/// A type's startup overrides, independent of which renderer supplies the geometry.
+#[derive(Clone, Copy, Default)]
+pub(super) struct EntityView {
+    pub distance: Option<f64>,
+    pub skip_frustum: bool,
+}
+
+impl EntityView {
+    /// Replace only the final distance, after any per-instance scaling.
+    pub fn range(self, vanilla: f64) -> DrawRange {
+        let blocks = self.distance.unwrap_or(vanilla);
+        DrawRange {
+            squared: blocks * blocks,
+            skip_frustum: self.skip_frustum,
+        }
+    }
+
+    /// Families whose existing draw path has no distance check only need one when opted in.
+    pub fn too_far(self, camera: glam::DVec3, position: glam::DVec3) -> bool {
+        self.distance
+            .is_some_and(|d| position.distance_squared(camera) >= d * d)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DrawRange {
+    pub squared: f64,
+    pub skip_frustum: bool,
+}
+
 /// Who sees an entity this frame: the camera, and the ray scene's entity layer, while it is on
 /// and the entity is within its reach (`Renderer::ray_entity_reach`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,26 +332,34 @@ impl Game<'_> {
         &self,
         camera: glam::DVec3,
         position: glam::DVec3,
-        range: f64,
+        range: DrawRange,
         lo: glam::DVec3,
         hi: glam::DVec3,
     ) -> Option<Sight> {
-        if (position - camera).length_squared() >= range * range {
+        if (position - camera).length_squared() >= range.squared {
             return None;
         }
         self.sight(
             (lo - camera - glam::DVec3::splat(0.5)).as_vec3(),
             (hi - camera + glam::DVec3::splat(0.5)).as_vec3(),
+            range.skip_frustum,
         )
     }
 
     /// Who sees the camera-relative box `lo..hi`: the view's frustum, and the entity layer's
-    /// reach while it is on. `None` when neither does.
-    pub(super) fn sight(&self, lo: glam::Vec3, hi: glam::Vec3) -> Option<Sight> {
-        let camera = self
-            .view_frustum
-            .as_ref()
-            .is_none_or(|v| v.intersects(lo, hi));
+    /// reach while it is on. A frustum exemption only affects the camera. The ray layer
+    /// can still take an entity within reach if terrain occludes it. `None` when neither sees it.
+    pub(super) fn sight(
+        &self,
+        lo: glam::Vec3,
+        hi: glam::Vec3,
+        skip_frustum: bool,
+    ) -> Option<Sight> {
+        let camera = skip_frustum
+            || self
+                .view_frustum
+                .as_ref()
+                .is_none_or(|v| v.intersects(lo, hi));
         let reach = self.native_shaders.ray_reach.as_ref();
         let rays = reach.is_some_and(|r| r.intersects(lo, hi));
         (camera || rays).then_some(Sight { camera, rays })
@@ -345,7 +383,7 @@ impl Game<'_> {
         alpha: f64,
         width: f64,
         height: f64,
-        range: f64,
+        range: DrawRange,
         grow: f64,
     ) -> bool {
         let sight = self.standing_entity_sight(
@@ -364,7 +402,7 @@ impl Game<'_> {
         alpha: f64,
         width: f64,
         height: f64,
-        range: f64,
+        range: DrawRange,
         grow: f64,
     ) -> Option<Sight> {
         let p = previous.lerp(position, alpha);

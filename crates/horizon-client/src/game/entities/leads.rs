@@ -205,6 +205,7 @@ fn leash_ends(
     mobs: &[Mob],
     boats: &[Boat],
     alpha: f64,
+    camera: glam::DVec3,
     canceled: impl Fn(u32) -> bool,
     player_hold: &mut dyn FnMut() -> Option<glam::DVec3>,
 ) -> (Vec<RopeEnds>, Vec<[i32; 3]>) {
@@ -222,6 +223,7 @@ fn leash_ends(
     let mut knots: Vec<[i32; 3]> = Vec::new();
     let mut knot_set: FxHashSet<[i32; 3]> = FxHashSet::default();
     let mut ropes: Vec<Rope> = Vec::new();
+    let views = super::native_entity_renderers::views();
     // EntityRenderer.extractRenderState: a leashed mob or boat (an
     // `AbstractBoat` is `Leashable` too) with where it hangs.
     for m in mobs {
@@ -230,7 +232,11 @@ fn leash_ends(
         };
         // A mob a mod's pre hook canceled draws no lead (it is part of the mob's own
         // render), but the fence knot it hangs from is an entity of its own.
-        if canceled(m.id) {
+        if canceled(m.id)
+            || views
+                .get(&m.kind.id)
+                .too_far(camera, super::entity_culling::at(m.position))
+        {
             if let Holder::Knot(p) = holder
                 && knot_set.insert(p)
             {
@@ -248,7 +254,11 @@ fn leash_ends(
     }
     for b in boats {
         if let Some(holder) = b.leash {
-            if canceled(b.id) {
+            if canceled(b.id)
+                || views
+                    .boat(b)
+                    .too_far(camera, super::entity_culling::at(b.position))
+            {
                 if let Holder::Knot(p) = holder
                     && knot_set.insert(p)
                 {
@@ -1352,14 +1362,19 @@ impl Game<'_> {
             &self.mobs,
             &self.boats,
             alpha,
+            camera,
             |id| self.render_canceled(id),
             &mut hold,
         );
         self.add_loose_knots(&mut knots);
         // LeashFenceKnotEntity.shouldRenderAtSqrDistance: within 32 blocks at any view scale.
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:leash_knot")
+            .distance
+            .unwrap_or(32.0);
         knots.retain(|&p| {
             glam::DVec3::from(leash::knot_state(p).position.components()).distance_squared(camera)
-                < 1024.0
+                < range * range
         });
         if ropes.is_empty() && knots.is_empty() {
             return;

@@ -34,6 +34,15 @@ pub(super) fn register(renderers: &mut dyn EntityRenderers) {
     renderers.register("wire_test:dart".into(), Arc::new(Marked(200)));
     // The later registration for a type wins.
     renderers.register("wire_test:bolt".into(), Arc::new(Marked(300)));
+    assert!(renderers.set_view_distance("minecraft:item_frame", 16.0));
+    assert!(renderers.set_frustum_culling("minecraft:item_frame", false));
+    assert!(renderers.set_view_distance("minecraft:item_frame", 32.5));
+    for invalid in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        assert!(!renderers.set_view_distance("minecraft:item_frame", invalid));
+    }
+    assert!(!renderers.set_frustum_culling("Bad Id", false));
+    assert!(renderers.set_frustum_culling("wire_test:bolt", false));
+    assert!(renderers.set_frustum_culling("wire_test:bolt", true));
 }
 struct Native;
 #[mod_api::__subscriptions]
@@ -85,6 +94,13 @@ fn wire_loopback_entity_renderers_register_and_draw_alike_for_native_and_guest_m
                     &mod_api::RegistrationContext::new(),
                     &mut registry,
                 );
+                let views = registry.take_views();
+                assert_eq!(
+                    views["minecraft:item_frame"],
+                    (Some(32.5), true),
+                    "guest {guest}"
+                );
+                assert_eq!(views["wire_test:bolt"], (None, false), "guest {guest}");
                 let renderers = registry.into_renderers();
                 assert_eq!(
                     renderers.keys().collect::<Vec<_>>(),

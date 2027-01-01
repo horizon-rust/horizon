@@ -785,7 +785,7 @@ pub(super) fn register_entity_renderers(role: ExecutionRole) {
     }
     let mut registry = mod_api::EntityRendererRegistry::default();
     Game::native_register_entity_renderers(&RegistrationContext::new(), &mut registry);
-    super::native_entity_renderers::register(registry.into_renderers());
+    super::native_entity_renderers::register(registry);
 }
 /// The native mods' particle providers (`native_register_particle_providers`) and render groups
 /// (`native_register_particle_groups`), kept once at start, before resources load; every particle

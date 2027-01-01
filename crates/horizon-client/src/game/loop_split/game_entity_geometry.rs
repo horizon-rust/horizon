@@ -134,8 +134,12 @@ impl Game<'_> {
         laps.lap("eg_prep");
         let item_flames = self.dropped_item_flames(camera, alpha, fire_view, &mut out);
         laps.lap("eg_fire_items");
+        let stand_view = native_entity_renderers::views().get("minecraft:armor_stand");
         for stand in &self.armor_stands {
-            if stand.fire_ticks > 0 && !stand.marker {
+            if stand.fire_ticks > 0
+                && !stand.marker
+                && !stand_view.too_far(camera, entity_culling::at(stand.position))
+            {
                 let scale = if stand.small { 0.5 } else { 1.0 } * stand.scale;
                 let at = stand.render_position(alpha);
                 if !fire_visible([at.x, at.y, at.z], 0.5 * scale, 1.975 * scale) {
@@ -197,7 +201,7 @@ impl Game<'_> {
         if let Some(sprite) = shadow_sprite {
             let ambient = self.dimension_type().ambient_light;
             let darken = self.sky_darken();
-            let casters = self.entity_shadow_casters(alpha);
+            let casters = self.entity_shadow_casters(camera, alpha);
             // Packs may move vertices or draw from another view.
             let shadow_view = self
                 .view_frustum

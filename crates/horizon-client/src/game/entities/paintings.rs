@@ -679,13 +679,14 @@ impl Game<'_> {
         let sprites = &self.gui.atlas.sprites;
         let back = sprites.get("painting/back").copied();
         let scale = self.view_scale();
+        let view = super::native_entity_renderers::views().get("minecraft:painting");
         move |p, out| {
             let Some(back) = back else { return };
             // EntityRenderer.shouldRender: the default range and its box,
             // measured from the box's centre (HangingEntity's position).
             let (lo, hi) = p.bounds();
             let (lo, hi) = (glam::DVec3::from(lo), glam::DVec3::from(hi));
-            let range = default_range(hi - lo, scale);
+            let range = view.range(default_range(hi - lo, scale));
             let Some(sight) = self.entity_sight(camera, (lo + hi) / 2.0, range, lo, hi) else {
                 return;
             };

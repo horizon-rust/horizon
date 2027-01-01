@@ -454,6 +454,22 @@ fn in_scene(test: &str, check: impl FnOnce(&mut Game<'_>, &Scene)) {
             _: &RegistrationContext,
             event: &mut RegisterEntityRenderersEvent<'_>,
         ) {
+            // The three boats keep their vanilla renderer.
+            assert!(
+                event
+                    .renderers
+                    .set_view_distance("minecraft:spruce_boat", 4.0)
+            );
+            assert!(
+                event
+                    .renderers
+                    .set_view_distance("minecraft:birch_boat", 128.0)
+            );
+            assert!(
+                event
+                    .renderers
+                    .set_frustum_culling("minecraft:jungle_boat", false)
+            );
             event.renderers.register("ruby:bolt".into(), self.0.clone());
             event.renderers.register("ruby:bolt".into(), self.1.clone());
             event
@@ -569,6 +585,64 @@ fn an_unregistered_thrown_type_still_draws_its_item() {
             );
             let both = thrown_frame(game, &["ruby:bolt", "ruby:dart"]);
             assert_eq!(both.len(), 4 + dart.len());
+        },
+    );
+}
+
+/// Whether a pass actually submitted a boat's geometry at this distance.
+fn boat_frame(game: &mut Game<'_>, wood: &str, distance: f64) -> bool {
+    game.boats.clear();
+    let mut at = feet();
+    at.z = CAMERA.z + distance;
+    game.boats
+        .push(super::boats::Boat::new(100, wood.into(), at, 0.0));
+    game.prepare_entity_culling(CAMERA);
+    let mut out = Vec::new();
+    game.joined_geometry(CAMERA, 1.0, None, &mut out, &mut Vec::new());
+    !out.is_empty()
+}
+
+#[test]
+#[ignore = "daily"]
+fn type_distances_shorten_or_extend_the_vanilla_draw() {
+    in_scene(
+        "type_distances_shorten_or_extend_the_vanilla_draw",
+        |game, _| {
+            game.settings.render_distance = 8;
+            game.settings.entity_distance = 1.0;
+            assert!(boat_frame(game, "spruce", 3.9));
+            assert!(!boat_frame(game, "spruce", 4.0));
+            assert_eq!(game.entity_shadow_casters(CAMERA, 1.0).count(), 0);
+            assert!(boat_frame(game, "oak", 4.0));
+            assert_eq!(game.entity_shadow_casters(CAMERA, 1.0).count(), 1);
+            assert!(!boat_frame(game, "oak", 100.0));
+            assert!(boat_frame(game, "birch", 100.0));
+
+            game.settings.entity_distance = 2.0;
+            game.resolve_entity_renderers();
+            assert!(boat_frame(game, "oak", 100.0));
+            assert!(!boat_frame(game, "birch", 129.0));
+            assert!(!boat_frame(game, "spruce", 5.0));
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_frustum_exemption_still_obeys_the_entity_distance() {
+    in_scene(
+        "a_frustum_exemption_still_obeys_the_entity_distance",
+        |game, _| {
+            use horizon_client::gfx::Frustum;
+            game.settings.render_distance = 8;
+            game.settings.entity_distance = 1.0;
+            game.view_frustum = Some(
+                Frustum::boxed(glam::Vec3::splat(-64.0), glam::Vec3::new(64.0, 64.0, 0.0)).into(),
+            );
+            assert!(!boat_frame(game, "oak", 5.0));
+            assert!(!boat_frame(game, "birch", 5.0));
+            assert!(boat_frame(game, "jungle", 5.0));
+            assert!(!boat_frame(game, "jungle", 100.0));
         },
     );
 }

@@ -60,6 +60,9 @@ impl Game<'_> {
             glam::DVec3::splat(PrimedTnt::SIZE),
             self.view_scale(),
         );
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:tnt")
+            .range(range);
         move |t, out| {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
             if self.hides_as_camera(t.id) {

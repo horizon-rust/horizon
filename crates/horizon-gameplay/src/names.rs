@@ -221,6 +221,8 @@ pub trait NamesHost {
     );
     fn world_light(&self, x: i32, y: i32, z: i32) -> u8;
     fn entity_uuid(&self, id: u32) -> Option<[i32; 4]>;
+    /// Optional distance limit in blocks and whether the model skips frustum culling.
+    fn entity_view(&self, kind: &str) -> (Option<f64>, bool);
     fn view_frustum(&self) -> Option<&JoinedFrusta>;
     fn gui_atlas(&self) -> &HudAtlas;
     fn take_name_tag_layouts(&mut self) -> NameTagLayouts;
@@ -433,14 +435,15 @@ pub fn collect_name_tags<H: NamesHost + ?Sized>(
             let p = name_tag_at(m, alpha);
             let distance_sqr =
                 glam::DVec3::new(m.position.x, m.position.y, m.position.z).distance_squared(camera);
+            let (limit, skip_frustum) = h.entity_view(&m.kind.id);
             let (lo, hi) = h.mob_cull_box(m, alpha);
             let inflate = glam::DVec3::splat(0.5);
             if !name_tag_in_view(
-                frustum,
+                frustum.filter(|_| !skip_frustum),
                 distance_sqr,
                 (lo - camera - inflate).as_vec3(),
                 (hi - camera + inflate).as_vec3(),
-                m.name_tag_distance(),
+                m.name_tag_distance().min(limit.unwrap_or(f64::INFINITY)),
             ) {
                 continue;
             }
@@ -562,6 +565,7 @@ pub fn collect_name_tags<H: NamesHost + ?Sized>(
         drop(player_ids);
     }
     if has_stand_candidates {
+        let (limit, skip_frustum) = h.entity_view("minecraft:armor_stand");
         for a in armor_stands {
             if h.hides_as_camera(a.id) || h.render_canceled(a.id) {
                 continue;
@@ -581,11 +585,11 @@ pub fn collect_name_tags<H: NamesHost + ?Sized>(
             let half = glam::DVec3::new(width / 2.0 + grow, grow, width / 2.0 + grow);
             let origin = h.stand_origin(position) - camera;
             if !name_tag_in_view(
-                frustum,
+                frustum.filter(|_| !skip_frustum),
                 distance_sqr,
                 (origin - half).as_vec3(),
                 (origin + glam::DVec3::new(half.x, height + grow, half.z)).as_vec3(),
-                a.name_tag_distance(),
+                a.name_tag_distance().min(limit.unwrap_or(f64::INFINITY)),
             ) {
                 continue;
             }
@@ -671,7 +675,8 @@ pub fn collect_name_tags<H: NamesHost + ?Sized>(
             }
             let (lo, hi) = frame.bounds();
             let center = glam::DVec3::from_array(std::array::from_fn(|a| (lo[a] + hi[a]) / 2.0));
-            if center.distance_squared(camera) < 64.0 * 64.0 {
+            let limit = h.entity_view(frame.kind()).0.unwrap_or(64.0).min(64.0);
+            if center.distance_squared(camera) < limit * limit {
                 let name_shown = !h.hide_gui() && targeted_frame == Some(index) && name.is_some();
                 let mut visible = name_shown;
                 let mut text = None;

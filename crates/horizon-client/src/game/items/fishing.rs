@@ -709,6 +709,7 @@ impl Game<'_> {
         let forward = glam::DVec3::from_array(view_vector(self.yaw, self.pitch));
         let right = forward.cross(glam::DVec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        let view = super::native_entity_renderers::views().get("minecraft:fishing_bobber");
         move |hook, out| {
             let Some(r) = sprite else { return };
             let p = if let Some(h) = hook {
@@ -723,6 +724,9 @@ impl Game<'_> {
                 };
                 p
             };
+            if view.too_far(camera, p) {
+                return;
+            }
             if !self.mod_entity_pre(camera, out, || {
                 let (id, previous, position) = match hook {
                     Some(h) => (h.id, h.previous, h.position),
@@ -747,17 +751,29 @@ impl Game<'_> {
             gp::bobber_quad_vertices(p, camera, right, up, r, light, out);
         }
     }
-    pub(super) fn fishing_line(&self, alpha: f64, size: [u32; 2]) -> Vec<Line> {
+    pub(super) fn fishing_line(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+        size: [u32; 2],
+    ) -> Vec<Line> {
+        let view = super::native_entity_renderers::views().get("minecraft:fishing_bobber");
         let own = self
             .hook_position(alpha)
-            .filter(|_| {
-                self.hook
-                    .as_ref()
-                    .is_some_and(|h| !self.render_canceled(h.id))
+            .filter(|&p| {
+                !view.too_far(camera, p)
+                    && self
+                        .hook
+                        .as_ref()
+                        .is_some_and(|h| !self.render_canceled(h.id))
             })
             .zip(self.rod_hand_position(alpha, size));
         let width = horizon_client::gfx::outline_width(size[0]);
-        gp::fishing_line_segments(own.into_iter().chain(self.remote_hook_ends(alpha)), width)
+        gp::fishing_line_segments(
+            own.into_iter()
+                .chain(self.remote_hook_ends(camera, alpha, view)),
+            width,
+        )
     }
     fn rod_hand_position(&self, alpha: f64, size: [u32; 2]) -> Option<glam::DVec3> {
         let p = self.player.as_ref()?;
@@ -974,7 +990,9 @@ impl Game<'_> {
     }
     fn remote_hook_ends(
         &self,
+        camera: glam::DVec3,
         alpha: f64,
+        view: super::entity_culling::EntityView,
     ) -> impl Iterator<Item = (glam::DVec3, glam::DVec3)> + '_ {
         let lerp = move |a: Vec3, b: Vec3| {
             glam::DVec3::new(
@@ -988,11 +1006,12 @@ impl Game<'_> {
             .iter()
             .filter(|h| !self.render_canceled(h.id));
         hooks.filter_map(move |h| {
+            let hook = lerp(h.previous, h.position);
+            if view.too_far(camera, hook) {
+                return None;
+            }
             let owner = self.mobs.iter().find(|m| m.id == h.owner)?;
-            Some((
-                lerp(h.previous, h.position),
-                gp::remote_hook_hand(owner, alpha),
-            ))
+            Some((hook, gp::remote_hook_hand(owner, alpha)))
         })
     }
 }

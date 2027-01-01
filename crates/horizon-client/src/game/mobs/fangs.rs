@@ -360,11 +360,12 @@ impl Game<'_> {
             .copied();
         let partial = alpha as f32;
         let mut poses = Poses::pooled();
+        let view = super::native_entity_renderers::views().get("minecraft:evoker_fangs");
         move |f, out| {
             let (Some(model), Some(r)) = (self.fangs.model.as_ref(), sprite) else {
                 return;
             };
-            if !f.started {
+            if !f.started || (entities && view.too_far(camera, f.pos.into())) {
                 return;
             }
             // getAnimationProgress.

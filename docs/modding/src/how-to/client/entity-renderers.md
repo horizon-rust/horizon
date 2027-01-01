@@ -151,6 +151,34 @@ scan over the mods.
   load (a reload resolves it again); what it drew that frame is dropped, and until then its type draws
   as it would without one.
 
+## Change how far an entity draws
+
+Use the same startup hook to change visibility even for a type that keeps its built-in renderer.
+For example, limit ordinary item frames to 24 blocks, extend a pig's range to 120 blocks, and
+let a large custom model extend beyond the box the camera normally tests.
+
+```rust,ignore
+fn register_entity_renderers(
+    &self,
+    _: &RegistrationContext,
+    event: &mut RegisterEntityRenderersEvent<'_>,
+) {
+    event.renderers.set_view_distance("minecraft:item_frame", 24.0);
+    event.renderers.set_view_distance("minecraft:pig", 120.0);
+    event.renderers.set_frustum_culling("example:bolt", false);
+}
+```
+
+The client keeps both settings by type and applies them before the render hooks. A distance
+is the final range in blocks from the camera. Types without an override still use the player's
+settings and the entity's own range, including display view range and changes in size.
+Disabling frustum culling skips the camera's box test. Pass `true` to restore it.
+Distance and other visibility rules still apply. The server must still send the entity.
+
+The last valid setting wins independently for each method. A malformed `namespace:path` or
+a distance that isn't finite and positive returns `false` and leaves the previous setting in place.
+A well-formed id for an unknown type has no effect.
+
 ## What draws through registered renderers
 
 Registered renderers draw two routes:

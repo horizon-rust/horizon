@@ -1757,6 +1757,10 @@ impl Game<'_> {
             .get("entity/end_crystal/end_crystal")
             .copied();
         let partial = self.clock.fraction() as f32;
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:end_crystal")
+            .distance
+            .unwrap_or(256.0);
         move |crystal, out| {
             let (Some(model), Some(r)) = (model, sprite) else {
                 return;
@@ -1764,7 +1768,7 @@ impl Game<'_> {
             let uv = [r.u0, r.v0, r.u1, r.v1];
             let feet = glam::DVec3::new(crystal.position.x, crystal.position.y, crystal.position.z);
             let rel = feet - camera;
-            if rel.length_squared() > 256.0 * 256.0 {
+            if rel.length_squared() > range * range {
                 return;
             }
             self.mark_object_motion(out.len(), crystal.id);
@@ -2007,7 +2011,11 @@ impl Game<'_> {
         let alpha = self.clock.fraction();
         let orientation = glam::Mat4::from_quat(self.camera_orientation());
         let light = horizon_client::block_entity_render::vertex_light(0xFF);
+        let view = super::native_entity_renderers::views().get("minecraft:eye_of_ender");
         move |eye, out| {
+            if view.too_far(camera, eye.position) {
+                return;
+            }
             self.mark_entity(out.len(), "minecraft:eye_of_ender");
             self.mark_object_motion(out.len(), eye.id);
             let p = eye.previous + (eye.position - eye.previous) * alpha;

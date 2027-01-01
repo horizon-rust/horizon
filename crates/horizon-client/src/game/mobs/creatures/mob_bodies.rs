@@ -15,6 +15,7 @@ pub(super) struct View<'t> {
     pub viewer: Option<&'t Team>,
     pub precheck: bool,
     pub section_precheck: bool,
+    pub views: super::super::native_entity_renderers::EntityViews,
 }
 
 /// What a mob in sight is drawn as.
@@ -68,6 +69,7 @@ impl Game<'_> {
             viewer,
             precheck,
             section_precheck,
+            views,
         } = *view;
         // LevelRenderer: the entity the view looks out of is not drawn
         // in first person.
@@ -81,8 +83,8 @@ impl Game<'_> {
         // ten times.
         let (w, h, _) = mob.dims();
         let edge = (w + h + w) / 3.0 * if is_player { 10.0 } else { 1.0 };
-        let range = edge * 64.0 * scale;
-        if d.length_squared() >= range * range {
+        let range = views.get(&mob.kind.id).range(edge * 64.0 * scale);
+        if d.length_squared() >= range.squared {
             return None;
         }
         let beam = horizon_client::mobs::guardian::beam(mob, alpha as f32);
@@ -100,7 +102,7 @@ impl Game<'_> {
                 (lo - camera - glam::DVec3::splat(0.5)).as_vec3(),
                 (hi - camera + glam::DVec3::splat(0.5)).as_vec3(),
             );
-            sight = self.sight(lo, hi)?;
+            sight = self.sight(lo, hi, range.skip_frustum)?;
         }
         let outline = self.mob_outline(mob).filter(|_| sight.camera);
         // Entity.DATA_SHARED_FLAGS_ID invisible (the flag the invisibility
@@ -159,6 +161,7 @@ impl Game<'_> {
             && mob.extra.equipment.is_empty()
             && beam.is_none()
             && section_precheck
+            && !range.skip_frustum
             && super::super::native_entity_renderers::living_renderer(mob).is_none()
             && !mob.render_glowing(self)
             && self.terrain_sections_occlude(

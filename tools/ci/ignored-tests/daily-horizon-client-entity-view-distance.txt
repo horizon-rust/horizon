@@ -1,0 +1,2 @@
+horizon-client game::native_entity_renderers_tests::a_frustum_exemption_still_obeys_the_entity_distance lib daily child-process
+horizon-client game::native_entity_renderers_tests::type_distances_shorten_or_extend_the_vanilla_draw lib daily child-process

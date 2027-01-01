@@ -1051,8 +1051,10 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) -> Vec<(u32, std::ops::Range<usize>)> {
         let mut drawn = Vec::new();
+        let item_view = super::native_entity_renderers::views().get("minecraft:item");
         for item in &self.dropped {
             if item.fire_ticks > 0
+                && !item_view.too_far(camera, super::entity_culling::at(item.position))
                 && self
                     .stack_can_be_hurt_by(&item.stack, "minecraft:in_fire")
                     .unwrap_or(true)
@@ -1152,6 +1154,9 @@ impl Game<'_> {
         // position. A pickup particle is not an entity and keeps 64 blocks.
         let range =
             super::entity_culling::default_range(glam::DVec3::splat(0.25), self.view_scale());
+        let range = super::native_entity_renderers::views()
+            .get("minecraft:item")
+            .range(range);
         let skinning = self.skinning();
         let lights = diffuse_lights(self.dim == Dim::Nether);
         let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
@@ -1169,7 +1174,7 @@ impl Game<'_> {
             let q = item.position;
             let pos = glam::DVec3::from_array(at) - camera;
             let far = if entity {
-                (glam::DVec3::new(q.x, q.y, q.z) - camera).length_squared() >= range * range
+                (glam::DVec3::new(q.x, q.y, q.z) - camera).length_squared() >= range.squared
             } else {
                 pos.length_squared() > 64.0 * 64.0
             };
@@ -1178,7 +1183,10 @@ impl Game<'_> {
             }
             // EntityRenderer.shouldRender: the item's 0.25 box, grown by 0.5,
             // in the view frustum. Checked before its model is resolved.
-            if entity && let Some(view) = &self.view_frustum {
+            if entity
+                && !range.skip_frustum
+                && let Some(view) = &self.view_frustum
+            {
                 let (lo, hi) = dropped_item_cull_box(glam::DVec3::from_array(at), camera);
                 if !view.intersects(lo, hi) {
                     return;

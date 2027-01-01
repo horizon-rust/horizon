@@ -10,7 +10,8 @@ pub trait Hooks {
     /// resolves each type's renderer on every resource load. This build draws the registered
     /// renderers of content mods' thrown types, the living types drawn as mobs (in place of the
     /// model and its vanilla layers), item frames, and declared general entity types; the other
-    /// entity families keep their own drawing.
+    /// entity families keep their own drawing. A type may also set its view distance and
+    /// frustum culling here, independently of registering a renderer.
     #[notes = r#"## Entity renderers
 
 An entity renderer (NeoForge's `EntityRenderersEvent.RegisterRenderers` and `EntityRenderer`) gives an
@@ -42,8 +43,21 @@ fn register_entity_renderers(
     event: &mut RegisterEntityRenderersEvent<'_>,
 ) {
     event.renderers.register("example:bolt".into(), Arc::new(Bolt));
+    event.renderers.set_frustum_culling("example:bolt", false);
+    event.renderers.set_view_distance("minecraft:item_frame", 24.0);
+    event.renderers.set_view_distance("minecraft:armor_stand", 120.0);
 }
 ```
+
+A mod can change a type's visibility here without replacing its renderer. The client keeps the
+settings by type and checks them before the render hooks, with no mod call in a frame.
+`set_view_distance` sets the final draw distance in blocks. It replaces any scaling by the player's
+Entity Distance, render distance, entity dimensions or display view range for that type. Other
+types keep their usual calculations. A larger distance can only show entities the server sends.
+For models that extend outside their box, `set_frustum_culling(type, false)` skips the box's
+frustum test. Pass true to restore it. Distance, occlusion and other visibility rules still apply.
+The last valid registration wins separately for each setting. A malformed namespaced id or a
+nonpositive or nonfinite distance returns false and leaves the previous setting alone.
 
 The renderer draws with the helpers a block entity or mob submit hook draws with (`quad`, `cube`, `block`,
 `item`, `model_part`), under a pose stack that starts at the entity's interpolated position, in blocks,

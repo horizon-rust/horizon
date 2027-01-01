@@ -1,0 +1,3 @@
+ids = ["method:EntityRenderers::set_view_distance", "method:EntityRenderers::set_frustum_culling"]
+why = "Client mods can set a draw distance in blocks or disable frustum culling for an entity type at startup, including types that keep their built-in renderer."
+migrate = "Additive. Call set_view_distance or set_frustum_culling on event.renderers in register_entity_renderers. Unchanged types retain the usual per-entity calculations."
