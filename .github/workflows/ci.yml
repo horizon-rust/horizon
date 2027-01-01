@@ -106,7 +106,7 @@ jobs:
           fetch-depth: 64
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: &selector-files |
+          sparse-checkout: |
             /tools/ci/rust_changes.py
             /tools/release_train.py
             /tools/ci/scope_history.py
@@ -125,7 +125,11 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: *selector-files
+          sparse-checkout: |
+            /tools/ci/rust_changes.py
+            /tools/release_train.py
+            /tools/ci/scope_history.py
+            /crates/horizon-mod-api-gen/internals.txt
           persist-credentials: false
       # The Rust parts' answers: `required` (needs_rust) for the lint, server build and Rust tests parts, `mod_api`
       # for the mod API part, `windows_wasm_cache` for the focused Windows job, `android` for the cross-check, and
@@ -209,7 +213,7 @@ jobs:
         if: steps.queued.outputs.tested != 'true'
         uses: docker://rhysd/actionlint:1.7.7
         with:
-          args: -color
+          args: -color -ignore 'unexpected key "cache-mode" for "job" section'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: startsWith(runner.name, 'blacksmith-')
         with:
