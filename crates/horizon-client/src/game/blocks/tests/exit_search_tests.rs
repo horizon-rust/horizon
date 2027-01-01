@@ -178,14 +178,19 @@ fn an_exit_portal_reaching_into_a_failed_chunk_is_replaced() {
         half.set(15, y, 8, portal.unwrap().0);
     }
     game.streaming.insert_remote(&mut game.world, half);
-    game.streaming.extra = vec![((1, 0), 2)];
-    let plan = plan_at(BlockPos::new(31, 64, 8));
+    game.streaming.extra = vec![((-1, 0), 4)];
+    until(&mut game, |game| {
+        let around = (-1..=1).flat_map(|z| (-2..=0).map(move |x| (x, z)));
+        let there = |at| game.world.chunks.contains_key(&at);
+        around.into_iter().all(there).then_some(())
+    });
+    let plan = plan_at(BlockPos::new(-8, 64, 8));
     let exit = until(&mut game, |game| match game.resolve_exit_portal(&plan) {
         Exit::Waiting => None,
         Exit::Found(rectangle) => Some(rectangle),
         Exit::Missing => panic!("there is room for a portal"),
     });
-    assert_eq!((exit.axis1_size, exit.axis2_size), (2, 3), "a whole one");
+    assert!(exit.min_corner.x < 0, "not the one at 31: {exit:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
