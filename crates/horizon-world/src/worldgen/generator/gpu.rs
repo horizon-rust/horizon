@@ -634,10 +634,10 @@ impl ProtoChunk {
         if self.terrain.generation_stage() != other.terrain.generation_stage() {
             return Some("stage".into());
         }
-        if format!("{:?}", self.biomes) != format!("{:?}", other.biomes) {
+        if self.biomes != other.biomes {
             return Some("biomes".into());
         }
-        if format!("{:?}", self.baked_biomes) != format!("{:?}", other.baked_biomes) {
+        if self.baked_biomes != other.baked_biomes {
             return Some("block biomes".into());
         }
         let same = |a: &[Arc<_>], b: &[Arc<_>]| {

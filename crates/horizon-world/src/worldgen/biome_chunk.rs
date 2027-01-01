@@ -9,7 +9,7 @@ use std::{borrow::Borrow, cell::Cell, collections::BTreeSet, sync::Arc};
 const FIDDLE_A: i64 = 6364136223846793005;
 const FIDDLE_B: i64 = 1442695040888963407;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BiomeChunk<T> {
     position: ChunkPos,
     min_y: i32,
@@ -27,7 +27,7 @@ pub struct BiomeChunk<T> {
 
 /// A chunk's baked 16×16×16 biome sections, compact until the client-side
 /// paletted section is made.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BlockBiomeChunk<T> {
     position: ChunkPos,
     min_y: i32,
@@ -38,7 +38,7 @@ pub struct BlockBiomeChunk<T> {
 /// One baked section. Most sections hold a single biome and a few hold a
 /// handful, so only a section with more than 256 distinct biomes keeps one
 /// value per block.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum BlockBiomeSection<T> {
     Uniform(T),
     /// Distinct biomes and one index into them per block, 1, 2, 4 or 8 bits
