@@ -485,3 +485,51 @@ fn a_bows_spread_is_not_drawn_when_no_arrow_leaves() {
         }
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn bow_draw_consumes_the_arrow_before_the_durability_reward() {
+    let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let mut resources = None;
+    let mut game = game_with_player(&root, &mut resources);
+    game.creative = false;
+    let world = tempfile::tempdir().unwrap();
+    game.world_root = world.path().to_path_buf();
+    let pack = world.path().join("datapacks/ammo");
+    let data = pack.join("data/test");
+    std::fs::create_dir_all(data.join("advancement")).unwrap();
+    std::fs::create_dir_all(data.join("function")).unwrap();
+    std::fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"bow reward"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("advancement/wear.json"),
+        r#"{"criteria":{"worn":{"trigger":"minecraft:item_durability_changed"}},
+            "rewards":{"function":"test:replace"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("function/replace.mcfunction"),
+        "item replace entity @s weapon.offhand with minecraft:stick 2\n",
+    )
+    .unwrap();
+    game.open_world_datapacks(&[]).unwrap();
+    game.adv.tree = horizon_client::advancements::Tree::load(&pack.join("data")).into();
+
+    let mut bow = ItemStack::new("minecraft:bow", 1);
+    bow.enchant("minecraft:multishot", 1);
+    *game.held_mut() = Some(bow.clone());
+    game.offhand = Some(ItemStack::new("minecraft:arrow", 1));
+    game.inventory[9] = Some(ItemStack::new("minecraft:arrow", 4));
+    let mut expected = game.inventory.clone();
+    bow.damage = 3;
+    expected[game.selected] = Some(bow);
+
+    game.release_bow(&game.held().unwrap().clone(), 20);
+
+    assert_eq!(game.offhand, Some(ItemStack::new("minecraft:stick", 2)));
+    assert_eq!(game.inventory, expected);
+    assert_eq!(game.creatures.projectiles.len(), 3);
+}
