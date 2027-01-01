@@ -105,7 +105,7 @@ fn until<T>(game: &mut Game<'_>, mut done: impl FnMut(&mut Game<'_>) -> Option<T
 }
 
 /// `setInitialSpawn` past a chunk that failed: the next one of the spiral that can be there is
-/// the spawn, and with none of them the origin is, where the player is told what is wrong.
+/// the spawn, and with none of them the origin is.
 #[test]
 #[ignore = "daily"]
 fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
@@ -124,10 +124,12 @@ fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
             game.options.execution_role = role;
             game.options.test_terrain = true;
             generate_floor_but(game, |_, _| true);
-            let spawn = until(game, |game| game.find_world_spawn().unwrap());
-            assert_eq!(spawn, [8, 64, 8]);
-            let error = until(game, |game| game.find_player_spawn(spawn).err());
-            assert!(error.to_string().contains("0, 0"), "{error}");
+            // The server starts in either role, and its joins are told (below).
+            (game.player, game.remote) = (None, None);
+            (game.spawn, game.level.spawn, game.level.position) = (None, None, None);
+            game.settle_spawn().unwrap();
+            assert_eq!(game.level.spawn, Some([8.0, 64.0, 8.0]));
+            assert!(game.spawn.is_some() && game.player.is_none());
         });
     }
 }

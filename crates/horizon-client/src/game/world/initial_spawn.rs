@@ -40,6 +40,16 @@ pub(super) fn failed_spawn_chunk((x, z): (i32, i32)) -> horizon_client::text::Te
     horizon_client::text::Text::translate_with_fallback(key, &horizon_client::lang::get(key), &at)
 }
 
+/// The local player's place is in a chunk that failed to generate.
+#[derive(Debug)]
+pub(super) struct SpawnChunkFailed(pub(super) (i32, i32));
+impl std::fmt::Display for SpawnChunkFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&failed_spawn_chunk(self.0).plain())
+    }
+}
+impl std::error::Error for SpawnChunkFailed {}
+
 /// A join keeps either the finder to retry or the place to wait for.
 /// Only a new player needs their position and facing set after that wait.
 pub(super) enum JoinSpawn {
@@ -572,7 +582,7 @@ impl Game<'_> {
                 self.player_spawn = state;
                 Ok(None)
             }
-            Err(SpawnWait::Failed(chunk)) => Err(failed_spawn_chunk(chunk).plain().into()),
+            Err(SpawnWait::Failed(chunk)) => Err(SpawnChunkFailed(chunk).into()),
         }
     }
     /// A new PlayerSpawnFinder around `suggestion`: the respawn radius, cut
@@ -658,7 +668,7 @@ impl Game<'_> {
             return Ok(false);
         }
         if !self.world.chunks.contains_key(&(cx, cz)) {
-            return Err(failed_spawn_chunk((cx, cz)).plain().into());
+            return Err(SpawnChunkFailed((cx, cz)).into());
         }
         Ok(true)
     }
