@@ -667,9 +667,24 @@ pub fn view(settings: &Settings, in_world: bool) -> Option<Arc<BenchmarkView>> {
     Some(Arc::clone(&tuning.shown))
 }
 
-/// The view a click was made on.
-pub fn shown() -> Option<Arc<BenchmarkView>> {
-    Some(Arc::clone(&TUNING.get()?.lock().unwrap().shown))
+/// The row a click was made on, as it is now: a run that ended since the screen was drawn has
+/// replaced the pictures.
+pub fn shown_suggestion(index: usize) -> Option<BenchmarkSuggestion> {
+    let tuning = TUNING.get()?.lock().unwrap();
+    same_row(&tuning.shown, &tuning.view, index)
+}
+
+/// `now`'s row for the setting and value of `shown`'s row `index`.
+fn same_row(
+    shown: &BenchmarkView,
+    now: &BenchmarkView,
+    index: usize,
+) -> Option<BenchmarkSuggestion> {
+    let row = shown.suggestions.get(index)?;
+    now.suggestions
+        .iter()
+        .find(|s| s.key == row.key && s.value == row.value)
+        .cloned()
 }
 
 /// The setting and value a suggestion's toggle moves to: the suggested one, or back.
@@ -802,6 +817,26 @@ pub fn start_apis(settings: &Settings, window: [u32; 2]) {
 mod tests {
     use super::*;
     use horizon_client::graphics::Graphics;
+
+    #[test]
+    fn a_click_on_an_old_list_gets_the_new_pictures_of_the_same_setting() {
+        let row = |key: &str, picture: &str| BenchmarkSuggestion {
+            key: key.into(),
+            value: "off".into(),
+            gain: 0,
+            on: false,
+            pictures: Some([picture.into(), picture.into()]),
+        };
+        let view = |suggestions| BenchmarkView {
+            suggestions,
+            ..BenchmarkView::default()
+        };
+        let shown = view(vec![row("clouds", "0.png"), row("shadows", "1.png")]);
+        let now = view(vec![row("shadows", "0.png")]);
+        let found = same_row(&shown, &now, 1).unwrap();
+        assert_eq!(found.pictures.unwrap()[0], Path::new("0.png"));
+        assert!(same_row(&shown, &now, 0).is_none());
+    }
 
     #[test]
     fn a_worker_runs_the_players_settings_without_what_would_hide_a_gain() {

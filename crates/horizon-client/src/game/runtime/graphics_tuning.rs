@@ -12,7 +12,7 @@ use horizon_client_gameplay::graphics_tuning::{
     STATE_DIR, Scratch, TUNING, Tuning, changes, lock, publish, value_of, world, write_json,
 };
 pub(super) use horizon_client_gameplay::graphics_tuning::{
-    running, shown, start_apis, stop, title_redraw, toggle, view, worker,
+    running, shown_suggestion, start_apis, stop, title_redraw, toggle, view, worker,
 };
 use std::fs::File;
 use std::io;

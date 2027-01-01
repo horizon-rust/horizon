@@ -301,13 +301,13 @@ impl Game<'_> {
 
     /// Loads a suggestion's two pictures and shows them.
     pub(in crate::game) fn compare_benchmark_pictures(&mut self, index: usize) -> Result<()> {
-        let view = super::graphics_tuning::shown().ok_or("no benchmark")?;
-        let suggestion = view.suggestions.get(index).ok_or("no such suggestion")?;
+        let suggestion =
+            super::graphics_tuning::shown_suggestion(index).ok_or("no such suggestion")?;
         let [before, after] = suggestion.pictures.as_ref().ok_or("no pictures")?;
         let pictures = [load_picture(before)?, load_picture(after)?];
         self.show_comparison(
             pictures,
-            horizon_client::graphics_ui::suggestion_name(suggestion),
+            horizon_client::graphics_ui::suggestion_name(&suggestion),
         )
     }
     /// Opens the before and after view on two pictures of one size.
