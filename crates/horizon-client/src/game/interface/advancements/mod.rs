@@ -220,6 +220,7 @@ pub(super) struct AdvState {
     /// place on its tab (`DisplayInfo` x, y), in tree order.
     pub(super) positions: Option<Vec<(f32, f32)>>,
     pub(super) progress: Progress,
+    saved: horizon_client::save::AdvancementSave,
     /// How many times a mod replaced a player's whole progress (`player.set_advancements`), by player
     /// (the game's own player under 0): a grant that ran a hook which replaced that player's progress
     /// completed nothing itself.
@@ -374,11 +375,18 @@ impl Game<'_> {
             })
             .ok();
     }
+    /// `PlayerAdvancements.applyFrom`'s warnings, as the progress loads and at each reload.
+    pub(super) fn warn_unknown_advancements(&self, tree: &Tree) {
+        if let Some(path) = self.adv_path() {
+            self.adv.progress.warn_unknown(tree, &path);
+        }
+    }
     pub(super) fn load_advancements(&mut self) {
         if self.adv.loaded || self.remote.is_some() || self.no_player_here() {
             return;
         }
         self.adv.loaded = true;
+        self.adv.saved = Default::default();
         self.advancement_tree();
         let saved = self
             .adv_path()
@@ -392,12 +400,13 @@ impl Game<'_> {
         // The known recipes are the player's own (`recipeBook`), not the
         // rewards of done advancements: /recipe take sticks.
         self.adv.progress = progress;
+        self.warn_unknown_advancements(&self.adv.tree);
         self.sync_advancement_registries();
         // `PlayerAdvancements.checkForAutomaticTriggers` grants the rewards of advancements with
         // no criteria, but `Advancement.CRITERIA_CODEC` refuses such a file, so no loaded tree
         // has one (`advancements::parse`).
     }
-    pub(super) fn save_advancements(&self) {
+    pub(super) fn save_advancements(&self, full: bool) {
         if self.adv.read_failed
             || !self.adv.loaded
             || self.remote.is_some()
@@ -412,8 +421,8 @@ impl Game<'_> {
             .adv
             .progress
             .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION);
-        if let Err(e) = super::stats::write_player_json(&path, &json) {
-            log::warn!("{e}");
+        if let Err(e) = self.adv.saved.write(&path, &json, None, full) {
+            log::warn!("{} is not saved: {e}", path.display());
         }
     }
 }

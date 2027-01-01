@@ -463,7 +463,7 @@ Path(calls).write_text('{"calls":[]}')
     def test_hold_labels_added_while_waiting_for_the_receipt_fail_the_group(self):
         self.write(self.INSIDE, "updated\n")
         entry = self.entry(self.commit())
-        for label in ("needs-proof", "Release-Now"):
+        for label in ("needs-proof", "Release-Now", "needs-architecture"):
             with self.subTest(label=label):
                 def appears(entries):
                     self.api.queue_labels.return_value = {5: ["bug", label]}
@@ -480,8 +480,10 @@ Path(calls).write_text('{"calls":[]}')
         self.api.queue_entries.return_value = (self.base, [entry])
         env = {"REPO": "horizon-rust/horizon", "BASE_SHA": self.base, "HEAD_SHA": entry.squash,
                "QUEUE_GROWTH": json.dumps({entry.squash: False})}
-        with patched_environment(env, clear=True), mock.patch.object(mc, "Api", return_value=self.api), \
+        with patched_environment(env), mock.patch.object(mc, "Api", return_value=self.api), \
                 redirect_stdout(io.StringIO()):
+            # Keep PATH for the real Git calls on Windows.
+            os.environ.pop("MERGE_APP_BOT_ID", None)
             self.assertEqual(mc.verify_merge_group(), 0)
         self.api.check_design.assert_called_once_with(5, HEAD, False)
         self.api.delegation_answers.assert_not_called()

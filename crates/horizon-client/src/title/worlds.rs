@@ -79,6 +79,13 @@ pub(super) fn recover_issues(dir: &Path) -> [Option<crate::save::DatIssue>; 2] {
 pub fn parse_seed(text: &str) -> Option<i64> {
     horizon_server_files::properties::parse_seed(text)
 }
+/// `LevelStorageSource.findLevelCandidates`' failure: a saves folder that exists has to list.
+pub(super) fn check_saves(saves: &Path) -> std::io::Result<()> {
+    match std::fs::read_dir(saves) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 pub fn list_worlds(saves: &Path) -> Vec<WorldEntry> {
     let mut worlds: Vec<WorldEntry> = std::fs::read_dir(saves)
         .into_iter()
@@ -277,6 +284,14 @@ pub(super) fn world_narration(world: &WorldEntry) -> String {
     } else {
         entry
     };
+    let entry = if world.experimental {
+        crate::widgets::join_for_narration(&[
+            &entry,
+            &lang::get_or("selectWorld.experimental", "Experimental"),
+        ])
+    } else {
+        entry
+    };
     narration_text("narrator.select", &[&entry])
 }
 
@@ -457,6 +472,18 @@ impl Title {
         let back = self.mode.clone();
         self.play_from(world, back)
     }
+    /// `NoticeWithLinkScreen.createWorldSymlinkWarningScreen`, closing to `return_to`.
+    pub(super) fn warn_of_symlinks(&mut self, return_to: Mode) {
+        self.set_mode(Mode::Error {
+            message: translate(
+                "symlink_warning.message.world",
+                "You are trying to open a world whose folder holds links to other files. That can be a risk to the rest of your files, so the world stays closed. Learn more at %s.",
+                &[&crate::options_ui::SYMLINK_HELP],
+            ),
+            return_to: Box::new(return_to),
+            alert: Some(Alert::Symlink),
+        });
+    }
     /// `play`, with `return_to` as the main page an alert returns to (a request's Yes returns to Main, not to
     /// its question).
     pub(super) fn play_from(&mut self, world: WorldEntry, return_to: Mode) -> Action {
@@ -474,15 +501,7 @@ impl Title {
         match world_management::symlinks(&self.saves, &world.folder) {
             Ok(links) if links.is_empty() => {}
             Ok(_) => {
-                self.set_mode(Mode::Error {
-                    message: translate(
-                        "symlink_warning.message.world",
-                        "You are trying to open a world whose folder holds links to other files. That can be a risk to the rest of your files, so the world stays closed. Learn more at %s.",
-                        &[&crate::options_ui::SYMLINK_HELP],
-                    ),
-                    return_to: Box::new(return_to.clone()),
-                    alert: Some(Alert::Symlink),
-                });
+                self.warn_of_symlinks(return_to);
                 return Action::None;
             }
             Err(_) => {

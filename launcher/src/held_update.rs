@@ -31,7 +31,8 @@ impl Check {
     pub(crate) fn for_native(self) -> Option<Self> {
         (!self.mods.unfit.is_empty()
             || !self.mods.trials.is_empty()
-            || !self.mods.fitting.is_empty())
+            || !self.mods.fitting.is_empty()
+            || self.mods.earlier_releases().next().is_some())
         .then_some(self)
     }
 
@@ -260,6 +261,7 @@ fn forget_fitting(i: &Instance, mods: &Mods) -> Result<(), String> {
 /// still run before playing. A non-patch mod that needs a refused patch counts.
 fn nothing_new(i: &Instance, mods: &Mods) -> bool {
     mods.fitting.is_empty()
+        && mods.earlier_releases().next().is_none()
         && mods.trials.iter().all(|(id, _)| mods.patch(id))
         && mods
             .unfit
@@ -376,7 +378,10 @@ pub fn recover_missing(id: &str, on: &str, to: &str) -> Result<(), String> {
 /// Refuses an update of `was` once another version was chosen for it, or it is gone.
 pub fn unchanged(was: &Instance) -> Result<(), String> {
     let now = instances::find_id(&was.id)?;
-    let same = now.home == was.home && now.version == was.version && now.held.on == was.held.on;
+    let same = now.home == was.home
+        && now.version == was.version
+        && now.held.on == was.held.on
+        && now.held.native_follows == was.held.native_follows;
     same.then_some(()).ok_or_else(|| other_version(was))
 }
 
@@ -399,10 +404,13 @@ pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, Stri
         let (tag, base) = instance.held.previous_native.as_ref()?;
         (Some(tag) == instance.version.as_ref()).then(|| base.clone())
     });
+    let follows = follows_channel(&instance.version, &instance.held);
     let mut moved = false;
     instances::edit_id(&instance.id, |meta| {
-        moved = meta.version == instance.version;
+        moved = meta.version == instance.version
+            && meta.held.native_follows == instance.held.native_follows;
         if moved {
+            meta.held.native_follows = follows.then(|| built.to_owned());
             meta.held.previous_native = previous.map(|base| (built.to_owned(), base));
             meta.version = Some(built.to_owned());
         }
@@ -410,7 +418,80 @@ pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, Stri
     .map(|_| moved)
 }
 
-/// Takes back [`let_go`] or [`play_native`]: the instance plays what it did, unless the player
+/// Whether an instance on `version` follows its channel, for the native build it moves to.
+fn follows_channel(version: &Option<String>, held: &instances::Held) -> bool {
+    version.is_none() || held.native_follows == *version
+}
+
+/// Whether every native mod turned on in `home` is one `plan` replaces.
+fn only_replaced_native(home: &Path, plan: &Mods) -> bool {
+    (native_status::enabled_now(home).iter())
+        .all(|(id, ..)| plan.fitting.iter().any(|m| m.id == *id))
+}
+
+/// Whether the instance followed its channel when its native build was pinned.
+fn follows_native(instance: &Instance) -> bool {
+    instance.version.is_some() && instance.held.native_follows == instance.version
+}
+
+/// `instance` leaves its native build for `to`: following its channel again if it did before the
+/// build, pinned to `to` otherwise. False, and nothing changes, when the player chose another
+/// version since.
+fn unpin(instance: &Instance, to: &str, started: &Started) -> Result<bool, String> {
+    let (Some((_, version)), Some(then)) = (&started.unpinned, &started.then) else {
+        return Ok(false);
+    };
+    if !backend::installed_checked()?.iter().any(|tag| tag == to) {
+        return Err(backend::version_gone(to));
+    }
+    let mut moved = false;
+    instances::edit_id(&instance.id, |meta| {
+        moved = meta.version == instance.version
+            && meta.held.native_follows == instance.held.native_follows;
+        if moved {
+            meta.version = version.clone();
+            meta.held = then.clone();
+        }
+    })
+    .map(|_| moved)
+}
+
+/// Whether the update of `check` leaves a native build's instance with no native mod to build.
+pub fn needs_no_build(instance: &Instance, check: &Check, after: &NativeAfter) -> bool {
+    (instance.version.as_deref()).is_some_and(crate::native_mods::is_native)
+        && after.mods.is_empty()
+        && check.mods.trials.is_empty()
+        && only_replaced_native(&instance.home, &check.mods)
+}
+
+/// Updates `instance` to `check.to` without a build ([`needs_no_build`]), or changes nothing.
+/// The worlds at stake are backed up first. Workers only.
+pub fn switch_unbuilt(instance: &Instance, check: &Check) -> Result<(), String> {
+    switch_unbuilt_with(instance, check, |home, mods, before| {
+        next_build::install_fitting(
+            home,
+            &check.to,
+            mods,
+            before,
+            &|_, _| {},
+            &crate::native_mods::check_cancelled,
+        )
+    })
+}
+
+fn switch_unbuilt_with(
+    instance: &Instance,
+    check: &Check,
+    install: impl Fn(&Path, &Mods, Before<'_>) -> Result<(), NotInstalled>,
+) -> Result<(), String> {
+    match carry_out(instance, check, Goal::Unbuilt, install)? {
+        Outcome::Done => Ok(()),
+        Outcome::Changed(_) => Err(changed().into()),
+        Outcome::Failed(failed) => Err(failed.said.join("\n")),
+    }
+}
+
+/// Takes back [`let_go`], [`unpin`] or [`play_native`]: the instance plays what it did, unless the player
 /// chose a version since.
 fn go_back(id: &str, started: &Started) -> Result<(), String> {
     // In one write: a crash can't leave the old version without its hold.
@@ -418,12 +499,20 @@ fn go_back(id: &str, started: &Started) -> Result<(), String> {
 }
 
 fn take_back(meta: &mut instances::Meta, started: &Started) {
+    if let Some((pin, version)) = &started.unpinned {
+        if meta.version == *version && started.then.as_ref() == Some(&meta.held) {
+            meta.version = Some(pin.clone());
+            meta.held = started.held.clone();
+        }
+        return;
+    }
     if let Some((from, built)) = &started.build {
         if meta.version.as_ref() != Some(built) {
             return;
         }
         meta.version = from.clone();
         meta.held.previous_native = started.held.previous_native.clone();
+        meta.held.native_follows = started.held.native_follows.clone();
     }
     if meta.version.is_none() && meta.held.on != started.held.on {
         meta.held = started.held.clone();
@@ -436,8 +525,22 @@ fn go_on(id: &str, started: &Started) -> Result<(), String> {
     let installed = backend::installed_checked()?;
     let there = |tag: &String| installed.contains(tag);
     instances::edit(id, |meta| match (&started.build, &started.then) {
+        (None, Some(then)) if started.unpinned.is_some() => {
+            if let Some((pin, version)) = &started.unpinned {
+                let to = version.as_ref().or(then.on.as_ref());
+                // The same build picked again since is the player's choice, not the journal's.
+                let unpicked = meta.held.native_follows == started.held.native_follows;
+                if meta.version.as_ref() == Some(pin) && unpicked && to.is_some_and(there) {
+                    meta.version = version.clone();
+                    meta.held = then.clone();
+                }
+            }
+        }
         (Some((from, built)), _) => {
-            if meta.version == *from && there(built) {
+            let unpicked = meta.held.native_follows == started.held.native_follows;
+            if meta.version == *from && unpicked && there(built) {
+                let follows = follows_channel(from, &started.held);
+                meta.held.native_follows = follows.then(|| built.clone());
                 meta.version = Some(built.clone());
             }
         }
@@ -672,6 +775,8 @@ enum Goal<'a> {
         agreed: &'a BackUp,
         mods: &'a [native_status::Mod],
     },
+    /// The build it moves to with no native mod left: the version pin of its native build goes.
+    Unbuilt,
 }
 
 /// Whether native build `built` was made of `mods`, and `home` has the same ones turned on but for
@@ -719,12 +824,16 @@ fn carry_out(
             .map(|m| (m.id.clone(), m.to.clone()))
             .collect(),
         build: match goal {
-            Goal::Held => None,
+            Goal::Held | Goal::Unbuilt => None,
             Goal::Native { built, .. } => Some((instance.version.clone(), built.to_owned())),
         },
-        then: matches!(goal, Goal::Held).then(|| instances::Held {
+        unpinned: (instance.version.clone())
+            .filter(|_| matches!(goal, Goal::Unbuilt))
+            .map(|pin| (pin, (!follows_native(instance)).then(|| check.to.clone()))),
+        then: matches!(goal, Goal::Held | Goal::Unbuilt).then(|| instances::Held {
             previous_native: None,
-            on: Some(check.to.clone()),
+            native_follows: None,
+            on: (matches!(goal, Goal::Held) || follows_native(instance)).then(|| check.to.clone()),
             stayed: None,
             without: check.mods.unfit.iter().map(left).collect(),
         }),
@@ -739,7 +848,13 @@ fn carry_out(
                     return Err(NotInstalled::Stopped(other_version(instance)));
                 }
             }
-            Goal::Native { .. } => unchanged(instance).map_err(NotInstalled::Stopped)?,
+            Goal::Native { .. } | Goal::Unbuilt => {
+                unchanged(instance).map_err(NotInstalled::Stopped)?;
+            }
+        }
+        // One turned on since the check would be left without a build.
+        if matches!(goal, Goal::Unbuilt) && !only_replaced_native(home, mods) {
+            return Err(NotInstalled::Changed(Box::new(mods.clone())));
         }
         if let Goal::Native {
             built, mods: of, ..
@@ -792,7 +907,7 @@ fn carry_out(
             worlds.extend(more.filter(|w| agreed.names(&w.path) && !known.contains(&w.path)));
         }
         back_up(home, &worlds).map_err(NotInstalled::Stopped)?;
-        if matches!(goal, Goal::Native { .. }) {
+        if matches!(goal, Goal::Native { .. } | Goal::Unbuilt) {
             crate::native_mods::check_cancelled().map_err(NotInstalled::Stopped)?;
         }
         if !mods.fitting.is_empty() {
@@ -804,6 +919,7 @@ fn carry_out(
                 let_go(id, &check.on, &check.to, Some(without))
             }
             Goal::Native { built, .. } => play_native(instance, built),
+            Goal::Unbuilt => unpin(instance, &check.to, &started),
         };
         // One that failed can be saved all the same.
         moved.set(!matches!(went, Ok(false)));
@@ -874,7 +990,11 @@ pub fn headline(check: &Check) -> String {
     if !check.mods.trials.is_empty() {
         return trial_warning(&to);
     }
-    if check.mods.unfit.iter().any(|m| check.mods.untested(m)) {
+    if check.mods.unfit.iter().any(|m| check.mods.untested(m))
+        || (check.mods.fitting.is_empty()
+            && check.mods.unfit.is_empty()
+            && check.mods.earlier_releases().next().is_some())
+    {
         return trf("Move to {build}?", &[("build", &to)]);
     }
     let off = check.mods.unfit.len();
@@ -946,10 +1066,12 @@ pub fn lines(w: &Waiting) -> Vec<String> {
 
 pub(crate) fn unchanged_lines(mods: &Mods) -> impl Iterator<Item = String> + '_ {
     mods.unchanged().map(|m| {
-        let status = if m.untested {
-            crate::native_mods::fit::untested()
+        let status = if let Some(game) = &m.earlier_game {
+            trf("Made for Minecraft {game}", &[("game", game)])
+        } else if m.untested {
+            crate::native_mods::fit::untested().into()
         } else {
-            tr("Fits this game")
+            tr("Fits this game").into()
         };
         format!("{}: {status} ({})", m.name, m.version)
     })

@@ -249,6 +249,12 @@ fn with_fire_answer<F: Fn(&ItemStack, &str) -> bool>(
     }
 }
 
+/// [`Game::entity_joined_this_pass`] from the ids it reads, for a caller that
+/// has lent the game out.
+pub(super) fn joined_this_pass(id: u32, ticked_through: u32, id_end: u32, last_id: u32) -> bool {
+    id > ticked_through && (id_end == 0 || id <= last_id)
+}
+
 impl Game<'_> {
     /// `Player.aiStep`'s `pickupArea`, shared by item and orb pickup:
     /// standing, the player's box inflated by (1, 0.5, 1); riding, the union
@@ -388,14 +394,18 @@ impl Game<'_> {
     /// Locally allocated IDs during the pass always lie in
     /// `(self.ticked_entities_through, self.next_entity]`.
     pub(super) fn entity_joined_this_pass(&self, id: u32) -> bool {
-        id > self.ticked_entities_through
-            && (self.regions.entity_id_end == 0 || id <= self.next_entity)
+        joined_this_pass(
+            id,
+            self.ticked_entities_through,
+            self.regions.entity_id_end,
+            self.next_entity,
+        )
     }
 
     /// An item that joined during this tick's entity pass: it first ticks on
     /// the next one.
     pub(super) fn joined_during_entity_pass(&self, id: u32) -> bool {
-        self.entity_joined_this_pass(id) || self.contact_drops.contains(&id)
+        self.entity_joined_this_pass(id)
     }
 
     /// Standalone item pass for fixtures and the tick benchmark. It uses
@@ -501,6 +511,7 @@ impl Game<'_> {
                 horizon_core::jmath::floor_i32(items[i].position.z),
             );
             if !ticking(bx, bz) {
+                items[i].previous = items[i].position;
                 self.went_idle(turn.join);
                 round.not_ticked(turn.id);
                 continue;
@@ -525,6 +536,7 @@ impl Game<'_> {
                 };
             }
             if each_item {
+                items[i].previous = items[i].position;
                 self.put_back_dropped(items);
                 let mut canceled = false;
                 self.native_entity_tick_pre(
@@ -736,32 +748,8 @@ impl Game<'_> {
                     continue;
                 }
             }
-            if start.y >= void {
-                // Powder snow and cauldrons put a burning item out (`isOnFire`: one fire can
-                // hurt) and melt or lose a level for it.
-                if merging && !no_physics && item.fire_ticks > 0 && in_fire {
-                    let blocks = horizon_client::block_contact::put_out_by(
-                        item.previous,
-                        item.position,
-                        item.bounds(),
-                        item.fall_distance,
-                        |p| (self.pack.assets.registry).state(self.world.block(p.x, p.y, p.z)),
-                    );
-                    if !blocks.is_empty() {
-                        item.fire_ticks = 0;
-                        for pos in blocks {
-                            self.put_out_by_block(pos);
-                        }
-                        let pitch =
-                            1.6 + (item.random.next_float() - item.random.next_float()) * 0.4;
-                        self.audio.play(
-                            "minecraft:entity.generic.extinguish_fire",
-                            Some([item.position.x, item.position.y, item.position.z]),
-                            0.7,
-                            pitch,
-                        );
-                    }
-                }
+            // `Entity.isAffectedByBlocks`: nothing reaches an item pushed out of a block.
+            if start.y >= void && !no_physics {
                 // Entity.applyEffectsFromBlocks asks `isInRain` after the block
                 // contacts, which may have ignited the item this tick, so the
                 // question is asked every tick. Like Level.precipitationAt, skip
@@ -785,13 +773,22 @@ impl Game<'_> {
                         &mut self.world,
                         self.res.facts(),
                         &resolver,
-                        in_rain,
+                        horizon_client::entities::ItemSurroundings {
+                            in_rain,
+                            original,
+                            registry: Some(&self.pack.assets.registry),
+                        },
                         |world, damage| item_refuses!(self, item_id, saved, world, damage),
                     )
                 };
                 let at = item.position;
                 self.post_item_hits(merging, environment.damage_events, at);
-                if environment.should_play_lava_hurt_sound(item.ticks) {
+                if merging {
+                    for &pos in &environment.put_out_by {
+                        self.put_out_by_block(pos);
+                    }
+                }
+                for _ in 0..environment.lava_hurt_sounds(item.ticks) {
                     // `Entity.lavaHurt` pitches the burn from `this.random`, the item's own.
                     let pitch = 2.0 + item.random.next_float() * 0.4;
                     self.audio.play(
@@ -801,7 +798,7 @@ impl Game<'_> {
                         pitch,
                     );
                 }
-                // Entity.playEntityOnFireExtinguishedSound: water or rain put the
+                // Entity.playEntityOnFireExtinguishedSound: a block or rain put the
                 // burning item out; a server plays the hiss at it, with the two
                 // pitch draws of the item's own random.
                 if environment.extinguished && merging {
@@ -918,9 +915,20 @@ impl Game<'_> {
                 self.note_leave(item.id, mod_api::LeaveReason::Discarded, Some(&item.stack));
             }
         }
+        // One that merged away or ran out of time had its
+        // `applyEffectsFromBlocks` first; a burnt one never moved.
+        let left: Vec<_> = items
+            .iter()
+            .zip(&work.removed)
+            .filter(|(item, gone)| **gone && !item.destroyed)
+            .map(|(item, _)| super::block_ticks::BodyContact::of(item))
+            .collect();
         let mut mask = work.removed.iter();
         items.retain(|_| !mask.next().copied().unwrap_or(false));
         self.put_back_dropped(items);
+        for body in left {
+            self.leaving_body_contacts(body);
+        }
         work.removed.clear();
         work.cells_at = None;
     }
@@ -1220,8 +1228,24 @@ impl Game<'_> {
             let age = self.orbs[j].age;
             self.orbs[i].count = count;
             self.orbs[i].age = self.orbs[i].age.min(age);
-            self.orbs.remove(j);
+            let gone = self.orbs.remove(j);
+            if self.ticks_before(gone.join, into_join) {
+                self.merged_orb_contacts(&gone);
+            }
         }
+    }
+    /// The `applyEffectsFromBlocks` an orb had in its tick before it merged
+    /// into the one that ticks now.
+    fn merged_orb_contacts(&mut self, gone: &ExperienceOrb) {
+        self.leaving_body_contacts(super::block_ticks::BodyContact::of(gone));
+    }
+    /// Whether the entity that joined as `join` has its turn before `other`'s.
+    fn ticks_before(
+        &self,
+        join: crate::join_seq::JoinSeq,
+        other: crate::join_seq::JoinSeq,
+    ) -> bool {
+        self.ordered.tick_key(join) < self.ordered.tick_key(other)
     }
     /// `ExperienceOrb.unstuckIfPossible`, which the orb's constructor runs on an
     /// orb whose box is in a block: the free spot nearest its box's centre. An
@@ -1268,6 +1292,7 @@ impl Game<'_> {
         self.next_entity += 1;
         self.persist.uuids.insert(self.next_entity, uuid);
         self.orbs.push(ExperienceOrb {
+            stuck: horizon_core::geometry::Vec3::ZERO,
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [yaw, 0.0],

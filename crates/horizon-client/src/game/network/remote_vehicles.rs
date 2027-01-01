@@ -7,8 +7,8 @@
 //! (`ClientPacketListener.handleSetEntityPassengersPacket`). A boat is
 //! controlled by its rider's client: it ticks here and its moves go to the
 //! server (`LocalPlayer.tick`: `ServerboundMoveVehiclePacket`,
-//! `AbstractBoat.tick`: `ServerboundPaddleBoatPacket`). So is a saddled horse,
-//! donkey, mule or camel: its rider's client moves it and reports the moves,
+//! `AbstractBoat.tick`: `ServerboundPaddleBoatPacket`). So is a saddled equine:
+//! its rider's client moves it and reports the moves,
 //! and tells the server of a riding jump (`START_RIDING_JUMP`). Pigs and striders
 //! also move on their rider's client when saddled and steered with the right stick.
 //! A minecart
@@ -561,7 +561,7 @@ impl Game<'_> {
             .iter()
             .find(|c| c.id == id && c.kind == super::minecarts::CartKind::Rideable)?;
         let (mut position, _, _) = self.remote_minecart_lerp(id, partial)?;
-        position[1] += super::minecarts::SEAT;
+        position[1] += super::minecarts::PASSENGER_Y - self.rider_attachment();
         Some(position)
     }
 
@@ -633,9 +633,8 @@ impl Game<'_> {
                     });
                 self.travel_rider(keys)?;
                 if let Some(p) = self.player.as_mut() {
-                    let scale = p.dimensions.width
-                        / horizon_client::pose::Pose::Standing.dimensions(1.0).width;
-                    let (seat, previous) = generic_player_seat(at, before.unwrap_or(at), scale);
+                    let (seat, previous) =
+                        generic_player_seat(at, before.unwrap_or(at), p.vehicle_attachment());
                     let previous = if before.is_some() {
                         previous
                     } else {
@@ -655,7 +654,7 @@ impl Game<'_> {
         }
         let seat = if let Some(c) = self.cushions.iter().find(|c| c.id == id) {
             // The seat does not move; the rider sits on the cushion.
-            Some(c.seat())
+            Some(c.seat(self.rider_attachment()))
         } else if let Some(i) = self.boats.iter().position(|b| b.id == id) {
             // AbstractBoat.tick on the controlling client: steer and move.
             // It steers with the input `LocalPlayer.rideTick` latched on the
@@ -691,17 +690,13 @@ impl Game<'_> {
                 });
             }
             // A minecart: the server moves it, the rider sits in it.
-            self.carts.iter().find(|c| c.id == id).map(|c| {
-                c.position
-                    .add_vector(Vec3::new(0.0, super::minecarts::SEAT, 0.0))
-            })
+            let below = self.rider_attachment();
+            let cart = self.carts.iter().find(|c| c.id == id);
+            cart.map(|c| super::minecarts::player_seat(c.position, below))
         } else if let Some(at) =
             self.passenger_riding_position(id, None, None, &std::collections::HashMap::new())
         {
-            let scale = self.player.as_ref().map_or(1.0, |p| {
-                p.dimensions.width / horizon_client::pose::Pose::Standing.dimensions(1.0).width
-            });
-            Some(Vec3::new(at.x, at.y - f64::from(0.6_f32 * scale), at.z))
+            Some(Vec3::new(at.x, at.y - self.rider_attachment(), at.z))
         } else {
             // Entity.baseTick: a passenger whose vehicle is gone stops
             // riding it. Nothing with the id is in the level any more (it
@@ -1042,11 +1037,8 @@ impl Game<'_> {
         {
             if let EntityHandle::Mob(i) = handle {
                 let m = &self.mobs[i];
-                let steer = super::mounts::steering_item(
-                    m.species(),
-                    player.extra.main_hand_id(),
-                    player.extra.off_hand_id(),
-                );
+                let steer =
+                    self.mount_steering(m, player.extra.main_hand_id(), player.extra.off_hand_id());
                 if !client_moves(m, true, steer) {
                     return velocity;
                 }
@@ -1068,9 +1060,9 @@ impl Game<'_> {
             )
     }
 
-    fn steers_mount(&self, m: &Mob) -> bool {
-        super::mounts::steering_item(
-            m.species(),
+    pub(super) fn steers_mount(&self, m: &Mob) -> bool {
+        self.mount_steering(
+            m,
             self.held().map(|s| s.item.as_ref()),
             self.offhand.as_ref().map(|s| s.item.as_ref()),
         )
@@ -1093,7 +1085,8 @@ impl Game<'_> {
     /// put every ridden move a tick ahead of the server's view of the input.
     fn drive_mount(&mut self, i: usize, keys: Keys, jump: f32) {
         self.native_client_mob_size_at(i);
-        let steer = self.steers_mount(&self.mobs[i]);
+        // `drives` has already checked the stick or saddle for this tick.
+        let steer = true;
         let (yaw, pitch) = (self.yaw, self.pitch);
         let entity = self.remote.as_ref().map_or(0, |r| r.entity_id as u32);
         // The first ridden tick reads what the player's last walking tick applied.
@@ -1116,6 +1109,7 @@ impl Game<'_> {
         let before = self.step_driven_mount(i);
         let mut mob = self.mobs.remove(i);
         mob.extra.client_side = true;
+        mob.extra.movement_trig = self.movement_trig();
         let mut events = Vec::new();
         self.with_client_motion_random(|game| {
             let mut lent = horizon_client::health::LentLevel::take(&mut game.world);
@@ -1131,6 +1125,7 @@ impl Game<'_> {
             mob.previous_yaw = old.yaw;
             mob.previous_head_pitch = old.pitch;
         }
+        mob.extra.movement_trig = Default::default();
         // Only the server's packets take the mount away.
         mob.removed = false;
         self.mobs.insert(i, mob);
@@ -1211,7 +1206,7 @@ fn heard_on_client(e: &MobEvent) -> bool {
 }
 
 /// Whether a player's client moves `m`, the mount it rides
-/// (`isLocalInstanceAuthoritative`): a saddled horse, donkey, mule or camel
+/// (`isLocalInstanceAuthoritative`): a saddled equine
 /// it is the first passenger of (`AbstractHorse.getControllingPassenger`),
 /// or a harnessed adult Happy Ghast it is the first passenger of
 /// (`HappyGhast.getControllingPassenger`: wearing body armor, player on
@@ -1220,15 +1215,12 @@ fn heard_on_client(e: &MobEvent) -> bool {
 /// or a saddled nautilus it is the first passenger of
 /// (`AbstractNautilus.getControllingPassenger`: a vanilla server zeroes its
 /// own copy's motion and waits for those moves).
-fn client_moves(m: &Mob, first_passenger: bool, steer: bool) -> bool {
+pub(super) fn client_moves(m: &Mob, first_passenger: bool, steer: bool) -> bool {
     if !first_passenger || !m.alive() {
         return false;
     }
-    if equine::moved_by_rider(m.species()) && m.extra.saddled() {
-        return !matches!(
-            m.species(),
-            horizon_client::mobs::Species::Pig | horizon_client::mobs::Species::Strider
-        ) || steer;
+    if equine::rider_steers(m, steer) {
+        return true;
     }
     if horizon_client::mobs::nautilus::is_nautilus(m.species()) {
         return m.extra.saddled();
@@ -1301,8 +1293,7 @@ mod correction_tests;
 mod first_passenger_tests;
 
 /// Avatar's VEHICLE attachment scales independently of the vehicle's seat.
-fn generic_player_seat(at: glam::DVec3, before: glam::DVec3, scale: f32) -> (Vec3, Vec3) {
-    let offset = 0.6 * f64::from(scale);
+fn generic_player_seat(at: glam::DVec3, before: glam::DVec3, offset: f64) -> (Vec3, Vec3) {
     (
         Vec3::new(at.x, at.y - offset, at.z),
         Vec3::new(before.x, before.y - offset, before.z),
@@ -1319,13 +1310,13 @@ mod tests {
     fn generic_player_seat_offsets_both_positions_and_scales() {
         let at = glam::DVec3::new(10.5, -59.5, 0.5);
         let before = glam::DVec3::new(10.0, -59.0, 0.5);
-        let (seat, previous) = super::generic_player_seat(at, before, 1.0);
+        let (seat, previous) = super::generic_player_seat(at, before, 0.6);
         assert_eq!(seat, horizon_core::geometry::Vec3::new(10.5, -60.1, 0.5));
         assert_eq!(
             previous,
             horizon_core::geometry::Vec3::new(10.0, -59.6, 0.5)
         );
-        let (scaled, _) = super::generic_player_seat(at, before, 2.0);
+        let (scaled, _) = super::generic_player_seat(at, before, 1.2);
         assert_eq!(scaled.y, -60.7);
     }
 
@@ -1471,8 +1462,8 @@ mod tests {
     }
 
     /// #2920: on a vanilla server the rider's client moves a saddled horse,
-    /// donkey, mule or camel; a pig without its stick, a llama, an unsaddled horse or a second
-    /// passenger's ride is the server's.
+    /// donkey, mule or camel; a pig without its stick, a llama with an ordinary saddle,
+    /// an unsaddled horse or a second passenger's ride is the server's.
     #[test]
     fn the_rider_moves_a_saddled_horse_on_its_client() {
         for kind in ["horse", "donkey", "mule", "camel", "pig", "llama"] {

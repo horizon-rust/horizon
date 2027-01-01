@@ -1,5 +1,6 @@
 //! Quick play, joining a friend, and the blocky look's Versions page.
 use super::*;
+use crate::a11y::A11yName;
 
 /// Installed releases that need their own row once the catalog request settles.
 /// Native and imported builds already have dedicated sections.
@@ -11,6 +12,17 @@ fn unlisted_version(releases: &Load<Vec<Release>>, tag: &str) -> bool {
         Load::Loading => false,
         Load::Ready(list) => !list.iter().any(|r| r.tag == tag),
         Load::Failed(_) => true,
+    }
+}
+
+/// What is said over the versions [`unlisted_version`] finds: with no list loaded, nothing is
+/// known to be missing from it. The page says below why the list could not be loaded.
+fn unlisted_note(releases: &Load<Vec<Release>>) -> &'static str {
+    match releases {
+        Load::Failed(_) => tr(
+            "Horizon's version list couldn't be loaded, so only versions on this computer are shown. You can still play or remove them.",
+        ),
+        _ => tr("Not in Horizon's version list right now. You can still play or remove them."),
     }
 }
 
@@ -192,9 +204,7 @@ impl Launcher {
             section(
                 tr("On this computer"),
                 &|tag| unlisted_version(&self.releases, tag),
-                Some(tr(
-                    "Not in Horizon's version list right now. You can still play or remove them.",
-                )),
+                Some(unlisted_note(&self.releases)),
             ),
         ]
         .into_iter()
@@ -294,16 +304,17 @@ impl Launcher {
         let releases = match &self.releases {
             Load::Loading => return page.child(centered(tr("Loading releases…"), &t)),
             Load::Failed(e) => {
-                return page.child(
-                    centered(&trf("Couldn't load releases. {error}", &[("error", e)]), &t).child(
-                        button("retry", "Try again", Kind::Secondary, &t).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.fetch_releases();
-                                cx.notify();
-                            },
-                        )),
-                    ),
-                );
+                let said = list_error(e, |why| {
+                    trf("Couldn't load releases. {error}", &[("error", why)])
+                });
+                return page.child(centered(&said, &t).child(
+                    button("retry", "Try again", Kind::Secondary, &t).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.fetch_releases();
+                            cx.notify();
+                        },
+                    )),
+                ));
             }
             Load::Ready(r) if r.is_empty() => {
                 return page.child(centered(tr("No releases yet."), &t));
@@ -428,6 +439,12 @@ impl Launcher {
                             ),
                         &t,
                     );
+                    let head = crate::a11y::disclosure(
+                        SharedString::from(format!("blocks-minecraft-{minecraft}")),
+                        head,
+                        open,
+                    )
+                    .a11y_name(trf("Minecraft {version}", &[("version", minecraft)]));
                     let banner = (*outdated && open).then(|| {
                         div()
                             .flex()
@@ -755,6 +772,10 @@ mod tests {
             unlisted(Load::Ready(vec![release("v0.2.0", "v0.2.0", false)])),
             ["v0.1.0"]
         );
+        let missing = "Not in Horizon's version list right now.";
+        assert!(unlisted_note(&Load::Ready(vec![])).starts_with(missing));
+        let unloaded = unlisted_note(&Load::Failed("offline".into()));
+        assert!(unloaded.contains("couldn't be loaded") && !unloaded.contains(missing));
     }
 
     #[test]
