@@ -570,6 +570,7 @@ impl Game<'_> {
         };
         if owner.is_none() {
             attack.attacker = 0;
+            attack.creative_player = false;
             attack.living_cause = None;
             attack.player_uuid = None;
             attack.held = [None, None];

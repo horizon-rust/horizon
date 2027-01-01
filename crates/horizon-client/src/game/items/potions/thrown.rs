@@ -687,7 +687,7 @@ impl Game<'_> {
             };
             self.potion_hit_block(stack, cell, face, who);
         }
-        self.affect_entities_around(stack, at, owner.player);
+        self.affect_entities_around(stack, at, owner.player, owner.entity);
         let lingering = &*stack.item == "minecraft:lingering_potion";
         // AbstractThrownPotion.onHit: level event 2007 and sound 1054 for a
         // potion with instant effects, 2002 and 1053 otherwise.
@@ -822,6 +822,7 @@ impl Game<'_> {
             }),
             None => g.splash_on_player(&effects, at, age, owner, duration_scale),
         });
+        let mob_attack = attack.unwrap_or_else(|| self.current_attack());
         for (i, intensity, inverted) in hits {
             for e in &effects {
                 let amp = e.amplifier;
@@ -885,7 +886,7 @@ impl Game<'_> {
                     let id = m.id;
                     let pending = super::mace::swap_dealt_stats(m, (0, 0));
                     let hurt = m.damage_by(
-                        crate::game::entity::damage_level_of!(self, scoped),
+                        crate::game::entity::damage_level_of!(self, &mob_attack),
                         harm,
                         source,
                         "minecraft:splash_potion",

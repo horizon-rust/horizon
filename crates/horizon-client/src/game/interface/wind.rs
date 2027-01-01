@@ -554,6 +554,7 @@ impl Game<'_> {
                     direct_on_fire: false,
                 };
                 let mut hurt = false;
+                let attack = self.projectile_attack(p);
                 if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
                     // Breeze.isInvulnerableTo: its own kind's charges.
                     if owner_breeze && m.species() == Species::Breeze {
@@ -569,7 +570,7 @@ impl Game<'_> {
                     // cannot carry, so a killing blow records it —
                     // Blowback reads it (#20394).
                     hurt = m.damage_by(
-                        crate::game::entity::damage_level_of!(self, scoped),
+                        crate::game::entity::damage_level_of!(self, &attack),
                         1.0,
                         source,
                         p.kind.id(),

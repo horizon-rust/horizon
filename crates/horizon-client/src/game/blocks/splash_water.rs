@@ -139,11 +139,17 @@ impl Game<'_> {
     /// box meets the potion's box grown by (4, 2, 4) and that are less than 4
     /// blocks from it. A potion in `#hurts_water_sensitive_entities` hurts
     /// the water-sensitive ones for 1 (`indirectMagic`, the owner being a
-    /// player when `by_player`), an Enderman then trying to teleport
+    /// player when `by_player`, its entity id `thrower`), an Enderman then trying to teleport
     /// (`Enderman.hurtServer`); one in `#extinguishes_entities` puts out
     /// those that burn; one in `#rehydrates_axolotls` refills the air of
     /// the axolotls in the box.
-    pub(super) fn affect_entities_around(&mut self, stack: &ItemStack, at: Vec3, by_player: bool) {
+    pub(super) fn affect_entities_around(
+        &mut self,
+        stack: &ItemStack,
+        at: Vec3,
+        by_player: bool,
+        thrower: i32,
+    ) {
         let hurts = self.potion_in_tag(stack, "minecraft:hurts_water_sensitive_entities");
         let extinguishes = self.potion_in_tag(stack, "minecraft:extinguishes_entities");
         // The potion's box is 0.25 wide and high.
@@ -159,6 +165,7 @@ impl Game<'_> {
         if hurts || extinguishes {
             let source =
                 Damage::indirect_magic(by_player.then_some(Who::Player), [at.x, at.y, at.z]);
+            let attack = self.attack_of(thrower);
             for m in self.mobs.iter_mut().filter(|m| !m.removed) {
                 // WATER_SENSITIVE_OR_ON_FIRE.
                 let sensitive = m.kind.flags.water_sensitive;
@@ -171,7 +178,7 @@ impl Game<'_> {
                 if hurts && sensitive {
                     let invulnerable = m.invulnerable_flag;
                     m.damage(
-                        crate::game::entity::damage_level_of!(self, scoped),
+                        crate::game::entity::damage_level_of!(self, &attack),
                         1.0,
                         source,
                     );
