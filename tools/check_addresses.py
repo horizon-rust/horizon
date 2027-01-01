@@ -239,6 +239,10 @@ def shipped_files():
     for crate in sorted((ROOT / "crates").iterdir()):
         if (crate / "src").is_dir() and layers.get(crate.name) != "tool":
             roots.append(crate / "src")
+    # The phones' own crates, beside code of others that is only patched (ios/rust/winit).
+    for folder in ("android/rust", "ios/rust"):
+        roots += [ROOT / folder / name / "src" for name in sorted(layers)
+                  if layers[name] != "tool" and (ROOT / folder / name / "src").is_dir()]
     files = []
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root):
