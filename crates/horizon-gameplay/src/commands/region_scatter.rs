@@ -284,7 +284,7 @@ pub fn combine(plans: impl IntoIterator<Item = Plan>) -> Option<Plan> {
 /// The selectors that decide where the command `root`/`ctx` is also sent: an `execute`'s first fork on entities
 /// (`as`, `at`) when no test (`if`, `unless`) comes before it, or the selectors of a command that is an effect on
 /// its targets. None for any other command (an `execute` with no fork leaves it to its command).
-fn plan_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Selector> {
+pub fn plan_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Selector> {
     match root.literals.first().map(String::as_str) {
         Some("execute") => {
             if !root.last_child().command.is_some_and(effect_on_targets) {
