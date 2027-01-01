@@ -15,10 +15,9 @@ use wasmtime::{Engine, Module};
 #[path = "module_cache_windows.rs"]
 mod windows;
 
-/// The budget for current-engine entries: 1 GiB holds 30 copies of the largest measured
-/// `.cwasm` (34,039,320 bytes, from a 12.5 MB wasm module) plus headroom. 30 modules is
-/// an allowance, not a measured pack; see arismoko/horizon#2896.
-const LIMIT: u64 = 1024 * 1024 * 1024;
+/// The 50 Pulley64 artifacts reported in #32787 occupy 1.6 GiB together.
+/// Leave room for the whole pack so startup cleanup doesn't force recompilation.
+const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -177,7 +176,9 @@ impl ModuleCache {
         engine: &Engine,
         bytes: &[u8],
     ) -> wasmtime::Result<(Module, Source)> {
-        let child = if cfg!(test) {
+        // iOS forbids spawning child executables from an app sandbox, and the
+        // embedded host has no `--compile-wasm-module` entry point.
+        let child = if cfg!(any(test, target_os = "ios")) {
             None
         } else {
             Some((

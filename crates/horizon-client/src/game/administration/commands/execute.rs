@@ -151,6 +151,8 @@ pub(in crate::game) struct ExecState {
     /// The players a selector that picks a few (`@p`, `@r`, `limit=`, `sort=`) picked among every region's
     /// (region_scatter.rs, `pin_picks`): each game the command runs in finds those it holds, not its own pick.
     pub pins: Vec<(super::Selector, Vec<u128>)>,
+    /// The players another game's command is for here, when some have had it in another game (region_scatter.rs).
+    pub reach: Option<super::region_scatter::Reach>,
     /// The score holders the selectors of a command given to the server thread's game found where it was typed
     /// (region_scatter.rs, `holder_pins`): `@s` is the player who typed it, though that game does not hold them.
     pub holder_pins: Vec<(super::Selector, Vec<horizon_client::scoreboard_cmd::Holder>)>,
@@ -560,6 +562,10 @@ impl Game<'_> {
     /// Standalone commands can run synchronously from a mod hook in another command.
     pub(in crate::game) fn with_command_frame<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::take(&mut self.exec);
+        // Results and stores belong to this invocation, but left_entities is
+        // shared. Keep the enclosing source holds alive through a nested
+        // command, including one run by a function's travel callback.
+        self.exec.source_frames = outer.source_frames;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
         self.exec = outer;
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -1073,6 +1079,36 @@ impl Game<'_> {
         self.exec.returned = Some(value);
     }
 
+    /// The source an `execute` looks for the entities of its first fork from, or the command's own. A modifier that
+    /// needs an entity or the ground (`positioned as`, `positioned over`, `rotated as`, `facing entity`) is left out.
+    #[inline(never)]
+    pub(super) fn fork_source(&mut self, root: &Context) -> Option<Source> {
+        let outer = self.command_source;
+        if root.literals.first().map(String::as_str) != Some("execute") {
+            return outer;
+        }
+        let mut at = outer.unwrap_or_else(|| self.player_source());
+        for c in std::iter::successors(Some(root), |c| c.child.as_deref()) {
+            let word = (c.literals.iter().map(String::as_str)).find(|w| *w != "execute");
+            let word = match word {
+                Some("as" | "at") | None => break,
+                Some("positioned") if c.has("as") || c.has("over") => continue,
+                Some("rotated") if c.has("as") => continue,
+                Some("facing") if c.has("entity") => continue,
+                Some(w @ ("in" | "positioned" | "align" | "anchored" | "rotated" | "facing")) => w,
+                Some(_) => continue,
+            };
+            self.command_source = Some(at);
+            match self.modify(word, c, at) {
+                Ok(next) => at = next.first().copied().unwrap_or(at),
+                // The chain ends there too.
+                Err(_) => break,
+            }
+        }
+        self.command_source = outer;
+        Some(at)
+    }
+
     /// The sources one modifier produces from `s`.
     ///
     /// `inline(never)` here and on `condition`, `run_conditional_terminal`,
@@ -1511,9 +1547,8 @@ impl Game<'_> {
     /// A server's players are its guests, so a datapack running with no player
     /// in place still finds them.
     fn player_passengers(&self, vehicle: Target) -> Vec<Target> {
-        let id = match vehicle {
-            Target::Mob(id) | Target::Boat(id) | Target::Cart(id) => id,
-            _ => return Vec::new(),
+        let Some(id) = super::super::native_entities::target_id(vehicle) else {
+            return Vec::new();
         };
         let in_place = self.player.is_some() && self.riding == Some(id);
         let guests = self.lan.iter().flat_map(|host| {

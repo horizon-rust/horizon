@@ -616,6 +616,7 @@ fn a_spent_regions_waiting_pearl_goes_back_to_the_server() {
             spent.lan.as_mut().unwrap().ender_pearls.push(
                 crate::game::lan_ender_pearls::WaitingPearl {
                     owner: [0, 0, 0, 1],
+                    conn: 0,
                     dim: Dim::Overworld,
                     chunk: (62, 125),
                     tag,
@@ -3643,7 +3644,7 @@ fn cross_region_teleport_dismounts_vehicle_discards_hook_and_closes_menu() {
                 a.open_block_menu(12, chest_pos.into()),
                 crate::game::lan_actions::MenuOpen::Opened
             );
-            assert_eq!(a.lid_openers.get(&(5, 64, 5)), Some(&1));
+            assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), Some(&1));
 
             // Cross-region teleport guest 12 into region `b`.
             a.teleport_player_task(
@@ -3658,7 +3659,7 @@ fn cross_region_teleport_dismounts_vehicle_discards_hook_and_closes_menu() {
 
             // Source region `a` cleaned up boat rider and chest opener count.
             assert_eq!(a.boat_passengers(boat_id), 0);
-            assert_eq!(a.lid_openers.get(&(5, 64, 5)), None);
+            assert_eq!(a.block_activity.lid_openers.get(&(5, 64, 5)), None);
 
             // Destination region `b` adopts guest 12 with no vehicle, hook, or menu.
             b.run_region_tasks();
@@ -5065,7 +5066,7 @@ fn take_region_back_reregisters_tick_and_sculk_while_preserving_live_state() {
 
             // Live region state advanced beyond the stale saved NBT.
             born.game.world.inhabited.insert(key, 500);
-            born.game.hoppers.insert(
+            born.game.block_activity.hoppers.insert(
                 hopper_pos,
                 crate::game::machines::HopperState::with_cooldown(7),
             );
@@ -5105,7 +5106,10 @@ fn take_region_back_reregisters_tick_and_sculk_while_preserving_live_state() {
                 "live InhabitedTime must not be overwritten by stale saved NBT"
             );
             assert_eq!(
-                a.hoppers.get(&hopper_pos).map(|h| h.cooldown),
+                a.block_activity
+                    .hoppers
+                    .get(&hopper_pos)
+                    .map(|h| h.cooldown),
                 Some(7),
                 "live hopper cooldown must not be overwritten by stale saved NBT"
             );
