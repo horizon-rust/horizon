@@ -25,6 +25,7 @@ mod atlas_32x_tests;
 mod atlas_limit_tests;
 pub mod cit_glint;
 mod clip_corner;
+pub(crate) mod copy_sprites;
 pub mod decode_cache;
 pub mod dynamic_textures;
 mod gui_sprite;
@@ -548,8 +549,10 @@ pub enum Blend {
         overlay: Option<OverlayDepth>,
     },
     /// `RenderPipelines.VIGNETTE`: the destination darkened by the texture
-    /// (`ZERO, ONE_MINUS_SRC_COLOR`).
+    /// (`ZERO, ONE_MINUS_SRC_COLOR`). Sampled smoothly, as the credits vignette is.
     Vignette,
+    /// The same blend for a GUI sprite: sharp texels, the fully transparent ones left out.
+    SpriteVignette,
     /// `RenderPipelines.END_PORTAL` as a GUI fill: the End portal's layers
     /// projected from the screen (`HudBatch::end_portal` sets the textures).
     EndPortal,
@@ -677,6 +680,8 @@ pub struct HudRenderer {
     dynamic_groups: HashMap<u32, (u64, wgpu::BindGroup)>,
     dynamic_missing_group: Option<wgpu::BindGroup>,
     pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
+    /// Which of `sprite_animations` the last `animate` drew.
+    pub(crate) changed_sprites: Vec<bool>,
     gpu_animator: Option<animate::HudGpuAnimator>,
     animate_scratch: animate::AnimateScratch,
     /// The shared atlas texture, for run-time glyph uploads.
@@ -695,6 +700,7 @@ pub struct HudRenderer {
     /// `RenderPipelines.GLINT` over a GUI model (`Blend::DepthGlint`).
     depth_glint_pipeline: Pipeline,
     vignette_pipeline: Pipeline,
+    sprite_vignette_pipeline: Pipeline,
     end_portal_pipeline: Pipeline,
     /// The layout of `group`, which the CIT glint pipelines share.
     layout: wgpu::BindGroupLayout,

@@ -5,7 +5,8 @@ use key_codes::{
     glfw_button, glfw_modifiers, keyboard_button,
 };
 use loading_screen::{
-    App, Loading, leave_fullscreen_after, missing_resources, run_event_loop, unclean_start_recovery,
+    App, Loading, leave_fullscreen_after, missing_resources, run_event_loop,
+    unclean_start_recovery, window_size,
 };
 use motion_ids::{motion_at, motion_block_entity};
 #[cfg(any(test, feature = "commands-bench", feature = "mob-tick-bench"))]
@@ -860,6 +861,8 @@ struct WorldRest {
 struct WorldTableInputs {
     root: PathBuf,
     content: horizon_assets::resource_source::ResourceSource,
+    /// Whether the vanilla network recipe memo can serve this content layer.
+    content_is_inert: bool,
     conditions: horizon_world::conditions::LoadConditions,
     registry: horizon_world::registry::BlockRegistry,
     recipes_use_class_tags: bool,
@@ -1162,6 +1165,7 @@ struct TickScratch {
     standing: Vec<(BlockPos, bool, f64, u32)>,
     boat_cells: Vec<BlockPos>,
     touched: Vec<BlockPos>,
+    crossed: Vec<BlockPos>,
     sensing: Vec<BlockPos>,
     rest: Vec<BlockPos>,
     later: Vec<BlockPos>,
@@ -1314,6 +1318,7 @@ struct Game<'a> {
     world_biomes_base: Option<Arc<Biomes>>,
     streaming: Streaming,
     lod: Option<horizon_client::lod::Lod>,
+    ending_lod: ending_lod::EndingLod,
     lod_request: Option<integrated::LodRequest>,
     lod_source_attempted: bool,
     lod_cache_invalidated: bool,
@@ -1720,11 +1725,6 @@ struct Game<'a> {
     /// later one was added during that pass and first ticks on the next
     /// (`EntityTickList`). `u32::MAX` until a tick has run.
     ticked_entities_through: u32,
-    /// The items `tick_blocks` dropped while applying the entities' block
-    /// contacts (a boat breaking a lily pad). Vanilla runs those in each
-    /// entity's own tick (`applyEffectsFromBlocks`), inside the entity pass,
-    /// so they too first tick on the next tick.
-    contact_drops: std::ops::Range<u32>,
     particles: horizon_client::particles::ParticleEngine,
     /// `ItemPickupParticle`s: taken items, orbs and arrows flying to their collector.
     pickups: pickups::Pickups,
@@ -1754,6 +1754,8 @@ struct Game<'a> {
     /// A reset of the vanilla levels cleared the world spawn: the Overworld's tick finds it again, in the new terrain.
     world_spawn_pending: bool,
     spawn_spiral: horizon_client::world_spawn::ChunkSpiral,
+    /// The first place that search found whose ground could not be shown, taken when none is better.
+    spawn_beside_failure: Option<[i32; 3]>,
     /// A new player's spawn search, while its candidates' chunks load.
     player_spawn: Option<horizon_client::world_spawn::PlayerSpawnFinder>,
     /// Joins waiting on a new player's spawn search
@@ -1986,6 +1988,11 @@ struct Game<'a> {
     server_trips: Vec<server_travel::Trip>,
     /// Players a command sends to another level, once it has run.
     level_teleports: Vec<server_travel::LevelTeleport>,
+    /// The mob that the click in progress is on, and what it left behind when a reward function
+    /// took it to another level (`mob_took_click`).
+    clicked_mob: Option<(u32, Option<Box<vehicle_teleport::LeftMob>>)>,
+    /// The entities that running command sources still name after they left their level.
+    left_entities: commands::left_entities::LeftEntities,
     /// Teleports a command made inside a level, for `native_player_teleported`
     /// once the player's move has reached their client (`leave_guest`).
     teleport_notes: Vec<server_travel::TeleportNote>,
@@ -2152,6 +2159,8 @@ struct Game<'a> {
     /// block, while a lead is tied there.
     knot_ids: HashMap<[i32; 3], u32>,
     text_display_vertices: usize,
+    /// `text_display_geometry`'s blended texts, kept for their capacity.
+    blended_texts: Vec<Vertex>,
     /// Player skin downloads, and which skin each atlas skin slot holds
     /// (least recently shown first).
     skin_downloads: RefCell<horizon_client::skins::Downloader>,
@@ -2248,6 +2257,7 @@ struct Game<'a> {
     loop_states: published_loops::LoopStates,
     creative_screen: resource_loader::GameCreative,
     creative_narration: creative_screen::CreativeNarration,
+    slot_rules: slot_narration::SlotRules,
     creative_features: Arc<[String]>,
     /// `CreativeModeInventoryScreen.ignoreTextInput`: the chat key opened the
     /// search tab, so the letter it carries is not typed into the box.

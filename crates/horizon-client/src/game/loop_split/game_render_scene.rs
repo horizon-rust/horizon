@@ -116,8 +116,7 @@ impl Game<'_> {
         } = *pose;
         let biome = self
             .world
-            .chunks
-            .get(&(block[0] >> 4, block[2] >> 4))
+            .visible_chunk(block[0] >> 4, block[2] >> 4)
             .map(|c| c.biome(block[0], block[1], block[2]))
             .unwrap_or(0);
         let environment = self.view_environment();
@@ -127,11 +126,10 @@ impl Game<'_> {
         // where the column holds one per quart cell), plains where no chunk is loaded.
         let biomes = world_biomes!(self);
         let weights = {
-            let chunks = &self.world.chunks;
             let plains = biomes.id("minecraft:plains");
             horizon_client::biome::gaussian_weights(camera.to_array(), |qx, qy, qz| {
-                chunks
-                    .get(&(qx >> 2, qz >> 2))
+                self.world
+                    .visible_chunk(qx >> 2, qz >> 2)
                     .map_or(plains, |c| c.biome(qx * 4 + 2, qy * 4 + 2, qz * 4 + 2))
             })
         };
@@ -1058,9 +1056,12 @@ impl Game<'_> {
     pub(super) fn cover_with_shader_loading(&mut self, size: [u32; 2], hud: &mut HudBatch) {
         let spec = self.reload_transition_spec().for_shader_compile();
         let mut overlay = horizon_client::level_loading::ReloadOverlay::with_spec(spec);
-        let frame = overlay.frame(Instant::now(), 0.0, self.frame_ticks);
+        let (actual, line) = game_render_frame::shader_compile_status(
+            self.renderer.as_ref().and_then(Renderer::shader_job_counts),
+        );
+        let frame = overlay.frame(Instant::now(), actual, self.frame_ticks);
         let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
-        let (style, _) = Self::native_loading_overlay_brand(
+        let (style, logo) = Self::native_loading_overlay_brand(
             self.settings.file.bool("darkMojangStudiosBackground"),
             gui.width,
             gui.height,
@@ -1069,12 +1070,12 @@ impl Game<'_> {
         );
         let v2_state = mod_api::ReloadOverlayState::new(
             mod_api::ReloadOverlayCause::ShaderCompile,
-            0.0,
+            actual,
             style,
         )
         .with_timing(frame.progress, 0.0, self.frame_ticks * 50.0, None);
         self.shader_reload_overlay = Some(overlay);
-        if let Some((mut batch, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
+        if let Some((mut batch, rep)) = self.try_reload_overlay_v2(size, v2_state, &line) {
             let was_blocked = self.reload_overlay_shown();
             self.reload_overlay_v2_policy = Some(rep);
             if !was_blocked && rep.block_input {
@@ -1088,13 +1089,13 @@ impl Game<'_> {
             }
         } else {
             self.reload_overlay_v2_policy = None;
-            Self::draw_native_loading_overlay(
+            horizon_client::level_loading::draw_loading_overlay_with_style(
                 hud,
                 &self.gui.atlas,
-                "",
-                0.0,
-                self.settings.file.bool("darkMojangStudiosBackground"),
-                mod_api::LoadingOverlayPhase::Startup,
+                &line,
+                frame.progress,
+                &style,
+                &logo,
             );
         }
         self.session_joins.hidden();

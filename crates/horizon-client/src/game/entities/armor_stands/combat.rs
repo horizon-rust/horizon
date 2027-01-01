@@ -260,8 +260,13 @@ impl Game<'_> {
             // alive or not (`NameTagItem` succeeds either way).
             let ctx = self.who_context(Some(Who::Player), None);
             self.post_game_event("minecraft:entity_interact", at, ctx);
+            self.entity_took_click(super::commands::Target::Stand(id), held.as_ref());
             self.swing_arm();
             return true;
+        }
+        // `ArmorStand.interact`: a marker passes.
+        if self.armor_stands[i].marker {
+            return false;
         }
         let a = &self.armor_stands[i];
         let slot = match &held {
@@ -276,7 +281,8 @@ impl Game<'_> {
             }
             None => {
                 // getClickedSlot by the height of the click.
-                let y = (point[1] - a.position.y) / if a.small { 0.5 } else { 1.0 };
+                let size = a.scale * if a.small { 0.5 } else { 1.0 };
+                let y = (point[1] - a.position.y) / f64::from(size);
                 let has = |s: usize| a.equipment[s].is_some();
                 let small = a.small;
                 if y >= 0.1 && y < 0.1 + if small { 0.8 } else { 0.45 } && has(2) {
@@ -364,6 +370,7 @@ impl Game<'_> {
             };
             (placed, taken)
         });
+        let used = held.clone();
         // ArmorStand.swapItem.
         match held {
             // A player with infinite materials puts a copy of one on an empty
@@ -394,10 +401,11 @@ impl Game<'_> {
         self.world
             .modified
             .insert(((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4));
+        let id = self.armor_stands[i].id;
         if let Some((placed, taken)) = moved
             && let Some(player) = self.lan_acting_uuid
         {
-            let stand = self.armor_stands[i].id as i32;
+            let stand = id as i32;
             let slot_name = ["mainhand", "offhand", "feet", "legs", "chest", "head"][slot];
             let hand = match self.hand {
                 horizon_client::first_person::Hand::Main => "main_hand",
@@ -412,6 +420,7 @@ impl Game<'_> {
                 taken.as_ref(),
             );
         }
+        self.entity_took_click(super::commands::Target::Stand(id), used.as_ref());
         self.swing_arm();
         true
     }
@@ -909,7 +918,7 @@ impl Game<'_> {
     /// `EnchantmentHelper.isImmuneToDamage` for the stand at `i`: whether an
     /// enchantment on an active equipment slot has a `minecraft:damage_immunity`
     /// effect whose requirements hold for `damage_type` and `causing`.
-    fn stand_immune_to_damage(
+    pub(super) fn stand_immune_to_damage(
         &mut self,
         i: usize,
         damage_type: &str,

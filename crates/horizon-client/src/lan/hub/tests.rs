@@ -5,6 +5,7 @@ mod anticheat_stream_tests;
 mod block_send_bench;
 mod bundle_sound_tests;
 mod cave_air_tests;
+mod chat_key_wait_tests;
 mod chunk_ready_tests;
 mod collision_exclusion_tests;
 mod command_tree_order_tests;
@@ -1309,7 +1310,15 @@ fn a_list_name_replaces_the_tab_list_name_and_goes_back() {
 
 /// [`hub_with_a_guest`] over a sync the test built.
 fn hub_with_sync(sync: SyncData) -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
+    hub_with_secure_chat(sync, None)
+}
+
+fn hub_with_secure_chat(
+    sync: SyncData,
+    secure_chat: Option<std::sync::Arc<crate::lan::SecureChat>>,
+) -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
     let config = crate::lan::NetConfig {
+        secure_chat,
         announce: false,
         listen: false,
         ..crate::lan::NetConfig::loopback(0, "EffectSyncTest".into(), 2)
@@ -5251,6 +5260,21 @@ fn the_own_respawn_for_a_skin_names_the_level_the_player_is_in() {
         }
     }
     assert_eq!(named.as_deref(), Some("minecraft:the_nether"));
+}
+
+/// The respawn for a skin gives the client a new player that uses nothing but keeps the old one's
+/// flags: they are to be sent again, and no use heard before counts any longer.
+#[test]
+fn the_own_respawn_for_a_skin_forgets_the_item_use() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| {
+        g.load_timeout = 0;
+        g.tell_living(1);
+        g.heard_use = Some(false);
+    });
+    assert!(hub.resend_own_respawn(1, 32));
+    assert_eq!(hub.guests[0].sent_living, None);
+    assert_eq!(hub.guests[0].heard_use, None);
 }
 
 /// The permission level before a player has a handle: a connected guest's record, else the ops list.

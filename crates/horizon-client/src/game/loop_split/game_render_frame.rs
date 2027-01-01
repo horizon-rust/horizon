@@ -6,7 +6,39 @@ pub(super) type ReloadOverlayFrame = (
     horizon_client::level_loading::ReloadFrame,
     mod_api::LoadingOverlayStyle,
     LoadingOverlayLogo,
+    String,
 );
+
+pub(super) fn shader_compile_status(counts: Option<(usize, usize)>) -> (f32, String) {
+    use horizon_client::lang;
+
+    match counts {
+        Some((done, total)) if total > 0 => (
+            done as f32 / total as f32,
+            lang::tr("horizon.shaders.progress", &[&done, &total]),
+        ),
+        _ => (0.0, lang::get("horizon.shaders.compiling")),
+    }
+}
+
+#[test]
+fn shader_overlay_reports_pipeline_progress() {
+    use horizon_client::lang::{Language, scoped};
+
+    let language = Language::of(
+        "test",
+        [
+            ("horizon.shaders.compiling".into(), "Preparing".into()),
+            ("horizon.shaders.progress".into(), "%s of %s".into()),
+        ],
+    );
+    let (_, missing) = scoped(language, || {
+        assert_eq!(shader_compile_status(None), (0.0, "Preparing".into()));
+        assert_eq!(shader_compile_status(Some((1, 4))), (0.25, "1 of 4".into()));
+        assert_eq!(shader_compile_status(Some((4, 4))), (1.0, "4 of 4".into()));
+    });
+    assert!(missing.is_empty());
+}
 
 pub(super) fn configure_frame_timing(
     renderer: &mut Renderer,
@@ -246,11 +278,12 @@ impl Game<'_> {
         {
             return self.render_entry_progress(prepare, &mut pr);
         }
-        let Some(size) = self
-            .renderer
-            .as_ref()
-            .map(|r| [r.config.width, r.config.height])
-        else {
+        let merges_distant =
+            self.streaming.distant_detail.from > 0 || self.streaming.distant_light.from > 0;
+        let Some(size) = self.renderer.as_mut().map(|r| {
+            r.set_distant_merging(merges_distant);
+            [r.config.width, r.config.height]
+        }) else {
             return Ok(false);
         };
         self.blur_regions.begin_frame();
@@ -263,11 +296,11 @@ impl Game<'_> {
             self.hud_throttle.frame_ended(matches!(result, Ok(true)));
             return result;
         }
-        if let Some((frame, style, logo)) = &reload_frame
+        if let Some((frame, style, logo, line)) = &reload_frame
             && frame.is_opaque(style)
         {
             let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
-            frame.draw(&mut hud, &self.gui.atlas, style, logo);
+            frame.draw_with_line(&mut hud, &self.gui.atlas, style, logo, line);
             pr.lap("pr_loading");
             drop(prepare);
             let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
@@ -295,7 +328,7 @@ impl Game<'_> {
                 .get()
                 .map(|at| now.duration_since(at).as_secs_f32() * 1000.0);
             let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
-            let (style, _) = Self::native_loading_overlay_brand(
+            let (style, logo) = Self::native_loading_overlay_brand(
                 self.settings.file.bool("darkMojangStudiosBackground"),
                 gui.width,
                 gui.height,
@@ -347,13 +380,13 @@ impl Game<'_> {
                 self.loading_overlay_preview_finished.set(None);
                 self.loading_overlay_preview_policy.set(None);
                 let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
-                Self::draw_native_loading_overlay(
+                horizon_client::level_loading::draw_loading_overlay_with_style(
                     &mut hud,
                     &self.gui.atlas,
                     "",
                     progress,
-                    self.settings.file.bool("darkMojangStudiosBackground"),
-                    mod_api::LoadingOverlayPhase::Preview,
+                    &style,
+                    &logo,
                 );
                 pr.lap("pr_loading");
                 drop(prepare);
@@ -608,7 +641,7 @@ impl Game<'_> {
                     // let go of what was pressed while it was live (`KeyMapping.releaseAll`).
                     self.clear_held_inputs_for_overlay();
                 }
-                (!canceled).then_some((frame, style, logo))
+                (!canceled).then_some((frame, style, logo, String::new()))
             }
         } else if self.title.is_some() || self.screen != Screen::Playing || self.player.is_none() {
             // A menu hides the overlay, but the same build keeps running. Resume its
@@ -650,18 +683,25 @@ impl Game<'_> {
                     self.shader_reload_overlay = None;
                     self.reload_overlay_v2_policy = None;
                 } else {
-                    let actual = if shaders_loading { 0.75 } else { 1.0 };
+                    let (actual, line) = if shaders_loading {
+                        shader_compile_status(
+                            self.renderer.as_ref().and_then(Renderer::shader_job_counts),
+                        )
+                    } else {
+                        (1.0, String::new())
+                    };
                     let frame = overlay.frame(now, actual, self.frame_ticks);
                     self.shader_overlay_frame = shaders_loading;
                     active = Some((
                         frame,
                         actual,
+                        line,
                         overlay.elapsed_ms(now),
                         overlay.finishing_ms(now),
                     ));
                 }
             }
-            if let Some((frame, actual, elapsed_ms, finishing_ms)) = active {
+            if let Some((frame, actual, line, elapsed_ms, finishing_ms)) = active {
                 let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
                 let (style, logo) = Self::native_loading_overlay_brand(
                     self.settings.file.bool("darkMojangStudiosBackground"),
@@ -681,7 +721,7 @@ impl Game<'_> {
                     self.frame_ticks * 50.0,
                     finishing_ms,
                 );
-                if let Some((batch, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
+                if let Some((batch, rep)) = self.try_reload_overlay_v2(size, v2_state, &line) {
                     let was_blocked = self.reload_overlay_shown();
                     self.reload_overlay_v2_policy = Some(rep);
                     if !was_blocked && rep.block_input {
@@ -695,7 +735,7 @@ impl Game<'_> {
                     None
                 } else {
                     self.reload_overlay_v2_policy = None;
-                    Some((frame, style, logo))
+                    Some((frame, style, logo, line))
                 }
             } else {
                 None
@@ -710,7 +750,7 @@ impl Game<'_> {
                 packs::shader_toggle_v2_ready(rep, elapsed)
             }) || matches!(
                 &reload_frame,
-                Some((frame, style, _))
+                Some((frame, style, _, _))
                     if frame.is_opaque(style)
                         || !matches!(
                             frame.phase,
@@ -761,8 +801,8 @@ impl Game<'_> {
             self.draw_pad_over_hud(&mut hud);
         }
         self.resolve_inline_profiles(&hud.inline_profiles);
-        if let Some((frame, style, logo)) = reload {
-            frame.draw(&mut hud, &self.gui.atlas, &style, &logo);
+        if let Some((frame, style, logo, line)) = reload {
+            frame.draw_with_line(&mut hud, &self.gui.atlas, &style, &logo, &line);
         }
         self.hud_built(&hud, size, !transient_overlay);
         hud
