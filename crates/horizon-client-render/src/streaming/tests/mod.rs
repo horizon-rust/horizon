@@ -2987,7 +2987,8 @@ fn a_failure_keeps_the_light_from_every_column_that_needs_it() {
                  failed: (i32, i32),
                  change: &dyn Fn(&mut Streaming, &mut World)| {
         let mut streaming = Streaming::new(Arc::new(Generator), context.clone(), 2);
-        streaming.decorates = decorates;
+        // As vanilla's generator, which also decorates beside chunks that are in the world.
+        (streaming.decorates, streaming.saves_beside_final) = (decorates, true);
         if alias {
             streaming.set_alias(LevelAlias::new(Some(Arc::new(
                 horizon_core::chunk_alias::RepeatX(16),
