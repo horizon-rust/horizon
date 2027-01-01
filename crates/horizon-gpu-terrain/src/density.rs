@@ -141,10 +141,14 @@ impl<'a> Graph<'a> {
         self.shapes.insert(id, shape.clone());
         Ok(shape)
     }
-    /// The sampler inside what only says when and where it is sampled.
+    /// The sampler inside what only says when and at which height it is sampled.
     pub fn unwrapped(&mut self, sampler: &'a Sampler) -> Result<&'a Sampler, Error> {
         match *self.shape(sampler)? {
-            SamplerShape::Slice { input, .. } | SamplerShape::Cache(input) => self.unwrapped(input),
+            SamplerShape::Slice {
+                axes: [None, _, None],
+                input,
+            }
+            | SamplerShape::Cache(input) => self.unwrapped(input),
             _ => self.first(sampler),
         }
     }
@@ -840,6 +844,18 @@ impl<'g, 'a> Writer<'g, 'a> {
                 let key = self.graph.alias(self.kind, $node, flat)?;
                 self.emit(body, key)?
             }};
+        }
+        // `surface.comp` gives a height alone: what differs along X and Z has to come from `columns`.
+        let across = match &*shape {
+            SamplerShape::Gradient { axis, .. } => !matches!(axis, Axis::Y),
+            SamplerShape::Noise { xz_scale, .. } | SamplerShape::ShiftedNoise { xz_scale, .. } => {
+                *xz_scale != 0.0
+            }
+            SamplerShape::ShiftB { .. } | SamplerShape::DistanceToPoint { .. } => true,
+            _ => false,
+        };
+        if across && self.kind == Kind::Step {
+            return Err("a surface search that reads X or Z".into());
         }
         let p = if flat { self.floor } else { self.p };
         Ok(match &*shape {
