@@ -1027,6 +1027,8 @@ impl Game<'_> {
         };
         let ammo_count = i32::try_from(ammo.count).unwrap_or(i32::MAX);
         let first_empty = ammo_use < 0 || ammo_use > ammo_count;
+        // A data pack can put the bow itself in #minecraft:arrows.
+        let held = self.held().is_some();
         // Consume ammo before shooting. Bow damage can trigger an
         // advancement reward that replaces the contents of this slot.
         if !self.creative
@@ -1145,7 +1147,6 @@ impl Game<'_> {
             self.native_entity_shoot_bow(player, &name, projectile, power * 3.0);
             // ProjectileWeaponItem.shoot: one point of wear per arrow, and a
             // bow that breaks mid-volley shoots no more.
-            let held = self.held().is_some();
             self.damage_held(1);
             if held && self.held().is_none() {
                 break;

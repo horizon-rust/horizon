@@ -515,6 +515,9 @@ fn bow_draw_consumes_the_arrow_before_the_durability_reward() {
         "item replace entity @s weapon.offhand with minecraft:stick 2\n",
     )
     .unwrap();
+    let tags = pack.join("data/minecraft/tags/item");
+    std::fs::create_dir_all(&tags).unwrap();
+    std::fs::write(tags.join("arrows.json"), r#"{"values":["minecraft:bow"]}"#).unwrap();
     game.open_world_datapacks(&[]).unwrap();
     game.adv.tree = horizon_client::advancements::Tree::load(&pack.join("data")).into();
 
@@ -532,4 +535,11 @@ fn bow_draw_consumes_the_arrow_before_the_durability_reward() {
     assert_eq!(game.offhand, Some(ItemStack::new("minecraft:stick", 2)));
     assert_eq!(game.inventory, expected);
     assert_eq!(game.creatures.projectiles.len(), 3);
+
+    // With sticks in the off hand, the tagged bow itself is picked before
+    // the spare arrows. An empty weapon ends the volley after the first shot.
+    let before = game.creatures.projectiles.len();
+    game.release_bow(&game.held().unwrap().clone(), 20);
+    assert!(game.held().is_none());
+    assert_eq!(game.creatures.projectiles.len() - before, 1);
 }
