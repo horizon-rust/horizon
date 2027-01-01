@@ -274,10 +274,14 @@ class InternalReviewTests(unittest.TestCase):
         self.assertFalse(self.review(pr=self.ordinary, files=[helpers, exports, wrap]).blocked)
 
     def test_extracting_existing_settings_to_a_new_module_does_not_add_a_setting(self):
-        source = file("crates/horizon-client/src/pvp.rs", "-pub struct Hud {\n-    pub cps: bool,\n-}")
-        target = file("crates/horizon-client/src/pvp/settings.rs", "+pub struct Hud {\n+    pub cps: bool,\n+}", "added")
-        self.assertFalse(self.review(pr=self.ordinary, files=[source, target]).blocked)
-        self.assertEqual(self.review(pr=self.ordinary, files=[target]).label, "needs-design")
+        source = file("crates/horizon-client-render/src/pvp.rs", "-pub struct Hud {\n-    pub cps: bool,\n-}")
+        for path in ["crates/horizon-client-render/src/pvp/settings.rs", "crates/horizon-pvp-hud/src/settings.rs"]:
+            target = file(path, "+pub struct Hud {\n+    pub cps: bool,\n+}", "added")
+            self.assertFalse(self.review(pr=self.ordinary, files=[source, target]).blocked)
+            self.assertEqual(self.review(files=[source, target, self.hook]).label, "needs-architecture")
+            self.assertEqual(self.review(pr=self.ordinary, files=[target]).label, "needs-design")
+            unrelated = dict(source, patch=source["patch"].replace("Hud", "Debug"))
+            self.assertEqual(self.review(pr=self.ordinary, files=[unrelated, target]).label, "needs-design")
 
     def test_an_observable_change_needs_a_scope_check_when_presented_as_a_refactor(self):
         for change in (

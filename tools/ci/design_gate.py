@@ -290,10 +290,17 @@ def refactor_signals(files):
         for side, counts in [("-", before), ("+", after)]:
             for hunk in production_hunks(lines, side):
                 counts.update(("player-facing text", key) for key in TEXT_CALL.findall(hunk))
+                crate = path.split("/src/")[0]
+                owner = crate
                 for line in map(str.strip, hunk.splitlines()):
-                    # A field can come from an inline settings module in a differently named file.
+                    # A settings type can move out of the game into another crate. For a
+                    # partial hunk, only cancel matching fields within the same crate.
+                    if struct := re.match(r"(?:pub(?:\(\w+\))? )?struct (\w+)\b.*\{$", line):
+                        owner = struct[1]
+                    elif line == "}":
+                        owner = crate
                     if SETTING.match(line):
-                        field = (path.split("/src/")[0], line)
+                        field = (owner, line)
                         counts["new setting", field] += 1
                         if settings and side == "+":
                             settings_fields.add(field)
