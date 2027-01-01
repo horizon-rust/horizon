@@ -406,26 +406,35 @@ impl Streaming {
             )
     }
 
-    /// Whether a missing column within `reach` of `center` cannot come while it is asked for: a
-    /// failed generation blocks it. Unlike [`Self::load_failed`] this answers while other chunks of
-    /// the level are in flight, which on a server with players they nearly always are.
+    /// Whether a missing column within `reach` of `center` cannot come while it is asked for: it
+    /// failed to generate, or a failed one keeps it from being finished. Unlike
+    /// [`Self::load_failed`] this answers while other chunks of the level are in flight, which on a
+    /// server with players they nearly always are.
     pub fn blocked_by_failure(&self, world: &World, center: (i32, i32), reach: i32) -> bool {
         let (x, z) = center;
         !self.failed.is_empty()
             && (z - reach..=z + reach).any(|z| {
                 (x - reach..=x + reach).any(|x| {
                     let key = self.stored(x, z);
-                    !world.chunks.contains_key(&key)
-                        && !self.finishing.contains(&key)
-                        && blocked_by_a_failed_generation(
-                            &self.failed,
-                            world,
-                            self.decorates,
-                            key.0,
-                            key.1,
-                        )
+                    !world.chunks.contains_key(&key) && self.cannot_come(world, key)
                 })
             })
+    }
+    /// [`Self::blocked_by_failure`] of a missing column. One without a proto chunk was not read or
+    /// generated yet: its record may hold it finished, which needs no neighbour.
+    fn cannot_come(&self, world: &World, key: (i32, i32)) -> bool {
+        if self.failed.contains(&key) {
+            return true;
+        }
+        if !self.protos.contains_key(&key) {
+            return false;
+        }
+        self.failed.iter().any(|f| {
+            let away = (f.0 - key.0).abs().max((f.1 - key.1).abs());
+            // Two away it is terrain that a neighbour's decoration needs.
+            let needed = away <= 1 || self.decorates && away == 2 && !self.protos.contains_key(f);
+            needed && !world.chunks.contains_key(f)
+        })
     }
 
     /// Release every `/forceload`ed chunk (`/forceload remove all`, a game-test

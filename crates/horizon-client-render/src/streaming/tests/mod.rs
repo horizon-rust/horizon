@@ -2964,6 +2964,54 @@ fn a_failed_load_is_told_from_one_still_in_flight() {
     }
 }
 
+/// A column beside a failed one is not given up before its own record or terrain is in: it may be
+/// saved finished.
+#[test]
+fn a_column_still_being_read_is_not_blocked_by_a_failed_neighbour() {
+    use std::{sync::mpsc, time::Duration};
+
+    struct SlowBesideFailed(Mutex<mpsc::Receiver<()>>);
+    impl ChunkGenerator for SlowBesideFailed {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+            if (x, z) == (0, 0) {
+                let _ = (self.0.lock().unwrap()).recv_timeout(Duration::from_secs(20));
+            }
+            Box::new((x, z))
+        }
+        fn generated(&self, proto: &Proto) -> bool {
+            proto.downcast_ref::<(i32, i32)>() != Some(&(1, 0))
+        }
+        fn finish(&self, proto: Proto) -> Chunk {
+            let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
+            Chunk::empty(x, z)
+        }
+    }
+
+    horizon_threads::jobs::configure(3);
+    let (_scratch, context) = worker_fixture();
+    let (release, held) = mpsc::channel();
+    let generator = SlowBesideFailed(Mutex::new(held));
+    let mut streaming = Streaming::new(Arc::new(generator), context, 2);
+    streaming.mesh = false;
+    streaming.radius = -1;
+    streaming.extra = vec![((0, 0), 0)];
+    let mut world = World::new(BlockStateId(0), 0);
+    let mut until_blocked = |streaming: &mut Streaming, key| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !streaming.blocked_by_failure(&world, key, 0) {
+            assert!(Instant::now() < deadline, "{key:?} is not blocked");
+            let _ = streaming.update(&mut world);
+            streaming.wait(Duration::from_millis(5));
+        }
+        streaming.blocked_by_failure(&world, (0, 0), 0)
+    };
+    assert!(!until_blocked(&mut streaming, (1, 0)), "still being read");
+    release.send(()).unwrap();
+    assert!(until_blocked(&mut streaming, (0, 0)));
+}
+
 /// Batches taken from the plan are the full scan's, as jobs finish,
 /// columns and proto chunks leave and the centre moves.
 #[test]
