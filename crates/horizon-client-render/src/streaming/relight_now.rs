@@ -307,6 +307,29 @@ pub(super) mod tests {
         edits_during_a_light_job(&[], &[(hole, AIR), (torch, TORCH)]);
     }
 
+    #[test]
+    fn retained_remote_column_waits_for_new_light_even_after_a_bulk_edit() {
+        let mut level = Level::new(&[], None);
+        let _old_job = level.hand_out(WAITING);
+        let Level { streaming, world } = &mut level;
+        streaming.remote = true;
+        streaming.mesh = false;
+        world.dirty_light.insert(WAITING);
+        streaming.forget_columns(world, &[WAITING].into_iter().collect());
+        assert!(!world.dirty_light.contains(&WAITING));
+        assert!(!streaming.light_snapshots.contains_key(&WAITING));
+
+        // A bulk update to a neighbour queues all nine columns again.
+        world.dirty_light.extend([WAITING, BESIDE]);
+        let _ = streaming.update(world);
+        assert!(streaming.lighting.contains_key(&BESIDE));
+        assert!(!streaming.lighting.contains_key(&WAITING));
+        assert!(!world.dirty_light.contains(&WAITING));
+        assert!(!streaming.is_lit(0, 0));
+        streaming.replace_remote(world, Chunk::empty(0, 0));
+        assert!(streaming.is_lit(0, 0));
+    }
+
     /// A clock beside a column changes the light during each of its jobs: the column is lit all
     /// the same, and right as soon as it is.
     #[test]
