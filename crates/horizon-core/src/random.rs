@@ -213,7 +213,9 @@ impl LegacyRandom {
         // Four steps at once from one state: none of them needs the one before. A draw
         // whose low bits are not those of a multiple of `bound`, too small to be redrawn,
         // is a miss with no remainder taken; `bits` is the state from bit 17 up.
+        #[cfg(not(feature = "rng-trace"))]
         let low = u64::from((1u32 << bound.trailing_zeros()) - 1) << 17;
+        #[cfg(not(feature = "rng-trace"))]
         let ceiling = (u64::from(limit) + 1) << 17;
         let mut draws = 0;
         while draws < max {
@@ -246,6 +248,7 @@ impl LegacyRandom {
     }
 
     /// The multiplier and addend of one to four steps of the generator taken at once.
+    #[cfg(not(feature = "rng-trace"))]
     const JUMPS: [(u64, u64); 4] = {
         let mut jumps = [(Self::MULTIPLIER, 11u64); 4];
         let mut i = 1;
