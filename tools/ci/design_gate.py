@@ -379,8 +379,9 @@ def reasons(pr, files, growth=False, read_blob=None):
 # The crates a published mod is built against or called through. Bundled providers register elsewhere.
 # The mod API also names types of these horizon-core modules (tests/test_design_gate.py compares the list).
 CORE_MODULES = {"bounding_box", "connection_kind", "convention_tags", "dimension", "equipment_slot", "game_mode",
-                "geometry", "identifier", "jmath", "json_nbt", "level_id", "level_key", "nbt", "neighbour_update",
-                "position", "provenance", "random", "snbt_text", "text", "trading", "use_animation"}
+                "geometry", "identifier", "jmath", "json_nbt", "level_id", "level_key", "nbt", "nbt_snbt",
+                "neighbour_update", "position", "provenance", "random", "snbt_text", "text", "trading",
+                "use_animation"}
 CONTRACT_PATH = re.compile(r"crates/horizon-mod-(?:vocab|api|api-gen|api-macros|render|runtime|wasm|points)/"
                            r"|crates/horizon-core/src/(?:random\.rs$|(?:"  # random/ holds world generation's own.
                            + "|".join(sorted(CORE_MODULES - {"random"})) + r")(?:\.rs$|/))")
