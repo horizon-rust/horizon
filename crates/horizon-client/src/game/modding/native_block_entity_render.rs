@@ -88,6 +88,12 @@ impl<'g> Game<'g> {
         })
     }
 
+    /// Standalone block entity renderers have no terrain mesh to tell them
+    /// that a forgotten remote column is waiting for its replacement.
+    pub(super) fn block_entity_column_lit(&self, x: i32, z: i32) -> bool {
+        self.remote.is_none() || self.streaming.is_lit(x >> 4, z >> 4)
+    }
+
     /// The separate renderers (items in a vault, on a campfire or on a shelf,
     /// for example) call here at their own submission boundary.
     pub(super) fn draw_block_entity_at(
@@ -98,8 +104,7 @@ impl<'g> Game<'g> {
         out: &mut Vec<Vertex>,
         stock: impl FnOnce(&mut Vec<Vertex>),
     ) {
-        // A forgotten remote slot has blocks but no drawable terrain yet.
-        if self.remote.is_some() && !self.streaming.is_lit(pos[0] >> 4, pos[2] >> 4) {
+        if !self.block_entity_column_lit(pos[0], pos[2]) {
             return;
         }
         let Some(draws) = self.world_block_draws(camera, partial, &[]) else {
