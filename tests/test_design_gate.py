@@ -490,7 +490,7 @@ class ApprovedOnce(unittest.TestCase):
         ]:
             with self.subTest(change=change):
                 self.pr, self.comments = dict(PR, title="docs: typo", labels=[]), []
-                self.files = [self.game, change]
+                self.files = [self.game, {"sha": "ordinary", **change}]
                 scope = self.decide()
                 self.assertEqual(scope.label, "needs-design")
                 self.comments = [approve(scope)]
