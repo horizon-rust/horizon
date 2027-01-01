@@ -98,6 +98,10 @@ impl<'g> Game<'g> {
         out: &mut Vec<Vertex>,
         stock: impl FnOnce(&mut Vec<Vertex>),
     ) {
+        // A forgotten remote slot has blocks but no drawable terrain yet.
+        if self.remote.is_some() && !self.streaming.is_lit(pos[0] >> 4, pos[2] >> 4) {
+            return;
+        }
         let Some(draws) = self.world_block_draws(camera, partial, &[]) else {
             stock(out);
             return;

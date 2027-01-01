@@ -1167,6 +1167,15 @@ impl World {
             None => self.air,
         }
     }
+    /// The owning chunk's state for an existing block entity, even when
+    /// its slot is outside the gameplay window. Ordinary queries use `block`.
+    pub fn resident_block(&self, x: i32, y: i32, z: i32) -> Option<BlockStateId> {
+        Some(
+            self.chunks
+                .get_chunk(x >> 4, z >> 4)?
+                .block(x & 15, y, z & 15),
+        )
+    }
     /// The state a block-change broadcast sends for `pos`: the packet override
     /// ([`World::block_packet_states`]) when one is pending, else the authoritative one.
     pub fn packet_block(&self, pos: (i32, i32, i32)) -> BlockStateId {

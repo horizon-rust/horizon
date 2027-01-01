@@ -35,7 +35,11 @@ impl Game<'_> {
         {
             return None;
         }
-        Some((world, loaded_block_entity(world, fields.position)?))
+        // A previously issued handle belongs to the resident copy until
+        // eviction. Looking up a new handle by position still uses the window.
+        let [x, _, z] = fields.position;
+        world.chunks.get_chunk(x >> 4, z >> 4)?;
+        Some((world, stored_block_entity(world, fields.position)?))
     }
 
     /// Find a block entity in a loaded chunk of an open level. On the client this
@@ -232,7 +236,8 @@ impl Game<'_> {
     pub(super) fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
         let (world, block_entity) = self.native_block_entity_target(entity)?;
         let [x, y, z] = entity.fields().position;
-        let block = &self.pack.assets.registry.state(world.block(x, y, z))?.name;
+        let state = world.resident_block(x, y, z)?;
+        let block = &self.pack.assets.registry.state(state)?.name;
         mod_api::__private::block_entity_type_key(save::block_entity_id(block_entity, block))
     }
 
@@ -253,7 +258,8 @@ impl Game<'_> {
     pub(super) fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
         let (world, block_entity) = self.native_block_entity_target(entity)?;
         let [x, y, z] = entity.fields().position;
-        let block = &self.pack.assets.registry.state(world.block(x, y, z))?.name;
+        let state = world.resident_block(x, y, z)?;
+        let block = &self.pack.assets.registry.state(state)?.name;
         save_without_metadata(world, (x, y, z), block_entity, block)
     }
 
@@ -823,6 +829,10 @@ fn loaded_block_entity(world: &World, [x, y, z]: [i32; 3]) -> Option<&BlockEntit
     if !world.loaded(x, z) {
         return None;
     }
+    stored_block_entity(world, [x, y, z])
+}
+
+fn stored_block_entity(world: &World, [x, y, z]: [i32; 3]) -> Option<&BlockEntity> {
     world
         .block_entities
         .get(&(x, y, z))
