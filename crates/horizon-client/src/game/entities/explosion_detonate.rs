@@ -399,7 +399,7 @@ mod tests {
                 self.0.lock().unwrap().push(source.map(|e| e.id()));
                 if let Some(tnt) = source.filter(|e| e.id() == 900) {
                     let creeper = EntityRef::new(tnt.epoch(), 901);
-                    if host.entity_detonate(creeper) {
+                    if creeper.detonate(host) {
                         self.0
                             .lock()
                             .unwrap()
