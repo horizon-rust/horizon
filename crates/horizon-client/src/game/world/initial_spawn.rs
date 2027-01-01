@@ -633,9 +633,11 @@ impl Game<'_> {
     /// not waited for.
     pub(super) fn spawn_area_to_load(&self, feet: [f64; 3]) -> Vec<(i32, i32)> {
         let area = spawn_area(feet);
+        // Their own chunk is sent to them only once it is lit.
+        let own = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
         let missing = |key: (i32, i32)| {
             !self.streaming.is_lit(key.0, key.1)
-                && !self.world.chunks.contains_key(&key)
+                && (key == own || !self.world.chunks.contains_key(&key))
                 && !self.regions.join_ready.contains(&key)
                 && !self.spawn_chunk_fails(key)
         };
