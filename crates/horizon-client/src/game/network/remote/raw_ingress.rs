@@ -240,7 +240,7 @@ impl Game<'_> {
             // the return of its credits together, before the next packet.
             if !forgotten.is_empty() {
                 horizon_client::spans::time("pr_forget", || {
-                    self.forget_remote_columns(&mut forgotten, true)
+                    self.forget_packet_columns(&mut forgotten)
                 });
                 forgotten_credits.clear();
             }
@@ -566,7 +566,7 @@ impl Game<'_> {
         }
         if self.remote.is_some() && !forgotten.is_empty() {
             horizon_client::spans::time("pr_forget", || {
-                self.forget_remote_columns(&mut forgotten, true)
+                self.forget_packet_columns(&mut forgotten)
             });
         }
         if let Some(r) = self.remote.as_mut() {

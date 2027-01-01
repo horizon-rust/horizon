@@ -182,7 +182,7 @@ impl Game<'_> {
             C::ChunksBiomes(p) => self.remote_chunks_biomes(&p),
             // `poll_remote` forgets a run of them at once.
             C::ForgetLevelChunk(p) => {
-                self.forget_remote_columns(&mut [(p.pos[0], p.pos[1])].into_iter().collect(), true);
+                self.forget_packet_columns(&mut [(p.pos[0], p.pos[1])].into_iter().collect());
                 // handleForgetLevelChunk: ClientDebugSubscriber.dropChunk.
                 self.debug_subscriber.drop_chunk(p.pos);
             }

@@ -475,6 +475,37 @@ impl Game<'_> {
         }
         freed
     }
+    /// `ClientChunkCache.drop` only looks up positions in the current storage window.
+    /// The exact position identifies the occupant: loading another column into the
+    /// same slot already evicted the old one. A centre change alone did not.
+    pub(super) fn forget_packet_columns(
+        &mut self,
+        gone: &mut horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    ) {
+        let retained: horizon_client::fast_hash::FxHashSet<_> = gone
+            .extract_if(|&(x, z)| !self.remote_chunk_in_range(x, z))
+            .collect();
+        if !retained.is_empty() {
+            // ClientPacketListener.queueLightRemoval runs even when drop kept the
+            // column. Its blocks still support the player on return. A full resend
+            // inserts the light and queues fresh meshes for the unlit column.
+            self.streaming
+                .light_backlog_first(&mut self.world, retained.iter().copied());
+            self.clear_remote_column_rendering(&retained);
+        }
+        self.forget_remote_columns(gone, true);
+    }
+
+    fn clear_remote_column_rendering(
+        &mut self,
+        gone: &horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    ) {
+        self.streaming.forget_columns(&mut self.world, gone);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.remove_columns(gone.iter().copied());
+        }
+    }
+
     /// Forgets the `gone` columns (and empties the set): their chunks (freed on a thread
     /// of their own when there are many), their sections in the renderer and their block
     /// entities, each store once for all of them. When the level stays open,
@@ -507,14 +538,11 @@ impl Game<'_> {
             .light_backlog_first(&mut self.world, gone.iter().copied());
         let freed =
             horizon_client::streaming::Streaming::take_remote_columns(&mut self.world, gone);
-        self.streaming.forget_columns(&mut self.world, gone);
+        self.clear_remote_column_rendering(gone);
         if keep_terrain && let Some(lod) = &mut self.lod {
             for chunk in &freed {
                 lod.observe(chunk, self.res.facts());
             }
-        }
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.remove_columns(gone.iter().copied());
         }
         horizon_client::chunk::free_columns(freed, gone.len());
         let gone_chunks: Vec<(i32, i32)> = gone.iter().copied().collect();

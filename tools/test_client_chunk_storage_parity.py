@@ -41,6 +41,7 @@ def main():
                client / 'game/network/remote/apply_packet.rs',
                client / 'game/network/remote/level_state.rs',
                client / 'game/network/remote/mod.rs',
+               client / 'game/network/remote/raw_ingress.rs',
                client / 'game/network/remote/tests.rs',
                client / 'game/network/remote_chunks.rs']
     hashes = base.source_hashes(sources)

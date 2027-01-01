@@ -4566,6 +4566,9 @@ fn client_chunk_storage_parity_fixture() {
         assert!(!game.world.chunks.contains_key(&(-4, -2)));
         assert!(!game.world.chunks.contains_key(&(7, -2)));
         assert!(game.world.chunks.contains_key(&(20, 0)));
+        assert!(!game.streaming.is_lit(20, 0));
+        game.handle_packet(chunk_pkt(20, 0)).unwrap();
+        assert!(game.streaming.is_lit(20, 0));
     });
 
     if let Ok(dir) = std::env::var("HORIZON_CHUNK_STORAGE_FIXTURE") {
