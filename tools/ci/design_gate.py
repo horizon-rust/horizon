@@ -571,8 +571,10 @@ def pull_decision(pr, signals, comments, reviewers, issue_lookup, contract=lambd
     if command == "mod":
         return decide(command, "")
     # Big refactors linked their plan with the old word too, so on its own it never asks for a design.
-    if links or command == "hold" or set(signals) - REFACTOR_SIGNALS:
+    # A hold does, also once lifted: the approval that lifts it belongs to the linked design.
+    if links or restriction(comments, reviewers, {author}) == "hold" or set(signals) - REFACTOR_SIGNALS:
         links = {n for _, n in named}
+        command = latest(comments, reviewers, {author}) if links else command
     if not links and (architecture or signals) and set(signals) <= REFACTOR_SIGNALS and command != "hold":
         if len(architecture) != 1:
             return Decision("needs-architecture", "Check the PR kind. For an internal change, link one open task "
