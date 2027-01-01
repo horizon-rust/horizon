@@ -265,10 +265,14 @@ class Worldgen:
             vanilla_starts = chunks.read_starts(directory / f'scan-{dimension}.txt')
             path = directory / f'starts-{dimension}.txt'
             self.horizon(env, path, dimension, [','.join(map(str, rect))], scan=True)
-            want, got = set(vanilla_starts), set(chunks.read_starts(path))
-            for label, starts in (('missing from', want - got), ('only in', got - want)):
+            want = {s[:3]: s[3] for s in vanilla_starts}
+            got = {s[:3]: s[3] for s in chunks.read_starts(path)}
+            resized = {key for key in want.keys() & got.keys() if want[key] != got[key]}
+            for label, starts in (('missing from Horizon', want.keys() - got.keys()),
+                                  ('only in Horizon', got.keys() - want.keys()),
+                                  ('with other bounds in Horizon', resized)):
                 if starts:
-                    different.append(f'{dimension}: {len(starts)} structure starts {label} Horizon, such as '
+                    different.append(f'{dimension}: {len(starts)} structure starts {label}, such as '
                                      + ', '.join(f'{s[0]} at chunk {s[1]},{s[2]}' for s in sorted(starts)[:3]))
             rng = random.Random(SEED)
             own = [s for s in vanilla_starts if s[0].split(':')[0] in namespaces] or vanilla_starts
