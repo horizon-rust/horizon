@@ -494,20 +494,19 @@ impl Launcher {
         if m.java.is_some() {
             return;
         }
-        let todo: Vec<Project> = found
+        let todo: Vec<_> = found
             .into_iter()
             .filter(super::checked)
             .filter(|p| p.support().installable())
-            .filter(|p| !m.checks.contains_key(&(p.source, p.id.clone())))
+            .map(|p| (m.check_key(&p), p))
+            .filter(|(key, _)| !m.checks.contains_key(key))
             .collect();
         if todo.is_empty() {
             return;
         }
-        for p in &todo {
-            m.checks.insert((p.source, p.id.clone()), Checking::Running);
+        for (key, _) in &todo {
+            m.checks.insert(key.clone(), Checking::Running);
         }
-        // A version other than 26.3 asked for: check the newest file for 1.21 and later.
-        let everything = m.everything || m.browse.filters.other_version();
         let tx = m.tx.clone();
         let queue = std::sync::Mutex::new(todo.into_iter());
         std::thread::spawn(move || {
@@ -516,7 +515,12 @@ impl Launcher {
             std::thread::scope(|s| {
                 for _ in 0..CHECKING {
                     s.spawn(|| {
-                        while let Some(p) = queue.lock().unwrap_or_else(|e| e.into_inner()).next() {
+                        while let Some((checked, p)) =
+                            queue.lock().unwrap_or_else(|e| e.into_inner()).next()
+                        {
+                            // A version other than 26.3 asked for: check the newest file for
+                            // 1.21 and later.
+                            let everything = checked.3;
                             let source = browser::source(p.source).ok_or_else(|| {
                                 trf("{source} isn't set up.", &[("source", p.source.label())])
                             });
@@ -528,7 +532,7 @@ impl Launcher {
                                         )
                                     })
                                     .map_or_else(Checking::Failed, Checking::Pack);
-                                let _ = tx.send(Event::Checked((p.source, p.id), state));
+                                let _ = tx.send(Event::Checked(checked, state));
                                 continue;
                             }
                             let result = source.and_then(|source| {
@@ -547,7 +551,7 @@ impl Launcher {
                             let state = result.map_or_else(Checking::Failed, |(_, check)| {
                                 Checking::Done(Box::new(check))
                             });
-                            let _ = tx.send(Event::Checked((p.source, p.id), state));
+                            let _ = tx.send(Event::Checked(checked, state));
                         }
                     });
                 }

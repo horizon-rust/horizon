@@ -1238,7 +1238,7 @@ impl Launcher {
                 })),
             );
         }
-        if let Some(Checking::Done(c)) = self.mods.checks.get(&(p.source, p.id.clone())) {
+        if let Some(Checking::Done(c)) = self.mods.check_of(&p) {
             let lines = |title: &str, list: &[String]| {
                 div()
                     .flex()

@@ -673,3 +673,26 @@ fn a_listing_counts_the_overlays_that_apply_and_skips_older_folders() {
     );
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// What the mod browser offers installs: the game reads both of these.
+#[test]
+fn a_pack_with_signed_metadata_and_only_overlay_data_is_added() {
+    let root = scratch("overlay-only");
+    let world = root.join("world");
+    fs::create_dir_all(&world).unwrap();
+    // An overlay may be called `data` too.
+    for overlay in ["now", "data"] {
+        let file = root.join(format!("{overlay}.zip"));
+        let meta = format!(
+            "\u{feff}{{\"pack\":{{\"min_format\":129,\"max_format\":129,\"description\":\"T\"}},
+              \"overlays\":{{\"entries\":[{{\"directory\":\"{overlay}\",\"min_format\":129,
+              \"max_format\":129}}]}}}} // signed"
+        );
+        let function = format!("{overlay}/data/a/function/x.mcfunction");
+        zip_file(&file, &[("pack.mcmeta", &meta), (&function, "")]);
+        let coverage = Listing::read(&file).unwrap().coverage();
+        assert_eq!(coverage.read, [("function".to_string(), 1)], "{overlay}");
+        assert_eq!(add(&world, &file).unwrap().description, "T");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}

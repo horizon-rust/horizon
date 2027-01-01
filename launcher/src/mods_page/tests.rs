@@ -881,3 +881,24 @@ fn explicit_page_choice_does_not_auto_scan_past_empty_page(cx: &mut gpui::TestAp
         assert_eq!(mods.page, 0);
     });
 }
+
+#[gpui::test]
+fn a_check_answers_only_for_the_kind_and_file_it_read(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut mods = Mods::new(cx);
+        // One Modrinth project, listed both as a mod and as a data pack.
+        let jar = project(PackKind::Mod, SourceId::Modrinth);
+        let pack = project(PackKind::DataPack, SourceId::Modrinth);
+        mods.checks
+            .insert(mods.check_key(&jar), Checking::Failed("offline".into()));
+        assert!(!mods.checking(&jar));
+        assert!(mods.checking(&pack));
+        // A check still running when the filters pick another file answers for its own file.
+        let late = mods.check_key(&pack);
+        mods.browse.filters.game_version = Some("1.21.1".into());
+        mods.checks.insert(late, Checking::Pack(Support::Loads));
+        assert!(mods.checking(&pack));
+        mods.browse.filters.game_version = None;
+        assert_eq!(mods.support(&pack), Support::Loads);
+    });
+}

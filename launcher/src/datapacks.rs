@@ -108,7 +108,7 @@ pub fn list(world: &Path) -> Vec<DataPack> {
                 return None;
             }
             let meta: serde_json::Value =
-                serde_json::from_slice(&entry(&path, "pack.mcmeta")?).ok()?;
+                pack_format::first_json(&entry(&path, "pack.mcmeta")?).ok()?;
             Some(DataPack {
                 enabled: !off.contains(&format!("file/{file}")),
                 description: plain(&meta["pack"]["description"]),
@@ -121,7 +121,8 @@ pub fn list(world: &Path) -> Vec<DataPack> {
     packs
 }
 
-/// Whether a zip is a data pack: a `pack.mcmeta` and a `data/` folder.
+/// Whether a zip is a data pack: a `pack.mcmeta` and a `data/` folder, its own or in an overlay
+/// this game lays over it.
 fn check(file: &Path) -> Result<(), String> {
     let name = file
         .file_name()
@@ -137,7 +138,7 @@ fn check(file: &Path) -> Result<(), String> {
         .file_names()
         .collect::<Result<_, _>>()
         .map_err(|e| format!("{name} has an entry whose name can't be read: {e}"))?;
-    if !names.iter().any(|n| n.starts_with("data/")) {
+    if !names.iter().any(|n| n.starts_with("data/")) && Listing::read(file)?.data().is_empty() {
         return Err(format!(
             "{name} has no data folder: it is a resource pack, not a data pack."
         ));
@@ -420,8 +421,11 @@ impl Listing {
     /// the game drop the pack.
     fn overlays(&self) -> Result<Vec<String>, String> {
         let meta = self.meta.as_ref().ok_or("pack.mcmeta does not parse")?;
-        if meta["pack"]["description"].is_null() {
-            return Err("pack.mcmeta has no pack description".into());
+        // The outer shapes the game's text component codec takes. What an object holds isn't checked.
+        match &meta["pack"]["description"] {
+            serde_json::Value::String(_) | serde_json::Value::Object(_) => {}
+            serde_json::Value::Array(parts) if !parts.is_empty() => {}
+            _ => return Err("pack.mcmeta has no valid pack description".into()),
         }
         pack_format::overlays_for(meta, DATA_PACK_FORMAT)
     }
@@ -434,22 +438,29 @@ impl Listing {
         Ok(pack_format::declared_range_from(meta, DATA_PACK_FORMAT))
     }
 
+    /// The files under `data/`, the pack's own and those of the overlays that apply. An overlay's
+    /// file replaces the pack's own of the same name: one file.
+    fn data(&self) -> BTreeSet<&str> {
+        let overlays = self.overlays().unwrap_or_default();
+        self.files
+            .iter()
+            .flat_map(|name| {
+                // An overlay may itself be called `data`, so a name can be read both ways.
+                let laid = overlays
+                    .iter()
+                    .filter_map(|o| name.strip_prefix(o.as_str())?.strip_prefix('/'));
+                std::iter::once(name.as_str()).chain(laid)
+            })
+            .filter(|name| name.starts_with("data/"))
+            .collect()
+    }
+
     /// The pack's files by kind, its overlays' included, split into what the game reads and what
     /// it doesn't yet. Files that vanilla passes over too don't count: those in no registry
     /// folder, and an older game's folder beside the one this game reads.
     pub fn coverage(&self) -> Coverage {
-        let overlays = self.overlays().unwrap_or_default();
-        // An overlay's file replaces the pack's own of the same name: one file.
-        let files: BTreeSet<&str> = self
-            .files
-            .iter()
-            .filter_map(|name| match name.split_once('/')? {
-                ("data", _) => Some(name.as_str()),
-                (top, rest) => overlays.iter().any(|o| o == top).then_some(rest),
-            })
-            .collect();
         let mut folders = BTreeMap::<&str, usize>::new();
-        for folder in files.into_iter().filter_map(datapack_files::folder) {
+        for folder in self.data().into_iter().filter_map(datapack_files::folder) {
             *folders.entry(folder).or_default() += 1;
         }
         let (mut read, mut unread) = (BTreeMap::new(), BTreeMap::new());

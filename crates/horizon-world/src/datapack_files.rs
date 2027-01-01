@@ -61,7 +61,7 @@ const OTHER_KINDS: [&str; 3] = ["function", "slot_source", "structure"];
 /// The registries whose tags the game uses, beside the chunk generator's
 /// ([`overrides::reads_folder`]). The loaders take in every tag file, so this names the
 /// registries something looks tags up in.
-const TAG_KINDS: [&str; 26] = [
+const TAG_KINDS: [&str; 27] = [
     "attribute",
     "banner_pattern",
     "block",
@@ -78,6 +78,7 @@ const TAG_KINDS: [&str; 26] = [
     "item_modifier",
     "jukebox_song",
     "loot_table",
+    "mob_effect",
     "painting_variant",
     "point_of_interest_type",
     "potion",
@@ -150,6 +151,10 @@ mod tests {
             (
                 "data/a/tags/worldgen/noise/x.json",
                 Some(("tags/worldgen/noise", false)),
+            ),
+            (
+                "data/a/tags/mob_effect/x.json",
+                Some(("tags/mob_effect", true)),
             ),
             ("data/a/tags/blocks/x.json", Some(("tags/blocks", false))),
             ("data/a/functions/x.mcfunction", Some(("functions", false))),

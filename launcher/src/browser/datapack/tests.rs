@@ -40,6 +40,9 @@ fn a_pack_loads_when_the_game_reads_all_of_it() {
     assert!(old.installable());
     assert!(!support(NOW, &["data/a/tags/worldgen/noise/n.json"]).installable());
     assert!(!support("not json", &["data/a/recipe/r.json"]).installable());
+    // The game drops a pack whose description is no text component.
+    let bad = NOW.replace(r#""T""#, "[]");
+    assert!(!support(&bad, &["data/a/recipe/r.json"]).installable());
 }
 
 /// A source with one data pack, whose zip can be taken away.
