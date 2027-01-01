@@ -21,7 +21,8 @@
 //! What remains: popovers and context menus built by pages still need roles and
 //! names, larger inline buttons and checkboxes need them too, the tree should be
 //! checked with a real screen reader on each platform, and headings and the
-//! remaining lists still need their structure. See
+//! remaining lists and popovers still need their structure. Sliders, steppers,
+//! dropdown triggers and disclosure toggles are covered where they exist. See
 //! `docs/launcher-accessibility.md`.
 
 use gpui::{prelude::*, Div, Role, SharedString, Stateful};
@@ -252,6 +253,24 @@ mod tests {
                 )
                 .a11y_name(tr("Filters")),
             )
+            .child(control(
+                "sample-inline-icon",
+                gpui::div().id("sample-inline-icon"),
+                Role::Button,
+                tr("Close"),
+            ))
+            .child(control(
+                "sample-chip",
+                gpui::div().id("sample-chip"),
+                Role::Button,
+                tr("Add instance"),
+            ))
+            .child(radio(
+                "sample-swatch",
+                gpui::div().id("sample-swatch"),
+                tr("Automatic"),
+                true,
+            ))
             .child(list(
                 "sample-list",
                 gpui::div().id("sample-list"),
@@ -264,7 +283,7 @@ mod tests {
             ));
         let controls = recorded();
         assert!(
-            controls.len() >= 13,
+            controls.len() >= 16,
             "each sample control records one: {controls:?}"
         );
         for (id, role) in [("sample-list", Role::List), ("sample-dialog", Role::Dialog)] {

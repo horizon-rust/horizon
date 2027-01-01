@@ -333,7 +333,14 @@ impl Game<'_> {
             let mut t =
                 crate::game::trident::ThrownTrident::from_nbt(n, &tag, &self.pack.assets.registry);
             let fresh = horizon_client::save::insecure_uuid(&mut t.random);
-            t.read_loyalty(&world_stations!(self).enchantments, &mut self.world.random);
+            let p = t.position;
+            let place = self.hit_place(Some([p.x, p.y, p.z]));
+            t.loyalty = horizon_gameplay::trident::loyalty_from_item_at(
+                &world_stations!(self).enchantments,
+                &t.stack,
+                &place,
+                &mut self.world.random,
+            );
             t.id = self.take_entity_id();
             // One that came through a portal keeps its cooldown.
             let id = t.id;
@@ -873,6 +880,24 @@ impl Game<'_> {
         let prepared = self.prepare_vehicle_transfer(tag, tree)?;
         let mut by_source = HashMap::new();
         let root = self.restore_vehicle_transfer(prepared, &mut by_source)?;
+        // `PrimedTnt.teleport`.
+        for tnt in self.tnts.iter_mut() {
+            if by_source.values().any(|&id| id == tnt.id) {
+                tnt.used_portal = true;
+            }
+        }
+        let items: Vec<(u32, f64)> = (self.dropped.iter())
+            .filter(|item| by_source.values().any(|&id| id == item.id))
+            .map(|item| (item.id, item.position.y))
+            .collect();
+        for (item, y) in items {
+            self.merge_teleported_item(item);
+            // A stack that went into a larger one is nobody's vehicle any more.
+            if !self.dropped.iter().any(|left| left.id == item) {
+                by_source.retain(|_, id| *id != item);
+                self.dismount_removed_passengers(item, Some(y));
+            }
+        }
         Some(RestoredVehicleTree { root, by_source })
     }
 

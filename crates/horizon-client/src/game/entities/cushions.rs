@@ -380,32 +380,39 @@ impl Game<'_> {
             return false;
         }
         let id = self.cushions[i].id;
-        let occupied = self.riding == Some(id)
-            || self
-                .lan
-                .as_ref()
-                .is_some_and(|h| h.hub.guests.iter().any(|g| g.vehicle == Some(id)));
         // `Cushion.interact`: an occupied cushion (`isVehicle`) passes.
-        if occupied {
+        if self.seat_counts(id).0 != 0 {
             return false;
         }
-        // `Entity.startRiding`: a passenger first gets off what it rides
-        // (`stopRiding`), so a seated player moves to this cushion.
+        let used = self.held().cloned();
+        self.sit_on_cushion(id);
+        // `SUCCESS_SERVER`, or `CONSUME` when the player did not sit down.
+        self.entity_took_click(super::commands::Target::Cushion(id), used.as_ref());
+        true
+    }
+
+    /// `Entity.startRiding` on a free cushion, with its sound.
+    fn sit_on_cushion(&mut self, id: u32) {
+        // A passenger first gets off what it rides (`stopRiding`), so a seated player moves to
+        // this cushion.
         if !self.native_may_board(id) {
-            return true;
+            return;
         }
         self.stop_riding();
         // startRiding stops when stopRiding left the passenger seated (a mod
         // canceled the dismount).
         if self.riding.is_some() {
-            return true;
+            return;
         }
         // The hooks above had `&mut self`: find the cushion again by id.
         let Some(i) = self.cushions.iter().position(|c| c.id == id) else {
-            return true;
+            return;
         };
-        self.start_riding(id);
         let p = self.cushions[i].position;
+        self.riding = Some(id);
+        self.seat_acting_player(id);
+        // Inside `startRiding`, so a reward has run before the click counts. Nobody else is aboard.
+        self.trigger_player("minecraft:started_riding");
         self.audio.play(
             "minecraft:entity.cushion.sit",
             Some([p.x, p.y, p.z]),
@@ -413,7 +420,6 @@ impl Game<'_> {
             1.0,
         );
         self.swing_arm();
-        true
     }
 
     /// `BlockAttachedEntity.skipAttackInteraction`, then `Cushion.hurtServer`
@@ -483,6 +489,7 @@ impl Game<'_> {
         if self.riding == Some(c.id) {
             self.dismount_removed_vehicle(p.y);
         }
+        self.dismount_removed_passengers(c.id, Some(p.y));
         if killed {
             // BlockAttachedEntity.kill, before dropItem.
             self.entity_killed_event_by([p.x, p.y, p.z], source);
@@ -545,7 +552,7 @@ impl Game<'_> {
         // Guest actions temporarily take self.lan; flush once the hub is back.
         // Queue before resolving a sprite: a dedicated server has no renderer.
         if self.audio.capture.is_some() {
-            self.lan_cushion_breaks.push((state, particle_at));
+            self.hub_outbox.cushion_breaks.push((state, particle_at));
         }
         let at = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let Some((sprite, tint)) = self.particle_sprite(state, at) else {
@@ -718,17 +725,18 @@ impl Game<'_> {
         at
     }
 
+    /// Whether the block at `at` is in `#minecraft:portals`.
+    pub(in crate::game) fn in_portal_block(&self, at: Vec3) -> bool {
+        let pos = at.components().map(|v| v.floor() as i32);
+        self.named_block_in_tag("minecraft:portals", &self.block_name(pos))
+    }
+
     /// `LivingEntity.dismountVehicle` from a live vehicle at `vehicle` whose
     /// block (`blockPosition`) is in `#minecraft:portals`: the rider leaves by
     /// the same free-position branch as from a removed vehicle, not beside it.
     /// True when it did.
     pub(super) fn dismount_in_portal(&mut self, vehicle: Vec3) -> bool {
-        let pos = [
-            vehicle.x.floor() as i32,
-            vehicle.y.floor() as i32,
-            vehicle.z.floor() as i32,
-        ];
-        if !self.named_block_in_tag("minecraft:portals", &self.block_name(pos)) {
+        if !self.in_portal_block(vehicle) {
             return false;
         }
         self.dismount_removed_vehicle(vehicle.y);

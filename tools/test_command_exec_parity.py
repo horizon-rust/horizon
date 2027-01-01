@@ -33,7 +33,12 @@ try:
     from . import fast_bins, lab, test_rust_parity as base
     from .integration_env import run_game
     from . import command_exec_corpus as corpus_module
-    from .command_exec_groups import mob_damage_protection, stand_soul_speed_slots, template_sources
+    from .command_exec_groups import (
+        dragon_damage_tags,
+        mob_damage_protection,
+        stand_soul_speed_slots,
+        template_sources,
+    )
     from . import seed_agent
     from .command_exec_groups import equipment_drop_attacker
 except ImportError:
@@ -44,7 +49,12 @@ except ImportError:
     import test_rust_parity as base
     from command_exec_groups import equipment_drop_attacker
     import command_exec_corpus as corpus_module
-    from command_exec_groups import mob_damage_protection, stand_soul_speed_slots, template_sources
+    from command_exec_groups import (
+        dragon_damage_tags,
+        mob_damage_protection,
+        stand_soul_speed_slots,
+        template_sources,
+    )
 
 SEED = 1
 
@@ -585,6 +595,9 @@ def main():
         loot_tables.update(loot_command_context.LOOT_TABLES)
 
     def install_world_fixtures(world, saved_folder):
+        if any(name == dragon_damage_tags.GROUP for name, _ in groups):
+            functions['dragon_test:ready'] = 'return 1\n'
+            dragon_damage_tags.install(world)
         if any(name == mob_damage_protection.GROUP for name, _ in groups):
             functions['mob_protection:ready'] = 'return 1\n'
             mob_damage_protection.install(world)
@@ -800,7 +813,7 @@ def main():
 ALWAYS_RECORDED_OPS = frozenset({
     'falling', 'destroy_progress', 'weather_state', 'chunk_ready',
     'server_distances', 'map_state', 'frame_map_state', 'light',
-    'player_state', 'player_loop', 'mob_anger', 'mob_repellent', 'projectile_saved_type',
+    'player_state', 'player_loop', 'mob_anger', 'mob_repellent', 'mob_hoglin_follow', 'projectile_saved_type',
     'raid_state', 'menu_state', 'craft_menu_state', 'map_files', 'block_states',
     'merchant_state', 'merchant_saved_stats', 'second_sounds', 'mob_target', 'warden_disturbance',
 })
