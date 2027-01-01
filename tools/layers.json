@@ -17,7 +17,8 @@
     "Cargo.toml",
     "launcher/Cargo.toml",
     "crates/horizon-mod-registry/Cargo.toml",
-    "crates/horizon-telemetry-server/Cargo.toml"
+    "crates/horizon-telemetry-server/Cargo.toml",
+    "android/rust/horizon-android-launcher/Cargo.toml"
   ],
   "crates": {
     "horizon-assets": "engine",
@@ -121,6 +122,7 @@
     "horizon-ios": "platform",
     "horizon-android": "platform",
     "horizon-android-setup": "horizon",
+    "horizon-android-launcher": "horizon",
     "horizon-gpui-android": "horizon",
     "horizon-mod-host": "platform",
     "horizon-telemetry": "horizon",
