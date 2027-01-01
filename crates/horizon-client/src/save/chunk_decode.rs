@@ -549,6 +549,19 @@ pub fn decode_proto(
     tables: Option<&SaveTables>,
     layout: ColumnLayout,
 ) -> Option<SavedProto> {
+    decode_proto_with_biomes(root, registry, biomes, tables, layout, layout)
+}
+
+// Block columns may have padding down to the Overworld floor. The generator and
+// encode_proto both count noise-biome sections from the dimension's own minimum Y.
+pub(super) fn decode_proto_with_biomes(
+    root: &NamedTag,
+    registry: &BlockRegistry,
+    biomes: &Biomes,
+    tables: Option<&SaveTables>,
+    layout: ColumnLayout,
+    noise_layout: ColumnLayout,
+) -> Option<SavedProto> {
     let status = ChunkStatus::parse(&chunk_status(&root.tag)?).ok()?;
     let retrogen = root
         .tag
@@ -586,7 +599,7 @@ pub fn decode_proto(
         && retrogen
             .as_ref()
             .is_some_and(|data| data.reruns(ChunkStatus::Terrain));
-    let noise_biomes = noise_biomes(&root.tag, biomes, layout);
+    let noise_biomes = noise_biomes(&root.tag, biomes, noise_layout);
     let base = number(root.tag.get("yPos")).map_or(column.min_y(), |y| y as i32 * 16);
     if let Some(Tag::List(sections)) = root.tag.get("PostProcessing") {
         for (si, marks) in sections.iter().enumerate() {

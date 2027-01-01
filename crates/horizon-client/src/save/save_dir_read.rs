@@ -666,7 +666,7 @@ impl SaveDir {
     ) -> Option<SavedNoiseBiomes> {
         let root = self.read_record("region", x, z)?;
         let status = ChunkStatus::parse(&record_status(&root.tag)?).ok()?;
-        let layout = self.shape.column();
+        let layout = ColumnLayout::new(self.shape.min_y, self.shape.height).ok()?;
         Some(SavedNoiseBiomes {
             layout,
             sections: noise_biomes(&root.tag, biomes, layout)?,
@@ -701,8 +701,16 @@ impl SaveDir {
             return Ok(None);
         };
         let tables = self.tables.get().map(|t| &**t);
-        let Some(mut proto) = decode_proto(&root, registry, biomes, tables, self.shape.column())
-        else {
+        let noise_layout =
+            ColumnLayout::new(self.shape.min_y, self.shape.height).expect("validated level shape");
+        let Some(mut proto) = chunk_decode::decode_proto_with_biomes(
+            &root,
+            registry,
+            biomes,
+            tables,
+            self.shape.column(),
+            noise_layout,
+        ) else {
             if self.backend.is_none() && self.decode_full_chunk(&root, registry, biomes).is_some() {
                 return Err(Unread { whole: true });
             }
