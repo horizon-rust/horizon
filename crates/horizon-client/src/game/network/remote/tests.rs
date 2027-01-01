@@ -4581,6 +4581,16 @@ fn client_chunk_storage_parity_fixture() {
         packet.light.block = vec![vec![0xff; 2048]];
         game.handle_packet(lit).unwrap();
         assert_eq!(game.world.light(320, 64, 0) & 15, 15);
+        // The separate vault, shelf and spawner renderers do not use
+        // the terrain mesh. They still need a live column to draw in.
+        let draws = |game: &Game| {
+            let mut drawn = false;
+            game.draw_block_entity_at(pos, glam::DVec3::ZERO, 0.0, &mut Vec::new(), |_| {
+                drawn = true;
+            });
+            drawn
+        };
+        assert!(draws(game));
         game.server_block(pos, 1);
         game.pending_uploads.push_batch_for_chunks(
             vec![((20, 4, 0), Default::default())],
@@ -4606,6 +4616,8 @@ fn client_chunk_storage_parity_fixture() {
             (game.world.block(320, 64, 0).0, game.pending_uploads.len()),
             (1, 0)
         );
+
+        assert!(!draws(game));
 
         // ClientChunkCache.getChunk exposes that floor only inside the window.
         use horizon_client::collisions::{SceneCollisions, no_collision_empty};
