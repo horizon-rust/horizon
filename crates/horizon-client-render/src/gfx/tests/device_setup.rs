@@ -290,7 +290,7 @@ fn translucent_batching_requires_native_lists_on_opengl() {
     assert!(batchable(&gl, true, true));
 }
 
-/// The two solid passes and the tiled culling gate are for Apple's GPUs only:
+/// The tiled culling gate is for Apple's GPUs only:
 /// Metal is merely the API on an Intel or AMD Mac, which has no tiled-memory
 /// discard penalty. The name is the discriminator Metal leaves us.
 #[test]
@@ -310,6 +310,48 @@ fn tiled_solid_passes_are_for_apple_gpus_on_metal_only() {
     let mut vulkan = metal("Apple M4 Pro");
     vulkan.backend = wgpu::Backend::Vulkan;
     assert!(!tiled(&vulkan));
+}
+
+/// Solid terrain draws in two passes on Apple's GPUs and on Intel's integrated ones under
+/// Vulkan, where it was measured to pay.
+#[test]
+fn solid_terrain_splits_on_apple_and_intel_integrated_gpus() {
+    let gpu = |kind, backend, vendor, name: &str| {
+        let mut info = adapter(kind);
+        (info.backend, info.vendor, info.name) = (backend, vendor, name.into());
+        info
+    };
+    use wgpu::{Backend, DeviceType};
+    let splits = |info| super::splits_solid(&info);
+    let (shared, discrete) = (DeviceType::IntegratedGpu, DeviceType::DiscreteGpu);
+    let (vulkan, uhd) = (Backend::Vulkan, "Intel(R) UHD Graphics 620");
+    assert!(splits(gpu(shared, Backend::Metal, 0, "Apple M1")));
+    assert!(splits(gpu(shared, vulkan, 0x8086, uhd)));
+    assert!(!splits(gpu(shared, Backend::Dx12, 0x8086, uhd)));
+    assert!(!splits(gpu(shared, Backend::Gl, 0x8086, uhd)));
+    assert!(!splits(gpu(shared, Backend::Metal, 0, uhd)));
+    assert!(!splits(gpu(discrete, vulkan, 0x8086, "Intel Arc A770")));
+    assert!(!splits(gpu(shared, vulkan, 0x1002, "AMD Radeon 780M")));
+    assert!(!splits(gpu(discrete, vulkan, 0x10de, "GeForce RTX 4060")));
+}
+
+/// The hand's depth clears in a pass of its own on x86 desktops, except on Intel's integrated
+/// GPUs under Vulkan, where the extra pass was measured to cost more than the draw.
+#[test]
+fn hand_depth_clears_in_a_pass_except_on_intel_integrated_vulkan() {
+    use wgpu::{Backend, DeviceType};
+    let clears = |kind, backend, vendor| {
+        let mut info = adapter(kind);
+        (info.backend, info.vendor) = (backend, vendor);
+        super::hand_depth_clears_in_a_pass(&info)
+    };
+    let (shared, discrete) = (DeviceType::IntegratedGpu, DeviceType::DiscreteGpu);
+    assert!(!clears(shared, Backend::Vulkan, 0x8086));
+    let desktop = super::HAND_DEPTH_CLEARS_IN_A_PASS;
+    assert_eq!(clears(shared, Backend::Dx12, 0x8086), desktop);
+    assert_eq!(clears(discrete, Backend::Vulkan, 0x8086), desktop);
+    assert_eq!(clears(shared, Backend::Vulkan, 0x1002), desktop);
+    assert_eq!(clears(discrete, Backend::Vulkan, 0x10de), desktop);
 }
 
 /// GPU culling is offered where the device draws counts the GPU wrote and runs compute

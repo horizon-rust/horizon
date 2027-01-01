@@ -1,7 +1,11 @@
 //! The chunks an older version saved, as `Blender.of` reads them: which saved
 //! chunks are old (`IOWorker.isOldChunkAround`), their `blending_data`, border
 //! columns (`BlendingData.calculateData`) and the biomes they keep.
-use crate::{biome::Biomes, chunk::Chunk, save::SaveDir};
+use crate::{
+    biome::Biomes,
+    chunk::Chunk,
+    save::{SaveDir, SavedNoiseBiomes},
+};
 use horizon_core::position::ChunkPos;
 use std::{
     collections::HashMap,
@@ -21,6 +25,10 @@ use {
     },
 };
 
+/// The generator's noise biomes of an old chunk still to be upgraded, by section
+/// (`OldWorld::upgrading_biomes`).
+type Upgrading = Vec<[Option<BiomeId>; 64]>;
+
 /// A level's saved chunks that an older version generated.
 pub struct SavedOldWorld {
     save: Arc<SaveDir>,
@@ -32,6 +40,9 @@ pub struct SavedOldWorld {
     /// Each old chunk's blending data, its border columns calculated.
     blending: Mutex<HashMap<(i32, i32), Option<Arc<BlendingData>>>>,
     kept_biomes: Mutex<HashMap<(i32, i32), Arc<BiomeChunk<BiomeId>>>>,
+    /// What `old_biomes` read of a chunk that has yet to choose its biomes, for the
+    /// `upgrading_biomes` that follows it.
+    upgrading: Mutex<HashMap<(i32, i32), Option<Upgrading>>>,
 }
 impl SavedOldWorld {
     pub fn new(
@@ -48,6 +59,7 @@ impl SavedOldWorld {
             regions: Default::default(),
             blending: Default::default(),
             kept_biomes: Default::default(),
+            upgrading: Default::default(),
         }
     }
     /// One scan per region: the workers that ask while it runs wait for it
@@ -82,7 +94,7 @@ impl SavedOldWorld {
         self.save
             .tables
             .get_or_init(|| Arc::new(crate::save::SaveTables::new(&self.assets)));
-        let registry = self.assets.registry;
+        let registry = &self.assets.registry;
         self.save.load(x, z, registry, &self.biomes).or_else(|| {
             let load = || self.save.load_proto(x, z, registry, &self.biomes);
             proto.then(load).flatten().map(|proto| proto.column)
@@ -103,11 +115,17 @@ impl SavedOldWorld {
             .flatten()
     }
     /// The noise biomes a chunk's record carries, and the status it is at.
-    fn saved_noise(&self, x: i32, z: i32) -> Option<(Arc<BiomeChunk<BiomeId>>, ChunkStatus)> {
-        let saved = self
-            .save
-            .saved_noise_biomes(x, z, self.assets.registry, &self.biomes)?;
-        let (min, height) = (saved.layout.min_y(), saved.layout.height());
+    fn saved_noise(&self, x: i32, z: i32) -> Option<SavedNoiseBiomes> {
+        self.save
+            .saved_noise_biomes(x, z, &self.assets.registry, &self.biomes)
+    }
+    fn noise_chunk(
+        &self,
+        x: i32,
+        z: i32,
+        saved: &SavedNoiseBiomes,
+    ) -> Option<Arc<BiomeChunk<BiomeId>>> {
+        let (min, height) = (saved.shape.min_y, saved.shape.height);
         let mut noise = BiomeChunk::new(ChunkPos::new(x, z), min, height, BiomeId(0)).ok()?;
         noise
             .fill(min, min + height - 1, |[qx, qy, qz]| {
@@ -117,7 +135,20 @@ impl SavedOldWorld {
                 Ok::<_, ()>(self.client_to_generator_biome(id))
             })
             .ok()?;
-        Some((Arc::new(noise), saved.status))
+        Some(Arc::new(noise))
+    }
+    /// `OldWorld::upgrading_biomes`, of a record already read.
+    fn upgrading_sections(&self, x: i32, z: i32, saved: &SavedNoiseBiomes) -> Option<Upgrading> {
+        (self.is_old(x, z) && saved.upgrading && saved.status < ChunkStatus::NoiseBiomes).then(
+            || {
+                let known = |id: u32| self.data.biome_id(&self.biomes.get(id as u16).name);
+                saved
+                    .sections
+                    .iter()
+                    .map(|section| std::array::from_fn(|i| known(section.get(i))))
+                    .collect()
+            },
+        )
     }
     /// The packed `blending_data` of a saved chunk.
     fn packed(&self, x: i32, z: i32) -> Option<BlendingData> {
@@ -231,7 +262,9 @@ impl OldWorld for SavedOldWorld {
             let view = View {
                 // `getBiomeColumn` takes a proto chunk's noise biomes
                 // whatever its status.
-                noise: self.saved_noise(x, z).map(|(noise, _)| noise),
+                noise: self
+                    .saved_noise(x, z)
+                    .and_then(|saved| self.noise_chunk(x, z, &saved)),
                 chunk: &chunk,
                 data: &self.data,
                 old: self,
@@ -251,13 +284,25 @@ impl OldWorld for SavedOldWorld {
         if let Some(found) = self.kept_biomes.lock().unwrap().get(&(x, z)) {
             return Some(found.clone());
         }
+        let saved = self.saved_noise(x, z);
+        if let Some(saved) = &saved
+            && saved.status < ChunkStatus::NoiseBiomes
+        {
+            // It runs the biome step again (`upgrading_biomes`), and is no full chunk to load.
+            let sections = self.upgrading_sections(x, z, saved);
+            let mut cache = self.upgrading.lock().unwrap();
+            if cache.len() > 256 {
+                cache.clear();
+            }
+            cache.insert((x, z), sections);
+            return None;
+        }
         // Once its noise biomes are made they are never sampled again.
-        let kept = self.saved_noise(x, z);
-        let kept = kept.filter(|(_, status)| *status >= ChunkStatus::NoiseBiomes);
-        let made = kept.map(|(noise, _)| noise).or_else(|| {
-            // A chunk still to be upgraded runs the biome step again (`upgrading_biomes`).
+        let kept = saved.and_then(|saved| self.noise_chunk(x, z, &saved));
+        let made = kept.or_else(|| {
             let chunk = self.old_chunk(x, z, false)?;
-            let (min, height) = (chunk.min_y(), chunk.sections.len() as i32 * 16);
+            // As `noise_chunk`'s: the generator reads both kinds side by side.
+            let (min, height) = (self.save.shape.min_y, self.save.shape.height);
             let mut biomes = BiomeChunk::new(ChunkPos::new(x, z), min, height, BiomeId(0)).ok()?;
             biomes
                 .fill(min, min + height - 1, |[qx, qy, qz]| {
@@ -274,21 +319,13 @@ impl OldWorld for SavedOldWorld {
         cache.insert((x, z), made.clone());
         Some(made)
     }
-    fn upgrading_biomes(&self, x: i32, z: i32) -> Option<Vec<[Option<BiomeId>; 64]>> {
+    fn upgrading_biomes(&self, x: i32, z: i32) -> Option<Upgrading> {
         if !self.is_old(x, z) {
             return None;
         }
-        let saved = self
-            .save
-            .saved_noise_biomes(x, z, self.assets.registry, &self.biomes)?;
-        (saved.upgrading && saved.status < ChunkStatus::NoiseBiomes).then(|| {
-            let known = |id: u32| self.data.biome_id(&self.biomes.get(id as u16).name);
-            saved
-                .sections
-                .iter()
-                .map(|section| std::array::from_fn(|i| known(section.get(i))))
-                .collect()
-        })
+        // Taken, not kept: the chunk has other biomes once its upgrade is saved.
+        let read = self.upgrading.lock().unwrap().remove(&(x, z));
+        read.unwrap_or_else(|| self.upgrading_sections(x, z, &self.saved_noise(x, z)?))
     }
 }
 
@@ -391,20 +428,20 @@ mod tests {
         let assets = Arc::new(crate::assets::Assets::load(&root).unwrap());
         let resources = horizon_assets::resource_source::ResourceRoot::directory(root.clone());
         let biomes = Arc::new(Biomes::load(&resources).unwrap());
-        let data = GeneratorData::load(&root.join("worldgen"), assets.registry).unwrap();
+        let data = GeneratorData::load(&root.join("worldgen"), &assets.registry).unwrap();
         let folder = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(folder.path().join("region")).unwrap();
         let mut region =
             RegionFile::open_writable(folder.path().join("region/r.0.0.mca"), true).unwrap();
         let string = |s: &str| Tag::String(s.into());
-        let desert = || {
+        let desert_section = || {
             Tag::compound([(
                 "noise_biomes",
                 Tag::compound([("palette", Tag::List(vec![string("minecraft:desert")]))]),
             )])
         };
         for (x, old) in [(0, true), (1, false), (20, false)] {
-            let mut section = desert();
+            let mut section = desert_section();
             let Tag::Compound(fields) = &mut section else {
                 unreachable!()
             };
@@ -454,5 +491,56 @@ mod tests {
             view.column_biome(15, 0, 0),
             old.data.biome_id("minecraft:savanna").unwrap()
         );
+
+        // A finished old chunk and a half-generated one, in a data pack's build range.
+        let shape = crate::chunk::LevelShape::new(-32, 288, 288, true, false).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("region")).unwrap();
+        let mut region =
+            RegionFile::open_writable(folder.path().join("region/r.0.0.mca"), true).unwrap();
+        let mut chunk = Chunk::with_layout(0, 0, shape.column());
+        for y in 0..16 {
+            for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+                chunk.set_biome_block(x, y, z, savanna);
+            }
+        }
+        let mut full = crate::save::encode_with(&chunk, &assets.registry, &biomes, None, shape);
+        let mut half = desert_section();
+        let Tag::Compound(fields) = &mut half else {
+            unreachable!()
+        };
+        fields.insert("Y".into(), Tag::Byte(0));
+        let half = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
+                ("xPos", Tag::Int(1)),
+                ("zPos", Tag::Int(0)),
+                ("yPos", Tag::Int(-2)),
+                ("status", string("minecraft:noise_biomes")),
+                ("sections", Tag::List(vec![half])),
+            ]),
+        };
+        let Tag::Compound(fields) = &mut full.tag else {
+            unreachable!()
+        };
+        fields.insert("blending_data".into(), Tag::Compound(Default::default()));
+        for (x, record) in [(0, &full), (1, &half)] {
+            let record =
+                ChunkRecord::from_nbt(record, Compression::Zlib, 0, Limits::saved()).unwrap();
+            region.write(ChunkPos::new(x, 0), &record).unwrap();
+        }
+        drop(region);
+        let save = Arc::new(SaveDir::new(folder.path().into(), shape));
+        let data = GeneratorData::load(&root.join("worldgen"), &assets.registry).unwrap();
+        let old = SavedOldWorld::new(save, assets, biomes, data);
+        for (x, biome) in [(0, "minecraft:savanna"), (1, "minecraft:desert")] {
+            let kept = old.old_biomes(x, 0).expect("kept");
+            let sections = (0..).map_while(|i| kept.section(i)).count();
+            assert_eq!((kept.quart_range().0, sections), (-8, 18), "chunk {x}");
+            let biome = old.data.biome_id(biome).unwrap();
+            assert_eq!(*kept.noise_biome([x * 4, 0, 0]), biome);
+            assert_ne!(*kept.noise_biome([x * 4, 4, 0]), biome, "the section above");
+        }
     }
 }

@@ -98,16 +98,17 @@ impl Game<'_> {
             if !self.block_opens_menu_at(pos) {
                 return;
             }
-            if &*name == "minecraft:crafting_table" {
+            let menu = &*self.menu_block_at(pos).to_owned();
+            if menu == "minecraft:crafting_table" {
                 self.use_table_grid(pos);
-            } else if &*name == "minecraft:lectern" {
+            } else if super::books::is_lectern(&name) {
                 // The book screen sets its own screen and capture.
                 self.open_lectern(pos, false);
                 return;
-            } else if matches!(&*name, "minecraft:beacon" | "minecraft:enchanting_table") {
+            } else if matches!(menu, "minecraft:beacon" | "minecraft:enchanting_table") {
                 // Station menus whose block has a block entity, not a
                 // container, as `open_block_effect_menu` leaves them.
-                if !self.open_station(pos, &name, false) {
+                if !self.open_station(pos, menu, false) {
                     return;
                 }
                 self.world.block_entities.get_or_insert_with(key, || {
@@ -135,7 +136,7 @@ impl Game<'_> {
                     return;
                 }
                 self.container = Some(key);
-            } else if !self.open_station(pos, &name, false) {
+            } else if !self.open_station(pos, menu, false) {
                 return;
             }
             self.set_screen(super::Screen::Inventory);
@@ -387,7 +388,7 @@ impl Game<'_> {
         &self,
         key: (i32, i32, i32),
     ) -> Option<((i32, i32, i32), bool)> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let id = self.world.block(key.0, key.1, key.2);
         let state = registry.state(id)?;
         if !self.res.behaviours().is_chest_block(id) {
@@ -603,8 +604,7 @@ impl Game<'_> {
         if self.eye_position().is_none() {
             return;
         }
-        let state = self.world.block(pos[0], pos[1], pos[2]);
-        let table = &*self.res.facts().get(state).name == "minecraft:crafting_table";
+        let table = self.menu_block_at(pos) == "minecraft:crafting_table";
         if !(table && self.within_block_interaction_range(pos, 4.0)) {
             self.close_container();
             self.set_screen(super::Screen::Playing);
@@ -1078,7 +1078,7 @@ mod tests {
     fn a_shulker_box_with_a_blocked_lid_opens_nothing() {
         let mut resources = None;
         let mut game = super::super::game_tests::tests::server_game(&mut resources);
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let shulker = registry.default_state("minecraft:shulker_box").unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let key = (8, 64, 8);
@@ -1120,7 +1120,7 @@ mod reach_tests {
         game.player = Some(
             PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).expect("a player position"),
         );
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let half = |kind: &str| {
             let mut state = registry
                 .state(registry.default_state("minecraft:chest").unwrap())
@@ -1227,7 +1227,7 @@ mod lock_tests {
         let mut resources = None;
         let mut game = server_game(&mut resources);
         game.options.dedicated = None;
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let half = |kind: &str| {
             let mut state = registry
                 .state(registry.default_state("minecraft:chest").unwrap())

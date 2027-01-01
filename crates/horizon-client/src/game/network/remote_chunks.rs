@@ -27,11 +27,10 @@ use std::{
     },
 };
 
-/// What turning a chunk packet into a client column depends on: the
-/// dimension's height and sky, and the server's biome registry mapped to
-/// ours. The connection replaces it when either changes, so a column decoded
-/// with an older one is decoded again.
-#[derive(Default)]
+/// The wire section layout, client column layout and biome mapping used to
+/// turn a chunk packet into a column. The decoder also reads the process-wide
+/// block palette, whose generation is tracked with the result.
+#[derive(Default, PartialEq, Eq)]
 pub(super) struct ChunkFormat {
     /// The column decoded chunks hold: the client's for the level.
     column: ColumnLayout,
@@ -626,7 +625,7 @@ impl ChunkFormat {
     /// LevelChunkSection data into the client's column.
     pub(super) fn column(&self, p: &play::LevelChunkWithLight) -> Result<Chunk, String> {
         let mut scratch = DecodeScratch::default();
-        self.column_with_scratch(p, &mut scratch)
+        self.column_with_scratch(p, &mut scratch, shared_generation())
     }
 
     /// One packet heightmap of `kind` (1 `WORLD_SURFACE`, 4 `MOTION_BLOCKING` -- the two
@@ -655,8 +654,8 @@ impl ChunkFormat {
         &self,
         p: &play::LevelChunkWithLight,
         scratch: &mut DecodeScratch,
+        generation: u64,
     ) -> Result<Chunk, String> {
-        let generation = shared_generation();
         let ours = block_strategy();
         let offset = (self.min_y - self.column.min_y()).div_euclid(16);
         let column = self.column.sections();
@@ -919,7 +918,50 @@ pub(super) fn section_blocks(
     })
 }
 
-type Decoded = (Box<C>, Result<Chunk, String>);
+type Decoded = (Box<C>, DecodedColumn);
+
+pub(super) struct DecodedColumn {
+    format: Arc<ChunkFormat>,
+    generation: u64,
+    result: Result<Chunk, String>,
+}
+
+impl DecodedColumn {
+    pub(super) fn new(
+        format: Arc<ChunkFormat>,
+        generation: u64,
+        result: Result<Chunk, String>,
+    ) -> Self {
+        Self {
+            format,
+            generation,
+            result,
+        }
+    }
+
+    pub(super) fn submitted_with(&self, format: &Arc<ChunkFormat>) -> bool {
+        Arc::ptr_eq(&self.format, format)
+    }
+
+    fn into_column(
+        self,
+        format: &Arc<ChunkFormat>,
+        generation: u64,
+        packet: &play::LevelChunkWithLight,
+    ) -> Result<Chunk, String> {
+        // Login, Respawn or registry sync can build a new format with the same
+        // decode inputs. Check the applied format, including its biome map,
+        // and guard against a change to the global block palette during or
+        // after the worker's decode.
+        if (Arc::ptr_eq(&self.format, format) || self.format.as_ref() == format.as_ref())
+            && self.generation == generation
+        {
+            self.result
+        } else {
+            format.column(packet)
+        }
+    }
+}
 
 struct Job {
     seq: u64,
@@ -930,7 +972,7 @@ struct Job {
 struct WorkResult {
     seq: u64,
     packet: Box<C>,
-    column: Result<Chunk, String>,
+    column: DecodedColumn,
 }
 
 struct DecoderQueue {
@@ -1052,12 +1094,13 @@ impl ChunkDecoder {
                                 }
                             }
                         };
+                        let generation = shared_generation();
                         let result =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &*job
                                 .packet
                             {
                                 C::LevelChunkWithLight(p) => {
-                                    job.format.column_with_scratch(p, &mut scratch)
+                                    job.format.column_with_scratch(p, &mut scratch, generation)
                                 }
                                 _ => Err("not a chunk packet".into()),
                             }));
@@ -1076,7 +1119,7 @@ impl ChunkDecoder {
                             .send(WorkResult {
                                 seq: job.seq,
                                 packet: job.packet,
-                                column,
+                                column: DecodedColumn::new(job.format, generation, column),
                             })
                             .is_err()
                         {
@@ -1224,6 +1267,9 @@ impl Game<'_> {
     /// goes takes its block entities with it. Its passages go with it, and its
     /// jukeboxes' songs stop (`ClientLevel.unload` -> `clearAllBlockEntities`).
     pub(in crate::game) fn client_chunk_unload(&mut self, x: i32, z: i32, level_stays: bool) {
+        // The unload callbacks read the stored column one last time, even
+        // when a slot is reused outside the current gameplay window.
+        let window = self.world.client_chunk_window.take();
         self.forget_chunk_passages(x, z);
         self.client_jukeboxes_removed((x, z));
         if mod_api::__private::listened(mod_api::HookId::ClientChunkUnload)
@@ -1234,6 +1280,7 @@ impl Game<'_> {
         if level_stays && let Some(level) = self.native_client_level() {
             self.notify_chunk_block_entities_unloaded(level, (x, z));
         }
+        self.world.client_chunk_window = window;
     }
 
     /// The client level's dimension, as the server named it, for the client
@@ -1251,7 +1298,7 @@ impl Game<'_> {
     pub(super) fn remote_chunk(
         &mut self,
         p: &play::LevelChunkWithLight,
-        decoded: Option<(&Arc<ChunkFormat>, Result<Chunk, String>)>,
+        decoded: Option<DecodedColumn>,
     ) {
         // ClientChunkCache.replaceWithPacketData: a column outside the
         // storage around the view centre is ignored.
@@ -1263,12 +1310,12 @@ impl Game<'_> {
             );
             return;
         }
-        let Some(format) = self.remote.as_ref().map(|r| r.chunk_format.clone()) else {
+        let Some(format) = self.remote.as_ref().map(|r| &r.chunk_format) else {
             return;
         };
         let column = match decoded {
-            Some((used, column)) if Arc::ptr_eq(used, &format) => column,
-            _ => format.column(p),
+            Some(decoded) => decoded.into_column(format, shared_generation(), p),
+            None => format.column(p),
         };
         let chunk = match column {
             Ok(chunk) => chunk,

@@ -6,6 +6,15 @@ Submit your project page and version file in a pull request on horizon-mods ([Pu
 Versions are pinned by SHA-256. The launcher and website read schema 1 of `index.json`.
 The format is defined by `horizon_mod_package::index` and `horizon_mod_package::modpack`.
 
+## Using mods across releases
+
+See [Keeping a mod working across updates](../concepts/compatibility.md). On an earlier numbered
+release, a content or Wasm mod on the current API line or a native mod with a valid `native-1`
+source pin can be a candidate for an explicit choice on the mod's page. The launcher names
+the version and source release and checks that package before installing.
+Wasm needs a verifiable SDK comparison. Native code must be API-only with matching fingerprints.
+Keep the original game, file, signature and hash. No new index format or per-release listing is needed.
+
 ## Using 26.4 and 26.3 packages on 26.4.1
 
 Keep the original `game`, file and hash together. The 26.4.1 launcher can offer a release built for 26.4 (the release just before it, with the same registries) or for 26.3 (26.4 never shipped as a nightly, so 26.3 players move straight to 26.4.1) under these rules.
@@ -16,7 +25,9 @@ Keep the original `game`, file and hash together. The 26.4.1 launcher can offer 
 - Resource and data packs display an older-version warning. The game checks the pack's declared format range when enabling it.
 - Modpacks keep their exact game requirement.
 
-The launcher still checks revocations, capabilities, hashes and signatures. This exception covers exactly two pairs, 26.4 → 26.4.1 and 26.3 → 26.4.1 (`PREVIOUS_GAMES`). Packages built for any other game, 26.2 included, are not offered across versions.
+The launcher still checks revocations, capabilities, hashes and signatures. Only these two pairs
+(`PREVIOUS_GAMES`) also support the old pack exceptions and trial builds of API-only source
+whose usage cannot be confirmed.
 
 ## Repository page fields
 
@@ -69,6 +80,8 @@ entry leaves out.
 | `side`, `capabilities` | A mod's, read from its manifest during validation. |
 | `game` | The Minecraft version it is for. |
 | `requires` | A modpack's mods: `{ id, version, sha256 }`, each a version in this index with that hash. |
+| `dependencies` | A mod's required libraries: `{ id, version, sha256: "" }`. `version` is the manifest's semver range, not a file pin. |
+| `optional_dependencies` | A mod's optional libraries in the same format. They need not be published and never trigger installation. Older launchers ignore this field. |
 | `wasm` | Optional object recorded for WebAssembly mods (`.hmod` with `[wasm]`): `denied_calls` (host `Owner::method` imports refused by this Horizon, omitted when empty), `unused_denied_calls` (those of them the mod's `uses.json` doesn't list, which a game that loads mods by what they use tolerates, omitted when empty), `legacy_transport` (true for pre-named-calls binaries importing `horizon::host` without named `Owner::method#<sig>` calls, omitted when false), and `sdk` (`made_for` build id from `uses.json`, when present). Absent for content mods and older index entries. |
 | `file` | A plain name with the kind's extension (`.hmod`, `.hpack`, `.zip`, `.hshader`), an `https://` URL (the registry's release `https://github.com/horizon-rust/horizon-mods/releases/download/<id>-<version>/<name>`, or an asset of the project's own repository, `https://github.com/<owner>/<repo>/releases/download/<tag>/<name>`: the launcher accepts exactly these shapes), the size (at most 64 MiB), the lowercase hex SHA-256, and the `.minisig` text when the project has a key. |
 | `revoked` | Files taken down: one file by `sha256`, or every version of `id` without it. The launcher refuses to install them and turns installed copies off with the reason. |
@@ -81,8 +94,13 @@ changing what one means, makes schema 2.
 The registry's CI holds the whole index to these rules. A reader keeps what passes them: a version that breaks one is
 left out with its reason, a project left with no version goes too, a modpack version whose mod was left out goes with
 it, and an id listed twice leaves out every project with that id. The rest of the index still loads. A project
-can have up to 2,048 versions, 64 authors and 64 owners. A version can list up to 1,024 requirements across both
+can have up to 2,048 versions, 64 authors and 64 owners. A version can list up to 1,024 requirements across all three
 lists. Version names and the fields of each requirement are limited to 256 bytes each.
+
+For content, WebAssembly and native mods, publishing reads both library lists from `[dependencies]` in
+`horizon-mod.toml`. Empty lists and fields absent from older releases mean no declarations were recorded.
+The launcher can still display a release whose provider is unavailable, with the reason it can't install.
+A modpack must include the exact files satisfying its mods' required ranges.
 
 Invalid JSON, unsupported schemas and documents over the following limits fail as a whole.
 
@@ -137,10 +155,25 @@ sha256 = "f891bde88f4b841fd35c4f3305bc8904b671ebe9d5ad28d5aecc57e8b23fc3ce"
 on = true                   # optional, default true: turned on in the profile's horizon-mods.txt
 ```
 
-Unknown keys are refused. `overrides/` may hold only `options.txt`, `horizon-graphics.txt`, `horizon-extras.txt`,
-`resourcepacks/<name>.zip` and `horizon-mods/.horizon-mod-data/<a listed mod>/...` (a mod's own saved settings,
-a native mod's saved settings), each at most 64 MiB and 256 MiB in all; anything else refuses the pack. The launcher copies
-them into the profile's game folder.
+Unknown keys are refused. Under `overrides/` you can include:
+
+- `options.txt`, `horizon-graphics.txt`, `horizon-extras.txt` and `resourcepacks/<name>.zip`.
+- `horizon-mods/.horizon-mod-data/<listed mod>/...` for a mod's saved settings.
+- Defaults for a listed mod's [config files](../how-to/mod-settings.md), such as
+  `config/coords_hud/quests/start.json`, `config/coords_hud.json` or `config/coords_hud-common.toml`.
+  Only the exact mod id can name a directory under `config/`. Standalone files start with the id
+  followed by a dot or hyphen. Names are case-sensitive. Use ASCII letters, digits, spaces and
+  `._-+`. No links, leading dots, trailing dots or spaces, or Windows device names.
+
+Anything else refuses the pack. Overrides may expand to 64 MiB each and 256 MiB in total.
+Config defaults also have a 4 MiB limit per file and limits of 32 MiB and 4,096 entries per
+mod in the pack. Each file and directory counts once, including the mod's directory but excluding
+the shared `config/` root. Use consistent capitalization for each directory. A path cannot be
+both a file and a directory.
+
+On install and update the launcher adds missing config defaults, including files the player
+deleted. It keeps all existing config files, even unchanged defaults. Other overrides apply only
+on first install. Older launchers reject packs with config overrides and name the unsupported path.
 
 ## Submitting a project
 
@@ -172,6 +205,7 @@ Run these commands in your native mod’s project folder.
 
 | Command | Behaviour |
 | --- | --- |
+| `cargo horizon-mod update --compatible-only [--horizon <build>]` | Moves an API-only project to the compared SDK when all used contracts match. Returns an error with the old pins intact on unknown or incompatible usage. |
 | `cargo horizon-mod internals sync` | Explicitly checks a native mod's library through the launcher against an isolated copy of its pinned game source, then replaces top-level `internals` with compiler-discovered paths, kinds and hashes. Handles globs and macros, removes unused declarations, preserves retained entries and prints additions/removals. Requires a trusted mod and `horizon-launcher` on `PATH` (or `HORIZON_LAUNCHER` set to its executable). Never runs automatically on build. |
 | `cargo horizon-mod internals add <path>…` | Adds each declared internal and its tool-written hash to top-level `internals` in your mod's `horizon-mod.toml`. Without support modules, reads `internals.json` from the build data of the native mod's pinned SDK; with `[[native.module]]` tables it asks the launcher for a discovery catalog of the pinned source with those modules applied (trusted native code required). Unknown paths, shape-only entries and paths available only under a `cfg` are refused before the manifest is changed. Existing declarations are refreshed, not duplicated. |
 | `cargo horizon-mod update [--horizon <build>]` | Moves the mod's pin to the current Nightly's build (or the build given: `nightly-<date>` or a sha): a native mod's `[native] horizon`, a wasm mod's `sdk` under `[package.metadata.horizon]`. The next command fetches that build's SDK into `.horizon/sdk/`. `Cargo.toml` names the SDK by path, so its dependency does not change. For a native mod, for every declared internal, prints `missing`, `changed` (old signature → new signature), or `unchanged`, then refreshes the available hashes. Missing or gated declarations keep their old hash and must be removed or replaced before building. Build names: [the pin](sdk/03-in-a-project.md#the-pin). |

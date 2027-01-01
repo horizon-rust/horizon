@@ -5,6 +5,7 @@
 //! a client's copy, and only on the level in place.
 use super::{Game, Kind, Pos, Slots, View};
 use crate::game::transactions::After;
+use horizon_client::containers::ENDER_CHEST;
 use horizon_client::items::ItemStack;
 use horizon_core::geometry::Direction;
 use mod_api::__private::game::CapabilityChecked;
@@ -113,7 +114,10 @@ fn builtin_has_item_capability(
     pos: [i32; 3],
     side: Option<Direction>,
 ) -> bool {
-    if super::is_composter(block_name) {
+    if super::is_composter(horizon_client::block_entity_types::acts_as(
+        block_name,
+        registry.template(block_name),
+    )) {
         let has_level = registry
             .state(engine_state)
             .and_then(|s| s.properties.get("level"))
@@ -140,7 +144,7 @@ fn builtin_has_item_capability(
             .mod_container(engine_state.0)
             .is_some_and(|c| c.slots > 0);
     }
-    !entity.slots().is_empty()
+    block_name != ENDER_CHEST && !entity.slots().is_empty()
 }
 
 impl Game<'_> {
@@ -156,15 +160,18 @@ impl Game<'_> {
                 | BlockEntity::Brushable(_)
                 | BlockEntity::EndPortal,
             ) => false,
-            Some(entity) if !entity.slots().is_empty() => true,
-            _ => matches!(
-                self.res
-                    .facts()
-                    .get(self.world.block(pos.0, pos.1, pos.2))
-                    .name
-                    .as_ref(),
-                "minecraft:composter" | "minecraft:decorated_pot"
-            ),
+            entity => {
+                let state = self.world.block(pos.0, pos.1, pos.2);
+                let name = &*self.res.facts().get(state).name;
+                if entity.is_some_and(|e| !e.slots().is_empty()) {
+                    return name != ENDER_CHEST;
+                }
+                name == "minecraft:decorated_pot"
+                    || super::is_composter(horizon_client::block_entity_types::acts_as(
+                        name,
+                        self.pack.assets.registry.template(name),
+                    ))
+            }
         }
     }
     /// `HopperBlockEntity.inventoryFull`: every slot holds exactly a full item stack.
