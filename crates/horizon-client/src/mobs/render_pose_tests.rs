@@ -65,6 +65,7 @@ fn posed_parts_are_the_poses_the_draw_made_and_change_nothing() {
         0xf0f0,
         &data,
         &Default::default(),
+        &[],
         Default::default(),
         Some(&mut skinned),
         &mut Vec::new(),
@@ -153,6 +154,7 @@ fn posed_parts_are_the_poses_the_draw_made_and_change_nothing() {
             0xf0f0,
             &data,
             &Default::default(),
+            &[],
             hidden,
             None,
             &mut Vec::new(),
@@ -195,36 +197,31 @@ fn posed_parts_are_the_poses_the_draw_made_and_change_nothing() {
         gpu(&villager, hidden),
         gpu(&villager, Default::default()) - 8
     );
-    let armour = [(
-        &*villager.kind.model,
-        [0.0, 0.0, 1.0, 1.0],
-        0xf0f0,
-        0,
-        false,
-    )];
+    let armour = [(&villager.kind.model, [0.0, 0.0, 1.0, 1.0], 0xf0f0, 0, false)];
     for gpu_path in [false, true] {
-        let draw_armoured = |hidden, extra: &[(&Part, [f32; 4], u32, u32, bool)]| {
-            let mut out = Vec::new();
-            let mut models = super::super::skin::SkinModels::default();
-            let mut frame = crate::gfx::entity_skin::SkinFrame::default();
-            let mut skin = super::super::skin::Skin::new(&mut models, &mut frame);
-            render_visible(
-                &villager,
-                0.5,
-                glam::Mat4::IDENTITY,
-                &atlas,
-                0xf0f0,
-                &data,
-                &Default::default(),
-                extra,
-                Some(body_color(&villager, 0.5)),
-                hidden,
-                None,
-                &mut out,
-                gpu_path.then_some(&mut skin),
-            );
-            out.len() as u32 + frame.jobs.iter().map(|job| job.count).sum::<u32>()
-        };
+        let draw_armoured =
+            |hidden, extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)]| {
+                let mut out = Vec::new();
+                let mut models = super::super::skin::SkinModels::default();
+                let mut frame = crate::gfx::entity_skin::SkinFrame::default();
+                let mut skin = super::super::skin::Skin::new(&mut models, &mut frame);
+                render_visible(
+                    &villager,
+                    0.5,
+                    glam::Mat4::IDENTITY,
+                    &atlas,
+                    0xf0f0,
+                    &data,
+                    &Default::default(),
+                    extra,
+                    Some(body_color(&villager, 0.5)),
+                    hidden,
+                    None,
+                    &mut out,
+                    gpu_path.then_some(&mut skin),
+                );
+                out.len() as u32 + frame.jobs.iter().map(|job| job.count).sum::<u32>()
+            };
         let bare = draw_armoured(Default::default(), &[]);
         let armoured = draw_armoured(Default::default(), &armour);
         assert!(armoured > bare);
@@ -544,12 +541,7 @@ fn armour_draws_the_covered_outer_layer_flat_instead_of_extruded() {
     // closure cannot name that lifetime tie.
     fn worn_with<'a>(layers: &'a [(String, Option<u32>)], slots: [bool; 4]) -> WornArmor<'a> {
         WornArmor {
-            armor: std::array::from_fn(|i| {
-                slots[i].then_some(WornPiece {
-                    layers,
-                    trim: None,
-                })
-            }),
+            armor: std::array::from_fn(|i| slots[i].then_some(WornPiece { layers, trim: None })),
             body: None,
         }
     }
@@ -632,7 +624,10 @@ fn armour_draws_the_covered_outer_layer_flat_instead_of_extruded() {
     // colour either), is skipped at draw time: it covers nothing.
     let dyeable_no_colour: &[(String, Option<u32>)] = &[("texture".to_string(), Some(0))];
     assert_eq!(
-        shown(&mob, &worn_with(dyeable_no_colour, [true, false, false, false])),
+        shown(
+            &mob,
+            &worn_with(dyeable_no_colour, [true, false, false, false])
+        ),
         all_shown,
         "a dyeable helmet layer with no colour when undyed covers nothing"
     );
@@ -671,15 +666,29 @@ fn armour_draws_the_covered_outer_layer_flat_instead_of_extruded() {
     let face = 4;
     // Six base parts at one face, six outer parts extruded at two faces.
     let whole = draw(&mob, &worn([false; 4]));
-    assert_eq!(whole, 18 * face, "six base parts and six extruded outer parts");
-    assert_eq!(flat_anywhere(&mob, &worn([false; 4])), 0, "nothing is flat without armour");
     assert_eq!(
-        draw(&mob, &worn_with(dyeable_no_colour, [true, false, false, false])),
+        whole,
+        18 * face,
+        "six base parts and six extruded outer parts"
+    );
+    assert_eq!(
+        flat_anywhere(&mob, &worn([false; 4])),
+        0,
+        "nothing is flat without armour"
+    );
+    assert_eq!(
+        draw(
+            &mob,
+            &worn_with(dyeable_no_colour, [true, false, false, false])
+        ),
         whole,
         "the undyed dyeable helmet leaves the whole outer layer extruded"
     );
     assert_eq!(
-        flat_anywhere(&mob, &worn_with(dyeable_no_colour, [true, false, false, false])),
+        flat_anywhere(
+            &mob,
+            &worn_with(dyeable_no_colour, [true, false, false, false])
+        ),
         0,
         "the undyed dyeable helmet draws nothing flat"
     );
@@ -752,7 +761,11 @@ fn armour_draws_the_covered_outer_layer_flat_instead_of_extruded() {
         0.0,
     );
     flat.age = mob.age;
-    assert_eq!(draw(&flat, &worn([false; 4])), 12 * face, "the flat body's own draw");
+    assert_eq!(
+        draw(&flat, &worn([false; 4])),
+        12 * face,
+        "the flat body's own draw"
+    );
     assert_eq!(draw(&flat, &worn([true; 4])), 12 * face);
 }
 
@@ -922,6 +935,7 @@ fn living_model_posed_edits_and_resets_parts_refuses_bad_edits_and_skips_when_un
             0xf0f0,
             &data,
             &Default::default(),
+            &[],
             Default::default(),
             Some(&mut skinned_parts),
             &mut Vec::new(),
