@@ -524,26 +524,7 @@ pub fn merge_nibble_rows_with_isa(sky: &[u64], block: &[u64], out: &mut [u8], is
 
     let full_rows = out.len() / 16;
     let full_bytes = full_rows * 16;
-    #[cfg(all(
-        target_endian = "little",
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            all(target_arch = "wasm32", target_feature = "simd128")
-        )
-    ))]
     let mut handled_full = false;
-    #[cfg(not(all(
-        target_endian = "little",
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            all(target_arch = "wasm32", target_feature = "simd128")
-        )
-    )))]
-    let handled_full = false;
 
     #[cfg(all(
         target_endian = "little",
