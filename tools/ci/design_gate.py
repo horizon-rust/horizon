@@ -381,7 +381,7 @@ def reasons(pr, files, growth=False, read_blob=None):
 CORE_MODULES = {"bounding_box", "connection_kind", "convention_tags", "dimension", "equipment_slot", "game_mode",
                 "geometry", "identifier", "jmath", "json_nbt", "level_id", "level_key", "nbt", "neighbour_update",
                 "position", "provenance", "random", "snbt_text", "text", "trading", "use_animation"}
-CONTRACT_PATH = re.compile(r"crates/horizon-mod-(?:vocab|api|api-gen|api-macros|runtime|wasm|points)/"
+CONTRACT_PATH = re.compile(r"crates/horizon-mod-(?:vocab|api|api-gen|api-macros|render|runtime|wasm|points)/"
                            r"|crates/horizon-core/src/(?:random\.rs$|(?:"  # random/ holds world generation's own.
                            + "|".join(sorted(CORE_MODULES - {"random"})) + r")(?:\.rs$|/))")
 CONTRACT_MARK = re.compile(r"#!?\s*\[[^\]]*\b(?:replaceable|host_call|horizon_loop)\b"

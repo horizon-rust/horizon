@@ -467,6 +467,7 @@ class ApprovedOnce(unittest.TestCase):
             file("crates/horizon-mod-vocab/src/world.rs", "-pub struct Motion {", "removed"),
             file("crates/horizon-mod-vocab/src/world.rs", "+    pub speed: f64,"),
             file("crates/horizon-mod-wasm/src/host.rs", "+fn call() {}"),
+            file("crates/horizon-mod-render/src/render.rs", "+    pub size: u32,"),
             dict(file("crates/horizon-client/src/motion.rs", None, "renamed"), changes=0,
                  previous_filename="crates/horizon-mod-vocab/src/motion.rs"),
             file(surface, "+#[replaceable]\n fn light() {}"),
