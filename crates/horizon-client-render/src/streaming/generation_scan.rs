@@ -280,6 +280,8 @@ pub(super) fn only_gained_columns(world: &World, revision: u64) -> bool {
 }
 pub(super) struct GenerationInputs<'a> {
     pub(super) ranges: Ranges<'a>,
+    /// How far ahead of the centre its chunks are ranked from (`heading`).
+    pub(super) ahead: (i32, i32),
     pub(super) world: &'a World,
     pub(super) generating: &'a FxHashSet<(i32, i32)>,
     /// Columns whose generation failed: wanted, but not asked for again while
@@ -407,7 +409,7 @@ impl GenerationScan {
                 {
                     continue;
                 }
-                wanted.push((input.ranges.job_priority(x, z), x, z));
+                wanted.push((input.ranges.job_priority_from(input.ahead, x, z), x, z));
             }
         }
         // Forced chunks and their generation neighbourhood: the ring that
@@ -436,7 +438,7 @@ impl GenerationScan {
                     {
                         continue;
                     }
-                    wanted.push((input.ranges.job_priority(x, z), x, z));
+                    wanted.push((input.ranges.job_priority_from(input.ahead, x, z), x, z));
                 }
             }
         }

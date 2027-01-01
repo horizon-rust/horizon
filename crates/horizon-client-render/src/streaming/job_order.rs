@@ -11,9 +11,24 @@ const DECORATION_LEAD: i64 = 1 << 34;
 /// orders a column's jobs. The band decorates a row chunk by chunk, each waiting for the ones
 /// before it, so a decoration that waits in the queue holds up its row and every row after it,
 /// while the band's other jobs only need to be done by the time it moves: decorations go first.
-pub(super) fn queued_priority(column: i64, bias: i64, job: &Job) -> i64 {
-    let lead = if column >= AFTER_PLAYERS && matches!(job, Job::Decorate(..)) {
+///
+/// With `chunks_first` (`Streaming::chunks_first`) what makes a chunk goes before every mesh, and
+/// its last steps before its first ones.
+pub(super) fn queued_priority(column: i64, bias: i64, job: &Job, chunks_first: bool) -> i64 {
+    let lead = if column >= AFTER_PLAYERS
+        && matches!(job, Job::Decorate(..) | Job::DecorateNext(..))
+    {
         DECORATION_LEAD
+    } else if chunks_first && column < AFTER_PLAYERS {
+        match job {
+            Job::Finish(..) | Job::Recheck(..) | Job::Light(..) | Job::LightFour(..) => {
+                2 * DECORATION_LEAD
+            }
+            Job::Generate(..) | Job::Deferred(..) | Job::Decorate(..) | Job::DecorateNext(..) => {
+                DECORATION_LEAD
+            }
+            _ => 0,
+        }
     } else {
         0
     };
@@ -21,6 +36,14 @@ pub(super) fn queued_priority(column: i64, bias: i64, job: &Job) -> i64 {
 }
 
 impl Ranges<'_> {
+    /// [`Self::job_priority`] for a player who will be `ahead` of the centre soon (`heading`).
+    pub(super) fn job_priority_from(&self, ahead: (i32, i32), x: i32, z: i32) -> i64 {
+        if ahead == (0, 0) || self.band.is_some() {
+            return self.job_priority(x, z);
+        }
+        let center = (self.center.0 + ahead.0, self.center.1 + ahead.1);
+        Ranges { center, ..*self }.distance(x, z)
+    }
     /// The order the jobs of column (x, z) run in, lowest first: by distance, and row by row for
     /// a column only the band asks for. `priority` measures such a column from the centre when no
     /// player is near, which puts the band's last rows first on one side of it. It ranks chunks
@@ -100,7 +123,7 @@ mod tests {
 
     fn pops(ranges: &Ranges<'_>, jobs: Vec<Queued>) -> Vec<(i32, i32)> {
         let mut queue = BinaryHeap::from(jobs);
-        rank_again(&mut queue, |x, z| ranges.job_priority(x, z));
+        rank_again(&mut queue, false, |x, z| ranges.job_priority(x, z));
         std::iter::from_fn(|| queue.pop())
             .filter_map(|q| q.at)
             .collect()
@@ -214,5 +237,18 @@ mod tests {
         // The decoration ranks' order is what it was.
         let r = ranges(-1, &[], &none, Some(&BAND));
         assert_eq!(r.priority(0, -97), 97 * 97);
+    }
+
+    /// Flying east: a chunk far ahead goes before one as near behind, and chunks go before meshes only then.
+    #[test]
+    fn a_fast_player_gets_what_lies_ahead_first() {
+        let forced = HashSet::new();
+        let r = ranges(32, &[], &forced, None);
+        assert!(r.job_priority_from((24, 0), 30, 0) < r.job_priority_from((24, 0), -10, 0));
+        assert!(r.job_priority_from((0, 0), 30, 0) > r.job_priority_from((0, 0), -10, 0));
+        let rank = |column, job: &Job, first| queued_priority(column, 0, job, first);
+        let (far, mesh) = (generate(30, 0, 0).job, Job::Free(Vec::new()));
+        assert!(rank(900, &far, false) > rank(1, &mesh, false));
+        assert!(rank(900, &far, true) < rank(1, &mesh, true));
     }
 }

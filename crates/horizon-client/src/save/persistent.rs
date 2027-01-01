@@ -446,6 +446,21 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         }
         proto
     }
+    fn defer(
+        &self,
+        worker: &mut G::Worker,
+        x: i32,
+        z: i32,
+        ready: &mut dyn FnMut() -> Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        self.inner.defer(worker, x, z, ready)
+    }
+    fn deferred_jobs(&self) -> usize {
+        self.inner.deferred_jobs()
+    }
+    fn set_view(&self, center: (i32, i32), radius: i32) {
+        self.inner.set_view(center, radius);
+    }
     /// The inner generator's rule: streaming asks the wrapper, so a saved
     /// world must not turn a failed proto chunk into a column either.
     fn generated(&self, proto: &crate::streaming::Proto) -> bool {

@@ -1,6 +1,7 @@
 //! Terrain that a GPU makes (`horizon-gpu-terrain`): what a level's terrain is made of
 //! ([`Parts`]), what the CPU finds out about a chunk before ([`Prepared`]), and the proto chunk
 //! [`GeneratorWorker::generate_proto`] would have made, from what the GPU gave back ([`Tile`]).
+use super::super::structure::start::StructureStart;
 use super::super::{
     aquifer::AquiferField,
     biome_chunk::{BlockBiomeChunk, bake_block_biomes},
@@ -640,8 +641,14 @@ impl ProtoChunk {
         if self.baked_biomes != other.baked_biomes {
             return Some("block biomes".into());
         }
-        let same = |a: &[Arc<_>], b: &[Arc<_>]| {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b))
+        // Not by address: the cache can drop a start and build it again in between. Nor by the
+        // pieces' flags, which change when decoration places them.
+        let same = |a: &[Arc<StructureStart>], b: &[Arc<StructureStart>]| {
+            let made = |s: &StructureStart| {
+                let boxes = (s.bounding_box, s.pieces_bounding_box);
+                (s.structure, s.chunk, s.pieces.len(), boxes)
+            };
+            a.iter().map(|s| made(s)).eq(b.iter().map(|s| made(s)))
         };
         if !same(&self.structure_starts, &other.structure_starts)
             || !same(&self.own_starts, &other.own_starts)

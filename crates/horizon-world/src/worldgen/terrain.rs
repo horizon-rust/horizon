@@ -328,9 +328,10 @@ pub(crate) type ColumnBounds = [i32; HeightmapType::ALL.len()];
 pub enum PackedSection<'a> {
     /// Every block is this state.
     Uniform(BlockStateId),
-    /// The index into `states` of each block, 16 to a word, in `section_states` order. A slot
-    /// of `states` may be unused.
-    U4 {
+    /// The index into `states` of each block, `64 / bits` (4 to 8) to a word, in `section_states`
+    /// order. A slot of `states` may be unused.
+    Indexed {
+        bits: u8,
         words: &'a [u64],
         states: &'a [BlockStateId],
     },
@@ -688,7 +689,7 @@ impl<B: TerrainBlockStates> TerrainChunk<B> {
         }
     }
     /// The section `section_states` reads, as it is stored; `None` when its indices are wider
-    /// than 4 bits or `y` is not a section's start.
+    /// than 8 bits or `y` is not a section's start.
     pub fn packed_section(&self, y: i32) -> Option<PackedSection<'_>> {
         let index = self.blocks.section_index(y).filter(|_| y & 15 == 0)?;
         if self.blocks.non_air[index] == 0 {
@@ -699,7 +700,11 @@ impl<B: TerrainBlockStates> TerrainChunk<B> {
             return Some(PackedSection::Uniform(state));
         }
         let (bits, words, states, _) = section.packed_palette()?;
-        (bits == 4).then_some(PackedSection::U4 { words, states })
+        (bits <= 8).then_some(PackedSection::Indexed {
+            bits,
+            words,
+            states,
+        })
     }
     /// `FeatureWorld::scan_column` in this chunk: an all-air section is
     /// tested once, a mixed one read without looking the section up per block.

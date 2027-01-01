@@ -77,7 +77,8 @@ impl Host for PregenHost<'_, '_> {
     }
 
     fn sync_band(&mut self) {
-        self.game.streaming.set_band(self.plan.band());
+        let on_gpu = self.game.streaming.uses_gpu();
+        self.game.streaming.set_band(self.plan.band(on_gpu));
     }
 
     fn release_band(&mut self) {

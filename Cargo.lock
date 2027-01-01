@@ -2619,6 +2619,8 @@ dependencies = [
  "horizon-command",
  "horizon-core",
  "horizon-game-discovery",
+ "horizon-gpu-compute",
+ "horizon-gpu-terrain",
  "horizon-guest-stack",
  "horizon-hooks",
  "horizon-items",

@@ -191,10 +191,16 @@ fn packed_section_holds_what_section_states_reads() {
         assert!(chunk.section_states(y, &mut expected));
         let states: Vec<u32> = match chunk.packed_section(y).unwrap() {
             PackedSection::Uniform(state) => vec![state.0; 4096],
-            PackedSection::U4 { words, states } => {
+            PackedSection::Indexed {
+                bits,
+                words,
+                states,
+            } => {
                 indexed += 1;
+                let (bits, each) = (usize::from(bits), 64 / usize::from(bits));
                 (0..4096)
-                    .map(|i| states[(words[i / 16] >> (i % 16 * 4) & 15) as usize].0)
+                    .map(|i| words[i / each] >> (i % each * bits) & ((1 << bits) - 1))
+                    .map(|slot| states[slot as usize].0)
                     .collect()
             }
         };

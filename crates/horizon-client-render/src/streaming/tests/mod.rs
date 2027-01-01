@@ -2179,7 +2179,7 @@ fn extra_meshes_yield_to_generation_for_one_update() {
     let mut queue = BinaryHeap::from(pass.jobs);
     let edge = Job::Generate(24, 0, None);
     queue.push(Queued {
-        priority: queued_priority(24 * 24, 0, &edge),
+        priority: queued_priority(24 * 24, 0, &edge, false),
         at: Some((24, 0)),
         bias: 0,
         order: 3,
@@ -2190,7 +2190,7 @@ fn extra_meshes_yield_to_generation_for_one_update() {
 
     // On the next update the camera has not moved and the edge is still busy.
     if restore {
-        rank_again(&mut queue, |x, z| i64::from(x * x + z * z));
+        rank_again(&mut queue, false, |x, z| i64::from(x * x + z * z));
     }
     assert_eq!(queue.pop().and_then(|job| job.at), Some((0, 0)));
 }
@@ -2242,12 +2242,12 @@ fn queued_jobs_follow_the_centre() {
         "the stale order"
     );
     let mut queue = queued();
-    rank_again(&mut queue, |x, z| current.priority(x, z));
+    rank_again(&mut queue, false, |x, z| current.priority(x, z));
     assert_eq!(pops(queue), [None, Some((3, 1)), Some((20, 0))]);
     // The player moved: the job near the new centre goes first.
     let mut queue = BinaryHeap::from(vec![generate(3, 1, 0, 1), generate(20, 0, 1, 2)]);
     let moved = ranges((19, 0));
-    rank_again(&mut queue, |x, z| moved.priority(x, z));
+    rank_again(&mut queue, false, |x, z| moved.priority(x, z));
     assert_eq!(queue.pop().and_then(|q| q.at), Some((20, 0)));
 }
 
@@ -2509,6 +2509,7 @@ impl GenerationFixture {
                 band: None,
                 alias: &NO_ALIAS,
             },
+            ahead: (0, 0),
             world: &self.world,
             generating: &self.generating,
             failed: &self.failed,

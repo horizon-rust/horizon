@@ -4,11 +4,11 @@ use std::collections::HashSet;
 
 type Chunks = HashSet<(i32, i32)>;
 
-/// What queued jobs were ranked from (`Streaming::requeue`): the centre and
-/// radius, the band, the extra areas, and the forced chunks.
+/// What queued jobs were ranked from (`Streaming::requeue`): the centre, how far
+/// ahead of it, the radius, the band, the extra areas, and the forced chunks.
 #[derive(Default)]
 pub(super) struct Basis {
-    player: ((i32, i32), i32, Option<Band>),
+    player: ((i32, i32), (i32, i32), i32, Option<Band>),
     extra: Vec<((i32, i32), i32)>,
     forced: Chunks,
 }
@@ -16,7 +16,7 @@ pub(super) struct Basis {
 /// Whether the queued jobs' ranking is out of date; it is brought up to date.
 pub(super) fn basis_changed(s: &mut Streaming) -> bool {
     let b = &mut s.queue_basis;
-    let player = (s.center, s.radius, s.band);
+    let player = (s.center, s.heading.ahead(), s.radius, s.band);
     let same = b.player == player && b.extra == s.extra && b.forced == s.forced;
     if !same {
         b.player = player;
@@ -119,6 +119,7 @@ mod tests {
         let protos = FxHashMap::default();
         let input = GenerationInputs {
             ranges: ranges(&forced),
+            ahead: (0, 0),
             world: &world,
             generating: &generating,
             failed: &failed,
@@ -182,7 +183,7 @@ mod tests {
             // (255, 254) lies nearer the origin than (258, 256), the
             // forced chunk's neighbour two chunks east.
             let mut queue = BinaryHeap::from(vec![job(255, 254, 1), job(258, 256, 2)]);
-            rank_again(&mut queue, |x, z| ranges.priority(x, z));
+            rank_again(&mut queue, false, |x, z| ranges.priority(x, z));
             queue.pop().and_then(|q| q.at)
         };
         assert_eq!(first_after(&HashSet::new()), Some((255, 254)));

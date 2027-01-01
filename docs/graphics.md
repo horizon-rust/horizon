@@ -78,7 +78,7 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | Quality | clouds, cloud distance, weather radius, smooth lighting, entity shadows, cutout leaves, biome blend, improved transparency, mipmap levels, texture filtering, max anisotropy, particles, chunk fade, vignette | `options.txt` |
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
-| Performance | battery mode, far detail, Simplify Chunks Past ([below](#simplify-chunks-past)), Simplify Lighting Past, Simplify Decorations Past and Simplify Mobs Past, entity, particle and leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
+| Performance | battery mode, far detail, Simplify Chunks Past ([below](#simplify-chunks-past)), Simplify Lighting Past, Simplify Decorations Past and Simplify Mobs Past, entity, particle and leaf culling, opaque ice, greedy meshing, GPU chunk loading ([gpu-chunk-loading.md](gpu-chunk-loading.md)) | `horizon-graphics.txt` |
 | | LOD zoom detail | `horizon-extras.txt` |
 | Shaders | **Shader Packs...**: the list of shader packs, [Horizon's `.hshader` ones](shaders.md) and classic `shaders/` folder ones, and the picked pack's options; shadow cache; ray tracing (Auto, On, Off) | `horizon-graphics.txt`, the pack's own options file |
 | Advanced → Chunk loading | chunk builder | `options.txt` |

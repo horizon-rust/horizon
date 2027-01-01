@@ -1,18 +1,28 @@
 //! A comparison can finish after the batch worker has shut down.
-use crate::Error;
+use crate::{
+    Error,
+    sample::{is_sampled, is_sampled_square},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering::Relaxed},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    },
 };
 
 const TRIES: u32 = 3;
+/// Results in one go, none of them wrong, after which a proven program is checked less often.
+const TRUSTED: u64 = 10_000;
 
 /// The persisted verdict for one program, device and driver.
 #[derive(Clone, Debug)]
 pub struct ProgramProof {
     folder: PathBuf,
     mark: String,
+    /// Shared by the program's clones: whether it has made [`TRUSTED`] results.
+    trusted: Arc<AtomicBool>,
 }
 
 impl ProgramProof {
@@ -20,6 +30,7 @@ impl ProgramProof {
         Self {
             folder: folder.to_owned(),
             mark: format!("{device:016x}-{program:016x}"),
+            trusted: Arc::default(),
         }
     }
 
@@ -31,7 +42,8 @@ impl ProgramProof {
             return Err("it gave a wrong result on this driver before".into());
         }
         let said = fs::read_to_string(self.folder.join(mark)).unwrap_or_default();
-        if said == "proven" {
+        if said == "proven" || said == "trusted" {
+            self.trusted.store(said == "trusted", Relaxed);
             return Ok(true);
         }
         let tries = said.parse::<u32>().unwrap_or(0);
@@ -42,7 +54,23 @@ impl ProgramProof {
         Ok(false)
     }
     pub fn prove(&self) {
-        write(&self.folder, &self.mark, b"proven");
+        // The program's other kit may have come further.
+        if !self.trusted.load(Relaxed) {
+            write(&self.folder, &self.mark, b"proven");
+        }
+    }
+    /// Says that the proven program has made `results` since it was opened, and none was wrong.
+    pub fn made(&self, results: u64) {
+        if results >= TRUSTED && !self.trusted.swap(true, Relaxed) {
+            write(&self.folder, &self.mark, b"trusted");
+        }
+    }
+    pub fn trusted(&self) -> bool {
+        self.trusted.load(Relaxed)
+    }
+    /// Whether the proven program's chunk (`x`, `z`) is still checked.
+    pub fn samples(&self, x: i32, z: i32) -> bool {
+        is_sampled(x, z) && (!self.trusted() || is_sampled_square(x >> 4, z >> 4))
     }
     /// The program gave something else than the CPU: it is never used again with this driver.
     pub fn refuse(&self) {

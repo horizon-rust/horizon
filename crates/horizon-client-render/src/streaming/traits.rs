@@ -99,6 +99,23 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     /// sample their biomes less often. Results do not change.
     fn forget_samples_of(&self, _which: &dyn Fn(i32, i32) -> bool) {}
     fn proto(&self, worker: &mut Self::Worker, x: i32, z: i32) -> Proto;
+    /// Whether something other than this worker is making the chunk: `ready` gives what to call,
+    /// once, when [`Self::proto`] will have it.
+    fn defer(
+        &self,
+        _worker: &mut Self::Worker,
+        _x: i32,
+        _z: i32,
+        _ready: &mut dyn FnMut() -> Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        false
+    }
+    /// How many chunks to keep in generation when they are deferred, if more than the workers need.
+    fn deferred_jobs(&self) -> usize {
+        0
+    }
+    /// Where the view is, in chunks, so that deferred work can be started before it is asked for.
+    fn set_view(&self, _center: (i32, i32), _radius: i32) {}
     fn decorates(&self) -> bool {
         false
     }
@@ -313,9 +330,17 @@ pub type Own = Arc<dyn Fn(i32, i32) -> Option<Tenure> + Send + Sync>;
 pub(super) trait Saves: LodSource + ProtoAccess {
     fn save_protos(&self, protos: &[&Proto]);
     fn save_finished(&self, chunk: Chunk);
+    fn deferred_jobs(&self) -> usize;
+    fn set_view(&self, center: (i32, i32), radius: i32);
     fn accept_entities(&self, chunk: &mut Chunk);
 }
 impl<G: ChunkGenerator> Saves for G {
+    fn deferred_jobs(&self) -> usize {
+        ChunkGenerator::deferred_jobs(self)
+    }
+    fn set_view(&self, center: (i32, i32), radius: i32) {
+        ChunkGenerator::set_view(self, center, radius);
+    }
     fn save_protos(&self, protos: &[&Proto]) {
         ChunkGenerator::save_protos(self, protos);
     }
