@@ -507,15 +507,19 @@ fn tiled_solid_gpu(info: &wgpu::AdapterInfo) -> bool {
     info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple")
 }
 
+/// Whether the adapter is one of Intel's integrated GPUs under Vulkan.
+fn intel_integrated_vulkan(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Vulkan
+        && info.vendor == 0x8086
+        && info.device_type == wgpu::DeviceType::IntegratedGpu
+}
+
 /// Whether solid terrain draws in two passes, opaque quads through a shader that never
 /// discards and then the cutout ones: on Apple's tiled GPUs, and on Intel's integrated GPUs
 /// under Vulkan. There the pixels, not the second pass's draws, are the dear part: on a UHD
 /// Graphics 620 a fixed scene took 15 to 25% less GPU time.
 fn splits_solid(info: &wgpu::AdapterInfo) -> bool {
-    let intel_integrated = info.backend == wgpu::Backend::Vulkan
-        && info.vendor == 0x8086
-        && info.device_type == wgpu::DeviceType::IntegratedGpu;
-    tiled_solid_gpu(info) || intel_integrated
+    tiled_solid_gpu(info) || intel_integrated_vulkan(info)
 }
 
 /// The vertices flat draws bind for a call's page key: a page of the section arena, or of
@@ -1262,6 +1266,11 @@ pub struct Renderer {
     /// waiting for the GPU or the display too, but before the frame began.
     pub held: std::time::Duration,
     pacer: crate::low_latency::Pacer,
+    early_wait: crate::low_latency::EarlyWait,
+    /// Holds frames back for the submit thread as `pacer` does for the GPU.
+    thread_pacer: crate::low_latency::Pacer,
+    /// How long the last frame waited for the submit thread, its input read already.
+    thread_blocked: std::time::Duration,
     /// The part of the waits since `hold_next_frame` that starting later shortens: the GPU
     /// finishing a frame, or the display handing back an image. Not what acquiring and
     /// presenting themselves cost, which would hold frames back further and further.
@@ -1367,7 +1376,7 @@ pub struct Renderer {
     dark_disc_after_solid: wgpu::RenderPipeline,
     /// Clears the world pass's depth to the far plane so the first-person hand draws in the
     /// same pass (`hand_in_world`), where a pass of its own would cost more
-    /// (`HAND_DEPTH_CLEARS_IN_A_PASS`).
+    /// (`hand_depth_clears_in_a_pass`).
     depth_reset: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     lines_secondary: wgpu::RenderPipeline,
@@ -1655,6 +1664,13 @@ pub struct Renderer {
     /// Every section and far tile was dropped to change the layout since the game
     /// last asked (`take_dropped_sections`).
     sections_dropped: bool,
+    /// Simplify Chunks Past or Simplify Lighting Past is on in the game whose sections these
+    /// are (`set_distant_merging`): some of them merge their faces.
+    distant_merging: bool,
+    /// Held while this renderer cannot read merged faces (`follow_packed_layout`).
+    greedy_veto: crate::mesher::packed::GreedyVeto,
+    /// `greedy_decodable` as this renderer last followed it.
+    greedy_followed: bool,
     sorted_indices: arena::Arena,
     /// Buffers of released arena pages, freed a few frames later on a thread of their own.
     graveyard: arena::Graveyard<wgpu::Buffer>,
@@ -2419,6 +2435,9 @@ impl Renderer {
             last_wait: std::time::Duration::ZERO,
             held: std::time::Duration::ZERO,
             pacer: Default::default(),
+            early_wait: Default::default(),
+            thread_pacer: crate::low_latency::Pacer::for_thread(),
+            thread_blocked: std::time::Duration::ZERO,
             blocked: std::time::Duration::ZERO,
             queue_one: false,
             input_read: None,
@@ -2652,6 +2671,9 @@ impl Renderer {
             translucent_arena,
             translucent_batching,
             sections_dropped: false,
+            distant_merging: false,
+            greedy_veto: Default::default(),
+            greedy_followed: crate::mesher::packed::greedy_decodable(),
             sorted_indices,
             graveyard: Default::default(),
             translucent_sorter: translucency::Sorter::default(),

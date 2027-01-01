@@ -31,9 +31,9 @@ fn load_anticheat() -> horizon_anticheat::Config {
 
 /// `server.toml`'s `[chat_filter]`, through the word list the executable installed
 /// (`horizon_server_files::chat_guard`): none without one. Only `text_allowed` asks it.
-fn load_chat_filter() -> Option<Box<dyn horizon_server_files::chat_guard::ChatGuard>> {
+fn load_chat_filter() -> Option<horizon_server_files::chat_guard::WordList> {
     let text = std::fs::read_to_string("server.toml").unwrap_or_default();
-    let loaded = horizon_server_files::chat_guard::load(&text, std::path::Path::new("."));
+    let loaded = horizon_server_files::chat_guard::load_words(&text, std::path::Path::new("."));
     // Its "Chat filter on" line would say chat is filtered: only problems are told
     // (`chat_filter_warning` says what the list still does).
     for (level, line) in loaded.log.iter().filter(|(level, _)| *level != "INFO") {
@@ -602,6 +602,31 @@ pub(in crate::game) fn capture_log(f: impl FnOnce()) -> Vec<String> {
     lines
 }
 
+/// What `--help` prints: `Main.main`'s options as joptsimple lists them, with Horizon's own.
+fn help(allow_missing_mods: &str) -> String {
+    format!(
+        "Option                 Description
+------                 -----------
+--allowMissingMods     {allow_missing_mods}
+--bonusChest
+--demo
+--eraseCache
+--forceUpgrade
+--game-tests           Enables test-only mod content (or HORIZON_GAME_TESTS=1/true)
+--help
+--initSettings         Initializes 'server.properties' and 'eula.txt', then quits
+--jfrProfile
+--nogui
+--pidFile <Path>
+--port <Integer>       (default: -1)
+--recreateRegionFiles
+--safeMode             Loads level with vanilla datapack only
+--serverId <String>
+--universe <String>    (default: .)
+--world <String>"
+    )
+}
+
 /// Main.main up to the server start: arguments, server.properties (stored
 /// back at once), eula.txt. False when the process should stop here.
 pub(super) fn preflight(options: &mut Options) -> Result<bool> {
@@ -631,9 +656,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
                 let allow = missing_mods::in_english(|| {
                     horizon_client::lang::get("horizon.missing_mods.server.help")
                 });
-                eprintln!(
-                    "Option                Description\n------                -----------\n--allowMissingMods    {allow}\n--help\n--game-tests          Enables test-only mod content (or HORIZON_GAME_TESTS=1/true)\n--initSettings        Initializes 'server.properties' and 'eula.txt', then quits\n--nogui\n--port <Integer>      (default: -1)\n--safeMode            Loads level with vanilla datapack only\n--universe <String>   (default: .)\n--world <String>"
-                );
+                eprintln!("{}", help(&allow));
                 return Ok(false);
             }
             "universe" => universe = PathBuf::from(value.expect("parsed operand")),
