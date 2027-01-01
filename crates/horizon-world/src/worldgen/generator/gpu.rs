@@ -383,6 +383,25 @@ impl Tile {
     }
 }
 
+/// Whether `rule` can place a block that `which` holds for.
+fn places(rule: &MaterialRule, which: &impl Fn(BlockStateId) -> bool) -> bool {
+    match rule {
+        MaterialRule::Block(state) => which(*state),
+        MaterialRule::Reference(rule) => places(rule, which),
+        MaterialRule::Sequence(rules) => rules.iter().any(|rule| places(rule, which)),
+        MaterialRule::Condition { then_run, .. } => places(then_run, which),
+        MaterialRule::OreVein {
+            ore,
+            raw_ore,
+            filler,
+            ..
+        } => [ore, raw_ore, filler]
+            .into_iter()
+            .any(|state| which(*state)),
+        MaterialRule::Bandlands => false, // terracotta
+    }
+}
+
 impl<R: RandomSource + 'static> Pipeline<R>
 where
     R::Positional: Clone + Send + Sync,
@@ -412,7 +431,20 @@ where
             })
             .map(|found| found.1)
             .ok_or("its shape is not a vanilla dimension's")?;
-        let id = |name: &str| self.data.biome_id(name).ok_or("an unknown biome");
+        // The shaders give the heights of both maps as one.
+        let differ = |state: BlockStateId| {
+            let state = self.data.states.get(state);
+            HeightmapType::MotionBlocking.is_opaque(state)
+                != HeightmapType::MotionBlockingNoLeaves.is_opaque(state)
+        };
+        if places(&self.rule, &differ) {
+            return Err("its surface has leaves".into());
+        }
+        let id = |name: &str| match self.data.biome_id(name) {
+            // The shaders write a biome as a byte.
+            Some(id) if id.0 > 255 => Err("it has too many biomes"),
+            id => id.ok_or("an unknown biome"),
+        };
         let biomes = match &self.source {
             ResolvedBiomeSource::MultiNoise(source) => {
                 let entries = source.parameters().entries();
@@ -697,6 +729,19 @@ mod tests {
         assert_eq!(checked_counts(&[0; 256], 4, &[4096]), Some(vec![4096]));
         let fifteen = [vec![0; 15], vec![4096]].concat();
         assert!(checked_counts(&[u64::MAX; 256], 4, &fifteen).is_some());
+    }
+
+    #[test]
+    fn a_block_deep_in_the_surface_rules_is_found() {
+        let block = |id| MaterialRule::Block(BlockStateId(id));
+        let inner = MaterialRule::Sequence(vec![block(2), block(3)]);
+        let rule = MaterialRule::Sequence(vec![
+            MaterialRule::Bandlands,
+            block(1),
+            MaterialRule::Reference(Arc::new(inner)),
+        ]);
+        assert!(places(&rule, &|state| state == BlockStateId(3)));
+        assert!(!places(&rule, &|state| state == BlockStateId(4)));
     }
 
     #[test]
