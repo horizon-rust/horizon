@@ -254,7 +254,12 @@ impl Game<'_> {
     /// to the entity a mod aimed the crosshair at (`client_crosshair`).
     pub(super) fn aim(&self) -> Option<([f64; 3], [f64; 3])> {
         let (eye, dir) = self.view_aim()?;
-        Some((eye, self.crosshair_direction(eye).unwrap_or(dir)))
+        Some((
+            eye,
+            self.touch_aim_direction(dir)
+                .or_else(|| self.crosshair_direction(eye))
+                .unwrap_or(dir),
+        ))
     }
     /// [`Self::aim`] along the view itself, whatever a mod aimed the crosshair at: the ray of
     /// an item that traces its own (`Item.getPlayerPOVHitResult`).

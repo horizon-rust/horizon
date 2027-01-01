@@ -11,10 +11,11 @@
 //! next touch. Nothing draws before the first touch (the seen latch), so a
 //! desktop with no touch surface sees no change.
 //!
-//! Out of this slice, named gaps: world tap
-//! and hold schemes (the crosshair scheme is forced, tap schemes wait),
-//! the layout editor (6a/6b/11c), aux keys and touch keyboard (9b), and
-//! gyro aim (12).
+//! Supports all four layout schemes including MCPE-style tap-to-interact
+//! (`Mode::Tap` / unsplit `Mode::Dpad`) by raycasting through
+//! `TouchControls::aim` and feeding live mining `break_progress` to the
+//! expanding inner-disc touch circle in `touch/draw.rs`. Named gaps:
+//! live flying labels and gyro aim (12).
 use super::{Game, Screen};
 use horizon_client::actions::Action;
 use horizon_client::gamepad::{Button, PadState};
@@ -128,13 +129,43 @@ impl Game<'_> {
     /// mod buttons are picked up without a refresh hook of our own.
     fn touch_refresh(&mut self, size: [u32; 2]) {
         let mut settings = self.merged_touch_settings();
-        // World tap and hold schemes are a later parity step: force the
-        // crosshair scheme so a saved tap layout cannot fire world actions
-        // this wiring does not aim.
         settings.crosshair_gestures = false;
         self.touch_play.controls.settings = settings;
-        self.touch_play.controls.force_crosshair = true;
+        self.touch_play.controls.force_crosshair = false;
         self.touch_play.controls.viewport(size[0], size[1]);
+    }
+
+    /// Unit ray through the active tap-scheme touch point, or `None` when
+    /// crosshair mode or the centre crosshair applies.
+    pub(super) fn touch_aim_direction(&self, forward: [f64; 3]) -> Option<[f64; 3]> {
+        if !self.touch_play_active() || self.touch_play.controls.crosshair() {
+            return None;
+        }
+        let point = self.touch_play.controls.aim?;
+        if (point[0] - 0.5).abs() < 1e-4 && (point[1] - 0.5).abs() < 1e-4 {
+            return None;
+        }
+        let size = self.play_touch_surface();
+        let aspect = f64::from(size[0].max(1)) / f64::from(size[1].max(1));
+        let fov = (self.settings.fov as i32 as f64).clamp(30.0, 110.0);
+        let up_v = super::camera_rotation(
+            horizon_client::camera::CameraType::FirstPerson,
+            self.yaw,
+            self.pitch,
+        ) * glam::Vec3::Y;
+        let up = [f64::from(up_v.x), f64::from(up_v.y), f64::from(up_v.z)];
+        Some(horizon_client_ui::touch::aim::screen_direction(
+            forward, up, point, aspect, fov,
+        ))
+    }
+
+    /// Whether the main-hand item uses on a short world tap (buckets, bone
+    /// meal, spawn eggs, boats, etc.).
+    fn touch_tap_uses(&self) -> bool {
+        self.inventory
+            .get(self.selected)
+            .and_then(Option::as_ref)
+            .is_some_and(|stack| horizon_client_ui::touch::aim::item_uses_on_tap(&stack.item))
     }
 
     fn play_touch_surface(&self) -> [u32; 2] {
@@ -215,10 +246,20 @@ impl Game<'_> {
         self.touch_refresh(size);
         self.touch_sync_flags();
         let state = self.touch_play.controls.poll_state();
-        // World taps are out of this slice; never let one queue up.
-        let _ = self.touch_play.controls.take_tap();
+        let tap = self.touch_play.controls.take_tap();
         self.touch_drain();
         self.touch_dispatch_buttons(&state);
+        if let Some(held_use) = tap {
+            // Re-pick along the tapped ray instead of reusing a stale crosshair pick.
+            self.crosshair.release();
+            let action = if held_use || self.touch_tap_uses() {
+                "key.use"
+            } else {
+                "key.attack"
+            };
+            self.touch_action(action, true);
+            self.touch_action(action, false);
+        }
         // Only the axes join the pad merge: the buttons already fired
         // their labeled actions above, so controller rebindings cannot
         // rename them and a held finger is not a held controller button.
@@ -420,6 +461,11 @@ impl Game<'_> {
         controls.auxiliary_only = false;
         controls.inventory_mode = false;
         controls.hold_uses_item = false;
+        // Feed live mining progress into the classic MCPE expanding-disc touch circle.
+        controls.break_progress = self
+            .mining
+            .as_ref()
+            .map_or(0.0, |m| m.progress.clamp(0.0, 1.0));
     }
 
     /// Custom button tokens and the shortcut request flags, fired through
