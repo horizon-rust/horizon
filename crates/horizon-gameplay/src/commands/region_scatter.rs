@@ -284,7 +284,7 @@ pub fn combine(plans: impl IntoIterator<Item = Plan>) -> Option<Plan> {
 /// The selectors that decide where the command `root`/`ctx` is also sent: an `execute`'s first fork on entities
 /// (`as`, `at`) when no test (`if`, `unless`) comes before it, or the selectors of a command that is an effect on
 /// its targets. None for any other command (an `execute` with no fork leaves it to its command).
-fn plan_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Selector> {
+pub fn plan_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Selector> {
     match root.literals.first().map(String::as_str) {
         Some("execute") => {
             if !root.last_child().command.is_some_and(effect_on_targets) {
@@ -320,6 +320,44 @@ fn plan_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Selector> 
         _ if ctx.command.is_some_and(effect_on_targets) => selectors(ctx).collect(),
         _ => Vec::new(),
     }
+}
+
+/// Those of [`plan_selectors`] whose entities the command works on, and not those it only reads from
+/// (`item replace entity @a weapon from entity <source>`, `teleport @a <pos> facing entity <facingEntity>`).
+pub fn target_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Selector> {
+    let read = |s: &&Selector| {
+        (ctx.args.iter()).any(|a| {
+            matches!(a.name.as_str(), "source" | "facingEntity")
+                && matches!(&a.value, Arg::Entity(from) if std::ptr::eq(from, *s))
+        })
+    };
+    let mut all = plan_selectors(root, ctx);
+    all.retain(|s| !read(s));
+    all
+}
+
+/// The level an `execute` names before its first fork, where the selectors of [`plan_selectors`] then look
+/// (`execute in <level> as @a[distance=..]`). None if that is the sender's own.
+pub fn selector_level(root: &Context) -> Option<Dim> {
+    let mut level = None;
+    if root.literals.first().map(String::as_str) != Some("execute") {
+        return level;
+    }
+    let mut next = Some(root);
+    while let Some(c) = next {
+        match c
+            .literals
+            .iter()
+            .map(String::as_str)
+            .find(|w| *w != "execute")
+        {
+            Some("as" | "at") => break,
+            Some("in") => level = level_arg(c, "dimension").or(level),
+            _ => {}
+        }
+        next = c.child.as_deref();
+    }
+    level
 }
 
 /// A selector that picks a few players by where they stand or at random (`@p`, `@r`, `limit=`, `sort=`) and
@@ -382,8 +420,8 @@ fn block_of(host: &dyn RegionScatterHost, ctx: &Context, name: &str) -> Option<[
     }
 }
 
-/// A `clone` level argument, when it names one.
-fn clone_level(ctx: &Context, name: &str) -> Option<Dim> {
+/// The level an argument (of `clone`, or `execute in`) names.
+fn level_arg(ctx: &Context, name: &str) -> Option<Dim> {
     match ctx.get(name) {
         Some(Arg::Resource(id)) => Some(Dim::from_id(id)),
         _ => None,
@@ -431,8 +469,8 @@ pub fn command_home(
                     named = true;
                     let (from, to) = if id == "clone" {
                         (
-                            clone_level(ctx, "sourceDimension").unwrap_or(dim),
-                            clone_level(ctx, "targetDimension").unwrap_or(dim),
+                            level_arg(ctx, "sourceDimension").unwrap_or(dim),
+                            level_arg(ctx, "targetDimension").unwrap_or(dim),
                         )
                     } else {
                         (dim, dim)
@@ -532,7 +570,7 @@ fn far_selector(host: &dyn RegionScatterHost, s: &Selector) -> Option<Plan> {
 /// Where the command `root`/`ctx` is also sent, `None` for a command that stays in this game. For an `execute`
 /// it is its first fork on entities (`as`, `at`) that decides: every region runs the chain for the executors
 /// it holds. A chain that tests (`if`, `unless`) before it forks, or that forks on `@s`, stays here, and so
-/// does each line of a function until it reaches its own command.
+/// does each line of a function until it reaches its own command. The host's source is the one that fork starts from.
 pub fn scatter_plan(host: &dyn RegionScatterHost, root: &Context, ctx: &Context) -> Option<Plan> {
     if !host.other_games() || !host.may_send_on() || host.in_scatter() {
         return None;

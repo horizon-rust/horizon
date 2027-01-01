@@ -102,7 +102,7 @@ impl Game<'_> {
             sea_level: self.dim.sea_level(),
             teams: std::sync::Arc::new(teams),
             items: Some(self.items()),
-            lid_openers: &self.lid_openers,
+            lid_openers: &self.block_activity.lid_openers,
             mod_effects: if self.remote.is_none() {
                 Some(self)
             } else {
@@ -128,6 +128,7 @@ impl Game<'_> {
             goal_host: (self.native_authoritative()
                 && (mod_api::__private::has_entity_parts()
                     || mod_api::__private::listened(mod_api::HookId::ApplyEffectTick)
+                    || mod_api::__private::listened(mod_api::HookId::EntitySize)
                     || mod_api::__private::listened(mod_api::HookId::LivingChangeTarget)))
             .then_some(self as &dyn horizon_client::mobs::part_goals::GoalHost),
             asks_animal_tame: self.remote.is_none()

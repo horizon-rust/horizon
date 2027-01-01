@@ -7,7 +7,6 @@ use super::level_sounds::LevelSound;
 use super::{Game, commands::Target, creatures::ProjectileHitter, minecarts::CartHit};
 use horizon_client::{
     arrows::{BlockReaction, Pickup, back_off, clip_block_hit},
-    collisions::SceneCollisions,
     enchant::EffectContext,
     items::ItemStack,
     lan::guest::Guest,
@@ -16,7 +15,7 @@ use horizon_client::{
     projectiles::{Projectile, ProjectileKind, border_stop},
 };
 use horizon_core::{
-    geometry::{Aabb, Vec3, traverse_blocks},
+    geometry::{Aabb, Vec3},
     position::BlockPos,
     random::{EntityRandom, LegacyRandom, RandomSource},
 };
@@ -190,35 +189,10 @@ impl Game<'_> {
             .play("minecraft:item.trident.thunder", Some(at), 5.0, 1.0);
     }
     /// `minecraft:hit_block` of Channeling (`AbstractArrow.hitBlockEnchantmentEffects`):
-    /// the block the trident's path first hits, if it is a lightning rod, with
-    /// the hit location clamped into the block (`BlockPos.clampLocationWithin`).
-    fn channel_rod_hit(&mut self, from: Vec3, velocity: Vec3, guest: Option<u32>) {
-        let to = Vec3::new(
-            from.x + velocity.x,
-            from.y + velocity.y,
-            from.z + velocity.z,
-        );
-        let mut scene = SceneCollisions {
-            world: &self.world,
-            binding: self.collision,
-            subject: None,
-        };
-        // ClipContext.Block.COLLIDER with Fluid.NONE.
-        let hit = traverse_blocks(from, to, 1024, |p: BlockPos| {
-            let state = self.world.block(p.x, p.y, p.z);
-            if self.res.facts().is_air(state) {
-                return None;
-            }
-            let shape = self
-                .collision
-                .collision_shape(&mut scene, state, [p.x, p.y, p.z])
-                .ok()?;
-            shape.clip(from, to, p)
-        });
-        let Some(hit) = hit.ok().flatten() else {
-            return;
-        };
-        let state = self.world.block(hit.block.x, hit.block.y, hit.block.z);
+    /// the block the trident hit at `at`, if it is a lightning rod, with the hit
+    /// location clamped into the block (`BlockPos.clampLocationWithin`).
+    fn channel_rod_hit(&mut self, block: BlockPos, at: Vec3, guest: Option<u32>) {
+        let state = self.world.block(block.x, block.y, block.z);
         if !self.in_lightning_rods_tag(state) {
             return;
         }
@@ -227,9 +201,9 @@ impl Game<'_> {
             |v: f64, origin: i32| v.clamp(f64::from(origin) + edge, f64::from(origin) + 1.0 - edge);
         self.channel_lightning(
             [
-                clamp(hit.location.x, hit.block.x),
-                clamp(hit.location.y, hit.block.y),
-                clamp(hit.location.z, hit.block.z),
+                clamp(at.x, block.x),
+                clamp(at.y, block.y),
+                clamp(at.z, block.z),
             ],
             guest,
         );
@@ -276,7 +250,9 @@ impl Game<'_> {
                 self.hurt_held_without_breaking(1);
             }
             let spin_stack = self.held().cloned();
-            let push = horizon_world::view_direction::riptide_push(self.pitch, self.yaw, strength);
+            let push = self
+                .movement_trig()
+                .riptide_push(self.pitch, self.yaw, strength);
             if let Some(p) = self.player.as_mut() {
                 p.velocity = p.velocity.add_vector(push);
                 // Player.startAutoSpinAttack(20, 8, stack).
@@ -558,7 +534,7 @@ impl Game<'_> {
         conn: u32,
         damage: f32,
         owner: Option<Who>,
-        mut attack: horizon_client::health::Attack,
+        attack: horizon_client::health::Attack,
     ) {
         // `damageSources().trident(this, owner)`: a mob that threw it is the causing
         // entity; with no owner there is none, so the attack is nobody's.
@@ -566,12 +542,6 @@ impl Game<'_> {
             Some(Who::Mob(id)) if self.mobs.iter().any(|m| m.id == id) => Some(id),
             _ => None,
         };
-        if owner.is_none() {
-            attack.attacker = 0;
-            attack.living_cause = None;
-            attack.player_uuid = None;
-            attack.held = [None, None];
-        }
         let Some(host) = self.lan.as_ref() else {
             return;
         };
@@ -779,7 +749,12 @@ impl Game<'_> {
             // resets the fall.
             let (ticks, extinguished, visited_fluids, put_out_by) =
                 scene.apply_block_effects(from, to, fall_distance, fire_ticks, |state, p, _| {
-                    if &*facts.get(state).name == "minecraft:honey_block"
+                    let name = &*facts.get(state).name;
+                    // Entity.makeStuckInBlock forgets the fall.
+                    if horizon_client::projectiles::stuck_speed_of(name).is_some() {
+                        t.fall_distance = 0.0;
+                    }
+                    if name == "minecraft:honey_block"
                         && let Some(v) = horizon_client::projectiles::honey_slide(
                             t.velocity,
                             to,
@@ -957,8 +932,8 @@ impl Game<'_> {
             };
             hint = i + 1;
             let at = self.tridents[i].position;
+            self.tridents[i].previous = at;
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
-                self.tridents[i].previous = at;
                 continue;
             }
             if !self.native_tick_pre_one(&mut round, id, "minecraft:trident") {
@@ -1147,8 +1122,14 @@ impl Game<'_> {
                 // `hitTargetOrDeflectSelf` below then runs instead.
                 let from = t.position;
                 let flight = t.velocity;
-                let clip =
-                    clip_block_hit(&self.world, self.res.facts(), self.collision, from, flight);
+                let clip = clip_block_hit(
+                    &self.world,
+                    self.res.facts(),
+                    self.collision,
+                    from,
+                    flight,
+                    t.fall_distance,
+                );
                 let end = clip.map_or(from.add_vector(flight), |(at, _, _)| at);
                 let border = border_stop(from, end, self.border.bounds());
                 // The clipped segment the entity search runs along: from to
@@ -1322,7 +1303,15 @@ impl Game<'_> {
                         // damage and statistics still belong to that player.
                         let thrower = owner.map(|_| Who::Player).or(owner_who);
                         let aim = self.attacker_aim(thrower);
-                        let mut attack = self.attack_of(attacker as i32);
+                        // Resolve the owner after the impact hook. A dispenser's trident
+                        // has no living attacker, even when a creative player is in place.
+                        let mut attack = match owner_who {
+                            Some(_) => self.attack_of_who(owner_who),
+                            None => Default::default(),
+                        };
+                        if let Some(player) = owner {
+                            attack.creative_player = player.creative;
+                        }
                         attack.projectile = Some(t.id as i32);
                         attack.projectile_entity = Some((
                             "minecraft:trident",
@@ -1609,8 +1598,10 @@ impl Game<'_> {
                                 f64::from(block.z) + 0.5,
                             ],
                         );
-                        if t.stack.enchantment_level("minecraft:channeling") > 0 {
-                            self.channel_rod_hit(from, flight, t.guest);
+                        if let Some(at) = hit_at
+                            && t.stack.enchantment_level("minecraft:channeling") > 0
+                        {
+                            self.channel_rod_hit(block, at, t.guest);
                         }
                         // `ThrownTrident.hitBlockEnchantmentEffects`: the
                         // stack's datapack hit-block effects at the struck
@@ -2225,6 +2216,36 @@ mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn a_trident_only_bypasses_invulnerability_for_its_creative_owner() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let mut player = PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap();
+            player.entity_id = 41;
+            game.player = Some(player);
+            game.creative = true;
+            game.level.player_uuid = Some([0, 0, 0, 41]);
+            game.tickets.update(None);
+            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            for (owner, health) in [(None, 10.0), (game.level.player_uuid, 2.0)] {
+                let mut pig = Mob::new(42, kind.clone(), Vec3::new(2.5, 64.0, 2.5), 0.0);
+                pig.invulnerable_flag = true;
+                game.mobs.push(pig);
+                let mut shot =
+                    super::ThrownTrident::remote(43, Vec3::new(1.5, 64.5, 2.5), 0.0, 0.0);
+                shot.velocity = Vec3::new(1.0, 0.0, 0.0);
+                shot.owner_uuid = owner;
+                game.tridents.push(shot);
+                game.tick_tridents();
+                assert!(game.tridents.pop().unwrap().dealt_damage, "the trident hit");
+                assert_eq!(game.mobs.pop().unwrap().health, health, "owner {owner:?}");
+            }
+        });
+    }
+
     /// `ThrownTrident.onHitEntity` builds
     /// `damageSources().trident(this, owner == null ? this : owner)`: an
     /// ownerless (dispenser) trident is its own causing entity, so its
@@ -2463,10 +2484,9 @@ mod tests {
 
     /// `ThrownTrident.onHitEntity` into `SulfurCube.hurtServer`: a burning
     /// player-thrown trident primes an explosive cube inside the hurt, so
-    /// `entity.tnt.primed` sounds before the trident's own hit sound, and
-    /// before the knockback's hit sound (still pending its mob tick, after
-    /// the priming). `tick_tridents` runs before the mobs tick, so the
-    /// hurt drains the cube's outbox itself instead of leaving the priming
+    /// `entity.tnt.primed` sounds before the knockback's hit sound, and both
+    /// before the trident's own. `tick_tridents` runs before the mobs tick,
+    /// so the hurt drains the cube's outbox itself instead of leaving them
     /// to the deferred mob-tick drain.
     #[test]
     #[ignore = "daily"]
@@ -2506,10 +2526,11 @@ mod tests {
             let at = |name: &str| heard.iter().position(|s| s.event.contains(name));
             let primed_at = at("entity.tnt.primed").expect("the primed sound plays in the hurt");
             let hit_at = at("item.trident.hit").expect("the trident's hit sound plays");
-            assert!(primed_at < hit_at, "primed before the hit sound: {heard:?}");
+            let knock_at =
+                at("sulfur_cube.explosive.hit").expect("the knockback's sound plays in the hurt");
             assert!(
-                at("sulfur_cube.explosive.hit").is_none() && cube.extra.scratch[1] & 2 == 2,
-                "the knockback hit sound waits for the mob tick, after the priming: {heard:?}"
+                primed_at < knock_at && knock_at < hit_at,
+                "primed, knocked, then the trident's hit sound: {heard:?}"
             );
         });
     }

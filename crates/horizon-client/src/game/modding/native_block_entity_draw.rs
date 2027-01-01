@@ -1248,6 +1248,7 @@ impl Game<'_> {
         self.world
             .block_entities
             .mods_near(camera.x, camera.z, self.view_distances().furthest)
+            .filter(|p| self.block_entity_column_lit(p.0, p.2))
             .map(|p| ([p.0, p.1, p.2], self.world.block(p.0, p.1, p.2).0))
             .filter(|&(pos, state)| {
                 let facts = self.res.facts().get(BlockStateId(state));
@@ -1260,6 +1261,11 @@ impl Game<'_> {
                         ))
             })
             .collect()
+    }
+    /// Whether no vanilla renderer draws the block entity of a block in `state`, so its mod
+    /// may (`mod_block_entity_geometry`).
+    pub(super) fn leaves_block_entity_to_mods(&self, state: u32) -> bool {
+        !self.res.block_entity_render().renders(state)
     }
     /// The mod block entities' view distances: the parts are asked once for each mod block
     /// (`native_block_entity_view_distance`) the first time they're needed, and kept.

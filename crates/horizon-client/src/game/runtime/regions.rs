@@ -32,6 +32,9 @@ mod animations;
 #[cfg(test)]
 #[path = "regions/block_contact_tests.rs"]
 mod block_contact_tests;
+#[cfg(test)]
+#[path = "regions/commands_once_tests.rs"]
+mod commands_once_tests;
 #[path = "regions/handover.rs"]
 mod handover;
 #[cfg(test)]
@@ -176,6 +179,8 @@ pub(super) struct RegionState {
     pub(super) join_load: Vec<(i32, i32)>,
     /// The server's: chunks of waiting joins' areas that their region holds loaded and lit.
     pub(super) join_ready: FxHashSet<(i32, i32)>,
+    /// The server's: chunks waiting joins need that their region could not generate.
+    pub(super) join_failed: FxHashSet<(i32, i32)>,
     /// The tick a command run again first ran in, while it is.
     pub(super) deferred_since: Option<u64>,
     /// Who typed the command this game now runs for another region (game/administration/commands/

@@ -109,7 +109,9 @@ impl OrderedTickHost for Game<'_> {
         let Some(i) = self.tnts.locate(join) else {
             return Ok(());
         };
+        // Before the mods hear of the tick: a move they make in it counts.
         let at = self.tnts[i].position;
+        self.tnts[i].previous = at;
         if !self.entity_ticking_area()(at.x.floor() as i32, at.z.floor() as i32) {
             self.went_idle(join);
             return Ok(());
@@ -166,6 +168,7 @@ impl OrderedTickHost for Game<'_> {
         };
         *next_falling = i + 1;
         let at = self.falling[i].position;
+        self.falling.update(i, |f| f.previous = at);
         if !self.entity_ticking_area()(at.x.floor() as i32, at.z.floor() as i32) {
             self.went_idle(join);
             return (false, Ok(()));
@@ -217,6 +220,7 @@ impl OrderedTickHost for Game<'_> {
         };
         let at = self.orbs[i].position;
         if !self.entity_ticking_area()(at.x.floor() as i32, at.z.floor() as i32) {
+            self.orbs[i].previous = at;
             self.went_idle(join);
             return;
         }
@@ -242,6 +246,8 @@ impl OrderedTickHost for Game<'_> {
         let refuses = [
             self.saved_refuses_damage(orb_id, "minecraft:lava", false),
             self.saved_refuses_damage(orb_id, "minecraft:on_fire", false),
+            self.saved_refuses_damage(orb_id, "minecraft:in_fire", false),
+            self.saved_refuses_damage(orb_id, "minecraft:cactus", false),
         ];
         let silent = self
             .persist
@@ -254,6 +260,7 @@ impl OrderedTickHost for Game<'_> {
         let hooks = &self.damage_hooks;
         let o = &mut self.orbs[i];
         let ordered = &mut self.ordered;
+        let mut melts = Vec::new();
         let mut next_float = || ordered.next_orb_lava_float();
         let (stays, step) = {
             let audio = &mut self.audio;
@@ -273,11 +280,13 @@ impl OrderedTickHost for Game<'_> {
                 if silent { None } else { Some(&mut on_sound) },
                 nearby,
                 Some(world_movement!(self)),
+                Some((registry, &mut melts)),
                 &mut |world, damage| {
-                    let (damage_type, vanilla) = if damage == "minecraft:on_fire" {
-                        ("minecraft:on_fire", refuses[1])
-                    } else {
-                        ("minecraft:lava", refuses[0])
+                    let (damage_type, vanilla) = match damage {
+                        "minecraft:on_fire" => ("minecraft:on_fire", refuses[1]),
+                        "minecraft:in_fire" => ("minecraft:in_fire", refuses[2]),
+                        "minecraft:cactus" => ("minecraft:cactus", refuses[3]),
+                        _ => ("minecraft:lava", refuses[0]),
                     };
                     let source = horizon_client::health::HurtSource {
                         damage_type,
@@ -304,20 +313,37 @@ impl OrderedTickHost for Game<'_> {
             )
         };
         let snow = (o.previous, o.position, o.bounds(), o.velocity);
-        if step.clear_freeze {
-            if let Some(horizon_core::nbt::Tag::Compound(raw)) = self.persist.raw.get_mut(&orb_id) {
-                raw.remove(&"TicksFrozen".into());
-            }
-            if self.in_rain(snow.1, snow.2.max_position().y) {
-                self.orbs[i].fire_ticks = 0;
-            }
+        let (on_ground, support) = (o.on_ground, o.support.supporting_block);
+        if on_ground {
+            self.body_steps_on_ore(snow.1, support);
         }
+        // A mod's hook on the ore's change may have blown the orb up.
+        let Some(i) = self.orbs.locate_hinted(join, i) else {
+            return;
+        };
+        if step.clear_freeze
+            && let Some(horizon_core::nbt::Tag::Compound(raw)) = self.persist.raw.get_mut(&orb_id)
+        {
+            raw.remove(&"TicksFrozen".into());
+        }
+        if self.remote.is_none() {
+            self.put_out_orb(i, melts, step.was_on_fire && !silent);
+        }
+        // A melted block's hooks may have removed orbs.
+        let Some(i) = self.orbs.locate_hinted(join, i) else {
+            return;
+        };
         self.entity_powder_snow_particles(snow.0, snow.1, snow.2, snow.3, false);
         let (from, to) = (snow.0, snow.1);
         self.entity_section_step(orb_id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         self.orb_moved(i, step);
-        if !stays || self.orb_cactus_hits(i) {
-            self.orbs.remove(i);
+        // `ExperienceOrb.tick` ages out after `applyEffectsFromBlocks`.
+        let expired = !stays && self.remote.is_none() && self.orbs[i].age >= 6000;
+        if !stays {
+            let gone = self.orbs.remove(i);
+            if expired {
+                self.leaving_body_contacts(super::block_ticks::BodyContact::of(&gone));
+            }
         }
     }
 
@@ -544,6 +570,28 @@ impl Game<'_> {
             );
         }
         self.native_tick_post_batch(round);
+    }
+
+    /// The end of `Entity.applyEffectsFromBlocks` for an orb: the blocks that put it out melt or
+    /// lose a level, rain puts it out, and an orb that came in burning (`hisses`) is heard.
+    fn put_out_orb(
+        &mut self,
+        i: usize,
+        melts: Vec<horizon_core::position::BlockPos>,
+        hisses: bool,
+    ) {
+        let o = &self.orbs[i];
+        let (at, top) = (o.position, o.bounds().max_position().y);
+        if o.fire_ticks > 0 && self.in_rain(at, top) {
+            self.orbs[i].fire_ticks = 0;
+        }
+        let out = self.orbs[i].fire_ticks <= 0;
+        for pos in melts {
+            self.put_out_by_block(pos);
+        }
+        if hisses && out {
+            self.extinguish_sound([at.x, at.y, at.z]);
+        }
     }
 
     pub(super) fn orb_moved(&mut self, i: usize, step: horizon_client::entities::OrbMove) {
@@ -797,6 +845,70 @@ mod tests {
             } else {
                 assert!(game.dropped.is_empty());
             }
+        });
+    }
+
+    /// A cart that waits for an earlier mob seats the mob its own tick picks up, at once.
+    #[test]
+    #[ignore = "daily"]
+    fn a_waiting_cart_seats_the_mob_it_picks_up() {
+        use super::super::minecarts::{CartKind, Minecart};
+        use horizon_client::entities::ItemEntity;
+        use horizon_client::items::ItemStack;
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world_root = game.save.root.clone();
+            game.build_registries();
+            super::super::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                game,
+                ChunkPos::new(0, 0),
+            );
+            game.streaming.forced.insert((0, 0));
+            let [rail, stone] = ["minecraft:rail", "minecraft:stone"]
+                .map(|name| game.pack.assets.registry.default_state(name).unwrap());
+            for z in 6..=11 {
+                game.world.set(8, 63, z, stone).unwrap();
+                game.world.set(8, 64, z, rail).unwrap();
+            }
+            let kind = game.res.mob_types()["minecraft:pig"].clone();
+            let pig = |id, at| {
+                let mut pig = Mob::new(id, kind.clone(), at, 0.0);
+                pig.no_gravity = true;
+                pig.no_ai = true;
+                pig
+            };
+            game.next_entity += 4;
+            let first = game.next_entity - 3;
+            // A mob, then an item still to tick: both joined before the cart, which waits.
+            game.mobs.push(pig(first, Vec3::new(12.5, 64.0, 8.5)));
+            let mut item = ItemEntity::new(
+                first + 1,
+                ItemStack::new("minecraft:apple", 1),
+                Vec3::new(2.5, 65.0, 2.5),
+                Vec3::ZERO,
+                0.0,
+            );
+            item.no_gravity = true;
+            game.dropped.push(item);
+            let mut cart =
+                Minecart::new(first + 2, CartKind::Rideable, Vec3::new(8.5, 64.0625, 8.5));
+            cart.velocity = Vec3::new(0.0, 0.0, 0.3);
+            game.carts.push(cart);
+            game.mobs.push(pig(first + 3, Vec3::new(9.5, 64.0625, 8.8)));
+
+            game.tick_world(true).unwrap();
+            let cart = &game.carts[0];
+            let rider = game.mobs.iter().find(|m| m.id == first + 3).unwrap();
+            assert_eq!(rider.extra.mount, Some(cart.id), "picked up");
+            assert!(rider.extra.passenger);
+            assert_eq!(
+                (rider.position.x, rider.position.z),
+                (cart.position.x, cart.position.z),
+                "seated on the cart"
+            );
         });
     }
 

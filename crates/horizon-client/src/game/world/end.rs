@@ -2,6 +2,7 @@
 //! gateway travel, the obsidian arrival platform, the exit portal and the End
 //! sky. The dragon fight itself lives in game/mobs/dragon.rs: the podium is
 //! inactive until the dragon dies.
+use super::initial_spawn::{SpawnChunkFailed, SpawnWait};
 use super::{Dim, Game};
 use horizon_client::{
     Result,
@@ -261,7 +262,9 @@ pub(super) fn end_arrival_transition(
         .respawn_config
         .filter(|c| own_point && c.dim == game.dim)
     {
-        if let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)? {
+        if !game.respawn_point_fails(c)
+            && let Some((at, yaw, pitch)) = game.find_respawn_and_use(c, false)?
+        {
             return Ok(Some(EndArrival {
                 at,
                 yaw: Some(yaw),
@@ -289,10 +292,11 @@ pub(super) fn end_arrival_transition(
     if let Some(world) = game.level.world_spawn.filter(|w| w[0] == x && w[2] == z) {
         return Ok(match game.search_spawn(world, finder) {
             Ok(at) => Some(arrival(at)),
-            Err(chunk) => {
+            Err(SpawnWait::Loading(chunk)) => {
                 game.spawn_wait.push((game.dim, chunk));
                 None
             }
+            Err(SpawnWait::Failed(chunk)) => return Err(SpawnChunkFailed(chunk).into()),
         });
     }
     let y = game.land_column(x, z).map_or(target.y, f64::from);
@@ -2474,6 +2478,9 @@ impl Game<'_> {
             Arriving::Pearl(mut pearl) => {
                 horizon_client::end_gateway::place_pearl(&mut pearl, at);
                 // ThrownEnderpearl.teleport: placePortalTicket where it came out.
+                // That ticket makes the chunk tick, so the pearl falls; the travel's own
+                // entry keeps the chunk loaded until streaming has read the ticket.
+                self.place_portal_ticket(key);
                 self.end.travel.tickets.retain(|(c, _)| *c != key);
                 self.end.travel.tickets.push((key, PORTAL_TICKET));
                 self.add_projectile(*pearl);

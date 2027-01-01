@@ -16,7 +16,7 @@ pub(in crate::game) struct GuestPlay {
     pub(in crate::game) boosted: Option<u64>,
     /// The last ping the guest had answered at that replay's turn before.
     pub(in crate::game) answered: Option<u64>,
-    using: Option<(usize, u32)>,
+    pub(in crate::game) using: Option<(usize, u32)>,
     use_duration: i32,
     use_start: super::using_item::UseStart,
     use_delay: u32,
@@ -181,6 +181,13 @@ struct GuestFeedback {
     level_sounds: Vec<(String, [f64; 3], f32, f32, mod_api::SoundSource)>,
 }
 
+/// A dedicated command's active guest loan, which a function can renew.
+pub(super) struct CommandGuestTurn {
+    swap: GuestSwap,
+    outer: Dim,
+    conn: u32,
+    renewed: bool,
+}
 /// The game's own state while a guest's is swapped in (`enter_guest`), and
 /// the guest's records that live outside `Guest`.
 pub(super) struct GuestSwap {
@@ -497,11 +504,16 @@ impl Game<'_> {
     }
 }
 
-fn captured_block_break(sound: &horizon_client::audio::CapturedSound, blocks: &[[f64; 3]]) -> bool {
+/// Whether `sound` is the break sound of one of `blocks`. Any other sound at a
+/// broken block, such as the bucket that scooped it up, is the server's own.
+fn captured_block_break(
+    sound: &horizon_client::audio::CapturedSound,
+    blocks: &[([f64; 3], std::sync::Arc<str>)],
+) -> bool {
     sound.entity.is_none()
-        && blocks
-            .iter()
-            .any(|b| (0..3).all(|k| (b[k] + 0.5 - sound.position[k]).abs() < 1e-6))
+        && blocks.iter().any(|(b, name)| {
+            **name == *sound.event && (0..3).all(|k| (b[k] + 0.5 - sound.position[k]).abs() < 1e-6)
+        })
 }
 
 /// ClientboundSwingAnimationPacket: the hand and the animation (its type and

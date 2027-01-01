@@ -111,6 +111,9 @@ mod selector_restore_tests;
 #[cfg(test)]
 #[path = "fall_flying_tests.rs"]
 mod fall_flying_tests;
+#[cfg(test)]
+#[path = "fall_immunity_tests.rs"]
+mod fall_immunity_tests;
 #[path = "ai_glide.rs"]
 mod glide;
 #[cfg(test)]
@@ -473,8 +476,7 @@ fn after_base_tick(
     // LivingEntity.tick checks the bed even for mobs without AI.
     if super::villager::sleeping(m)
         && !sleep_answer.unwrap_or_else(|| {
-            super::villager::sleeping_pos(m)
-                .is_some_and(|p| w.block_name(p[0], p[1], p[2]).ends_with("_bed"))
+            super::villager::sleeping_pos(m).is_some_and(|p| super::villager::is_bed(w, p))
         })
     {
         super::villager::stop_sleeping(m, w, events);
@@ -671,6 +673,11 @@ pub fn finish_tick(
         // SulfurCube.doPush applies the body's contact damage even with NoAI.
         // Player contact keeps its existing player_push route.
         super::sulfur_cube::mob_contacts(m, w, events);
+    }
+    // Also refreshDirtyAttributes, after the cube's contacts, which belong to its aiStep.
+    // The caller resizes a mob with gear, once it has collected the worn modifiers.
+    if !m.has_gear() {
+        m.refresh_scale(w);
     }
     if m.species() == Species::Rabbit {
         super::rabbit::post_tick(m);
