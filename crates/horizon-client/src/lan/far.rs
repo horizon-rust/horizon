@@ -15,7 +15,7 @@ use crate::world::World;
 use crate::{
     biome::Biomes,
     fast_hash::FxHashMap,
-    save::{SaveDir, Unsaved},
+    save::{FarRead, SaveDir, Unsaved},
 };
 use horizon_world::registry::BlockRegistry;
 use std::{
@@ -46,9 +46,19 @@ pub struct Source {
     encoder: ChunkEncoder,
 }
 
-/// Reads a saved chunk's body: the game's reads it with `SaveDir::load_far`, encoded by
+/// Why a column read has no body.
+#[derive(Clone, Copy, PartialEq)]
+enum Empty {
+    /// It was saved before it was finished.
+    Unfinished,
+    /// Not saved, or not readable just now.
+    Unread,
+}
+
+/// Reads a saved chunk's body: the game's reads it with `SaveDir::read_far`, encoded by
 /// `ChunkEncoder::body_alone`.
-type ReadOne = Arc<dyn Fn(&Source, i32, i32, Option<&View>) -> Option<ReadBody> + Send + Sync>;
+type ReadOne =
+    Arc<dyn Fn(&Source, i32, i32, Option<&View>) -> Result<ReadBody, Empty> + Send + Sync>;
 /// What the save doesn't hold of a column's region (`SaveDir::far_unsaved`), none when it can't say.
 type FindUnsaved = Arc<dyn Fn(&Source, i32, i32) -> Option<Unsaved> + Send + Sync>;
 
@@ -107,8 +117,12 @@ impl Far {
         Self::start(
             max,
             Arc::new(move |source: &Source, x, z, view| {
-                let chunk = source.save.load_far(x, z, &registry, &biomes)?;
-                Some(match view {
+                let chunk = match source.save.read_far(x, z, &registry, &biomes) {
+                    FarRead::Full(chunk) => chunk,
+                    FarRead::Unfinished => return Err(Empty::Unfinished),
+                    FarRead::Unread => return Err(Empty::Unread),
+                };
+                Ok(match view {
                     Some(view) => {
                         let (body, faces) = source.encoder.terrain_body_alone(
                             &chunk,
@@ -131,7 +145,10 @@ impl Far {
     ) -> Self {
         Self::start(
             max,
-            Arc::new(move |source, x, z, _| read_one(source, x, z).map(|bytes| (bytes, None))),
+            Arc::new(move |source, x, z, _| {
+                let body = read_one(source, x, z).ok_or(Empty::Unread)?;
+                Ok((body, None))
+            }),
             Arc::new(|_, _, _| None),
         )
     }
@@ -706,20 +723,24 @@ mod tests {
         assert_eq!(reads.load(Ordering::Relaxed), 2);
     }
 
-    /// One look at a region's header answers for every column it doesn't hold. A saved column that is not full is
-    /// read once, and again only after the region was written.
+    /// One look at a region's header answers for every column it doesn't hold. A saved column that is not finished
+    /// is read once, and again only after the region was written; one that could not be read is tried again.
     #[test]
     fn a_region_is_asked_once_for_all_it_does_not_hold() {
         let reads = Arc::new(Mutex::new(Vec::new()));
         let looks = Arc::new(AtomicUsize::new(0));
         let revision = Arc::new(AtomicUsize::new(0));
         let (made, looked, written) = (reads.clone(), looks.clone(), revision.clone());
-        // The save holds the columns at z 0: those at even x are full.
+        // The save holds the columns at z 0: those at even x are full, at 3 not finished, at 1 unreadable.
         let mut far = on_a_save(Far::start(
             16,
             Arc::new(move |_, x, _, _| {
                 made.lock().unwrap().push(x);
-                (x % 2 == 0).then(|| (vec![x as u8], None))
+                match x % 4 {
+                    0 | 2 => Ok((vec![x as u8], None)),
+                    3 => Err(Empty::Unfinished),
+                    _ => Err(Empty::Unread),
+                }
             }),
             Arc::new(move |_, _, _| {
                 looked.fetch_add(1, Ordering::Relaxed);
@@ -739,14 +760,59 @@ mod tests {
         assert_eq!((looks.load(Ordering::Relaxed), reads()), (1, vec![]));
         assert!(matches!(read(&mut far, 4, 0), Saved::Body(_)));
         assert!(matches!(read(&mut far, 3, 0), Saved::Missing));
-        assert_eq!(reads(), [4, 3]);
+        assert!(matches!(read(&mut far, 1, 0), Saved::Missing));
+        assert_eq!(reads(), [4, 3, 1]);
         far.pool.age(pool::MISSING_FOR);
         assert!(matches!(read(&mut far, 3, 0), Saved::Missing));
         assert_eq!((looks.load(Ordering::Relaxed), reads()), (2, vec![]));
+        assert!(matches!(read(&mut far, 1, 0), Saved::Missing));
+        assert_eq!(reads(), [1]);
         revision.store(1, Ordering::Relaxed);
         far.pool.age(pool::MISSING_FOR);
         assert!(matches!(read(&mut far, 3, 0), Saved::Missing));
         assert_eq!((looks.load(Ordering::Relaxed), reads()), (3, vec![3]));
+    }
+
+    /// A column found unfinished by a read that began before its region was written is not held to be unfinished in
+    /// the written one: it runs out, and is read again.
+    #[test]
+    fn an_unfinished_read_from_before_a_write_is_tried_again() {
+        let revision = Arc::new(AtomicUsize::new(0));
+        let (at, read_at) = (revision.clone(), revision.clone());
+        let gate = Arc::new(Mutex::new(()));
+        let (held, started) = (gate.clone(), Arc::new(AtomicUsize::new(0)));
+        let begun = started.clone();
+        let mut far = on_a_save(Far::start(
+            16,
+            Arc::new(move |_, x, _, _| {
+                let finished = read_at.load(Ordering::Relaxed) > 0 || x != 0;
+                if x == 0 {
+                    begun.fetch_add(1, Ordering::Relaxed);
+                    drop(held.lock());
+                }
+                finished.then(|| (vec![1], None)).ok_or(Empty::Unfinished)
+            }),
+            Arc::new(move |_, _, _| {
+                Some(Unsaved {
+                    revision: at.load(Ordering::Relaxed) as u64,
+                    unsaved: [0; 16],
+                    queued: [0; 16],
+                })
+            }),
+        ));
+        let holding = gate.lock().unwrap();
+        assert!(matches!(far.saved(0, 0), Saved::Waiting));
+        while started.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        // The region is written, and looked at again for another column, while the read goes on.
+        revision.store(1, Ordering::Relaxed);
+        far.pool.age(pool::MISSING_FOR);
+        assert!(matches!(read(&mut far, 1, 0), Saved::Body(_)));
+        drop(holding);
+        assert!(matches!(read(&mut far, 0, 0), Saved::Missing));
+        far.pool.age(pool::MISSING_FOR);
+        assert!(matches!(read(&mut far, 0, 0), Saved::Body(_)));
     }
 
     /// The readers can enter a wasm mod (a block entity's update tag): they run on the guest stack.

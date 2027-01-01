@@ -111,6 +111,15 @@ impl FarRegions {
     }
 }
 
+/// What a far read of a chunk found ([`SaveDir::read_far`]).
+pub enum FarRead {
+    Full(Box<Chunk>),
+    /// Saved before it was full or lit: so until its region is written again.
+    Unfinished,
+    /// Not saved, or not readable just now.
+    Unread,
+}
+
 /// A bit for each chunk of a region.
 pub type RegionBits = [u64; 16];
 

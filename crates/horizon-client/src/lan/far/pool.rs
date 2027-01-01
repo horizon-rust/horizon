@@ -11,7 +11,7 @@
 //!   players' reach are not read one by one.
 //! - Bytes: the bodies kept, read ahead or for players walking back, are at most [`BYTES`].
 
-use super::{ReadBody, Reader, Source, Unsaved, View};
+use super::{Empty, ReadBody, Reader, Source, Unsaved, View};
 use crate::{
     fast_hash::{FxHashMap, FxHashSet},
     lan::brake::{Brake, Pace},
@@ -110,7 +110,7 @@ fn region((level, x, z): Column) -> Region {
 }
 
 /// The columns of a region the save has none to send of, for [`MISSING_FOR`] from `at`: those it doesn't hold,
-/// and those read and found not to be full. The second stay known for as long as nothing of the region is
+/// and those read and found not to be finished. The second stay known for as long as nothing of the region is
 /// written (`Unsaved::revision`).
 struct Absent {
     at: Instant,
@@ -324,28 +324,44 @@ impl State {
         None
     }
 
-    fn read(&mut self, column: Column, variant: Variant, body: Option<ReadBody>) {
+    /// A column is no longer being read. Whether what was read of it is still up to date.
+    fn finish(&mut self, column: Column, variant: Variant) -> bool {
         let Some(reads) = self.reading.get_mut(&column) else {
-            return;
+            return false;
         };
         let Some(at) = reads.iter().position(|r| r.0 == variant) else {
-            return;
+            return false;
         };
         let (_, stale) = reads.swap_remove(at);
         if reads.is_empty() {
             self.reading.remove(&column);
         }
-        if stale {
-            return;
-        }
-        if body.is_none()
-            && let Some(absent) = self.region(column)
+        !stale
+    }
+
+    /// Keeps what was read of a column, `revision` being its region's when the read began.
+    fn read(&mut self, want: &Want, revision: Option<u64>, body: Result<ReadBody, Empty>) {
+        let (column, variant) = (want.column, want.variant);
+        if !self.finish(column, variant)
+            || matches!(body, Err(Empty::Unfinished)) && self.unfinished(column, revision)
         {
-            let (word, bit) = region_bit(column.1, column.2);
-            absent.columns[word] |= bit;
             return;
         }
-        self.insert(column, variant, body);
+        self.insert(column, variant, body.ok());
+    }
+
+    /// A column was read under this revision of its region and is not finished. Under another one it may have been
+    /// finished since: it is then not noted here (false), but kept as an entry, which runs out.
+    fn unfinished(&mut self, column: Column, revision: Option<u64>) -> bool {
+        let Some(absent) = self
+            .region(column)
+            .filter(|absent| Some(absent.revision) == revision)
+        else {
+            return false;
+        };
+        let (word, bit) = region_bit(column.1, column.2);
+        absent.columns[word] |= bit;
+        true
     }
 }
 
@@ -417,24 +433,28 @@ impl Pool {
             let _ = horizon_guest_stack::spawn(format!("Far chunk reader #{n}"), move || {
                 while let Some(Job(want)) = pool.take(n) {
                     let (_, x, z) = want.column;
-                    let known = pool.lock().region(want.column).is_some();
-                    if !known && let Some(now) = unsaved(&want.source, x, z) {
+                    let known = pool.lock().region(want.column).map(|a| a.revision);
+                    let mut revision = known;
+                    if known.is_none()
+                        && let Some(now) = unsaved(&want.source, x, z)
+                    {
+                        revision = Some(now.revision);
                         let mut state = pool.lock();
                         state.looked(want.column, now);
                         if state.is_absent(want.column) {
-                            state.read(want.column, want.variant, None);
+                            state.finish(want.column, want.variant);
                             continue;
                         }
                     }
                     let body = read(&want.source, x, z, want.view.as_ref());
-                    if let Some((body, _)) = &body {
+                    if let Ok((body, _)) = &body {
                         // A running mean, roughly: the share needs no better.
                         let mean = pool.body.load(Ordering::Relaxed);
                         pool.body
                             .store(mean - mean / 16 + body.len() / 16, Ordering::Relaxed);
                     }
                     let mut state = pool.lock();
-                    state.read(want.column, want.variant, body);
+                    state.read(&want, revision, body);
                     state.trim(BYTES.saturating_sub(pool.protected.load(Ordering::Relaxed)));
                 }
             });

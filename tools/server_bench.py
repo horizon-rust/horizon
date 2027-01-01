@@ -1307,7 +1307,8 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
         report = out / f'{name}-bots.json'
         # The far ring is a circle and goes on filling while a bot moves: the bots never hold a whole square of it,
         # so the warm-up covers its fill.
-        gate = bool(bots and (args.world or args.wait_ready) and not args.max_view_distance)
+        far_ring = kind == 'horizon' and args.max_view_distance > int(view)
+        gate = bool(bots and (args.world or args.wait_ready) and not far_ring)
         total = (bots * args.join_every + (args.ready_timeout if gate else 0) + args.warmup + args.seconds
                  + (200 if args.grid else 0))
         # The summary comes back on stdout after the per-second lines, so it works over ssh too.
@@ -1316,7 +1317,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
              *bots_command(args), '--server', f'{args.connect}:{port}', '--bots', str(bots),
              '--behaviour', behaviour, '--join-every', str(args.join_every), '--seconds', str(int(total)),
              '--seed', str(args.seed), '--report', '-', '--stdin-stop', '--view-distance',
-             str(args.max_view_distance or view),
+             str(args.max_view_distance if far_ring else view),
              *(['--explore-speed', str(args.explore_speed)] if args.explore_speed else []),
              *(['--height', '0', '--ground'] if args.ground else []),
              *(['--say-every', str(args.chat_every)] if args.chat_every else []),
