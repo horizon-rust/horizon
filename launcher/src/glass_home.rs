@@ -66,6 +66,11 @@ impl Launcher {
         self.window_width < frame::NARROW
     }
 
+    /// Where a phone's sheet starts: under the top bar, which it would otherwise cut through.
+    pub(super) fn sheet_top() -> Pixels {
+        px(theme::TOPBAR + 8.)
+    }
+
     /// The head: what Home shows above its tabs. `tag`: the Horizon version it plays (empty for a
     /// Java instance); `prepared`: whether that version's files are ready.
     pub(super) fn glass_home_head(

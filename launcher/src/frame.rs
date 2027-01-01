@@ -1394,6 +1394,8 @@ impl Launcher {
             .chain([settings])
             .collect();
         let at = pages.iter().position(|(page, ..)| *page == self.page);
+        // More names than these don't fit beside each other: only the open page keeps its own.
+        let crowded = pages.len() > 5;
         let origin = ui::PillOrigin::default();
         let mut bar = div()
             .id(ID)
@@ -1442,9 +1444,11 @@ impl Launcher {
                 .rounded(px(radius::ROW))
                 .cursor_pointer()
                 .active(|s| s.bg(white(fill::ROW_HOVER)))
+                .when(crowded && on, |d| d.flex_none().px(px(12.)))
+                .when(crowded && !on, |d| d.tooltip(ui::tip(tr(label))))
                 .child(ui::pill_probe(ID, i, origin.clone()))
                 .child(ui::icon(icon, 21., tint).relative())
-                .child(
+                .children((on || !crowded).then(|| {
                     ui::text(
                         11.5,
                         FontWeight::MEDIUM,
@@ -1452,15 +1456,20 @@ impl Launcher {
                     )
                     .relative()
                     .truncate()
-                    .child(tr(label)),
-                )
+                    .child(tr(label))
+                }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.rail.drawer = false;
                     this.settings_open = None;
                     this.go(page);
                     cx.notify();
                 }));
-            bar = bar.child(keyboard(tab, &self.theme));
+            bar = bar.child(crate::a11y::control(
+                format!("{ID}-{i}"),
+                keyboard(tab, &self.theme),
+                gpui::Role::Button,
+                tr(label),
+            ));
         }
         Some(
             div()

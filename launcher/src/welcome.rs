@@ -208,7 +208,7 @@ impl Launcher {
             .flex()
             .items_center()
             .justify_center()
-            .when(narrow, |d| d.pt(px(28.)))
+            .when(narrow, |d| d.pt(Self::sheet_top()))
             .when(!narrow, |d| d.p(px(24.)))
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
