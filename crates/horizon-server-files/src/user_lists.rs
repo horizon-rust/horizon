@@ -584,15 +584,12 @@ impl<E: Entry> UserList<E> {
     pub fn save(&self) -> std::io::Result<()> {
         self.write(&self.to_json())
     }
-    pub(crate) fn write_file(file: &std::path::Path, json: &str) -> std::io::Result<()> {
+    fn write(&self, json: &str) -> std::io::Result<()> {
         // An existing list is written in place, so its owner and access controls stay; a new one is
         // created whole.
-        crate::durable::write_in_place(file, json.as_bytes(), |bytes| {
+        crate::durable::write_in_place(&self.file, json.as_bytes(), |bytes| {
             Self::whole(&read_utf8(bytes))
         })
-    }
-    fn write(&self, json: &str) -> std::io::Result<()> {
-        Self::write_file(&self.file, json)
     }
     /// StoredUserList.load: a missing file leaves the list as it is; a path that exists but cannot
     /// be read is an error, as vanilla's reader throws before it clears the map.

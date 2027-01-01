@@ -393,10 +393,6 @@ pub(in crate::game) struct PreparedFiles {
     files: Vec<RegistryFile>,
 }
 
-static PRELOADED_FILES: std::sync::Mutex<
-    Option<(ResourceSource, std::thread::JoinHandle<PreparedFiles>)>,
-> = std::sync::Mutex::new(None);
-
 impl PreparedFiles {
     pub(in crate::game) fn read(source: &ResourceSource) -> Self {
         let files = read_files(&DataPack::from_source("vanilla".into(), source.clone()));
@@ -404,45 +400,6 @@ impl PreparedFiles {
             source: source.clone(),
             files,
         }
-    }
-
-    /// Start reading the built-in pack's registry files on a background thread
-    /// so `world.prepare` can adopt them without waiting on disk I/O.
-    pub(in crate::game) fn preload(source: ResourceSource) {
-        let mut slot = PRELOADED_FILES.lock().unwrap_or_else(|e| e.into_inner());
-        if slot
-            .as_ref()
-            .is_some_and(|(existing, _)| existing.same_generation(&source))
-        {
-            return;
-        }
-        let reader = source.clone();
-        if let Ok(handle) = horizon_guest_stack::builder()
-            .name("Registry files preload".into())
-            .spawn(move || {
-                horizon_client::spans::startup::time("world.registry_files.preload", || {
-                    Self::read(&reader)
-                })
-            })
-        {
-            *slot = Some((source, handle));
-        }
-    }
-
-    /// Take the background-preloaded files when they match `source`.
-    pub(in crate::game) fn take_preloaded(source: &ResourceSource) -> Option<Self> {
-        let handle = {
-            let mut slot = PRELOADED_FILES.lock().unwrap_or_else(|e| e.into_inner());
-            if slot
-                .as_ref()
-                .is_some_and(|(existing, _)| existing.same_generation(source))
-            {
-                slot.take().map(|(_, handle)| handle)
-            } else {
-                None
-            }
-        }?;
-        handle.join().ok()
     }
 
     /// Whether these are what reading `pack` now gives.

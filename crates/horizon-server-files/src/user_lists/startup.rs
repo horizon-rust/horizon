@@ -11,73 +11,39 @@ pub fn load_dedicated_lists(
     white: &mut WhiteList,
     warn: impl Fn(&str),
 ) -> Result<(), String> {
-    let bans_text = load(bans, "user banlist", &warn)?;
-    let bans_json = pending_save(bans, bans_text.as_deref());
-    let ip_bans_text = load(ip_bans, "ip banlist", &warn)?;
-    let ip_bans_json = pending_save(ip_bans, ip_bans_text.as_deref());
-    let operators = load(ops, "operators list", &warn);
-    let ops_json = match &operators {
-        Ok(text) => pending_save(ops, text.as_deref()),
-        Err(e) => {
-            // Keep the original file for repair instead of overwriting it with an empty or partial list.
-            warn(&format!("{e}. Leaving the operators file unchanged."));
-            None
+    let save = |what: &str, result: std::io::Result<()>| {
+        if let Err(e) = result {
+            warn(&format!("Failed to save {what}: {e}"));
         }
     };
+    let text = load(bans, "user banlist", &warn)?;
+    save("user banlist", save_changed(bans, text));
+    let text = load(ip_bans, "ip banlist", &warn)?;
+    save("ip banlist", save_changed(ip_bans, text));
+    let operators = load(ops, "operators list", &warn);
+    if let Err(e) = &operators {
+        // Keep the original file for repair instead of overwriting it with an empty or partial list.
+        warn(&format!("{e}. Leaving the operators file unchanged."));
+    }
     if let Err(e) = white.load() {
         warn(&format!("Failed to load white-list: {e}"));
     }
-    let white_json = (!white.file.exists()).then(|| white.to_json());
-    // Save any missing or reformatted list files in parallel so each durable
-    // flush doesn't serialize behind the previous one on startup.
-    let mut warnings: [Option<String>; 4] = [None, None, None, None];
-    std::thread::scope(|scope| {
-        let h_bans = bans_json.as_deref().map(|json| {
-            let file = bans.file.as_path();
-            scope.spawn(move || {
-                BanList::write_file(file, json)
-                    .err()
-                    .map(|e| format!("Failed to save user banlist: {e}"))
-            })
-        });
-        let h_ip = ip_bans_json.as_deref().map(|json| {
-            let file = ip_bans.file.as_path();
-            scope.spawn(move || {
-                IpBanList::write_file(file, json)
-                    .err()
-                    .map(|e| format!("Failed to save ip banlist: {e}"))
-            })
-        });
-        let h_ops = ops_json.as_deref().map(|json| {
-            let file = ops.file.as_path();
-            scope.spawn(move || {
-                OpList::write_file(file, json)
-                    .err()
-                    .map(|e| format!("Failed to save operators list: {e}"))
-            })
-        });
-        let h_white = white_json.as_deref().map(|json| {
-            let file = white.file.as_path();
-            scope.spawn(move || {
-                WhiteList::write_file(file, json)
-                    .err()
-                    .map(|e| format!("Failed to save white-list: {e}"))
-            })
-        });
-        warnings[0] = h_bans.and_then(|h| h.join().unwrap());
-        warnings[1] = h_ip.and_then(|h| h.join().unwrap());
-        warnings[2] = h_ops.and_then(|h| h.join().unwrap());
-        warnings[3] = h_white.and_then(|h| h.join().unwrap());
-    });
-    for message in warnings.into_iter().flatten() {
-        warn(&message);
+    if let Ok(text) = operators {
+        save("operators list", save_changed(ops, text));
+    }
+    if !white.file.exists() {
+        save("white-list", white.save());
     }
     Ok(())
 }
 
-fn pending_save<E: Entry>(list: &UserList<E>, loaded_text: Option<&str>) -> Option<String> {
+// Missing and recovered files still need their primary copy written.
+fn save_changed<E: Entry>(list: &UserList<E>, original: Option<String>) -> std::io::Result<()> {
     let json = list.to_json();
-    (loaded_text != Some(json.as_str())).then_some(json)
+    if original.as_deref() == Some(json.as_str()) {
+        return Ok(());
+    }
+    list.write(&json)
 }
 
 fn load<E: Entry>(
@@ -191,6 +157,13 @@ mod tests {
         .into_iter()
         .map(|file| {
             let path = dir.join(file);
+            // Distinguish rewrites even on filesystems with coarse timestamps.
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+                .unwrap();
             (file, fs::metadata(&path).unwrap().modified().unwrap())
         })
         .collect();

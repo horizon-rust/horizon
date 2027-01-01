@@ -90,68 +90,46 @@ impl PackStack {
         let mut prepared = (self.prepared.lock())
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        // When no content-mod data overlays exist, `registry_graph::check` never
-        // skips files or mutates `store.filters`, so recipe validation can run
-        // concurrently with registry graph validation.
-        let parallel_recipes = self.content.source().list("data/").is_empty();
-        let filters_snapshot = parallel_recipes.then(|| store.filters.clone());
-        let recipe_errors = std::thread::scope(|scope| {
-            let recipe_handle = filters_snapshot.as_deref().map(|filters| {
-                let items_ref = game.res.items();
-                horizon_guest_stack::builder()
-                    .name("dp.check_recipes".into())
-                    .spawn_scoped(scope, move || {
-                        self.check_recipes(root, conditions, filters, items_ref)
-                    })
-                    .ok()
-            });
-            loop {
-                let (registries, mut slot_errors) = game.check_slot_sources(store);
-                match registry_graph::check(
-                    &packs,
-                    prepared.take(),
-                    registries,
-                    conditions,
-                    &mod_data,
-                    &refused,
-                ) {
-                    Ok((tags, skipped)) => {
-                        // What the mods' files break is gone with them: only the rest is at fault.
-                        if !skipped.is_empty() {
-                            skipped.repair(store);
-                            slot_errors = game.check_slot_sources(store).1;
-                        }
-                        let known = refused.len();
-                        let mods = (slot_errors.iter())
-                            .filter(|(id, _)| skipped.slot_sources.contains(id));
-                        refused.extend(mods.cloned());
-                        if refused.len() > known {
-                            continue;
-                        }
-                        errors.extend(slot_source_lines(slot_errors));
-                        self.tags.get_or_init(|| tags);
-                        self.skipped_files.get_or_init(|| skipped);
+        loop {
+            let (registries, mut slot_errors) = game.check_slot_sources(store);
+            match registry_graph::check(
+                &packs,
+                prepared.take(),
+                registries,
+                conditions,
+                &mod_data,
+                &refused,
+            ) {
+                Ok((tags, skipped)) => {
+                    // What the mods' files break is gone with them: only the rest is at fault.
+                    if !skipped.is_empty() {
+                        skipped.repair(store);
+                        slot_errors = game.check_slot_sources(store).1;
                     }
-                    Err(error) => {
-                        errors.extend(slot_source_lines(slot_errors));
-                        report_failure(&error);
-                        errors.extend(error.lines);
+                    let known = refused.len();
+                    let mods =
+                        (slot_errors.iter()).filter(|(id, _)| skipped.slot_sources.contains(id));
+                    refused.extend(mods.cloned());
+                    if refused.len() > known {
+                        continue;
                     }
+                    errors.extend(slot_source_lines(slot_errors));
+                    self.tags.get_or_init(|| tags);
+                    self.skipped_files.get_or_init(|| skipped);
                 }
-                break;
+                Err(error) => {
+                    errors.extend(slot_source_lines(slot_errors));
+                    report_failure(&error);
+                    errors.extend(error.lines);
+                }
             }
-            match recipe_handle.flatten() {
-                Some(handle) => handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                None => self.check_recipes(root, conditions, &store.filters, game.res.items()),
-            }
-        });
+            break;
+        }
 
         // Validate selected recipe files alongside registry binding, without
         // firing mod recipe hooks, so a recipe-only failure is refused before
         // native server-reload listener apply callbacks run on the candidate.
-        errors.extend(recipe_errors);
+        errors.extend(self.check_recipes(root, conditions, &store.filters, game.res.items()));
         if errors.is_empty() {
             Ok(())
         } else {
@@ -180,47 +158,37 @@ impl PackStack {
         } = DataStore::load(&packs);
         let mut files: Vec<_> = files.into_iter().collect();
         let mut skipped = SkippedRecipes::default();
-        let has_mod_recipes = suppliers.iter().any(|(key, list)| {
-            key.starts_with("recipe/")
-                && list
-                    .last()
-                    .copied()
-                    .is_some_and(|at| at == content || packs[at].registering_mod().is_some())
-        });
-        if has_mod_recipes {
-            loop {
-                let winner = |id: &str| suppliers.get(&format!("recipe/{id}"))?.last().copied();
-                let from_mod = |id: &str| {
-                    winner(id)
-                        .is_some_and(|at| at == content || packs[at].registering_mod().is_some())
-                };
-                let overlay = PackOverlay {
-                    files: &files,
-                    hidden,
-                    conditions,
-                };
-                let owner = |id: &str, path: &str| {
-                    let registered = winner(id).and_then(|at| packs[at].registering_mod());
-                    registered
-                        .or_else(|| self.content.source().owner_of(path))
-                        .map(str::to_owned)
-                };
-                let pass = match SkippedRecipes::find(root, &overlay, items, owner, from_mod) {
-                    Ok(pass) => pass,
-                    Err(error) => return vec![error.to_string()],
-                };
-                if pass.is_empty() {
-                    break;
-                }
-                // The next exposed version may itself belong to a different mod.
-                files.retain_mut(|(key, versions)| {
-                    if pass.contains(key) {
-                        suppliers.get_mut(key).unwrap().pop();
-                    }
-                    pass.retain(key, versions)
-                });
-                skipped.record(pass);
+        loop {
+            let winner = |id: &str| suppliers.get(&format!("recipe/{id}"))?.last().copied();
+            let from_mod = |id: &str| {
+                winner(id).is_some_and(|at| at == content || packs[at].registering_mod().is_some())
+            };
+            let overlay = PackOverlay {
+                files: &files,
+                hidden,
+                conditions,
+            };
+            let owner = |id: &str, path: &str| {
+                let registered = winner(id).and_then(|at| packs[at].registering_mod());
+                registered
+                    .or_else(|| self.content.source().owner_of(path))
+                    .map(str::to_owned)
+            };
+            let pass = match SkippedRecipes::find(root, &overlay, items, owner, from_mod) {
+                Ok(pass) => pass,
+                Err(error) => return vec![error.to_string()],
+            };
+            if pass.is_empty() {
+                break;
             }
+            // The next exposed version may itself belong to a different mod.
+            files.retain_mut(|(key, versions)| {
+                if pass.contains(key) {
+                    suppliers.get_mut(key).unwrap().pop();
+                }
+                pass.retain(key, versions)
+            });
+            skipped.record(pass);
         }
         self.skipped_recipes.get_or_init(|| skipped);
         let overlay = PackOverlay {
@@ -230,38 +198,11 @@ impl PackStack {
         };
         let mut errors = Vec::new();
         match collect_sources(root, &overlay, &mut errors) {
-            Ok(files) => {
-                let workers = std::thread::available_parallelism()
-                    .map(|n| n.get().min(4))
-                    .unwrap_or(1);
-                if files.len() >= 64 && workers > 1 {
-                    let entries: Vec<_> = files.iter().collect();
-                    let chunk_size = entries.len().div_ceil(workers);
-                    let chunk_errors: Vec<Vec<String>> = std::thread::scope(|scope| {
-                        let handles: Vec<_> = entries
-                            .chunks(chunk_size)
-                            .map(|chunk| {
-                                scope.spawn(move || {
-                                    chunk
-                                        .iter()
-                                        .filter_map(|(name, file)| {
-                                            check_file(name, file, items).err()
-                                        })
-                                        .collect::<Vec<_>>()
-                                })
-                            })
-                            .collect();
-                        handles.into_iter().map(|h| h.join().unwrap()).collect()
-                    });
-                    errors.extend(chunk_errors.into_iter().flatten());
-                } else {
-                    errors.extend(
-                        files
-                            .iter()
-                            .filter_map(|(name, file)| check_file(name, file, items).err()),
-                    );
-                }
-            }
+            Ok(files) => errors.extend(
+                files
+                    .iter()
+                    .filter_map(|(name, file)| check_file(name, file, items).err()),
+            ),
             Err(error) => errors.push(error.to_string()),
         }
         errors

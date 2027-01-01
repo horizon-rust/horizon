@@ -106,17 +106,12 @@ impl Items {
         kept: Option<&crate::enchant::Enchantments>,
     ) -> Result<Self> {
         let mut block_for_item: HashMap<&str, BlockStateId> = HashMap::new();
-        let mut last_name: Option<&str> = None;
-        for s in &facts.states {
-            if last_name == Some(&*s.name) {
-                continue;
-            }
-            last_name = Some(&*s.name);
+        for (i, s) in facts.states.iter().enumerate() {
             let default = registry.default_state(&s.name);
-            if let Some(state_id) = default
-                && &*s.item != "minecraft:air"
-            {
-                block_for_item.entry(&s.item).or_insert(state_id);
+            if default == Some(BlockStateId(i as u32)) && &*s.item != "minecraft:air" {
+                block_for_item
+                    .entry(&s.item)
+                    .or_insert(BlockStateId(i as u32));
             }
         }
         // Block.asItem is not an inverse of BlockItem.getBlock: several items
@@ -138,18 +133,7 @@ impl Items {
             block: Option<String>,
         }
         let bindings = match fs::read(root.join("block-behaviours.json")) {
-            Ok(bytes) => {
-                // Borrow top-level fields so the large `blocks` / `states` tables
-                // are skipped without allocating JSON trees; only `items` is parsed.
-                let fields: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-                    serde_json::from_slice(&bytes)?;
-                match fields.get("items") {
-                    Some(raw) => Bindings {
-                        items: serde_json::from_str(raw.get())?,
-                    },
-                    None => Bindings::default(),
-                }
-            }
+            Ok(bytes) => serde_json::from_slice::<Bindings>(&bytes)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Bindings::default(),
             Err(error) => return Err(error.into()),
         };
@@ -165,16 +149,13 @@ impl Items {
             }
         }
         let mut items = Self::load_with(root, &block_for_item, overlay, defaults, kept)?;
-        let mut block_items = HashMap::new();
-        let mut last_block: Option<&str> = None;
-        for state in &facts.states {
-            if last_block == Some(&*state.name) {
-                continue;
-            }
-            last_block = Some(&*state.name);
-            block_items.insert(state.name.to_string(), state.item.to_string());
-        }
-        items.block_items = Arc::new(block_items);
+        items.block_items = Arc::new(
+            facts
+                .states
+                .iter()
+                .map(|state| (state.name.to_string(), state.item.to_string()))
+                .collect(),
+        );
         let path = root.join(MOD_ITEM_BLOCKS);
         match fs::read(&path) {
             Ok(bytes) => {
@@ -490,75 +471,15 @@ impl Items {
         // gameplay/chicken_lay, shearing/sheep/red...), of every namespace
         // (content mods' tables, docs/modpacks.md), with the packs' over the
         // game's own: one map with the loot data of the same root and packs.
-        // Run the independent disk-backed loaders in parallel.
-        let (
-            loot,
-            predicates,
-            enchantments,
-            component_defaults,
-            stew_holders,
-            biome_tag_order,
-            structure_tag_order,
-            potion_tag_order,
-            instrument_tag_order,
-            registry_tags,
-            songs,
-            instruments,
-        ) = std::thread::scope(|scope| -> Result<_> {
-            let h_loot = scope.spawn(|| horizon_world::loot::shared_tables(root, overlay));
-            let h_predicates = scope.spawn(|| horizon_world::loot::load_predicates(root, overlay));
-            let h_enchantments = scope.spawn(|| {
-                crate::enchant::Enchantments::load_with_kept(root, overlay, defaults, kept)
-                    .map_err(|e| e.to_string())
-            });
-            let h_component_defaults = scope.spawn(|| {
-                ingredient_defaults::component_defaults(defaults).map_err(|e| e.to_string())
-            });
-            let h_tags_a = scope.spawn(|| -> std::result::Result<_, String> {
-                Ok((
-                    load_tag_lists(root, "block", overlay).map_err(|e| e.to_string())?,
-                    load_tag_lists(root, "item", overlay).map_err(|e| e.to_string())?,
-                    load_tag_lists(root, "fluid", overlay).map_err(|e| e.to_string())?,
-                ))
-            });
-            let h_tags_b = scope.spawn(|| -> std::result::Result<_, String> {
-                Ok((
-                    load_tag_lists(root, "worldgen/biome", overlay).map_err(|e| e.to_string())?,
-                    load_tag_lists(root, "worldgen/structure", overlay)
-                        .map_err(|e| e.to_string())?,
-                    load_tag_lists(root, "potion", overlay).map_err(|e| e.to_string())?,
-                    load_tag_lists(root, "instrument", overlay).map_err(|e| e.to_string())?,
-                ))
-            });
-            let stew_holders = Arc::new(crate::flowers::SuspiciousStewHolders::load(root)?);
-            let songs = load_songs(root, overlay);
-            let instruments = load_instruments(root, overlay);
-            let loot = h_loot.join().unwrap()?;
-            let predicates = h_predicates.join().unwrap()?;
-            let enchantments = Arc::new(h_enchantments.join().unwrap()?);
-            let component_defaults = h_component_defaults.join().unwrap()?;
-            let (block_tags, item_tags, fluid_tags) = h_tags_a.join().unwrap()?;
-            let (biome_tag_order, structure_tag_order, potion_tag_order, instrument_tag_order) =
-                h_tags_b.join().unwrap()?;
-            Ok((
-                loot,
-                predicates,
-                enchantments,
-                component_defaults,
-                stew_holders,
-                biome_tag_order,
-                structure_tag_order,
-                potion_tag_order,
-                instrument_tag_order,
-                (block_tags, item_tags, fluid_tags),
-                songs,
-                instruments,
-            ))
-        })?;
+        let loot = horizon_world::loot::shared_tables(root, overlay)?;
         let global_loot_modifiers =
             horizon_world::loot::load_global_loot_modifiers(root, overlay, &loot);
+        let predicates = horizon_world::loot::load_predicates(root, overlay)?;
         let registry_order = registry_order(root, &order);
-        let (block_tag_lists, item_tag_lists, fluid_tag_lists) = registry_tags;
+        let enchantments = Arc::new(crate::enchant::Enchantments::load_with_kept(
+            root, overlay, defaults, kept,
+        )?);
+        let stew_holders = Arc::new(crate::flowers::SuspiciousStewHolders::load(root)?);
         let mut table = Self {
             items: Arc::new(items),
             block_items: Default::default(),
@@ -568,7 +489,7 @@ impl Items {
                 &enchantments,
                 &entity_tags,
             )?,
-            component_defaults,
+            component_defaults: ingredient_defaults::component_defaults(defaults)?,
             mob_visibility,
             order,
             registry_order,
@@ -579,9 +500,9 @@ impl Items {
             item_tag_order: Default::default(),
             block_tag_order: Default::default(),
             fluid_tag_order: Default::default(),
-            biome_tag_order,
-            structure_tag_order,
-            potion_tag_order,
+            biome_tag_order: load_tag_lists(root, "worldgen/biome", overlay)?,
+            structure_tag_order: load_tag_lists(root, "worldgen/structure", overlay)?,
+            potion_tag_order: load_tag_lists(root, "potion", overlay)?,
             shared_loot: Default::default(),
             entity_type_tags: Arc::new(entity_tags),
             entity_type_tag_order: entity_tag_order,
@@ -592,14 +513,12 @@ impl Items {
             loot,
             global_loot_modifiers,
             predicates: Arc::new(predicates),
-            songs,
-            instruments,
-            instrument_tag_order,
+            songs: load_songs(root, overlay),
+            instruments: load_instruments(root, overlay),
+            instrument_tag_order: load_tag_lists(root, "instrument", overlay)?,
             enchantments,
         };
-        table.set_tags(TagRegistry::Block, block_tag_lists);
-        table.set_tags(TagRegistry::Item, item_tag_lists);
-        table.set_tags(TagRegistry::Fluid, fluid_tag_lists);
+        table.load_registry_tags(root, overlay)?;
         Ok(table)
     }
 

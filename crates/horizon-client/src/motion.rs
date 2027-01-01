@@ -257,25 +257,6 @@ mod stationary;
 mod travel;
 mod world_traits;
 
-/// The block-facts-independent half of [`MotionResources`] (`attributes.json`,
-/// `movement-properties.nbt`, `block-tags.json`, landing definitions, and
-/// health/damage resources), so startup can load it concurrently with
-/// `BlockFacts`.
-pub struct PreFactsMotion {
-    attributes: Arc<Catalog>,
-    blocks: BoundMovementProperties,
-    climbable: BTreeSet<String>,
-    can_glide_through: BTreeSet<String>,
-    causes_suffocation: BTreeSet<String>,
-    soul_speed_blocks: BTreeSet<String>,
-    fall_reset: BTreeSet<String>,
-    inside_step_sound: BTreeSet<String>,
-    combination_step_sound: BTreeSet<String>,
-    crystal_sound: BTreeSet<String>,
-    landing: BlockLandingRegistry,
-    health: crate::health::HealthResources,
-}
-
 pub struct MotionResources {
     pub attributes: Arc<Catalog>,
     pub blocks: BoundMovementProperties,

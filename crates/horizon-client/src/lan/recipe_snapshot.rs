@@ -112,15 +112,7 @@ pub(super) fn network_recipes(
         overlay.files.len(),
         overlay_is_inert(overlay)
     );
-    let built = network_recipes_built(
-        resources,
-        overlay,
-        defaults,
-        sources,
-        damage,
-        memo_key
-            .filter(|_| mod_api::__private::parts_installation::recipe_serializers().is_empty()),
-    )?;
+    let built = network_recipes_built(resources, overlay, defaults, sources, damage)?;
     if let Some(key) = memo_key {
         *MEMO.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, built.clone()));
     }
@@ -182,7 +174,6 @@ fn network_recipes_built(
     defaults: &ItemDefaults,
     sources: &ResolvedSources,
     damage: horizon_client_core::registries::RegistryIds,
-    precomputed_key: Option<[u8; 32]>,
 ) -> crate::Result<NetworkRecipes> {
     use crate::spans::startup;
     let build =
@@ -191,9 +182,6 @@ fn network_recipes_built(
         return build(damage);
     };
     let key_of = |damage: &horizon_client_core::registries::RegistryIds| {
-        if let Some(key) = precomputed_key {
-            return Some(key);
-        }
         startup::time("sync.network_recipes.key", || {
             key(resources, overlay, defaults, sources, damage)
         })

@@ -320,7 +320,6 @@ pub(super) fn load_world_rest(
         animate,
         mobs,
         transformers,
-        dispense_behaviors,
         providers,
         music,
         ambient,
@@ -336,9 +335,6 @@ pub(super) fn load_world_rest(
             let animate = named_scope(scope, "animate", || text(load_animate()));
             let mobs = named_scope(scope, "mobs", || text(load_mobs()));
             let transformers = named_scope(scope, "transformers", || text(load_transformers()));
-            let dispense_behaviors = named_scope(scope, "dispense", || {
-                text(horizon_client::dispense_behavior::load(root))
-            });
             let providers = named_scope(scope, "providers", || {
                 startup::time("rest.providers", || Providers::load(root))
             });
@@ -379,7 +375,6 @@ pub(super) fn load_world_rest(
                 animate.join().unwrap(),
                 mobs.join().unwrap(),
                 transformers.join().unwrap(),
-                dispense_behaviors.join().unwrap(),
                 providers.join().unwrap(),
                 music.join().unwrap(),
                 ambient.join().unwrap(),
@@ -395,7 +390,6 @@ pub(super) fn load_world_rest(
             text(load_animate()),
             text(load_mobs()),
             text(load_transformers()),
-            text(horizon_client::dispense_behavior::load(root)),
             Providers::load(root),
             startup::time("rest.music", || {
                 horizon_client::music::MusicTables::load(root)
@@ -446,7 +440,7 @@ pub(super) fn load_world_rest(
         items: Arc::new(items),
         recipes: Arc::new(recipes),
         transformers,
-        dispense_behaviors: dispense_behaviors?,
+        dispense_behaviors: horizon_client::dispense_behavior::load(root)?,
         providers,
         block_entity_render: block_entity_render?,
         animate,

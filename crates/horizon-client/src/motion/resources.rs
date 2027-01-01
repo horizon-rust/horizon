@@ -24,12 +24,13 @@ impl MotionResources {
             &horizon_world::conditions::LoadConditions::vanilla(),
         )
     }
-    /// Load all motion inputs that do not depend on `BlockFacts`.
-    pub fn load_pre_facts(
+    /// Motion's damage definitions use the owning startup load's inventory.
+    pub fn load_with_conditions(
         root: &Path,
         assets: &Assets,
+        facts: &crate::blocks::BlockFacts,
         conditions: &horizon_world::conditions::LoadConditions,
-    ) -> Result<PreFactsMotion> {
+    ) -> Result<Self> {
         let attributes = Arc::new(Catalog::from_json(&horizon_world::json_file::read(
             &root.join("attributes.json"),
         )?)?);
@@ -55,65 +56,31 @@ impl MotionResources {
                 .cloned()
                 .collect())
         };
-        let landing = crate::landing::load(root, &properties)?;
-        let health = crate::health::HealthResources::load_with_conditions(root, conditions)?;
-        let blocks = properties.bind(&MovementTags {
-            fences: tag("minecraft:fences")?,
-            walls: tag("minecraft:walls")?,
-            suppresses_bounce: tag("minecraft:suppresses_bounce")?,
-        })?;
-        Ok(PreFactsMotion {
+        let climbing = ClimbingRegistry::new(
+            &assets.registry,
+            &trapdoor_blocks(facts),
+            &tag("minecraft:climbable")?,
+            &tag("minecraft:can_glide_through")?,
+        )?;
+        Ok(Self {
+            landing: crate::landing::load(root, &properties)?,
+            health: crate::health::HealthResources::load_with_conditions(root, conditions)?,
+            fluids: FluidResources::new(assets, facts)?,
             attributes,
-            blocks,
+            blocks: properties.bind(&MovementTags {
+                fences: tag("minecraft:fences")?,
+                walls: tag("minecraft:walls")?,
+                suppresses_bounce: tag("minecraft:suppresses_bounce")?,
+            })?,
             climbable: tag("minecraft:climbable")?,
-            can_glide_through: tag("minecraft:can_glide_through")?,
             causes_suffocation: tag("minecraft:causes_suffocation")?,
             soul_speed_blocks: tag("minecraft:soul_speed_blocks")?,
+            climbing,
             fall_reset: tag("minecraft:fall_damage_resetting")?,
             inside_step_sound: tag("minecraft:inside_step_sound_blocks")?,
             combination_step_sound: tag("minecraft:combination_step_sound_blocks")?,
             crystal_sound: tag("minecraft:crystal_sound_blocks")?,
-            landing,
-            health,
         })
-    }
-    /// Complete [`MotionResources`] once `BlockFacts` is ready.
-    pub fn finish_with_facts(
-        pre: PreFactsMotion,
-        assets: &Assets,
-        facts: &crate::blocks::BlockFacts,
-    ) -> Result<Self> {
-        let climbing = ClimbingRegistry::new(
-            &assets.registry,
-            &trapdoor_blocks(facts),
-            &pre.climbable,
-            &pre.can_glide_through,
-        )?;
-        Ok(Self {
-            landing: pre.landing,
-            health: pre.health,
-            fluids: FluidResources::new(assets, facts)?,
-            attributes: pre.attributes,
-            blocks: pre.blocks,
-            climbable: pre.climbable,
-            causes_suffocation: pre.causes_suffocation,
-            soul_speed_blocks: pre.soul_speed_blocks,
-            climbing,
-            fall_reset: pre.fall_reset,
-            inside_step_sound: pre.inside_step_sound,
-            combination_step_sound: pre.combination_step_sound,
-            crystal_sound: pre.crystal_sound,
-        })
-    }
-    /// Motion's damage definitions use the owning startup load's inventory.
-    pub fn load_with_conditions(
-        root: &Path,
-        assets: &Assets,
-        facts: &crate::blocks::BlockFacts,
-        conditions: &horizon_world::conditions::LoadConditions,
-    ) -> Result<Self> {
-        let pre = Self::load_pre_facts(root, assets, conditions)?;
-        Self::finish_with_facts(pre, assets, facts)
     }
 }
 
