@@ -5,23 +5,31 @@ use std::collections::HashSet;
 type Chunks = HashSet<(i32, i32)>;
 
 /// What queued jobs were ranked from (`Streaming::requeue`): the centre, how far
-/// ahead of it, the radius, the band, the extra areas, and the forced chunks.
+/// ahead of it, the radius, the band, the extra areas, the forced chunks, and whether chunks go first.
 #[derive(Default)]
 pub(super) struct Basis {
     player: ((i32, i32), (i32, i32), i32, Option<Band>),
     extra: Vec<((i32, i32), i32)>,
     forced: Chunks,
+    /// `Streaming::chunks_first` for every queued job: it changes only here, with their ranking.
+    pub(super) chunks_first: bool,
 }
 
 /// Whether the queued jobs' ranking is out of date; it is brought up to date.
 pub(super) fn basis_changed(s: &mut Streaming) -> bool {
+    // Only while the GPU really makes the terrain: not while it compiles, or once it has failed.
+    let chunks_first = s.gpu.is_some() && s.heading.fast() && s.saves.deferred_jobs() > 0;
     let b = &mut s.queue_basis;
     let player = (s.center, s.heading.ahead(), s.radius, s.band);
-    let same = b.player == player && b.extra == s.extra && b.forced == s.forced;
+    let same = b.player == player
+        && b.extra == s.extra
+        && b.forced == s.forced
+        && b.chunks_first == chunks_first;
     if !same {
         b.player = player;
         b.extra.clone_from(&s.extra);
         b.forced.clone_from(&s.forced);
+        b.chunks_first = chunks_first;
     }
     !same
 }

@@ -1277,8 +1277,9 @@ impl Streaming {
     }
     /// Whether chunks are made before any is meshed: a fast player's view needs more of them than what the
     /// meshes leave, and with the GPU's terrain their jobs are short enough to leave the meshes theirs.
+    /// As the queued jobs were last ranked (`forced_ring::basis_changed`), so that all go by one rule.
     fn chunks_first(&self) -> bool {
-        self.gpu.is_some() && self.heading.fast()
+        self.queue_basis.chunks_first
     }
     /// The 3x3 a light job reads: the finished columns, and for a neighbour
     /// that will not finish (past the area), its decorated proto chunk, as

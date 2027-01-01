@@ -3710,3 +3710,44 @@ fn a_resent_column_is_relit_only_for_a_horizon_servers_bulk_edit() {
         assert_eq!(world.dirty_light.len(), if relight { 9 } else { 0 });
     }
 }
+
+/// Chunks go before meshes only while the GPU makes the terrain, and what is queued follows.
+#[test]
+#[ignore = "daily"]
+fn queued_chunks_go_first_only_while_the_gpu_makes_them() {
+    struct Gpu(Arc<std::sync::atomic::AtomicUsize>);
+    impl ChunkGenerator for Gpu {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+            Box::new(())
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            Chunk::empty(0, 0)
+        }
+        fn deferred_jobs(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+    let deferred = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let generator = Arc::new(Gpu(deferred.clone()));
+    let mut streaming = Streaming::new(generator, resources_context(), 1);
+    // Without `use_gpu`, which would light on a GPU too.
+    streaming.gpu = Some((std::path::PathBuf::new(), false));
+    let now = std::time::Instant::now();
+    // A second's flight at twenty chunks a second.
+    for i in 0..=20 {
+        let at = now + std::time::Duration::from_millis(50) * i;
+        (streaming.heading).update(at, (i as i32, 0), 32);
+    }
+    assert!(streaming.heading.fast());
+    streaming.requeue();
+    assert!(!streaming.chunks_first());
+    for ready in [1, 0] {
+        deferred.store(ready, std::sync::atomic::Ordering::Relaxed);
+        // The queued jobs keep their rule until they are all ranked again.
+        assert_eq!(streaming.chunks_first(), ready == 0);
+        assert!(forced_ring::basis_changed(&mut streaming));
+        assert_eq!(streaming.chunks_first(), ready == 1);
+    }
+}
