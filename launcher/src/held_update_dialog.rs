@@ -274,6 +274,7 @@ impl Launcher {
             c.mods.trials.is_empty()
                 && c.mods.unfit.is_empty()
                 && c.worlds.is_empty()
+                && c.mods.earlier_releases().next().is_none()
                 && !c.mods.unchanged().any(|m| m.untested)
         });
         let (stay_kind, update_kind) = match safe {
@@ -336,12 +337,30 @@ impl Launcher {
                     .iter()
                     .filter(|m| check.mods.untested(m))
                     .map(left)
-                    .chain(check.mods.unchanged().filter(|m| m.untested).map(file)),
+                    .chain(
+                        check
+                            .mods
+                            .unchanged()
+                            .filter(|m| m.untested && m.earlier_game.is_none())
+                            .map(file),
+                    ),
                 &t,
             ));
             body = body.children(rows(
                 tr("Fits this game"),
-                check.mods.unchanged().filter(|m| !m.untested).map(file),
+                check
+                    .mods
+                    .unchanged()
+                    .filter(|m| !m.untested && m.earlier_game.is_none())
+                    .map(file),
+                &t,
+            ));
+            body = body.children(rows(
+                tr("Kept from an earlier Minecraft release"),
+                check.mods.earlier_releases().map(|(m, game)| {
+                    let note = trf("Made for Minecraft {game}", &[("game", game)]);
+                    (m.name.clone(), format!("{} · {note}", m.version))
+                }),
                 &t,
             ));
         }
@@ -485,8 +504,10 @@ impl Launcher {
                 .justify_center()
                 .p(px(24.))
                 .bg(crate::glass_ui::scrim())
-                .child(
+                .child(crate::a11y::dialog(
+                    "held-update-card",
                     plate
+                        .id("held-update-card")
                         .w(px(560.))
                         .max_w_full()
                         .p(px(28.))
@@ -511,7 +532,8 @@ impl Launcher {
                         .children(changed.then(|| note(held_update::changed().into(), t.danger)))
                         .children(self.held.error.clone().map(|e| note(e, t.danger)))
                         .child(foot),
-                ),
+                    trf("Update {instance}?", &[("instance", &w.name)]),
+                )),
         )
     }
 
@@ -627,6 +649,7 @@ impl Launcher {
                 version: "1.0.0".into(),
                 patch,
                 untested,
+                earlier_game: None,
             })
             .into(),
             fitting: vec![

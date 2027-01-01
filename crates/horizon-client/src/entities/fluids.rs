@@ -286,7 +286,7 @@ impl FluidInteractionWorld for EntityFluidWorld<'_> {
         Ok(Some(self.bounds.deflate(Vec3::new(0.001, 0.001, 0.001))))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
-        Ok(self.world.chunks.contains_key(&(x, z)).then_some(()))
+        Ok(self.world.visible_chunk(x, z).map(|_| ()))
     }
     fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>, Error> {
         let layout = self.world.layout();
@@ -416,7 +416,7 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
@@ -466,9 +466,9 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, &assets.registry).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -494,6 +494,7 @@ mod tests {
             no_gravity: false,
             id: 1,
             health: 5,
+            destroyed: false,
             fire_ticks: 0,
             stack: crate::items::ItemStack {
                 stack_id: horizon_core::provenance::StackId::NONE,
@@ -523,7 +524,7 @@ mod tests {
         let mut still = item.clone();
         assert!(still.tick(
             &world,
-            assets.registry,
+            &assets.registry,
             &facts,
             &collision,
             false,
@@ -538,7 +539,7 @@ mod tests {
         let mut carried = item;
         assert!(carried.tick(
             &world,
-            assets.registry,
+            &assets.registry,
             &facts,
             &collision,
             false,
@@ -555,7 +556,7 @@ mod tests {
         for _ in 0..20 {
             carried.tick(
                 &world,
-                assets.registry,
+                &assets.registry,
                 &facts,
                 &collision,
                 false,
@@ -587,9 +588,9 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, &assets.registry).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -604,6 +605,7 @@ mod tests {
         }
         let at = Vec3::new(20.5, 4.0, 20.5);
         let orb = ExperienceOrb {
+            stuck: horizon_core::geometry::Vec3::ZERO,
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
@@ -699,9 +701,9 @@ mod tests {
                 root.clone(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, &assets.registry).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
         for x in 19..=21 {
@@ -711,6 +713,7 @@ mod tests {
         }
         let at = Vec3::new(20.5, 4.6, 20.5);
         let mut orb = ExperienceOrb {
+            stuck: horizon_core::geometry::Vec3::ZERO,
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
@@ -773,7 +776,7 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
@@ -839,9 +842,9 @@ mod tests {
                 root.to_path_buf(),
             ))
             .unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         let fluids = FluidResources::new(&assets, &facts).unwrap();
-        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let collision = crate::collisions::load(&root, &assets.registry).unwrap();
         let mut world = World::test_scene(&assets, &render, 3).unwrap();
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -869,9 +872,13 @@ mod tests {
             subject: None,
         };
         let empty = Default::default();
-        let climbing =
-            horizon_world::climbing::ClimbingRegistry::new(assets.registry, &empty, &empty, &empty)
-                .unwrap();
+        let climbing = horizon_world::climbing::ClimbingRegistry::new(
+            &assets.registry,
+            &empty,
+            &empty,
+            &empty,
+        )
+        .unwrap();
         still.tick(&mut scene, &facts, &climbing, in_water, None);
         assert_eq!(still.position.x, at.x);
         assert_eq!(still.velocity.x, 0.0);

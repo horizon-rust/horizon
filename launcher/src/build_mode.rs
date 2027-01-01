@@ -86,14 +86,87 @@ impl NativeStateMemo {
 
 /// The running or finished native snapshot; serialize readers to avoid racing cache leases.
 pub(super) struct RouteMemo {
+    home: std::path::PathBuf,
+    /// The game build the routes were judged against.
+    base: Option<String>,
     key: String,
-    result: Option<Result<native_mods::Routes, String>>,
+    /// While `pending`, the routes last found for this folder.
+    routes: native_mods::Routes,
+    pending: bool,
 }
 
-/// The update check for one instance and newer game, while it runs (`None`) and once it ended.
+impl RouteMemo {
+    fn routes_for(&self, home: &std::path::Path, base: Option<&str>) -> native_mods::Routes {
+        if self.home == home && self.base.as_deref() == base {
+            self.routes.clone()
+        } else {
+            native_mods::Routes::default()
+        }
+    }
+}
+
+/// What to show after a read of the folder, given the routes shown until then. A mod that is off
+/// isn't read, so its last route stays for when it is turned back on. A failed read says nothing
+/// about the mods that are on: their old routes go.
+fn carried(
+    read: Result<native_mods::Routes, String>,
+    last: &native_mods::Routes,
+    is_on: impl Fn(&str) -> bool,
+) -> native_mods::Routes {
+    let failed = read.is_err();
+    let mut routes = read.unwrap_or_default();
+    for (id, route) in &last.mods {
+        if !(failed && is_on(id)) && !routes.mods.iter().any(|(read, _)| read == id) {
+            routes.mods.push((id.clone(), route.clone()));
+        }
+    }
+    routes
+}
+
+/// The update check for one instance and newer game, while it runs and once it ended.
 pub(super) struct UpdateMemo {
+    home: std::path::PathBuf,
+    /// The version played, and the newer one it would move to.
+    plays: String,
+    to: String,
     key: String,
+    /// While `pending`, what the last check of this folder and move said, if one ended.
     result: Option<Result<native_mods::UpdateCheck, String>>,
+    pending: bool,
+    /// The check under way. Dropped with the memo, so a check that was replaced, or whose card
+    /// was cleared, answers nothing.
+    task: Option<gpui::Task<()>>,
+}
+
+impl UpdateMemo {
+    /// The memo of a check about to run. A mod switched on or off changes the key: what was
+    /// said of the same folder and move stays up while the mods are checked again.
+    fn checking(
+        last: Option<Self>,
+        home: std::path::PathBuf,
+        plays: String,
+        to: String,
+        key: String,
+    ) -> Self {
+        let result = last
+            .filter(|last| last.home == home && last.plays == plays && last.to == to)
+            .and_then(|last| last.result);
+        UpdateMemo {
+            home,
+            plays,
+            to,
+            key,
+            result,
+            pending: true,
+            task: None,
+        }
+    }
+
+    /// Takes its ended check's result.
+    fn finish(&mut self, result: Result<native_mods::UpdateCheck, String>) {
+        self.result = Some(result);
+        self.pending = false;
+    }
 }
 
 /// What a mod in the list is.
@@ -178,7 +251,7 @@ impl Pal {
 pub(super) struct RouteFacts {
     glyph: &'static str,
     color: Hsla,
-    headline: SharedString,
+    pub(super) headline: SharedString,
     reason: String,
 }
 
@@ -299,7 +372,8 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         if let Some(check) = self.mod_preview.update.clone() {
-            return Some(self.update_panel(check, "nightly-2026-11-10", String::new(), pal, cx));
+            let plays = "nightly-2026-11-10";
+            return Some(self.update_panel(check, plays, String::new(), false, pal, cx));
         }
         if self.native_step.is_some() || self.settings.native_mods_allowed_at.is_none() {
             return None;
@@ -317,52 +391,63 @@ impl Launcher {
             return Some(self.update_later(&to, pal, cx));
         }
         let mut memo = self.mods.native_update.borrow_mut();
-        if let Some(previous) = memo.as_ref().filter(|previous| previous.key == key) {
-            let result = previous.result.clone()?;
-            drop(memo);
-            // Without a complete plan there is no safe switch to offer. Keep
-            // the reason and the way to ask again on the card.
-            return Some(match result {
-                Ok(check) => self.update_panel(check, &plays, key, pal, cx),
-                Err(why) => self.panel().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(text_in(13., pal.warn).child(why))
-                        .child(self.retry_update(cx)),
-                ),
-            });
+        let changed = memo.as_ref().is_none_or(|memo| memo.key != key);
+        if changed {
+            *memo = Some(UpdateMemo::checking(
+                memo.take(),
+                home.clone(),
+                plays.clone(),
+                to.clone(),
+                key.clone(),
+            ));
         }
-        *memo = Some(UpdateMemo {
-            key: key.clone(),
-            result: None,
-        });
+        let shown = memo
+            .as_ref()
+            .and_then(|memo| Some((memo.result.clone()?, memo.pending)));
         drop(memo);
-        let work = cx.background_executor().spawn(async move {
-            native_mods::update_check(&home, &plays, &to).map_err(String::from)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                *this.mods.native_update.borrow_mut() = Some(UpdateMemo {
-                    key,
-                    result: Some(result),
-                });
-                cx.notify();
+        if changed {
+            let on = plays.clone();
+            let work = cx.background_executor().spawn(async move {
+                native_mods::update_check(&home, &on, &to).map_err(String::from)
             });
+            let task = cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(memo) = this.mods.native_update.borrow_mut().as_mut() {
+                        memo.finish(result);
+                    }
+                    cx.notify();
+                });
+            });
+            if let Some(memo) = self.mods.native_update.borrow_mut().as_mut() {
+                memo.task = Some(task);
+            }
+        }
+        let (result, checking) = shown?;
+        // Without a complete plan there is no safe switch to offer. Keep
+        // the reason and the way to ask again on the card.
+        Some(match result {
+            Ok(check) => self.update_panel(check, &plays, key, checking, pal, cx),
+            Err(why) => self.panel().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(text_in(13., pal.warn).child(why))
+                    .child(self.retry_update(checking, cx)),
+            ),
         })
-        .detach();
-        None
     }
 
-    /// The update summary and the choices available before switching.
+    /// The update summary and the choices available before switching. While `checking` the mods
+    /// again, the summary is the last one's: its choices can't be taken.
     fn update_panel(
         &self,
         check: native_mods::UpdateCheck,
         plays: &str,
         key: String,
+        checking: bool,
         pal: Pal,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -385,8 +470,8 @@ impl Launcher {
                 Kind::Primary
             },
             &t,
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        );
+        let stay_now = cx.listener(move |this, _: &ClickEvent, _, cx| {
             *this.mods.update_stayed.borrow_mut() = Some(key.clone());
             // Staying ends an update that was refused, and what it said.
             this.native_error = None;
@@ -398,7 +483,11 @@ impl Launcher {
             }
             this.reload_instances();
             cx.notify();
-        }));
+        });
+        let stay = match checking {
+            true => disabled(stay),
+            false => stay.on_click(stay_now),
+        };
         let to = check.to.clone();
         let back_up = !check.worlds.is_empty();
         let (agreed, along) = (check.agreed.clone(), check.along.clone());
@@ -417,11 +506,15 @@ impl Launcher {
                 Kind::Primary
             },
             &t,
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        );
+        let take_now = cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.update_native(to.clone(), agreed.clone(), along.clone(), cx);
             cx.notify();
-        }));
+        });
+        let take = match checking {
+            true => disabled(take),
+            false => take.on_click(take_now),
+        };
         let mut body = div()
             .flex()
             .flex_col()
@@ -446,21 +539,25 @@ impl Launcher {
         } else {
             choices.child(take).child(stay)
         };
-        let retry = check.retry.then(|| self.retry_update(cx));
+        let retry = check.retry.then(|| self.retry_update(checking, cx));
         self.panel().child(body.child(choices.children(retry)))
     }
 
-    fn retry_update(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        button(
+    fn retry_update(&self, checking: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let retry = button(
             "native-update-retry",
             tr("Try again"),
             Kind::Secondary,
             &self.theme,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.mods.native_update.borrow_mut().take();
-            cx.notify();
-        }))
+        );
+        match checking {
+            true => disabled(retry),
+            false => retry.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                backend::ask_lists_again();
+                this.mods.native_update.borrow_mut().take();
+                cx.notify();
+            })),
+        }
     }
 
     /// After the player chose to stay: the update is one press away.
@@ -833,9 +930,30 @@ impl Launcher {
         })
     }
 
+    /// Capture the failed build before starting the system installer. A
+    /// version change can start between drawing this card and handling the
+    /// press: leave the failure and its retry intact in that case.
+    pub(super) fn begin_tools_install(&mut self) -> bool {
+        if self.picker.builds.busy() {
+            return false;
+        }
+        // Resume this instance, base and back-up choice even if the player
+        // selects another instance while the installer runs.
+        self.native_tools_install = self.native_failed_request.clone().or_else(|| {
+            self.native_for
+                .clone()
+                .map(|id| (id, None, native_mods::BackUp::Ask))
+        });
+        self.native_error = Some(tr("Installing the build tools…").into());
+        true
+    }
+
     /// Linux lacks the system's build tools: Install adds them with the distribution's package
     /// manager (the system asks for the password), then builds again.
     fn install_tools_button(&self, error: &str, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.picker.builds.busy() {
+            return None;
+        }
         let command = horizon_launcher::rust_toolchain::tools_install_command(error)?.to_owned();
         Some(
             button(
@@ -845,19 +963,11 @@ impl Launcher {
                 &self.theme,
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.begin_tools_install() {
+                    return;
+                }
                 let command = command.clone();
-                // The build that failed: this button is its card's, for the instance it is
-                // for. Captured now, so the end resumes it (its instance, base and back-up
-                // choice) rather than whatever is selected when the install ends.
-                let request = match &this.native_failed_request {
-                    Some(request) => Some(request.clone()),
-                    None => this
-                        .native_for
-                        .clone()
-                        .map(|id| (id, None, native_mods::BackUp::Ask)),
-                };
-                this.native_tools_install = request.clone();
-                this.native_error = Some(tr("Installing the build tools…").into());
+                let request = this.native_tools_install.clone();
                 let work = cx.background_executor().spawn(async move {
                     horizon_launcher::rust_toolchain::install_tools(&command)
                 });
@@ -1197,34 +1307,55 @@ impl Launcher {
             self.settings.native_mods_allowed_at
         );
         let mut memo = self.mods.native_routes.borrow_mut();
-        if let Some(previous) = memo.as_ref() {
-            let Some(result) = &previous.result else {
-                return native_mods::Routes::default();
-            };
-            if previous.key == key {
-                return result.as_ref().ok().cloned().unwrap_or_default();
-            }
+        // A switch changes the key: the folder's last routes stay up while it is read again,
+        // so the other rows don't flicker.
+        let last = memo
+            .as_ref()
+            .map(|memo| memo.routes_for(&home, base.as_deref()))
+            .unwrap_or_default();
+        if memo
+            .as_ref()
+            .is_some_and(|memo| memo.pending || memo.key == key)
+        {
+            return last;
         }
         *memo = Some(RouteMemo {
+            home: home.clone(),
+            base: base.clone(),
             key: key.clone(),
-            result: None,
+            routes: last.clone(),
+            pending: true,
         });
         drop(memo);
+        let read = home.clone();
+        let judged = base.clone();
         let work = cx.background_executor().spawn(async move {
-            native_mods::routes(&home, base.as_deref()).map_err(String::from)
+            native_mods::routes(&read, base.as_deref()).map_err(String::from)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                *this.mods.native_routes.borrow_mut() = Some(RouteMemo {
-                    key,
-                    result: Some(result),
+                let mut memo = this.mods.native_routes.borrow_mut();
+                let last = memo
+                    .as_ref()
+                    .map(|memo| memo.routes_for(&home, judged.as_deref()))
+                    .unwrap_or_default();
+                let routes = carried(result, &last, |id| {
+                    horizon_launcher::browser::java::is_enabled(&home, id)
                 });
+                *memo = Some(RouteMemo {
+                    home,
+                    base: judged,
+                    key,
+                    routes,
+                    pending: false,
+                });
+                drop(memo);
                 cx.notify();
             });
         })
         .detach();
-        native_mods::Routes::default()
+        last
     }
 
     /// What the chip and menu of native mod `mod_id` say: its glyph and colour, a headline and why,
@@ -1367,6 +1498,12 @@ impl Launcher {
                 cx.notify();
             }
         }));
+        let chip = crate::a11y::control(
+            SharedString::from(format!("route-{mod_id}")),
+            chip,
+            gpui::Role::Button,
+            facts.headline.clone(),
+        );
         let mut wrap = div().relative().flex_none().child(chip);
         if open {
             wrap = wrap.child(
@@ -1723,6 +1860,55 @@ mod native_state_tests {
         );
     }
 
+    fn routes_of(ids: &[&str]) -> native_mods::Routes {
+        native_mods::Routes {
+            mods: (ids.iter())
+                .map(|id| (id.to_string(), Route::Prebuilt))
+                .collect(),
+            unavailable: None,
+        }
+    }
+
+    #[test]
+    fn cached_routes_belong_to_one_folder_and_game_build() {
+        let memo = RouteMemo {
+            home: "home".into(),
+            base: Some("26.3".into()),
+            key: String::new(),
+            routes: routes_of(&["a"]),
+            pending: false,
+        };
+        let home = std::path::Path::new("home");
+        assert_eq!(memo.routes_for(home, Some("26.3")), routes_of(&["a"]));
+        assert_eq!(memo.routes_for(home, Some("26.4")), routes_of(&[]));
+    }
+
+    #[test]
+    fn a_failed_read_keeps_only_the_routes_of_mods_that_are_off() {
+        let last = routes_of(&["on", "off"]);
+        let kept = carried(Err("unreadable".into()), &last, |id| id == "on");
+        assert_eq!(kept, routes_of(&["off"]));
+    }
+
+    fn checking(last: Option<UpdateMemo>, move_: [&str; 3], key: &str) -> UpdateMemo {
+        let [home, plays, to] = move_;
+        UpdateMemo::checking(last, home.into(), plays.into(), to.into(), key.into())
+    }
+
+    #[test]
+    fn a_new_update_check_keeps_only_what_was_said_of_the_same_folder_and_move() {
+        let same = ["home", "native-a", "newer"];
+        let carried = |next: [&str; 3]| {
+            let mut ended = checking(None, same, "first");
+            ended.finish(Err("why".into()));
+            checking(Some(ended), next, "second").result
+        };
+        assert_eq!(carried(same), Some(Err("why".into())));
+        assert_eq!(carried(["other", "native-a", "newer"]), None);
+        assert_eq!(carried(["home", "native-b", "newer"]), None);
+        assert_eq!(carried(["home", "native-a", "newest"]), None);
+    }
+
     #[test]
     fn a_mod_status_is_pending_until_the_scan_finishes() {
         let mut memo = NativeStateMemo::default();
@@ -1774,5 +1960,184 @@ mod native_state_tests {
         assert!(!failed_update(failed(old).as_ref(), "horizon", new));
         assert!(!failed_update(failed(new).as_ref(), "other", new));
         assert!(!failed_update(failed(None).as_ref(), "horizon", None));
+    }
+}
+
+#[cfg(all(test, debug_assertions))] // `debug_bounds`
+mod update_card_tests {
+    use super::*;
+    use crate::instance_mods::tests::two_native_mods;
+
+    const NEWER: &str = "nightly-2026-12-31-bbbbbbb";
+
+    /// The selected instance plays a native build of an older Nightly than the newest installed.
+    fn behind_a_newer_nightly() {
+        let install = |tag: &str| {
+            let dir = crate::backend::version_dir(tag);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(".installed"), "").unwrap();
+            dir
+        };
+        install(NEWER);
+        let commit = "a".repeat(40);
+        std::fs::write(
+            install("native-demo").join("native-mods.json"),
+            format!(
+                r#"{{"base":"nightly-2026-12-30-aaaaaaa","horizon":"{commit}","target":"client"}}"#
+            ),
+        )
+        .unwrap();
+        instances::pin_installed_version(&instances::selected().id, Some("native-demo")).unwrap();
+    }
+
+    fn a_plan() -> native_mods::UpdateCheck {
+        native_mods::UpdateCheck {
+            to: NEWER.into(),
+            summary: "All 2 of your native mods fit it.".into(),
+            // With Try again on the card too.
+            retry: true,
+            worlds: Vec::new(),
+            agreed: native_mods::BackUp::Ask,
+            along: None,
+            notes: Vec::new(),
+        }
+    }
+
+    /// Clicks what is drawn at `at` without running the queued work, which `simulate_click`
+    /// does between the press and the release. The window is drawn again in between, as a
+    /// click needs.
+    fn click(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+        let button = gpui::MouseButton::Left;
+        cx.update(|window, cx| {
+            let down = gpui::MouseDownEvent {
+                position: at,
+                button,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        });
+        cx.update(|window, cx| {
+            let up = gpui::MouseUpEvent {
+                position: at,
+                button,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        });
+    }
+
+    /// A failed build clears the card's memo, and the next draw asks again about the same mods:
+    /// the check it replaced must not answer in its place.
+    #[gpui::test]
+    fn a_replaced_update_check_delivers_nothing(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_REPLACED_UPDATE_CHECK_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            crate::launcher_messages::tests::run_status_test(
+                "build_mode::update_card_tests::a_replaced_update_check_delivers_nothing",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let sdk = tempfile::tempdir().unwrap();
+        std::env::set_var("HORIZON_DIST", "offline");
+        std::env::set_var("HORIZON_SDK_BASE", sdk.path());
+        std::env::set_var("HORIZON_LAUNCHER_PAGE", "instance-mods");
+        two_native_mods();
+        behind_a_newer_nightly();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        cx.run_until_parked();
+        // Cleared and drawn again: a check is queued, not run.
+        launcher.update(cx, |this, cx| {
+            this.mods.native_update.borrow_mut().take();
+            cx.notify();
+        });
+        // A newer check of the same mods takes its place before it ends.
+        launcher.update(cx, |this, _| {
+            let mut memo = this.mods.native_update.borrow_mut();
+            let older = memo.take().expect("the draw started a check");
+            assert!(older.pending);
+            let (home, plays) = (older.home.clone(), older.plays.clone());
+            let (to, key) = (older.to.clone(), older.key.clone());
+            *memo = Some(UpdateMemo::checking(Some(older), home, plays, to, key));
+        });
+        cx.run_until_parked();
+        launcher.update(cx, |this, _| {
+            let memo = this.mods.native_update.borrow();
+            let memo = memo.as_ref().unwrap();
+            assert!(memo.pending, "the replaced check answered");
+        });
+    }
+
+    #[gpui::test]
+    fn a_switch_keeps_the_update_card_while_the_mods_are_checked_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const CHILD: &str = "HORIZON_SWITCH_UPDATE_CARD_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            crate::launcher_messages::tests::run_status_test(
+                "build_mode::update_card_tests::a_switch_keeps_the_update_card_while_the_mods_are_checked_again",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        // No network: a check ends at once, saying why it has no plan.
+        let sdk = tempfile::tempdir().unwrap();
+        std::env::set_var("HORIZON_DIST", "offline");
+        std::env::set_var("HORIZON_SDK_BASE", sdk.path());
+        // Not the specimen page the harness opens on: the Installed mods tab.
+        std::env::set_var("HORIZON_LAUNCHER_PAGE", "instance-mods");
+        two_native_mods();
+        behind_a_newer_nightly();
+        // The first run's data question would cover the page and take the clicks.
+        telemetry::answer(horizon_telemetry::Choices::NONE).unwrap();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        cx.run_until_parked();
+        // Stands in for a check that found a plan.
+        let home = launcher.update(cx, |this, cx| {
+            let mut memo = this.mods.native_update.borrow_mut();
+            memo.as_mut().expect("the mods were checked").result = Some(Ok(a_plan()));
+            cx.notify();
+            this.mods.home()
+        });
+        assert!(cx.debug_bounds("native-update-take-face").is_some());
+
+        let before = native_status::fingerprint(&home, None);
+        horizon_launcher::browser::java::set_enabled(&home, "second", false).unwrap();
+        // The window reads the folder's fingerprint again after a moment, on its own thread:
+        // the new check stays queued until the test runs it.
+        let changed = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            native_status::fingerprint(&home, None) != before
+        });
+        assert!(changed, "the switch never reached the fingerprint");
+        launcher.update(cx, |_, cx| cx.notify());
+
+        let at = |cx: &mut gpui::VisualTestContext, face| {
+            cx.debug_bounds(face)
+                .expect("the card stays while the mods are checked again")
+                .center()
+        };
+        let stay = at(cx, "native-update-stay-face");
+        click(cx, stay);
+        assert_eq!(instances::selected().held.stayed, None, "Stay was taken");
+        let take = at(cx, "native-update-take-face");
+        click(cx, take);
+        launcher.update(cx, |this, _| {
+            assert!(this.native_failed_request.is_none(), "Update was taken");
+        });
+        let retry = at(cx, "native-update-retry-face");
+        click(cx, retry);
+        at(cx, "native-update-take-face");
+
+        // The new answer replaces the old one, and can be acted on.
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("native-update-take-face").is_none());
+        let retry = cx.debug_bounds("native-update-retry-face").unwrap();
+        click(cx, retry.center());
+        assert!(cx.debug_bounds("native-update-retry-face").is_none());
     }
 }

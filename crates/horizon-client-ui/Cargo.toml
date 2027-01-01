@@ -4,31 +4,47 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Client dialogs, screens, HUD overlays and screen narration"
+description = "The client's settings, options, and UI screens above horizon-client-render"
 
 [dependencies]
 horizon-assets = { path = "../horizon-assets" }
 horizon-client-core = { path = "../horizon-client-core" }
+horizon-client-input = { path = "../horizon-client-input" }
 horizon-client-render = { path = "../horizon-client-render", default-features = false }
 horizon-command = { path = "../horizon-command" }
 horizon-core = { path = "../horizon-core" }
+horizon-hooks = { path = "../horizon-hooks" }
+horizon-mod-package = { path = "../horizon-mod-package" }
 horizon-narrator = { path = "../horizon-narrator" }
 horizon-protocol = { path = "../horizon-protocol" }
+horizon-pvp-hud = { path = "../horizon-pvp-hud" }
+horizon-splitscreen = { path = "../horizon-splitscreen" }
+horizon-system = { path = "../horizon-system" }
+horizon-threads = { path = "../horizon-threads" }
 log = "0.4"
 mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
+bytemuck = { version = "1.24", features = ["derive"] }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["raw_value"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "metal", "wgsl", "naga-ir"] }
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 winit = "0.30.13"
 
 [target.'cfg(target_os = "ios")'.dependencies]
-# winit 0.30.13 with an embedded mode, under the same library name (ios/THIRD_PARTY_NOTICES.md).
 horizon-winit-ios = { path = "../../ios/rust/winit" }
 
+[features]
+# Helpers for tests and daily test forwarders in horizon-client-render.
+test-support = ["horizon-client-render/test-support"]
+
 [dev-dependencies]
-# dialog_screen's unit tests switch the text direction in a language only their thread sees.
 horizon-client-core = { path = "../horizon-client-core", features = ["test-language-publication"] }
-png = "0.18"
+horizon-client-render = { path = "../horizon-client-render", features = ["test-support"] }
+horizon-theme = { path = "../horizon-theme" }
+tempfile = "3"
 
 [lints]
 workspace = true

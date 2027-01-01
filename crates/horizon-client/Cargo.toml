@@ -32,7 +32,6 @@ horizon-client-core = { path = "../horizon-client-core" }
 horizon-client-debug = { path = "../horizon-client-debug" }
 horizon-client-input = { path = "../horizon-client-input" }
 horizon-client-render = { path = "../horizon-client-render" }
-# Keep the moved layouts reachable from the generated Wasm internals table.
 horizon-client-rules = { path = "../horizon-client-rules" }
 horizon-client-ui = { path = "../horizon-client-ui" }
 horizon-command = { path = "../horizon-command" }

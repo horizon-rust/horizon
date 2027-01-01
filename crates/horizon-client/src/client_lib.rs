@@ -43,22 +43,21 @@ pub use horizon_client_render::{
     assets, atlas_sources, audio, auth, autotune, ban_notice, bidi, biome, block_edit,
     block_entities, block_entity_anim, block_entity_render, block_sprites, block_states,
     border_render, breaking, brewing, camera, chat, chunk, chunk_map, cit, cit_armor, cit_assets,
-    cit_glint, client_resources, clouds, collisions, command_block, containers, controller_ui,
-    crash, custom_sky, datapack, distant_decorations, dynamic_light, dynamic_resolution, effects,
-    environment, extras, fast_hash, fluid_models, fluid_render, fog, font, gfx, ghost_blocks,
-    graphics, graphics_style, graphics_ui, hdr_calibration, hud, hud_kit, hud_layout, hud_overlays,
-    inventory_effects, java_text, jigsaw_block, json_folder, level_loading, light, lod, logging,
-    mark_sprite, menu_blur, menu_style, mesher, minimap, mipmap, mod_browser, mod_chunk_tickets,
-    mod_list, mod_pipelines, model_library, models, mods_screen, monitor, multiline_edit,
-    native_emissive, options_file, options_fixes, options_ui, overlay, pack_browser, pack_hooks,
-    pack_palette, pack_screen, packs, pad_cursor, pad_glyph, par, particles, poi_sections,
-    polytone_post, post_chain, potent_sulfur, preedit, providers, pvp, pvp_hud, random_source,
-    report, resource_source, screen_draw, screen_effects, sculk, section_mask, server_terrain,
-    settings, shader_options, shader_pack_list, signs, skins, social, sound_engine, sound_events,
-    sound_preview, spans, split_layout, split_map, split_profiles, sprites, spyglass_polar_look,
-    streaming, structure_block, tab_list, terrain_model, terrain_tiers, test_block,
-    test_instance_block, testgen, title_edition, trims, ui, vault, weather, widgets, world,
-    worldborder, zip,
+    cit_glint, client_resources, clouds, collisions, command_block, containers, crash, custom_sky,
+    datapack, distant_decorations, dynamic_light, dynamic_resolution, effects, environment, extras,
+    fast_hash, fluid_models, fluid_render, fog, font, gfx, ghost_blocks, graphics, graphics_style,
+    hdr_calibration, hud, hud_kit, hud_layout, hud_overlays, inventory_effects, java_text,
+    jigsaw_block, json_folder, level_loading, light, lod, logging, mark_sprite, menu_blur,
+    menu_style, mesher, minimap, mipmap, mod_browser, mod_chunk_tickets, mod_list, mod_pipelines,
+    model_library, models, monitor, native_emissive, options_file, options_fixes, overlay,
+    pack_browser, pack_hooks, pack_palette, pack_screen, packs, pad_cursor, pad_glyph, par,
+    particles, poi_sections, polytone_post, post_chain, potent_sulfur, preedit, providers, pvp,
+    pvp_hud, random_source, report, resource_source, screen_draw, screen_effects, sculk,
+    section_mask, server_terrain, shader_options, shader_pack_list, signs, skins, social,
+    sound_engine, sound_events, sound_preview, spans, split_layout, split_map, sprites,
+    spyglass_polar_look, streaming, structure_block, tab_list, terrain_model, terrain_tiers,
+    test_block, test_instance_block, testgen, title_edition, trims, ui, vault, weather, widgets,
+    world, worldborder, zip,
 };
 pub use horizon_client_rules::{
     bed_geometry, block_pattern, cauldron, cushion, data_cmd, gossip, legacy_combat, nether_portal,
@@ -68,9 +67,17 @@ pub use horizon_client_services::{
     api_text, chunk_ref_net, chunk_store, desktop, menu_extra_net, viewed_levels_net,
 };
 pub use horizon_client_ui::{
-    boss_overlay, confirm_screen, dialog, dialog_screen, game_mode_switcher, game_rules_screen,
-    gui_layers, locator_bar, screen_narrator, spectator_menu, win_screen,
+    boss_overlay, confirm_screen, controller_ui, dialog, dialog_screen, game_mode_switcher,
+    game_rules_screen, graphics_ui, gui_layers, locator_bar, mods_screen, multiline_edit,
+    options_ui, pack_options_ui, radial_editor, radial_overlay, screen_narrator, settings_shell,
+    shader_ui, spectator_menu, split_profiles, split_ui, touch, win_screen,
 };
+
+/// The old `horizon_client::settings` path. `Opt` now lives in the UI crate.
+pub mod settings {
+    pub use horizon_client_render::settings::*;
+    pub use horizon_client_ui::options_ui::Opt;
+}
 pub mod attack_strength;
 pub mod attribute_updates;
 pub mod auto_jump;
@@ -92,6 +99,7 @@ pub mod creative;
 pub mod data_maps_net;
 pub mod datapack_net;
 pub mod debugworld;
+pub mod dispense_behavior;
 pub mod enchantment_levels;
 pub mod end_crystal;
 pub mod end_gateway;

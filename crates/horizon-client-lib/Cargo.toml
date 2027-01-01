@@ -30,8 +30,8 @@ horizon-client-input = { path = "../horizon-client-input" }
 horizon-client-perf = { path = "../horizon-client-perf" }
 horizon-client-render = { path = "../horizon-client-render" }
 horizon-client-rules = { path = "../horizon-client-rules" }
-horizon-client-services = { path = "../horizon-client-services" }
 horizon-client-ui = { path = "../horizon-client-ui" }
+horizon-client-services = { path = "../horizon-client-services" }
 horizon-command = { path = "../horizon-command" }
 horizon-items = { path = "../horizon-items" }
 horizon-core = { path = "../horizon-core" }
@@ -60,6 +60,8 @@ horizon-anticheat = { path = "../horizon-anticheat" }
 horizon-shaders = { path = "../horizon-shaders" }
 # Horizon's own shader packs: the format, the stages and the check (docs/shaders.md).
 horizon-shader-api = { path = "../horizon-shader-api" }
+# The narrator (GameNarrator): text-to-speech of chat, system messages and screens.
+horizon-narrator = { path = "../horizon-narrator" }
 # Horizon mods: sandboxed WebAssembly components, off unless installed and turned on (docs/modding/src/how-to/content-mods.md).
 # Their runtime is the `mods` feature.
 # Keep `horizon-mod-package` features aligned with `horizon-client` so alternating client and
@@ -173,6 +175,8 @@ mod_platform = { package = "horizon-mod-api", path = "../horizon-mod-api", featu
 mod_api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab", features = ["testing"] }
 # ui_theme's unit tests draw text in the design system's fonts.
 horizon-theme = { path = "../horizon-theme" }
+# dialog_screen's unit tests switch the text direction in a language only their thread sees.
+horizon-client-core = { path = "../horizon-client-core", features = ["test-language-publication"] }
 horizon-client-render = { path = "../horizon-client-render", features = ["test-support"] }
 horizon-items = { path = "../horizon-items", features = ["test-support"] }
 # Every WGSL shader translated as wgpu's DirectX 12 backend does (gfx.rs tests).

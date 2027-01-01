@@ -3,7 +3,7 @@
 //! block, so a motionless mob, a dropped item, a boat, a minecart and a trident
 //! standing on one tilt it exactly as a player does: UNSTABLE, PARTIAL ten
 //! ticks later, FULL ten ticks after that, and back to NONE 100 ticks after
-//! FULL.
+//! FULL, where it tilts again if the entity is still there.
 
 use super::Game;
 use super::block_ticks::standing_feet;
@@ -74,12 +74,13 @@ fn test_game<'a>(resources: &'a mut Option<Arc<crate::game::Resources>>) -> Game
     game
 }
 
-/// `n` level ticks of the block phases (`ServerLevel.tick`'s, without the
-/// entities' own ticks: the entity sits still on the leaf).
+/// `n` level ticks of the block phases, each followed by the contacts of
+/// the entities, which sit still on the leaf.
 fn tick_blocks(game: &mut Game<'_>, n: u32) {
     for _ in 0..n {
         game.world.game_time += 1;
         game.tick_blocks().unwrap();
+        game.tick_entity_contacts().unwrap();
     }
 }
 
@@ -88,7 +89,7 @@ fn tick_blocks(game: &mut Game<'_>, n: u32) {
 fn a_leaf_tilts_under_a_mob_an_item_a_boat_a_minecart_and_a_trident() {
     let mut resources = None;
     let mut game = test_game(&mut resources);
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry;
     let clay = registry.default_state("minecraft:clay").unwrap();
     let leaf = registry.default_state("minecraft:big_dripleaf").unwrap();
     // Six leaves on a clay floor at y 63; the fifth has nothing on it.
@@ -183,8 +184,14 @@ fn a_leaf_tilts_under_a_mob_an_item_a_boat_a_minecart_and_a_trident() {
     let mut want = expect("full");
     want[4] = "none".to_owned();
     assert_eq!(tilted(&game), want);
-    tick_blocks(&mut game, 100);
-    assert_eq!(tilted(&game), expect("none"), "the leaf comes back up");
+    tick_blocks(&mut game, 99);
+    assert_eq!(tilted(&game), want);
+    // The entities still stand there, so their contacts tilt it again in the
+    // tick it comes back up.
+    tick_blocks(&mut game, 1);
+    let mut want = expect("unstable");
+    want[4] = "none".to_owned();
+    assert_eq!(tilted(&game), want, "the leaf comes back up");
 }
 
 #[test]
@@ -192,7 +199,7 @@ fn a_leaf_tilts_under_a_mob_an_item_a_boat_a_minecart_and_a_trident() {
 fn a_leaf_stays_flat_under_an_entity_that_cannot_tilt_it() {
     let mut resources = None;
     let mut game = test_game(&mut resources);
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry;
     let clay = registry.default_state("minecraft:clay").unwrap();
     let leaf = registry.default_state("minecraft:big_dripleaf").unwrap();
     let xs = [0, 2, 4];
@@ -290,7 +297,7 @@ fn a_mod_keeps_a_leaf_flat_under_one_entity_and_one_projectile() {
     mod_platform::testing::with_mods(mods, || {
         let mut resources = None;
         let mut game = test_game(&mut resources);
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let clay = registry.default_state("minecraft:clay").unwrap();
         let leaf = registry.default_state("minecraft:big_dripleaf").unwrap();
         let xs = [0, 2, 4, 6];

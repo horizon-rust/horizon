@@ -232,14 +232,18 @@ fn loading_does_not_spend_the_arrival_portal_cooldown() {
         }))
         .unwrap();
         position(game, 2);
-        game.audio.capture = Some(Vec::new());
+        // The sound has no position (`SimpleSoundInstance.forLocalAmbience`), so it is counted in the
+        // sound engine. The prepared resources have no sounds of their own.
+        game.audio.engine.registry.add_file(
+            "minecraft",
+            br#"{"block.portal.trigger":{"sounds":["portal/trigger"]}}"#,
+            &|_, _| true,
+        );
+        game.audio.engine.loaded = true;
         let triggers = |game: &Game<'_>| {
-            game.audio
-                .capture
-                .as_ref()
-                .unwrap()
-                .iter()
-                .filter(|s| s.event == "minecraft:block.portal.trigger")
+            (0..1000)
+                .filter_map(|id| game.audio.engine.instance(id))
+                .filter(|sound| sound.identifier == "minecraft:block.portal.trigger")
                 .count()
         };
         for _ in 0..20 {
@@ -251,7 +255,7 @@ fn loading_does_not_spend_the_arrival_portal_cooldown() {
         remote.loaded_sent = true;
         game.streaming
             .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(0, 0));
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         let portal = registry.default_state("minecraft:nether_portal").unwrap();
         for x in 0..=2 {
@@ -262,8 +266,8 @@ fn loading_does_not_spend_the_arrival_portal_cooldown() {
         for _ in 0..20 {
             game.tick_remote_player(true, false).unwrap();
             assert_eq!(game.screen_fx.portal, 0.0);
+            assert_eq!(triggers(game), 0);
         }
-        assert_eq!(triggers(game), 0);
 
         game.player.as_mut().unwrap().position.x = 2.5;
         for _ in 0..10 {

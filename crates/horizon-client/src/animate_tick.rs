@@ -355,7 +355,10 @@ impl AnimateTables {
         let kinds = (0..registry.len() as u32)
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(Animate::None, |s| {
-                    classify(&s.name, &|k| s.properties.get(k).cloned())
+                    // A block with a block entity of its own animates as its mod says.
+                    let template = registry.template(&s.name);
+                    let block = crate::block_entity_types::acts_as(&s.name, template);
+                    classify(block, &|k| s.properties.get(k).cloned())
                 })
             })
             .collect();
@@ -435,6 +438,11 @@ impl AnimateTables {
     pub fn is_lit_campfire(&self, state: u32) -> bool {
         matches!(self.kind(BlockStateId(state)), Animate::Campfire { .. })
     }
+    /// What a state animates, for a test to compare two states.
+    #[cfg(test)]
+    pub(crate) fn describe(&self, state: BlockStateId) -> String {
+        format!("{:?}", self.kind(state))
+    }
 }
 
 /// Per-game enchant answers supplied to ambient workers. Shared resource tables never own
@@ -477,7 +485,7 @@ pub struct AnimateContext<'a> {
     pub enchant_power: &'a EnchantPower,
     pub world: &'a World,
     pub facts: &'a BlockFacts,
-    pub collision: &'a BlockCollisionRegistry<'a>,
+    pub collision: &'a BlockCollisionRegistry,
     pub biomes: &'a Biomes,
     pub registry: &'a BlockRegistry,
     /// `Level.isRainingAt`.
@@ -2324,7 +2332,7 @@ mod tests {
     fn test_context<'a>(
         world: &'a World,
         facts: &'a BlockFacts,
-        collision: &'a BlockCollisionRegistry<'a>,
+        collision: &'a BlockCollisionRegistry,
         biomes: &'a Biomes,
         registry: &'a BlockRegistry,
         enchant_power: &'a EnchantPower,
@@ -2369,7 +2377,7 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = BlockFacts::load(&root, registry).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),
@@ -2487,7 +2495,7 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = BlockFacts::load(&root, registry).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),

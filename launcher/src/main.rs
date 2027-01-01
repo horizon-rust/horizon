@@ -12,6 +12,8 @@ mod launcher_messages;
 mod launcher_play;
 mod launcher_render;
 mod launcher_setup;
+mod launcher_update;
+use launcher_update::{UpdateAction, UpdateNotice};
 mod widgets;
 pub(crate) use widgets::*;
 mod a11y;
@@ -106,6 +108,7 @@ mod test_lock;
 mod theme;
 mod themes_page;
 mod titlebar;
+mod version_picker;
 mod version_sizes;
 mod wardrobe_page;
 mod welcome;
@@ -419,6 +422,9 @@ struct Launcher {
     /// How the last native build ended ("Your mods are built", or "Up to date").
     native_done: Option<String>,
     native_error: Option<String>,
+    /// The last build ended on Horizon's lists or the mod tools ([`native_mods::Failed::Unfetched`]):
+    /// the next one asks for the lists again.
+    native_unfetched: bool,
     /// The mods that stopped the last build (`native_mods::Failed::Mods`): their rows say Failed,
     /// the others keep their own state.
     native_failed_mods: Vec<String>,
@@ -538,6 +544,8 @@ struct Launcher {
     client_error: Option<String>,
     /// When the running client started, to tell its crash report from older ones.
     client_started: Option<std::time::SystemTime>,
+    /// Its captured log is cut short, so it can't tell which renderer crashed.
+    client_log_incomplete: bool,
     /// The folder the running game keeps its settings in: the game home, or a modpack's.
     client_home: Option<std::path::PathBuf>,
     /// The Horizon version the last game was started as, for the record of a graphics API
@@ -802,6 +810,7 @@ impl Launcher {
     /// Minecraft versions for installed builds, and enriches any loaded release entries
     /// missing Minecraft metadata.
     pub(crate) fn refresh_installed(&mut self) {
+        self.picker.builds.invalidate();
         let installed = backend::installed();
         // The list can change and change back without a Versions frame in between.
         if self.installed != installed {
