@@ -83,6 +83,7 @@
   "Build": "Изграждане",
   "Build cancelled": "Build cancelled",
   "Build files": "Файлове за компилация",
+  "Build log": "Дневник за изграждане",
   "Build now": "Build now",
   "Building": "Сграда",
   "Building horizon-mixins (once)": "Изграждане на хоризонтални миксини (веднъж)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Автоматично инсталиране на нови версии",
   "Install selected build": "Инсталирайте избраната компилация",
   "Install to": "Инсталирайте на",
+  "Install {name}": "Инсталирай {name}",
   "Installed": "Инсталиран",
   "Installed in {instance}": "Инсталиран в {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Инсталирано {mods} от GitHub ({source}). Изградете го на страницата Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Пригответе се отново",
   "Prepare the game files": "Подгответе файловете на играта",
   "Preparing": "Подготовка",
+  "Preparing…": "Подготвя се...",
   "Preview": "Преглед",
   "Protected, recently used, or last use unknown.": "Защитено, наскоро използвано или последното използване е неизвестно.",
   "Proxy": "Прокси",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Дневник за изграждане",
-  "Install {name}": "Инсталирай {name}",
-  "Preparing…": "Подготвя се..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

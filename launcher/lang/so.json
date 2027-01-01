@@ -83,6 +83,7 @@
   "Build": "Dhis",
   "Build cancelled": "Build cancelled",
   "Build files": "Faylasha dhismaha",
+  "Build log": "Dhis log",
   "Build now": "Build now",
   "Building": "Dhismaha",
   "Building horizon-mixins (once)": "Dhisidda horizon-mixins (hal mar)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Si otomaatig ah u rakib noocyo cusub",
   "Install selected build": "Ku rakib dhismaha la doortay",
   "Install to": "Ku rakib",
+  "Install {name}": "Rakib {name}",
   "Installed": "La rakibay",
   "Installed in {instance}": "Lagu rakibay {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Lagu rakibay {mods} laga bilaabo GitHub ({source}). Ku dhis bogga Mods",
@@ -613,6 +615,7 @@
   "Prepare again": "Mar kale diyaari",
   "Prepare the game files": "Diyaari galalka ciyaarta",
   "Preparing": "Diyaarinta",
+  "Preparing…": "Diyaarinta…",
   "Preview": "Horu-eeg",
   "Protected, recently used, or last use unknown.": "La ilaaliyey, dhowaan la isticmaalay, ama aan la garanayn isticmaalkii ugu dambeeyey.",
   "Proxy": "Wakiil",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Dhis log",
-  "Install {name}": "Rakib {name}",
-  "Preparing…": "Diyaarinta…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

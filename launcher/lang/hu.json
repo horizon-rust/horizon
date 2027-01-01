@@ -83,6 +83,7 @@
   "Build": "Építsd meg",
   "Build cancelled": "Build cancelled",
   "Build files": "Fordítási fájlok",
+  "Build log": "Építési napló",
   "Build now": "Build now",
   "Building": "Épület",
   "Building horizon-mixins (once)": "Horizont-mixin építése (egyszer)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Az új verziók automatikus telepítése",
   "Install selected build": "Kijelölt build telepítése",
   "Install to": "Telepítés ide",
+  "Install {name}": "{name} telepítése",
   "Installed": "Telepítve",
   "Installed in {instance}": "Telepítve: {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "{mods} telepítve a GitHubról ({source}). Építsd meg a Mods oldalon.",
@@ -613,6 +615,7 @@
   "Prepare again": "Készülj fel újra",
   "Prepare the game files": "Készítse elő a játék fájljait",
   "Preparing": "Felkészülés",
+  "Preparing…": "Felkészülés…",
   "Preview": "Előnézet",
   "Protected, recently used, or last use unknown.": "Védett, nemrég használt, vagy az utolsó használat ideje ismeretlen.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Építési napló",
-  "Install {name}": "{name} telepítése",
-  "Preparing…": "Felkészülés…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

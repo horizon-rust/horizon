@@ -83,6 +83,7 @@
   "Build": "Sukurti",
   "Build cancelled": "Build cancelled",
   "Build files": "Kompiliavimo failai",
+  "Build log": "Statyti rąstą",
   "Build now": "Build now",
   "Building": "Pastatas",
   "Building horizon-mixins (once)": "Horizonto mišinio kūrimas (vieną kartą)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Įdiekite naujas versijas automatiškai",
   "Install selected build": "Įdiegti pasirinktą versiją",
   "Install to": "Įdiegti į",
+  "Install {name}": "Įdiegti {name}",
   "Installed": "Įdiegta",
   "Installed in {instance}": "Įdiegta {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Įdiegta {mods} iš GitHub ({source}). Sukurkite jį Modifikacijų puslapyje.",
@@ -613,6 +615,7 @@
   "Prepare again": "Pasiruoškite dar kartą",
   "Prepare the game files": "Paruoškite žaidimo failus",
   "Preparing": "Ruošiamasi",
+  "Preparing…": "Ruošiamasi…",
   "Preview": "Peržiūra",
   "Protected, recently used, or last use unknown.": "Apsaugota, neseniai naudota arba paskutinio naudojimo laikas nežinomas.",
   "Proxy": "Tarpinis serveris",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Statyti rąstą",
-  "Install {name}": "Įdiegti {name}",
-  "Preparing…": "Ruošiamasi…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

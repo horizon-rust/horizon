@@ -318,6 +318,12 @@ pub struct Particle {
     model: Option<std::sync::Arc<polytone_model::ParticleModel>>,
     /// How a Polytone custom particle's quad turns (`rotation_mode`).
     orientation: polytone_gpu::Orientation,
+    /// Per-axis Euler rotation `(x_rot, y_rot, z_rot)` in radians and its previous-tick
+    /// value for `Orientation::Euler`.
+    euler_rot: [f32; 3],
+    o_euler_rot: [f32; 3],
+    /// World-space render offset (`offset: [x, y, z]`) applied when drawing and culling.
+    render_offset: [f32; 3],
     /// Blended additively (a Polytone `additive_translucent` particle).
     additive: bool,
     /// The registered render group this particle belongs to, none for the built-in group.
@@ -404,7 +410,7 @@ impl<'a> ParticleLevel<'a> {
         let chunk = match self.cached_chunk.get() {
             Some(((ccx, ccz), c)) if ccx == cx && ccz == cz => c,
             _ => {
-                let c = self.world.chunks.get(&(cx, cz)).map(|c| c.as_ref());
+                let c = self.world.visible_chunk(cx, cz);
                 self.cached_chunk.set(Some(((cx, cz), c)));
                 c
             }

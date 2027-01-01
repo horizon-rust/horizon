@@ -83,6 +83,7 @@
   "Build": "Stavať",
   "Build cancelled": "Build cancelled",
   "Build files": "Súbory kompilácie",
+  "Build log": "Zostavte denník",
   "Build now": "Build now",
   "Building": "Budovanie",
   "Building horizon-mixins (once)": "Budovanie zmesí horizontov (raz)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Nainštalujte nové verzie automaticky",
   "Install selected build": "Nainštalovať vybranú zostavu",
   "Install to": "Inštalovať do",
+  "Install {name}": "Nainštalovať {name}",
   "Installed": "Nainštalované",
   "Installed in {instance}": "Nainštalované v {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Nainštalované {mods} z GitHub ({source}). Zostavte si ho na stránke Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Pripravte sa znova",
   "Prepare the game files": "Pripravte súbory hry",
   "Preparing": "Príprava",
+  "Preparing…": "Pripravuje sa…",
   "Preview": "Ukážka",
   "Protected, recently used, or last use unknown.": "Chránené, nedávno použité alebo s neznámym posledným použitím.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Zostavte denník",
-  "Install {name}": "Nainštalovať {name}",
-  "Preparing…": "Pripravuje sa…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

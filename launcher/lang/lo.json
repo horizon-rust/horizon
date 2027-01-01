@@ -83,6 +83,7 @@
   "Build": "ກໍ່ສ້າງ",
   "Build cancelled": "Build cancelled",
   "Build files": "ໄຟລ໌ການສ້າງ",
+  "Build log": "ບັນທຶກການສ້າງ",
   "Build now": "Build now",
   "Building": "ອາຄານ",
   "Building horizon-mixins (once)": "ການສ້າງ horizon-mixins (ຄັ້ງດຽວ)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "ຕິດຕັ້ງເວີຊັນໃຫມ່ໂດຍອັດຕະໂນມັດ",
   "Install selected build": "ຕິດຕັ້ງບິວທີ່ເລືອກ",
   "Install to": "ຕິດຕັ້ງໃສ່",
+  "Install {name}": "ຕິດຕັ້ງ {name}",
   "Installed": "ຕິດຕັ້ງແລ້ວ",
   "Installed in {instance}": "ຕິດຕັ້ງໃນ {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "ຕິດຕັ້ງ {mods} ຈາກ GitHub ({source}). ສ້າງມັນຢູ່ໃນຫນ້າ Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "ກະກຽມອີກເທື່ອຫນຶ່ງ",
   "Prepare the game files": "ກະກຽມໄຟລ໌ເກມ",
   "Preparing": "ກຳລັງກະກຽມ",
+  "Preparing…": "ກຳລັງກະກຽມ...",
   "Preview": "ເບິ່ງຕົວຢ່າງ",
   "Protected, recently used, or last use unknown.": "ຖືກປົກປ້ອງ, ໃຊ້ເມື່ອບໍ່ດົນມານີ້ ຫຼື ບໍ່ຮູ້ເວລາໃຊ້ຫຼ້າສຸດ.",
   "Proxy": "ຕົວແທນ",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "ບັນທຶກການສ້າງ",
-  "Install {name}": "ຕິດຕັ້ງ {name}",
-  "Preparing…": "ກຳລັງກະກຽມ..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

@@ -157,7 +157,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let (source, id) = (entry.source, entry.project.clone());
-        let offer = self.mods.updates.get(&(source, id.clone()))?;
+        let offer = self.mods.update_offer(&(source, id.clone()))?;
         let label = match offer.back {
             true => offer.label(),
             false => trf("Update {version}", &[("version", &offer.number)]),

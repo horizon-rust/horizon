@@ -83,6 +83,7 @@
   "Build": "барих",
   "Build cancelled": "Build cancelled",
   "Build files": "Бүтээлтийн файлууд",
+  "Build log": "Бүртгэлийн бүртгэл",
   "Build now": "Build now",
   "Building": "Барилга",
   "Building horizon-mixins (once)": "Horizon-mixins барих (нэг удаа)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Шинэ хувилбаруудыг автоматаар суулгана уу",
   "Install selected build": "Сонгосон бүтээлийг суулгах",
   "Install to": "Суулгах",
+  "Install {name}": "{name} суулгах",
   "Installed": "Суулгасан",
   "Installed in {instance}": "{instance}-д суулгасан",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "GitHub-аас {mods} суулгасан ({source}). Үүнийг Mods хуудас дээр бүтээгээрэй.",
@@ -613,6 +615,7 @@
   "Prepare again": "Дахин бэлтгэ",
   "Prepare the game files": "Тоглоомын файлуудыг бэлтгэ",
   "Preparing": "Бэлтгэж байна",
+  "Preparing…": "Бэлтгэж байна…",
   "Preview": "Урьдчилан харах",
   "Protected, recently used, or last use unknown.": "Хамгаалагдсан, саяхан ашигласан эсвэл сүүлд ашигласан хугацаа нь тодорхойгүй.",
   "Proxy": "Прокси",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Бүртгэлийн бүртгэл",
-  "Install {name}": "{name} суулгах",
-  "Preparing…": "Бэлтгэж байна…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

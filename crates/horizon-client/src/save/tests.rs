@@ -8404,7 +8404,7 @@ fn an_upgrade_that_does_not_list_features_keeps_the_saved_ones() {
             name: "".into(),
             tag,
         };
-        let proto = decode_proto(&root, &registry, &biomes, None, ColumnLayout::VANILLA)
+        let proto = decode_proto(&root, &registry, &biomes, None, LevelShape::OVERWORLD)
             .expect("resumable");
         assert_eq!(proto.decorated, decorated, "{target}: {rerun}");
     }
@@ -8432,6 +8432,48 @@ fn old_chunk_search_keeps_gameplay_regions_open() {
         local.upgrade().is_some(),
         "the search evicted the loaded region"
     );
+}
+
+#[test]
+fn old_chunk_search_warms_saved_records_and_tracks_replacements() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = ChunkPos::new(0, 0);
+    let camp = ["minecraft:abandoned_camp_pale_garden".to_owned()];
+    let record = |name: &str| {
+        Tag::compound([
+            ("DataVersion", Tag::Int(5023)),
+            (
+                "structures",
+                Tag::compound([(
+                    "starts",
+                    Tag::compound([(name, Tag::compound([("id", string(name))]))]),
+                )]),
+            ),
+        ])
+    };
+    {
+        let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
+        write_old_record(&save, "region", record("minecraft:mineshaft"));
+    }
+    let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
+    save.warm_map_chunk(at);
+    assert!(!save.may_have_saved_start(0, 0, &camp));
+    assert!(save.regions.lock().unwrap().is_empty());
+
+    // A replacement is visible before it reaches disk. A second speculative
+    // read must not reinstate the old negative answer during that window.
+    let replacement = Record::Tag(Arc::new(NamedTag {
+        name: "".into(),
+        tag: record(&camp[0]),
+    }));
+    let batch = save
+        .register(Folder::Region, vec![((0, 0), replacement)], Vec::new())
+        .unwrap();
+    save.warm_map_chunk(at);
+    assert!(save.may_have_saved_start(0, 0, &camp));
+    save.submit(batch).unwrap();
+    save.flush().unwrap();
+    assert!(save.may_have_saved_start(0, 0, &camp));
 }
 
 #[test]

@@ -83,6 +83,7 @@
   "Build": "Tógáil",
   "Build cancelled": "Build cancelled",
   "Build files": "Comhaid tógála",
+  "Build log": "Tógáil logáil",
   "Build now": "Build now",
   "Building": "Foirgneamh",
   "Building horizon-mixins (once)": "Meascáin léaslíne a thógáil (uair amháin)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Suiteáil leaganacha nua go huathoibríoch",
   "Install selected build": "Suiteáil an tógáil roghnaithe",
   "Install to": "Suiteáil go",
+  "Install {name}": "Suiteáil {name}",
   "Installed": "Suiteáilte",
   "Installed in {instance}": "Suiteáilte i {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Suiteáilte {mods} ó GitHub ({source}). Tóg é ar an leathanach Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Ullmhaigh arís",
   "Prepare the game files": "Ullmhaigh comhaid cluiche",
   "Preparing": "Ag ullmhú",
+  "Preparing…": "Ag ullmhú…",
   "Preview": "Réamhamharc",
   "Protected, recently used, or last use unknown.": "Cosanta, úsáidte le déanaí, nó an úsáid dheireanach anaithnid.",
   "Proxy": "Seachfhreastalaí",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Tógáil logáil",
-  "Install {name}": "Suiteáil {name}",
-  "Preparing…": "Ag ullmhú…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

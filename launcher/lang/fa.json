@@ -83,6 +83,7 @@
   "Build": "ساخت",
   "Build cancelled": "Build cancelled",
   "Build files": "پرونده‌های ساخت",
+  "Build log": "گزارش ساخت",
   "Build now": "Build now",
   "Building": "ساختمان",
   "Building horizon-mixins (once)": "Building Horizon-mixins (یک بار)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "نسخه های جدید را به صورت خودکار نصب کنید",
   "Install selected build": "نصب ساخت انتخاب‌شده",
   "Install to": "نصب به",
+  "Install {name}": "نصب {name}",
   "Installed": "نصب شده است",
   "Installed in {instance}": "نصب شده در {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "نصب {mods} از GitHub ({source}). آن را در صفحه Mods بسازید.",
@@ -613,6 +615,7 @@
   "Prepare again": "دوباره آماده کن",
   "Prepare the game files": "فایل های بازی را آماده کنید",
   "Preparing": "آماده سازی",
+  "Preparing…": "در حال آماده سازی…",
   "Preview": "پیش‌نمایش",
   "Protected, recently used, or last use unknown.": "محافظت‌شده، به‌تازگی استفاده‌شده، یا زمان آخرین استفاده نامشخص است.",
   "Proxy": "پروکسی",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "گزارش ساخت",
-  "Install {name}": "نصب {name}",
-  "Preparing…": "در حال آماده سازی…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

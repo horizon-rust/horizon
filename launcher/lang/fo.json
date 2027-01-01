@@ -83,6 +83,7 @@
   "Build": "Byggja",
   "Build cancelled": "Build cancelled",
   "Build files": "Byggifílur",
+  "Build log": "Bygg logg",
   "Build now": "Build now",
   "Building": "Bygging",
   "Building horizon-mixins (once)": "Byggja horisont-blandingar (einaferð)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Set nýggjar útgávur upp sjálvvirkandi",
   "Install selected build": "Set upp valda bygging",
   "Install to": "Set upp til",
+  "Install {name}": "Set upp {name}",
   "Installed": "Sett upp",
   "Installed in {instance}": "Sett upp í {instance} .",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Sett upp {mods} frá GitHub ({source}). Bygg tað á Mods síðuni.",
@@ -613,6 +615,7 @@
   "Prepare again": "Fyrireika aftur",
   "Prepare the game files": "Fyrireika spælifílurnar",
   "Preparing": "Fyrireiking",
+  "Preparing…": "Fyrireiking...",
   "Preview": "Forskoðan",
   "Protected, recently used, or last use unknown.": "Vart, nýliga brúkt, ella seinasta nýtsla er ókend.",
   "Proxy": "Umboð",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Bygg logg",
-  "Install {name}": "Set upp {name}",
-  "Preparing…": "Fyrireiking..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

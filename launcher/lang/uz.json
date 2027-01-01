@@ -83,6 +83,7 @@
   "Build": "Qurilish",
   "Build cancelled": "Build cancelled",
   "Build files": "Qurilish fayllari",
+  "Build log": "Qurilish jurnali",
   "Build now": "Build now",
   "Building": "Bino",
   "Building horizon-mixins (once)": "Gorizont-miksinlarni qurish (bir marta)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Yangi versiyalarni avtomatik ravishda o'rnating",
   "Install selected build": "Tanlangan qurilmani o'rnatish",
   "Install to": "ga o'rnating",
+  "Install {name}": "{name} o'rnatish",
   "Installed": "Oʻrnatilgan",
   "Installed in {instance}": "{instance} da oʻrnatilgan",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "GitHub'dan {mods} o'rnatildi ({source}). Uni Mods sahifasida yarating.",
@@ -613,6 +615,7 @@
   "Prepare again": "Yana tayyorlang",
   "Prepare the game files": "O'yin fayllarini tayyorlang",
   "Preparing": "Tayyorlanmoqda",
+  "Preparing…": "Tayyorlanmoqda…",
   "Preview": "Ko‘rib chiqish",
   "Protected, recently used, or last use unknown.": "Himoyalangan, yaqinda ishlatilgan yoki oxirgi ishlatilishi noma’lum.",
   "Proxy": "Proksi",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Qurilish jurnali",
-  "Install {name}": "{name} o'rnatish",
-  "Preparing…": "Tayyorlanmoqda…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

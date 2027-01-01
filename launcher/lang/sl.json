@@ -83,6 +83,7 @@
   "Build": "Zgradite",
   "Build cancelled": "Build cancelled",
   "Build files": "Datoteke gradnje",
+  "Build log": "Gradbeni dnevnik",
   "Build now": "Build now",
   "Building": "Stavba",
   "Building horizon-mixins (once)": "Gradnja horizon-mixins (enkrat)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Samodejno namestite nove različice",
   "Install selected build": "Namesti izbrano zgradbo",
   "Install to": "Namestite v",
+  "Install {name}": "Namesti {name}",
   "Installed": "Nameščeno",
   "Installed in {instance}": "Nameščeno v {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Nameščen {mods} iz GitHub ({source}). Zgradite ga na strani Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Ponovno se pripravite",
   "Prepare the game files": "Pripravite datoteke igre",
   "Preparing": "Priprava",
+  "Preparing…": "Priprava ...",
   "Preview": "Predogled",
   "Protected, recently used, or last use unknown.": "Zaščiteno, nedavno uporabljeno ali z neznano zadnjo uporabo.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Gradbeni dnevnik",
-  "Install {name}": "Namesti {name}",
-  "Preparing…": "Priprava ..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

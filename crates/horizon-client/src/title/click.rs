@@ -267,6 +267,10 @@ impl Title {
                     self.open_realms_after_disconnect();
                     Action::None
                 }
+                crate::multiplayer::Outcome::Worlds => {
+                    self.enter_singleplayer();
+                    Action::None
+                }
                 crate::multiplayer::Outcome::None | crate::multiplayer::Outcome::Open(_) => {
                     Action::None
                 }
@@ -277,6 +281,7 @@ impl Title {
                 );
                 Action::None
             }
+            (Mode::Onboarding(_), Some(onboarding::NARRATOR)) => Action::Narrator,
             (Mode::Onboarding(_), Some(onboarding::SOUNDS)) => Action::Sounds,
             (Mode::Onboarding(_), Some(onboarding::ACCESSIBILITY)) => Action::Accessibility,
             (Mode::Onboarding(_), Some(onboarding::LANGUAGE)) => Action::Language,
@@ -405,7 +410,29 @@ impl Title {
                     return Action::None;
                 };
                 match id {
-                    13 => self.edit_world(world.name.clone(), world),
+                    // WorldListEntry.editWorld: a world that can't be accessed isn't edited.
+                    13 => {
+                        let access =
+                            match super::world_management::symlinks(&self.saves, &world.folder) {
+                                Ok(links) if links.is_empty() => crate::save::SessionLock::acquire(
+                                    &self.saves.join(&world.folder),
+                                )
+                                .map_err(|e| e.to_string()),
+                                Ok(_) => {
+                                    self.warn_of_symlinks(self.mode.clone());
+                                    return Action::None;
+                                }
+                                Err(error) => Err(error.to_string()),
+                            };
+                        match access {
+                            Ok(_) => self.edit_world(world.name.clone(), world),
+                            Err(error) => {
+                                log::error!("Failed to access level {}: {error}", world.folder);
+                                self.return_to_list(Some(&world.folder));
+                                self.pending_toast = Some(WorldToast::AccessFailure(world.folder));
+                            }
+                        }
+                    }
                     14 => self.set_mode(Mode::Delete { world }),
                     _ => {
                         let level = Level::read(&self.saves.join(&world.folder));
@@ -508,7 +535,10 @@ impl Title {
                         });
                         return Action::None;
                     }
-                    35 => world_management::rename(&self.saves, &world.folder, &name),
+                    35 => {
+                        self.rename_world(&world.folder, &name);
+                        return Action::None;
+                    }
                     36 => {
                         self.return_to_list(Some(&world.folder));
                         return Action::None;
@@ -517,8 +547,6 @@ impl Title {
                 };
                 if let Err(error) = result {
                     self.failed(error);
-                } else if id == 35 {
-                    self.return_to_list(Some(&world.folder));
                 } else if id == 30 {
                     self.icons.borrow_mut().clear();
                 }

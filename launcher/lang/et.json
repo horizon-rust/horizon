@@ -83,6 +83,7 @@
   "Build": "Ehitada",
   "Build cancelled": "Build cancelled",
   "Build files": "Ehitusfailid",
+  "Build log": "Ehituspalk",
   "Build now": "Build now",
   "Building": "Hoone",
   "Building horizon-mixins (once)": "Horisondi segude ehitamine (üks kord)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Installige uued versioonid automaatselt",
   "Install selected build": "Paigalda valitud ehitus",
   "Install to": "Installi asukohta",
+  "Install {name}": "Installi {name}",
   "Installed": "Paigaldatud",
   "Installed in {instance}": "Installitud {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Installitud {mods} GitHubist ({source}). Ehitage see lehel Modifikatsioonid.",
@@ -613,6 +615,7 @@
   "Prepare again": "Valmistage uuesti ette",
   "Prepare the game files": "Valmistage mängu failid ette",
   "Preparing": "Ettevalmistus",
+  "Preparing…": "Ettevalmistus…",
   "Preview": "Eelvaade",
   "Protected, recently used, or last use unknown.": "Kaitstud, hiljuti kasutatud või viimase kasutuse aeg teadmata.",
   "Proxy": "Puhverserver",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Ehituspalk",
-  "Install {name}": "Installi {name}",
-  "Preparing…": "Ettevalmistus…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

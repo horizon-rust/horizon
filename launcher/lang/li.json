@@ -83,6 +83,7 @@
   "Build": "Bouwe",
   "Build cancelled": "Build cancelled",
   "Build files": "Bouwbestande",
+  "Build log": "Bouwlogboek",
   "Build now": "Build now",
   "Building": "Gebouw",
   "Building horizon-mixins (once)": "Horizon-mixins bouwe (einmaol)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Installeer nuie versies automatisch",
   "Install selected build": "Installeer de gekaoze build",
   "Install to": "Installeer op",
+  "Install {name}": "Installeer {name}",
   "Installed": "Geïnstalleerd",
   "Installed in {instance}": "Geïnstalleerd in {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Geïnstalleerd {mods} vanaaf GitHub ({source}). Bouw ‘t op de Mods-pagina.",
@@ -613,6 +615,7 @@
   "Prepare again": "Maak u weer veurbereid",
   "Prepare the game files": "Bereid de speulbestande veur",
   "Preparing": "Veurbereie",
+  "Preparing…": "Veurbereie…",
   "Preview": "Veurbeeld",
   "Protected, recently used, or last use unknown.": "Besjermd, kort geleje gebroek of lètste gebroek ónbekènd.",
   "Proxy": "Volmacht",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Bouwlogboek",
-  "Install {name}": "Installeer {name}",
-  "Preparing…": "Veurbereie…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

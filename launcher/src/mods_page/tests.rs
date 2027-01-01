@@ -75,6 +75,55 @@ fn update_all_leaves_out_a_step_back() {
     }
 }
 
+#[gpui::test]
+fn an_open_launcher_looks_for_updates_again_once_the_last_check_is_old(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        let mut mods = Mods::new(cx);
+        let app = horizon_entry("app", "1.0.0");
+        let key = (app.source, app.project.clone());
+        mods.updates.insert(key.clone(), offer("1.1.0", false));
+        mods.recheck_stale_updates();
+        assert!(!mods.update_pending);
+
+        mods.update_checked = Instant::now().checked_sub(horizon::FRESH).unwrap();
+        mods.recheck_stale_updates();
+        assert!(mods.update_pending);
+        assert!(
+            mods.update_offer(&key).is_some(),
+            "the button doesn't blink"
+        );
+
+        mods.update_pending = false;
+        mods.recheck_stale_updates();
+        assert!(!mods.update_pending, "once, not on every draw");
+    });
+}
+
+#[gpui::test]
+fn a_notice_of_a_waiting_update_looks_for_it_again(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_WAITING_UPDATE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "mods_page::tests::a_notice_of_a_waiting_update_looks_for_it_again",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    cx.run_until_parked();
+    let window = cx.update(|window, _| window.window_handle());
+    launcher.update(cx, |this, cx| {
+        let check = this.mods.update_check;
+        let line = "App 1.1.0 waits for you".to_string();
+        this.mods.tx.send(Event::AutoUpdated(vec![line])).unwrap();
+        this.mods_tick(window, cx);
+        assert_ne!(this.mods.update_check, check);
+    });
+}
+
 fn horizon_entry(id: &str, version: &str) -> installed::Entry {
     serde_json::from_value(serde_json::json!({
         "source": "horizon", "kind": "mod", "project": id, "slug": id,

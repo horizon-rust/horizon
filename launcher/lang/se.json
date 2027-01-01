@@ -83,6 +83,7 @@
   "Build": "Hukset",
   "Build cancelled": "Build cancelled",
   "Build files": "Huksenfiillat",
+  "Build log": "Huksenloga",
   "Build now": "Build now",
   "Building": "Viessu",
   "Building horizon-mixins (once)": "Hukset horisonta-seaguhusaid (oktii)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Installeret ođđa veršuvnnaid automáhtalaččat",
   "Install selected build": "Installeret válljejuvvon huksema",
   "Install to": "Installeret dasa",
+  "Install {name}": "Installeret {name}",
   "Installed": "Installerejuvvon",
   "Installed in {instance}": "Installerejuvvon {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Installerejuvvon {mods} GitHub rájes ({source}). Hukset dan Mods-siidui.",
@@ -613,6 +615,7 @@
   "Prepare again": "Válmmaštallat fas",
   "Prepare the game files": "Válmmaštallat speallanfiillaid",
   "Preparing": "Válmmaštallan",
+  "Preparing…": "Válmmaštallamin...",
   "Preview": "Ovdaskuovva",
   "Protected, recently used, or last use unknown.": "Suodjaluvvon, aiddo geavahuvvon dahje maŋimuš geavaheapmi ii leat dovddus.",
   "Proxy": "Proksi",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Huksenloga",
-  "Install {name}": "Installeret {name}",
-  "Preparing…": "Válmmaštallamin..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

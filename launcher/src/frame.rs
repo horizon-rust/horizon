@@ -565,6 +565,10 @@ impl Launcher {
         let face = self.accounts.selected().map(|a| a.uuid.clone());
         let open = self.account_menu;
         let signed_in = !tight;
+        let label: SharedString = match &face {
+            Some(_) => trf("Switch player: {name}", &[("name", &name)]).into(),
+            None => tr("Account menu").into(),
+        };
         let chip =
             div()
                 .id("account")
@@ -604,7 +608,12 @@ impl Launcher {
                 }));
         div()
             .relative()
-            .child(keyboard(chip, &t))
+            .child(crate::a11y::control(
+                "account",
+                keyboard(chip, &t),
+                gpui::Role::Button,
+                label,
+            ))
             .children(self.glass_account_menu(cx))
     }
 

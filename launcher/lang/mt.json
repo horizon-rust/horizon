@@ -83,6 +83,7 @@
   "Build": "Ibni",
   "Build cancelled": "Build cancelled",
   "Build files": "Fajls tal-kumpilazzjoni",
+  "Build log": "Ibni log",
   "Build now": "Build now",
   "Building": "Bini",
   "Building horizon-mixins (once)": "Bini horizon-mixins (darba)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Installa verżjonijiet ġodda awtomatikament",
   "Install selected build": "Installa l-bini magħżul",
   "Install to": "Installa biex",
+  "Install {name}": "Installa {name}",
   "Installed": "Installat",
   "Installed in {instance}": "Installat fi {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Installat {mods} minn GitHub ({source}). Ibniha fuq il-paġna Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Ipprepara mill-ġdid",
   "Prepare the game files": "Ipprepara l-fajls tal-logħob",
   "Preparing": "Tħejjija",
+  "Preparing…": "Tħejjija...",
   "Preview": "Previżjoni",
   "Protected, recently used, or last use unknown.": "Protett, użat reċentement, jew l-aħħar użu mhux magħruf.",
   "Proxy": "Prokura",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Ibni log",
-  "Install {name}": "Installa {name}",
-  "Preparing…": "Tħejjija..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

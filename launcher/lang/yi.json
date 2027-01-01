@@ -83,6 +83,7 @@
   "Build": "בויען",
   "Build cancelled": "Build cancelled",
   "Build files": "בוי־טעקעס",
+  "Build log": "בויען קלאָץ",
   "Build now": "Build now",
   "Building": "בנין",
   "Building horizon-mixins (once)": "בויען האָריזאָנט-מיקסינס (אַמאָל)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "ינסטאַלירן נייַ ווערסיעס אויטאָמאַטיש",
   "Install selected build": "ינסטאַלירן די אויסגעקליבענע בויען",
   "Install to": "ינסטאַלירן צו",
+  "Install {name}": "אינסטאַלירן {name}",
   "Installed": "אינסטאַלירן",
   "Installed in {instance}": "אינסטאַלירן אין {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "אינסטאַלירן {mods} פֿון GitHub ({source}). בויען עס אויף די מאָדס בלאַט.",
@@ -613,6 +615,7 @@
   "Prepare again": "צוגרייטן ווידער",
   "Prepare the game files": "צוגרייטן די שפּיל טעקעס",
   "Preparing": "פּריפּערינג",
+  "Preparing…": "פּריפּערינג…",
   "Preview": "פֿאָרויסשויונג",
   "Protected, recently used, or last use unknown.": "באַשיצט, לעצטנס געניצט, אָדער לעצטע באַניץ אומבאַקאַנט.",
   "Proxy": "פראקסי",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "בויען קלאָץ",
-  "Install {name}": "אינסטאַלירן {name}",
-  "Preparing…": "פּריפּערינג…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

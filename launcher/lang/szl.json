@@ -83,6 +83,7 @@
   "Build": "Budować",
   "Build cancelled": "Build cancelled",
   "Build files": "Pliki budowanio",
+  "Build log": "Dziynnik budowy",
   "Build now": "Build now",
   "Building": "Budōnek",
   "Building horizon-mixins (once)": "Budowanie horyzōntōw-miksynōw (raz)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Autōmatycznie instaluj nowe wersyje",
   "Install selected build": "Zainstaluj wybrany build",
   "Install to": "Instaluj do",
+  "Install {name}": "Zainstaluj {name}",
   "Installed": "Zainstalowane",
   "Installed in {instance}": "Zainstalowane w {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Zainstalowane {mods} ôd GitHub ({source}). Buduj go na strōnie Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Przigotuj sie zaś",
   "Prepare the game files": "Przigotuj pliki gry",
   "Preparing": "Przigotowanie",
+  "Preparing…": "Przigotowanie...",
   "Preview": "Podglōnd",
   "Protected, recently used, or last use unknown.": "Chrōniōne, niydowno używane abo ôstatni użycie niyznōme.",
   "Proxy": "Pełnomocnik",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Dziynnik budowy",
-  "Install {name}": "Zainstaluj {name}",
-  "Preparing…": "Przigotowanie..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

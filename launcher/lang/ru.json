@@ -86,6 +86,7 @@
   "Build": "Собрать",
   "Build cancelled": "Компиляция отменена",
   "Build files": "Файлы компиляции",
+  "Build log": "Журнал компиляции",
   "Build now": "Собрать сейчас",
   "Building": "Компиляция",
   "Building horizon-mixins (once)": "Компиляция horizon-mixins (один раз)",
@@ -342,6 +343,7 @@
   "Install new versions automatically": "Устанавливать новые версии автоматически",
   "Install selected build": "Установить выбранный билд",
   "Install to": "Установить в",
+  "Install {name}": "Установить {name}",
   "Installed": "Установлено",
   "Installed in {instance}": "Установлено в {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "{mods}: установлено с GitHub ({source}). Соберите на странице «Моды».",
@@ -601,6 +603,7 @@
   "Prepare again": "Подготовить заново",
   "Prepare the game files": "Подготовить файлы игры",
   "Preparing": "Подготовка",
+  "Preparing…": "Подготовка…",
   "Preview": "Предпросмотр",
   "Protected, recently used, or last use unknown.": "Защищено, недавно использовалось или время последнего использования неизвестно.",
   "Proxy": "Прокси",
@@ -1874,7 +1877,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Журнал компиляции",
-  "Install {name}": "Установить {name}",
-  "Preparing…": "Подготовка…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

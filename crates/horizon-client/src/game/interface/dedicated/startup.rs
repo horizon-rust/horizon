@@ -80,11 +80,8 @@ impl Game<'_> {
             biome_regions::choose(&world_dir, &lock)?;
         }
         let (feature_seed_salt, structure_seed_salt) = self.configure_dedicated_levels(props)?;
-        // The registries the server sends are read on a helper thread while the world prepares, as
-        // single player's server thread does (`integrated::serve`): they need only the item data.
-        // The world's open adopts them, only without data packs of its own, before its mod hooks
-        // can ask for them.
-        let sync = super::super::lan::sync::preload_sync_data(&self.res.core.item_data);
+        // Use the same content-aware preload decision as the integrated server.
+        let sync = super::super::lan::sync::preload_sync_data(&self.res, &self.pack);
         let startup_control = self.control.take().map(StartupControl::start).transpose()?;
         let mut request = WorldRequest::new(
             &folder,
@@ -328,7 +325,7 @@ impl Game<'_> {
                     &format!("[Anticheat] a restart may use case numbers again: {error}"),
                 );
             }
-            host.hub.set_chat_filter(chat_filter);
+            host.hub.set_word_list(chat_filter);
             host.hub.set_provenance(provenance);
             warn_removed_filter();
             if let Some(warning) = removed_moderation_warning(

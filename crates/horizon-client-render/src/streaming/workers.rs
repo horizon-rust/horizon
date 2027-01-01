@@ -78,9 +78,22 @@ pub(super) enum Job {
     /// is given back here, not in the frame.
     Free(Vec<((i32, i32, i32), SectionMesh)>),
 }
+impl Job {
+    /// Whether a worker runs it after `abort_generation`: a save, and what holds a column no
+    /// proto chunk brings back. A generated chunk to check, and a proto chunk to finish that
+    /// another streamer may have saved over, which only a worker can look for.
+    pub(super) fn runs_after_abort(&self) -> bool {
+        matches!(
+            self,
+            Job::Save(..) | Job::Recheck(..) | Job::Finish(.., true)
+        )
+    }
+}
 /// What decoration wrote into the final chunks of its region.
 #[derive(Default)]
 pub struct FinalWrites {
+    /// A temporary neighbour failed, so the region could not be decorated.
+    pub(super) incomplete: bool,
     pub(super) blocks: Vec<([i32; 3], u32)>,
     pub(super) block_entities: Vec<((i32, i32, i32), crate::chunk::block_entity::BlockEntity)>,
 }
@@ -356,7 +369,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             .load(std::sync::atomic::Ordering::Relaxed)
         {
             for q in queue.iter() {
-                if matches!(q.job, Job::Save(..)) {
+                if q.job.runs_after_abort() {
                     return Some(Rank::new(Class::Urgent, q.priority));
                 }
             }
@@ -378,9 +391,10 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             .aborted
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            // Only saves run while aborted, one worker per save: reporting
-            // two when two are pending lets the first save's worker wake a
-            // peer instead of running both saves in series.
+            // Only saves and what a save waits for run while aborted, one
+            // worker per job: reporting two when two are pending lets the
+            // first one's worker wake a peer instead of running both in
+            // series.
             return self
                 .shared
                 .queue
@@ -388,25 +402,29 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
                 .unwrap()
                 .pending
                 .iter()
-                .filter(|q| matches!(q.job, Job::Save(..)))
+                .filter(|q| q.job.runs_after_abort())
                 .take(2)
                 .count();
         }
         self.shared.queue.lock().unwrap().pending.len()
     }
     fn run(&self, worker: usize) -> bool {
-        let Some((job, cancelled)) = self.shared.queue.lock().unwrap().pop() else {
-            return false;
+        // `aborted` is read under the queue's lock, so a job taken before
+        // `abort_generation` is run: the save waits for it.
+        let (job, cancelled, aborted) = {
+            let mut queue = self.shared.queue.lock().unwrap();
+            let Some((job, cancelled)) = queue.pop() else {
+                return false;
+            };
+            let aborted = self
+                .shared
+                .aborted
+                .load(std::sync::atomic::Ordering::Relaxed);
+            (job, cancelled, aborted)
         };
         // A cancelled job spends no mesh worker time. Return to the pool so
         // the next job is ranked against every other source as usual.
-        if cancelled
-            || (self
-                .shared
-                .aborted
-                .load(std::sync::atomic::Ordering::Relaxed)
-                && !matches!(job.job, Job::Save(..)))
-        {
+        if cancelled || (aborted && !job.job.runs_after_abort()) {
             return true;
         }
         let started = (job_stats::enabled() || matches!(job.job, Job::Mesh(..))).then(|| {
@@ -518,12 +536,32 @@ impl<G: ChunkGenerator> Jobs<G> {
             Job::Decorate(x, z, mut region, finals) => {
                 // The final chunks' proto chunks, made here: a
                 // generated proto chunk holding their blocks.
-                for (i, snapshot) in &finals {
-                    if let Some(proto) = generator.proto_beside_final(&mut *worker, snapshot) {
-                        region[*i] = proto;
-                    }
+                let ready = finals.iter().all(|(i, snapshot)| {
+                    let Some(proto) = generator.proto_beside_final(worker, snapshot) else {
+                        return false;
+                    };
+                    region[*i] = proto;
+                    generator.generated(&region[*i])
+                });
+                // The temporary chunks go away below. Report a failed stand-in before
+                // losing the only evidence that decoration was skipped.
+                if !ready {
+                    log::error!(
+                        "Horizon: cannot decorate chunk ({x}, {z}) because a saved neighbour could not be prepared; the chunk stays unloaded"
+                    );
+                    let finals = finals.into_iter().map(|(i, _)| i).collect();
+                    return Some(Done::Decorated(
+                        x,
+                        z,
+                        region,
+                        finals,
+                        FinalWrites {
+                            incomplete: true,
+                            ..FinalWrites::default()
+                        },
+                    ));
                 }
-                generator.decorate(&mut *worker, &mut region);
+                generator.decorate(worker, &mut region);
                 let mut writes = FinalWrites::default();
                 let blocks: [Vec<_>; 9] = std::array::from_fn(|n| {
                     finals.get(n).map_or_else(Vec::new, |(i, snapshot)| {

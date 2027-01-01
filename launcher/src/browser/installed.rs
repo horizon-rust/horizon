@@ -566,7 +566,7 @@ pub(super) fn put(
         let relative = format!("{folder_name}/{name}");
         let owner = installed.entries.iter().find(|e| e.file == relative);
         let ours = owner.is_some_and(|e| e.source == p.source && e.project == p.id);
-        if (owner.is_some() || home.join(&relative).exists()) && !ours {
+        if !ours && (owner.is_some() || home.join(&relative).exists()) {
             return Err(match owner {
                 Some(e) => format!(
                     "{relative} belongs to {}, installed from the browser.",

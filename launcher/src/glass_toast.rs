@@ -39,6 +39,12 @@ fn current() -> Option<(String, u64, bool)> {
         .map(|l| (l.0.clone(), l.2, l.1.elapsed() >= SHOWN))
 }
 
+/// What the toast is saying now.
+#[cfg(test)]
+pub(super) fn said() -> Option<String> {
+    current().map(|line| line.0)
+}
+
 /// How far the line is in, 0 to 1: it fades in as it is said and out when its time is up, and
 /// a new line said while one fades out turns back from where it was.
 fn shown(leaving: bool) -> f32 {
@@ -79,6 +85,8 @@ impl Launcher {
                 .child(
                     toast
                         .relative()
+                        // A long line wraps inside the window.
+                        .min_w_0()
                         .px(px(16.))
                         .py(px(12.))
                         .opacity(p)

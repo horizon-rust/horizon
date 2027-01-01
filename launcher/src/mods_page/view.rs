@@ -1,4 +1,5 @@
 use super::*;
+use crate::a11y::A11yName;
 
 /// The save folder distinguishes worlds with the same in-game name.
 pub(super) fn world_picker_folder(path: &Path) -> String {
@@ -207,6 +208,8 @@ impl Launcher {
                 this.mods.world_picker_open = !this.mods.world_picker_open;
                 cx.notify();
             }));
+        let trigger =
+            crate::a11y::disclosure("mods-world-picker", trigger, open).a11y_name(tr("World"));
         let mut picker = div()
             .id("mods-world-picker-wrap")
             .flex()
@@ -387,7 +390,7 @@ impl Launcher {
                 .justify_end()
                 .gap(px(8.))
                 .max_w(gpui::relative(0.6));
-            if let Some(offer) = self.mods.updates.get(&key) {
+            if let Some(offer) = self.mods.update_offer(&key) {
                 let mut update = button(
                     SharedString::from(format!("mods-update-{}", e.project)),
                     offer.label(),

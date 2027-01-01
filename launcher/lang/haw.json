@@ -83,6 +83,7 @@
   "Build": "Kukulu",
   "Build cancelled": "Build cancelled",
   "Build files": "Nā faila kūkulu",
+  "Build log": "Kūkulu lāʻau",
   "Build now": "Build now",
   "Building": "Hale hale",
   "Building horizon-mixins (once)": "Ke kūkulu ʻana i nā horizon-mixins (hoʻokahi)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "E hoʻouka aunoa i nā mana hou",
   "Install selected build": "E hoʻokomo i ke kūkulu i koho ʻia",
   "Install to": "E hoʻouka i",
+  "Install {name}": "Hoʻokomo iā {name}",
   "Installed": "Hoʻokomo ʻia",
   "Installed in {instance}": "Hoʻokomo ʻia ma {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Hoʻokomo ʻia {mods} mai GitHub ({source}). Kūkulu ia ma ka ʻaoʻao Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "E hoʻomākaukau hou",
   "Prepare the game files": "E hoʻomākaukau i nā faila pāʻani",
   "Preparing": "Hoʻomākaukau",
+  "Preparing…": "Ke hoʻomākaukau nei…",
   "Preview": "Nānā mua",
   "Protected, recently used, or last use unknown.": "Pale ʻia, hoʻohana ʻia i kēia mau lā, a i ʻole ʻike ʻole ʻia ka hoʻohana hope.",
   "Proxy": "Kokua",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Kūkulu lāʻau",
-  "Install {name}": "Hoʻokomo iā {name}",
-  "Preparing…": "Ke hoʻomākaukau nei…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

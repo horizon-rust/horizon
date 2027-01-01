@@ -83,6 +83,7 @@
   "Build": "Adeiladu",
   "Build cancelled": "Build cancelled",
   "Build files": "Ffeiliau adeiladu",
+  "Build log": "Adeiladu log",
   "Build now": "Build now",
   "Building": "Adeilad",
   "Building horizon-mixins (once)": "Adeiladu cymysgeddau gorwel (unwaith)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Gosodwch fersiynau newydd yn awtomatig",
   "Install selected build": "Gosod yr adeiladwaith a ddewiswyd",
   "Install to": "Gosod i",
+  "Install {name}": "Gosod {name}",
   "Installed": "Wedi'i osod",
   "Installed in {instance}": "Wedi'i osod yn {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Wedi'i osod {mods} o GitHub ({source}). Adeiladwch ef ar y dudalen Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Paratowch eto",
   "Prepare the game files": "Paratowch y ffeiliau gêm",
   "Preparing": "Paratoi",
+  "Preparing…": "Wrthi'n paratoi…",
   "Preview": "Rhagolwg",
   "Protected, recently used, or last use unknown.": "Wedi'i ddiogelu, wedi'i ddefnyddio'n ddiweddar, neu'r defnydd diwethaf yn anhysbys.",
   "Proxy": "Dirprwy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Adeiladu log",
-  "Install {name}": "Gosod {name}",
-  "Preparing…": "Wrthi'n paratoi…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

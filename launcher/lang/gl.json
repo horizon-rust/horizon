@@ -83,6 +83,7 @@
   "Build": "Construír",
   "Build cancelled": "Build cancelled",
   "Build files": "Ficheiros de construción",
+  "Build log": "Rexistro de compilación",
   "Build now": "Build now",
   "Building": "Edificio",
   "Building horizon-mixins (once)": "Construír horizon-mixins (unha vez)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Instala novas versións automaticamente",
   "Install selected build": "Instalar a compilación seleccionada",
   "Install to": "Instalar a",
+  "Install {name}": "Instalar {name}",
   "Installed": "Instalado",
   "Installed in {instance}": "Instalado en {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Instalado {mods} desde GitHub ({source}). Constrúeo na páxina de modificacións.",
@@ -613,6 +615,7 @@
   "Prepare again": "Prepárese de novo",
   "Prepare the game files": "Prepara os ficheiros do xogo",
   "Preparing": "Preparando",
+  "Preparing…": "Preparando…",
   "Preview": "Vista previa",
   "Protected, recently used, or last use unknown.": "Protexido, usado recentemente ou último uso descoñecido.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Rexistro de compilación",
-  "Install {name}": "Instalar {name}",
-  "Preparing…": "Preparando…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

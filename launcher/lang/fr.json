@@ -2,6 +2,7 @@
   "only on CurseForge (downloads unavailable: choose your installed instance instead)": "uniquement sur CurseForge (téléchargements indisponibles : choisissez plutôt votre instance installée)",
   "{mod}: CurseForge downloads unavailable": "{mod} : les téléchargements CurseForge ne sont pas disponibles",
   "CurseForge search and downloads are unavailable in the mod browser.": "La recherche et les téléchargements CurseForge ne sont pas disponibles dans le navigateur de mods.",
+  "A game is running or starting. Update once it is closed.": "Un jeu est en cours ou se lance. Faites la mise à jour une fois qu’il est fermé.",
   "\"I'm playing\" ping": "Ping « En jeu »",
   ", {count} listed by their Modrinth download": ", {count} référencés par leur téléchargement Modrinth",
   ".mrpack (Modrinth), .zip (CurseForge), or a Prism, MultiMC or CurseForge instance. Horizon ports what it can on this computer, from your own downloads, and plays the pack as its own profile. Nothing is uploaded or shared.": ".mrpack (Modrinth), .zip (CurseForge), ou une instance Prism, MultiMC ou CurseForge. Horizon porte ce qu'il peut sur cet ordinateur, à partir de vos propres téléchargements, et joue le pack comme son propre profil. Rien n'est téléchargé ni partagé.",
@@ -87,6 +88,7 @@
   "Build": "Compiler",
   "Build cancelled": "Build cancelled",
   "Build files": "Fichiers de compilation",
+  "Build log": "Journal de compilation",
   "Build now": "Build now",
   "Building": "Compilation",
   "Building horizon-mixins (once)": "Compilation de horizon-mixins (une seule fois)",
@@ -343,6 +345,7 @@
   "Install new versions automatically": "Installer les nouvelles versions automatiquement",
   "Install selected build": "Installer la version sélectionnée",
   "Install to": "Installer dans",
+  "Install {name}": "Installer {name}",
   "Installed": "Installé",
   "Installed in {instance}": "Installé dans {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "{mods} installé depuis GitHub ({source}). Compilez-le sur la page Mods.",
@@ -602,6 +605,7 @@
   "Prepare again": "Préparer à nouveau",
   "Prepare the game files": "Préparer les fichiers du jeu",
   "Preparing": "Préparation",
+  "Preparing…": "Préparation…",
   "Preview": "Aperçu",
   "Protected, recently used, or last use unknown.": "Protégé, utilisé récemment ou dernière utilisation inconnue.",
   "Proxy": "Proxy",
@@ -1628,8 +1632,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "A game is running or starting. Update once it is closed.": "Un jeu est en cours ou se lance. Faites la mise à jour une fois qu’il est fermé.",
-  "Build log": "Journal de compilation",
-  "Install {name}": "Installer {name}",
-  "Preparing…": "Préparation…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

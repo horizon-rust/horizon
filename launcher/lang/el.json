@@ -83,6 +83,7 @@
   "Build": "Κατασκευή",
   "Build cancelled": "Build cancelled",
   "Build files": "Αρχεία κατασκευής",
+  "Build log": "Κατασκευή αρχείου καταγραφής",
   "Build now": "Build now",
   "Building": "Κτίριο",
   "Building horizon-mixins (once)": "Χτίζοντας μίξεις ορίζοντα (μία φορά)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Εγκαταστήστε αυτόματα νέες εκδόσεις",
   "Install selected build": "Εγκατάσταση επιλεγμένης κατασκευής",
   "Install to": "Εγκατάσταση σε",
+  "Install {name}": "Εγκατάσταση {name}",
   "Installed": "Εγκατεστημένο",
   "Installed in {instance}": "Εγκατεστημένο σε {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Εγκαταστάθηκε {mods} από το GitHub ({source}). Δημιουργήστε το στη σελίδα Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Προετοιμαστείτε ξανά",
   "Prepare the game files": "Ετοιμάστε τα αρχεία του παιχνιδιού",
   "Preparing": "Προετοιμασία",
+  "Preparing…": "Προετοιμασία…",
   "Preview": "Προεπισκόπηση",
   "Protected, recently used, or last use unknown.": "Προστατευμένο, πρόσφατα χρησιμοποιημένο ή με άγνωστη τελευταία χρήση.",
   "Proxy": "Αντιπρόσωπος",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Κατασκευή αρχείου καταγραφής",
-  "Install {name}": "Εγκατάσταση {name}",
-  "Preparing…": "Προετοιμασία…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

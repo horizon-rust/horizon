@@ -83,6 +83,7 @@
   "Build": "Costruî",
   "Build cancelled": "Build cancelled",
   "Build files": "Files di costruzion",
+  "Build log": "Regjistri di costruzion",
   "Build now": "Build now",
   "Building": "Edifici",
   "Building horizon-mixins (once)": "Costruî miscliçs di orizont (une volte)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Instalâ lis gnovis versions in mût automatic",
   "Install selected build": "Instalâ la compilazion sielte",
   "Install to": "Instalâ a",
+  "Install {name}": "Instalâ {name}",
   "Installed": "Instalât",
   "Installed in {instance}": "Instalât in {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Instalât {mods} di GitHub ({source}). Costruîlu su la pagjine Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Preparâsi di gnûf",
   "Prepare the game files": "Preparâ i file dal zûc",
   "Preparing": "Preparazion",
+  "Preparing…": "Preparazion...",
   "Preview": "Anteprime",
   "Protected, recently used, or last use unknown.": "Protetzût, doprât di pôc, o ultin ûs no cognossût.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Regjistri di costruzion",
-  "Install {name}": "Instalâ {name}",
-  "Preparing…": "Preparazion..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

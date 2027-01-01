@@ -83,6 +83,7 @@
   "Build": "Bygg",
   "Build cancelled": "Build cancelled",
   "Build files": "Byggfiler",
+  "Build log": "Bygglogg",
   "Build now": "Build now",
   "Building": "Byggnad",
   "Building horizon-mixins (once)": "Bygga horisont-mixins (en gång)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Installera nya versioner automatiskt",
   "Install selected build": "Installera valt bygge",
   "Install to": "Installera till",
+  "Install {name}": "Installera {name}",
   "Installed": "Installerad",
   "Installed in {instance}": "Installerad i {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Installerade {mods} från GitHub ({source}). Bygg den på Mods-sidan.",
@@ -613,6 +615,7 @@
   "Prepare again": "Förbered dig igen",
   "Prepare the game files": "Förbered spelfilerna",
   "Preparing": "Förbereder",
+  "Preparing…": "Förbereder...",
   "Preview": "Förhandsvisning",
   "Protected, recently used, or last use unknown.": "Skyddat, nyligen använt eller med okänd senaste användning.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Bygglogg",
-  "Install {name}": "Installera {name}",
-  "Preparing…": "Förbereder..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

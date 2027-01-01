@@ -83,6 +83,7 @@
   "Build": "აშენება",
   "Build cancelled": "Build cancelled",
   "Build files": "აწყობის ფაილები",
+  "Build log": "აშენების ჟურნალი",
   "Build now": "Build now",
   "Building": "შენობა",
   "Building horizon-mixins (once)": "ჰორიზონტის მიქსების აგება (ერთხელ)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "დააინსტალირეთ ახალი ვერსიები ავტომატურად",
   "Install selected build": "დააინსტალირეთ არჩეული აწყობა",
   "Install to": "დააინსტალირეთ",
+  "Install {name}": "{name}-ის დაინსტალირება",
   "Installed": "დაყენებულია",
   "Installed in {instance}": "დაინსტალირებულია {instance}-ში",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "დაინსტალირებულია {mods} GitHub-დან ({source}). შექმენით იგი Mods გვერდზე.",
@@ -613,6 +615,7 @@
   "Prepare again": "ისევ მოემზადე",
   "Prepare the game files": "მოამზადეთ თამაშის ფაილები",
   "Preparing": "მომზადება",
+  "Preparing…": "მზადება…",
   "Preview": "გადახედვა",
   "Protected, recently used, or last use unknown.": "დაცულია, ახლახან გამოყენებულია ან ბოლო გამოყენება უცნობია.",
   "Proxy": "პროქსი",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "აშენების ჟურნალი",
-  "Install {name}": "{name}-ის დაინსტალირება",
-  "Preparing…": "მზადება…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

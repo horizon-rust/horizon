@@ -236,11 +236,12 @@ impl Launcher {
         match &self.releases {
             Load::Loading => Some(card(tr("Loading versions…").into())),
             Load::Failed(e) => {
-                // A lost connection in plain words; anything else after what failed.
-                let said = match e.starts_with("No connection") {
-                    true => download_error(e),
-                    false => trf("Couldn't load Horizon's versions. {error}", &[("error", e)]),
-                };
+                let said = list_error(e, |why| {
+                    trf(
+                        "Couldn't load Horizon's versions. {error}",
+                        &[("error", why)],
+                    )
+                });
                 Some(notice(said, &t).child(retry(cx)))
             }
             Load::Ready(r) if r.is_empty() => {

@@ -83,6 +83,7 @@
   "Build": "Byggja",
   "Build cancelled": "Build cancelled",
   "Build files": "Smíðaskrár",
+  "Build log": "Byggja log",
   "Build now": "Build now",
   "Building": "Bygging",
   "Building horizon-mixins (once)": "Byggja sjóndeildarhring-blöndur (einu sinni)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Settu upp nýjar útgáfur sjálfkrafa",
   "Install selected build": "Setja upp valda smíði",
   "Install to": "Settu upp til",
+  "Install {name}": "Setja upp {name}",
   "Installed": "Uppsett",
   "Installed in {instance}": "Uppsett í {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Sett upp {mods} frá GitHub ({source}). Byggðu það á Mods síðunni.",
@@ -613,6 +615,7 @@
   "Prepare again": "Undirbúðu þig aftur",
   "Prepare the game files": "Undirbúðu leikskrárnar",
   "Preparing": "Undirbúningur",
+  "Preparing…": "Undirbýr...",
   "Preview": "Forskoðun",
   "Protected, recently used, or last use unknown.": "Varið, nýlega notað eða síðasta notkun óþekkt.",
   "Proxy": "Umboð",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Byggja log",
-  "Install {name}": "Setja upp {name}",
-  "Preparing…": "Undirbýr..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

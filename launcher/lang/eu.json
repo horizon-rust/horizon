@@ -83,6 +83,7 @@
   "Build": "Eraiki",
   "Build cancelled": "Build cancelled",
   "Build files": "Eraikuntza fitxategiak",
+  "Build log": "Eraiki erregistroa",
   "Build now": "Build now",
   "Building": "Eraikina",
   "Building horizon-mixins (once)": "Horizon-mixinak eraikitzea (behin)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Instalatu bertsio berriak automatikoki",
   "Install selected build": "Instalatu hautatutako eraikina",
   "Install to": "Instalatu",
+  "Install {name}": "Instalatu {name}",
   "Installed": "Instalatua",
   "Installed in {instance}": "{instance}n instalatuta",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "{mods} GitHub-etik ({source}) instalatu da. Eraiki ezazu Mods orrian.",
@@ -613,6 +615,7 @@
   "Prepare again": "Prestatu berriro",
   "Prepare the game files": "Prestatu jokoaren fitxategiak",
   "Preparing": "Prestatzen",
+  "Preparing…": "Prestatzen…",
   "Preview": "Aurrebista",
   "Protected, recently used, or last use unknown.": "Babestuta, duela gutxi erabilita edo azken erabilera ezezaguna.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Eraiki erregistroa",
-  "Install {name}": "Instalatu {name}",
-  "Preparing…": "Prestatzen…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

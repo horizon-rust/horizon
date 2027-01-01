@@ -83,6 +83,7 @@
   "Build": "Bou",
   "Build cancelled": "Build cancelled",
   "Build files": "Boulêers",
+  "Build log": "Bou log",
   "Build now": "Build now",
   "Building": "Gebou",
   "Building horizon-mixins (once)": "Bou horisonmengsels (een keer)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Installeer nuwe weergawes outomaties",
   "Install selected build": "Installeer gekose bou",
   "Install to": "Installeer na",
+  "Install {name}": "Installeer {name}",
   "Installed": "Geïnstalleer",
   "Installed in {instance}": "Geïnstalleer in {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Geïnstalleer {mods} vanaf GitHub ({source}). Bou dit op die Mods-bladsy.",
@@ -613,6 +615,7 @@
   "Prepare again": "Berei weer voor",
   "Prepare the game files": "Berei die speletjielêers voor",
   "Preparing": "Voorbereiding",
+  "Preparing…": "Berei tans voor …",
   "Preview": "Voorskou",
   "Protected, recently used, or last use unknown.": "Beskerm, onlangs gebruik, of laaste gebruik onbekend.",
   "Proxy": "Volmag",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Bou log",
-  "Install {name}": "Installeer {name}",
-  "Preparing…": "Berei tans voor …"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

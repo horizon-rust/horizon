@@ -106,6 +106,8 @@ pub(super) fn load_world_rest(
         files: &files,
         hidden: &[],
     };
+    // Reuse the files already read here instead of scanning the mods again at world open.
+    let content_is_inert = horizon_client::lan::recipe_snapshot::overlay_is_inert(overlay);
     progress.set(6);
     // Asked before and after the tables are built: a mod switched on or off meanwhile counts.
     let shaped_before = super::world_entry::mods_shape_recipe_tables();
@@ -325,6 +327,15 @@ pub(super) fn load_world_rest(
         end_environment,
     ) = if threads > 1 {
         std::thread::scope(|scope| {
+            // Warm only bytes. The item loader still parses and evaluates every
+            // condition on its original thread, in its original order.
+            let folders = (threads >= 3).then(|| {
+                named_scope(scope, "item-files", || {
+                    ["loot_table", "predicate", "enchantment"].map(|kind| {
+                        horizon_client::json_folder::read(&root.join("data/minecraft").join(kind))
+                    })
+                })
+            });
             let items = named_scope(scope, "items", || text(load_items()));
             let behaviours = named_scope(scope, "behaviours", || text(load_behaviours()));
             let block_entity_render = named_scope(scope, "block_entity_render", || {
@@ -366,8 +377,10 @@ pub(super) fn load_world_rest(
                     ))
                 })
             });
+            let items = items.join().unwrap();
+            drop(folders.map(|reader| reader.join().unwrap()));
             (
-                items.join().unwrap(),
+                items,
                 behaviours.join().unwrap(),
                 block_entity_render.join().unwrap(),
                 animate.join().unwrap(),
@@ -428,6 +441,7 @@ pub(super) fn load_world_rest(
         table_inputs: WorldTableInputs {
             root: root.to_owned(),
             content: resource_root.data_changes().clone(),
+            content_is_inert,
             conditions: conditions.recipes,
             registry: registry.clone(),
             recipes_use_class_tags,

@@ -460,7 +460,15 @@ impl Game<'_> {
             .flatten();
         let ticking = self.entity_ticking_area();
         let mut leaving = Vec::new();
-        for i in 0..self.crystals.len() {
+        // A blast in the pass may take other crystals, so each is found again by its id.
+        let ids: Vec<u32> = self.crystals.iter().map(|c| c.id).collect();
+        for (at, id) in ids.into_iter().enumerate() {
+            let Some(i) = (0..self.crystals.len().min(at + 1))
+                .rev()
+                .find(|&i| self.crystals[i].id == id)
+            else {
+                continue;
+            };
             // The spin and bob are the client's `time`: `ClientLevel.tickEntities`
             // ticks every crystal in a chunk it has loaded.
             self.crystals[i].time += 1;
@@ -469,11 +477,11 @@ impl Game<'_> {
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
                 continue;
             }
-            self.crystal_block_effects(i);
-            let entry = self.crystal_portal(i);
-            leaving.extend(entry.map(|entry| (self.crystals[i].id, entry)));
-            let p = self.crystals[i].position;
-            let b = p.components().map(jmath::floor_i32);
+            if self.crystal_block_effects(i) {
+                let entry = self.crystal_portal(i);
+                leaving.extend(entry.map(|entry| (id, entry)));
+            }
+            let b = at.components().map(jmath::floor_i32);
             if let Some(fire) = fire
                 && self.res.facts().is_air(self.world.block(b[0], b[1], b[2]))
                 && self.world.loaded(b[0], b[2])
@@ -482,7 +490,7 @@ impl Game<'_> {
             }
         }
         for (id, entry) in leaving {
-            self.send_through_portal(id, entry);
+            self.leave_through_portal(id, entry);
         }
     }
     /// `EndCrystal.hurtServer`: remove it, blast only for non-explosion damage,
@@ -644,7 +652,25 @@ impl Game<'_> {
                     .as_ref()
                     .is_some_and(|d| d.nearest_crystal == Some(c.join));
                 if healing {
-                    game.hurt_dragon(0, 10.0, true, player, DamageKind::Explosion);
+                    // EnderDragon.onCrystalDestroyed calls hurt(head, ...) directly.
+                    // A pack can remove this explosion from #no_knockback.
+                    let kind = DamageKind::Explosion;
+                    let source = HurtSource {
+                        direct: c.id as i32,
+                        position: Some(c.position.components()),
+                        ..hurt_source(kind, player.map(|who| game.fight_entity(who)), None)
+                    };
+                    game.hurt_dragon_part_at(
+                        0,
+                        10.0,
+                        player,
+                        kind,
+                        DragonHitOrigin {
+                            source,
+                            from: Some(c.position),
+                            through_part: false,
+                        },
+                    );
                 }
                 let target =
                     player.and_then(|who| game.fight_players().into_iter().find(|p| p.who == who));

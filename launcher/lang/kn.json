@@ -83,6 +83,7 @@
   "Build": "ನಿರ್ಮಿಸಿ",
   "Build cancelled": "Build cancelled",
   "Build files": "ನಿರ್ಮಾಣ ಕಡತಗಳು",
+  "Build log": "ಲಾಗ್ ಅನ್ನು ನಿರ್ಮಿಸಿ",
   "Build now": "Build now",
   "Building": "ಕಟ್ಟಡ",
   "Building horizon-mixins (once)": "ಹಾರಿಜಾನ್-ಮಿಕ್ಸಿನ್‌ಗಳನ್ನು ನಿರ್ಮಿಸುವುದು (ಒಮ್ಮೆ)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "ಹೊಸ ಆವೃತ್ತಿಗಳನ್ನು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಸ್ಥಾಪಿಸಿ",
   "Install selected build": "ಆಯ್ಕೆ ಮಾಡಿದ ಬಿಲ್ಡ್ ಸ್ಥಾಪಿಸಿ",
   "Install to": "ಗೆ ಸ್ಥಾಪಿಸಿ",
+  "Install {name}": "{name} ಸ್ಥಾಪಿಸಿ",
   "Installed": "ಸ್ಥಾಪಿಸಲಾಗಿದೆ",
   "Installed in {instance}": "{instance} ನಲ್ಲಿ ಸ್ಥಾಪಿಸಲಾಗಿದೆ",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "GitHub ({source}) ರಿಂದ {mods} ಅನ್ನು ಸ್ಥಾಪಿಸಲಾಗಿದೆ. ಮೋಡ್ಸ್ ಪುಟದಲ್ಲಿ ಅದನ್ನು ನಿರ್ಮಿಸಿ.",
@@ -613,6 +615,7 @@
   "Prepare again": "ಮತ್ತೆ ತಯಾರು",
   "Prepare the game files": "ಆಟದ ಫೈಲ್‌ಗಳನ್ನು ತಯಾರಿಸಿ",
   "Preparing": "ತಯಾರಾಗುತ್ತಿದೆ",
+  "Preparing…": "ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ...",
   "Preview": "ಮುನ್ನೋಟ",
   "Protected, recently used, or last use unknown.": "ರಕ್ಷಿಸಲಾಗಿದೆ, ಇತ್ತೀಚೆಗೆ ಬಳಸಲಾಗಿದೆ ಅಥವಾ ಕೊನೆಯ ಬಳಕೆ ತಿಳಿದಿಲ್ಲ.",
   "Proxy": "ಪ್ರಾಕ್ಸಿ",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "ಲಾಗ್ ಅನ್ನು ನಿರ್ಮಿಸಿ",
-  "Install {name}": "{name} ಸ್ಥಾಪಿಸಿ",
-  "Preparing…": "ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

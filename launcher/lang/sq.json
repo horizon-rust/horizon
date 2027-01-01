@@ -83,6 +83,7 @@
   "Build": "Ndërtoni",
   "Build cancelled": "Build cancelled",
   "Build files": "Skedarët e ndërtimit",
+  "Build log": "Ndërtimi i regjistrit",
   "Build now": "Build now",
   "Building": "Ndërtesa",
   "Building horizon-mixins (once)": "Ndërtimi i përzierjeve të horizontit (një herë)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Instaloni automatikisht versionet e reja",
   "Install selected build": "Instalo ndërtimin e zgjedhur",
   "Install to": "Instaloni në",
+  "Install {name}": "Instalo {name}",
   "Installed": "Instaluar",
   "Installed in {instance}": "Instaluar në {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Instaluar {mods} nga GitHub ({source}). Ndërtojeni atë në faqen Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Përgatituni përsëri",
   "Prepare the game files": "Përgatitni skedarët e lojës",
   "Preparing": "Përgatitja",
+  "Preparing…": "Po përgatitet…",
   "Preview": "Parapamje",
   "Protected, recently used, or last use unknown.": "Të mbrojtura, të përdorura së fundmi ose me përdorimin e fundit të panjohur.",
   "Proxy": "Përfaqësues",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Ndërtimi i regjistrit",
-  "Install {name}": "Instalo {name}",
-  "Preparing…": "Po përgatitet…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

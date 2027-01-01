@@ -83,6 +83,7 @@
   "Build": "Konstruu",
   "Build cancelled": "Build cancelled",
   "Build files": "Konstrudosieroj",
+  "Build log": "Konstrua protokolo",
   "Build now": "Build now",
   "Building": "Konstruaĵo",
   "Building horizon-mixins (once)": "Konstruante horizont-miksojn (unufoje)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Instalu novajn versiojn aŭtomate",
   "Install selected build": "Instali elektitan konstruon",
   "Install to": "Instali al",
+  "Install {name}": "Instali {name}",
   "Installed": "Instalita",
   "Installed in {instance}": "Instalite en {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Instalita {mods} de GitHub ({source}). Konstruu ĝin sur la paĝo Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Preparu denove",
   "Prepare the game files": "Preparu la luddosierojn",
   "Preparing": "Preparante",
+  "Preparing…": "Preparante…",
   "Preview": "Antaŭvido",
   "Protected, recently used, or last use unknown.": "Protektita, lastatempe uzita aŭ kun nekonata lasta uzo.",
   "Proxy": "Prokurilo",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Konstrua protokolo",
-  "Install {name}": "Instali {name}",
-  "Preparing…": "Preparante…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

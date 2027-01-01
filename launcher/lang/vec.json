@@ -83,6 +83,7 @@
   "Build": "Costruir",
   "Build cancelled": "Build cancelled",
   "Build files": "File de costruzion",
+  "Build log": "Registro de costrusión",
   "Build now": "Build now",
   "Building": "Edificio",
   "Building horizon-mixins (once)": "Costruir orizzonte-mixins (na volta)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Instała nove version in modo automatico",
   "Install selected build": "Instała ła build siełiesta",
   "Install to": "Instała a",
+  "Install {name}": "Instala {name}",
   "Installed": "Instałà",
   "Installed in {instance}": "Instałà in {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Instalato {mods} da GitHub ({source}). Costruilo suła pajina dei Mod.",
@@ -613,6 +615,7 @@
   "Prepare again": "Preparateve da novo",
   "Prepare the game files": "Prepara i file del zogo",
   "Preparing": "Preparando",
+  "Preparing…": "Preparando…",
   "Preview": "Anteprima",
   "Protected, recently used, or last use unknown.": "Proteto, doparà de recente, o ùltimo dòparo sconossùo.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Registro de costrusión",
-  "Install {name}": "Instala {name}",
-  "Preparing…": "Preparando…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

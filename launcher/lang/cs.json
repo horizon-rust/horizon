@@ -83,6 +83,7 @@
   "Build": "Sestavit",
   "Build cancelled": "Build cancelled",
   "Build files": "Soubory sestavení",
+  "Build log": "Sestavit protokol",
   "Build now": "Build now",
   "Building": "Sestavování",
   "Building horizon-mixins (once)": "Budování horizon-mixins (jednou)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Nainstalujte nové verze automaticky",
   "Install selected build": "Nainstalovat vybrané sestavení",
   "Install to": "Instalovat do",
+  "Install {name}": "Nainstalovat {name}",
   "Installed": "Instalováno",
   "Installed in {instance}": "Instalováno v {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Nainstalováno {mods} z GitHubu ({source}). Vytvořte jej na stránce Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Připravit znovu",
   "Prepare the game files": "Připravit soubory hry",
   "Preparing": "Příprava",
+  "Preparing…": "Příprava…",
   "Preview": "Náhled",
   "Protected, recently used, or last use unknown.": "Chráněno, nedávno použito nebo poslední použití není známo.",
   "Proxy": "Proxy",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Sestavit protokol",
-  "Install {name}": "Nainstalovat {name}",
-  "Preparing…": "Příprava…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

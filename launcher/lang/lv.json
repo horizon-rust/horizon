@@ -83,6 +83,7 @@
   "Build": "Veidot",
   "Build cancelled": "Build cancelled",
   "Build files": "Būvēšanas faili",
+  "Build log": "Veidot žurnālu",
   "Build now": "Build now",
   "Building": "Ēka",
   "Building horizon-mixins (once)": "Horizonts-mixins (vienreiz)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Automātiski instalējiet jaunas versijas",
   "Install selected build": "Instalēt izvēlēto būvējumu",
   "Install to": "Instalēt uz",
+  "Install {name}": "Instalēt {name}",
   "Installed": "Uzstādīts",
   "Installed in {instance}": "Instalēta {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Instalēts {mods} no GitHub ({source}). Veidojiet to Mods lapā.",
@@ -613,6 +615,7 @@
   "Prepare again": "Sagatavo vēlreiz",
   "Prepare the game files": "Sagatavojiet spēles failus",
   "Preparing": "Gatavošanās",
+  "Preparing…": "Notiek sagatavošana…",
   "Preview": "Priekšskatījums",
   "Protected, recently used, or last use unknown.": "Aizsargāts, nesen izmantots vai pēdējās lietošanas laiks nav zināms.",
   "Proxy": "Starpniekserveris",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Veidot žurnālu",
-  "Install {name}": "Instalēt {name}",
-  "Preparing…": "Notiek sagatavošana…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

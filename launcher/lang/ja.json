@@ -83,6 +83,7 @@
   "Build": "ビルド",
   "Build cancelled": "Build cancelled",
   "Build files": "ビルドファイル",
+  "Build log": "ビルドログ",
   "Build now": "Build now",
   "Building": "ビルド中",
   "Building horizon-mixins (once)": "horizon-mixins をビルド中（初回のみ）",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "新しいバージョンを自動的にインストールする",
   "Install selected build": "選択したビルドをインストール",
   "Install to": "インストール先",
+  "Install {name}": "{name} をインストール",
   "Installed": "インストール済み",
   "Installed in {instance}": "{instance} にインストール済み",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "{mods} をGitHub ({source}) からインストールしました。「Mods」ページからビルドしてください。",
@@ -613,6 +615,7 @@
   "Prepare again": "再準備",
   "Prepare the game files": "ゲームファイルを準備",
   "Preparing": "準備中",
+  "Preparing…": "準備中…",
   "Preview": "プレビュー",
   "Protected, recently used, or last use unknown.": "保護対象、最近使用されたもの、または最終使用日時が不明です。",
   "Proxy": "プロキシ",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "ビルドログ",
-  "Install {name}": "{name} をインストール",
-  "Preparing…": "準備中…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

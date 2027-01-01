@@ -83,6 +83,7 @@
   "Build": "Төҙөү",
   "Build cancelled": "Build cancelled",
   "Build files": "Төҙөү файлдары",
+  "Build log": "Төҙөү журналы",
   "Build now": "Build now",
   "Building": "Бина",
   "Building horizon-mixins (once)": "Төҙөлөш горизонт-миксиндар (бер тапҡыр)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Яңы версияларҙы автоматик рәүештә ҡуйыу .",
   "Install selected build": "Һайланған йыйылманы ҡуйыу",
   "Install to": "100-гә ҡуйырға.",
+  "Install {name}": "{name} ҡуйыу",
   "Installed": "Ҡуйылған",
   "Installed in {instance}": "{instance} йылда ҡуйылған.",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "GitHub-нан {mods} ҡуйылған ({source}). Уны Модтар битендә төҙөгөҙ.",
@@ -613,6 +615,7 @@
   "Prepare again": "Яңынан әҙерләнегеҙ .",
   "Prepare the game files": "Уйын файлдарын әҙерләү .",
   "Preparing": "Әҙерләү .",
+  "Preparing…": "Әҙерләү...",
   "Preview": "Алдан ҡарау",
   "Protected, recently used, or last use unknown.": "Һаҡланған, күптән түгел ҡулланылған йәки һуңғы ҡулланыу ваҡыты билдәһеҙ.",
   "Proxy": "Прокси",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Төҙөү журналы",
-  "Install {name}": "{name} ҡуйыу",
-  "Preparing…": "Әҙерләү..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

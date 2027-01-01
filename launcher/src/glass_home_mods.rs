@@ -386,7 +386,7 @@ impl Launcher {
             .filter(|_| !row.missing)
             .is_some_and(|e| {
                 let key = (e.source, e.project.clone());
-                self.mods.updates.contains_key(&key)
+                self.mods.update_offer(&key).is_some()
             });
         let status = self.mod_status(&row, left_out, native_snapshot, cx);
         // Switched off or on, the row eases between its looks with the switch: the status fades
@@ -611,7 +611,7 @@ impl Launcher {
         let facts = id
             .as_deref()
             // Its menu can turn the mod off: not from a row that may not switch that id.
-            .filter(|_| row.on && row.has_switch())
+            .filter(|_| row.shows_route())
             .and_then(|id| {
                 native_snapshot
                     .and_then(|snap| self.route_facts_in(id, snap))
@@ -646,6 +646,12 @@ impl Launcher {
             };
             cx.notify();
         }));
+        let button = crate::a11y::control(
+            SharedString::from(format!("mod-route-{}", row.file)),
+            button,
+            gpui::Role::Button,
+            word,
+        );
         let menu = open.then(|| {
             gpui::deferred(
                 div().absolute().top(px(32.)).right_0().child(
@@ -660,7 +666,7 @@ impl Launcher {
     }
 
     /// A local file's switch, with the native consent step for a native one.
-    fn switch_native_mod(&mut self, native: &native_status::Installed, on: bool) {
+    pub(super) fn switch_native_mod(&mut self, native: &native_status::Installed, on: bool) {
         if native.native() && !on && self.settings.native_mods_allowed_at.is_none() {
             self.pending_consent = Some(PendingConsent::Local(
                 native_consent::NamedMod::untracked(native.id.clone(), native.display_name()),
@@ -670,6 +676,7 @@ impl Launcher {
         let home = self.mods.home();
         let Some(_lock) = horizon_launcher::browser::try_lock_home(&home) else {
             self.mods.message = Some(Err(tr("Wait for the current operation to finish.").into()));
+            self.say_switch();
             return;
         };
         self.mods.message = horizon_launcher::browser::java::set_enabled(&home, &native.id, !on)
@@ -677,6 +684,7 @@ impl Launcher {
             .map(Err);
         let id = native.id.clone();
         self.mark_switched(!on, |r| r.native.as_ref().is_some_and(|n| n.id == id));
+        self.say_switch();
         self.instance_mods_changed();
     }
 
@@ -898,7 +906,7 @@ impl Launcher {
         }
         let open = self.open_home_tab(cx);
         let m = &self.instance_mods;
-        if !notice_above_tabs(open, m.fresh && !m.list.is_empty()) {
+        if !notice_above_tabs(open, m.listed() && !m.list.is_empty()) {
             return None;
         }
         let card = self.native_build(cx)?;
@@ -930,6 +938,52 @@ mod tests {
         assert!(!notice_above_tabs(Mods, true));
         assert!(notice_above_tabs(Mods, false), "the list is being read");
         assert!(notice_above_tabs(Worlds, true));
+    }
+
+    /// A switch reads the list again with its rows still up, and the tab keeps its card under
+    /// them: a second one must not appear above the tabs.
+    #[gpui::test]
+    fn a_switch_adds_no_second_build_card_above_the_tabs(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_SWITCH_BUILD_NOTICE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            crate::launcher_messages::tests::run_status_test(
+                "glass_home_mods::tests::a_switch_adds_no_second_build_card_above_the_tabs",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let sdk = tempfile::tempdir().unwrap();
+        std::env::set_var("HORIZON_DIST", "offline");
+        std::env::set_var("HORIZON_SDK_BASE", sdk.path());
+        // Not the specimen page the harness opens on: the Installed mods tab.
+        std::env::set_var("HORIZON_LAUNCHER_PAGE", "instance-mods");
+        crate::instance_mods::tests::two_native_mods();
+        // The card is about a version that is installed.
+        let version = "nightly-2026-12-30-aaaaaaa";
+        let dir = crate::backend::version_dir(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".installed"), "").unwrap();
+        let instance = crate::instances::selected().id;
+        crate::instances::pin_installed_version(&instance, Some(version)).unwrap();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        cx.run_until_parked();
+        launcher.update(cx, |this, cx| {
+            this.native_for = this.selected_instance().map(|i| i.id.clone());
+            this.native_error = Some("The build stopped.".into());
+            assert!(
+                this.glass_build_notice(cx).is_none(),
+                "the tab has the card"
+            );
+            this.instance_mods_changed();
+            assert!(
+                this.glass_build_notice(cx).is_none(),
+                "the tab keeps its card"
+            );
+            // With no list drawn the card has nowhere else to be.
+            this.instance_mods = Default::default();
+            assert!(this.glass_build_notice(cx).is_some());
+        });
     }
 
     /// The launcher can't ask CurseForge for a project's page, so its listing opens in the browser.

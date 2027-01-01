@@ -1028,8 +1028,9 @@ the world first.
 
 Import `packaging/server/pterodactyl-egg.json` under Nests. Its Docker image is
 `ghcr.io/ptero-eggs/yolks:debian`. The `HORIZON_VERSION` variable picks the release to install (`nightly`, or a tag);
-it is read at install and reinstall. The install fetches `install.sh` from GitHub and runs it, so it installs only
-what Horizon's signed releases list pins; it installs OpenSSL in the installer container when the image lacks it.
+it is read at install and reinstall. The install fetches `install.sh` from Horizon's download host (or GitHub) and runs it, so
+it installs only what Horizon's signed releases list pins; it installs OpenSSL in the installer container when the
+image lacks it. Its temporary files go in the server's folder, not in `/tmp`, which Wings limits to 100 MB by default.
 
 **AMP** (CubeCoders): `packaging/server/amp/` is a template for AMP's generic module, the same setup with AMP's
 words. Its update runs the egg's install script (the release named by "Horizon release", through `install.sh`) and the start runs the same `horizon-start.sh`, with the port from AMP's "Server Port". AMP reads templates
@@ -1427,9 +1428,10 @@ reaches a region's ground, that region goes on with it at the same moment. No re
 and the level's own files (`level.dat`, the border, forced chunks, maps, scores), and each region writes its own
 chunks, entities, players' files and raids on its thread at the end of its next tick, through each region file's
 lock. Periodic autosaves return immediately while the regions finish in the background; `save-all` and `save-all flush`
-wait (bounded by `HORIZON_REGION_WATCHDOG_MS`, logging a warning naming any region that timed out) until every active
-resident region has finished writing and flushing that save round, so backups taken once the command succeeds see every
-region's state on disk. A save that fails is logged (`the autosave failed`) and tried again; it never stops the server.
+wait until every active resident region has finished writing and flushing that save round, so backups taken once the
+command succeeds see every region's state on disk. They wait for about three quarters of
+`HORIZON_REGION_WATCHDOG_MS`, counted from when the tick was due. If a region did not finish by then, or failed, the
+command fails, the log names the region, and it is saved with the next save. A save that fails is logged (`the autosave failed`) and tried again; it never stops the server.
 `stop` brings no region home either: each region stops between two ticks, its players leave, are saved and sent away
 there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. The
 tasks the last ticks queued for a region or for the server run first, and what those queue, for up to five rounds; one

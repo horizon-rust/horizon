@@ -83,6 +83,7 @@
   "Build": "Sevel",
   "Build cancelled": "Build cancelled",
   "Build files": "Restroù sevel",
+  "Build log": "Marilh ar sevel",
   "Build now": "Build now",
   "Building": "Savadur",
   "Building horizon-mixins (once)": "Sevel meskajoù-horizon (ur wech)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Staliañ stummoù nevez ent emgefre",
   "Install selected build": "Staliañ ar sevel diuzet",
   "Install to": "Staliañ da",
+  "Install {name}": "Staliañ {name}",
   "Installed": "Staliet",
   "Installed in {instance}": "Staliet e {instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "Staliet {mods} adalek GitHub ({source}). Sevel anezhañ war ar bajenn Mods.",
@@ -613,6 +615,7 @@
   "Prepare again": "Prientiñ en-dro",
   "Prepare the game files": "Prientiñ restroù ar c'hoari",
   "Preparing": "O prientiñ",
+  "Preparing…": "O prientiñ...",
   "Preview": "Rakwelet",
   "Protected, recently used, or last use unknown.": "Gwarezet, implijet nevez zo, pe implij diwezhañ dianav.",
   "Proxy": "Proksi",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Marilh ar sevel",
-  "Install {name}": "Staliañ {name}",
-  "Preparing…": "O prientiñ..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

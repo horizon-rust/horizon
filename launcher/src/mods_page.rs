@@ -152,8 +152,12 @@ pub(super) struct Mods {
     /// The last auto-update or takedown report: while it is the message, it stays on the page
     /// to be read rather than passing as a toast.
     report: Option<String>,
-    pub(super) updates: HashMap<(SourceId, String), installed::Offer>,
+    updates: HashMap<(SourceId, String), installed::Offer>,
     update_check: u64,
+    /// When the last check was asked for.
+    update_checked: Instant,
+    /// Clear stale offers now, then start one check on the next tick.
+    update_pending: bool,
     /// Generation of the latest background installed-list reload: results
     /// of older reloads are dropped.
     reload_gen: u64,
@@ -201,6 +205,10 @@ pub(super) struct Mods {
 }
 
 impl Mods {
+    pub(super) fn update_offer(&self, key: &(SourceId, String)) -> Option<&installed::Offer> {
+        self.updates.get(key)
+    }
+
     pub(super) fn reset_lists(&self) {
         self.results_list.reset();
         self.installed_list.reset();
@@ -257,14 +265,40 @@ impl Mods {
     /// everyone else goes through `Launcher::reload_installed_async`.
     pub(super) fn reload_installed(&mut self) {
         let home = self.home();
-        match installed::Installed::load(&home) {
-            Ok(list) => self.installed = list.entries,
-            Err(e) => {
-                self.installed.clear();
-                self.message = Some(Err(e));
-            }
-        }
+        // A background reload started before this one must not restore a removed holder.
+        self.reload_gen += 1;
+        self.apply_installed(installed::Installed::load(&home));
         self.chosen = horizon::chosen(&home);
+    }
+
+    fn apply_installed(&mut self, list: Result<installed::Installed, String>) {
+        let entries = match list {
+            Ok(list) => list.entries,
+            Err(e) => {
+                self.message = Some(Err(e));
+                Vec::new()
+            }
+        };
+        self.installed = entries;
+    }
+
+    pub(super) fn request_update_check(&mut self) {
+        self.updates.clear();
+        self.recheck_updates();
+    }
+
+    /// Looks again on the next tick. The offers shown stay until the new ones arrive.
+    fn recheck_updates(&mut self) {
+        self.update_check += 1;
+        self.update_checked = Instant::now();
+        self.update_pending = true;
+    }
+
+    /// A launcher left open offers what the registry got since, as often as it reads its list.
+    fn recheck_stale_updates(&mut self) {
+        if self.update_checked.elapsed() >= horizon::FRESH {
+            self.recheck_updates();
+        }
     }
 
     pub(super) fn home(&self) -> PathBuf {
@@ -347,6 +381,8 @@ impl Mods {
             dep_statuses: Default::default(),
             updates: HashMap::new(),
             update_check: 0,
+            update_checked: Instant::now(),
+            update_pending: false,
             reload_gen: 0,
             reload_pending: false,
             confirm_remove: None,

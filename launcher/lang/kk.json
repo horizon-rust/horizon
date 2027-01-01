@@ -83,6 +83,7 @@
   "Build": "Құру",
   "Build cancelled": "Build cancelled",
   "Build files": "Құрастыру файлдары",
+  "Build log": "Құрастыру журналы",
   "Build now": "Build now",
   "Building": "Ғимарат",
   "Building horizon-mixins (once)": "Горизонт-миксиндерді құру (бір рет)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "Жаңа нұсқаларды автоматты түрде орнатыңыз",
   "Install selected build": "Таңдалған жинақты орнату",
   "Install to": "Келесіге орнату",
+  "Install {name}": "{name} орнату",
   "Installed": "Орнатылған",
   "Installed in {instance}": "{instance} орнатылған",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "GitHub ({source}) жүйесінен {mods} орнатылды. Оны Mods бетінде жасаңыз.",
@@ -613,6 +615,7 @@
   "Prepare again": "Қайтадан дайындалыңыз",
   "Prepare the game files": "Ойын файлдарын дайындаңыз",
   "Preparing": "Дайындалуда",
+  "Preparing…": "Дайындалуда…",
   "Preview": "Алдын ала қарау",
   "Protected, recently used, or last use unknown.": "Қорғалған, жақында пайдаланылған немесе соңғы пайдаланылуы белгісіз.",
   "Proxy": "Прокси",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "Құрастыру журналы",
-  "Install {name}": "{name} орнату",
-  "Preparing…": "Дайындалуда…"
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }

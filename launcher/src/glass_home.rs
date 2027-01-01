@@ -595,36 +595,43 @@ pub(super) fn dismiss_notice(
 fn hero_button(id: &'static str, icon: &'static str, label: SharedString) -> Stateful<Div> {
     let id = SharedString::from(id);
     let group = SharedString::from(format!("{id}-group"));
-    track_hover(
-        div()
-            .id(id.clone())
-            .group(group.clone())
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(40.))
-            .pl(px(14.))
-            .pr(px(16.))
-            .rounded(px(radius::CONTROL))
-            .bg(white(fill::BUTTON))
-            .cursor_pointer()
-            .font_family(horizon_theme::glass::FONT)
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(white(ink::BODY))
-            .hover(|s| s.text_color(white(ink::FULL)))
-            .active(|s| s.bg(white(0.18)))
-            .child(ui::hover_edge(&id, radius::CONTROL, 0.06))
-            .child(
-                ui::icon(icon, 18., white(ink::STRONG))
-                    .group_hover(group, |s| s.text_color(white(ink::FULL)))
-                    .relative(),
-            )
-            .child(div().relative().child(label)),
-        id,
+    let a11y_id = id.clone();
+    let name = label.clone();
+    crate::a11y::control(
+        a11y_id,
+        track_hover(
+            div()
+                .id(id.clone())
+                .group(group.clone())
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(40.))
+                .pl(px(14.))
+                .pr(px(16.))
+                .rounded(px(radius::CONTROL))
+                .bg(white(fill::BUTTON))
+                .cursor_pointer()
+                .font_family(horizon_theme::glass::FONT)
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(white(ink::BODY))
+                .hover(|s| s.text_color(white(ink::FULL)))
+                .active(|s| s.bg(white(0.18)))
+                .child(ui::hover_edge(&id, radius::CONTROL, 0.06))
+                .child(
+                    ui::icon(icon, 18., white(ink::STRONG))
+                        .group_hover(group, |s| s.text_color(white(ink::FULL)))
+                        .relative(),
+                )
+                .child(div().relative().child(label)),
+            id,
+        ),
+        gpui::Role::Button,
+        name,
     )
 }
 

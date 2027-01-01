@@ -83,6 +83,7 @@
   "Build": "בנה",
   "Build cancelled": "Build cancelled",
   "Build files": "קובצי בנייה",
+  "Build log": "בניית יומן",
   "Build now": "Build now",
   "Building": "בניין",
   "Building horizon-mixins (once)": "בניית שילובי אופק (פעם אחת)",
@@ -354,6 +355,7 @@
   "Install new versions automatically": "התקן גרסאות חדשות באופן אוטומטי",
   "Install selected build": "התקן את הבנייה שנבחרה",
   "Install to": "התקן ל",
+  "Install {name}": "התקן את {name}",
   "Installed": "מותקן",
   "Installed in {instance}": "מותקן ב-{instance}",
   "Installed {mods} from GitHub ({source}). Build it on the Mods page.": "הותקן {mods} מ-GitHub ({source}). בנה את זה בדף המודים.",
@@ -613,6 +615,7 @@
   "Prepare again": "תתכוננו שוב",
   "Prepare the game files": "הכן את קבצי המשחק",
   "Preparing": "מתכוננת",
+  "Preparing…": "מתכונן...",
   "Preview": "תצוגה מקדימה",
   "Protected, recently used, or last use unknown.": "מוגן, היה בשימוש לאחרונה, או שמועד השימוש האחרון אינו ידוע.",
   "Proxy": "פרוקסי",
@@ -1101,7 +1104,7 @@
   "Always latest": "Always latest",
   "Show older versions": "Show older versions",
   "Show all {count} changes": "Show all {count} changes",
-  "Build log": "בניית יומן",
-  "Install {name}": "התקן את {name}",
-  "Preparing…": "מתכונן..."
+  "Horizon Launcher is already open.": "Horizon Launcher is already open.",
+  "OK": "OK",
+  "Open another window even when the launcher is already open": "Open another window even when the launcher is already open"
 }
