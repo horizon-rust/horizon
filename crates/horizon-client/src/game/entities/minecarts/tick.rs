@@ -909,12 +909,6 @@ impl Game<'_> {
                 && self.blocked_by_later(super::ordered_tick::Batch::Tridents, join)
                 && self.ordered_pending_before(join)
                 && self.nobody_aboard(id)
-                && !self
-                    .creatures
-                    .projectiles
-                    .min_join()
-                    .is_some_and(|other| other < join)
-                && self.ordered.general_min() >= join
                 && self.ordered.late_stand_cut() >= join
             {
                 self.defer_cart(join, id);
@@ -992,6 +986,10 @@ impl Game<'_> {
             self.native_tick_post_one(&round, id, kind);
         }
         horizon_threads::work::clear_work();
+        // Each later batch can now take a prefix without sorting again.
+        if !deferred_ids.is_empty() {
+            self.ordered.deferred_carts.sort_unstable();
+        }
         // On the server for every cart, the ridden ones too.
         let regular: Vec<u32> = ids
             .into_iter()
@@ -1033,18 +1031,24 @@ impl Game<'_> {
         }
     }
 
-    /// Tick the unridden carts that joined after an earlier entity of a later
-    /// batch: that entity has now ticked, and the ordered entities before the
-    /// cart's turn tick ahead of it, in join order.
-    pub(super) fn tick_deferred_carts(&mut self) -> horizon_client::Result<()> {
-        if self.ordered.deferred_carts.is_empty() {
+    /// Only carts before the next unticked family can run. Keep the rest
+    /// queued so their earlier items cannot be overtaken by the cart.
+    #[inline]
+    pub(super) fn tick_deferred_carts(
+        &mut self,
+        cut: horizon_client::join_seq::JoinSeq,
+    ) -> horizon_client::Result<()> {
+        let waiting = &mut self.ordered.deferred_carts;
+        if waiting.first().is_none_or(|&(join, _)| join >= cut) {
             return Ok(());
         }
-        let mut deferred = std::mem::take(&mut self.ordered.deferred_carts);
-        deferred.sort_unstable();
+        let due = waiting.partition_point(|&(join, _)| join < cut);
+        let mut deferred = std::mem::take(waiting);
         self.native_cart_sizes();
         self.vehicles_ticking(true);
-        let result = self.tick_deferred_carts_now(&deferred);
+        let result = self.tick_deferred_carts_now(&deferred[..due]);
+        deferred.drain(..due);
+        self.ordered.deferred_carts = deferred;
         self.vehicles_ticking(false);
         horizon_threads::work::clear_work();
         result
@@ -1075,12 +1079,9 @@ impl Game<'_> {
             if !ticking(bx, bz) {
                 continue;
             }
-            let cut = join.min(self.ordered.general_min());
-            if cut != horizon_client::join_seq::JoinSeq::MAX {
-                let written = self.carts.stamp();
-                self.run_ordered_ticks(cut, false)?;
-                forget_written_carts(&mut index, &self.carts, written);
-            }
+            let written = self.carts.stamp();
+            self.run_ordered_ticks(join, false)?;
+            forget_written_carts(&mut index, &self.carts, written);
             let Some(i) = self.carts.locate(join) else {
                 continue;
             };

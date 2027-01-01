@@ -468,11 +468,7 @@ impl Game<'_> {
     }
 
     pub(super) fn ordered_before(&mut self, batch: Batch) -> Result<()> {
-        let cut = self.ordered.suffix_min(batch);
-        if cut == JoinSeq::MAX {
-            return Ok(());
-        }
-        self.run_ordered_ticks(cut, false)
+        self.ordered_before_cut(self.ordered.suffix_min(batch))
     }
 
     pub(super) fn advance_items_before_vehicle(
@@ -491,6 +487,7 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn ordered_before_cut(&mut self, cut: JoinSeq) -> Result<()> {
+        self.tick_deferred_carts(cut)?;
         if cut == JoinSeq::MAX {
             return Ok(());
         }
@@ -499,6 +496,7 @@ impl Game<'_> {
 
     pub(super) fn items_before_mobs(&mut self) -> Result<()> {
         let cut = self.ordered.suffix_min(Batch::Mobs);
+        self.tick_deferred_carts(cut)?;
         if cut != JoinSeq::MAX || self.ordered.items.due_before(cut) {
             self.run_ordered_ticks(cut, false)?;
         }
@@ -507,6 +505,7 @@ impl Game<'_> {
     }
 
     pub(super) fn finish_ordered_ticks(&mut self) -> Result<()> {
+        self.tick_deferred_carts(JoinSeq::MAX)?;
         self.run_ordered_ticks(JoinSeq::MAX, false)?;
         self.finish_item_turns(true);
         self.tick_unsimulated_others();
@@ -687,6 +686,7 @@ mod tests {
         use horizon_client::entities::ItemEntity;
         use horizon_client::items::ItemStack;
         use horizon_client::mobs::Mob;
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
         use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -726,7 +726,7 @@ mod tests {
             };
             let mut pig_id = None;
             let shot_at = Vec3::new(4.0, 70.0, 4.0);
-            let arrow = || horizon_client::projectiles::ProjectileKind::Arrow {
+            let arrow = || ProjectileKind::Arrow {
                 base_damage: 2.0,
                 critical: false,
                 effect: None,
@@ -734,7 +734,6 @@ mod tests {
             match earlier {
                 Earlier::None => {}
                 Earlier::Arrow | Earlier::Snowball => {
-                    use horizon_client::projectiles::{Projectile, ProjectileKind};
                     let kind = if matches!(earlier, Earlier::Arrow) {
                         arrow()
                     } else {
@@ -748,12 +747,8 @@ mod tests {
                 Earlier::Trident => {
                     use super::super::trident::ThrownTrident;
                     game.next_entity += 1;
-                    game.tridents.push(ThrownTrident::remote(
-                        game.next_entity,
-                        shot_at,
-                        0.0,
-                        0.0,
-                    ));
+                    game.tridents
+                        .push(ThrownTrident::remote(game.next_entity, shot_at, 0.0, 0.0));
                 }
                 Earlier::General => {
                     game.spawn_fresh_general_row(0, [4.0, 70.0, 4.0], [0.0; 3], [0.0; 2])
@@ -798,7 +793,7 @@ mod tests {
                 .push(item_at_cart(game.next_entity, second_item));
             if later_projectile {
                 game.next_entity += 1;
-                let mut arrow = horizon_client::projectiles::Projectile::new(arrow(), shot_at, None);
+                let mut arrow = Projectile::new(arrow(), shot_at, None);
                 arrow.id = game.next_entity;
                 game.creatures.projectiles.push(arrow);
             }
