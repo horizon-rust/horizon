@@ -162,25 +162,29 @@ fn an_exit_portal_spanning_two_chunks_waits_for_both() {
 }
 
 /// A portal reaches into a chunk that cannot be generated or not lit for a failed one, and nobody
-/// can be sent that one: the traveller gets another portal instead of waiting for it.
+/// can be sent that one: the traveller gets another portal instead of waiting for it. Where only
+/// the frame stands in such a chunk, the portal is used.
 #[test]
 #[ignore = "daily"]
 fn an_exit_portal_reaching_into_a_failed_chunk_is_replaced() {
     use crate::game::initial_spawn_tests::{generate_floor_but, until};
     type Fails = fn(i32, i32) -> bool;
-    // The portal's blocks along x, where the traveller comes from, and the first chunk waited for.
-    let half: (Fails, _, _, _) = (|x, z| (x, z) == (2, 0), 31..=31, -8, -2);
-    let whole: (Fails, _, _, _) = (|x, z| (x, z) == (3, 0), 14..=16, 18, -1);
-    for (fails, portal_x, from, first) in [half, whole] {
+    // The portal's blocks along x, where the traveller comes from, the first chunk waited for,
+    // those that were saved finished, and whether the portal is used.
+    type Case = (Fails, std::ops::RangeInclusive<i32>, i32, i32, &'static [i32], bool);
+    let half: Case = (|x, z| (x, z) == (2, 0), 31..=31, -8, -2, &[1], false);
+    let whole: Case = (|x, z| (x, z) == (3, 0), 14..=16, 18, -1, &[], false);
+    let frame: Case = (|x, z| (x, z) == (2, 0), 14..=15, 14, -2, &[0, 1], true);
+    for (fails, portal_x, from, first, saved, used) in [half, whole, frame] {
         let mut resources = None;
         let mut game = server_game(&mut resources);
         let dir = temp_save("failed-half");
         game.save = Arc::new(SaveDir::new(dir.clone(), LevelShape::OVERWORLD));
         let portal = (game.pack.assets.registry).default_state("minecraft:nether_portal");
         generate_floor_but(&mut game, fails);
-        if fails(2, 0) {
-            let half = Chunk::empty(1, 0);
-            game.streaming.insert_remote(&mut game.world, half);
+        for &x in saved {
+            let chunk = Chunk::empty(x, 0);
+            game.streaming.insert_remote(&mut game.world, chunk);
         }
         game.streaming.extra = vec![((-1, 0), 4)];
         until(&mut game, |game| {
@@ -197,7 +201,7 @@ fn an_exit_portal_reaching_into_a_failed_chunk_is_replaced() {
             Exit::Found(rectangle) => Some(rectangle),
             Exit::Missing => panic!("there is room for a portal"),
         });
-        assert!(!portal_x.contains(&exit.min_corner.x), "{exit:?}");
+        assert_eq!(portal_x.contains(&exit.min_corner.x), used, "{exit:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

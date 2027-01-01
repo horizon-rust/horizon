@@ -3039,6 +3039,18 @@ fn a_failure_holds_back_every_column_that_needs_it() {
         }
     };
     assert!(!never(true, false, (3, 0), &saved));
+    // Saved lit. What is sent beside proto chunks needs their sections, which this generator
+    // doesn't tell: they would have to be finished, and those at x 1 cannot be.
+    let lit = |s: &mut Streaming, w: &mut World| {
+        s.insert_remote(w, Chunk::empty(0, 0));
+    };
+    assert!(!never(false, false, (2, 0), &lit), "they are with a worker");
+    let untold = |s: &mut Streaming, w: &mut World| {
+        lit(s, w);
+        s.protos.insert((1, 0), Some(Box::new(true)));
+    };
+    assert!(never(false, false, (2, 0), &untold));
+    assert!(!never(false, false, (3, 0), &untold));
     // A generator that leaves decoration out beside a finished chunk.
     let left_out = |s: &mut Streaming, w: &mut World| {
         s.saves_beside_final = false;

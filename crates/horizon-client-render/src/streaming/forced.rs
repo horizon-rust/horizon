@@ -420,9 +420,14 @@ impl Streaming {
             |n| world.chunks.contains_key(&n),
             |n| self.protos.contains_key(&n),
         );
+        // Of a proto chunk beside it, which its own sending needs. One a worker has is not judged.
+        let without_sections = |n| match self.protos.get(&n) {
+            Some(proto) => (proto.as_ref()).is_some_and(|p| (self.non_air_sections)(p).is_none()),
+            None => true,
+        };
         // It is sent beside neighbours that are there or proto chunks, also if it was saved lit.
         // One not read yet may be that, and needs no neighbour finished.
-        (self.around(key)).any(|n| self.failed.contains(&n) && !there(n) && !begun(n))
+        (self.around(key)).any(|n| self.never_finished(world, n) && without_sections(n))
             || (there(key) || begun(key))
                 && !self.is_lit(x, z)
                 && self.around(key).any(|n| self.never_finished(world, n))

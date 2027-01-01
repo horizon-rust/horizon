@@ -71,6 +71,13 @@ impl horizon_client::streaming::ChunkGenerator for FloorBut {
         let &(x, z) = proto.downcast_ref::<(i32, i32)>().unwrap();
         !(self.fails)(x, z)
     }
+    /// Told, as vanilla's are: chunks are sent beside proto chunks that tell them.
+    fn non_air_sections(
+        &self,
+        _: &horizon_client::streaming::Proto,
+    ) -> Option<horizon_client::section_mask::SectionMask> {
+        Some(horizon_client::section_mask::SectionMask::EMPTY)
+    }
     fn finish(&self, proto: horizon_client::streaming::Proto) -> horizon_client::chunk::Chunk {
         let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
         let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
