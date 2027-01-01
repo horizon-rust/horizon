@@ -565,6 +565,16 @@ impl Integrated {
     pub fn post(&self, f: impl FnOnce(&mut Game<'_>) + Send + 'static) -> bool {
         self.tasks.send(Box::new(f)).is_ok()
     }
+    /// [`Self::post`] for another thread to do later.
+    pub(super) fn poster<F: FnOnce(&mut Game<'_>) + Send + 'static>(
+        &self,
+        f: F,
+    ) -> impl FnOnce() + Send + use<F> {
+        let tasks = self.tasks.clone();
+        move || {
+            let _ = tasks.send(Box::new(f));
+        }
+    }
     /// `IntegratedServer.halt(true)`: returns once the world is saved and let go.
     pub fn stop(mut self) -> Result<()> {
         self.halt()
@@ -1457,15 +1467,9 @@ impl Game<'_> {
         // is opened to the LAN. IntegratedServer keeps MinecraftServer.enforceSecureProfile's
         // false: unsigned chat is still relayed. Offline, no login is the account's profile,
         // so no chat key could validate and nothing is fetched.
-        let secure_chat = online.is_some().then(|| {
-            Arc::new(horizon_client::lan::SecureChat::new(false, || {
-                use horizon_server_files::profiles;
-                profiles::fetch_profile_key_keys(&profiles::discovery_url()).unwrap_or_else(|e| {
-                    log::error!("{e}");
-                    Vec::new()
-                })
-            }))
-        });
+        let secure_chat = online
+            .is_some()
+            .then(horizon_client::lan::SecureChat::integrated);
         let net = NetConfig {
             // No network until it is opened to the LAN; the memory connection
             // is not compressed (`Connection.isMemoryConnection`).
@@ -2006,7 +2010,7 @@ fn serve(
     });
     let opening = Opening {
         world,
-        sync: preload_sync_data(&res.core.item_data),
+        sync: preload_sync_data(res, &pack),
     };
     let mut server = match startup::time("server.game_new", || {
         server_game(res, pack, options, settings)

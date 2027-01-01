@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -30,6 +31,15 @@ SINGLE = "tree t\nparent aaaa\nauthor x\n\nA commit\n"
 
 
 class BaseCommitTests(unittest.TestCase):
+    def test_compatibility_checker_can_load_the_report_without_the_repo_on_sys_path(self):
+        # published_names() adds tools/ci when check_mod_api_unchanged.py runs as a script.
+        subprocess.run([sys.executable, "-I", "-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+import surface_report
+assert surface_report.previous_sdk("base", lambda *args: "", lambda path: []) is None
+""", str(ROOT / "tools/ci")], check=True)
+
     def test_previous_sdk_is_the_nearest_published_ancestor(self):
         listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
         answers = {
@@ -190,6 +200,8 @@ exit {diff_exit}
             # so cmd.exe never splits temp paths containing '&'.
             tool: str | list[str] = [BASH, stub.as_posix()] if os.name == "nt" else str(stub)
             (work / "base").mkdir()
+            (work / "head/tools/ci").mkdir(parents=True)
+            (work / "head/tools/ci/api-lifecycle.json").write_text('{"schema":1,"groups":[]}')
             code, text = surface_report.report(tool, work / "base", work / "head", work, gate_on, layouts)
             return code, text, (work / "calls").read_text()
 
@@ -199,7 +211,7 @@ exit {diff_exit}
             with patched_environment({"MOD_IMPACT_DIR": str(dest)}):
                 code, _, _ = self.run_report(diff_exit=1, gate_on=True)
             self.assertEqual(code, 1)
-            for name in ("base.json", "head.json"):
+            for name in ("base.json", "head.json", "base-calls.json", "head-calls.json"):
                 self.assertEqual((dest / name).read_text().strip(), "{}")
 
     def test_a_stub_path_with_shell_metacharacters_runs_without_cmd_splitting(self):
@@ -237,7 +249,7 @@ exit {diff_exit}
 
     def test_the_diff_decides_and_the_gate_is_passed_on(self):
         code, text, calls = self.run_report()
-        self.assertEqual((code, text), (0, "Surface: report\n"))
+        self.assertEqual((code, text), (0, "Surface: report\nLifecycle: 0 SDK records and calls, 0 new.\n"))
         self.assertNotIn("--gate", calls)
         self.assertIn(f"--notes ", calls)
         # Both exports write their calls, and the diff compares them.
@@ -650,6 +662,30 @@ class MainTests(unittest.TestCase):
                 (source / f"{name}.rs").write_text(line.replace("3", "4").replace("= 4;", "= 5;").replace("one", "two"))
                 commit()
                 self.assertEqual(surface_report.notes_and_growth(base, git), (False, name != "other", True), name)
+
+    def test_a_published_sdk_is_exported_from_its_own_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            origin, work = Path(directory) / "origin", Path(directory) / "work"
+            work.mkdir()
+            for name in ("Cargo.toml", "Cargo.lock", "crates/a", "docs/a", "tools/layering/a"):
+                (origin / name).parent.mkdir(parents=True, exist_ok=True)
+                (origin / name).write_text("published")
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                      cwd=origin, check=True, capture_output=True, text=True).stdout
+
+            git("init", "-q", "-b", "main")
+            git("add", "-A")
+            git("commit", "-q", "--no-verify", "-m", "x")
+            sha = git("rev-parse", "HEAD").strip()
+            (origin / "crates/a").write_text("newer")
+            # Stands in for horizon-stage: `surface SOURCE SURFACE --calls CALLS`, copying one file of the source.
+            tool = [sys.executable, "-c", "import shutil, sys; a = sys.argv; shutil.copy(a[2] + '/crates/a', a[3]); "
+                                          "shutil.copy(a[2] + '/tools/layering/a', a[5])"]
+            with mock.patch.object(surface_report, "ROOT", origin):
+                surface, calls = surface_report.historical_surface(tool, sha, work)
+            self.assertEqual((surface.read_text(), calls.read_text()), ("published", "published"))
 
     def test_a_grown_type_is_compared_with_the_last_sdk_in_a_full_clone(self):
         with tempfile.TemporaryDirectory() as directory:
