@@ -1103,7 +1103,6 @@ mod tests {
 
     /// A switch reads the list again with its rows still up, and the tab keeps its card under
     /// them: a second one must not appear above the tabs.
-    #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_switch_adds_no_second_build_card_above_the_tabs(cx: &mut gpui::TestAppContext) {
         const CHILD: &str = "HORIZON_SWITCH_BUILD_NOTICE_TEST";

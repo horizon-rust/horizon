@@ -133,6 +133,9 @@ pub(super) struct UpdateMemo {
     /// While `pending`, what the last check of this folder and move said, if one ended.
     result: Option<Result<native_mods::UpdateCheck, String>>,
     pending: bool,
+    /// The check under way. Dropped with the memo, so a check that was replaced, or whose card
+    /// was cleared, answers nothing.
+    task: Option<gpui::Task<()>>,
 }
 
 impl UpdateMemo {
@@ -155,14 +158,12 @@ impl UpdateMemo {
             key,
             result,
             pending: true,
+            task: None,
         }
     }
 
-    /// Takes an ended check's result, unless another check is under way by now.
-    fn finish(&mut self, key: &str, result: Result<native_mods::UpdateCheck, String>) {
-        if self.key != key {
-            return;
-        }
+    /// Takes its ended check's result.
+    fn finish(&mut self, result: Result<native_mods::UpdateCheck, String>) {
         self.result = Some(result);
         self.pending = false;
     }
@@ -405,20 +406,22 @@ impl Launcher {
             .and_then(|memo| Some((memo.result.clone()?, memo.pending)));
         drop(memo);
         if changed {
-            let (on, key) = (plays.clone(), key.clone());
+            let on = plays.clone();
             let work = cx.background_executor().spawn(async move {
                 native_mods::update_check(&home, &on, &to).map_err(String::from)
             });
-            cx.spawn(async move |this, cx| {
+            let task = cx.spawn(async move |this, cx| {
                 let result = work.await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(memo) = this.mods.native_update.borrow_mut().as_mut() {
-                        memo.finish(&key, result);
+                        memo.finish(result);
                     }
                     cx.notify();
                 });
-            })
-            .detach();
+            });
+            if let Some(memo) = self.mods.native_update.borrow_mut().as_mut() {
+                memo.task = Some(task);
+            }
         }
         let (result, checking) = shown?;
         // Without a complete plan there is no safe switch to offer. Keep
@@ -1890,26 +1893,13 @@ mod native_state_tests {
         let same = ["home", "native-a", "newer"];
         let carried = |next: [&str; 3]| {
             let mut ended = checking(None, same, "first");
-            ended.finish("first", Err("why".into()));
+            ended.finish(Err("why".into()));
             checking(Some(ended), next, "second").result
         };
         assert_eq!(carried(same), Some(Err("why".into())));
         assert_eq!(carried(["other", "native-a", "newer"]), None);
         assert_eq!(carried(["home", "native-b", "newer"]), None);
         assert_eq!(carried(["home", "native-a", "newest"]), None);
-    }
-
-    #[test]
-    fn a_late_update_check_cannot_replace_the_one_under_way() {
-        let same = ["home", "native-a", "newer"];
-        let mut memo = checking(Some(checking(None, same, "first")), same, "second");
-        memo.finish("first", Err("old".into()));
-        assert_eq!((memo.result.clone(), memo.pending), (None, true));
-        memo.finish("second", Err("new".into()));
-        assert_eq!(
-            (memo.result, memo.pending),
-            (Some(Err("new".into())), false)
-        );
     }
 
     #[test]
@@ -2028,6 +2018,49 @@ mod update_card_tests {
                 ..Default::default()
             };
             window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        });
+    }
+
+    /// A failed build clears the card's memo, and the next draw asks again about the same mods:
+    /// the check it replaced must not answer in its place.
+    #[gpui::test]
+    fn a_replaced_update_check_delivers_nothing(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_REPLACED_UPDATE_CHECK_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            crate::launcher_messages::tests::run_status_test(
+                "build_mode::update_card_tests::a_replaced_update_check_delivers_nothing",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let sdk = tempfile::tempdir().unwrap();
+        std::env::set_var("HORIZON_DIST", "offline");
+        std::env::set_var("HORIZON_SDK_BASE", sdk.path());
+        std::env::set_var("HORIZON_LAUNCHER_PAGE", "instance-mods");
+        two_native_mods();
+        behind_a_newer_nightly();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        cx.run_until_parked();
+        // Cleared and drawn again: a check is queued, not run.
+        launcher.update(cx, |this, cx| {
+            this.mods.native_update.borrow_mut().take();
+            cx.notify();
+        });
+        // A newer check of the same mods takes its place before it ends.
+        launcher.update(cx, |this, _| {
+            let mut memo = this.mods.native_update.borrow_mut();
+            let older = memo.take().expect("the draw started a check");
+            assert!(older.pending);
+            let (home, plays) = (older.home.clone(), older.plays.clone());
+            let (to, key) = (older.to.clone(), older.key.clone());
+            *memo = Some(UpdateMemo::checking(Some(older), home, plays, to, key));
+        });
+        cx.run_until_parked();
+        launcher.update(cx, |this, _| {
+            let memo = this.mods.native_update.borrow();
+            let memo = memo.as_ref().unwrap();
+            assert!(memo.pending, "the replaced check answered");
         });
     }
 

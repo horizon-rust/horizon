@@ -257,7 +257,10 @@ impl InstanceMods {
         // new answer: clearing it would draw the file as ready for a moment.
         let now = &self.refused_files;
         let same = |file: &String| {
-            same_game && now.contains_key(file) && now.get(file) == before.get(file)
+            same_game
+                && now
+                    .get(file)
+                    .is_some_and(|stamp| before.get(file) == Some(stamp))
         };
         self.refused.retain(|file, _| same(file));
         self.unchecked.retain(&same);
