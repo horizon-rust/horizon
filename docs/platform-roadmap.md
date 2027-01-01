@@ -8,13 +8,13 @@ This roadmap proposes an order for the work. The linked issues and pull requests
 track progress. New platform crates and contracts still need separate
 [design approval](design/mod-first.md).
 
-## Starting point (31 December 2026)
+## Status as of 1 January 2027
 
 | Platform | In Horizon | Work outside main |
 | --- | --- | --- |
 | Desktop | The [launcher](../launcher/README.md) manages accounts, instances, downloads and game startup. | Check that changes for smaller screens preserve desktop behaviour. |
 | [Android](https://github.com/horizon-rust/horizon/issues/31112) | [Touch gameplay and menus](https://github.com/horizon-rust/horizon/issues/31015) and the [Android launcher backend](https://github.com/horizon-rust/horizon/pull/31114) have landed. | The [standalone APK](https://github.com/horizon-rust/horizon/pull/31117) brings the launcher and game together. |
-| [iOS](https://github.com/horizon-rust/horizon/issues/28934) | The [simulator app](https://github.com/horizon-rust/horizon/pull/28939) runs the game with touch controls and saves on suspension. | The [iPhone launcher](https://github.com/horizon-rust/horizon/pull/31603) opens the shared UI. Sign-in and starting the game from it are separate steps. |
+| [iOS](https://github.com/horizon-rust/horizon/issues/28934) | The [simulator app](https://github.com/horizon-rust/horizon/pull/28939) runs the game with touch controls and saves on suspension. It also [loads WebAssembly mods](https://github.com/horizon-rust/horizon/pull/32784) and [keeps sign-ins](https://github.com/horizon-rust/horizon/pull/32786). A contributor [reports it running on an iPhone](https://github.com/horizon-rust/horizon/issues/28934). | The [iPhone launcher](https://github.com/horizon-rust/horizon/pull/31603) opens the shared UI. Sign-in and starting the game from it are separate steps. [Writing logs and crash reports](https://github.com/horizon-rust/horizon/issues/32832) fails in the app sandbox. |
 | [Web](https://github.com/horizon-rust/horizon/issues/4153) | The [browser example](browser-status.md) checks server status and ping. | [PointOfPressure’s web port](https://github.com/PointOfPressure/horizon/tree/web-port) runs the game as WebAssembly with its own browser launcher. |
 
 ## Shared launcher work
@@ -31,9 +31,10 @@ Three things can proceed in parallel before all the ports are ready.
    touch editor](https://github.com/horizon-rust/horizon/pull/31116) independently
    of APK packaging. Check the instance drawer, settings and dialogs at phone
    width, then resize back to desktop width without losing the selection.
-2. **Unblock the iOS launcher.** Carry the [Linux X11 fix](https://github.com/horizon-rust/horizon/pull/30272)
-   forward when updating GPUI Fast. Verify an uncomposited X11 desktop and the
-   iPhone simulator against the same dependency revision.
+2. **Finish the iOS launcher.** Review the [iPhone launcher](https://github.com/horizon-rust/horizon/pull/31603),
+   which updates GPUI Fast and has to keep the [Linux X11 fix](https://github.com/horizon-rust/horizon/pull/30390).
+   Verify an uncomposited X11 desktop and the iPhone simulator against the same
+   dependency revision.
 3. **Prove the shared UI works on the web.** Use the [GPUI web backend](https://github.com/horizon-rust/gpui-fast/tree/main/crates/gpui_web)
    to render Horizon’s instance page in a browser. Select an instance, open
    Settings and return. Record which native dependencies block this flow before
@@ -46,12 +47,13 @@ Three things can proceed in parallel before all the ports are ready.
 Land the [engine and platform changes](https://github.com/horizon-rust/horizon/pull/31113)
 before the [game library and on-device setup](https://github.com/horizon-rust/horizon/pull/31115).
 Combine those with the narrow layout in the APK. Finish [touch input](https://github.com/horizon-rust/horizon/issues/31015)
-and verify the phone keyboard, Back button and app switching. Track on-device
-native mod compilation separately if it delays the first playable build.
+and verify the phone keyboard, Back button and app switching. Leave on-device
+native mod builds out of the first port. They need their own design.
 
 **Preview check.** Install a signed APK on a clean phone and complete the whole
-flow without a PC. Background the game, return to it, then update the APK and
-reopen the same world. Check that the instance and touch layout survive.
+flow without a PC. Make a visible change to the world, background the game and
+return to it. Check the change, then update the APK and reopen the same world.
+Confirm that the change, the instance and the touch layout survive.
 
 ### iOS
 
