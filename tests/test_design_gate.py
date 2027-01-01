@@ -540,6 +540,29 @@ class ApprovedOnce(unittest.TestCase):
         self.assertIn("Resolve the design on #17", self.decide().message)
         self.assertTrue(gate.proposal({"title": "Spec: sample terrain"}))
 
+    def test_an_old_spec_title_gets_a_hint_but_blocks_no_claim(self):
+        plain = dict(ISSUE, title="Spec: split the world", body="Move the world into a crate.", labels=[])
+        history = []
+        self.api.comments, self.api.issue = lambda n: history, lambda n: (self.issue, history)
+        with mock.patch.object(gate, "Github", return_value=self.api):
+            for issue, comments, refused in [
+                (plain, [], False),
+                (dict(plain, title="Design: split the world"), [], True),
+                (dict(ISSUE, title="Spec: sample terrain"), [], True),  # It answers the design questions.
+                (plain, [comment("/design hold")], True),
+            ]:
+                history[:] = comments
+                with self.subTest(issue=issue["title"], comments=comments):
+                    self.assertEqual(bool(gate.claim_refusal("example/repo", issue, 9)), refused)
+                    self.issue = issue
+                    with mock.patch.object(gate.pr_labels, "Api") as labels, mock.patch.object(gate.ns, "gh") as gh:
+                        labels.return_value.existing_labels.return_value = set(gate.LABELS)
+                        design_note.publish(self.api, {"issue": issue}, "")
+                        self.assertEqual(labels.return_value.add.called, refused)
+                        note = gh.call_args.args[-1]
+                        self.assertEqual("only needed for new features" in note, not refused)
+                        self.assertEqual("Limitation" in note, bool(gate.missing(issue["body"])))
+
     def test_the_old_word_alone_does_not_ask_for_a_design(self):
         self.discussion, refactor = [], dict(PR, title="refactor: split the world", labels=[])
         self.pr = dict(refactor, body="Spec: #17")

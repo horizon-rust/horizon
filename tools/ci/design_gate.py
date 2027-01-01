@@ -75,6 +75,12 @@ def proposal(issue):
                 or "### Smallest primitive" in visible(issue.get("body")))
 
 
+def optional_design(issue, command):
+    """An old `Spec:` title alone: big refactors used it too, so it gets the bot's hint and holds nothing up."""
+    return bool(not command and re.match(r"^spec\s*:", issue.get("title", "").strip(), re.I)
+                and "### Smallest primitive" not in visible(issue.get("body")))
+
+
 def game_change(path, patch):
     """A launcher change can touch shared icons, packaging or reflow existing Rust in the game."""
     if not path.startswith("crates/horizon-") or path.startswith((
@@ -677,7 +683,8 @@ class Github:
 def claim_refusal(repo, issue, claimant):
     api = Github(repo)
     comments = api.comments(issue["number"])
-    if not proposal(issue) and not latest(comments, api.reviewers, {issue["user"]["id"]}):
+    command = latest(comments, api.reviewers, {issue["user"]["id"]})
+    if not proposal(issue) and not command or optional_design(issue, command):
         return None
     result = issue_decision(issue, comments, api.reviewers, claimant)
     if result.blocked:
