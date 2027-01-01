@@ -1,0 +1,9 @@
+name: actionlint deliberate test
+on:
+  workflow_dispatch:
+jobs:
+  deliberate:
+    runs-on: ubuntu-24.04
+    definitely-not-a-job-key: true
+    steps:
+      - run: echo "This workflow is intentionally invalid for actionlint validation."
