@@ -24,40 +24,6 @@ use horizon_protocol::{
 };
 use std::sync::Arc;
 
-/// The low two bits hold SEES and TRACKS. The remaining bits stamp the sweep.
-/// Reuse storage across ticks and only write rows the viewer actually visits.
-#[derive(Default)]
-struct EpochFlags {
-    epoch: u8,
-    entries: Vec<u8>,
-}
-
-impl EpochFlags {
-    fn begin(&mut self) {
-        self.epoch = self.epoch.wrapping_add(4);
-        if self.epoch == 0 {
-            self.entries.fill(0);
-            self.epoch = 4;
-        }
-    }
-
-    fn get(&self, index: usize) -> u8 {
-        let entry = self.entries.get(index).copied().unwrap_or(0);
-        if entry & !(SEES | TRACKS) == self.epoch {
-            entry & (SEES | TRACKS)
-        } else {
-            0
-        }
-    }
-
-    fn set(&mut self, index: usize, flags: u8) {
-        if index >= self.entries.len() {
-            self.entries.resize(index + 1, 0);
-        }
-        self.entries[index] = self.epoch | flags;
-    }
-}
-
 /// What the game says about one entity this tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntityState {
@@ -419,16 +385,12 @@ pub struct Entities {
     /// The entities in each of `chunks` (indices into `probes`): a client
     /// that moved checks only the chunks within its view distance.
     chunk_members: Vec<Vec<u32>>,
-    flags: Vec<EpochFlags>,
-    /// Occupied chunk indices in each normal viewer's persistent area, in entity order.
-    viewer_chunks: Vec<Vec<usize>>,
-    /// Whether each viewer can use the area candidates this tick, kept between ticks.
-    viewer_area_flags: Vec<bool>,
-    viewer_areas: viewer_areas::ViewerAreas,
+    flags: Vec<Vec<u8>>,
     /// Per-viewer entity indices newly paired this tick, kept between ticks.
     starts_scratch: Vec<Vec<usize>>,
     /// `send_two_phase`'s and its caller's working vectors, kept between ticks (cleared each use).
     active_scratch: Vec<usize>,
+    wanted_scratch: Vec<u8>,
     needs_scratch: Vec<(bool, bool)>,
     made_scratch: Vec<runs::Made<'static>>,
     /// Whether a client starts tracking each entity this tick.
@@ -846,46 +808,6 @@ impl Entities {
             &self.is_moved,
             &self.chunk_index,
         );
-        let area_map_valid = self.viewer_areas.sync(viewers);
-        let full_sweep: Vec<_> = viewers
-            .iter()
-            .map(|viewer| {
-                viewer.moved
-                    || !area_map_valid
-                    || self.viewer_areas.changed(viewer.entity_id)
-                    || self
-                        .states
-                        .get(&viewer.entity_id)
-                        .is_none_or(|s| s.seen != now || self.is_moved[s.index])
-            })
-            .collect();
-        let map_valid = area_map_valid && !self.alias.is_some();
-        #[cfg(test)]
-        let map_valid = map_valid && !self.viewer_areas.off;
-        let mut viewer_chunks = std::mem::take(&mut self.viewer_chunks);
-        viewer_chunks.resize_with(viewers.len(), Vec::new);
-        for chunks in &mut viewer_chunks {
-            chunks.clear();
-        }
-        let mut use_viewer_area = std::mem::take(&mut self.viewer_area_flags);
-        use_viewer_area.resize(viewers.len(), false);
-        use_viewer_area.fill(false);
-        let needs_area_candidates = map_valid
-            && viewers
-                .iter()
-                .zip(&full_sweep)
-                .any(|(viewer, &full)| full && viewer.sources.is_none());
-        if needs_area_candidates {
-            self.viewer_areas
-                .candidates(&self.chunks, viewers, &full_sweep, &mut viewer_chunks);
-            for (index, (viewer, chunks)) in viewers.iter().zip(&viewer_chunks).enumerate() {
-                use_viewer_area[index] = full_sweep[index]
-                    && viewer.sources.is_none()
-                    // Candidates are already ordered. The fallback's lookup and sort
-                    // cost does not apply to this list.
-                    && chunks.len() < self.chunks.len() / 2;
-            }
-        }
         self.pairs.clear();
         self.pairs.resize(entities.len(), false);
         // The per-player sweep runs shared out (#8158): every player's flags,
@@ -894,26 +816,14 @@ impl Entities {
         // players start tracking meets the pairs after, in their order; each
         // player's packets keep their order, as vanilla's do.
         let mut flags = std::mem::take(&mut self.flags);
-        flags.resize_with(viewers.len(), EpochFlags::default);
+        flags.resize_with(viewers.len(), Vec::new);
         let mut starts = std::mem::take(&mut self.starts_scratch);
         starts.resize_with(viewers.len(), Vec::new);
-        let mut players: Vec<(
-            &mut Viewer,
-            &mut EpochFlags,
-            &mut Vec<usize>,
-            &mut Vec<usize>,
-            bool,
-            bool,
-        )> = viewers
+        let mut players: Vec<(&mut Viewer, &mut Vec<u8>, &mut Vec<usize>)> = viewers
             .iter_mut()
             .zip(&mut flags)
             .zip(&mut starts)
-            .zip(&mut viewer_chunks)
-            .zip(full_sweep)
-            .zip(use_viewer_area.iter().copied())
-            .map(|(((((viewer, flags), starts), chunks), all), use_area)| {
-                (viewer, flags, starts, chunks, all, use_area)
-            })
+            .map(|((viewer, flags), starts)| (viewer, flags, starts))
             .collect();
         {
             let (probes, chunks, members, states, is_moved, moved) = (
@@ -931,10 +841,10 @@ impl Entities {
             crate::parallel::par_chunks_mut(&mut players, 16, |players| {
                 let mut held: Vec<u8> = Vec::new();
                 let mut touched: Vec<usize> = Vec::new();
-                let mut nearby_fallback = Vec::new();
+                let mut nearby = Vec::new();
                 held.resize(chunks.len(), 0);
-                for (v, flags, starts, nearby, all, use_area) in players {
-                    flags.begin();
+                for (v, flags, starts) in players {
+                    flags.clear();
                     starts.clear();
                     // A cell that holds an entity hidden from it since its last
                     // sweep is no longer one this client tracks whole.
@@ -947,10 +857,15 @@ impl Entities {
                     // A client that moved (ChunkMap.move), or whose own entity
                     // appeared or changed section (ChunkMap.tick's movedPlayers), has
                     // every pair checked again.
-                    if *all {
+                    let all = v.moved
+                        || states
+                            .get(&v.entity_id)
+                            .is_none_or(|s| s.seen != now || is_moved[s.index]);
+                    if all {
                         // `sees` caps the range at its view distance, so only the
                         // entities in chunks that far from its own can be seen; the
                         // rest stay 0, as checking each of them gave.
+                        flags.resize(probes.len(), 0);
                         let reach = v.view_distance + 1;
                         let (vx, vz) = (
                             (v.position[0].floor() as i32) >> 4,
@@ -959,30 +874,29 @@ impl Entities {
                         let width = 2 * i64::from(reach) + 1;
                         // A hash lookup and sorting cost more than walking one
                         // slot in the contiguous chunk list.
-                        let indexed = !*use_area
-                            && !alias.is_some()
-                            && v.sources.is_none()
+                        let direct = !alias.is_some() && v.sources.is_none();
+                        let indexed = direct
                             && reach >= 0
                             && width
                                 .checked_mul(width)
                                 .is_some_and(|area| (area as u64) < chunks.len() as u64 / 12);
-                        nearby_fallback.clear();
+                        nearby.clear();
                         if indexed {
                             for cx in vx - reach..=vx + reach {
                                 for cz in vz - reach..=vz + reach {
                                     if let Some(&index) = chunk_index.get(&(cx, cz)) {
-                                        nearby_fallback.push(index as usize);
+                                        nearby.push(index as usize);
                                     }
                                 }
                             }
                             // Keep the same chunk order as the full sweep.
-                            nearby_fallback.sort_unstable();
-                            v.tracker.verified.retain(|&(cx, cz), _| {
-                                ((cx - vx).abs() <= reach && (cz - vz).abs() <= reach)
-                                    || !chunk_index.contains_key(&(cx, cz))
-                            });
+                            nearby.sort_unstable();
                         }
-                        if *use_area {
+                        // Prune occupied cells once instead of looking up each distant chunk
+                        // in a sparse viewer's cache. Aliases need the per-cell transform.
+                        let prune =
+                            indexed || (direct && v.tracker.verified.len() < chunks.len() / 2);
+                        if prune {
                             v.tracker.verified.retain(|&(cx, cz), _| {
                                 ((cx - vx).abs() <= reach && (cz - vz).abs() <= reach)
                                     || !chunk_index.contains_key(&(cx, cz))
@@ -990,17 +904,23 @@ impl Entities {
                         }
                         let mut visit =
                             |&(cx, cz): &(i32, i32), members: &[u32], stat: &cells::Stat| {
-                                // The chunk's alias nearest the client.
-                                let (ax, az) = alias.nearest_block(
-                                    cx * 16 + 8,
-                                    cz * 16 + 8,
-                                    &[[v.position[0], v.position[2]]],
-                                );
-                                let (cx, cz) = (ax >> 4, az >> 4);
+                                let (cx, cz) = if direct {
+                                    (cx, cz)
+                                } else {
+                                    // The chunk's alias nearest the client.
+                                    let (ax, az) = alias.nearest_block(
+                                        cx * 16 + 8,
+                                        cz * 16 + 8,
+                                        &[[v.position[0], v.position[2]]],
+                                    );
+                                    (ax >> 4, az >> 4)
+                                };
                                 if v.sources.is_none()
                                     && ((cx - vx).abs() > reach || (cz - vz).abs() > reach)
                                 {
-                                    cells::drop_cell(v, (cx, cz));
+                                    if !prune {
+                                        cells::drop_cell(v, (cx, cz));
+                                    }
                                     return;
                                 }
                                 if cells_on
@@ -1020,12 +940,12 @@ impl Entities {
                                         continue;
                                     }
                                     if v.tracker.seen.contains_key(&p.id) {
-                                        flags.set(index, SEES | TRACKS);
+                                        flags[index] = SEES | TRACKS;
                                         kept += 1;
                                     } else if v.sources.is_none() || starts.len() + kept < room {
                                         // A viewing client collects no more starts than its world
                                         // could take with what it keeps so far; the cut below is exact.
-                                        flags.set(index, SEES);
+                                        flags[index] = SEES;
                                         starts.push(index);
                                     }
                                 }
@@ -1034,12 +954,8 @@ impl Entities {
                                     cells::record(v, (cx, cz), stat, members, probes, met);
                                 }
                             };
-                        if *use_area {
-                            for &index in nearby.iter() {
-                                visit(&chunks[index], &members[index], &stats[index]);
-                            }
-                        } else if indexed {
-                            for &index in &nearby_fallback {
+                        if indexed {
+                            for &index in &nearby {
                                 visit(&chunks[index], &members[index], &stats[index]);
                             }
                         } else {
@@ -1051,6 +967,7 @@ impl Entities {
                         // Otherwise its pairs stay as they were, but for the
                         // entities that appeared or changed section; a client
                         // tracking much of the level goes through it in order.
+                        flags.reserve(probes.len());
                         for (index, (p, &entity_moved)) in probes.iter().zip(is_moved).enumerate() {
                             let tracks = v.tracker.seen.contains_key(&p.id);
                             let flag = if p.id == v.entity_id
@@ -1067,30 +984,29 @@ impl Entities {
                             } else {
                                 0
                             };
-                            if flag != 0 {
-                                flags.set(index, flag);
-                            }
+                            flags.push(flag);
                         }
                     } else {
                         // One tracking little of it, from what it tracks.
+                        flags.resize(probes.len(), 0);
                         for id in v.tracker.seen.keys() {
                             if let Some(s) = states.get(id).filter(|s| s.seen == now) {
-                                flags.set(s.index, SEES | TRACKS);
+                                flags[s.index] = SEES | TRACKS;
                                 kept += 1;
                             }
                         }
                         for &index in moved {
                             let p = &probes[index];
-                            let tracks = flags.get(index) & TRACKS != 0;
+                            let tracks = flags[index] & TRACKS != 0;
                             if p.id != v.entity_id
                                 && sees(v, p, chunks, held, alias, Some(&mut touched))
                             {
                                 if !tracks {
-                                    flags.set(index, SEES);
+                                    flags[index] = SEES;
                                     starts.push(index);
                                 }
                             } else if tracks {
-                                flags.set(index, 0);
+                                flags[index] = 0;
                                 kept -= 1;
                             }
                         }
@@ -1108,7 +1024,7 @@ impl Entities {
                     if kept != v.tracker.seen.len() {
                         let Tracker { seen, events, .. } = &mut *v.tracker;
                         seen.retain(|id, tracked| match states.get(id) {
-                            Some(s) if s.seen == now && flags.get(s.index) & TRACKS != 0 => true,
+                            Some(s) if s.seen == now && flags[s.index] & TRACKS != 0 => true,
                             other => {
                                 if let (Some(gone), Some(s)) = (v.gone.as_deref_mut(), other) {
                                     gone.push(s.base);
@@ -1151,7 +1067,7 @@ impl Entities {
                     if v.sources.is_some() {
                         let room = room.saturating_sub(v.tracker.seen.len());
                         for &index in starts.iter().skip(room) {
-                            flags.set(index, 0);
+                            flags[index] = 0;
                         }
                         starts.truncate(room);
                     }
@@ -1159,8 +1075,6 @@ impl Entities {
             });
         }
         self.flags = flags;
-        self.viewer_chunks = viewer_chunks;
-        self.viewer_area_flags = use_viewer_area;
         for starts in &starts {
             for &index in starts {
                 self.pairs[index] = true;
@@ -1210,9 +1124,6 @@ impl Entities {
         self.chunks = Vec::new();
         self.chunk_index = Default::default();
         self.chunk_members = Vec::new();
-        self.viewer_chunks = Vec::new();
-        self.viewer_area_flags = Vec::new();
-        self.viewer_areas = Default::default();
         self.moved = Vec::new();
         self.is_moved = Vec::new();
         self.quiet = Vec::new();
@@ -1220,6 +1131,7 @@ impl Entities {
         self.flags = Vec::new();
         self.starts_scratch = Vec::new();
         self.active_scratch = Vec::new();
+        self.wanted_scratch = Vec::new();
         self.needs_scratch = Vec::new();
         self.made_scratch = Vec::new();
     }
@@ -1248,7 +1160,6 @@ mod late_pair_tests;
 mod runs;
 #[cfg(test)]
 mod runs_tests;
-mod viewer_areas;
 use cells::sees;
 #[cfg(test)]
 mod cells_tests;
@@ -1261,23 +1172,6 @@ mod send_bench;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn epoch_flags_hide_prior_tick_values() {
-        let mut flags = EpochFlags::default();
-        flags.begin();
-        flags.set(12, SEES | TRACKS);
-        assert_eq!(flags.get(12), SEES | TRACKS);
-        flags.begin();
-        assert_eq!(flags.get(12), 0);
-        flags.set(3, SEES);
-        assert_eq!(flags.get(3), SEES);
-        for _ in 0..62 {
-            flags.begin();
-        }
-        assert_eq!(flags.get(3), 0);
-        assert_eq!(flags.get(12), 0);
-    }
 
     include!("entity/tests_sync.rs");
     include!("entity/tests_tracking.rs");

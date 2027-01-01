@@ -238,7 +238,7 @@ impl Entities {
                 self.joined.get(&e.id).unwrap_or(e)
             };
             for (viewer_index, (v, flags)) in viewers.iter_mut().zip(&self.flags).enumerate() {
-                let f = flags.get(index);
+                let f = flags[index];
                 if f & TRACKS != 0 {
                     if self.packets.is_empty() {
                         continue;

@@ -205,7 +205,7 @@ impl Entities {
                 let slot = states.slot_of_index(index);
                 let s = states.at_mut(slot);
                 let (_, _, yaw) = advance(s, index, &mut packets);
-                if flags.get(index) & TRACKS == 0 || packets.is_empty() {
+                if flags[index] & TRACKS == 0 || packets.is_empty() {
                     continue;
                 }
                 chunks.encode(&packets);
@@ -229,17 +229,21 @@ impl Entities {
             send_heads(viewer, &heads);
             return;
         }
+        let mut wanted = std::mem::take(&mut self.wanted_scratch);
         let mut needs = std::mem::take(&mut self.needs_scratch);
         let mut made: Vec<Made> = recycle(std::mem::take(&mut self.made_scratch));
+        // One pass over each client's flags in index order (they are read in lanes), not a
+        // lookup of every active entity in every client's flags.
+        wanted.clear();
+        wanted.resize(states_len(flags), 0);
+        for viewer in flags.iter() {
+            for (all, flag) in wanted.iter_mut().zip(viewer) {
+                *all |= *flag;
+            }
+        }
         needs.clear();
         needs.extend(active.iter().map(|&index| {
-            let mut flag = 0;
-            for viewer in flags.iter() {
-                flag |= viewer.get(index);
-                if flag == SEES | TRACKS {
-                    break;
-                }
-            }
+            let flag = wanted.get(index).copied().unwrap_or(0);
             (flag & TRACKS != 0, flag & SEES != 0)
         }));
         made.extend(
@@ -313,16 +317,15 @@ impl Entities {
         }
         let buffers = (chunks.horizon.finish(), chunks.vanilla.finish());
         let made_ref = &made;
-        let mut clients: Vec<(&mut Viewer, &EpochFlags)> =
-            viewers.iter_mut().zip(&*flags).collect();
-        let phase_two = |part: &mut [(&mut Viewer, &EpochFlags)]| {
+        let mut clients: Vec<(&mut Viewer, &Vec<u8>)> = viewers.iter_mut().zip(&*flags).collect();
+        let phase_two = |part: &mut [(&mut Viewer, &Vec<u8>)]| {
             for (v, flags) in part {
                 let out_start = v.out.len();
                 // The exact head yaws this client is sent, collected into one message
                 // after its other packets.
                 let mut heads: Vec<Head> = Vec::new();
                 for m in made_ref {
-                    let f = flags.get(m.index);
+                    let f = flags[m.index];
                     if f & TRACKS != 0 {
                         if runs && v.sources.is_none() {
                             let buffers = if v.horizon { &buffers.0 } else { &buffers.1 };
@@ -415,6 +418,7 @@ impl Entities {
             phase_two(&mut clients);
         }
         drop(clients);
+        self.wanted_scratch = wanted;
         self.needs_scratch = needs;
         self.made_scratch = recycle(made);
     }
@@ -426,4 +430,9 @@ fn send_heads(viewer: &mut Viewer, heads: &[Head]) {
     for chunk in heads.chunks(horizon_protocol::head_rotation_sync::MAX_HEADS) {
         viewer.out.extend(head_sync_body(chunk.to_vec()));
     }
+}
+
+/// The longest of the clients' flag rows.
+fn states_len(flags: &[Vec<u8>]) -> usize {
+    flags.iter().map(Vec::len).max().unwrap_or(0)
 }
