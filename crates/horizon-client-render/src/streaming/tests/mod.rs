@@ -3022,8 +3022,9 @@ fn a_failure_keeps_the_light_from_every_column_that_needs_it() {
         .decorated
         .extend(row(2))));
     assert!(!never(true, false, (3, 0), &|_, w| {
-        w.chunks
-            .extend(row(1).map(|(x, z)| ((x, z), Arc::new(Chunk::empty(x, z)))));
+        for (x, z) in row(1) {
+            w.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+        }
     }));
     assert!(!never(true, false, (2, 0), &|s, _| {
         row(1).for_each(|key| drop(s.protos.remove(&key)));
