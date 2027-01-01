@@ -382,6 +382,7 @@ impl Game<'_> {
                 self.native_client_level_unload(&old);
             }
         }
+        self.sync_client_chunk_window();
         self.streaming.relight_resent = relight_resent;
         if biome_seed.is_none() {
             self.clear_lod_for_world_entry();
@@ -408,6 +409,19 @@ impl Game<'_> {
             self.initialize_entity(Holder::Player(profile), "minecraft:player");
         }
         self.finish_remote_level();
+    }
+
+    pub(super) fn sync_client_chunk_window(&mut self) {
+        self.world.client_chunk_window = self
+            .remote
+            .as_ref()
+            .filter(|_| !self.replay.playing())
+            .map(|r| {
+                (
+                    r.chunk_center,
+                    storage_range(r.view_distance).unsigned_abs(),
+                )
+            });
     }
 
     /// `ClientChunkCache.Storage.inRange`: within the storage around the
@@ -454,6 +468,7 @@ impl Game<'_> {
         let new_range = storage_range(distance);
         let center = r.chunk_center;
         r.view_distance = distance;
+        self.sync_client_chunk_window();
         if old_range != new_range {
             // ClientChunkCache.updateViewRadius: a new storage of that size.
             self.drop_remote_chunks_out_of_range(center, distance);

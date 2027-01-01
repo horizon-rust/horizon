@@ -130,6 +130,9 @@ pub struct World {
     pub generator_type: Option<horizon_core::identifier::Identifier>,
     pub fast_lava: bool,
     pub chunks: crate::chunk_map::ChunkMap,
+    /// Centre and storage radius of a live ClientChunkCache. A column in an
+    /// old slot outside this window is retained but cannot support an entity.
+    pub client_chunk_window: Option<((i32, i32), u32)>,
     pub random: LevelRandom,
     pub revision: u64,
     /// For a region's world: the level's `revision` when it was lent, so that what the region wrote adds to the
@@ -420,6 +423,7 @@ impl World {
             shape: LevelShape::OVERWORLD,
             generator_type: None,
             chunks: Default::default(),
+            client_chunk_window: None,
             random: LevelRandom::for_level(LegacyRandom::new(seed)),
             revision: 0,
             lent_revision: 0,

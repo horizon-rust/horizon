@@ -599,6 +599,7 @@ impl Game<'_> {
                     // ClientChunkCache.updateViewCenter: moving the view centre only
                     // shifts Storage's range window without dropping cached columns.
                     r.chunk_center = (p.x, p.z);
+                    self.sync_client_chunk_window();
                 }
             }
             C::BlockEntityData(p) => self.remote_block_entity_packet(p),
