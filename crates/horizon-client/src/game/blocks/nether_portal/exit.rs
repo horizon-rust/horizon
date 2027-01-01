@@ -306,6 +306,7 @@ impl Game<'_> {
         let portals = self.portal_blocks_in(side, plan.approximate, radius, include_saved)?;
         let (min_section, max_section) = if to_nether { (0, 15) } else { (-4, 19) };
         let never = |&(x, z): &(i32, i32)| self.streaming.never_ready(&self.world, x, z);
+        let never_loaded = |&(x, z): &(i32, i32)| self.streaming.never_loaded(&self.world, x, z);
         let unloaded = |chunk: &(i32, i32)| !side.world.chunks.contains_key(chunk);
         let mut left = std::borrow::Cow::Borrowed(&portals);
         loop {
@@ -327,11 +328,9 @@ impl Game<'_> {
                 // would be clipped to the loaded part (`getLargestRectangleAround`).
                 // Wait for all of them instead.
                 let chunks = exit_rectangle_chunks(&portals, found);
-                // Nobody arrives at a portal in a chunk that cannot be loaded, and one that
-                // reaches there cannot be measured: the next portal is theirs.
-                if never(&(found.x >> 4, found.z >> 4))
-                    || chunks.iter().any(|chunk| unloaded(chunk) && never(chunk))
-                {
+                // Nobody can be sent a portal in such a chunk, and one that reaches into a chunk
+                // that cannot be loaded cannot be measured: the next portal is theirs.
+                if never(&(found.x >> 4, found.z >> 4)) || chunks.iter().any(never_loaded) {
                     left.to_mut().retain(|p| *p != found);
                     continue;
                 }

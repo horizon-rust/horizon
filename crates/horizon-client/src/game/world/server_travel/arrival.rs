@@ -63,7 +63,8 @@ impl Game<'_> {
                 // Once: a failure is forgotten when nobody asks for the chunk any more, and two
                 // such exits would take turns.
                 let exit = trip.plan.filter(|_| !trip.placed && !trip.past_failure);
-                if let Some(at) = exit.and_then(|plan| self.exit_past(&plan, chunk)) {
+                let builds = !self.lan.as_ref().unwrap().hub.guests[i].spectator();
+                if let Some(at) = exit.and_then(|plan| self.exit_past(&plan, chunk, builds)) {
                     // Their own view loads the place.
                     let host = self.lan.as_mut().unwrap();
                     (host.hub.guests).update(i, |g| g.position = [at.x, at.y, at.z]);
@@ -378,11 +379,13 @@ impl Game<'_> {
     }
 
     /// Where a Nether portal's trip goes on whose exit is in the failed `chunk`: the next portal in
-    /// reach, else where a new one is built. None when that cannot be loaded either.
-    fn exit_past(&mut self, plan: &Plan, chunk: (i32, i32)) -> Option<Vec3> {
+    /// reach, else where a new one is built. None when that cannot be loaded either, or for a
+    /// spectator, who `builds` none.
+    fn exit_past(&mut self, plan: &Plan, chunk: (i32, i32), builds: bool) -> Option<Vec3> {
         let at = match self.search_exit_portal(plan) {
             ExitSearch::Found(at, _) | ExitSearch::Unloaded(at, _) => at,
-            ExitSearch::NoPortal => plan.approximate,
+            ExitSearch::NoPortal if builds => plan.approximate,
+            ExitSearch::NoPortal => return None,
         };
         let at = Vec3::new(
             f64::from(at.x) + 0.5,

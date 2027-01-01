@@ -3051,6 +3051,19 @@ fn a_failure_holds_back_every_column_that_needs_it() {
     };
     assert!(never(false, false, (2, 0), &untold));
     assert!(!never(false, false, (3, 0), &untold));
+    // Beside a failure a chunk that isn't read yet may be saved finished; one that is a proto
+    // chunk cannot be finished any more.
+    never(false, false, (1, 0), &|s, w| {
+        assert!(s.never_loaded(w, 0, 0) && s.never_loaded(w, 1, 0));
+        s.protos.remove(&(0, 0));
+        assert!(s.never_ready(w, 0, 0) && !s.never_loaded(w, 0, 0));
+    });
+    // A light job that runs already needs nothing more.
+    let lighting = |s: &mut Streaming, w: &mut World| {
+        (w.chunks).insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        s.lighting.insert((0, 0), 1);
+    };
+    assert!(!never(false, false, (2, 0), &lighting));
     // A generator that leaves decoration out beside a finished chunk.
     let left_out = |s: &mut Streaming, w: &mut World| {
         s.saves_beside_final = false;

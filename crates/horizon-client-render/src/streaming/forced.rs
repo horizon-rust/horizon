@@ -430,7 +430,13 @@ impl Streaming {
         (self.around(key)).any(|n| self.never_finished(world, n) && without_sections(n))
             || (there(key) || begun(key))
                 && !self.is_lit(x, z)
+                && !self.lighting.contains_key(&key)
                 && self.around(key).any(|n| self.never_finished(world, n))
+    }
+    /// Whether column (`x`, `z`) cannot be loaded while a failure stands, lit or not. Saved finished
+    /// it can be, also right beside the failed one.
+    pub fn never_loaded(&self, world: &World, x: i32, z: i32) -> bool {
+        !self.failed.is_empty() && self.never_finished(world, self.stored(x, z))
     }
     /// The stored 3x3 chunks around `key`.
     fn around(&self, (x, z): (i32, i32)) -> impl Iterator<Item = (i32, i32)> + '_ {
