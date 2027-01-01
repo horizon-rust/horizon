@@ -224,6 +224,24 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
                 let filler = PalettedContainer::new(BIOME_STRATEGY, 0);
                 noise.splice(0..0, vec![filler; moved * times]);
                 noise.truncate(shape.section_count());
+                // The same noise biomes under block biomes made from them, by a generator since
+                // replaced: nothing to repair.
+                let (sound, filled) = (noise.clone(), moved * times);
+                let mut replaced = save
+                    .load_proto(x, z, &assets.registry, &biomes)
+                    .expect("saved proto chunk");
+                replaced.noise_biomes = Some(sound.clone());
+                let above = (shape.min_y - replaced.column.min_y()) as usize / 16;
+                for section in replaced.column.sections.iter_mut().skip(above).take(filled) {
+                    let filler = PalettedContainer::new(BLOCK_BIOME_STRATEGY, 0);
+                    Arc::make_mut(section).biomes = filler;
+                }
+                let mut proto = new
+                    .resume_proto(&mut new_worker, &replaced)
+                    .expect("resumed");
+                new.restore_proto(&mut proto, replaced);
+                let kept = new.saved_proto(&proto).expect("saved form").noise_biomes;
+                assert_eq!(kept, Some(sound), "{dimension} {x} {z}, {times}");
                 let mut proto = new.resume_proto(&mut new_worker, &saved).expect("resumed");
                 new.restore_proto(&mut proto, saved);
                 let repaired = record(&new, &Some(proto));
