@@ -421,6 +421,8 @@ fn read_reporting(
         .into_iter()
         .filter(|e| e.kind == PackKind::Mod)
         .collect();
+    let switches = if java_instance {String::new()} else {java::mods_list(home)};
+    let mut manifests = HashMap::new();
     let mut rows: Vec<ModRow> = if java_instance {
         let Ok(dir) = std::fs::read_dir(home.join("mods")) else {
             return Ok(Vec::new());
@@ -467,12 +469,14 @@ fn read_reporting(
             .inspect(|row| found(&row.name))
             .collect()
     } else {
+        let packages = native_status::scan_map(&entries, |e| {
+            horizon_platform::mod_package::manifest::Package::read(&home.join(&e.file))
+        });
         entries
-            .into_iter()
-            .map(|e| {
+            .into_iter().zip(packages)
+            .map(|(e, package)| {
+                if let Ok(pkg) = &package { manifests.insert(e.file.clone(), pkg.manifest.clone()); }
                 let missing = installed::file_missing(home, &e);
-                let package =
-                    horizon_platform::mod_package::manifest::Package::read(&home.join(&e.file));
                 let icon = mod_icons::load(package.as_ref().map(|p| p.icon.as_ref()));
                 // An old-format native mod says what it needs, not the package reader's refusal.
                 let error = icon.error.map(|error| {
@@ -486,7 +490,7 @@ fn read_reporting(
                     file: e.file.clone(),
                     name: e.title.clone(),
                     version: e.number.clone(),
-                    on: horizon::mod_id(&e).is_some_and(|id| java::is_enabled(home, id)),
+                    on: horizon::mod_id(&e).is_some_and(|id| java::is_enabled_in(&switches, id)),
                     entry: Some(e),
                     icon: icon.image,
                     error: error.filter(|_| !missing),
@@ -508,23 +512,23 @@ fn read_reporting(
             .collect()
     };
     if !java_instance {
-        let untracked = native_status::untracked_reporting(home, found);
+        let untracked = native_status::untracked_with_manifests(home, found, |file, manifest| {
+            manifests.insert(file.to_owned(), manifest);
+        });
         rows.extend(untracked.into_iter().map(|native| {
             let icon = mod_icons::load(native.icon.as_ref().map(|i| i.as_deref()));
             // A hand-copied `.hmod` in `horizon-mods/` is wasm or content: its manifest says which.
             let kind = if native.native() {
                 Some(ModKind::Native)
             } else {
-                horizon_platform::mod_package::manifest::Package::read(&home.join(&native.file))
-                    .ok()
-                    .map(|p| ModKind::of(&p.manifest))
+                manifests.get(&native.file).map(ModKind::of)
             };
             ModRow {
                 stamp: stamp(&home.join(&native.file)),
                 file: native.file.clone(),
                 name: native.id.clone(),
                 version: native.version.clone(),
-                on: java::is_enabled(home, &native.id),
+                on: java::is_enabled_in(&switches, &native.id),
                 entry: None,
                 icon: icon.image,
                 error: native.note().map(String::from).or(icon.error),
@@ -537,7 +541,7 @@ fn read_reporting(
             }
         }));
     }
-    populate_row_dependencies(home, &mut rows);
+    populate_row_dependencies(home, &mut rows, (!java_instance).then_some(&manifests));
     rows.sort_by_key(|r| r.name.to_lowercase());
     Ok(rows)
 }
@@ -584,7 +588,8 @@ fn java_fingerprint(home: &Path) -> String {
 
 /// Computes `required_by` and `missing_deps` for each `ModRow` from tracked entry metadata,
 /// local `.hmod` `horizon-mod.toml` `[dependencies]`, and Horizon's in-memory registry index.
-fn populate_row_dependencies(home: &Path, rows: &mut [ModRow]) {
+fn populate_row_dependencies(home: &Path, rows: &mut [ModRow],
+    manifests: Option<&HashMap<String, horizon_platform::mod_package::manifest::Manifest>>) {
     let index = horizon::known_index();
     let mods: Vec<installed::InstalledModDeps> = rows
         .iter()
@@ -611,21 +616,13 @@ fn populate_row_dependencies(home: &Path, rows: &mut [ModRow]) {
                     ids.push(n.id.clone());
                 }
             }
-            let mut requires = match &row.entry {
-                Some(e) => installed::entry_required_deps(home, e),
-                None => Vec::new(),
+            let manifest = manifests.and_then(|m| m.get(&row.file));
+            let requires = match &row.entry {
+                Some(e) if manifests.is_none() => installed::entry_required_deps(home, e),
+                Some(e) => installed::entry_deps_from_manifest(e, manifest),
+                None => manifest.into_iter().flat_map(|m| m.dependencies.iter())
+                    .filter(|(_, dep)| !dep.details().optional).map(|(id, _)| id.clone()).collect(),
             };
-            if row.entry.is_none() {
-                if let Ok(pkg) =
-                    horizon_platform::mod_package::manifest::Package::read(&home.join(&row.file))
-                {
-                    for (id, dep) in &pkg.manifest.dependencies {
-                        if !dep.details().optional && !requires.contains(id) {
-                            requires.push(id.clone());
-                        }
-                    }
-                }
-            }
             installed::InstalledModDeps {
                 source: row
                     .entry

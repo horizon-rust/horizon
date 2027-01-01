@@ -302,9 +302,9 @@ fn settled(home: &Path) -> bool {
 /// bundle could be opened. One that opens but can't be read says so by its contents, which
 /// change its size or time when they change; one that can't be opened may open next time.
 fn read_enabled(home: &Path, list: &str) -> (Vec<(Mod, String)>, bool) {
-    let mut out = Vec::new();
-    let mut opened = true;
-    for path in hmods(home) {
+    let scanned = scan_map(&hmods(home), |path| {
+        let mut opened = true;
+        let mut out = Vec::new();
         use horizon_platform::mod_package::{index::native::Bundle, manifest::Rules};
         match Bundle::read_with(&path, Rules::Built) {
             Ok(b) => {
@@ -331,7 +331,10 @@ fn read_enabled(home: &Path, list: &str) -> (Vec<(Mod, String)>, bool) {
                 }
             }
         }
-    }
+        (out, opened)
+    });
+    let opened = scanned.iter().all(|(_, ok)| *ok);
+    let out = scanned.into_iter().flat_map(|(rows, _)| rows).collect();
     (out, opened)
 }
 
@@ -628,7 +631,12 @@ pub fn untracked(home: &Path) -> Vec<Installed> {
 }
 
 /// Reports names as packages are read. Switches are settled after all ids are known.
-pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Installed> {
+pub fn untracked_reporting(home: &Path, found: impl FnMut(&str)) -> Vec<Installed> {
+    untracked_with_manifests(home, found, |_, _| {})
+}
+
+pub fn untracked_with_manifests(home: &Path, mut found: impl FnMut(&str),
+    mut manifest: impl FnMut(&str, horizon_platform::mod_package::manifest::Manifest)) -> Vec<Installed> {
     let tracked = match crate::browser::installed::Installed::load(home) {
         Ok(list) => list,
         Err(e) => {
@@ -649,9 +657,8 @@ pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Inst
         .iter()
         .map(|e| (e.file.as_str(), fs::canonicalize(home.join(&e.file)).ok()))
         .collect();
-    let mut rows: Vec<Installed> = native
-        .chain(wasm)
-        .filter_map(|(folder, path)| {
+    let paths: Vec<_> = native.chain(wasm).collect();
+    let mut rows: Vec<Installed> = scan_map(&paths, |&(folder, ref path)| {
             let file = format!("{folder}/{}", path.file_name()?.to_str()?);
             let canonical = fs::canonicalize(&path).ok();
             let is_tracked = tracked_paths
@@ -691,7 +698,8 @@ pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Inst
                 .as_ref()
                 .map(|p| declared_internals(&p.manifest))
                 .unwrap_or_default();
-            Some(Installed {
+            let metadata = package.as_ref().ok().map(|p| p.manifest.clone());
+            Some((Installed {
                 file,
                 id,
                 name,
@@ -703,9 +711,14 @@ pub fn untracked_reporting(home: &Path, mut found: impl FnMut(&str)) -> Vec<Inst
                 legacy: github && package.is_err() && legacy_format(&path),
                 inject: retired.is_some(),
                 icon: package.map(|p| p.icon.map(Arc::new)),
-            })
+            }, metadata))
         })
-        .inspect(|row| found(&row.id))
+        .into_iter().flatten()
+        .map(|(row, metadata)| {
+            if let Some(m) = metadata { manifest(&row.file, m); }
+            found(&row.id);
+            row
+        })
         .collect();
     let tracked_ids: Vec<&str> = tracked
         .entries
@@ -1053,3 +1066,46 @@ fn stem(path: &Path) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+// Read independent files on bounded workers. Keep sort order, UI callbacks and
+// decisions about enabled mods on the original thread. No validation is cached.
+pub fn scan_map<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let limit = std::env::var("HORIZON_SCAN_JOBS").ok().and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(4).clamp(1, 4);
+    let count = std::thread::available_parallelism().map_or(2, |n| n.get()).min(limit).min(items.len());
+    if count <= 1 { return items.iter().map(map).collect(); }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..count).map(|_| scope.spawn(|| {
+            let mut rows = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                rows.push((i, map(item)));
+            }
+            rows
+        })).collect();
+        let mut rows: Vec<_> = workers.into_iter().flat_map(|w| w.join().unwrap()).collect();
+        rows.sort_unstable_by_key(|r| r.0);
+        rows.into_iter().map(|(_, row)| row).collect()
+    })
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::scan_map;
+
+    #[test]
+    fn keeps_input_order_and_visits_each_entry_once() {
+        for size in [0usize, 1, 3, 37] {
+            let input: Vec<_> = (0..size).rev().collect();
+            let visits = std::sync::atomic::AtomicUsize::new(0);
+            let result = scan_map(&input, |&i| {
+                visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                i
+            });
+            assert_eq!(result, input);
+            assert_eq!(visits.load(std::sync::atomic::Ordering::Relaxed), size);
+        }
+    }
+}
