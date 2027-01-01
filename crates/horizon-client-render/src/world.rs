@@ -979,10 +979,15 @@ impl World {
         if chunk.section_index(y).is_none() {
             return;
         }
+        self.dirty_mesh_region((x >> 4, z >> 4));
+    }
+
+    /// Model data and connection groups are visible to pickers at every height.
+    pub(crate) fn dirty_mesh_region(&mut self, (x, z): (i32, i32)) {
         let record_immediate = self.player_edit_depth > 0;
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let (cx, cz) = ((x >> 4) + dx, (z >> 4) + dz);
+                let (cx, cz) = self.chunks.canonical((x + dx, z + dz));
                 let Some(chunk) = self.chunks.get_chunk(cx, cz) else {
                     continue;
                 };
@@ -1091,16 +1096,16 @@ impl World {
                 return Err("write outside world height");
             }
             let lit = chunk.lit;
-            let groups = chunk.connection_groups().map_or(0, |g| g.len());
+            let group = chunk.connection_group(x, y, z);
             let previous = Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
-            let cleared = groups != 0 && groups != chunk.connection_groups().map_or(0, |g| g.len());
-            Ok((min_y, sections, lit, previous, cleared))
+            let changed_group = group != chunk.connection_group(x, y, z);
+            Ok((min_y, sections, lit, previous, changed_group))
         }) else {
             return Err("write outside resident chunks".into());
         };
-        let (min_y, sections, lit, previous, cleared) = write?;
-        if cleared && self.block_log.is_some() {
-            self.connection_group_log.insert((x >> 4, z >> 4));
+        let (min_y, sections, lit, previous, changed_group) = write?;
+        if changed_group {
+            self.publish_connection_group([x, y, z]);
         }
         if previous != state.0 {
             // The composed walk type reads neighbours even for non-notifying writes.

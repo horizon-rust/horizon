@@ -4479,7 +4479,7 @@ fn connection_groups_follow_chunks_and_updates_only_for_negotiated_holders() {
                 C::CustomPayload(p) if p.channel == groups::CHANNEL => {
                     let (key, table) = groups::decode(&p.data).unwrap();
                     assert_eq!(key, (0, 0));
-                    Some(("groups", table.get(&((63 << 8) | 50)).copied()))
+                    Some(("groups", Some(table)))
                 }
                 C::LevelChunkWithLight(c) if c.x == 0 && c.z == 0 => Some(("chunk", None)),
                 C::BlockUpdate(b) if b.pos == pos => Some(("block", None)),
@@ -4488,28 +4488,30 @@ fn connection_groups_follow_chunks_and_updates_only_for_negotiated_holders() {
             .collect::<Vec<_>>()
     };
     send_chunks(&mut hub, &mut world);
-    let chunk = ("chunk", None);
-    let initial = ("groups", Some((1, 7)));
-    assert_eq!(read(&negotiated), [chunk, initial]);
-    assert_eq!(read(&legacy), [chunk]);
+    let chunk = || ("chunk", None);
+    let snapshot = |group| ("groups", Some([((63 << 8) | 50, (1, group))].into()));
+    assert_eq!(read(&negotiated), [chunk(), snapshot(7)]);
+    assert_eq!(read(&legacy), [chunk()]);
 
     for group in [8, 9] {
         assert!(world.store_connection_group(pos, Some(group)));
         world.publish_connection_group(pos);
     }
     hub.broadcast_block_changes(&mut world);
-    let changed = ("groups", Some((1, 9)));
-    assert_eq!(read(&negotiated), [changed]);
+    assert_eq!(read(&negotiated), [snapshot(9)]);
     assert!(read(&legacy).is_empty());
 
     world.bulk_log.insert((0, 0));
     hub.broadcast_block_changes(&mut world);
-    assert_eq!(read(&negotiated), [chunk, changed]);
-    assert_eq!(read(&legacy), [chunk]);
+    assert_eq!(read(&negotiated), [chunk(), snapshot(9)]);
+    assert_eq!(read(&legacy), [chunk()]);
 
     world.set(2, 63, 3, BlockStateId(0)).unwrap();
     hub.broadcast_block_changes(&mut world);
-    assert_eq!(read(&negotiated), [("block", None), ("groups", None)]);
+    assert_eq!(
+        read(&negotiated),
+        [("block", None), ("groups", Some(groups::Groups::new()))]
+    );
     assert_eq!(read(&legacy), [("block", None)]);
 }
 

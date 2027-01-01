@@ -797,8 +797,8 @@ impl Streaming {
             return self.insert_remote(world, chunk);
         }
         world.end_column_ghosts(key);
-        if let Some(groups) = old.connection_groups() {
-            world.dirty_group_neighbours(key, groups);
+        if old.groups.is_some() {
+            world.dirty_mesh_region(key);
         }
         self.light_backlog_first(world, [key]);
         take_resent_column(world, key, &old, chunk, self.relight_resent);
@@ -841,8 +841,7 @@ impl Streaming {
             if let Some(chunk) = world.chunks.get(key)
                 && chunk.groups.is_some()
             {
-                let chunk = Arc::clone(chunk);
-                world.dirty_group_neighbours(*key, chunk.connection_groups().unwrap());
+                world.dirty_mesh_region(*key);
             }
             chunks.extend(world.chunks.remove(key));
         }

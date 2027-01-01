@@ -113,23 +113,11 @@ impl World {
 
     /// Publish once the outermost transaction commits. The hub sends the final column
     /// snapshot after that tick's block packets, including an empty table for the last clear.
-    pub fn publish_connection_group(&mut self, [x, y, z]: [i32; 3]) {
+    pub fn publish_connection_group(&mut self, [x, _, z]: [i32; 3]) {
         let (x, z) = self.stored_column(x, z);
-        self.mark_drawn_dirty(x, y, z);
+        self.dirty_mesh_region((x >> 4, z >> 4));
         if self.block_log.is_some() {
             self.connection_group_log.insert((x >> 4, z >> 4));
-        }
-    }
-
-    /// A removed or replaced column can change adjacent meshes even when its blocks
-    /// are identical. Mark before removing it, while its section layout is still available.
-    pub(crate) fn dirty_group_neighbours(&mut self, key: (i32, i32), groups: &Groups) {
-        for &p in groups.keys() {
-            self.mark_drawn_dirty(
-                (key.0 << 4) | (p & 15),
-                p >> 8,
-                (key.1 << 4) | (p >> 4 & 15),
-            );
         }
     }
 
@@ -148,9 +136,8 @@ impl World {
         {
             return;
         }
-        if let Some(old) = &chunk.groups {
-            let old = Arc::clone(old);
-            self.dirty_group_neighbours(key, &old.data);
+        let replacing = chunk.groups.is_some();
+        if replacing {
             self.chunks
                 .mutate_chunk(key, |c| Arc::make_mut(c).groups = None);
         }
@@ -163,9 +150,12 @@ impl World {
                 })
                 .is_err()
         {
+            if replacing {
+                self.dirty_mesh_region(key);
+            }
             return;
         }
-        self.dirty_group_neighbours(key, &groups);
+        self.dirty_mesh_region(key);
         let charge = Charge {
             resident: Arc::clone(&budget.0),
             count,
@@ -214,7 +204,7 @@ mod tests {
         level.receive_connection_groups(&budget, &send(5));
         assert_eq!(level.connection_group(pos), Some(5));
         let sy = level.layout().section_index(-1).unwrap() as i32;
-        assert!(level.dirty_sections.contains(&(1, sy + 1, 0)));
+        assert!(level.dirty_sections.contains(&(1, sy + 3, 0)));
         let snapshot = Arc::clone(&level.chunks[&(0, 0)]);
         level.dirty_sections.clear();
         level.receive_connection_groups(&budget, &send(5));
@@ -236,7 +226,9 @@ mod tests {
             Some(8),
             "reuse the retired lease"
         );
+        level.dirty_sections.clear();
         level.set(15, -1, 5, BlockStateId(2)).unwrap();
+        assert!(level.dirty_sections.contains(&(1, sy + 3, 0)));
         assert_eq!(
             level.connection_group(pos),
             None,
@@ -244,7 +236,12 @@ mod tests {
         );
         level.set(15, -1, 5, BlockStateId(1)).unwrap();
         assert_eq!(level.connection_group(pos), Some(8), "prediction reverted");
-        level.chunks.remove(&(0, 0));
+        level.dirty_sections.clear();
+        crate::streaming::Streaming::take_remote_columns(
+            &mut level,
+            &[(0, 0)].into_iter().collect(),
+        );
+        assert!(level.dirty_sections.contains(&(1, sy + 3, 0)));
         assert_eq!(budget.0.load(Ordering::Relaxed), MAX_RESIDENT - 1);
     }
 

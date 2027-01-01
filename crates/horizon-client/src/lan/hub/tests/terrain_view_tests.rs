@@ -228,24 +228,28 @@ fn connection_groups_hide_even_the_positions_of_projected_blocks_until_revealed(
     assert!(world.store_connection_group(MACHINE, Some(11)));
     hub.broadcast_block_changes(&mut world);
     let groups = |packets: &[C]| {
-        packets.iter().find_map(|p| match p {
-            C::CustomPayload(p) if p.channel == CHANNEL => Some(decode(&p.data).unwrap().1),
-            _ => None,
-        })
+        packets
+            .iter()
+            .filter_map(|p| match p {
+                C::CustomPayload(p) if p.channel == CHANNEL => Some(decode(&p.data).unwrap()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
     };
     let packets = wait_for_chunks(&mut hub, &mut world, &rx.iter().collect::<Vec<_>>());
-    assert_eq!(groups(&packets[0]), None);
-    assert_eq!(groups(&packets[1]), None);
-    assert_eq!(groups(&packets[2]).unwrap().len(), 2);
+    let chest = ((64 << 8) | 31, (2, 10));
+    let machine = ((64 << 8) | 28, (3, 11));
+    assert!(groups(&packets[0]).is_empty());
+    assert!(groups(&packets[1]).is_empty());
+    assert_eq!(groups(&packets[2]), [((0, 0), [chest, machine].into())]);
 
     // Air across the chunk border exposes the chest, not the machine behind it.
     world.set(16, 64, 1, BlockStateId(0)).unwrap();
     hub.broadcast_block_changes(&mut world);
-    let chest = ((64 << 8) | 31, (2, 10));
-    assert_eq!(groups(&drain(&rx[0])), Some([chest].into()));
+    assert_eq!(groups(&drain(&rx[0])), [((0, 0), [chest].into())]);
     world.set(16, 64, 1, BlockStateId(1)).unwrap();
     hub.broadcast_block_changes(&mut world);
-    assert_eq!(groups(&drain(&rx[0])), Some(Default::default()));
+    assert_eq!(groups(&drain(&rx[0])), [((0, 0), Default::default())]);
 }
 
 #[test]
