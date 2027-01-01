@@ -1,6 +1,6 @@
 //! A vanilla dimension's terrain on a GPU, a tile of chunks at a time: density, aquifers, ore veins, carvers,
-//! biomes, surface rules, heightmaps and fluid updates, block for block what the CPU makes
-//! (docs/gpu-chunk-loading.md). The CPU still finds the structures before and decorates after, and makes
+//! biomes, surface rules, heightmaps and fluid updates, block for block what the CPU makes.
+//! The CPU still finds the structures before and decorates after, and makes
 //! every chunk the GPU can't: while the shaders are being compiled, where a tile left a chunk to it, after
 //! an error, and in any level whose terrain has something the shaders don't know.
 mod density;
@@ -441,7 +441,8 @@ impl GpuTerrain {
         lock(&self.tiles.jobs).retain(|_, job| job.tile.get().is_none());
     }
     /// Whether the chunk's tile is on its way: then `ready` is called when it is there, and
-    /// [`Self::proto`] has the chunk. Helps to find the tile's structures first.
+    /// [`Self::proto`] has the chunk. Helps to find the tile's structures first. Dropping this can drop a
+    /// `ready` that was not called yet: the level has closed, and its chunks with it.
     pub fn defer(
         &self,
         worker: &mut GeneratorWorker,
