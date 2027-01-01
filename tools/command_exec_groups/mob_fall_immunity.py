@@ -19,6 +19,6 @@ def cases(cmd, setup):
     for ticks in (24, 30):
         ops.append({'op': 'tick', 'n': ticks})
         ops += [cmd(f'/data get entity {uuid} Health') for uuid in uuids]
-    return ops + setup(*(f'/kill {uuid}' for uuid in uuids[:3]),
+    return ops + setup(f'/data merge entity {uuids[3]} {{Size:0}}', *(f'/kill {uuid}' for uuid in uuids),
                        f'/kill @e[type=item,x={x0},y={y0 - 8},z={z0},dx=16,dy=20,dz=16]',
                        f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} air', f'/forceload remove {x0} {z0}')
