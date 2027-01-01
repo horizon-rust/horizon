@@ -78,7 +78,7 @@ contract or a bundled provider. Ordinary code review, proof requirements and COD
 If a fix, parity change or optimization affects player-facing text, saves or packets, use its actual kind.
 For a refactor touching those areas, explain how the behavior stays the same. A reviewer should check
 the evidence before accepting that explanation. New settings, telemetry, systems and very large features
-need an explicit maintainer decision before implementation.
+that vanilla doesn't have need a [full design](#full-design) before implementation.
 
 ### Internal integration
 
