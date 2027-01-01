@@ -340,11 +340,13 @@ fn the_dragons_hits_meet_the_shield_and_knock_back() {
                     ready(g, ground, held, yaw);
                     head(g);
                     let first = left(g);
-                    // The neck's hit right after: refused in the cooldown, so it pushes nobody.
-                    if held.is_none() {
-                        head(g);
-                        assert_eq!(left(g), first, "{case}, refused, {who:?}");
-                    }
+                    // The neck's hit right after is refused in the cooldown: it wears the shield
+                    // again, but the player is sent no velocity, so it doesn't move them, not even
+                    // by the pull of an item that stops only half.
+                    g.player.as_mut().unwrap().health.sync_velocity = false;
+                    head(g);
+                    let refused = (first.0, first.1, false, 2 * first.3);
+                    assert_eq!(left(g), refused, "{case}, refused, {who:?}");
                     seen = Some(first);
                 });
                 assert_eq!(seen, Some(expected), "{case}, {who:?}");

@@ -1261,6 +1261,10 @@ impl Game<'_> {
             return;
         };
         let blocking = self.player_blocking(from, damage_type, false);
+        let before = self
+            .player
+            .as_mut()
+            .map(|p| (p.velocity, std::mem::take(&mut p.health.sync_velocity)));
         let events_before = self.player.as_ref().map_or(0, |p| p.events.len());
         let outcome = self
             .hurt_player_equipment(
@@ -1298,6 +1302,16 @@ impl Game<'_> {
                 p.health.indicate_damage(xd, zd, self.yaw);
             }
             self.knock_back_player(f64::from(0.4_f32), xd, zd, source, &attack, amount);
+        }
+        // `blockedByItem` pulls the player even when the cooldown then refuses the hit, but
+        // without `markHurt` their client, which moves them, is not told.
+        if let Some((velocity, marked)) = before
+            && let Some(p) = self.player.as_mut()
+        {
+            if !p.health.sync_velocity {
+                p.velocity = velocity;
+            }
+            p.health.sync_velocity |= marked;
         }
     }
     /// The causing entity of the dragon's next `damage_type` damage, for the
