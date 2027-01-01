@@ -10,9 +10,10 @@
 //! ENDS-WHEN: every kind ticks from the join-order walk.
 
 use super::{Game, Result};
+use horizon_client::collisions::EntityObstacle;
 use horizon_client::entities::ObstacleGrid;
 use horizon_client::join_seq::JoinSeq;
-use horizon_core::geometry::{Aabb, Vec3};
+use horizon_core::geometry::Vec3;
 use horizon_gameplay::ordered_tick::{self as gp, OrderedTickHost, Pending};
 
 pub(super) use horizon_gameplay::ordered_tick::{Batch, TickRestarts};
@@ -104,7 +105,7 @@ impl OrderedTickHost for Game<'_> {
         join: JoinSeq,
         mut round: Option<&mut Self::Round>,
         obstacles: &mut Option<ObstacleGrid>,
-        nearby: &mut Vec<Aabb>,
+        nearby: &mut Vec<EntityObstacle>,
     ) -> Result<()> {
         let Some(i) = self.tnts.locate(join) else {
             return Ok(());
@@ -161,7 +162,7 @@ impl OrderedTickHost for Game<'_> {
         next_falling: &mut usize,
         mut round: Option<&mut Self::Round>,
         obstacles: &mut Option<ObstacleGrid>,
-        nearby: &mut Vec<Aabb>,
+        nearby: &mut Vec<EntityObstacle>,
     ) -> (bool, Result<()>) {
         let Some(i) = self.falling.locate_hinted(join, *next_falling) else {
             return (false, Ok(()));
@@ -213,7 +214,7 @@ impl OrderedTickHost for Game<'_> {
         join: JoinSeq,
         followed: &mut Option<Self::Followed>,
         obstacles: &mut Option<ObstacleGrid>,
-        nearby: &mut Vec<Aabb>,
+        nearby: &mut Vec<EntityObstacle>,
     ) {
         let Some(i) = self.orbs.locate(join) else {
             return;

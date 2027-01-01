@@ -2,6 +2,7 @@
 //! blocks in the order they joined the level, between the other kinds' batches
 //! (`ServerLevel.tick` / `EntityTickList`).
 use horizon_client::{
+    collisions::EntityObstacle,
     entities::{ObstacleGrid, OrbMove},
     fast_hash::FxHashMap,
     join_seq::JoinSeq,
@@ -314,7 +315,7 @@ pub trait OrderedTickHost {
         join: JoinSeq,
         round: Option<&mut Self::Round>,
         obstacles: &mut Option<ObstacleGrid>,
-        nearby: &mut Vec<horizon_core::geometry::Aabb>,
+        nearby: &mut Vec<EntityObstacle>,
     ) -> Result<(), Self::Error>;
     fn tick_pending_falling(
         &mut self,
@@ -322,14 +323,14 @@ pub trait OrderedTickHost {
         next_falling: &mut usize,
         round: Option<&mut Self::Round>,
         obstacles: &mut Option<ObstacleGrid>,
-        nearby: &mut Vec<horizon_core::geometry::Aabb>,
+        nearby: &mut Vec<EntityObstacle>,
     ) -> (bool, Result<(), Self::Error>);
     fn tick_pending_orb(
         &mut self,
         join: JoinSeq,
         followed: &mut Option<Self::Followed>,
         obstacles: &mut Option<ObstacleGrid>,
-        nearby: &mut Vec<horizon_core::geometry::Aabb>,
+        nearby: &mut Vec<EntityObstacle>,
     );
     fn tick_pending_unsimulated(
         &mut self,
