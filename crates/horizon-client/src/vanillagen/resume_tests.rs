@@ -98,6 +98,7 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
             (40, 7),
         ),
         ("minecraft:the_end", crate::chunk::LevelShape::END, (70, -2)),
+        ("minecraft:the_end", crate::chunk::LevelShape::END, (-2, 0)),
     ] {
         // Placing a structure piece changes it (a mineshaft corridor places its spawner once), and
         // a generator keeps its pieces: each way of loading gets its own, as after a restart.
@@ -184,15 +185,12 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
             let got = record(&new, &resumed[i]);
             assert_eq!(got, expected, "{dimension} {x} {z}");
             collect_strings(&got.tag, &mut seen);
-            // Outside the Overworld a loaded record's noise biomes come back shifted by the level's
-            // offset on either path, so only the Overworld's is the stored one again.
-            if dimension == "minecraft:overworld" {
-                let stored = save.read_record("region", x, z).expect("record");
-                changed_on_disk += usize::from(got != stored);
-            }
+            let stored = save.read_record("region", x, z).expect("record");
+            changed_on_disk += usize::from(got != stored);
         }
         for z in 1..side - 1 {
             for x in side / 2..side - 1 {
+                decorate(&terrain, &mut terrain.worker(), &mut grid, side, (x, z));
                 decorate(&old, &mut worker, &mut regenerated, side, (x, z));
                 decorate(&new, &mut new_worker, &mut resumed, side, (x, z));
             }
@@ -203,9 +201,29 @@ fn a_resumed_proto_chunk_is_the_regenerated_one() {
             let full = |c: &Chunk| encode_with(c, &assets.registry, &biomes, Some(&tables), shape);
             assert_eq!(full(&b), full(&a), "{dimension} {:?}", at[i]);
             assert_eq!(format!("{:?}", b.entities), format!("{:?}", a.entities));
+            // Both restored paths use the same decoder. Check the original grid as well.
+            let fresh = terrain.finish(grid[i].take().unwrap());
+            for y in shape.min_y..shape.min_y + shape.height {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        assert_eq!(
+                            b.biome(x, y, z),
+                            fresh.biome(x, y, z),
+                            "{dimension} {:?} at {x} {y} {z}",
+                            at[i]
+                        );
+                        assert_eq!(
+                            b.block(x, y, z),
+                            fresh.block(x, y, z),
+                            "{dimension} {:?} at {x} {y} {z}",
+                            at[i]
+                        );
+                    }
+                }
+            }
         }
     }
-    eprintln!("{changed_on_disk} Overworld records differ from the stored ones; saw {seen:?}");
+    eprintln!("{changed_on_disk} records differ from the stored ones; saw {seen:?}");
     assert_eq!(changed_on_disk, 0, "saved again");
     // What the comparison is worth: these have to be among the chunks.
     for name in [
