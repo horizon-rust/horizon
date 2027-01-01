@@ -30,7 +30,7 @@ pub(super) struct PlayingSong {
 /// item's default one: `None` when it has none (a removed component,
 /// `!minecraft:jukebox_playable`, included), `Some(None)` for an inline song
 /// definition, which has no id in the song registry.
-fn jukebox_playable(
+pub(in crate::game) fn jukebox_playable(
     record: &ItemStack,
     items: &horizon_client::items::Items,
 ) -> Option<Option<String>> {
@@ -239,18 +239,20 @@ impl Game<'_> {
     /// `JukeboxBlockEntity.setTheItem` from a container (a hopper or a dropper
     /// feeding the slot): a disc that lands in a jukebox that is not playing
     /// starts its song, as the player's own use does, with the block state,
-    /// the song's level event and the neighbour and comparator updates.
+    /// the song's level event and the neighbour and comparator updates. Any
+    /// item turns `has_record` on, whether it names a song or not.
     pub(super) fn jukebox_inserted(&mut self, pos: [i32; 3]) {
-        let Some(song) = self
+        let Some(record) = self
             .jukebox(pos)
             .filter(|j| !j.playing)
             .and_then(|j| j.record())
-            .and_then(|record| song_of_record(record, self.items()))
         else {
             return;
         };
-        if let Some(BlockEntity::Jukebox(j)) =
-            self.world.block_entities.get_mut(&(pos[0], pos[1], pos[2]))
+        let song = song_of_record(record, self.items());
+        if song.is_some()
+            && let Some(BlockEntity::Jukebox(j)) =
+                self.world.block_entities.get_mut(&(pos[0], pos[1], pos[2]))
         {
             j.playing = true;
             j.song_clock_present = true;
@@ -258,7 +260,9 @@ impl Game<'_> {
             j.ticks = 0;
         }
         self.jukebox_record_changed(pos, true);
-        self.start_song(pos, &song);
+        if let Some(song) = song {
+            self.start_song(pos, &song);
+        }
         self.jukebox_changed(pos);
     }
     /// `JukeboxBlockEntity.setTheItem(EMPTY)` from a container (a hopper
