@@ -184,9 +184,8 @@ pub(super) fn build(
         let rlib = out.join(format!("lib{name}.rlib"));
         let source = prepared.dir.join(name).join("src/lib.rs");
         let text = fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
-        // Only the mods this crate can refer to are its inputs, and only they are linked to it: a
-        // change in another mod leaves the compiled crate as it is. When it can embed a file, every
-        // mod is an input, with or without rows, as any mod's folder can hold the file.
+        // Link only the crates this patch can name. An embed can read any staged mod's files,
+        // including those of a mod with no patch rows, so those count as inputs too.
         let (named, embeds) = named_mods(&text, &sources);
         let ids: Vec<&str> = prepared
             .bundles
@@ -399,7 +398,7 @@ fn named_mods<'a>(source: &str, mods: &[(&'a str, Vec<Names>)]) -> (HashSet<&'a 
 }
 
 /// What a compiled patch crate is made from: the game build and its features, the patched source
-/// (every mod's rows are applied in it), and the mod libraries linked to it. The toolchain and the
+/// (every mod's rows are applied in it), and the mods it links or embeds files from. The toolchain and the
 /// compiler settings are in the output folder's own key (`prebuilt::kept_build`).
 fn fingerprint<'a>(
     commit: &str,
