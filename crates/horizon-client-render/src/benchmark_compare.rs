@@ -221,7 +221,7 @@ impl Compare {
         self.zoom = zoom;
     }
 
-    pub(crate) fn draw(&self, batch: &mut HudBatch, atlas: &HudAtlas, cursor: (f32, f32)) {
+    pub fn draw(&self, batch: &mut HudBatch, atlas: &HudAtlas, cursor: (f32, f32)) {
         let (w, h) = (batch.width, batch.height);
         let l = self.layout((w, h));
         batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 255));
@@ -329,13 +329,13 @@ impl Compare {
     }
 
     /// Lets go of the sliders. True: the setting's was held, so its value is picked.
-    pub(crate) fn release(&mut self) -> bool {
+    pub fn release(&mut self) -> bool {
         self.dragging = false;
         std::mem::take(&mut self.sliding)
     }
 
     /// A press, or a drag with `drag`, at `cursor`.
-    pub(crate) fn click(&mut self, cursor: (f32, f32), size: (f32, f32), drag: bool) -> Click {
+    pub fn click(&mut self, cursor: (f32, f32), size: (f32, f32), drag: bool) -> Click {
         let l = self.layout(size);
         let (x, _, sw) = l.slider;
         if !drag {
@@ -369,7 +369,7 @@ impl Compare {
     }
 
     /// True: the key closes the comparison.
-    pub(crate) fn key(&mut self, key: KeyCode) -> bool {
+    pub fn key(&mut self, key: KeyCode) -> bool {
         match key {
             KeyCode::ArrowLeft => self.split = (self.split - STEP).max(0.0),
             KeyCode::ArrowRight => self.split = (self.split + STEP).min(1.0),

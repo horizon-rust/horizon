@@ -11,7 +11,6 @@ mod game_mode;
 mod game_rule_sync_tests;
 #[cfg(test)]
 mod level_event_targets;
-mod mob_metadata;
 mod mob_states;
 pub(super) mod publish_message;
 mod raw_inbox;
@@ -40,15 +39,15 @@ use horizon_client::{
         chunks::ChunkEncoder,
         data::{BIOME_REGISTRY, SyncData},
         entity::{EntityState, States},
-        hub::{HostEvent, Hub, HubConfig, TickCtx, stuck_meta},
+        hub::{HostEvent, Hub, HubConfig, TickCtx},
         playerdata,
     },
-    mobs::{Mob, Species, Who, leash::Holder},
+    mobs::{Mob, Who, leash::Holder},
     text::Text,
     world::World,
 };
 use horizon_protocol::{
-    entity_data::{Value, encode_optional_unsigned_int, serializer},
+    entity_data::{Value, serializer},
     packets::play::{self, Clientbound as C},
 };
 use horizon_world::block_collision::BlockCollisionRegistry;
@@ -87,8 +86,8 @@ pub(super) struct LanHost {
     pub play: horizon_client::fast_hash::FxHashMap<u32, super::lan_actions::GuestPlay>,
     /// Each guest's menu owners, outside `play` (`as_guest` lifts that).
     pub menus: horizon_client::fast_hash::FxHashMap<u32, super::lan_menus::GuestMenus>,
-    /// Blocks broken this tick (their sound is a level event for the guests).
-    pub broken: Vec<[f64; 3]>,
+    /// Blocks broken this tick and their break sounds (a level event for the guests).
+    pub broken: Vec<([f64; 3], std::sync::Arc<str>)>,
     /// Hurt time, death and swing time (while swinging) of the mobs guests
     /// see; the players' hurt time by entity id.
     pub(in crate::game) mob_state: HashMap<super::Dim, HashMap<u32, (i32, bool, Option<i32>)>>,
@@ -216,6 +215,7 @@ impl LanHost {
             guest.trace_handoff("split");
         }
         r.hub.guests.extend(guests);
+        r.hub.hold_guests();
         for conn in conns {
             if let Some(p) = self.play.remove(conn) {
                 r.play.insert(*conn, p);
@@ -254,6 +254,7 @@ impl LanHost {
         }
         let mut guest = self.hub.hand_guests(&[conn]).pop()?;
         self.hub.keep_scoreboard_away(&guest);
+        self.hub.hold_on_the_way(conn);
         let (theirs, others) = std::mem::take(&mut self.events)
             .into_iter()
             .partition(|event| event.follows(&guest));
@@ -295,6 +296,7 @@ impl LanHost {
         }
         kit.guest.trace_handoff("transfer");
         self.hub.guests.push(kit.guest);
+        self.hub.hold_guests();
         self.hub.restore_guest_order();
     }
 
@@ -539,7 +541,7 @@ impl Game<'_> {
             }
         }
         if let Some(host) = self.lan.as_ref() {
-            self.save_guest_records(host, guest);
+            self.save_guest_records(host, guest, true);
         }
     }
 
@@ -554,6 +556,7 @@ impl Game<'_> {
         if !guest.placed {
             return;
         }
+        self.finish_vehicle_trip(guest, vehicle);
         let Some(host) = self.lan.as_ref() else {
             return;
         };
@@ -601,6 +604,7 @@ impl Game<'_> {
             let _ = host.hub.update_guest(conn, |g| {
                 let mut progress = horizon_client::advancements::Progress::from_json(&json);
                 // PlayerAdvancements.applyFrom: advancements this server lacks are dropped.
+                progress.warn_unknown(&tree, &path);
                 progress
                     .criteria
                     .retain(|id, _| tree.by_id.contains_key(id));
@@ -1570,6 +1574,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
+        host.hub.hold_login(conn);
         let default_mode = host.hub.config.default_game_mode;
         // `ServerPlayer.calculateGameModeForNewPlayer`: a player new to the
         // world takes the default mode; a known one keeps its own unless the
@@ -1659,28 +1664,32 @@ impl Game<'_> {
         {
             return;
         }
-        if self.dim == super::Dim::Overworld {
-            // ServerPlayer.adjustSpawnLocation searches only for new players.
-            // A returning player waits around their saved Overworld position.
-            let placement = if known {
-                host.hub
-                    .guest(conn)
-                    .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
-                    .map(|g| super::initial_spawn::JoinSpawn::Returning(g.position))
-            } else {
-                Some(super::initial_spawn::JoinSpawn::Searching(None))
-            };
-            if let Some(mut placement) = placement {
-                let Some(feet) = placement.ready(self, spawn) else {
+        // ServerPlayer.adjustSpawnLocation searches only for new players.
+        // A returning player waits around their saved Overworld position. Read while another
+        // level is in place, a join goes on in the Overworld's next turn.
+        let placement = if known {
+            host.hub
+                .guest(conn)
+                .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
+                .map(|g| super::initial_spawn::JoinSpawn::Returning(g.position))
+        } else {
+            Some(super::initial_spawn::JoinSpawn::Searching(None))
+        };
+        if let Some(mut placement) = placement {
+            let feet = match placement.ready(self, spawn) {
+                Ok(Some(feet)) => feet,
+                Ok(None) => {
                     placement.defer(self, conn, entities.to_vec(), spawn, None);
                     return;
-                };
-                if !known && !self.place_new_guest_at(conn, feet) {
+                }
+                Err(chunk) => {
+                    self.refuse_without_ground(conn, chunk);
                     return;
                 }
+            };
+            if !known && !self.place_new_guest_at(conn, feet) {
+                return;
             }
-        } else if !known && !self.place_new_guest_at(conn, spawn) {
-            return;
         }
         self.finish_guest_joined(conn, entities);
     }

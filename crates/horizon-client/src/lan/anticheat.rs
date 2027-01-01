@@ -655,6 +655,9 @@ impl Hub {
                 ac.test_now_ms,
             )
         });
+        if self.anticheat.is_some() && !config.runs(Check::Ground) {
+            self.clear_lifts();
+        }
         self.anticheat = config.enabled.then(|| Box::new(Anticheat::new(config)));
         if let (Some(ac), Some(clock)) = (self.anticheat.as_mut(), clock) {
             ac.clock_ms = clock.0;
@@ -697,8 +700,14 @@ impl Hub {
         if runs_timer {
             ac.tick_rate = tick_rate;
         }
+        let ground = ac.config.runs(Check::Ground);
         let timer_cfg = &ac.config.timer;
         self.guests.update_all(|g| {
+            if let Some(lift) = &mut g.lift
+                && (!ground || !lift.advance())
+            {
+                g.lift = None;
+            }
             let lat = g.latency.load(Ordering::Relaxed).max(0);
             let diff = (lat - g.last_latency_ms).unsigned_abs();
             g.last_latency_ms = lat;
@@ -1714,6 +1723,10 @@ impl Hub {
         {
             return None;
         }
+        // The lift supports only this landing. Don't save it as stationary ground.
+        if self.on_lift(i, to, ctx) {
+            return None;
+        }
         if self.ghost_grace(i, to) {
             if allows_restrict
                 && self.guests[i]
@@ -1903,6 +1916,8 @@ impl Hub {
         let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
             return events;
         };
+        // With the client's own word on it: a use it never let go of may be one it lost.
+        let using = &format!("{using}{}", self.guests[i].use_heard_text(self.ticks));
         if over.gross > 0 && runs_blatant {
             let gdetail = blatant_detail(over, dimension, using);
             let exp_speed = if eff_blatant_speed.is_finite() {

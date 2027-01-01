@@ -84,6 +84,8 @@ pub(crate) use prebuilt::RULES;
 pub use prebuilt::{compiling as compiling_mod, Refusal};
 pub use registry_inventory::Inventory as RegistryInventory;
 pub(crate) use runner::check_cancelled;
+#[cfg(all(test, unix))]
+use runner::run_checked_inner;
 pub use runner::{
     append_log, arm_cancel, begin_log, cache_error, cancel, clear_log, compile_failed_mod,
     deliver_once, failure, log_path, refused_mod, CANCELLED,
@@ -93,7 +95,7 @@ use runner::{
     run_checked_streaming, run_verbose, timed, write_verbose_block, Ran, CANCEL,
 };
 #[cfg(test)]
-use runner::{diagnostic, holding_cargo_home, run_checked_inner};
+use runner::{diagnostic, holding_cargo_home};
 pub(crate) use source_fetch::unpack_archive;
 pub use source_fetch::Operation;
 use source_fetch::{
@@ -114,10 +116,11 @@ pub use types::{
     Progress, ServerExport, Stage, Step, Target,
 };
 use world_guard::{
-    check_mod_consents, guard_reused, guard_worlds, judge_all, live_content, refused,
-    refused_unless_stopped, trial_key,
+    check_mod_consents, guard_reused, guard_worlds, judge_all, live_content, sdk_failed, trial_key,
 };
 pub use world_guard::{installed_build_grant, require_consent, trust_native_code};
+#[cfg(test)]
+use world_guard::{refused, refused_unless_stopped};
 
 // Settings and logs are shared by native-build and diagnostics tests.
 #[cfg(test)]

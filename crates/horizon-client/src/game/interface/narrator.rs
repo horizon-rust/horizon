@@ -158,6 +158,20 @@ pub(super) fn narrate_key(narration: &mut ScreenNarrator, key: KeyCode, pressed:
     }
 }
 
+/// The onboarding screen's Narrator button (`CycleButton.onPress`): the next
+/// status, or with Shift the one before.
+pub(super) fn step_status(settings: &mut Settings, back: bool) {
+    let step = if back { -1 } else { 1 };
+    settings.set_narrator(Status::by_id(settings.narrator().id() + step));
+}
+
+/// `AccessibilityOnboardingScreen.handleInitialNarrationDelay`'s prompt.
+pub(super) fn say_onboarding_prompt() {
+    horizon_narrator::say_always(&horizon_client::lang::get(
+        "accessibility.onboarding.screen.narrator",
+    ));
+}
+
 /// The hotkey's step: `options.narrator().set(byId(getId() + 1))`. Whether
 /// the narrator was off before (`wasDisabled`).
 pub(super) fn cycle_status(settings: &mut Settings) -> bool {
@@ -204,6 +218,10 @@ impl Game<'_> {
     }
     /// The narrator option changed, on the options screen or by its hotkey.
     pub(super) fn narrator_status_changed(&mut self) {
+        // Splitscreen: the narrator is P1's (`apply_settings`).
+        if self.options.split_guest {
+            return;
+        }
         let mut toast = self.narrator_toast.take();
         update_status(self.settings.narrator(), &mut toast, |toast| {
             self.add_system_toast(toast)
