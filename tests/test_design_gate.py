@@ -531,6 +531,26 @@ class ApprovedOnce(unittest.TestCase):
         self.assertIn("identifier", named)
         self.assertLessEqual(named, gate.CORE_MODULES)
 
+    def test_the_old_word_spec_works_like_design(self):
+        for body, blocked in [("Spec: #17", False), ("Design: #17\nSpec: #17", False), ("Design: #17\nSpec: #18", True)]:
+            with self.subTest(body=body):
+                self.pr = dict(self.pr, body=body)
+                self.assertEqual(self.decide().blocked, blocked)
+        self.pr, self.discussion = dict(self.pr, body="Spec: #17"), []
+        self.assertIn("Resolve the design on #17", self.decide().message)
+        self.assertTrue(gate.proposal({"title": "Spec: sample terrain"}))
+
+    def test_the_old_word_alone_does_not_ask_for_a_design(self):
+        self.discussion, refactor = [], dict(PR, title="refactor: split the world", labels=[])
+        self.pr = dict(refactor, body="Spec: #17")
+        self.assertFalse(self.decide().label)
+        self.files = [InternalReviewTests.hook]
+        for body in ("Spec: #17", "Architecture: #17\nSpec: #18"):
+            self.pr = dict(refactor, body=body)
+            self.assertEqual(self.decide().label, "needs-architecture")
+        self.pr, self.files, self.comments = dict(refactor, body="Spec: #17"), [self.game], [comment("/design hold")]
+        self.assertIn("Resolve the design on #17", self.decide().message)
+
     def test_growth_found_by_the_sdk_comparison_needs_the_pr_approval(self):
         self.assertFalse(self.decide().blocked)
         self.assertTrue(self.decide(growth=True).blocked)
