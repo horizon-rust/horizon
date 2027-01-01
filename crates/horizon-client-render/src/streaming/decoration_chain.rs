@@ -12,6 +12,8 @@ struct Centre {
     priority: i64,
     /// How many earlier decorations share a proto chunk with this one and haven't ended.
     waits: usize,
+    /// Whether a worker has its proto chunks, or has had them.
+    started: bool,
     /// The later ones that wait for this one.
     next: Vec<Key>,
 }
@@ -69,6 +71,7 @@ impl Chain {
             region,
             priority,
             waits: before.len(),
+            started: false,
             next: Vec::new(),
         };
         centres.insert(at, centre);
@@ -77,7 +80,9 @@ impl Chain {
     /// The proto chunks of a decoration whose turn it is, or None after [`Self::clear`].
     pub(super) fn start(&self, at: Key) -> Option<([Key; 9], Box<[Proto; 9]>)> {
         let State { centres, protos } = &mut *self.state();
-        let region = centres.get(&at)?.region;
+        let centre = centres.get_mut(&at)?;
+        centre.started = true;
+        let region = centre.region;
         let taken = region.map(|key| {
             let held = protos.get_mut(&key).expect("held for its users");
             held.proto.take().expect("one decoration at a time")
@@ -116,12 +121,17 @@ impl Chain {
         }
         (free, ready)
     }
-    /// Gives up what hasn't started: its proto chunks as they are now. Those a worker has come with its result.
-    pub(super) fn clear(&self) -> Vec<(Key, Proto)> {
+    /// Gives up what hasn't started: those decorations, and the proto chunks no worker has as they are now.
+    /// Those a worker has come with its result.
+    pub(super) fn clear(&self) -> (Vec<(Key, Proto)>, Vec<Key>) {
         let state = std::mem::take(&mut *self.state());
-        (state.protos.into_iter())
+        let protos = (state.protos.into_iter())
             .filter_map(|(key, held)| Some((key, held.proto?)))
-            .collect()
+            .collect();
+        let dropped = (state.centres.into_iter())
+            .filter_map(|(at, centre)| (!centre.started).then_some(at))
+            .collect();
+        (protos, dropped)
     }
 }
 

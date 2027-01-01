@@ -197,7 +197,8 @@ pub struct Streaming {
     /// reaches them waits, as vanilla's features run one after the other and
     /// each sees what the one before placed.
     decorating_finals: HashSet<(i32, i32)>,
-    /// The chunks whose decorations are in `Shared::chain`, counted in `decorating`.
+    /// The chunks whose decorations are in `Shared::chain`, counted in `decorating`. After
+    /// `abort_generation`, those whose results are still to come.
     chained: FxHashSet<(i32, i32)>,
     /// Save jobs in flight.
     saving: usize,
@@ -1069,9 +1070,9 @@ impl Streaming {
         world: &World,
     ) {
         self.result_arrived();
-        // Not there after `abort_generation`.
+        // `abort_generation` has cleared the counter.
         if self.chained.remove(&(x, z)) {
-            self.decorating -= 1;
+            self.decorating = self.decorating.saturating_sub(1);
         }
         self.keep_chained((protos.into_iter()).filter(|(key, _)| !world.chunks.contains_key(key)));
         self.decorated.insert((x, z));

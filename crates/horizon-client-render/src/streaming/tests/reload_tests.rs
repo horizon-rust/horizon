@@ -964,3 +964,108 @@ fn decorated_mark_of_a_column_that_left_the_world_is_dropped_on_the_next_update(
     let _ = streaming.update(&mut world);
     assert!(!streaming.decorated.contains(&(40, 40)));
 }
+
+/// A world can close while one decoration's result waits to be taken and the next one has the proto chunks it
+/// wrote into. The save must take both, and what never started as it is. After a crash it does not wait.
+#[test]
+fn a_save_after_abort_has_the_decorations_that_had_started() {
+    type Decorations = ((i32, i32), Vec<(i32, i32)>);
+    struct Decorating {
+        entered: Arc<(Mutex<bool>, Condvar)>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+    impl ChunkGenerator for Decorating {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+            Box::new(((x, z), Vec::<(i32, i32)>::new()))
+        }
+        fn decorate(&self, _: &mut (), region: &mut [Proto; 9]) {
+            let at = region[4].downcast_ref::<Decorations>().unwrap().0;
+            if at == (2, 0) {
+                block_column_job(&self.entered, &self.release);
+            }
+            for proto in region {
+                proto.downcast_mut::<Decorations>().unwrap().1.push(at);
+            }
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            unreachable!()
+        }
+    }
+    horizon_threads::jobs::configure(3);
+    let (_scratch, context) = worker_fixture();
+    for crash in [false, true] {
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let generator = Arc::new(Decorating {
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+        let mut streaming = Streaming::new(generator, context.clone(), 2);
+        let release_guard = ReleaseGuard {
+            release: release.clone(),
+        };
+        let mut world = World::new(BlockStateId(0), 0);
+
+        // Each shares a column of proto chunks with the one before.
+        for x in [0, 2, 4] {
+            let region = std::array::from_fn(|i| (x + i as i32 % 3 - 1, i as i32 / 3 - 1));
+            let take = |key| Box::new((key, Vec::<(i32, i32)>::new())) as Proto;
+            let chain = &streaming.shared.chain;
+            chain.add((x, 0), region, 0, |_| true, take).unwrap();
+            streaming
+                .protos
+                .extend(region.into_iter().map(|key| (key, None)));
+            streaming.chained.insert((x, 0));
+            streaming.decorating += 1;
+        }
+        streaming.submit(Some((0, 0)), 1, Job::DecorateNext(0, 0));
+        let (lock, cvar) = &*entered;
+        let waited = cvar
+            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |on| !*on)
+            .unwrap();
+        assert!(*waited.0, "the second decoration did not start");
+        drop(waited);
+
+        if crash {
+            streaming.abort_generation_for_a_crash();
+        } else {
+            streaming.abort_generation();
+        }
+        // After a crash nothing releases the second: the save must not wait for it.
+        let releasing = (!crash).then(|| {
+            let release = release.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                ReleaseGuard { release }.release();
+            })
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let SaveStep::Protos(saved) = streaming.prepare_save(&mut world, true, deadline) else {
+            panic!("no proto chunks to save")
+        };
+        assert!(std::time::Instant::now() < deadline);
+        if let Some(releasing) = releasing {
+            releasing.join().unwrap();
+        }
+
+        let saved: FxHashMap<_, _> = saved
+            .into_iter()
+            .map(|save| (save.pos, save.proto.downcast::<Decorations>().unwrap().1))
+            .collect();
+        if crash {
+            // Only what the chain itself still had, beyond the second's.
+            assert_eq!(saved.len(), 6);
+            release_guard.release();
+            continue;
+        }
+        // The third never ran: its own column comes back as it was.
+        assert_eq!(saved.len(), 21);
+        assert_eq!(saved[&(-1, 0)], [(0, 0)]);
+        assert_eq!(saved[&(1, 0)], [(0, 0), (2, 0)]);
+        assert_eq!(saved[&(3, 0)], [(2, 0)]);
+        assert!(saved[&(5, 0)].is_empty());
+        assert!(streaming.chained.is_empty());
+    }
+}
