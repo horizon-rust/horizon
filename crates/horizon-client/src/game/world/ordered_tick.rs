@@ -591,55 +591,95 @@ mod tests {
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
 
+    enum Earlier {
+        None,
+        Pig,
+        Arrow,
+        Snowball,
+        General,
+        Trident,
+    }
+
     /// In vanilla the first item reaches age 6000 and is discarded, the
     /// hopper minecart runs, then the second item would reach age 6000.
     /// The cart has already taken it by then.
     #[test]
     #[ignore = "daily"]
     fn a_hopper_cart_gets_only_the_expiring_item_that_joined_after_it() {
-        check_hopper_order(false, false, false, false, false);
+        check_hopper_order(false, false, Earlier::None, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_hopper_waits_for_an_item_that_joined_between_carts() {
-        check_hopper_order(false, true, false, false, false);
+        check_hopper_order(false, true, Earlier::None, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_hopper_cart_can_take_an_item_before_its_gateway_turn() {
-        check_hopper_order(true, false, false, false, false);
+        check_hopper_order(true, false, Earlier::None, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_earlier_mob_does_not_hold_an_expiring_item_behind_a_hopper() {
-        check_hopper_order(false, false, true, false, false);
+        check_hopper_order(false, false, Earlier::Pig, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_earlier_mob_and_cart_keep_hopper_item_order() {
-        check_hopper_order(false, true, true, false, false);
+        check_hopper_order(false, true, Earlier::Pig, false, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_earlier_mob_does_not_hold_the_later_expiring_item_behind_a_hopper() {
-        check_hopper_order(false, false, true, true, false);
+        check_hopper_order(false, false, Earlier::Pig, true, false);
     }
 
     #[test]
     #[ignore = "daily"]
     fn an_earlier_mob_leaves_a_later_item_for_its_hopper_before_a_projectile() {
-        check_hopper_order(false, false, true, false, true);
+        check_hopper_order(false, false, Earlier::Pig, false, true);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_earlier_arrow_preserves_hopper_item_order() {
+        check_hopper_order(false, false, Earlier::Arrow, false, false);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_earlier_snowball_preserves_hopper_item_order() {
+        check_hopper_order(false, false, Earlier::Snowball, false, false);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_earlier_general_entity_preserves_hopper_item_order() {
+        let drone = mod_api::__private::GeneralEntityTypeDeclaration {
+            mod_id: "test".into(),
+            id: "test:drone".into(),
+            ..Default::default()
+        };
+        super::super::general::with_test_general_catalog(&[drone], || {
+            check_hopper_order(false, false, Earlier::General, false, false);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_earlier_trident_preserves_hopper_item_order() {
+        check_hopper_order(false, false, Earlier::Trident, false, false);
     }
 
     fn check_hopper_order(
         gateway: bool,
         earlier_cart: bool,
-        earlier_mob: bool,
+        earlier: Earlier,
         reverse_items: bool,
         later_projectile: bool,
     ) {
@@ -685,14 +725,49 @@ mod tests {
                 item
             };
             let mut pig_id = None;
-            if earlier_mob {
-                game.next_entity += 1;
-                let kind = game.res.mob_types()["minecraft:pig"].clone();
-                let mut pig = Mob::new(game.next_entity, kind, Vec3::new(12.5, 64.0, 8.5), 0.0);
-                pig.no_gravity = true;
-                pig.no_ai = true;
-                pig_id = Some(pig.id);
-                game.mobs.push(pig);
+            let shot_at = Vec3::new(4.0, 70.0, 4.0);
+            let arrow = || horizon_client::projectiles::ProjectileKind::Arrow {
+                base_damage: 2.0,
+                critical: false,
+                effect: None,
+            };
+            match earlier {
+                Earlier::None => {}
+                Earlier::Arrow | Earlier::Snowball => {
+                    use horizon_client::projectiles::{Projectile, ProjectileKind};
+                    let kind = if matches!(earlier, Earlier::Arrow) {
+                        arrow()
+                    } else {
+                        ProjectileKind::Snowball
+                    };
+                    game.next_entity += 1;
+                    let mut shot = Projectile::new(kind, shot_at, None);
+                    shot.id = game.next_entity;
+                    game.creatures.projectiles.push(shot);
+                }
+                Earlier::Trident => {
+                    use super::super::trident::ThrownTrident;
+                    game.next_entity += 1;
+                    game.tridents.push(ThrownTrident::remote(
+                        game.next_entity,
+                        shot_at,
+                        0.0,
+                        0.0,
+                    ));
+                }
+                Earlier::General => {
+                    game.spawn_fresh_general_row(0, [4.0, 70.0, 4.0], [0.0; 3], [0.0; 2])
+                        .unwrap();
+                }
+                Earlier::Pig => {
+                    game.next_entity += 1;
+                    let kind = game.res.mob_types()["minecraft:pig"].clone();
+                    let mut pig = Mob::new(game.next_entity, kind, Vec3::new(12.5, 64.0, 8.5), 0.0);
+                    pig.no_gravity = true;
+                    pig.no_ai = true;
+                    pig_id = Some(pig.id);
+                    game.mobs.push(pig);
+                }
             }
             if earlier_cart {
                 // A cart elsewhere in this chunk ticks before the apple, but
@@ -722,17 +797,8 @@ mod tests {
             game.dropped
                 .push(item_at_cart(game.next_entity, second_item));
             if later_projectile {
-                use horizon_client::projectiles::{Projectile, ProjectileKind};
                 game.next_entity += 1;
-                let mut arrow = Projectile::new(
-                    ProjectileKind::Arrow {
-                        base_damage: 2.0,
-                        critical: false,
-                        effect: None,
-                    },
-                    Vec3::new(4.0, 70.0, 4.0),
-                    None,
-                );
+                let mut arrow = horizon_client::projectiles::Projectile::new(arrow(), shot_at, None);
                 arrow.id = game.next_entity;
                 game.creatures.projectiles.push(arrow);
             }
