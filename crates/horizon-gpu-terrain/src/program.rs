@@ -228,11 +228,6 @@ pub fn terrain(parts: &Parts<'_>) -> Result<Terrain, Error> {
         SamplerShape::Constant(0.0) => (None, router(RouterField::Depth)),
         _ => return Err("the biomes' depth is not a gradient and an offset".into()),
     };
-    if matches!(parts.biomes, Biomes::End(_))
-        && !graph.independent_of_y(router(RouterField::Erosion))?
-    {
-        return Err("the End biome source needs erosion at each height".into());
-    }
     let climate = [
         offset,
         router(RouterField::Temperature),
@@ -241,6 +236,17 @@ pub fn terrain(parts: &Parts<'_>) -> Result<Terrain, Error> {
         router(RouterField::Erosion),
         router(RouterField::Ridges),
     ];
+    // A column has one value of each, asked at Y 0: the CPU asks at every height. The End's biomes
+    // only read the erosion.
+    let read: &[_] = match parts.biomes {
+        Biomes::End(_) => &[router(RouterField::Erosion)],
+        Biomes::Climate(_) => &climate,
+    };
+    for &sampler in read {
+        if !graph.independent_of_y(sampler)? {
+            return Err("the biomes' climate changes with height".into());
+        }
+    }
     for sampler in climate {
         graph.own_column(sampler)?;
     }
@@ -907,5 +913,43 @@ mod tests {
             let packed = fingerprint(load(Some((bundle, id, field, number))), 1);
             assert_ne!(vanilla, packed, "{bundle} {id} {field}");
         }
+    }
+
+    /// The biomes' columns are asked at one height, so a climate that changes with it is the CPU's.
+    #[test]
+    #[ignore = "daily"]
+    fn a_climate_that_changes_with_height_is_the_cpu_s() {
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES");
+        let root = std::path::PathBuf::from(root);
+        let registry = Box::leak(Box::new(load_registry(&root).unwrap()));
+        let terrain = |packs: &WorldgenOverrides, dimension: &str| {
+            let data = GeneratorData::load_with(&root.join("worldgen"), registry, packs).unwrap();
+            let generator =
+                OverworldGenerator::for_dimension(data, 1, "minecraft:normal", dimension).unwrap();
+            super::terrain(&generator.gpu_parts().unwrap())
+                .map(drop)
+                .map_err(|why| why.to_string())
+        };
+        let mut packs = WorldgenOverrides::default();
+        for dimension in ["overworld", "the_nether", "the_end"] {
+            let dimension = format!("minecraft:{dimension}");
+            assert_eq!(terrain(&packs, &dimension), Ok(()), "{dimension}");
+        }
+        let text = std::fs::read_to_string(root.join("worldgen/densities.json")).unwrap();
+        let all: Value = serde_json::from_str(&text).unwrap();
+        let mut temperature = match &all["minecraft:overworld/temperature"] {
+            Value::String(json) => serde_json::from_str(json).unwrap(),
+            entry => entry.clone(),
+        };
+        temperature["y_scale"] = 0.25.into();
+        packs.set(
+            "densities",
+            "minecraft:overworld/temperature",
+            temperature.to_string(),
+        );
+        assert_eq!(
+            terrain(&packs, "minecraft:overworld"),
+            Err("the biomes' climate changes with height".to_owned())
+        );
     }
 }

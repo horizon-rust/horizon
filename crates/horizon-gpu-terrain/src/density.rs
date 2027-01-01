@@ -83,6 +83,8 @@ pub struct Near {
 #[derive(Default)]
 pub struct Graph<'a> {
     shapes: HashMap<usize, Rc<SamplerShape<'a>>>,
+    /// Whether a sampler's value is the same at every height, by its address.
+    level: HashMap<usize, bool>,
     /// Samplers and noises by what they compute: the level's parts are compiled apart, with copies of what
     /// they share.
     samplers: HashMap<String, &'a Sampler>,
@@ -391,19 +393,85 @@ impl<'a> Graph<'a> {
         }) as u32)
     }
 
-    /// The End shader looks up one erosion value for a whole column.
+    /// Whether `sampler` gives the same at every height, as the biomes' columns, asked at Y 0, need. A
+    /// kind that isn't known to counts as changing with height.
     pub fn independent_of_y(&mut self, sampler: &'a Sampler) -> Result<bool, Error> {
-        Ok(match *self.shape(sampler)? {
-            SamplerShape::Constant(_) | SamplerShape::EndIslands(_) => true,
+        let id = address(sampler);
+        if let Some(known) = self.level.get(&id) {
+            return Ok(*known);
+        }
+        let shape = self.shape(sampler)?;
+        let mut inputs: Vec<Node<'a>> = Vec::new();
+        let sampled = |samplers: &[&'a Sampler]| -> Vec<Node<'a>> {
+            samplers.iter().copied().map(Node::Sampler).collect()
+        };
+        let own = match &*shape {
+            SamplerShape::Constant(_)
+            | SamplerShape::EndIslands(_)
+            | SamplerShape::ShiftB { .. }
+            | SamplerShape::WorldField(WorldField::BlendAlpha | WorldField::BlendOffset) => true,
+            SamplerShape::Gradient { axis, .. } => !matches!(axis, Axis::Y),
+            SamplerShape::Noise { y_scale, .. } => *y_scale == 0.0,
+            SamplerShape::ShiftedNoise {
+                y_scale,
+                shift_x,
+                shift_y,
+                shift_z,
+                ..
+            } => {
+                inputs = sampled(&[shift_x, shift_z]);
+                inputs.extend(shift_y.map(Node::Sampler));
+                *y_scale == 0.0
+            }
             SamplerShape::Slice { axes, .. } => axes[1].is_some(),
-            SamplerShape::Cache(input) | SamplerShape::Unary { input, .. } => {
-                self.independent_of_y(input)?
+            SamplerShape::Cache(input)
+            | SamplerShape::BlendDensity(input)
+            | SamplerShape::Unary { input, .. } => {
+                inputs = sampled(&[input]);
+                true
             }
             SamplerShape::Binary { left, right, .. } => {
-                self.independent_of_y(left)? && self.independent_of_y(right)?
+                inputs = sampled(&[left, right]);
+                true
+            }
+            SamplerShape::Choice {
+                input,
+                inside,
+                outside,
+                ..
+            } => {
+                inputs = sampled(&[input, inside, outside]);
+                true
+            }
+            SamplerShape::IntervalSelect {
+                input, branches, ..
+            } => {
+                inputs = sampled(&[input]);
+                inputs.extend(branches.iter().map(Node::Sampler));
+                true
+            }
+            SamplerShape::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                inputs = vec![Node::Sampler(alpha), of(first), of(second)];
+                true
+            }
+            SamplerShape::Spline { coordinates, .. } => {
+                inputs = coordinates.iter().map(Node::Sampler).collect();
+                true
             }
             _ => false,
-        })
+        };
+        let mut level = own;
+        for input in inputs {
+            if let Node::Sampler(input) = input {
+                level = level && self.independent_of_y(input)?;
+            }
+        }
+        self.level.insert(id, level);
+        Ok(level)
     }
 
     fn only_y(&mut self, sampler: &'a Sampler) -> Result<bool, Error> {
