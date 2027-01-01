@@ -394,6 +394,9 @@ impl Kit {
     }
 
     fn record(&self, awake: &Awake, frame: &Frame, used: &[(&str, u64)]) -> Result<(), Error> {
+        if !ours(&awake.frames, frame) {
+            return Err("a frame of another kit, or from before this one slept".into());
+        }
         let (gpu, at) = (&self.gpu, self.commands[0]);
         let buffer = |name: &str| {
             (awake.buffers.get(name))
@@ -407,12 +410,13 @@ impl Kit {
             device.begin_command_buffer(at, &vk::CommandBufferBeginInfo::default())?;
             for (name, bytes) in used {
                 let from = frame.inputs.get(name).ok_or("not an input")?;
-                if *bytes > from.size {
+                let to = buffer(name)?;
+                if *bytes > from.size.min(to.size) {
                     return Err(format!("{name} is too long: {bytes} bytes").into());
                 }
                 if *bytes > 0 {
                     let region = vk::BufferCopy::default().size(*bytes);
-                    device.cmd_copy_buffer(at, from.handle, buffer(name)?.handle, &[region]);
+                    device.cmd_copy_buffer(at, from.handle, to.handle, &[region]);
                 }
             }
             let timed = self.clock != vk::QueryPool::null();
@@ -568,6 +572,13 @@ impl Kit {
         Ok(sizes)
     }
 }
+/// Whether `frame` is one of `frames`. Its address tells: no other frame can have it while the caller
+/// still borrows this one.
+fn ours(frames: &[Arc<Frame>], frame: &Frame) -> bool {
+    frames
+        .iter()
+        .any(|own| std::ptr::eq(Arc::as_ptr(own), frame))
+}
 fn find<'a>(buffers: &'a HashMap<&'static str, Buffer>, name: &str) -> Result<&'a Buffer, Error> {
     (buffers.get(name)).ok_or_else(|| format!("no buffer {name}").into())
 }
@@ -617,5 +628,21 @@ mod tests {
         // A 36-bit clock that wraps between the two, with rubbish above its bits.
         let stamps = [0xabc0_000f_ffff_fff0, 0x1230_0000_0000_0010];
         assert_eq!(millis(&stamps, clock_mask(36), 1e6), [32.0]);
+    }
+
+    #[test]
+    fn a_frame_is_only_its_own_kits_and_only_until_it_sleeps() {
+        let frame = || {
+            Arc::new(Frame {
+                inputs: HashMap::new(),
+                outputs: HashMap::new(),
+            })
+        };
+        let (own, foreign) = (frame(), frame());
+        let awake = [own.clone()];
+        assert!(ours(&awake, &own));
+        assert!(!ours(&awake, &foreign));
+        // Woken again while the caller still holds the old frame.
+        assert!(!ours(&[frame()], &own));
     }
 }
