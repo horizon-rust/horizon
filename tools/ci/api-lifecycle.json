@@ -85,8 +85,13 @@
       "design": 32806,
       "level": "preview",
       "items": [
-        "method:Host::recipes_of_type_part",
-        "type:RecipePart"
+        "handle:RecipePart::new",
+        "method:prelude::RecipesHost::recipes_of_type_part",
+        "type:RecipePart",
+        "type:RecipePart.next",
+        "type:RecipePart.recipes",
+        "type:RecipePart.revision",
+        "type:RecipePart.total"
       ],
       "calls": [
         "Host::recipes_of_type_part"
