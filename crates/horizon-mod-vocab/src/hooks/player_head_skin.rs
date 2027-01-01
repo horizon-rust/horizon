@@ -8,8 +8,9 @@ pub trait Hooks {
     /// asked about. Set `texture` to an existing 64x64 dynamic texture, as for
     /// `resolve_player_skin`; `None`, or a texture that is missing or of another size, keeps the
     /// head's own. Drawing only: the stack, the block and what the server sees are unchanged.
-    /// Asked each time a head is drawn, so answer from what is already loaded. A head given a
-    /// skin draws no resource-pack (CIT) enchantment glint in a slot. Client-side.
+    /// Asked each time a head is drawn, which is at least once a frame for a head on screen, so
+    /// cache the answer and keep the listener cheap. A head given a skin draws no resource-pack
+    /// (CIT) enchantment glint wherever it is drawn. Client-side.
     #[hook(
         side = "client",
         contract = "listen",
