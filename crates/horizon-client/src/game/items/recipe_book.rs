@@ -363,7 +363,10 @@ impl Game<'_> {
         self.recipe_search_responder();
     }
     /// Ctrl+A/C/V/X in the search box.
-    pub(super) fn recipe_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+    pub(in crate::game) fn recipe_shortcut(
+        &mut self,
+        shortcut: horizon_client::clipboard::EditShortcut,
+    ) {
         if let Some(search) = self.recipe_ui.search.as_mut() {
             search.shortcut(shortcut, &mut self.clipboard);
         }
@@ -392,16 +395,12 @@ impl Game<'_> {
         self.load_language(PIRATE_SPEAK);
         self.settings.save(&Self::options_path());
     }
-    /// A key press while the search box has focus.
-    pub(super) fn recipe_key(&mut self, event: &winit::event::KeyEvent) {
-        if let Some(shortcut) = self.edit_shortcut(event) {
-            self.recipe_shortcut(shortcut);
-            return;
-        }
-        self.recipe_key_code(event.physical_key, event.text.as_deref());
-    }
-    /// `recipe_key`'s press on `physical_key` (`text`: what it types).
-    fn recipe_key_code(&mut self, physical_key: winit::keyboard::PhysicalKey, text: Option<&str>) {
+    /// A press on `physical_key` while the search box has focus (`text`: what it types).
+    pub(in crate::game) fn recipe_key_code(
+        &mut self,
+        physical_key: winit::keyboard::PhysicalKey,
+        text: Option<&str>,
+    ) {
         use winit::keyboard::PhysicalKey;
         // `EditBox.keyPressed` (the recipe book's search box): the word
         // modifier is `hasControlDownWithQuirk`.
@@ -918,6 +917,96 @@ impl Game<'_> {
 
     // ---- clicks ----
 
+    fn toggle_recipe_panel(&mut self, book_type: BookType) {
+        let open = !self.book_open(book_type);
+        self.level.recipe_book.open[book_type.index()] = open;
+        // The open book moves the menu beside it: the build follows now,
+        // so this click's hit tests use the new place.
+        self.build_screen();
+        self.send_book_settings(book_type);
+        if !open {
+            self.recipe_ui.overlay = None;
+        }
+        self.audio
+            .play("minecraft:ui.button.click", None, 0.25, 1.0);
+    }
+
+    fn choose_recipe_tab(&mut self, tab: Tab) {
+        if self.recipe_ui.tab.unwrap_or(Tab::Search) != tab {
+            self.recipe_ui.tab = Some(tab);
+            self.recipe_ui.page = 0;
+        }
+        self.audio
+            .play("minecraft:ui.button.click", None, 0.25, 1.0);
+    }
+
+    /// Optional keys for a trackpad layout. Leave text fields and other
+    /// screens their editing keys. Swiping must not move either pointer.
+    pub(super) fn trackpad_shortcut(&mut self, key: winit::keyboard::KeyCode, press: bool) -> bool {
+        use winit::keyboard::KeyCode::{End, Home, Insert, PageDown, PageUp};
+        if !self.settings.controller.trackpad_shortcuts
+            || !self.settings.controller.enabled
+            || !matches!(key, Home | End | PageUp | PageDown | Insert)
+            // A press that reached ordinary key handling still needs its release,
+            // even if the recipe search lost focus in the meantime.
+            || self.physical_keys.contains(&key)
+            || self.title.is_some()
+            || self.input_source.is_some()
+            || self.dialog_open()
+            || self.active_editor_overlay().is_some()
+            || self.loading_overlay_preview_active()
+            || self.reload_overlay_shown()
+            || self.pause
+            || self.spectator()
+            || self.player.is_none()
+            || self.native_screen_shown()
+            || self.recipe_search_focused()
+            || (self.screen != Screen::Playing && self.active_book().is_none())
+        {
+            return false;
+        }
+        if !press || self.pad_capture().is_some() {
+            return true;
+        }
+        if self.screen == Screen::Playing {
+            if matches!(key, Home | End) && !self.pad_in_menu() && !self.screen_over_playing() {
+                self.hotbar_step(key == End);
+            }
+            return true;
+        }
+        let Some(book) = self.active_book() else {
+            return true;
+        };
+        if self.recipe_ui.overlay.is_some()
+            || self.inv_drag.is_some()
+            || !self.physical_buttons.is_empty()
+            || self.pad.menu.held != [false; 2]
+            || self.pad.menu.craft.is_some()
+            || self.pad.menu.trigger.is_some()
+            || self.pad.menu.next_category
+        {
+            return true;
+        }
+        if key == Insert {
+            self.ensure_book();
+            self.toggle_recipe_panel(book);
+        } else if self.book_open(book) {
+            self.refresh_book_view(book);
+            if matches!(key, PageUp | PageDown) {
+                self.pad_recipe_page(key == PageDown);
+            } else {
+                let tabs = &self.recipe_ui.view.tabs;
+                if tabs.len() > 1 {
+                    let current = self.recipe_ui.tab.unwrap_or(Tab::Search);
+                    let at = tabs.iter().position(|t| *t == current).unwrap_or(0);
+                    let step = if key == End { 1 } else { tabs.len() - 1 };
+                    self.choose_recipe_tab(tabs[(at + step) % tabs.len()]);
+                }
+            }
+        }
+        true
+    }
+
     /// A click while a screen with a recipe book is open; true when the book
     /// used it.
     pub(super) fn recipe_book_click(&mut self, right: bool) -> bool {
@@ -941,17 +1030,7 @@ impl Game<'_> {
         }
         let [bx, by, bw, bh] = self.book_button_rect(book_type, &batch);
         if inside(cursor, bx, by, bw, bh) {
-            let open = !self.book_open(book_type);
-            self.level.recipe_book.open[book_type.index()] = open;
-            // The open book moves the menu beside it: the build follows now,
-            // so this click's hit tests use the new place.
-            self.build_screen();
-            self.send_book_settings(book_type);
-            if !open {
-                self.recipe_ui.overlay = None;
-            }
-            self.audio
-                .play("minecraft:ui.button.click", None, 0.25, 1.0);
+            self.toggle_recipe_panel(book_type);
             return true;
         }
         if !self.book_open(book_type) {
@@ -1059,12 +1138,7 @@ impl Game<'_> {
         for (n, tab) in self.recipe_ui.view.tabs.clone().into_iter().enumerate() {
             let (x, y) = self.tab_pos(xo, yo, n);
             if inside(cursor, x, y, 35.0, 27.0) {
-                if self.recipe_ui.tab.unwrap_or(Tab::Search) != tab {
-                    self.recipe_ui.tab = Some(tab);
-                    self.recipe_ui.page = 0;
-                }
-                self.audio
-                    .play("minecraft:ui.button.click", None, 0.25, 1.0);
+                self.choose_recipe_tab(tab);
                 return true;
             }
         }
@@ -2103,21 +2177,34 @@ impl Game<'_> {
             None
         };
         self.narrate_recipe_book(batch, book_type, button);
-        tooltip
+        // A narrow window's open book covers the menu, and its button with it.
+        let covered = batch.width < NARROW && self.book_open(book_type);
+        tooltip.or_else(|| self.book_button_tooltip(button, covered || canceled))
     }
-    /// `AbstractRecipeBookScreen`'s narratables: the book button (an
-    /// `ImageButton` without a message) and the `RecipeBookComponent`, which
-    /// narrates its recipe buttons, search box, filter and tabs while open.
+    /// `RecipeBookToggleButton`'s tooltip, while the pointer is on its `button`.
+    fn book_button_tooltip(&self, [x, y, w, h]: [f32; 4], hidden: bool) -> Option<BookTooltip> {
+        let hovered = !hidden && inside(self.cursor.pixel(), x, y, w, h);
+        hovered.then(|| {
+            let name = Text::translate("gui.recipebook.tooltip", &[]);
+            (vec![(name, u32::MAX)], None)
+        })
+    }
+    /// `AbstractRecipeBookScreen`'s narratables: the book button and the
+    /// `RecipeBookComponent`, which narrates its recipe buttons, search box,
+    /// filter and tabs while open.
     fn narrate_recipe_book(&self, batch: &HudBatch, book_type: BookType, button: [f32; 4]) {
         use horizon_client::widgets::{self, Narratable, key_of};
         if !widgets::narrating() {
             return;
         }
         // The button moves with the book: it keeps the focus a click gave it.
-        widgets::narratable(|| {
-            Narratable::button("", button, true).key(key_of(&"recipe_book/button"))
-        });
         let open = self.book_open(book_type);
+        widgets::narratable(|| {
+            let tr = |key: &str| horizon_client::screen_narrator::translate(key, &[]);
+            Narratable::toggle(tr("narrator.button.recipe_book"), button, open)
+                .hint(tr("gui.recipebook.tooltip"))
+                .key(key_of(&"recipe_book/button"))
+        });
         let (xo, yo) = self.book_origin(batch);
         let group = key_of(&"recipe_book");
         widgets::narratable(|| Narratable::group(open, [xo, yo, WIDTH, HEIGHT]).key(group));
@@ -2177,7 +2264,7 @@ impl Game<'_> {
         if let Some(search) = &ui.search {
             widgets::narratable(|| {
                 Narratable::edit_box(
-                    tr("itemGroup.search", &[]),
+                    tr("gui.recipebook.search_box", &[]),
                     search.value.clone(),
                     [xo + 25.0, yo + 13.0, 81.0, 14.0],
                 )
@@ -2187,8 +2274,8 @@ impl Game<'_> {
             });
         }
         widgets::narratable(|| {
-            // A CycleButton of no name that hides its label: ": <value>",
-            // the value's tooltip.
+            // A CycleButton that hides its label: "<name>: <value>", and the value alone
+            // for the one a click moves to. Its tooltip isn't narrated.
             let label = |filtering: bool| {
                 tr(
                     if !filtering {
@@ -2205,24 +2292,25 @@ impl Game<'_> {
                 )
             };
             let filtering = self.book_filtering(book_type);
-            let full = |filtering| tr("options.generic_value", &["", &label(filtering)]);
+            let name = tr("gui.recipebook.filter", &[]);
             Narratable::cycle(
-                full(filtering),
-                full(!filtering),
+                tr("options.generic_value", &[&name, &label(filtering)]),
+                label(!filtering),
                 [xo + 110.0, yo + 12.0, 26.0, 16.0],
                 true,
             )
-            .hint(label(filtering))
+            .without_tooltip()
             .key(key_of(&(group, "filter")))
             .in_group(group)
         });
-        for n in 0..ui.view.tabs.len() {
+        for (n, tab) in ui.view.tabs.iter().enumerate() {
             let (x, y) = self.tab_pos(xo, yo, n);
             let index = (n + 1).to_string();
             let total = ui.view.tabs.len().to_string();
             let pos = tr("narrator.position.tab", &[&index, &total]);
             widgets::narratable(|| {
-                Narratable::button("", [x, y, 35.0, 27.0], true)
+                let name = tr("gui.narrate.tab", &[&tr(&tab.name_key(), &[])]);
+                Narratable::named(name, [x, y, 35.0, 27.0], true)
                     .hint(pos.clone())
                     .key(key_of(&(group, "tab", n)))
                     .in_group(group)
@@ -2233,27 +2321,31 @@ impl Game<'_> {
         if pages > 1 {
             let current = (ui.page + 1).to_string();
             let total = pages.to_string();
-            let here = tr("gui.recipebook.page", &[&current, &total]);
+            let here = tr("narration.recipe_book.current_page", &[&current, &total]);
+            let turn = |key: &str| {
+                let button = tr("gui.narrate.button", &[&tr(key, &[])]);
+                widgets::join_for_narration(&[&button, &here])
+            };
             if ui.page > 0 {
                 widgets::narratable(|| {
-                    Narratable::button(
-                        tr("gui.recipebook.previous_page", &[]),
+                    Narratable::named(
+                        turn("gui.recipebook.previous_page"),
                         [xo + 38.0, yo + 137.0, 12.0, 17.0],
                         true,
                     )
-                    .hint(here.clone())
+                    .without_tooltip()
                     .key(key_of(&(group, "page_previous")))
                     .in_group(group)
                 });
             }
             if ui.page + 1 < pages {
                 widgets::narratable(|| {
-                    Narratable::button(
-                        tr("gui.recipebook.next_page", &[]),
+                    Narratable::named(
+                        turn("gui.recipebook.next_page"),
                         [xo + 93.0, yo + 137.0, 12.0, 17.0],
                         true,
                     )
-                    .hint(here.clone())
+                    .without_tooltip()
                     .key(key_of(&(group, "page_next")))
                     .in_group(group)
                 });
@@ -2346,6 +2438,7 @@ impl Game<'_> {
             .map(|tab| {
                 let (a, b) = tab.icons();
                 TabView {
+                    name: tab.name_key(),
                     icons: (a.to_owned(), b.map(str::to_owned)),
                     selected: *tab == current,
                     anim: ui
@@ -2907,6 +3000,7 @@ mod screen_room_tests {
                 assert_eq!(game.inventory_origin(&batch), (259.0, 37.0));
                 let search = Search::default();
                 let tabs = [screen::TabView {
+                    name: String::new(),
                     icons: ("minecraft:stone".into(), None),
                     selected: true,
                     anim: 0.0,

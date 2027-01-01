@@ -37,7 +37,7 @@ functions had counts, and Vulkan is what players on Windows get first.
 So the game is played with every API of the system (Vulkan and OpenGL, on Windows DirectX 12 too), and with each:
 
 - all five presets, and the larger settings one after the other: anti-aliasing, upscaling, frame generation, resolution
-  scale, Improved Transparency, leaf culling, GPU culling, reduced far terrain and simple distant chunks and mobs;
+  scale, Improved Transparency, leaf culling, GPU culling, reduced far terrain, Simplify Chunks Past and Simplify Mobs Past;
 - mesh shaders, indirect draws and flat draws, and HDR;
 - a classic shader pack, and Horizon's own packs, traced ones included. OpenGL refuses Horizon's own.
 
@@ -101,14 +101,15 @@ them as a hint. All of 5,929 chunks from one seed had the same blocks and biomes
 
 `game-build.yml` builds Linux x64 and Windows x64 with the recordings that `tools/ci/recordings.json` names. They are files
 of the release `recordings` of [horizon-recordings](https://github.com/horizon-rust/horizon-recordings), and the build only
-uses one with the right SHA-256. It makes a normal build, and says why in a warning, when none is stored, when it is from another version of Rust, when it doesn't download or can't be
-read, or when the tuned build fails or takes too long. So a recording can never stop a Nightly. To go back to normal builds,
-take the entry out.
+uses one with the right SHA-256. It makes a normal build, and says why in a warning, when none is stored, when it is from
+another version of Rust, when it doesn't download or can't be read, or when the tuned build fails, takes too long or makes a
+program that a release check refuses. So a recording can never stop a Nightly. To go back to normal builds, take the entry
+out.
 
 `recordings.yml` makes new ones on main each Monday, or by hand (`gh workflow run recordings.yml`): it uploads both and opens
 the pull request that changes `recordings.json`. To make them for a commit off main, push it to a `dry-run/recordings-*`
-branch: they are then artifacts of that run only. It uses the secret `RECORDINGS_TOKEN`, a token that can write to the
-contents of horizon-recordings and nothing else.
+branch: they are then artifacts of that run only. It uses the secret `RECORDINGS_TOKEN`, a
+fine-grained token for horizon-recordings and horizon that can write contents and pull requests.
 
 To store one by hand, on each of the two systems:
 

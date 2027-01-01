@@ -92,7 +92,7 @@ impl Game<'_> {
         let transformers = has("minecraft:block_transformer")
             .then(|| {
                 horizon_client::block_transform::Transformers::from_entries(
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     files.entries("block_transformer"),
                     files.entries("worldgen/block_state_provider"),
                 )
@@ -301,6 +301,7 @@ impl Game<'_> {
         r.creative_drops = 0;
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
+        r.sent_movement.set(r.sent_movement.get().replaced());
         r.local_position_base = None;
         r.predictions.clear();
         r.cake_prediction = None;
@@ -381,6 +382,7 @@ impl Game<'_> {
                 self.native_client_level_unload(&old);
             }
         }
+        self.sync_client_chunk_window();
         self.streaming.relight_resent = relight_resent;
         if biome_seed.is_none() {
             self.clear_lod_for_world_entry();
@@ -407,6 +409,19 @@ impl Game<'_> {
             self.initialize_entity(Holder::Player(profile), "minecraft:player");
         }
         self.finish_remote_level();
+    }
+
+    pub(super) fn sync_client_chunk_window(&mut self) {
+        self.world.client_chunk_window = self
+            .remote
+            .as_ref()
+            .filter(|_| !self.replay.playing())
+            .map(|r| {
+                (
+                    r.chunk_center,
+                    storage_range(r.view_distance).unsigned_abs(),
+                )
+            });
     }
 
     /// `ClientChunkCache.Storage.inRange`: within the storage around the
@@ -453,6 +468,7 @@ impl Game<'_> {
         let new_range = storage_range(distance);
         let center = r.chunk_center;
         r.view_distance = distance;
+        self.sync_client_chunk_window();
         if old_range != new_range {
             // ClientChunkCache.updateViewRadius: a new storage of that size.
             self.drop_remote_chunks_out_of_range(center, distance);
@@ -465,6 +481,8 @@ impl Game<'_> {
     /// Every column goes with the client level. Returns the positions it
     /// freed (`forget_remote_columns`).
     pub(super) fn forget_all_remote_columns_body(&mut self) -> Vec<(i32, i32)> {
+        // The level is closing, so its entities go before the chunks under them.
+        self.tell_client_level_entities_leave();
         let mut gone = self.world.chunks.keys().copied().collect();
         let freed = self.forget_remote_columns(&mut gone, false);
         if let Some(r) = self.remote.as_mut() {
@@ -472,6 +490,78 @@ impl Game<'_> {
         }
         freed
     }
+    /// `ClientChunkCache.drop` only looks up positions in the current storage window.
+    /// The exact position identifies the occupant: loading another column into the
+    /// same slot already evicted the old one. A centre change alone did not.
+    pub(super) fn forget_packet_columns(
+        &mut self,
+        gone: &mut horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    ) {
+        let retained: horizon_client::fast_hash::FxHashSet<_> = gone
+            .extract_if(|&(x, z)| !self.remote_chunk_in_range(x, z))
+            .collect();
+        if !retained.is_empty() {
+            // ClientPacketListener.queueLightRemoval runs even when drop kept the
+            // column. Its blocks still support the player on return. A full resend
+            // inserts the light and queues fresh meshes for the unlit column.
+            self.streaming
+                .light_backlog_first(&mut self.world, retained.iter().copied());
+            // The normal upload prune sees no removal from the chunk map.
+            let mut spent = Vec::new();
+            self.pending_uploads.remove_columns(&retained, &mut spent);
+            self.streaming.free(spent);
+            for &pos in &retained {
+                self.world.end_column_ghosts(pos);
+            }
+            // Far terrain keeps the last live snapshot, including the
+            // server's light. A later slot eviction must not replace it.
+            self.observe_forgotten_columns(&retained);
+            self.clear_remote_column_rendering(&retained);
+            // The light engine's layers live in the sections themselves. Even
+            // without a mesh, entities and particles sample them via World::light.
+            let unlit = if self.streaming.sky_light { 0xf0 } else { 0 };
+            for &pos in &retained {
+                self.world.chunks.mutate_chunk(pos, |chunk| {
+                    use horizon_client::chunk::Light;
+                    let chunk = Arc::make_mut(chunk);
+                    chunk.lit = false;
+                    chunk.light_loaded = false;
+                    for section in &mut chunk.sections {
+                        if !matches!(section.light, Light::Uniform(v) if v == unlit) {
+                            Arc::make_mut(section).light = Light::Uniform(unlit);
+                        }
+                    }
+                });
+            }
+        }
+        self.forget_remote_columns(gone, true);
+    }
+
+    fn observe_forgotten_columns(
+        &mut self,
+        gone: &horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    ) {
+        let Some(lod) = &mut self.lod else { return };
+        for &(x, z) in gone {
+            self.lod_observe.remove(&(x, z));
+            if self.streaming.is_lit(x, z)
+                && let Some(chunk) = self.world.chunks.get(&(x, z))
+            {
+                lod.observe(chunk, self.res.facts());
+            }
+        }
+    }
+
+    fn clear_remote_column_rendering(
+        &mut self,
+        gone: &horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    ) {
+        self.streaming.forget_columns(&mut self.world, gone);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.remove_columns(gone.iter().copied());
+        }
+    }
+
     /// Forgets the `gone` columns (and empties the set): their chunks (freed on a thread
     /// of their own when there are many), their sections in the renderer and their block
     /// entities, each store once for all of them. When the level stays open,
@@ -499,22 +589,15 @@ impl Game<'_> {
         // A window's columns leave only when the server says so (`SetChunkCacheRadius`,
         // `ForgetLevelChunk`): a render distance shrink's release waits for these unloads and a
         // quiet spell after them (`update_world`, #19332).
-        if self.release_when_settled && !freed_at.is_empty() {
-            self.release_last_unload = Some(std::time::Instant::now());
-        }
+        self.record_column_unload(!freed_at.is_empty());
         self.streaming
             .light_backlog_first(&mut self.world, gone.iter().copied());
+        if keep_terrain {
+            self.observe_forgotten_columns(gone);
+        }
         let freed =
             horizon_client::streaming::Streaming::take_remote_columns(&mut self.world, gone);
-        self.streaming.forget_columns(&mut self.world, gone);
-        if keep_terrain && let Some(lod) = &mut self.lod {
-            for chunk in &freed {
-                lod.observe(chunk, self.res.facts());
-            }
-        }
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.remove_columns(gone.iter().copied());
-        }
+        self.clear_remote_column_rendering(gone);
         horizon_client::chunk::free_columns(freed, gone.len());
         let gone_chunks: Vec<(i32, i32)> = gone.iter().copied().collect();
         self.world.block_entities.unload_chunks(&gone_chunks);

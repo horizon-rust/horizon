@@ -143,11 +143,46 @@ fn ini_value(text: &str, key: &str) -> Option<String> {
         }
         if let Some((k, v)) = line.split_once('=') {
             if k.trim() == key {
-                return Some(v.trim().to_string());
+                return Some(ini_text(v.trim()));
             }
         }
     }
     None
+}
+
+/// A value as Prism Launcher and MultiMC write it: Prism's (Qt's `QSettings`) is in quotes when
+/// it holds a comma, a semicolon, an equals sign or a space at an end, and both escape with `\\`.
+fn ini_text(value: &str) -> String {
+    let quoted = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
+    let mut out: Vec<u16> = Vec::with_capacity(quoted.len());
+    let mut chars = quoted.chars().peekable();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                // UTF-16 units: what Qt writes for a character outside the file's encoding.
+                Some('x') => {
+                    let mut unit = 0u32;
+                    while let Some(digit) = chars.peek().and_then(|c| c.to_digit(16)) {
+                        unit = (unit << 4 | digit) & 0xffff;
+                        chars.next();
+                    }
+                    out.push(unit as u16);
+                    continue;
+                }
+                Some(other) => other,
+                None => '\\',
+            },
+            c => c,
+        };
+        out.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+    }
+    String::from_utf16_lossy(&out)
 }
 
 /// One Prism or MultiMC instance folder.
@@ -621,7 +656,17 @@ pub fn copy_game(found: &Found, to: &Path) -> std::io::Result<()> {
         let name = name.to_string_lossy();
         let saves = named(&entry, "saves")?;
         let wanted = if found.shared {
-            saves || SHARED.contains(&name.as_ref())
+            let mut wanted = saves || SHARED.contains(&name.as_ref());
+            for shared in SHARED {
+                if wanted {
+                    break;
+                }
+                if shared != "saves" && name.eq_ignore_ascii_case(shared) {
+                    let kind = entry.file_type()?;
+                    wanted = (kind.is_file() || kind.is_dir()) && named(&entry, shared)?;
+                }
+            }
+            wanted
         } else {
             !SKIPPED.contains(&name.as_ref())
         };
@@ -651,7 +696,18 @@ fn named(entry: &fs::DirEntry, name: &str) -> std::io::Result<bool> {
         return Ok(false);
     }
     let path = entry.path();
-    match same_file::is_same_file(&path, path.with_file_name(name)) {
+    // On Unix same-file opens the entries for reading, which is not needed
+    // to compare identities and can fail on unreadable entries or block on a pipe.
+    #[cfg(unix)]
+    let same = fs::metadata(&path).and_then(|actual| {
+        use std::os::unix::fs::MetadataExt;
+        let canonical = fs::metadata(path.with_file_name(name))?;
+        Ok((actual.dev(), actual.ino()) == (canonical.dev(), canonical.ino()))
+    });
+    #[cfg(not(unix))]
+    let same = same_file::is_same_file(&path, path.with_file_name(name));
+
+    match same {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         result => result,
     }

@@ -732,3 +732,378 @@ fn a_java_instance_lists_its_jars_on_and_off() {
     assert!(read(&home, true).iter().all(|r| r.on));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Two installed native mods, the second also tracked by the browser, and native mods allowed.
+/// Their manifests can't be read as projects, so their routes are found without the network.
+pub(crate) fn two_native_mods() {
+    use horizon_launcher::browser::installed::{Entry, Installed};
+    use std::io::Write;
+
+    let home = instances::selected().home;
+    let folder = home.join(native_mods::INSTALLED);
+    std::fs::create_dir_all(&folder).unwrap();
+    for id in ["first", "second"] {
+        let pin = "a".repeat(40);
+        let manifest = format!(
+            "id = '{id}'\nname = '{id}'\nversion = '1.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n"
+        );
+        let file = std::fs::File::create(folder.join(format!("{id}.hmod"))).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        for (name, text) in [
+            ("horizon-mod.toml", manifest.as_str()),
+            ("Cargo.toml", "not a manifest"),
+            ("src/lib.rs", "pub fn hooks() {}\n"),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    std::fs::write(
+        home.join("horizon-mods.txt"),
+        "mod.first:true\nmod.second:true\n",
+    )
+    .unwrap();
+    let installed = Installed {
+        entries: vec![Entry {
+            source: SourceId::Horizon,
+            project: "second".into(),
+            slug: "second".into(),
+            title: "second".into(),
+            kind: horizon_launcher::browser::Kind::Mod,
+            version: "1".into(),
+            number: "1".into(),
+            file: format!("{}/second.hmod", native_mods::INSTALLED),
+            checksum: String::new(),
+            page: String::new(),
+            dependency: false,
+            verdict: None,
+            skipped: Vec::new(),
+            namespaces: Vec::new(),
+            required_deps: Vec::new(),
+            pinned_deps: Default::default(),
+        }],
+    };
+    std::fs::write(
+        home.join("mod-browser.json"),
+        serde_json::to_vec(&installed).unwrap(),
+    )
+    .unwrap();
+    let mut settings = backend::Settings::load();
+    settings.native_mods_allowed_at = Some(1);
+    settings.save().unwrap();
+}
+
+#[gpui::test]
+fn a_switch_keeps_the_native_routes_while_they_are_checked_again(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_ROUTES_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switch_keeps_the_native_routes_while_they_are_checked_again",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| this.native_routes(cx));
+    cx.run_until_parked();
+    let (home, before) = launcher.update(cx, |this, cx| {
+        assert_eq!(this.native_routes(cx).mods.len(), 2);
+        let home = this.mods.home();
+        let before = native_status::fingerprint(&home, None);
+        (home, before)
+    });
+    horizon_launcher::browser::java::set_enabled(&home, "second", false).unwrap();
+    // The window's copy of the folder's fingerprint is read again after a moment.
+    let changed = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        native_status::fingerprint(&home, None) != before
+    });
+    assert!(changed, "the switch never reached the fingerprint");
+    launcher.update(cx, |this, cx| {
+        assert_eq!(this.native_routes(cx).mods.len(), 2);
+    });
+}
+
+#[gpui::test]
+fn a_switch_puts_no_confirmation_on_the_page(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_PLATE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switch_puts_no_confirmation_on_the_page",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.entry.is_some())
+            .cloned()
+            .expect("the tracked mod is listed");
+        this.switch_mod(&row);
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        let id = row.entry.as_ref().unwrap().project.clone();
+        let home = this.mods.home();
+        assert!(!horizon_launcher::browser::java::is_enabled(&home, &id));
+        assert_eq!(
+            crate::glass_toast::said(),
+            Some(format!("{id} is off. The game reads this when it starts."))
+        );
+    });
+}
+
+#[gpui::test]
+fn a_switch_that_fails_says_so_without_moving_the_page(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_FAILED_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switch_that_fails_says_so_without_moving_the_page",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.entry.is_some())
+            .cloned()
+            .expect("the tracked mod is listed");
+        // Something else holds the folder, so the switch can't happen. It is another thread:
+        // this one could take its own lock again.
+        let home = this.mods.home();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _lock = horizon_launcher::browser::try_lock_home(&home).unwrap();
+            held.send(()).unwrap();
+            let _ = is_done.recv();
+        });
+        is_held.recv().unwrap();
+        this.switch_mod(&row);
+        drop(done);
+        holder.join().unwrap();
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        // Nothing changed, so the row isn't drawn switched, even for a moment.
+        let drawn = (this.instance_mods.list.iter())
+            .find(|drawn| drawn.file == row.file)
+            .unwrap();
+        assert_eq!(drawn.on, row.on);
+        assert_eq!(
+            crate::glass_toast::said().as_deref(),
+            Some(tr("Wait for the current operation to finish."))
+        );
+    });
+}
+
+#[gpui::test]
+fn a_switched_off_native_mod_keeps_its_route_for_when_it_returns(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_SWITCH_BACK_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_switched_off_native_mod_keeps_its_route_for_when_it_returns",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| this.native_routes(cx));
+    cx.run_until_parked();
+    let (home, before) = launcher.update(cx, |this, cx| {
+        assert_eq!(this.native_routes(cx).mods.len(), 2);
+        let home = this.mods.home();
+        let before = native_status::fingerprint(&home, None);
+        (home, before)
+    });
+    horizon_launcher::browser::java::set_enabled(&home, "second", false).unwrap();
+    let changed = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        native_status::fingerprint(&home, None) != before
+    });
+    assert!(changed, "the switch never reached the fingerprint");
+    // The folder is read again without the mod that is now off.
+    launcher.update(cx, |this, cx| this.native_routes(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        let routes = this.native_routes(cx);
+        assert!(routes.mods.iter().any(|(id, _)| id == "second"));
+    });
+}
+
+#[gpui::test]
+fn a_mod_that_is_off_shows_no_route(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_OFF_ROUTE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_mod_that_is_off_shows_no_route",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.entry.is_some())
+            .cloned()
+            .expect("the tracked mod is listed");
+        assert_eq!(
+            row.route_chip_id(),
+            row.entry.as_ref().map(|e| e.project.as_str())
+        );
+        this.switch_mod(&row);
+        let off = (this.instance_mods.list.iter())
+            .find(|drawn| drawn.file == row.file)
+            .unwrap();
+        assert!(!off.on);
+        assert_eq!(off.route_chip_id(), None);
+    });
+}
+
+#[gpui::test]
+fn a_local_mod_switch_that_fails_says_so_without_moving_the_page(cx: &mut gpui::TestAppContext) {
+    const CHILD: &str = "HORIZON_LOCAL_SWITCH_FAILED_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        crate::launcher_messages::tests::run_status_test(
+            "instance_mods::tests::a_local_mod_switch_that_fails_says_so_without_moving_the_page",
+            CHILD,
+            "Player",
+        );
+        return;
+    }
+    two_native_mods();
+    let (launcher, cx) = cx.add_window_view(Launcher::new);
+    launcher.update(cx, |this, cx| this.instance_mods_count(cx));
+    cx.run_until_parked();
+    launcher.update(cx, |this, cx| {
+        this.instance_mods_count(cx);
+        let row = (this.instance_mods.list.iter())
+            .find(|row| row.native.is_some())
+            .cloned()
+            .expect("the untracked mod is listed");
+        let native = row.native.clone().unwrap();
+        let home = this.mods.home();
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _lock = horizon_launcher::browser::try_lock_home(&home).unwrap();
+            held.send(()).unwrap();
+            let _ = is_done.recv();
+        });
+        is_held.recv().unwrap();
+        this.switch_native_mod(&native, row.on);
+        drop(done);
+        holder.join().unwrap();
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        assert_eq!(
+            crate::glass_toast::said().as_deref(),
+            Some(tr("Wait for the current operation to finish."))
+        );
+        let drawn = (this.instance_mods.list.iter())
+            .find(|drawn| drawn.file == row.file)
+            .unwrap();
+        assert_eq!(drawn.on, row.on);
+
+        // The switch itself fails too: the folder's list of mods can't be written.
+        let list = this.mods.home().join("horizon-mods.txt");
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        crate::glass_toast::say("something else");
+        this.switch_native_mod(&native, row.on);
+        assert!(this.mods_busy_plate().is_empty(), "{:?}", this.mods.message);
+        assert_ne!(
+            crate::glass_toast::said().as_deref(),
+            Some("something else")
+        );
+    });
+}
+
+/// Hand-put files in `horizon-mods/`, listed, with the game having refused `a` and been unable to
+/// compare `b` on version `one`.
+fn answered_about_two_files(home: &Path) -> InstanceMods {
+    let folder = home.join("horizon-mods");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.hmod"), b"a").unwrap();
+    std::fs::write(folder.join("b.hmod"), b"b").unwrap();
+    let mut mods = InstanceMods {
+        list: read(home, false),
+        fingerprint: "first".into(),
+        ..InstanceMods::default()
+    };
+    let asked = mods.begin_wasm_check("one").expect("nothing was asked yet");
+    assert_eq!(asked, ["horizon-mods/a.hmod", "horizon-mods/b.hmod"]);
+    mods.refused
+        .insert("horizon-mods/a.hmod".into(), "why".into());
+    mods.unchecked.insert("horizon-mods/b.hmod".into());
+    mods
+}
+
+/// What is shown now of `a` and `b`.
+fn shown(mods: &InstanceMods) -> (bool, bool) {
+    (
+        mods.refused.contains_key("horizon-mods/a.hmod"),
+        mods.unchecked.contains("horizon-mods/b.hmod"),
+    )
+}
+
+#[test]
+fn a_switch_keeps_what_the_game_said_of_unchanged_files_until_it_answers_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mods = answered_about_two_files(dir.path());
+    // Nothing changed: nothing to ask.
+    assert_eq!(mods.begin_wasm_check("one"), None);
+    // A switch changes the folder, not the files; a second may come before the answer.
+    for fingerprint in ["switched off", "switched on"] {
+        mods.fingerprint = fingerprint.into();
+        assert_eq!(mods.begin_wasm_check("one").map(|f| f.len()), Some(2));
+        assert_eq!(shown(&mods), (true, true), "{fingerprint}");
+    }
+}
+
+#[test]
+fn what_the_game_said_of_a_replaced_or_removed_file_is_dropped_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mods = answered_about_two_files(dir.path());
+    std::fs::write(dir.path().join("horizon-mods/a.hmod"), b"another a").unwrap();
+    mods.list = read(dir.path(), false);
+    mods.fingerprint = "a replaced".into();
+    mods.begin_wasm_check("one");
+    assert_eq!(shown(&mods), (false, true));
+
+    std::fs::remove_file(dir.path().join("horizon-mods/b.hmod")).unwrap();
+    mods.list = read(dir.path(), false);
+    mods.fingerprint = "b removed".into();
+    mods.begin_wasm_check("one");
+    assert_eq!(shown(&mods), (false, false));
+}
+
+#[test]
+fn what_one_game_said_is_not_shown_for_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mods = answered_about_two_files(dir.path());
+    mods.begin_wasm_check("two");
+    assert_eq!(shown(&mods), (false, false));
+}

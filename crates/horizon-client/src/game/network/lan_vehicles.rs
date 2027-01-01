@@ -13,7 +13,6 @@ use super::{Dim, Game, Keys, lan::LanHost, minecarts::SEAT};
 use horizon_client::collisions::SceneCollisions;
 use horizon_client::lan::guest::Guest;
 use horizon_client::lan::hub::{VehicleEffect, no_blocks_in};
-use horizon_client::mobs::equine;
 use horizon_core::geometry::{Aabb, Axis, Vec3};
 use horizon_protocol::{
     packets::play::{self, Clientbound as C},
@@ -284,6 +283,20 @@ impl Game<'_> {
             .is_some_and(|h| h.hub.guests.iter().any(|g| g.vehicle == Some(vehicle)))
     }
 
+    /// The first passenger controls the mount according to its current equipment.
+    fn guest_drives_mount(&self, g: &Guest, m: &horizon_client::mobs::Mob) -> bool {
+        if !m.rider.is_some_and(|r| r.client) || !self.first_player_on(m.id, g.entity_id as u32) {
+            return false;
+        }
+        let main = g.inventory.get(g.selected).and_then(Option::as_ref);
+        let steer = self.mount_steering(
+            m,
+            main.map(|s| s.item.as_ref()),
+            g.offhand.as_ref().map(|s| s.item.as_ref()),
+        );
+        super::remote_vehicles::client_moves(m, true, steer)
+    }
+
     /// `ServerGamePacketListenerImpl.tickPlayer`: the vehicle's last good
     /// position is where it is now, so a move the server made (a piston, a
     /// push) is not held against the rider's next move, which would fail, be
@@ -299,7 +312,7 @@ impl Game<'_> {
             boat.map(|b| b.position).or_else(|| {
                 self.mobs
                     .iter()
-                    .find(|m| m.id == v && equine::moved_by_client(m))
+                    .find(|m| m.id == v && self.guest_drives_mount(g, m))
                     .map(|m| m.position)
             })
         });
@@ -598,7 +611,7 @@ impl Game<'_> {
         let mount = vehicle.and_then(|v| {
             self.mobs
                 .iter()
-                .position(|m| m.id == v && equine::moved_by_client(m))
+                .position(|m| m.id == v && self.guest_drives_mount(g, m))
         });
         // The vehicle's id, kind, position, rotation, motion, box, step height
         // and ground.
@@ -722,16 +735,6 @@ impl Game<'_> {
             self.mobs[i] = m;
             let _ = self.handle_mob_events(steps);
         }
-        // Entity.move in `vehicle.move`, before the checks: a long move through
-        // water or a reset block resets the fall, which a move put back keeps
-        // (`absSnapTo` restores only the position).
-        if let Some(i) = mount {
-            self.mobs[i].fall_distance =
-                self.vehicle_fall_reset(self.mobs[i].fall_distance, old, resolved);
-        } else if let Some(i) = boat {
-            let reset = self.vehicle_fall_reset(self.boats[i].fall_distance, old, resolved);
-            self.boats.update(i, |boat| boat.fall_distance = reset);
-        }
         // An overridden decision is put back from wherever the vehicle starts:
         // the free-old-box exemption is the distance test's (review round 1),
         // like the hub's unobstructed-start check.
@@ -822,23 +825,38 @@ impl Game<'_> {
             // it for the tick like any other move.
             g.set_known_movement([target.x - old.x, target.y - old.y, target.z - old.z], true);
         });
+        // Entity.move records the collision-resolved path. A rejected
+        // packet removes that record, so only keep accepted moves.
+        let movement = horizon_client::entities::move_applies(wanted, resolved).then_some(
+            horizon_world::entity_move::MovementRecord {
+                from: old,
+                to: reached,
+                original: Some(wanted),
+            },
+        );
         if let Some(i) = mount {
             let mut m = self.mobs[i].clone();
             let mut events = Vec::new();
             let mut lent = horizon_client::health::LentLevel::take(&mut self.world);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let w = self.mob_world_base(&[]);
+                if !m.no_physics
+                    && let Some(record) = movement
+                {
+                    m.extra.client_moves.get_or_insert_default().add(record);
+                }
                 // absSnapTo: where and how its rider's client turned it; the
                 // rider sits on it from its own ride tick.
                 let delta = target.subtract(m.position);
                 m.position = target;
+                m.extra.turned_from.get_or_insert([m.yaw, m.head_pitch]);
                 m.yaw = p.yaw;
                 m.head_pitch = p.pitch;
-                // setOnGroundWithMovement and doCheckFallDamage with the client's
+                // setOnGroundWithMovement and the fall check with the client's
                 // ground and move: a landing hurts the horse and its riders.
                 let mut level = horizon_client::health::DamageLevel::lent(
                     &self.world,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     &mut lent,
                     Some(self.items()),
                     Some(&self.pack.block_registries),
@@ -856,14 +874,15 @@ impl Game<'_> {
             self.mobs[i] = m;
             // propagateFallToPassengers reaches the guests through `host`: it is out
             // of `self.lan` while their packet is handled.
-            let falls: Vec<(u32, f64, f32)> = events
+            let falls: Vec<_> = events
                 .iter()
                 .filter_map(|e| match *e {
                     horizon_client::mobs::MobEvent::FallToPassengers {
                         mob,
                         distance,
                         modifier,
-                    } => Some((mob, distance, modifier)),
+                        source,
+                    } => Some((mob, distance, modifier, source)),
                     _ => None,
                 })
                 .collect();
@@ -884,7 +903,7 @@ impl Game<'_> {
                 }
             }
             let _ = self.handle_mob_events(events);
-            for (mob, distance, modifier) in falls {
+            for (mob, distance, modifier, source) in falls {
                 let riders: Vec<u32> = self
                     .lan
                     .as_ref()
@@ -896,7 +915,7 @@ impl Game<'_> {
                     .map(|g| g.conn)
                     .collect();
                 for conn in riders {
-                    self.guest_hit_by(conn, |g| g.rider_fall_damage(distance, modifier));
+                    self.guest_hit_by(conn, |g| g.rider_fall_damage(distance, modifier, source));
                 }
             }
             return;
@@ -905,6 +924,9 @@ impl Game<'_> {
             return;
         };
         self.boats.update(i, |b| {
+            if let Some(record) = movement {
+                b.client_moves.get_or_insert_default().add(record);
+            }
             b.previous = old;
             // A player-driven boat keeps no delta movement on the server:
             // `AbstractBoat.tick`'s non-authoritative branch zeroes it every
@@ -934,22 +956,9 @@ impl Game<'_> {
             );
         });
         self.record_boat_end_portal_contact(id, old, reached, target, moved_box);
-        // handleMoveVehicle's `vehicle.move` counts the fall
-        // (AbstractBoat.checkFallDamage); the server's baseTick resets it in
-        // water (updateFluidInteraction), which this boat's skipped tick
-        // doesn't run.
-        use super::entity::Entity as _;
-        let mut probe = self.boats[i].clone();
-        let in_water = probe
-            .push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context)
-            .0
-            > 0.0;
-        // The long move reset ran before collision validation.
-        let fall = if in_water {
-            0.0
-        } else {
-            self.boat_fall(&self.boats[i], resolved.y)
-        };
+        // The fall check uses the client's actual displacement and the
+        // last fluid sample. The server walks the accepted moves at tick time.
+        let fall = self.boat_fall(&self.boats[i], target.y - old.y);
         self.boats.update(i, |b| b.fall_distance = fall);
         let seat = self.player_boat_seat(i);
         let Some(host) = self.lan.as_mut() else {

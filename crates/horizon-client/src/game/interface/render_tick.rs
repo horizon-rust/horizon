@@ -707,8 +707,7 @@ impl Game<'_> {
         let rain = self.view_weather(1.0).0;
         let biome = self
             .world
-            .chunks
-            .get(&(b[0] >> 4, b[2] >> 4))
+            .visible_chunk(b[0] >> 4, b[2] >> 4)
             .map_or(0, |c| c.biome(b[0], b[1], b[2]));
         let rains = world_biomes!(self).get(biome).precipitation;
         (rain, self.world.light(b[0], b[1], b[2]) >> 4, rains)
@@ -749,6 +748,32 @@ impl Game<'_> {
         self.tick_particle_engine();
     }
 
+    /// `LocalPlayer.aiStep`: the loading screen pauses the portal effect and
+    /// cooldown together. A local world's player counts down in handlePortal.
+    pub(super) fn tick_player_screen_effects(&mut self, loading: bool) {
+        if !loading {
+            let inside_portal = self.client_portal_effect();
+            self.screen_fx.tick_portal(inside_portal);
+            if self.remote.is_some() && self.portals.player.cooldown > 0 {
+                self.portals.player.cooldown -= 1;
+            }
+        }
+        let nausea = self.potions.effects.get("nausea").map(nausea_has_effect);
+        self.screen_fx.tick_spinning(nausea);
+    }
+
+    /// Whether nothing can see or hear the ambient particles and rain splashes: `--headless`,
+    /// with no control socket (its `status` counts particles and sounds), no benchmark and no
+    /// mod installed (a mod may listen to what they feed). A server never gets here, and a
+    /// window, `--offscreen` and a rendered agent session aren't `--headless`.
+    fn ambient_unobserved(&self) -> bool {
+        self.options.headless
+            && self.control.is_none()
+            && self.options.control.is_none()
+            && self.options.benchmark.is_none()
+            && mod_api::__private::loaded_mods().iter().next().is_none()
+    }
+
     /// The screen effects and fog, then what the level spawns around the camera
     /// (`ClientLevel.animateTick`, rain splashes, campfire smoke).
     pub(super) fn tick_particle_spawns(&mut self) {
@@ -760,15 +785,9 @@ impl Game<'_> {
         let mut animate_picks = mod_api::__private::listened(mod_api::HookId::BlockAnimateTick)
             .then(|| Vec::with_capacity(1334));
         if let Some(e) = eye {
-            let inside_portal = self.client_portal_effect();
-            self.screen_fx.tick_portal(inside_portal);
-            // LocalPlayer.aiStep: processPortalCooldown after the transition
-            // effect (a local world's player counts down in handlePortal).
-            if self.remote.is_some() && self.portals.player.cooldown > 0 {
-                self.portals.player.cooldown -= 1;
+            if self.remote.is_none() {
+                self.tick_player_screen_effects(false);
             }
-            let nausea = self.potions.effects.get("nausea").map(nausea_has_effect);
-            self.screen_fx.tick_spinning(nausea);
             // LocalPlayer water vision and AtmosphericFogEnvironment rain fog.
             let in_water = self.camera_fog_type(e) == FogType::Water;
             self.fog.tick(in_water, self.spectator());
@@ -776,6 +795,7 @@ impl Game<'_> {
             update_rain_fog(&mut self.fog, rain, sky_light, rains, 1.0);
         }
         laps.lap("tp_fx");
+        let unobserved = self.ambient_unobserved();
         self.particles.particle_level = self.settings.particles;
         if let Some(e) = eye {
             self.particles.camera = e;
@@ -860,7 +880,7 @@ impl Game<'_> {
             facts,
             collision: self.collision,
             biomes,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             raining_at: &raining_at,
             height_no_leaves: &height_no_leaves,
             firefly_bush_sounds,
@@ -884,13 +904,15 @@ impl Game<'_> {
             if let Some(registry) = &self.pack.polytone_particles {
                 registry.set_biomes(biomes);
             }
-            animate_tick(
-                self.res.animate(),
-                &mut self.particles,
-                &ctx,
-                block,
-                animate_picks.as_mut(),
-            );
+            if !unobserved {
+                animate_tick(
+                    self.res.animate(),
+                    &mut self.particles,
+                    &ctx,
+                    block,
+                    animate_picks.as_mut(),
+                );
+            }
             laps.lap("tp_animate");
             // The Horizon Weather option off means no rain visuals or sounds at all.
             if !weather_effects_canceled && rain > 0.0 && self.settings.horizon.weather {
@@ -919,6 +941,10 @@ impl Game<'_> {
                         break;
                     }
                     let (bx, bz) = (random.next_double(), random.next_double());
+                    // The draws above keep the rain sound's odds; only the splash is skipped.
+                    if unobserved {
+                        continue;
+                    }
                     let state = world.block(x, below, z);
                     let f = facts.get(state);
                     let block_top = match self.collision.cached_shapes().cached_shape(state) {
@@ -1039,6 +1065,7 @@ impl Game<'_> {
             self.particles
                 .polytone_entity(&level, "minecraft:player", feet);
         }
+        laps.lap("tp_polytone");
         let player = self.player.as_ref();
         let mobs = &self.mobs;
         let mob_index = &mut self.mob_index;
@@ -1157,6 +1184,107 @@ mod tests {
     use horizon_client::chunk::Chunk;
     use horizon_world::registry::BlockStateId;
     use std::sync::Arc;
+
+    /// An unobserved `--headless` client makes no ambient or splash particles; with anything
+    /// that could see them it does, and the rain sound is the same either way.
+    #[test]
+    #[ignore = "daily"]
+    fn only_an_unobserved_headless_client_skips_ambient_particles() {
+        use horizon_client::motion::PlayerMotion;
+        use horizon_core::geometry::Vec3;
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            // Plains, where it rains.
+            let plains = u32::from(game.res.biomes().id("minecraft:plains"));
+            let mut chunk = Chunk::empty(0, 0);
+            for section in &mut chunk.sections {
+                let section = Arc::make_mut(section);
+                for i in 0..64 {
+                    section.biomes.set(i, plains);
+                }
+            }
+            game.world.chunks.insert((0, 0), Arc::new(chunk));
+            let torch = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:torch")
+                .unwrap();
+            // Torches to animate, on a floor the rain lands on.
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    game.world.set(x, 59, z, stone).unwrap();
+                    for y in 60..68 {
+                        game.world.set(x, y, z, torch).unwrap();
+                    }
+                }
+            }
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.0, 68.0, 8.0)).unwrap());
+            game.title = None;
+            game.audio.record_heard = true;
+            game.world.weather.raining = true;
+            game.world.weather.rain_level = (1.0, 1.0);
+            // The torches' flames, the rain splashes and the rain sound's state, over some ticks.
+            let run = |game: &mut super::super::Game<'_>| {
+                game.particles.clear();
+                game.rain_sound_time = 0;
+                game.audio.heard.clear();
+                let before = game.particles.made().clone();
+                for tick in 0..20 {
+                    game.world.game_time = tick;
+                    game.tick_particle_spawns();
+                }
+                let after = game.particles.made();
+                let made = |name: &str| {
+                    after.get(name).copied().unwrap_or(0) - before.get(name).copied().unwrap_or(0)
+                };
+                let rain = game
+                    .audio
+                    .heard
+                    .iter()
+                    .filter(|(name, _)| name.starts_with("minecraft:weather.rain"))
+                    .map(|(_, n)| *n)
+                    .sum::<u32>();
+                (made("flame"), made("rain"), rain, game.rain_sound_time)
+            };
+
+            game.options.headless = false;
+            let window = run(game);
+            assert!(
+                window.0 > 0 && window.1 > 0,
+                "a window's client spawns both"
+            );
+            assert!(window.2 > 0, "rain was heard");
+
+            game.options.headless = true;
+            let skipped = run(game);
+            assert_eq!(
+                (skipped.0, skipped.1),
+                (0, 0),
+                "nothing sees a headless client's particles"
+            );
+            assert_eq!(
+                (skipped.2, skipped.3),
+                (window.2, window.3),
+                "the rain sound"
+            );
+
+            game.options.control = Some("unused".into());
+            let asked = run(game);
+            assert!(asked.0 > 0 && asked.1 > 0, "a control socket can ask");
+            game.options.control = None;
+
+            mod_platform::__private::with_test_packages(&["watcher"], || {
+                let watched = run(game);
+                assert!(watched.0 > 0 && watched.1 > 0, "a mod may listen");
+            });
+        });
+    }
 
     /// `Hud.extractCameraOverlays` walks `EquipmentSlot.values()`:
     /// MAINHAND, OFFHAND, FEET, LEGS, CHEST, HEAD. With an overlay worn in

@@ -27,6 +27,7 @@ mod block_entity_tickers_fixture;
 mod block_particles_fixture;
 mod block_tint_probe;
 mod block_transform_fixture;
+mod boat_click_fixture;
 mod breaking_fixture;
 mod brewing_fixture;
 mod camera_probe;
@@ -50,6 +51,7 @@ mod enchantment_world_probe;
 mod entity_anim_fixture;
 mod entity_components_probe;
 mod entity_death_loot_fixture;
+mod entity_nbt_order_probe;
 mod entity_particles_probe;
 mod entity_sound_packet_fixture;
 mod entity_type_facts_fixture;
@@ -89,6 +91,7 @@ mod mob_attribute_nbt_fixture;
 mod mob_attributes_fixture;
 mod music_fixture;
 mod natural_spawn_fixture;
+mod nautilus_feed_fixture;
 mod old_chunk_probe;
 mod options_probe;
 mod pack_resources_fixture;
@@ -161,6 +164,7 @@ probes! {
     block_entity_tickers_fixture,
     block_particles_fixture,
     block_transform_fixture,
+    boat_click_fixture,
     furnace_fixture,
     brewing_fixture,
     breaking_fixture,
@@ -190,6 +194,7 @@ probes! {
     entity_anim_fixture,
     entity_components_probe,
     entity_death_loot_fixture,
+    entity_nbt_order_probe,
     entity_particles_probe,
     environment_attribute_modifier_fixture,
     environment_fixture,
@@ -253,6 +258,7 @@ probes! {
     skin_image_fixture,
     late_entity_pair_fixture,
     legacy_owner_cache_fixture,
+    nautilus_feed_fixture,
     sheep_dye_fixture,
     shulker_bullet_probe,
     allay_interaction_fixture,

@@ -3,15 +3,19 @@
 //! debug overlay's GUI scale. The statuses live in `debug-profile.json`
 //! (`horizon_client::debug_entries`).
 //! https://mcsrc.dev/2/26.3/net/minecraft/client/gui/screens/debug/DebugOptionsScreen
-use super::{Game, Screen};
+use super::{
+    Game, Screen,
+    screen_info::{Tr, tr},
+};
 use horizon_client::{
     debug_entries::{Category, Entry, Profile, Status, search},
     hud::HudBatch,
     options_file::V,
     text::Text,
     ui::{self, EditBox, Scroll},
+    widgets::{self, Narratable, ScreenInfo, What},
 };
-use winit::event::{ElementState, KeyEvent};
+use mod_api::{DebugChart, DebugEntryStatus};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// `HeaderAndFooterLayout(this, 61, 33)`.
@@ -96,6 +100,32 @@ const BUTTONS: [(Status, &str, u32); 3] = [
     (Status::AlwaysOn, "debug.entry.always", WARNING),
 ];
 
+/// `OptionEntry.narrateButton`: what the entry is set to now, then the button's
+/// text, with a cycle button's usage while it can be pressed. Its booleans
+/// both show the same text, so that is also the value a press moves to.
+fn status_button(name: &str, now: Status, button: Status, label: &str, tr: Tr<'_>) -> What {
+    let now_key = match now {
+        Status::AlwaysOn => "debug.entry.currently.alwaysOn",
+        Status::InOverlay => "debug.entry.currently.inOverlay",
+        Status::Never => "debug.entry.currently.never",
+    };
+    What::NamedCycle {
+        title: tr("options.generic_value", &[&tr(now_key, &[name]), label]),
+        next: label.to_owned(),
+        active: now != button,
+    }
+}
+
+/// The path of the entry `id` names, if there is one: a vanilla id with or without
+/// `minecraft:`, or a mod's own id, which that prefix never goes in front of.
+fn entry_path(id: &str) -> Option<&str> {
+    let path = id
+        .strip_prefix("minecraft:")
+        .filter(|path| !path.contains(':'))
+        .unwrap_or(id);
+    horizon_client::debug_entries::entry(path).map(|_| path)
+}
+
 impl Game<'_> {
     /// `DebugScreenOverlay.showDebugScreen`: whether the debug overlay will draw this frame,
     /// accounting for enabled debug entries (including always-on entries while F3 is off) and
@@ -104,6 +134,57 @@ impl Game<'_> {
         let screen_open = self.title.is_some() || self.screen != Screen::Playing;
         let reduced = self.reduced_debug_info();
         self.debug_entries.any_enabled(self.debug, reduced) && !(self.ui.hide_gui && !screen_open)
+    }
+    /// `DebugScreenEntryList.getStatus`, for a mod.
+    pub(in crate::game) fn debug_entry_status(&self, id: &str) -> DebugEntryStatus {
+        // The profile keeps the status of a removed mod's entry, which no longer exists.
+        let Some(path) = entry_path(id) else {
+            return DebugEntryStatus::Never;
+        };
+        match self.debug_entries.status(path) {
+            Status::AlwaysOn => DebugEntryStatus::AlwaysOn,
+            Status::InOverlay => DebugEntryStatus::InOverlay,
+            Status::Never => DebugEntryStatus::Never,
+        }
+    }
+    /// `DebugScreenEntryList.setStatus`, for a mod; only an entry that exists.
+    pub(in crate::game) fn set_debug_entry_status(
+        &mut self,
+        id: &str,
+        status: DebugEntryStatus,
+    ) -> bool {
+        let Some(path) = entry_path(id) else {
+            return false;
+        };
+        let status = match status {
+            DebugEntryStatus::AlwaysOn => Status::AlwaysOn,
+            DebugEntryStatus::InOverlay => Status::InOverlay,
+            DebugEntryStatus::Never => Status::Never,
+        };
+        self.debug_entries.set_status(path, status);
+        true
+    }
+    /// `DebugScreenOverlay.showProfilerChart`, `showFpsCharts` and `showNetworkCharts`.
+    pub(in crate::game) fn debug_chart_visible(&self, chart: DebugChart) -> bool {
+        self.debug
+            && match chart {
+                DebugChart::Profiler => self.debug_charts.profiler.shown,
+                DebugChart::Fps => self.debug_charts.fps,
+                DebugChart::Network => self.debug_charts.network,
+            }
+    }
+    /// The chart's F3 key, pressed only when it would change what `visible` asks for.
+    pub(in crate::game) fn set_debug_chart_visible(&mut self, chart: DebugChart, visible: bool) {
+        if self.debug_chart_visible(chart) == visible {
+            return;
+        }
+        let mut overlay = self.debug;
+        match chart {
+            DebugChart::Profiler => self.debug_charts.profiler.toggle(&mut overlay),
+            DebugChart::Fps => self.debug_charts.toggle_fps(&mut overlay),
+            DebugChart::Network => self.debug_charts.toggle_network(&mut overlay),
+        }
+        self.set_debug_overlay(overlay);
     }
     /// `KeyboardHandler`'s F3+F6: closes the screen if it is open, else opens
     /// it over whatever screen yields (`canInterruptScreen`), closing that
@@ -179,30 +260,36 @@ impl Game<'_> {
     }
     /// `debugGuiScale`'s button: `GUI Scale: Unchanged`, `Auto` or the scale.
     fn debug_gui_scale_label(&self) -> Text {
-        let value = match self.settings.file.int("debugGuiScale") {
-            -1 => Text::translate("options.debugGuiScale.unchanged", &[]),
-            0 => Text::translate("options.guiScale.auto", &[]),
-            n => Text::literal(n.to_string()),
-        };
+        let value = Self::debug_gui_scale_value(self.settings.file.int("debugGuiScale"));
         Text::translate(
             "options.generic_value",
             &[Text::translate("options.guiScale", &[]), value],
         )
     }
+    fn debug_gui_scale_value(scale: i32) -> Text {
+        match scale {
+            -1 => Text::translate("options.debugGuiScale.unchanged", &[]),
+            0 => Text::translate("options.guiScale.auto", &[]),
+            n => Text::literal(n.to_string()),
+        }
+    }
     /// `ClampingLazyMaxIntRange(-1, window.calculateScale(0, unicode))` as a
     /// CycleButton: the next value, or the previous one with Shift.
-    fn cycle_debug_gui_scale(&mut self, back: bool) {
+    fn next_debug_gui_scale(&self, back: bool) -> i32 {
         let size = self.renderer.as_ref().map_or([1280, 720], |r| {
             [r.config.width as i32, r.config.height as i32]
         });
         let max = horizon_client::window::calculate_scale(size, 0, self.settings.force_unicode);
         let current = self.settings.file.int("debugGuiScale").clamp(-1, max);
-        let next = match (back, current) {
+        match (back, current) {
             (false, c) if c >= max => -1,
             (false, c) => c + 1,
             (true, -1) => max,
             (true, c) => c - 1,
-        };
+        }
+    }
+    fn cycle_debug_gui_scale(&mut self, back: bool) {
+        let next = self.next_debug_gui_scale(back);
         self.settings.file.set("debugGuiScale", V::Int(next));
         self.settings.save(&Self::options_path());
     }
@@ -238,11 +325,21 @@ impl Game<'_> {
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
         let (title_x, header_top, lines) = self.debug_options_header(w);
         let gui_scale_label = self.debug_gui_scale_label();
+        let next_gui_scale = self.next_debug_gui_scale(self.has_shift_down());
+        widgets::begin_screen(|| ScreenInfo::new("debug_options", tr("debug.options.title", &[])));
         let s = self.debug_options.as_mut().unwrap();
         let first = batch.vertices.len();
         let left = row_left(w);
         let inside = cursor.1 >= top && cursor.1 < bottom;
         let mut tooltip = None;
+        let list = widgets::key_of(&"debug options");
+        widgets::narratable(|| {
+            let hovered = (inside && ui::hovered(cursor, left, top, ROW_WIDTH, bottom - top))
+                .then(|| ((cursor.1 - top - 2.0 + s.scroll.amount.trunc()) / ITEM).floor())
+                .filter(|&row| row >= 0.0 && row < rows.len() as f32);
+            let rect = [0.0, top, w, bottom - top];
+            Narratable::container_list(rows.len(), hovered.map(|row| row as usize), rect).key(list)
+        });
         for (i, row) in rows.iter().enumerate() {
             let y = top + 2.0 - s.scroll.amount.trunc() + i as f32 * ITEM;
             if y + ITEM < top || y > bottom {
@@ -257,6 +354,11 @@ impl Game<'_> {
                     let lw = atlas.font.width_text(&label);
                     let lx = (cx + (ROW_WIDTH - 4.0) / 2.0 - (lw + 8.0) / 2.0).floor() + 4.0;
                     batch.text_styled(atlas, &label, lx, cy + 4.0, u32::MAX, true);
+                    widgets::narratable(|| {
+                        Narratable::text(label.plain(), [lx - 4.0, cy, lw + 8.0, 17.0])
+                            .without_tooltip()
+                            .child_of(list, i)
+                    });
                 }
                 Row::Option(entry) => {
                     let allowed = entry.reduced || !reduced;
@@ -277,6 +379,14 @@ impl Game<'_> {
                         });
                         let hover = inside && ui::hovered(cursor, x, cy, BUTTON, 16.0);
                         ui::button(batch, atlas, x, cy, BUTTON, 16.0, &label, !selected, hover);
+                        widgets::last_narratable(|n| {
+                            n.what =
+                                status_button(entry.path, status, status_of, &label.plain(), &tr);
+                            n.key = widgets::key_of(&(entry.path, key));
+                            n.hovered = Some(hover);
+                            n.hint = Some(String::new());
+                            n.parent = Some((list, i));
+                        });
                     }
                     if !allowed && inside && ui::hovered(cursor, cx, y, xs[0] - cx, ITEM) {
                         tooltip = Some(Text::translate("debug.options.notAllowed.tooltip", &[]));
@@ -301,6 +411,12 @@ impl Game<'_> {
         s.search.y = header_top;
         let hovered = s.search.hovered_at(cursor);
         s.search.draw_hovered(batch, atlas, None, hovered);
+        // The header's box is added before the list.
+        widgets::last_narratable_at(0, |n| {
+            if let What::EditBox { message, .. } = &mut n.what {
+                *message = tr("debug.options.search", &[]);
+            }
+        });
         if s.search.value.is_empty() {
             let hint = Text::translate("debug.options.search", &[])
                 .with_color(HINT)
@@ -352,6 +468,15 @@ impl Game<'_> {
                 active[i],
                 hover,
             );
+            if i == 2 {
+                widgets::last_narratable(|n| {
+                    n.what = What::Cycle {
+                        message: label.plain(),
+                        next: Self::debug_gui_scale_value(next_gui_scale).plain(),
+                        active: true,
+                    };
+                });
+            }
             if i == 2 && hover {
                 tooltip = Some(Text::translate("options.debugGuiScale.tooltip", &[]));
             }
@@ -469,19 +594,19 @@ impl Game<'_> {
             s.scroll.release();
         }
     }
-    /// A key the debug keys left: Escape closes, the rest edits the search.
-    pub(super) fn debug_options_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        let PhysicalKey::Code(key) = event.physical_key else {
-            return;
-        };
+    /// `debug_options_key` on a key's fields, for a press no window event
+    /// carries (the touch aux grid's synthetic keys).
+    pub(in crate::game) fn debug_options_key_code(
+        &mut self,
+        key: KeyCode,
+        logical_key: &winit::keyboard::Key,
+        text: Option<&str>,
+    ) {
         if key == KeyCode::Escape {
             self.close_debug_options();
             return;
         }
-        let shortcut = self.edit_shortcut(event);
+        let shortcut = self.edit_shortcut_key(logical_key, PhysicalKey::Code(key), true);
         let ctrl = self.has_control_down_with_quirk();
         let shift = self.has_shift_down();
         let types_text = self.types_text();
@@ -495,7 +620,7 @@ impl Game<'_> {
             s.search.shortcut(shortcut, &mut self.clipboard);
         } else if !s.search.key(key, ctrl, shift)
             && types_text
-            && let Some(text) = event.text.as_deref()
+            && let Some(text) = text
         {
             self.debug_options_type(text);
         }
@@ -588,6 +713,26 @@ mod tests {
         assert_eq!(row_left(427.0), 38.0);
         assert_eq!(button_xs(40.0), [206.0, 266.0, 326.0]);
         assert_eq!(footer(427.0, 240.0), ([2.0, 126.0, 250.0, 364.0], 213.0));
+    }
+
+    /// `OptionEntry.narrateButton`: the entry's present status, then the button.
+    #[test]
+    fn a_status_button_says_the_entry_its_status_and_itself() {
+        let tr = |key: &str, args: &[&str]| format!("{key}({})", args.join(", "));
+        let button = |of, label: &str| status_button("fps", Status::AlwaysOn, of, label, &tr);
+        assert_eq!(
+            button(Status::InOverlay, "In Overlay"),
+            What::NamedCycle {
+                title: "options.generic_value(debug.entry.currently.alwaysOn(fps), In Overlay)"
+                    .into(),
+                next: "In Overlay".into(),
+                active: true,
+            }
+        );
+        assert!(matches!(
+            button(Status::AlwaysOn, "Always"),
+            What::NamedCycle { active: false, .. }
+        ));
     }
 
     /// F3+F6 interrupts every screen whose Esc would close it
@@ -731,6 +876,45 @@ mod tests {
             bytemuck::cast_slice::<_, u8>(&copied.vertices),
             bytemuck::cast_slice::<_, u8>(&painted.vertices)
         );
+    }
+
+    /// A mod reads and sets an entry's status and the charts, as the F3 keys and screen do.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_reads_and_sets_debug_entries_and_charts() {
+        use mod_api::{DebugChart, DebugEntryStatus};
+        let mut resources = None;
+        let mut game = title_game(&mut resources);
+        game.debug_entries = Default::default();
+        assert!(game.set_debug_entry_status("minecraft:fps", DebugEntryStatus::AlwaysOn));
+        assert_eq!(game.debug_entry_status("fps"), DebugEntryStatus::AlwaysOn);
+        assert!(!game.set_debug_entry_status("no_such_entry", DebugEntryStatus::AlwaysOn));
+        assert_eq!(
+            game.debug_entry_status("no_such_entry"),
+            DebugEntryStatus::Never
+        );
+        // A removed mod's entry is still in the profile and reads as `Never`.
+        game.debug_entries.set_status(
+            "gone:stats",
+            horizon_client::debug_entries::Status::AlwaysOn,
+        );
+        assert_eq!(
+            game.debug_entry_status("gone:stats"),
+            DebugEntryStatus::Never
+        );
+        assert_eq!(super::entry_path("minecraft:fps"), Some("fps"));
+        assert_eq!(super::entry_path("minecraft:gone:stats"), None);
+        assert!(!game.debug_chart_visible(DebugChart::Fps));
+        game.set_debug_chart_visible(DebugChart::Fps, true);
+        assert!(game.debug && game.debug_chart_visible(DebugChart::Fps));
+        game.set_debug_chart_visible(DebugChart::Network, true);
+        assert!(game.debug_chart_visible(DebugChart::Network));
+        assert!(!game.debug_chart_visible(DebugChart::Fps));
+        game.set_debug_chart_visible(DebugChart::Network, false);
+        assert!(game.debug && !game.debug_chart_visible(DebugChart::Network));
+        game.set_debug_chart_visible(DebugChart::Profiler, true);
+        game.set_debug_chart_visible(DebugChart::Profiler, true);
+        assert!(game.debug_chart_visible(DebugChart::Profiler));
     }
 
     #[test]

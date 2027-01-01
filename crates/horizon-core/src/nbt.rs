@@ -371,16 +371,12 @@ impl Limits {
         }
     }
 
-    /// Chunks, entities, POI and the world's `.dat` files: vanilla reads and
-    /// writes them with `NbtAccounter.unlimitedHeap()` (`NbtIo.read`), so a
-    /// chunk past the default node cap (a few thousand full containers) still
-    /// loads. The byte cap is the launcher's level.dat cap (32 MiB): real
-    /// `.dat` files are kilobytes, a full-height chunk's sections are well
-    /// under a megabyte decoded, and even an entity- or block-entity-dense
-    /// chunk (tens of thousands of entries at tens of tags each) stays far
-    /// inside both caps. Past them, [`MAX_SAVED_NODES`] bounds what the tree
-    /// takes in memory, so a crafted chunk that expands ~1000:1 is refused
-    /// after a bounded allocation instead of exhausting the process.
+    /// The world's `.dat` files and other single trees saved with them (region records take
+    /// [`Limits::chunks`]): vanilla reads and writes them with `NbtAccounter.unlimitedHeap()`
+    /// (`NbtIo.read`), so one past the default node cap still loads. The byte cap is the
+    /// launcher's level.dat cap (32 MiB): real `.dat` files are kilobytes. Past the caps,
+    /// [`MAX_SAVED_NODES`] bounds what the tree takes in memory, so a crafted file that expands
+    /// ~1000:1 is refused after a bounded allocation instead of exhausting the process.
     pub fn saved() -> Self {
         Self {
             max_bytes: 32 << 20,
@@ -389,11 +385,12 @@ impl Limits {
         }
     }
 
-    /// Chunk records an eager world upgrade reads and writes again: vanilla's `RegionFileStorage` reads
-    /// them with `NbtAccounter.unlimitedHeap()`, and a world can hold a chunk well past [`Limits::saved`]'s
-    /// 32 MiB (seen: 147 MB unpacked, an oversized `c.X.Z.mcc` record) that opens in vanilla. These are the
-    /// server's own world files, not network or mod input: 1 GiB of decoded bytes and 2^27 tags bound what
-    /// a damaged or crafted record takes in memory.
+    /// Region records (chunks, proto chunks, entities and POI), in play and in world upgrades and
+    /// conversions: vanilla's `RegionFileStorage.read` reads them with `NbtAccounter.unlimitedHeap()`,
+    /// and a world can hold a chunk well past [`Limits::saved`]'s 32 MiB (seen: 147 MB unpacked, an
+    /// oversized `c.X.Z.mcc` record) that opens in vanilla. These are the server's own world files, not
+    /// network or mod input: 1 GiB of decoded bytes (seven times that chunk) and 2^27 tags only bound
+    /// what a damaged or crafted record takes in memory, and a record past them is kept as it is.
     pub fn chunks() -> Self {
         Self {
             max_bytes: 1 << 30,
@@ -1113,10 +1110,52 @@ struct Writer<'a> {
     canonical_nan: bool,
 }
 impl Writer<'_> {
+    /// The payload of a root compound of `values` and `entry`. Apart from [`Self::payload`], whose stack
+    /// frame every level of a deep tag pays for.
+    fn compound_around(
+        &mut self,
+        values: &BTreeMap<JavaString, Tag>,
+        entry: &RawEntry<'_>,
+    ) -> Result<(), Error> {
+        if self.nodes >= self.max_nodes {
+            return Err(self.error("node limit exceeded"));
+        }
+        self.nodes += 1;
+        if self.max_depth == 0 {
+            return Err(self.error("depth limit exceeded"));
+        }
+        let mut entry = Some(entry);
+        for (name, value) in values {
+            if let Some(entry) = entry.take_if(|e| name.0.iter().copied().gt(e.name.encode_utf16()))
+            {
+                self.raw_entry(entry)?;
+            }
+            self.field_header(name, value)?;
+            self.payload(value, 1, None)?;
+        }
+        if let Some(entry) = entry {
+            self.raw_entry(entry)?;
+        }
+        self.put(&[0])
+    }
+
+    fn raw_entry(&mut self, entry: &RawEntry<'_>) -> Result<(), Error> {
+        if entry.nodes > self.max_nodes - self.nodes {
+            return Err(self.error("node limit exceeded"));
+        }
+        self.nodes += entry.nodes;
+        // Its outermost container is at depth 1.
+        if entry.depth >= self.max_depth {
+            return Err(self.error("depth limit exceeded"));
+        }
+        self.put(entry.bytes)
+    }
+
     fn root(
         &mut self,
         name: Option<&JavaString>,
         tag: &Tag,
+        entry: Option<&RawEntry<'_>>,
         order: Option<&dyn WriteOrder>,
     ) -> Result<(), Error> {
         let id = tag.id();
@@ -1126,7 +1165,10 @@ impl Writer<'_> {
         {
             self.string(name)?;
         }
-        self.payload(tag, 0, order)
+        match (tag, entry) {
+            (Tag::Compound(values), Some(entry)) => self.compound_around(values, entry),
+            _ => self.payload(tag, 0, order),
+        }
     }
 
     fn error(&self, reason: &'static str) -> Error {
@@ -1371,6 +1413,27 @@ pub fn write_named_ordered_into(
     write_into(Some(&root.name), &root.tag, limits, out, Some(order))
 }
 
+/// An entry of a root compound that is encoded already: its type, name and payload.
+pub struct RawEntry<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+    /// The tags in it, for [`Limits::max_nodes`].
+    pub nodes: usize,
+    /// How many lists and compounds are in one another at most, for [`Limits::max_depth`].
+    pub depth: usize,
+}
+
+/// [`write_named_into`] with `entry` too, where its name sorts among the root compound's: the bytes
+/// are those of a root holding it.
+pub fn write_named_around(
+    root: &NamedTag,
+    entry: RawEntry<'_>,
+    limits: Limits,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    write_entries(Some(&root.name), &root.tag, Some(entry), limits, out, None)
+}
+
 /// Append network NBT with the same encoding as [`write_network`].
 /// Limits and error offsets are relative to the tag; on error, `out`'s contents are unchanged.
 pub fn write_network_into(tag: &Tag, limits: Limits, out: &mut Vec<u8>) -> Result<(), Error> {
@@ -1458,6 +1521,17 @@ fn write_into(
     out: &mut Vec<u8>,
     order: Option<&dyn WriteOrder>,
 ) -> Result<(), Error> {
+    write_entries(name, tag, None, limits, out, order)
+}
+
+fn write_entries(
+    name: Option<&JavaString>,
+    tag: &Tag,
+    entry: Option<RawEntry<'_>>,
+    limits: Limits,
+    out: &mut Vec<u8>,
+    order: Option<&dyn WriteOrder>,
+) -> Result<(), Error> {
     let start = out.len();
     // Reserve the encoded size up front (bounded by the byte limit) so a fresh or
     // freshly-grown buffer reaches its final capacity in one allocation instead of
@@ -1470,6 +1544,9 @@ fn write_into(
         estimate += size_take(&mut budget, string_size_estimate(name));
     }
     estimate += size_estimate(tag, 0, limits.max_depth, &mut budget);
+    if let Some(entry) = &entry {
+        estimate += size_take(&mut budget, entry.bytes.len());
+    }
     if estimate > 0 {
         out.reserve(estimate);
     }
@@ -1484,7 +1561,7 @@ fn write_into(
         empty_long_strings: name.is_some(),
         canonical_nan: name.is_some(),
     }
-    .root(name, tag, order);
+    .root(name, tag, entry.as_ref(), order);
     if result.is_err() {
         out.truncate(start);
     }

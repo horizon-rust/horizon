@@ -1216,6 +1216,7 @@ fn creeper_fall_swell_uses_custom_fuse_without_a_zero_floor() {
             level,
             100.0,
             0.0,
+            horizon_world::block_landing::LandingDamage::Fall,
             &mut Vec::new(),
         );
         assert_eq!(mob.swell, expected, "Fuse={fuse:?}");
@@ -2248,7 +2249,7 @@ fn loaded_item_lifetime_counters_tick_with_signed_sentinels() {
         return;
     }
     let assets = crate::assets::Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
     let collision = crate::collisions::load(&root, registry).unwrap();
     let fluids = crate::motion::FluidResources::new(&assets, &facts).unwrap();
@@ -3293,6 +3294,7 @@ fn every_orb_set_experience_orb_accepts_reloads_unchanged() {
 #[test]
 fn orbs_save_and_load_their_fire() {
     let mut o = ExperienceOrb {
+        stuck: horizon_core::geometry::Vec3::ZERO,
         attachment_lifetime: Default::default(),
         rotation: [0.0, 0.0],
         join: Default::default(),

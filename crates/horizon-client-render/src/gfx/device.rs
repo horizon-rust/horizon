@@ -103,7 +103,8 @@ impl wgpu::rwh::HasDisplayHandle for WindowDisplay {
 /// OpenGL. Each is tried when the one before has no surface, adapter or device. A native
 /// crash in the driver can't be caught in the game; the launcher switches the setting to
 /// DirectX 12 after one at the renderer's start on Vulkan (#746) or, on Windows, OpenGL
-/// (#18291). macOS and iOS have Metal only.
+/// (#18291), and after one in this search has the next start skip Vulkan (`held` in
+/// `device_search`, #32817). macOS and iOS have Metal only.
 pub(crate) fn backend_order(
     api: GraphicsApi,
     os: &str,
@@ -126,6 +127,15 @@ pub(crate) fn backend_order(
         GraphicsApi::OpenGl => vec![Backends::GL],
     }
 }
+/// After normal startup recovery has exhausted its retries, keep the machine's Auto order.
+pub fn remaining_windows_apis(arch: &str, failed: &[GraphicsApi]) -> Vec<GraphicsApi> {
+    backend_order(GraphicsApi::Auto, "windows", arch, false)
+        .into_iter()
+        .map(|backend| api_for_backends(backend, GraphicsApi::Auto))
+        .filter(|api| !failed.contains(api))
+        .collect()
+}
+
 fn backends_name(backends: wgpu::Backends) -> &'static str {
     match backends {
         wgpu::Backends::VULKAN => "Vulkan",
@@ -365,6 +375,8 @@ pub struct RendererWindow<'a> {
     current: Target,
     recreate: Option<&'a mut dyn FnMut() -> Result<Arc<Window>>>,
     replace: bool,
+    /// Exclusive recovery steps through Auto itself, including failures after opening.
+    pub single_backend: bool,
 }
 
 impl From<Arc<Window>> for RendererWindow<'_> {
@@ -373,6 +385,7 @@ impl From<Arc<Window>> for RendererWindow<'_> {
             current: Target::Native(current),
             recreate: None,
             replace: false,
+            single_backend: false,
         }
     }
 }
@@ -384,6 +397,7 @@ impl<'a> RendererWindow<'a> {
             current: Target::Texture(size),
             recreate: None,
             replace: false,
+            single_backend: false,
         }
     }
 
@@ -453,8 +467,12 @@ pub(super) async fn open_device(
     let searched = Arc::new(std::sync::atomic::AtomicBool::new(false));
     *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) =
         api_choice(api, GraphicsApi::from_env(), wgpu_backend);
-    let effective_api = api.with_env();
-    let active_api = Arc::new(std::sync::Mutex::new(effective_api));
+    let api = if window.single_backend {
+        api
+    } else {
+        api.with_env()
+    };
+    let active_api = Arc::new(std::sync::Mutex::new(api));
     let active_for_timeout = active_api.clone();
     let searched_for_timeout = searched.clone();
     let (disarm, _watchdog) = arm_search_watchdog(
@@ -462,7 +480,7 @@ pub(super) async fn open_device(
         DEVICE_OPEN_GRACE,
         searched.clone(),
         move || {
-            let hung = active_for_timeout.lock().map_or(effective_api, |g| *g);
+            let hung = active_for_timeout.lock().map_or(api, |g| *g);
             super::safe_start::mark_watchdog_hang(&searched_for_timeout, hung);
             log::error!("{}", device_search_timed_out(timeout));
             log::logger().flush();
@@ -489,21 +507,24 @@ async fn open_device_search(
     window: &mut RendererWindow<'_>,
     offscreen: bool,
     wgpu_backend: bool,
-    api: GraphicsApi,
+    effective_api: GraphicsApi,
     needs: surface_setup::DeviceNeeds,
     active_api: &std::sync::Mutex<GraphicsApi>,
 ) -> Result<Opened> {
-    let effective_api = api.with_env();
     let tries = device_search(
         effective_api,
         std::env::consts::OS,
         // The machine's: the x64 build emulated on a Windows ARM64 PC has its GPU too (#7513).
         horizon_system::machine_arch(),
         wgpu_backend,
+        window.single_backend,
+        super::safe_start::holds(effective_api),
     );
     // WGPU_BACKEND chooses the backend itself, so its choice is explicit for the guard.
     let policy_api = if wgpu_backend {
         GraphicsApi::Vulkan
+    } else if window.single_backend {
+        GraphicsApi::Auto
     } else {
         effective_api
     };
@@ -518,7 +539,7 @@ async fn open_device_search(
                 if let Some(first) = &first {
                     log::warn!(
                         "Horizon renderer: the chosen graphics API gave no GPU ({first}); {}",
-                        if allow_cpu {
+                        if is_software(opened.adapter.get_info().device_type) {
                             "rendering on the CPU, which is slow"
                         } else {
                             "using the GPU through another one"
@@ -587,25 +608,40 @@ pub(super) fn device_search_timed_out(waited: Duration) -> String {
 /// its GPU through OpenGL (#5185), and a Fermi GPU has no Vulkan or DirectX 12 driver but
 /// OpenGL (#3978). DirectX 12 tries nothing else: the launcher chooses it after Vulkan or
 /// OpenGL crashed in the driver at the renderer's start (#746, #18291), which the game can't
-/// catch, so going back to either would crash again; WARP is slow but runs.
+/// catch, so going back to either would crash again; WARP is slow but runs. `held`: `api` is not
+/// the player's choice but where Auto goes on after another API hung or crashed in this search
+/// (`safe_start::take_watchdog`). Then that API alone comes last, after software rendering: a
+/// Fermi GPU whose Vulkan driver crashes goes from DirectX 12 on to OpenGL (#32817), and a PC
+/// where nothing else opens still gets there.
 pub(crate) fn device_search(
     api: GraphicsApi,
     os: &str,
     arch: &str,
     wgpu_backend: bool,
+    single_backend: bool,
+    held: bool,
 ) -> Vec<(Vec<wgpu::Backends>, bool)> {
     let chosen = backend_order(api, os, arch, wgpu_backend);
     let mut tries = vec![(chosen.clone(), false)];
-    if chosen != [wgpu::Backends::DX12] {
-        let others: Vec<_> = backend_order(GraphicsApi::Auto, os, arch, wgpu_backend)
-            .into_iter()
-            .filter(|b| !chosen.contains(b))
-            .collect();
+    if !single_backend && (held || chosen != [wgpu::Backends::DX12]) {
+        let (skipped, others): (Vec<_>, Vec<_>) =
+            backend_order(GraphicsApi::Auto, os, arch, wgpu_backend)
+                .into_iter()
+                .filter(|b| !chosen.contains(b))
+                .partition(|b| {
+                    let asked = api_for_backends(*b, GraphicsApi::Auto);
+                    held && super::safe_start::fallback_api_for_hang(asked, os) == Some(api)
+                });
         if !others.is_empty() {
             tries.push((others, false));
         }
+        tries.push((chosen, true));
+        if !skipped.is_empty() {
+            tries.push((skipped, true));
+        }
+    } else {
+        tries.push((chosen, true));
     }
-    tries.push((chosen, true));
     tries
 }
 fn api_for_backends(backends: wgpu::Backends, fallback: GraphicsApi) -> GraphicsApi {
@@ -639,10 +675,12 @@ async fn open_device_with(
         let name = backends_name(backends);
         if attempt > 0 {
             log::warn!("Horizon renderer: trying {name} ({})", failures.join("; "));
+            log::logger().flush();
         } else {
             // The search's first driver call is this backend's own, and a hanging driver
             // blocks inside it: with nothing after this line, the log names the backend
-            // whose driver hung (#16769).
+            // whose driver hung (#16769). The launcher reads this line and the one above to
+            // tell whose driver crashed (`asked_api` in launcher/src/backend.rs).
             startup_step(format_args!("asking {name} for a graphics device"));
         }
         match open_with_retry(backends, window, offscreen, needs, allow_cpu, policy_api).await {

@@ -19,39 +19,45 @@ pub(super) use placement::OutlineFluidRay;
 pub(super) use horizon_client_gameplay::boat_models::BoatModels;
 pub(super) use horizon_gameplay::boats::*;
 
-use super::{Game, InteractTarget, entity::Entity, entity_culling::at, pick_view_vector};
+use super::{
+    Game, InteractTarget, entity::Entity, entity_culling::at, leads::LeashInteraction,
+    pick_view_vector,
+};
 use horizon_client::actions::Action;
 use horizon_client::entities::body_blocks::BounceRules;
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::{
     blocks::Fluid,
-    collisions::{EntityCollisions, SceneCollisions},
+    collisions::{EntityCollisions, PowderSnowSubject, SceneCollisions},
+    falling_block,
     items::ItemStack,
     mesher::Vertex,
     mobs::{anim::Poses, leash::knot_state},
     motion::{BubbleColumn, RiddenBoat, bubble_column_at},
 };
 use horizon_core::{
-    geometry::{Aabb, ShapeOp, Vec3, VoxelShape, trig},
+    geometry::{Aabb, ShapeOp, Vec3, VoxelShape},
     position::BlockPos,
     random::RandomSource,
 };
 use horizon_world::collision_context::CollisionContext;
+use horizon_world::entity_move::MovementRecord;
 use horizon_world::registry::BlockStateId;
+use horizon_world::view_direction::MovementTrig;
 use std::{f32::consts::PI, sync::Arc};
 
 /// The push the paddles give along the boat's yaw (`tick_boat`'s
 /// controlBoat): the sine and cosine of the yaw in float radians from `Mth`'s
 /// sine table, times the acceleration as floats, widened to double.
-fn paddle_push(yaw: f32, acceleration: f32) -> (f64, f64) {
+fn paddle_push(rotation: MovementTrig, yaw: f32, acceleration: f32) -> (f64, f64) {
     (
-        f64::from(trig::sin(f64::from(-yaw * trig::DEG_TO_RAD)) * acceleration),
-        f64::from(trig::cos(f64::from(yaw * trig::DEG_TO_RAD)) * acceleration),
+        f64::from(rotation.sin_cos(-yaw).0 * acceleration),
+        f64::from(rotation.sin_cos(yaw).1 * acceleration),
     )
 }
 /// What `PowderSnowBlock.entityInside` passes to `makeStuckInBlock`.
 fn powder_snow_stuck() -> Vec3 {
-    Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32))
+    falling_block::powder_snow_multiplier()
 }
 /// The inclusive cell ranges touched by `Entity.checkInsideBlocks`.
 fn cell_ranges(bounds: Aabb) -> [std::ops::RangeInclusive<i32>; 3] {
@@ -331,62 +337,26 @@ impl Game<'_> {
             0.0
         }
     }
-    /// `Entity.move`'s fall reset for an entity that keeps a fall and moves on
-    /// by `moved` from `from`: a move of a block or more casts up to 8 blocks
-    /// of it (`ClipContext.Block.FALLDAMAGE_RESETTING`, `ClipContext.Fluid.WATER`)
-    /// and a hit resets the fall, before the move's own drop counts.
-    pub(super) fn vehicle_fall_reset(&self, fall: f64, from: Vec3, moved: Vec3) -> f64 {
-        let length = moved.length_squared();
-        if fall == 0.0 || length < 1.0 {
-            return fall;
-        }
-        let reset = &self.res.motion().fall_reset;
-        let fluids = &self.res.motion().fluids;
-        let to = from.add_vector(moved.normalize().scale(length.sqrt().min(8.0)));
-        let hit = horizon_core::geometry::traverse_blocks(from, to, 1_000_000, |p| {
-            // A tagged block clips as a full block, not its collider.
-            let name = &self.res.facts().get(self.world.block(p.x, p.y, p.z)).name;
-            if reset.contains(&**name) && VoxelShape::block().clip(from, to, p).is_some() {
-                return Some(());
-            }
-            // The water's shape, through the shared fluid shape cache.
-            horizon_client::entities::water_clip(
-                &self.loop_context,
-                &self.world,
-                fluids,
-                from,
-                to,
-                p,
-            )
-            .then_some(())
-        });
-        if matches!(hit, Ok(Some(()))) {
+    /// `Entity.updateFluidInteraction` samples both fluids before a boat
+    /// moves. A later block pass can also mark water for the next check.
+    fn sample_boat_fluids(&self, b: &mut Boat) {
+        let (water, lava) =
+            b.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
+        b.fall_multiplier = if water > 0.0 {
             0.0
+        } else if lava > 0.0 {
+            0.5
         } else {
-            fall
-        }
-    }
-    /// `Entity.updateFallDistanceAndCheckFallDamage` and
-    /// `AbstractBoat.checkFallDamage` after a move that went `moved_y` (with
-    /// `b` already where it landed): a move down adds to the fall in double,
-    /// the whole fall scales by the fluids multiplier of the block under its
-    /// `blockPosition` (water 0, lava 0.5), and on the ground it resets.
-    pub(super) fn boat_fall(&self, b: &Boat, moved_y: f64) -> f64 {
-        let mut fall = b.fall_distance;
-        if moved_y < 0.0 {
-            fall -= moved_y;
-        }
-        let below = self.res.facts().get(self.world.block(
-            b.position.x.floor() as i32,
-            (b.position.y.floor() as i32).wrapping_sub(1),
-            b.position.z.floor() as i32,
-        ));
-        fall *= match below.fluid {
-            Fluid::Water => 0.0,
-            Fluid::Lava => 0.5,
-            _ => 1.0,
+            1.0
         };
-        if b.on_ground { 0.0 } else { fall }
+    }
+    /// `Entity.updateFallDistanceAndCheckFallDamage` scales the whole fall
+    /// before `AbstractBoat.checkFallDamage` resets it on landing.
+    pub(super) fn boat_fall(&self, b: &Boat, moved_y: f64) -> f64 {
+        if b.on_ground && !self.vehicle_rides(b.id) {
+            return 0.0;
+        }
+        (b.fall_distance + (-moved_y).max(0.0)) * b.fall_multiplier
     }
     /// `AbstractBoat.tick` for one boat (`controlled` when the player rides it).
     pub(super) fn tick_boat(&mut self, mut b: Boat, controlled: bool) -> Boat {
@@ -418,23 +388,22 @@ impl Game<'_> {
         }
         // `Entity.baseTick`: the boat is immersed and pushed by the current it
         // sits in (`isPushedByFluid`), before `floatBoat` scales the velocity.
-        // updateFluidInteraction: in water the fall resets.
-        if b.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context)
-            .0
-            > 0.0
-        {
-            b.fall_distance = 0.0;
-        }
+        self.sample_boat_fluids(&mut b);
         // floatBoat
         // `-getGravity()`: none with NoGravity.
         let mut vspeed = 0.0 - b.get_gravity();
         let mut buoyancy = 0.0;
         let inv_friction: f32;
         let obstacles = self.boat_move_obstacles(&b);
+        let subject = PowderSnowSubject::falling(b.fall_distance).with_walkable(
+            &self.loop_context,
+            b.id,
+            horizon_client::motion::powder_snow_walkable,
+        );
         let mut scene = SceneCollisions {
             world: &self.world,
             binding: self.collision,
-            subject: None,
+            subject: Some(subject),
         };
         if had_status
             && b.old_status == Status::InAir
@@ -501,7 +470,7 @@ impl Game<'_> {
             if down {
                 acceleration -= 0.005;
             }
-            let (x, z) = paddle_push(b.yaw, acceleration);
+            let (x, z) = paddle_push(self.movement_trig(), b.yaw, acceleration);
             b.velocity.x += x;
             b.velocity.z += z;
             b.paddling = [right && !left || up, left && !right || up];
@@ -525,20 +494,20 @@ impl Game<'_> {
         );
         let movement = gate.delta();
         if !gate.skipped()
-            && let Ok(moved) = horizon_client::move_gate::entities_resolve(
+            && let Ok(moved) = horizon_client::move_gate::entities_resolve_with_context(
                 &mut gate,
                 &mut scene,
                 self.client_boat_bounds(&b),
                 movement,
                 0.0,
                 b.on_ground,
+                SceneCollisions::subject_context(Some(subject), b.position.y),
             )
         {
-            let from_y = b.position.y;
+            let from = b.position;
             // A step the collisions cut to under sqrt(1e-7) is dropped; the rest of the
             // move's effects still run.
             if horizon_client::entities::move_applies(movement, moved) {
-                b.fall_distance = self.vehicle_fall_reset(b.fall_distance, b.position, moved);
                 b.position = b.position.add_vector(moved);
             }
             let vertical_collision = moved.y != movement.y;
@@ -552,8 +521,14 @@ impl Game<'_> {
                 None,
                 &mut b.support,
             );
-            // `Entity.applyEffectsFromBlocks` sums the drop from the positions.
-            b.fall_distance = self.boat_fall(&b, b.position.y - from_y);
+            // Only the first block pass counts the drop.
+            let record = MovementRecord {
+                from,
+                to: b.position,
+                original: Some(movement),
+            };
+            self.boat_block_effects(&mut b, record);
+            b.fall_distance = self.boat_fall(&b, b.position.y - from.y);
             let rules = BounceRules {
                 gravity: b.get_gravity(),
                 // AbstractBoat.getAirDrag
@@ -567,8 +542,6 @@ impl Game<'_> {
             // checkFallDamage saves lastYd from applyEffectsFromBlocks, after the whole move.
             b.last_yd = b.velocity.y;
         }
-        // AbstractBoat.tick's applyEffectsFromBlocks: powder snow or a cobweb makes the
-        // boat stuck, which slows its next move, and resets its fall.
         self.boat_stuck_in_blocks(&mut b);
         // Entity.move's last step: soul sand and honey slow the boat too.
         let factor = crate::motion::block_speed_factor_at(
@@ -640,12 +613,23 @@ impl Game<'_> {
         }
         self.boats.store_back(index, boat)
     }
-    /// Every boat but the ridden one (which ticks with its rider).
+    /// Standalone pass for native callers and fixtures. World ticks use the
+    /// fallible entry point to propagate errors from intervening level events.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "native mods may tick this vehicle type directly")
+    )]
     pub(super) fn tick_boats(&mut self) {
+        self.tick_ordered_boats().unwrap();
+    }
+
+    /// Every boat but the ridden one (which ticks with its rider).
+    pub(super) fn tick_ordered_boats(&mut self) -> horizon_client::Result<()> {
         self.native_boat_sizes();
         self.vehicles_ticking(true);
-        self.tick_boats_now();
+        let result = self.tick_boats_now();
         self.vehicles_ticking(false);
+        result
     }
     /// `Entity.rideTick`: a boat that rides something ticks from rest, then its vehicle seats it.
     fn rest_riding_boat(&mut self, i: usize) {
@@ -653,12 +637,12 @@ impl Game<'_> {
             self.boats.update(i, |b| b.velocity = Vec3::ZERO);
         }
     }
-    fn tick_boats_now(&mut self) {
+    fn tick_boats_now(&mut self) -> horizon_client::Result<()> {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
         // A server player's boat is driven by its client (lan_vehicles.rs).
-        let driven = self.guest_vehicles();
+        let mut driven = self.guest_vehicles();
         // EntityTickEvent.Post comes once AbstractBoat.tick is over, after the
         // passes of `boat_server_passes` (lava, ejection, bubbles, contacts),
         // and before the next boat ticks, as `ServerLevel.tickNonPassenger`.
@@ -667,14 +651,62 @@ impl Game<'_> {
         // after this one by its id, so none is skipped or ticked twice.
         let mut i = 0;
         while i < self.boats.len() {
-            let id = self.boats[i].id;
+            let (id, join) = (self.boats[i].id, self.boats[i].join);
+            if self.advance_items_before_vehicle(super::ordered_tick::Batch::Carts, id, join)? {
+                let Some(slot) = self.boats.locate(join) else {
+                    // If several earlier boats also disappeared, resume at
+                    // the first surviving boat after this one.
+                    i = self
+                        .boats
+                        .iter()
+                        .position(|boat| boat.join > join)
+                        .unwrap_or(self.boats.len());
+                    continue;
+                };
+                i = slot;
+            }
 
             'boat: {
+                let p = self.boats[i].position;
+                if !(Some(id) == self.riding
+                    || driven.contains(&id)
+                    || !ticking(p.x.floor() as i32, p.z.floor() as i32))
+                    && !self.boats[i].under_water()
+                    && self.seat_counts(id).0 < self.boats[i].max_passengers()
+                    && self.pre_tick_mobs_before_vehicle(
+                        id,
+                        join,
+                        self.boats[i]
+                            .bounds()
+                            .expand_towards(self.boats[i].velocity)
+                            .inflate(Vec3::new(3.0, 2.0, 3.0)),
+                        super::creatures::PickupVehicle::Boat {
+                            width: self.boats[i].width(),
+                        },
+                    )?
+                {
+                    driven = self.guest_vehicles();
+                    let Some(slot) = self.boats.locate(join) else {
+                        i = self
+                            .boats
+                            .iter()
+                            .position(|boat| boat.join > join)
+                            .unwrap_or(self.boats.len());
+                        break 'boat;
+                    };
+                    i = slot;
+                }
                 let p = self.boats[i].position;
                 if Some(id) == self.riding
                     || driven.contains(&id)
                     || !ticking(p.x.floor() as i32, p.z.floor() as i32)
                 {
+                    if !ticking(p.x.floor() as i32, p.z.floor() as i32)
+                        && self.remote.is_none()
+                        && self.boats[i].previous != p
+                    {
+                        self.boats.update(i, |b| b.previous = p);
+                    }
                     // Its rider's client moves it, but the server still wears
                     // off its damage and then burns it.
                     if ticking(p.x.floor() as i32, p.z.floor() as i32) {
@@ -714,9 +746,11 @@ impl Game<'_> {
                     self.boat_server_passes(id, &driven, &ticking, &round);
                     break 'boat;
                 }
-                // Before the mods hear of the tick: a velocity they set in it counts.
+                // Before the mods hear of the tick: a velocity they set or a
+                // move they make in it counts.
                 self.rest_riding_boat(i);
                 let kind = if round.listening() {
+                    self.boats.update(i, |b| b.previous = b.position);
                     self.boats[i].entity_type()
                 } else {
                     String::new()
@@ -760,6 +794,7 @@ impl Game<'_> {
                     .map_or(i, |k| k + 1),
             };
         }
+        Ok(())
     }
     /// The rest of `AbstractBoat.tick` on the server, for every boat, the
     /// client-driven ones too: `applyEffectsFromBlocks` (lava breaks a boat
@@ -775,10 +810,27 @@ impl Game<'_> {
         let Some(i) = self.boats.iter().position(|b| b.id == id) else {
             return;
         };
+        // A guest may stop riding between the packet and this tick without
+        // going through dismount. A later driver must not replay that path.
+        if self.boats[i].client_moves.is_some() && !driven.contains(&id) {
+            self.boats.update(i, |boat| boat.client_moves = None);
+        }
         let p = self.boats[i].position;
         if !ticking(p.x.floor() as i32, p.z.floor() as i32) || round.canceled(id) {
             return;
         }
+        // The step comes first: the lava below can break the boat.
+        let (on_ground, support) = {
+            let b = &self.boats[i];
+            (b.on_ground, b.support.supporting_block)
+        };
+        if on_ground {
+            self.body_steps_on_ore(p, support);
+        }
+        // A mod's hook on the ore's change may have removed the boat.
+        let Some(i) = self.boats.iter().position(|b| b.id == id) else {
+            return;
+        };
         if Some(id) != self.riding && self.boat_lava_tick(i) {
             return;
         }
@@ -794,14 +846,28 @@ impl Game<'_> {
         // resets the fall of the boat the guest drives.
         if driven.contains(&id) {
             let mut b = self.boats[i].clone();
+            self.sample_boat_fluids(&mut b);
+            // Entity.commonTick sets the old position after the packet.
+            // Only the recorded moves can reach blocks along the way.
+            b.previous = b.position;
+            if let Some(moves) = b.client_moves.take() {
+                for movement in moves.ending_at(b.position) {
+                    self.boat_block_effects(&mut b, movement);
+                }
+            }
             self.boat_stuck_in_blocks(&mut b);
             let ticks = self.ticks;
             self.boats.update(i, |boat| {
+                // Without a new packet the last one's move is over.
+                if boat.client_moves.take().is_none() {
+                    boat.previous = boat.position;
+                }
                 // The guest supplies movement, but this is still the boat's
                 // server tick for `ServerLevel.tickPassenger`.
                 boat.last_tick = Some(ticks);
                 boat.stuck = b.stuck;
                 boat.fall_distance = b.fall_distance;
+                boat.fall_multiplier = b.fall_multiplier;
             });
             self.refresh_boat_status(i);
         }
@@ -859,7 +925,7 @@ impl Game<'_> {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
                     if let Some(column) = bubble_column_at(
                         &self.world,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         self.res.facts(),
                         self.collision,
                         BlockPos::new(x, y, z),
@@ -1026,29 +1092,61 @@ impl Game<'_> {
         }
         cells
     }
-    /// `Entity.makeStuckInBlock` from the powder snow (`PowderSnowBlock.entityInside`) and
-    /// cobweb (`WebBlock.entityInside`) cells a boat's box reaches into: each resets its fall
-    /// and the last one reached leaves the multiplier its next move spends.
+    /// `AbstractBoat.tick` makes a direct second pass. A cobweb or powder
+    /// snow can still stop the boat's fall, but the drop is already counted.
     fn boat_stuck_in_blocks(&self, b: &mut Boat) {
-        // `forEachBlockIntersectedBetween` visits the box before the move first and the box
-        // after it last, so a block the boat moves into wins over one it leaves.
-        let start = b.bounds_for(b.previous);
-        let mut cells = reached_cells(start, |_| true);
-        if b.previous != b.position {
-            cells.extend(reached_cells(b.bounds(), outside_cells(start)));
+        let direct = MovementRecord {
+            from: b.previous,
+            to: b.position,
+            original: None,
+        };
+        self.boat_block_effects(b, direct);
+    }
+    /// `Entity.checkInsideBlocks` visits the whole path. A cobweb or powder
+    /// snow resets the fall on contact and slows the next move. Water sets
+    /// the multiplier for the next fall check without resetting it itself.
+    fn boat_block_effects(&self, b: &mut Boat, movement: MovementRecord) {
+        let mut sticky = false;
+        let broken = self.fall_break_with(
+            movement,
+            |at| b.bounds_for(at),
+            |name| sticky |= matches!(name, "minecraft:powder_snow" | "minecraft:cobweb"),
+        );
+        if sticky {
+            let (mut stuck, mut fall_distance) = (b.stuck, b.fall_distance);
+            falling_block::inside_blocks(
+                |at| b.bounds_for(at),
+                movement.from,
+                movement.to,
+                movement.original,
+                |p, _, start, end| {
+                    let held = match &*self.res.facts().get(self.world.block(p.x, p.y, p.z)).name {
+                        "minecraft:powder_snow" => {
+                            let step = end.subtract(start);
+                            if !falling_block::enters_powder_snow(
+                                p,
+                                fall_distance,
+                                b.bounds_for(start),
+                                step,
+                            ) {
+                                return false;
+                            }
+                            powder_snow_stuck()
+                        }
+                        "minecraft:cobweb" => falling_block::web_multiplier(),
+                        _ => return true,
+                    };
+                    (stuck, fall_distance) = (held, 0.0);
+                    true
+                },
+            );
+            (b.stuck, b.fall_distance) = (stuck, fall_distance);
         }
-        for cell in cells {
-            let name = &*self
-                .res
-                .facts()
-                .get(self.world.block(cell[0], cell[1], cell[2]))
-                .name;
-            b.stuck = match name {
-                "minecraft:powder_snow" => powder_snow_stuck(),
-                "minecraft:cobweb" => horizon_client::falling_block::web_multiplier(),
-                _ => continue,
-            };
+        if broken.reset {
             b.fall_distance = 0.0;
+        }
+        if broken.water {
+            b.fall_multiplier = 0.0;
         }
     }
     /// `BaseFireBlock.fireDamage` of a fire block at `p`.
@@ -1537,6 +1635,11 @@ impl Game<'_> {
     /// (`TypedEntityData.getType`), None for no type or one that is no `AbstractBoat`.
     pub(super) fn boat_item_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         any_boat_wood(&stack.item)?;
+        self.dispensed_boat_wood(stack)
+    }
+
+    /// `PlaceBoatDispenseBehavior` reads the entity type even on a non-boat item.
+    pub(super) fn dispensed_boat_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         let kind = self.vehicle_item_type(stack)?;
         let (wood, chest) = any_boat_wood(&kind)?;
         self.boat_models
@@ -1623,8 +1726,13 @@ impl Game<'_> {
         if target.is_none() && !self.before_block(d) {
             return false;
         }
+        let id = self.boats[i].id;
+        let boat = super::commands::Target::Boat(id);
+        let held = self.held().cloned();
         // AbstractBoat.interact starts with Entity.interact: the lead.
-        if self.interact_boat_leash(i) {
+        if let Some(leash) = self.interact_boat_leash(i) {
+            let used = held.filter(|_| leash == LeashInteraction::WithItem);
+            self.entity_took_click(boat, used.as_ref());
             self.swing_arm();
             return true;
         }
@@ -1633,18 +1741,16 @@ impl Game<'_> {
         // leaves the old one first).
         if self.boats[i].chest && (sneaking || !self.boat_has_room(i)) {
             self.open_chest_boat_container(i);
+            self.entity_took_click(boat, held.as_ref());
             self.swing_arm();
             return true;
         }
         if sneaking || self.boats[i].out_of_control >= 60.0 || !self.boat_has_room(i) {
             return false;
         }
-        let id = self.boats[i].id;
-        self.start_riding_target(
-            super::commands::Target::Player,
-            super::commands::Target::Boat(id),
-            false,
-        );
+        if self.start_riding_target(super::commands::Target::Player, boat, false) {
+            self.entity_took_click(boat, held.as_ref());
+        }
         true
     }
     /// Secondary use and the inventory key while riding request the same chest menu.

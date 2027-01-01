@@ -26,6 +26,28 @@ mod client_living_hurt_tests {
 
 #[test]
 #[ignore = "daily"]
+fn content_do_push_also_controls_a_guests_local_push() {
+    with_client_game(|game| {
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "Push").unwrap();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        let mut kind = game
+            .res
+            .mob_types()
+            .get("minecraft:zombie")
+            .unwrap()
+            .clone();
+        Arc::make_mut(&mut kind).flags.is_pushable = Some(false);
+        game.mobs
+            .push(Mob::new(9, kind, Vec3::new(0.75, 64.0, 0.5), 0.0));
+        assert!(game.remote_pushes(false).x < 0.0);
+        Arc::make_mut(&mut game.mobs[0].kind).flags.skip_do_push = true;
+        assert_eq!(game.remote_pushes(false), Vec3::ZERO);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn vehicle_tick_groups_boat_pushes_and_preserves_the_drivers_codec() {
     use super::*;
     use crate::game::{boats::Boat, native_entity_refs::tests::with_client_game};
@@ -575,12 +597,14 @@ fn stopping_a_retained_client_dig_aborts_only_once() {
                 .default_state("minecraft:stone")
                 .unwrap();
             game.world.set(0, 64, 0, stone).unwrap();
-            game.tick_hit.set(Some(Some(Hit {
-                pos,
-                face: [0, 1, 0],
-                point: [0.5, 65.0, 0.5],
-                inside: false,
-            })));
+            game.crosshair
+                .block
+                .set(crate::game::client_targeting::Pick::Fixed(Some(Hit {
+                    pos,
+                    face: [0, 1, 0],
+                    point: [0.5, 65.0, 0.5],
+                    inside: false,
+                })));
             let held = game.main_hand_key();
             let remote = game.remote.as_mut().unwrap();
             remote.destroying = Some((pos, 1, 0.5));
@@ -801,7 +825,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
         game.mobs.push(Mob::new(66, kind, authoritative, 0.0));
         game.streaming
             .insert_remote(&mut game.world, Chunk::empty(0, 0));
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry.clone();
         let air = registry.default_state("minecraft:air").unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
 
@@ -2697,6 +2721,54 @@ fn client_menu_destroy_carried_only_clears_creative_cursor() {
     });
 }
 
+/// A mod's `client_sign_submit` decides what a server is sent when the sign editor closes.
+#[test]
+#[ignore = "daily"]
+fn a_mod_decides_what_a_server_is_sent_from_the_sign_editor() {
+    use crate::game::native_hooks::with_sign_submit_listener as with_listener;
+    use horizon_client::signs::SignData;
+    use horizon_protocol::packets::play::Serverbound as S;
+
+    with_listener(|heard| {
+        with_game(|game| {
+            let (mut reader, _writer) = connect_menu_test(game);
+            spawn_menu_test(game);
+            reader
+                .set_read_timeout(Some(std::time::Duration::from_millis(200)))
+                .unwrap();
+            let pos = (0, 65, 0);
+            let mut submit = |game: &mut Game<'_>| {
+                game.world
+                    .block_entities
+                    .insert(pos, BlockEntity::Sign(SignData::default()));
+                game.remote_open_sign_editor(play::OpenSignEditor {
+                    pos: [pos.0, pos.1, pos.2],
+                    front: false,
+                });
+                game.sign_input(None, Some("typed"));
+                game.close_sign_editor();
+                let mut sent = Vec::new();
+                while let Ok((id, body)) = reader.recv() {
+                    if let Ok(S::SignUpdate(update)) = S::decode(id, &body) {
+                        sent.push((update.front, update.lines));
+                    }
+                }
+                sent
+            };
+            let lines = |first: &str| [first.into(), String::new(), String::new(), String::new()];
+            assert_eq!(submit(game), [(false, lines("typed"))]);
+            heard.lock().unwrap().rewrite = Some(vec!["mine".into()]);
+            assert_eq!(submit(game), [(false, lines("mine"))]);
+            heard.lock().unwrap().cancel = true;
+            assert_eq!(submit(game), []);
+            let Some(BlockEntity::Sign(sign)) = game.world.block_entities.get(&pos) else {
+                panic!("the sign is gone");
+            };
+            assert_eq!(sign.back.lines, lines(""));
+        });
+    });
+}
+
 /// `LocalPlayer.clientSideCloseContainer`: a server's container close takes down whatever
 /// screen is open (Paper's `closeInventory` sends window 0), each as its `removed` lets it
 /// go, and a dead player keeps the death screen.
@@ -3531,7 +3603,7 @@ fn a_servers_viewer_is_on_its_team_by_its_profile_name() {
 
 #[test]
 #[ignore = "daily"]
-fn client_camera_entity_returns_to_player_after_removal() {
+fn client_camera_entity_keeps_the_view_after_removal() {
     use super::super::{Game, native_lifecycle::NativeLifecycle};
     use mod_api::ClientHost;
 
@@ -3605,18 +3677,55 @@ fn client_camera_entity_returns_to_player_after_removal() {
             Some(attached),
             "unknown packet targets are ignored"
         );
-        game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![31] }))
+        // `ClientLevel.removeEntity` and `addEntity` call no `setCameraEntity`: the view stays
+        // where the creeper was, and does not go to the entity that takes its id, nor to one
+        // with the lowest id there is.
+        let add = |id: i32, x: f64| {
+            C::AddEntity(play::AddEntity {
+                id,
+                uuid: x as u128,
+                kind: creeper,
+                position: [x, 64.0, 12.0],
+                velocity: [0.0; 3],
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: 0,
+            })
+        };
+        let removal = || C::RemoveEntities(play::RemoveEntities { ids: vec![31] });
+        for leaves in [
+            vec![removal()],
+            vec![add(31, 20.0)],
+            vec![removal(), add(31, 20.0), add(i32::MIN, 30.0)],
+        ] {
+            game.handle_packet(removal()).unwrap();
+            game.handle_packet(add(31, 10.0)).unwrap();
+            game.remote_set_camera(31);
+            for packet in leaves {
+                game.handle_packet(packet).unwrap();
+            }
+            let view = game.spectated_camera_snapshot().unwrap();
+            assert_eq!(view.position, [10.0, 64.0, 12.0]);
+            assert_eq!(game.remote_camera_uuid(), Some(10), "the locator bar's");
+            assert!(!game.controls_camera(), "the player still sends no moves");
+            assert_eq!(camera(game).unwrap().id(), 31);
+            assert!(!game.hides_as_camera(31) && !game.hides_as_camera(i32::MIN as u32));
+            let effect = game.spectated_post_effect;
+            assert!(effect.is_some());
+            game.check_entity_post_effect(false);
+            assert_eq!(game.spectated_post_effect, None, "third person");
+            game.check_entity_post_effect(true);
+            assert_eq!(game.spectated_post_effect, effect, "and back");
+        }
+        game.handle_packet(C::SetCamera(play::SetCamera { camera_id: 7 }))
             .unwrap();
         assert_eq!(camera(game), Some(local));
         assert!(
             game.controls_camera(),
             "movement input and position packets are enabled"
         );
-        assert!(!game.hides_as_camera(31));
         assert!(game.spectated_post_effect.is_none());
-        game.handle_packet(C::SetCamera(play::SetCamera { camera_id: 7 }))
-            .unwrap();
-        assert_eq!(camera(game), Some(local));
 
         game.title = Some(game.new_title(game.save.root.clone()));
         assert!(
@@ -3649,7 +3758,7 @@ fn client_camera_entity_returns_to_player_after_removal() {
 /// player with no player-info entry is refused whole — the entity under
 /// its id, the camera on it and its bound sound stay put — until the
 /// roster entry arrives, after which the admitted replacement spawns
-/// and the camera returns to the local player. Later packets for the
+/// and the view stays where the camera entity was. Later packets for the
 /// refused player create no stub entity.
 #[test]
 #[ignore = "daily"]
@@ -3738,9 +3847,9 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         let remote = game.remote.as_ref().unwrap();
         assert_eq!(remote.entities[&31].kind, "minecraft:creeper");
         assert_eq!(remote.entities[&31].position, [10.0, 64.0, 12.0]);
-        assert_eq!(remote.camera, Some(31));
+        assert_eq!(game.remote_camera_id(), Some(31));
         assert_eq!(remote.level_players.get(&31), None);
-        assert!(!remote.seen_players.contains(&stranger));
+        assert!(!remote.seen_players.contains_key(&stranger));
         assert!(!bound[0].state().removed, "its sound is untouched");
         assert!(!game.controls_camera());
         assert!(game.hides_as_camera(31));
@@ -3773,11 +3882,11 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         let remote = game.remote.as_ref().unwrap();
         assert!(!remote.entities.contains_key(&32));
         assert_eq!(remote.level_players.get(&32), None);
-        assert!(!remote.seen_players.contains(&stranger));
+        assert!(!remote.seen_players.contains_key(&stranger));
         assert!(game.mobs.iter().all(|m| m.id != 32));
 
         // The roster entry arrives (unlisted): the same packet now spawns
-        // the player in the creeper's place and returns the view home.
+        // the player in the creeper's place, where the view stays.
         game.handle_packet(C::PlayerInfoUpdate(play::PlayerInfoUpdate {
             actions: 1,
             entries: vec![play::PlayerInfo {
@@ -3792,11 +3901,17 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
         let remote = game.remote.as_ref().unwrap();
         assert_eq!(remote.entities[&31].kind, "minecraft:player");
         assert_eq!(remote.level_players.get(&31), Some(&stranger));
-        assert!(remote.seen_players.contains(&stranger));
-        assert_eq!(remote.camera, None);
-        assert!(game.controls_camera());
+        assert!(remote.seen_players.contains_key(&stranger));
+        assert_eq!(
+            game.remote_camera_id(),
+            None,
+            "the player is not the camera"
+        );
+        assert!(!game.controls_camera());
+        let view = game.spectated_camera_snapshot().unwrap();
+        assert_eq!(view.position, [10.0, 64.0, 12.0]);
         assert!(!game.hides_as_camera(31));
-        assert!(game.spectated_post_effect.is_none());
+        assert!(game.spectated_post_effect.is_some());
         assert!(
             bound[0].state().removed,
             "the admitted replacement retires the old sound"
@@ -3864,7 +3979,7 @@ fn add_entity_spawns_a_known_but_unlisted_player() {
         let remote = game.remote.as_ref().unwrap();
         assert_eq!(remote.entities[&41].kind, "minecraft:player");
         assert_eq!(remote.level_players.get(&41), Some(&known));
-        assert!(remote.seen_players.contains(&known));
+        assert!(remote.seen_players.contains_key(&known));
         let mob = game.mobs.iter().find(|m| m.id == 41).unwrap();
         assert_eq!(&*mob.kind.id, "minecraft:player");
     });
@@ -4091,6 +4206,48 @@ fn client_epochs_follow_level_replacement_and_logout() {
         assert_ne!(game.native_lifecycle.epoch(), Some(replaced));
         game.client_logging_out();
         assert!(game.native_lifecycle.epoch().is_none());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn replay_and_memory_connections_do_not_inherit_the_replaced_session() {
+    use super::super::native_entity_refs::tests::with_client_game;
+    use horizon_protocol::connection::Pipe;
+
+    with_client_game(|game| {
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "First").unwrap();
+        let first = game.remote.as_mut().unwrap();
+        first.inventory_state_id = 17;
+        first.menu_state_id = 8;
+        first.sequence = 42;
+        first.last_teleport_sequence = 40;
+        first.skins.insert(1, "skins/old".into());
+        first.brand = "old".into();
+        first.brand_received = true;
+
+        game.init_remote_for_replay().unwrap();
+        let replay = game.remote.as_ref().unwrap();
+        assert_eq!(replay.state_id_for(0), 0);
+        assert_eq!(replay.state_id_for(1), 0);
+        assert_eq!(replay.sequence, 0);
+        assert_eq!(replay.last_teleport_sequence, -1);
+        assert!(replay.skins.is_empty());
+        assert_eq!(
+            replay.profile,
+            horizon_client::studio::recorder::RECORDER_UUID
+        );
+        assert_eq!(replay.brand, "horizon-studio");
+        assert!(replay.logged_in && !replay.external_server);
+
+        let (client, _next_server) = Pipe::pair();
+        game.connect_local(client, "Next").unwrap();
+        let next = game.remote.as_ref().unwrap();
+        assert!(!next.logged_in && !next.external_server);
+        assert_eq!(next.profile, 0);
+        assert!(!next.brand_received);
+        assert_eq!(next.brand, "unknown");
     });
 }
 
@@ -4346,8 +4503,15 @@ fn client_chunk_storage_parity_fixture() {
         Op::Radius(2),    // storage_range = 5 -> drops out-of-range columns around (-8, -5)
         Op::Center(2, -4),
         Op::Load(7, -2), // view_range 11: evicts the surviving (-4, -2)
-        // 6. In-range forget.
+        // 6. An in-range forget drops the column.
         Op::Forget(7, -2),
+        // 7. A forget after a distant centre change leaves the old slot intact.
+        // On return the floor is available before its replacement arrives.
+        Op::Center(20, 0),
+        Op::Load(20, 0),
+        Op::Center(40, 0),
+        Op::Forget(20, 0),
+        Op::Center(20, 0),
     ];
 
     let mut op_lines = Vec::with_capacity(ops.len());
@@ -4400,6 +4564,105 @@ fn client_chunk_storage_parity_fixture() {
         assert!(!game.world.chunks.contains_key(&(-19, -2)));
         assert!(!game.world.chunks.contains_key(&(-16, -12)));
         assert!(!game.world.chunks.contains_key(&(-4, -2)));
+        assert!(!game.world.chunks.contains_key(&(7, -2)));
+        assert!(game.world.chunks.contains_key(&(20, 0)));
+        assert!(!game.streaming.is_lit(20, 0));
+        game.handle_packet(chunk_pkt(20, 0)).unwrap();
+        assert!(game.streaming.is_lit(20, 0));
+
+        // Repeat via the live batch with a floor and a mesh waiting for upload.
+        let pos = [320, 64, 0];
+        let mut lit = chunk_pkt(20, 0);
+        let C::LevelChunkWithLight(packet) = &mut lit else {
+            unreachable!()
+        };
+        // Y=64 is section 8, after the light layer below the world.
+        packet.light.block_mask = vec![0, 0b10];
+        packet.light.block = vec![vec![0xff; 2048]];
+        game.handle_packet(lit).unwrap();
+        assert_eq!(game.world.light(320, 64, 0) & 15, 15);
+        // The separate vault, shelf and spawner renderers do not use
+        // the terrain mesh. They still need a live column to draw in.
+        let draws = |game: &Game| {
+            let mut drawn = false;
+            game.draw_block_entity_at(pos, glam::DVec3::ZERO, 0.0, &mut Vec::new(), |_| {
+                drawn = true;
+            });
+            drawn
+        };
+        assert!(draws(game));
+        game.server_block(pos, 1);
+        game.pending_uploads.push_batch_for_chunks(
+            vec![((20, 4, 0), Default::default())],
+            &game.world.chunks,
+            ((20, 0), 4),
+            &mut Vec::new(),
+        );
+        assert_eq!(game.pending_uploads.len(), 1);
+        for packet in [
+            C::SetChunkCacheCenter(play::SetChunkCacheCenter { x: 40, z: 0 }),
+            C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [20, 0] }),
+            C::BlockUpdate(play::BlockUpdate { pos, state: 0 }),
+            C::SetChunkCacheCenter(play::SetChunkCacheCenter { x: 20, z: 0 }),
+        ] {
+            game.remote.as_mut().unwrap().backlog.push_back((
+                super::Received::Event(super::Event::Packet(Box::new(packet)), None),
+                std::time::Instant::now(),
+            ));
+        }
+        game.poll_remote().unwrap();
+        assert_eq!(game.world.light(320, 64, 0) & 15, 0);
+        assert_eq!(
+            (game.world.block(320, 64, 0).0, game.pending_uploads.len()),
+            (1, 0)
+        );
+
+        assert!(!draws(game));
+
+        // ClientChunkCache.getChunk exposes that floor only inside the window.
+        use horizon_client::collisions::{SceneCollisions, no_collision_empty};
+        use horizon_core::geometry::Aabb;
+        let bounds = Aabb::new(Vec3::new(320.1, 64.1, 0.1), Vec3::new(320.9, 64.9, 0.9));
+        let forest = u32::from(game.res.biomes().id("minecraft:forest"));
+        let chunk = Arc::make_mut(game.world.chunks.get_mut(&(20, 0)).unwrap());
+        let section = Arc::make_mut(&mut chunk.sections[8]);
+        for i in 0..64 {
+            section.biomes.set(i, forest);
+        }
+        for (x, empty) in [(40, true), (20, false)] {
+            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+                x,
+                z: 0,
+            }))
+            .unwrap();
+            let mut scene = SceneCollisions {
+                world: &game.world,
+                binding: game.collision,
+                subject: None,
+            };
+            assert_eq!(no_collision_empty(&mut scene, bounds), empty);
+            assert_eq!(scene.cells_without_collision(bounds), empty);
+            assert_eq!(game.world.is_air(game.world.block(320, 64, 0)), empty);
+            assert_eq!(game.world.loaded(320, 0), !empty);
+            assert_eq!(game.precipitation(320, 64, 0), (!empty).then_some(false));
+            assert_eq!(
+                game.biome_at([320.5, 64.0, 0.5]),
+                if empty {
+                    "minecraft:plains"
+                } else {
+                    "minecraft:forest"
+                }
+            );
+            let particles = horizon_client::particles::ParticleLevel {
+                world: &game.world,
+                facts: game.res.facts(),
+                collision: game.collision,
+                player: None,
+                cached_chunk: std::cell::Cell::new(None),
+            };
+            assert_eq!(game.world.is_air(particles.block(320, 64, 0)), empty);
+            assert_eq!(game.world.set(320, 64, 0, game.world.air).is_err(), empty);
+        }
     });
 
     if let Ok(dir) = std::env::var("HORIZON_CHUNK_STORAGE_FIXTURE") {
@@ -4585,9 +4848,9 @@ fn the_chunk_storage_takes_any_radius_and_centre_a_server_sends() {
 }
 
 use super::{
-    boat_interact_passes, chat_after_event, client_has_level, hold_server_fire,
-    item_frame_interact_passes, keep_client_state, open_hash_order, remote_object_swings,
-    remote_use_swings, shape_meets, snap_target, synced_local_use,
+    chat_after_event, client_has_level, hold_server_fire, item_frame_interact_passes,
+    keep_client_state, open_hash_order, remote_object_swings, remote_use_swings, shape_meets,
+    snap_target, synced_local_use,
 };
 
 #[test]
@@ -4997,7 +5260,7 @@ fn a_servers_client_takes_its_speed_from_the_attributes_not_the_effect() {
     );
 }
 
-/// `ItemFrame.interact`, `AbstractBoat.interact`, and `Minecart.interact`:
+/// `ItemFrame.interact` and `Minecart.interact`:
 /// interactions that pass leave the click to the held item without swinging;
 /// vehicle boarding answers CONSUME and ends the click without a predicted swing (#9120).
 #[test]
@@ -5010,20 +5273,6 @@ fn object_interactions_pass_and_swing_vanilla() {
     assert!(!item_frame_interact_passes(false, true, false)); // rotates
     assert!(!item_frame_interact_passes(false, false, true)); // inserts
     assert!(!item_frame_interact_passes(false, true, true)); // rotates
-
-    // Boat: sneaking or out of control passes.
-    assert!(boat_interact_passes(false, true, false, true)); // sneaking
-    assert!(boat_interact_passes(false, false, true, true)); // out of control
-    // Boat: the client answers SUCCESS, room or not (startRiding is the server's).
-    assert!(!boat_interact_passes(false, false, false, true));
-    assert!(!boat_interact_passes(false, false, false, false));
-
-    // Chest boat: sneaking opens the chest; boarding answers SUCCESS.
-    assert!(!boat_interact_passes(true, true, false, true)); // opens chest
-    assert!(!boat_interact_passes(true, false, false, false)); // boards (client)
-    // Chest boat out of control: passes with room, else opens the chest.
-    assert!(boat_interact_passes(true, false, true, true));
-    assert!(!boat_interact_passes(true, false, true, false));
 
     // Swings: boarding a rideable cart answers CONSUME (no swing).
     assert!(!remote_object_swings(None, true));
@@ -5090,6 +5339,47 @@ fn mod_open_chat_fills_the_box_only_over_the_world() {
     // The chat is a screen too: a second call doesn't replace what's typed.
     assert!(game.open_chat("hello").is_err());
     assert_eq!(game.ui.chat_screen.as_ref().unwrap().input.value, "/tp ");
+}
+
+/// `MultiPlayerGameMode.setLocalMode` changes the mode and the abilities, never the ride: a
+/// client that becomes a spectator stays seated until the server empties the seat
+/// (`ServerPlayer.setGameMode`'s `stopRiding`, then `SetPassengers`).
+#[test]
+#[ignore = "daily"]
+fn a_client_made_a_spectator_keeps_its_seat() {
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "SeatModeTest").unwrap();
+        game.remote.as_mut().unwrap().entity_id = 7;
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        for (id, kind) in [
+            (40, "minecraft:oak_boat"),
+            (41, "minecraft:minecart"),
+            (42, "minecraft:item_display"),
+        ] {
+            game.spawn_entity(id, id as u128, kind, [0.5, 64.0, 0.5], [0.0; 3]);
+            let seat = |game: &mut Game<'_>, passengers| {
+                game.handle_packet(C::SetPassengers(play::SetPassengers {
+                    vehicle: id,
+                    passengers,
+                }))
+                .unwrap();
+            };
+            let mode = |game: &mut Game<'_>, param| {
+                game.handle_packet(C::GameEvent(play::GameEvent { event: 3, param }))
+                    .unwrap();
+            };
+            seat(game, vec![7]);
+            assert_eq!(game.riding, Some(id as u32), "{kind}");
+            mode(game, 3.0);
+            assert!(game.spectator());
+            assert_eq!(game.riding, Some(id as u32), "still on its {kind}");
+            seat(game, Vec::new());
+            assert_eq!(game.riding, None, "the server emptied the {kind}");
+            mode(game, 0.0);
+        }
+    });
 }
 
 /// The packet riding graph must retain invisible intermediary entities. A custom
@@ -6854,6 +7144,73 @@ fn a_damage_event_plays_the_hurt_sound_at_the_player_randoms_pitch() {
     });
 }
 
+/// LivingEntity.handleDamageEvent keeps the red flash while the server's
+/// no_hurt_sound tag is set. Removing that tag restores the first pitch draw.
+#[test]
+#[ignore = "daily"]
+fn a_synced_quiet_hit_keeps_the_flash_and_skips_the_pitch_draws() {
+    use horizon_protocol::packets::configuration::{
+        RegistryData, RegistryEntry, RegistryTags, TagEntry, UpdateTags,
+    };
+    mod_platform::testing::with_mods(Vec::new().into(), || {
+        with_client_game(|game| {
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "quiet-hits").unwrap();
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = 7;
+            Arc::make_mut(&mut remote.registries).add(RegistryData {
+                registry: "minecraft:damage_type".into(),
+                entries: vec![RegistryEntry {
+                    id: "test:quiet".into(),
+                    data: None,
+                }],
+            });
+            let mut player = PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
+            player.random = horizon_core::random::EntityRandom::own(
+                horizon_core::random::LegacyRandom::new(42),
+            );
+            game.player = Some(player);
+            game.audio.capture = Some(Vec::new());
+            for muted in [true, false] {
+                game.handle_packet(C::UpdateTags(UpdateTags {
+                    registries: vec![RegistryTags {
+                        registry: "minecraft:damage_type".into(),
+                        tags: vec![TagEntry {
+                            name: "minecraft:no_hurt_sound".into(),
+                            ids: if muted { vec![0] } else { Vec::new() },
+                        }],
+                    }],
+                }))
+                .unwrap();
+                game.handle_packet(C::DamageEvent(play::DamageEvent {
+                    id: 7,
+                    source_type: 0,
+                    cause: None,
+                    direct: None,
+                    position: None,
+                }))
+                .unwrap();
+                assert_eq!(game.player.as_ref().unwrap().health.hurt_animation_time, 10);
+                let heard: Vec<_> = game
+                    .audio
+                    .capture
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .filter(|s| s.event == "minecraft:entity.player.hurt")
+                    .map(|s| s.pitch)
+                    .collect();
+                if muted {
+                    assert!(heard.is_empty());
+                } else {
+                    assert_eq!(heard, [1.134_579_7_f32]);
+                }
+            }
+        });
+    });
+}
+
 /// #19952: an unfocused window doesn't pause a world whose level loading
 /// screen is still up over `Screen::Playing` (vanilla's screen is the
 /// `LevelLoadingScreen` then); once the screen closes, it pauses as before.
@@ -7389,6 +7746,10 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
         remote.logged_in = true;
         remote.level_players.insert(66, 0x1234);
         let skin = |game: &Game<'_>| game.mobs.iter().find(|m| m.id == 66).unwrap().skin.clone();
+        // Maps hold every map slot, so none is lent to the skins: the one slot below is all.
+        for i in 1..=horizon_client::hud::MAP_SLOTS as i32 {
+            game.maps.slots.claim(-i).unwrap();
+        }
 
         for (screen, hide_gui) in [
             (Screen::Chat, false),
@@ -7652,6 +8013,7 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
         }))
         .unwrap();
         game.handle_packet(chunk_pkt(0, 0)).unwrap();
+        game.handle_packet(chunk_pkt(1, 0)).unwrap();
         // (0, 0) is where the player is; (40, 0) is left behind. The centre then sits on
         // (20, 0), as it briefly does on an old place during a proxy switch.
         for x in [40, 20] {
@@ -7665,6 +8027,13 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
         for x in [0, 40] {
             assert!(game.world.chunks.contains_key(&(x, 0)));
         }
+
+        // A forgotten slot still holds blocks, but writing it as a new
+        // LevelChunkWithLight would restore its old mesh on playback.
+        game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [1, 0] }))
+            .unwrap();
+        assert!(game.world.chunks.contains_key(&(1, 0)));
+        assert!(!game.streaming.is_lit(1, 0));
 
         let recorder = StudioRecorder::start(mcpr_path.clone(), Metadata::default()).unwrap();
         game.dump_world_snapshot_to_recorder(&recorder);

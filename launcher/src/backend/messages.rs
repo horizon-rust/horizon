@@ -38,8 +38,7 @@ pub enum Msg {
     Playing(Option<u64>),
     OfficialPlayers(Option<u64>),
     Storage(Result<Box<crate::storage::Report>, String>),
-    Releases(Result<Vec<Release>, String>),
-    Links(Links),
+    Releases(Result<(Vec<Release>, Links), String>),
     Progress(String, f32),
     Installed(String, Result<(), String>),
     /// A version's files are gone (or could not be deleted).
@@ -49,6 +48,8 @@ pub enum Msg {
     /// The scan's original request and the individual and combined sizes from `disk_use`.
     DiskUse(Arc<[String]>, Vec<(String, u64)>, u64),
     Line(Job, String),
+    /// A captured game log wasn't read to its end; sent before the `Exit` it belongs to.
+    LogIncomplete(Job),
     Exit(Job, Result<(), crate::refusals::ExitError>),
     /// Every `Line` of a game that went behind another one came before this.
     BehindLinesEnd,

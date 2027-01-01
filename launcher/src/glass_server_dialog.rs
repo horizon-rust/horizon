@@ -71,6 +71,7 @@ impl Launcher {
             .max_h(px(840.))
             .child(aside)
             .child(main);
+        let card = crate::a11y::dialog("create-card", card, tr("Create a server"));
         Some(
             div()
                 .id("create-dialog")
@@ -405,7 +406,7 @@ impl Launcher {
         };
         let difficulties = strip().children(DIFFICULTIES.iter().map(|&(id, label)| {
             let on = difficulty == id;
-            keyboard(
+            let el = keyboard(
                 div()
                     .id(SharedString::from(format!("create-difficulty-{id}")))
                     .flex()
@@ -433,7 +434,13 @@ impl Launcher {
                     c.difficulty = id;
                 }
                 cx.notify();
-            }))
+            }));
+            crate::a11y::radio(
+                SharedString::from(format!("create-difficulty-{id}")),
+                el,
+                tr(label),
+                on,
+            )
         }));
         let step = |id: &'static str, icon: &'static str, delta: i32, enabled: bool| {
             let b = keyboard(

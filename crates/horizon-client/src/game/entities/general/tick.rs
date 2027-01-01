@@ -42,7 +42,7 @@ impl Game<'_> {
         // `begin_ordered_ticks`' cutoff: a row numbered at or above `born`
         // joined during this tick and first ticks the next.
         let born = self.ordered.born;
-        let catalog = general_type_catalog();
+        let catalog = &general_type_catalog();
         // One bit per type slot, resolved once per pass. The rows keep plain
         // slots, so the walk itself never names a type until a part hears it.
         let subscribed = general_tick_subscribed(catalog);
@@ -73,6 +73,12 @@ impl Game<'_> {
         let walked = &mut self.resident_entities.general.walked;
         walked.clear();
         walked.resize(total, false);
+        // A row that does not tick below keeps no old position, and neither
+        // does a rider whose vehicle does not tick.
+        for index in 0..total {
+            let row = &mut self.resident_entities.general.rows[index];
+            row.previous = row.position;
+        }
         for index in 0..total {
             let (id, slot, join, mount, at) = {
                 let row = &self.resident_entities.general.rows[index];
@@ -311,7 +317,7 @@ impl Game<'_> {
         seat: usize,
         count: usize,
     ) -> Option<horizon_core::geometry::Vec3> {
-        use horizon_client::mobs::{Species, camel, riders};
+        use horizon_client::mobs::{camel, riders};
         use horizon_core::geometry::Vec3;
         if let Some(cart) = self.cart_object(vehicle) {
             return Some(cart.position.add_vector(Vec3::new(
@@ -326,8 +332,6 @@ impl Game<'_> {
         let mob = self.mob_object(vehicle)?;
         let attachment = if camel::is_camel(mob.species()) {
             camel::passenger_attachment_at(mob, seat, count, false)
-        } else if mob.species() == Species::HappyGhast {
-            riders::happy_ghast_attachment(seat)
         } else {
             riders::passenger_attachment_at(mob, seat)
         };

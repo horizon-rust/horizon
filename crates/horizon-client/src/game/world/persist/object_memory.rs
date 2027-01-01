@@ -10,7 +10,12 @@ fn decode_saved_mob(
     prototypes: &horizon_client::item_data::ItemPrototypes,
 ) -> Option<Mob> {
     decode_disk_entity(|| {
-        let mut mob = entity_nbt::mob_from_nbt_with_random(tag, types, id, registry, random)?;
+        let decode = if loaded_pass::fresh_entity() {
+            entity_nbt::spawned_mob_from_nbt
+        } else {
+            entity_nbt::mob_from_nbt_with_random
+        };
+        let mut mob = decode(tag, types, id, registry, random)?;
         mob.clean_saved_stacks(tag, prototypes);
         Some(mob)
     })
@@ -271,7 +276,7 @@ impl Game<'_> {
         if let Some((state, position, velocity, age, fall_distance)) =
             entity_nbt::falling_block_from_nbt(&tag)
             && let Some(state) =
-                entity_nbt::falling_state_from_nbt(self.pack.assets.registry, &state)
+                entity_nbt::falling_state_from_nbt(&self.pack.assets.registry, &state)
         {
             let (no_gravity, drop_item) = entity_nbt::falling_block_flags(&tag);
             self.next_entity += 1;
@@ -326,9 +331,16 @@ impl Game<'_> {
         self.clean_saved_stack(&mut tag, "item");
         if let Some(n) = entity_nbt::trident_from_nbt(&tag) {
             let mut t =
-                crate::game::trident::ThrownTrident::from_nbt(n, &tag, self.pack.assets.registry);
+                crate::game::trident::ThrownTrident::from_nbt(n, &tag, &self.pack.assets.registry);
             let fresh = horizon_client::save::insecure_uuid(&mut t.random);
-            t.read_loyalty(&world_stations!(self).enchantments, &mut self.world.random);
+            let p = t.position;
+            let place = self.hit_place(Some([p.x, p.y, p.z]));
+            t.loyalty = horizon_gameplay::trident::loyalty_from_item_at(
+                &world_stations!(self).enchantments,
+                &t.stack,
+                &place,
+                &mut self.world.random,
+            );
             t.id = self.take_entity_id();
             // One that came through a portal keeps its cooldown.
             let id = t.id;
@@ -419,7 +431,7 @@ impl Game<'_> {
                 power: entity_nbt::tnt_power(&tag),
                 block_state: tag
                     .get("block_state")
-                    .and_then(|v| entity_nbt::state_from_nbt(self.pack.assets.registry, v)),
+                    .and_then(|v| entity_nbt::state_from_nbt(&self.pack.assets.registry, v)),
                 ..tnt
             });
             // `Entity.load`: the `PortalCooldown` of one that just came through,
@@ -585,7 +597,7 @@ impl Game<'_> {
             &tag,
             self.res.mob_types(),
             self.next_entity,
-            Some(self.pack.assets.registry),
+            Some(&self.pack.assets.registry),
             own,
             &self.items().component_defaults,
         )?;
@@ -650,6 +662,12 @@ impl Game<'_> {
             // `Shulker.finalizeSpawn` ends in yaw 0 here as on the other spawn paths.
             horizon_client::mobs::shulker::finalize_spawn(&mut m);
         }
+        let load_armor = if loaded_pass::fresh_entity() {
+            horizon_client::mobs::armor::load_live
+        } else {
+            horizon_client::mobs::armor::load
+        };
+        load_armor(&mut m, &self.motion.attributes, &mut tag);
         horizon_client::mobs::armor::prepare(&m, &self.motion.attributes);
         let id = m.id;
         // PersistentEntitySectionManager.addEntityUuid refuses residency, not
@@ -1106,7 +1124,7 @@ impl Game<'_> {
             self.mob_at(object),
             uuid,
             self.persist.raw.get(&id),
-            Some(self.pack.assets.registry),
+            Some(&self.pack.assets.registry),
             |other| self.persist.uuid_of(other),
         );
         self.put_last_hurt_by_mob(self.mob_at(object), &mut tag);

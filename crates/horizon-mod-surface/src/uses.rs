@@ -162,7 +162,7 @@ pub struct Entry {
     /// `&mut dyn ServerHost`), sorted. The target must still lead from each to the owner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reached_from: Vec<String>,
-    /// For a hook whose version the manifest names: that version.
+    /// The hook contract in the source SDK. Older writers can omit this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
 }
@@ -2680,9 +2680,10 @@ impl ItemKind {
     }
 }
 
-/// The `uses.json` entry id for a mixin target function (`game:fn:<path>`).
+/// The `uses.json` entry id for a mixin target function (`game:fn:<path>`), with the path as the
+/// function index keys it ([`crate::target::key`]), so `Game<'_>::tick` is `Game::tick`.
 pub fn game_fn_id(path: &str) -> String {
-    format!("game:fn:{path}")
+    format!("game:fn:{}", crate::target::key(path))
 }
 
 /// The `uses.json` entry id for a declared game internal (`game:internal:<kind>:<path>`).
@@ -2771,6 +2772,16 @@ pub fn fits_with_game<'a>(
     target: &Surface,
     game: &BTreeMap<String, String>,
 ) -> Fit {
+    fits_batch([entries], target, game).pop().unwrap()
+}
+
+/// Compare independent packages against one index. Keep routing and diagnostics local to
+/// each package so references into one untrusted table never outlive that table.
+pub fn fits_batch<'a>(
+    tables: impl IntoIterator<Item = impl IntoIterator<Item = &'a Entry>>,
+    target: &Surface,
+    game: &BTreeMap<String, String>,
+) -> Vec<Fit> {
     let hashes: BTreeMap<&str, &str> = target.entries().collect();
     let types: BTreeMap<&str, &Type> = target.types.iter().map(|t| (t.id.as_str(), t)).collect();
     let versions: BTreeMap<&str, u64> = target
@@ -2794,97 +2805,101 @@ pub fn fits_with_game<'a>(
     // What each trait a member is reached from leads to in the target, along references built
     // once: a table's `reached_from` strings are many and its own, the surface's size is not.
     let refs = target.refs(true);
-    let mut leads: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    let mut misfits = Vec::new();
-    for entry in entries {
-        let id = entry.id.as_str();
-        let mut misfit = |change| {
-            misfits.push(Misfit {
-                id: entry.id.clone(),
-                change,
-            })
-        };
-        if is_game_code_id(id) {
-            match game.get(id) {
-                None => misfit(Change::Removed),
-                Some(hash) if hash != &entry.hash => misfit(Change::Changed),
-                Some(_) => {}
+    let mut results = Vec::new();
+    for entries in tables {
+        let mut leads: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        let mut misfits = Vec::new();
+        for entry in entries {
+            let id = entry.id.as_str();
+            let mut misfit = |change| {
+                misfits.push(Misfit {
+                    id: entry.id.clone(),
+                    change,
+                })
+            };
+            if is_game_code_id(id) {
+                match game.get(id) {
+                    None => misfit(Change::Removed),
+                    Some(hash) if hash != &entry.hash => misfit(Change::Changed),
+                    Some(_) => {}
+                }
+                continue;
             }
-            continue;
-        }
-        let Some(hash) = hashes.get(id) else {
-            misfit(Change::Removed);
-            continue;
-        };
-        if *hash != entry.hash {
-            misfit(Change::Changed);
-        }
-        for path in &entry.paths {
-            if !public_paths
-                .get(id)
-                .is_some_and(|paths| paths.contains(path))
-            {
-                misfit(Change::Path(path.clone()));
+            let Some(hash) = hashes.get(id) else {
+                misfit(Change::Removed);
+                continue;
+            };
+            if *hash != entry.hash {
+                misfit(Change::Changed);
             }
-        }
-        if let Some(record) = types.get(id) {
-            for name in &entry.impls {
-                if !record.impls.contains(name) {
-                    misfit(Change::LostImpl(name.clone()));
+            for path in &entry.paths {
+                if !public_paths
+                    .get(id)
+                    .is_some_and(|paths| paths.contains(path))
+                {
+                    misfit(Change::Path(path.clone()));
                 }
             }
-            if matches!(entry.built, Some(Built::Full | Built::Base))
-                && !record.contract.constructible
-            {
-                misfit(Change::NotBuildable {
-                    at: entry.built_at.clone().unwrap_or_default(),
-                });
-            }
-            if entry.built == Some(Built::Full) && entry.fields_hash != record.fields_hash {
-                let gained = record
-                    .fields
-                    .iter()
-                    .map(|f| leaf(&f.id).to_owned())
-                    .filter(|name| !entry.fields.contains(name))
-                    .collect();
-                misfit(Change::Fields {
-                    gained,
-                    at: entry.built_at.clone().unwrap_or_default(),
-                });
-            }
-        }
-        if let Some(owner) = owner(id, &hashes) {
-            for from in &entry.reached_from {
-                // A trait the target lacks leads nowhere but to itself.
-                let leads_there = if hashes.contains_key(from.as_str()) {
-                    leads
-                        .entry(from.as_str())
-                        .or_insert_with(|| crate::walk_refs(&refs, [from.as_str()]))
-                        .contains(&owner)
-                } else {
-                    *from == owner
-                };
-                if !leads_there {
-                    misfit(Change::Route {
-                        from: from.clone(),
-                        owner: owner.clone(),
+            if let Some(record) = types.get(id) {
+                for name in &entry.impls {
+                    if !record.impls.contains(name) {
+                        misfit(Change::LostImpl(name.clone()));
+                    }
+                }
+                if matches!(entry.built, Some(Built::Full | Built::Base))
+                    && !record.contract.constructible
+                {
+                    misfit(Change::NotBuildable {
+                        at: entry.built_at.clone().unwrap_or_default(),
+                    });
+                }
+                if entry.built == Some(Built::Full) && entry.fields_hash != record.fields_hash {
+                    let gained = record
+                        .fields
+                        .iter()
+                        .map(|f| leaf(&f.id).to_owned())
+                        .filter(|name| !entry.fields.contains(name))
+                        .collect();
+                    misfit(Change::Fields {
+                        gained,
+                        at: entry.built_at.clone().unwrap_or_default(),
                     });
                 }
             }
+            if let Some(owner) = owner(id, &hashes) {
+                for from in &entry.reached_from {
+                    // A trait the target lacks leads nowhere but to itself.
+                    let leads_there = if hashes.contains_key(from.as_str()) {
+                        leads
+                            .entry(from.as_str())
+                            .or_insert_with(|| crate::walk_refs(&refs, [from.as_str()]))
+                            .contains(&owner)
+                    } else {
+                        *from == owner
+                    };
+                    if !leads_there {
+                        misfit(Change::Route {
+                            from: from.clone(),
+                            owner: owner.clone(),
+                        });
+                    }
+                }
+            }
+            if let (Some(named), Some(now)) = (entry.version, versions.get(id))
+                && named != *now
+            {
+                misfit(Change::Version { named, now: *now });
+            }
         }
-        if let (Some(named), Some(now)) = (entry.version, versions.get(id))
-            && named != *now
-        {
-            misfit(Change::Version { named, now: *now });
-        }
+        misfits.sort();
+        misfits.dedup();
+        results.push(if misfits.is_empty() {
+            Fit::Fits
+        } else {
+            Fit::DoesNotFit(misfits)
+        });
     }
-    misfits.sort();
-    misfits.dedup();
-    if misfits.is_empty() {
-        Fit::Fits
-    } else {
-        Fit::DoesNotFit(misfits)
-    }
+    results
 }
 
 /// The schema [`UsesTable`] writes and reads.
@@ -3015,6 +3030,36 @@ fn owner_and_name(call: &str) -> (String, String) {
 }
 
 impl UsesTable {
+    /// Before writers recorded hook versions, a signature could match even though the
+    /// hook's contract changed. Only a used, revised hook needs the original SDK.
+    pub fn needs_hook_history(&self, target: &Surface) -> bool {
+        let missing: BTreeSet<_> = self
+            .entries
+            .iter()
+            .filter(|e| e.version.is_none() && e.id.starts_with("hook:") && !e.id.contains('.'))
+            .map(|e| e.id.as_str())
+            .collect();
+        !missing.is_empty()
+            && target
+                .hooks
+                .iter()
+                .any(|h| h.contract.version > 1 && missing.contains(h.id.as_str()))
+    }
+
+    /// Recover evidence from a verified copy of the SDK identified by `made_for`.
+    /// Never infer a version from the destination or overwrite an explicit pin.
+    pub fn restore_hook_versions(&mut self, original: &Surface) {
+        let hooks: BTreeMap<_, _> = original.hooks.iter().map(|h| (h.id.as_str(), h)).collect();
+        for entry in &mut self.entries {
+            if entry.version.is_none()
+                && let Some(hook) = hooks.get(entry.id.as_str())
+                && entry.hash == hook.hash
+            {
+                entry.version = Some(hook.contract.version);
+            }
+        }
+    }
+
     /// Reads a table: refuses an oversized document, an unknown schema, malformed JSON and
     /// repeated ids, and unknown fields: the table is this crate's own format, and a field a newer
     /// writer adds is a check this reader would silently skip. Entries come back sorted by id.

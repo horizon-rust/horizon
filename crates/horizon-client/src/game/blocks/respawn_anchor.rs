@@ -478,10 +478,10 @@ impl Game<'_> {
     // ---- respawning -------------------------------------------------------
 
     /// This level as the stand-up search reads it (`crate::stand_up`).
-    pub(super) fn stand_up_level(&self) -> StandUpLevel<'_, '_> {
+    pub(super) fn stand_up_level(&self) -> StandUpLevel<'_> {
         StandUpLevel {
             world: &self.world,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             facts: self.res.facts(),
             collision: self.collision,
             block_tags: &self.res.items().block_tags,
@@ -1004,7 +1004,7 @@ mod pitch_preservation_controls {
             }
         }
         let state = |game: &Game<'_>, name: &str, properties: &[(&str, &str)]| {
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let id = registry.default_state(name).unwrap();
             let mut value = registry.state(id).unwrap().clone();
             for (key, value_) in properties {
@@ -1109,5 +1109,63 @@ mod pitch_preservation_controls {
         assert!(game.respawn_config.is_none());
         assert_eq!(game.level.world_spawn, Some([4, 100, 4]));
         assert_eq!(game.level.world_spawn_angle, [-30.0, -5.0]);
+    }
+}
+
+#[cfg(test)]
+mod trapdoor_tests {
+    use horizon_client::{blocks::BlockFacts, chunk::Chunk, stand_up::StandUpLevel};
+    use std::sync::Arc;
+
+    /// `DismountHelper.nonClimbableShape` gives an open `TrapDoorBlock` no shape, whatever its id
+    /// says.
+    #[test]
+    #[ignore = "daily"]
+    fn an_open_trapdoor_is_known_by_its_class_not_its_id() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let registry = &game.pack.assets.registry;
+            let trapdoor = |open| {
+                registry
+                    .id_by_properties(
+                        "minecraft:oak_trapdoor",
+                        &[
+                            ("facing", "north"),
+                            ("half", "bottom"),
+                            ("open", open),
+                            ("powered", "false"),
+                            ("waterlogged", "false"),
+                        ],
+                    )
+                    .unwrap()
+            };
+            for (name, class, open, empty) in [
+                ("demo:hatch", "TrapDoorBlock", "true", true),
+                ("demo:hatch", "TrapDoorBlock", "false", false),
+                ("demo:painted_trapdoor", "Block", "true", false),
+            ] {
+                let state = trapdoor(open);
+                game.world.set(2, 64, 2, state).unwrap();
+                let mut states = game.res.facts().states.iter().cloned().collect::<Vec<_>>();
+                states[state.0 as usize].name = name.into();
+                states[state.0 as usize].classes = [class.into()].into();
+                let facts = BlockFacts {
+                    states: states.into(),
+                    air: game.res.facts().air,
+                    woods: Default::default(),
+                    sign_texts: Default::default(),
+                    experience: Default::default(),
+                    contacts: Default::default(),
+                };
+                let level = StandUpLevel {
+                    facts: &facts,
+                    ..game.stand_up_level()
+                };
+                let shape = level.non_climbable_shape([2, 64, 2]);
+                assert_eq!(shape.is_empty(), empty, "{name}, open: {open}");
+            }
+        });
     }
 }

@@ -425,6 +425,8 @@ impl Instance {
             cmd.env("USERPROFILE", &profile)
                 .env("LOCALAPPDATA", data.join("Local"))
                 .env("APPDATA", data.join("Roaming"));
+            // OBS's implicit Vulkan layer creates helper windows even without a surface.
+            cmd.env("DISABLE_VULKAN_OBS_CAPTURE", "1");
         }
         #[cfg(not(windows))]
         for key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
@@ -466,6 +468,12 @@ impl Instance {
             return Err(Failure::usage("invalid launcher jar staging directory"));
         }
         let target = self.home.join("jars");
+        // A retained session still holds the last launch's copies.
+        match secure_temp::metadata(&target) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&target).map_err(io)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(Failure::usage("invalid private jar directory")),
+        }
         secure_temp::create_dir(&target).map_err(io)?;
         for entry in fs::read_dir(source).map_err(io)? {
             let path = entry.map_err(io)?.path();
@@ -948,6 +956,30 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_session_takes_the_jars_of_its_new_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = options(dir.path());
+        let first = tempfile::tempdir().unwrap();
+        fs::write(first.path().join(format!("{}.jar", "a".repeat(128))), b"a").unwrap();
+        let run = Instance::open(dir.path(), &opts).unwrap();
+        run.stage_jars(first.path()).unwrap();
+        run.close().unwrap();
+
+        // The launcher hands over a folder of its own for each launch.
+        let second = tempfile::tempdir().unwrap();
+        let name = format!("{}.jar", "b".repeat(128));
+        fs::write(second.path().join(&name), b"b").unwrap();
+        opts.resume = Some(run.id.clone());
+        let run = Instance::open(dir.path(), &opts).unwrap();
+        run.stage_jars(second.path()).unwrap();
+        let staged: Vec<_> = fs::read_dir(run.home.join("jars"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(staged, [std::ffi::OsString::from(name)]);
+    }
+
+    #[test]
     fn required_mod_must_be_enabled_and_match_its_version() {
         let dir = tempfile::tempdir().unwrap();
         let opts = options(dir.path());
@@ -1088,6 +1120,18 @@ mod tests {
             assert_eq!(path("APPDATA"), data.join("Roaming"));
             assert!(data.join("LocalLow").is_dir());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_children_opt_out_of_obs_vulkan_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = options(dir.path());
+        let run = Instance::open(dir.path(), &opts).unwrap();
+        let cmd = run.command(&opts.game);
+        assert!(cmd.get_envs().any(|(key, value)| {
+            key == "DISABLE_VULKAN_OBS_CAPTURE" && value == Some(std::ffi::OsStr::new("1"))
+        }));
     }
 
     #[test]

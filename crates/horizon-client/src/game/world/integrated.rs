@@ -565,6 +565,16 @@ impl Integrated {
     pub fn post(&self, f: impl FnOnce(&mut Game<'_>) + Send + 'static) -> bool {
         self.tasks.send(Box::new(f)).is_ok()
     }
+    /// [`Self::post`] for another thread to do later.
+    pub(super) fn poster<F: FnOnce(&mut Game<'_>) + Send + 'static>(
+        &self,
+        f: F,
+    ) -> impl FnOnce() + Send + use<F> {
+        let tasks = self.tasks.clone();
+        move || {
+            let _ = tasks.send(Box::new(f));
+        }
+    }
     /// `IntegratedServer.halt(true)`: returns once the world is saved and let go.
     pub fn stop(mut self) -> Result<()> {
         self.halt()
@@ -1039,6 +1049,7 @@ impl Game<'_> {
             last_attempt: None,
         });
         self.integrated = Some(handle);
+        self.release_after_join = Some(Instant::now());
         Ok(())
     }
 
@@ -1264,7 +1275,7 @@ impl Game<'_> {
                     // everything (saveEverything, without flushing), as an
                     // autosave does.
                     log::info!("Saving and pausing game...");
-                    self.save_game_if_storage_healthy(false)?;
+                    self.save_on_pause();
                 }
                 was_paused = paused;
                 if paused {
@@ -1456,15 +1467,9 @@ impl Game<'_> {
         // is opened to the LAN. IntegratedServer keeps MinecraftServer.enforceSecureProfile's
         // false: unsigned chat is still relayed. Offline, no login is the account's profile,
         // so no chat key could validate and nothing is fetched.
-        let secure_chat = online.is_some().then(|| {
-            Arc::new(horizon_client::lan::SecureChat::new(false, || {
-                use horizon_server_files::profiles;
-                profiles::fetch_profile_key_keys(&profiles::discovery_url()).unwrap_or_else(|e| {
-                    log::error!("{e}");
-                    Vec::new()
-                })
-            }))
-        });
+        let secure_chat = online
+            .is_some()
+            .then(horizon_client::lan::SecureChat::integrated);
         let net = NetConfig {
             // No network until it is opened to the LAN; the memory connection
             // is not compressed (`Connection.isMemoryConnection`).
@@ -1490,6 +1495,10 @@ impl Game<'_> {
             // `IntegratedServer.getSingleplayerProfile`: the window's own player logs in
             // through memory as the account's profile, whatever the hello says.
             singleplayer_profile: Some((launch.player.clone(), owner)),
+            favicon: horizon_client::lan::status_icon::load(
+                std::path::Path::new(""),
+                &self.world_root,
+            ),
             // IntegratedServer.initServer: the MOTD names the owner and the world.
             ..NetConfig::lan(
                 0,
@@ -1830,9 +1839,11 @@ impl Game<'_> {
             // The server's own view shrank: once it settles, give the peak's
             // memory back as the window does (`update_world`, #19332).
             if view < old {
-                self.release_when_settled = true;
-                // Armed afresh: only the unloads this shrink causes count (`update_world`).
-                self.release_last_unload = None;
+                crate::game::world_update::set_release_pending(
+                    &mut self.release_when_settled,
+                    &mut self.release_last_unload,
+                    true,
+                );
             }
         }
         let simulation = flags.simulation_distance.load(Ordering::Relaxed).max(2);
@@ -2003,7 +2014,7 @@ fn serve(
     });
     let opening = Opening {
         world,
-        sync: preload_sync_data(&res.core.item_data),
+        sync: preload_sync_data(res, &pack),
     };
     let mut server = match startup::time("server.game_new", || {
         server_game(res, pack, options, settings)

@@ -49,7 +49,6 @@ impl Game<'_> {
             self.renderer.as_ref(),
             None,
             self.settings.horizon.effective_api(),
-            self.settings.horizon.translucent_batching,
             self.settings.vsync,
             &self.settings.horizon,
             shader_packs::picked_pack_shape(&self.settings),
@@ -85,6 +84,17 @@ impl Game<'_> {
         {
             if let Err(e) = self.rebuild_renderer() {
                 log::warn!("Horizon: the renderer for 4x MSAA could not be made: {e}");
+            }
+            return;
+        }
+        // OpenGL's terrain is made without emissive overlays until there are some.
+        if self
+            .renderer
+            .as_mut()
+            .is_some_and(Renderer::take_emissive_rebuild)
+        {
+            if let Err(e) = self.rebuild_renderer() {
+                log::warn!("Horizon: the renderer for emissive overlays could not be made: {e}");
             }
             return;
         }
@@ -198,10 +208,15 @@ impl Game<'_> {
         // These settings change the mesh itself, so resident sections need rebuilding.
         let leaf_culling = self.effective_leaf_culling();
         let (s, st) = (&self.settings, &self.streaming);
-        let greedy_meshing = s
-            .horizon
-            .greedy_meshing_effective(s.smooth_lighting, s.biome_blend);
         let prev_greedy = horizon_client_render::mesher::greedy_meshing();
+        // The mesher is the process's, so it follows P1's settings: a splitscreen player
+        // meshes as P1 does.
+        let greedy_meshing = if self.options.split_guest {
+            prev_greedy
+        } else {
+            s.horizon
+                .greedy_meshing_effective(s.smooth_lighting, s.biome_blend)
+        };
         let reload = (
             s.biome_blend,
             s.smooth_lighting,
@@ -211,6 +226,7 @@ impl Game<'_> {
             leaf_culling,
             greedy_meshing,
             s.horizon.simple_distant_chunks,
+            s.horizon.simple_distant_lighting,
         ) != (
             st.biome_blend,
             st.smooth_lighting,
@@ -220,6 +236,7 @@ impl Game<'_> {
             st.leaf_culling,
             prev_greedy,
             st.distant_detail.from,
+            st.distant_light.from,
         );
         self.streaming.biome_blend = self.settings.biome_blend;
         self.streaming.smooth_lighting = self.settings.smooth_lighting;
@@ -228,10 +245,10 @@ impl Game<'_> {
         self.streaming.opaque_ice = self.settings.horizon.opaque_ice;
         self.streaming.leaf_culling = leaf_culling;
         self.streaming.distant_detail.from = self.settings.horizon.simple_distant_chunks;
+        self.streaming.distant_light.from = self.settings.horizon.simple_distant_lighting;
         if greedy_meshing != prev_greedy {
             horizon_client_render::mesher::set_greedy_meshing(greedy_meshing);
         }
-        horizon_client_render::mesher::set_distant_merging(self.streaming.distant_detail.from > 0);
         if reload {
             self.all_sections_changed();
         }
@@ -239,9 +256,11 @@ impl Game<'_> {
         // meshes: ask every thread's heap to give the memory back now, and
         // again once the smaller view has settled (`update_world`, #19332).
         if render_distance_changed && self.settings.render_distance < old_radius {
-            self.release_when_settled = true;
-            // Armed afresh: only the unloads this shrink causes count (`update_world`).
-            self.release_last_unload = None;
+            crate::game::world_update::set_release_pending(
+                &mut self.release_when_settled,
+                &mut self.release_last_unload,
+                true,
+            );
             horizon_threads::release_everywhere();
         }
         // A LOD distance that went down frees the peak far view's tiles the
@@ -445,10 +464,11 @@ fn track_far_distance_shrink(
 ) -> bool {
     let shrank = far < *applied_far_distance;
     if shrank {
-        *release_when_settled = true;
-        // Armed afresh, as a render distance shrink is: a timestamp left from an
-        // unfinished cycle would let the release run before the tile removals.
-        *release_last_unload = None;
+        crate::game::world_update::set_release_pending(
+            release_when_settled,
+            release_last_unload,
+            true,
+        );
     }
     *applied_far_distance = far;
     shrank

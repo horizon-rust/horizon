@@ -14,9 +14,11 @@ use crate::mobs::{
     self, Mob, MobWorld, Seen, TargetInfo, Who,
     part_goals::{BehaviorOp, GoalOp},
 };
+use horizon_client::mobs::riders::attachment_points;
 use horizon_core::geometry::{Axis, Vec3};
 use mod_api::{
-    BehaviorCxBackend, EntityRef, GoalCxBackend, Host, LegacyRandom, LivingRef, MobRef, PlayerRef,
+    BehaviorCxBackend, EntityAttachment, EntityRef, GoalCxBackend, Host, LegacyRandom, LivingRef,
+    MobRef, PlayerRef,
     content::crash::{ModCall, enter_native_mod},
 };
 
@@ -44,6 +46,8 @@ pub(super) struct GoalCx<'a, 'w> {
     host: &'a dyn Host,
     /// Where a goal's blow goes; None for a view that only reads.
     blows: Option<&'a mut dyn Blows>,
+    /// Whether a mod made a read that this view refuses (the generated view sets it).
+    refused: std::cell::Cell<bool>,
 }
 
 /// The mob tick's own [`mobs::goals::Cx`], for `GoalContext::attack`.
@@ -70,6 +74,7 @@ impl Game<'_> {
             w,
             host: self,
             blows: None,
+            refused: Default::default(),
         }
         .set_target(target)
     }
@@ -340,6 +345,22 @@ impl GoalCx<'_, '_> {
             Resolved::Dragon(info) => Some(info.eye_y - info.position.y),
             Resolved::Unavailable => None,
         }
+    }
+
+    /// The game host answers for every other entity, this for the mobs lent to the tick.
+    fn r_entity_attachment_point(
+        &self,
+        entity: EntityRef,
+        attachment: EntityAttachment,
+        index: u32,
+    ) -> Option<[f64; 3]> {
+        let mob: &Mob = match self.resolve(entity)? {
+            Resolved::Own => self.m,
+            Resolved::Live(mob) => mob,
+            _ => return None,
+        };
+        let point = attachment_points::mob_point(mob, attachment, index as usize)?;
+        Some(attachment_points::turned(point, mob.yaw))
     }
 
     fn r_entity_eye_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
@@ -770,6 +791,32 @@ impl mobs::part_goals::GoalHost for Game<'_> {
         ) && self.native_player_controls(mob, target)
     }
 
+    fn mob_resized_in_tick(&self, mob: &mut Mob, world: &MobWorld<'_>) {
+        let (id, pose, vanilla, previous) =
+            (mob.id, mob.pose(), mob.vanilla_dims(), mob.size_answer);
+        if !mod_api::__private::listened(mod_api::HookId::EntitySize)
+            || previous.is_some_and(|answer| answer.asked(pose, vanilla))
+        {
+            return;
+        }
+        let context = GoalCx {
+            m: mob,
+            w: world,
+            host: self,
+            blows: None,
+            refused: Default::default(),
+        };
+        let answer =
+            self.entity_size_answer_from(id, pose, vanilla, previous, |entity, old, size| {
+                mod_api::dispatch_entity_size(&context, entity, pose, old, size);
+            });
+        // Without a read it asked for, the mod may have answered wrongly: the pass after the
+        // tick asks it again with the game's own host.
+        if answer.is_some() && !context.refused.get() {
+            mob.size_answer = answer;
+        }
+    }
+
     fn mob_pick(
         &self,
         mob: &Mob,
@@ -817,7 +864,11 @@ impl mobs::part_goals::GoalHost for Game<'_> {
     }
 
     fn mob_portal_cooldown(&self, mob: &Mob) -> i32 {
-        self.portals.entities.get(&mob.id).map_or(0, |p| p.cooldown)
+        self.portals
+            .level
+            .entities
+            .get(&mob.id)
+            .map_or(0, |p| p.cooldown)
     }
 
     fn mob_invulnerable_to_damage(&self, mob: &Mob, damage_type: &str) -> bool {
@@ -968,6 +1019,7 @@ impl mobs::part_goals::GoalHost for Game<'_> {
             w: cx.w,
             host: self,
             blows: Some(cx),
+            refused: Default::default(),
         };
         let mut context = mod_api::GoalContext::new(&mut gcx);
         let _guard = enter_native_mod(ModCall {
@@ -1016,6 +1068,7 @@ impl mobs::part_goals::GoalHost for Game<'_> {
             w,
             host: self,
             blows: None,
+            refused: Default::default(),
         };
         let mut context = mod_api::BehaviorCx::new(&mut gcx);
         let _guard = enter_native_mod(ModCall {
@@ -1070,6 +1123,7 @@ impl Game<'_> {
             w: &world,
             host: self,
             blows: None,
+            refused: Default::default(),
         };
         super::native_hooks::NativeHookHost { host: &context }
             .native_mob_despawn(dimension, entity, kind, pos, result);
@@ -1107,6 +1161,7 @@ impl Game<'_> {
             w: world,
             host: self,
             blows: None,
+            refused: Default::default(),
         };
         let mut new_target = original;
         let mut cancel = false;

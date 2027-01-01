@@ -25,10 +25,12 @@ use crate::rust_toolchain;
 use horizon_platform::mod_package::mod_surface;
 use horizon_platform::mod_package::sdk::{self, Asset, Index, Kind, Side, INDEX};
 use horizon_release_sign::{PublicKey, SIGNATURE, SIGNATURE_V2, SUMS};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Replaces the base SDK releases are read from: a URL, or a folder holding `sdk-<build id>/`
 /// folders (and game releases' folders, for their build ids).
@@ -45,8 +47,13 @@ const STAMP_SUFFIX: &str = ".stamp";
 pub enum Refusal {
     /// The build has no mod SDK (its SDK build failed or is still running).
     NoSdk { build: String },
-    /// The base can't be reached and what is needed isn't kept: `bytes` to download, when known.
-    Offline { build: String, bytes: Option<u64> },
+    /// The base can't be reached and what is needed isn't kept: `bytes` to download, when known,
+    /// and `why` the list naming the bases could not be fetched, when that is what failed.
+    Offline {
+        build: String,
+        bytes: Option<u64>,
+        why: Option<String>,
+    },
     /// The SDK's signature or checksums don't hold: never used.
     Unsigned { build: String, why: String },
     /// The SDK is newer than this launcher reads (`what`: its schema, package format, Rust or a
@@ -84,6 +91,7 @@ pub fn way_on(text: &str) -> Option<WayOn> {
         let probe = Refusal::Offline {
             build: "\0".to_owned(),
             bytes: None,
+            why: None,
         }
         .to_string();
         probe
@@ -122,11 +130,11 @@ impl std::fmt::Display for Refusal {
                 "The mod tools for {build} aren't ready yet. Pick another version, or try again later.",
                 &[("build", build)],
             ),
-            Self::Offline { build, bytes: Some(bytes) } => trf(
+            Self::Offline { build, bytes: Some(bytes), .. } => trf(
                 "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet ({size}). Check your internet connection, then try again.",
                 &[("build", build), ("size", &megabytes(*bytes))],
             ),
-            Self::Offline { build, bytes: None } => trf(
+            Self::Offline { build, bytes: None, .. } => trf(
                 "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet. Check your internet connection, then try again.",
                 &[("build", build)],
             ),
@@ -155,7 +163,11 @@ impl std::fmt::Display for Refusal {
             ),
             Self::Cancelled => super::CANCELLED.into(),
         };
-        f.write_str(&text)
+        f.write_str(&text)?;
+        match self {
+            Self::Offline { why: Some(why), .. } => write!(f, "\n({why})"),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -178,17 +190,19 @@ pub fn shown(commit: &str, nightly: Option<&str>) -> String {
 /// The display label and, only for an unnamed build, its full commit.
 fn build_label<'a>(commit: &'a str, nightly: Option<&str>) -> (String, Option<&'a str>) {
     match nightly.map(str::to_owned).or_else(|| nightly_of(commit)) {
-        Some(nightly) => (
-            crate::nightly::update_name(&nightly).unwrap_or(nightly),
-            None,
-        ),
+        Some(nightly) => (nightly_name(&nightly), None),
         None if super::is_revision(commit) => (tr("your Horizon version").to_owned(), Some(commit)),
         None => (commit.get(..7).unwrap_or(commit).to_owned(), None),
     }
 }
 
+/// Translate a previously resolved build name without reading the SDK cache.
+pub(crate) fn nightly_name(tag: &str) -> String {
+    crate::nightly::update_name(tag).unwrap_or_else(|| tag.to_owned())
+}
+
 /// Build `commit`'s Nightly name, from its kept index or an installed version made from it.
-fn nightly_of(commit: &str) -> Option<String> {
+pub(crate) fn nightly_of(commit: &str) -> Option<String> {
     if !super::is_revision(commit) {
         return None;
     }
@@ -210,7 +224,7 @@ pub(super) fn age(made_for: &str, build: &str) -> super::fit::Age {
     nightly_age(made_for.as_deref(), build.as_deref())
 }
 
-fn nightly_age(made_for: Option<&str>, build: Option<&str>) -> super::fit::Age {
+pub(super) fn nightly_age(made_for: Option<&str>, build: Option<&str>) -> super::fit::Age {
     use super::fit::Age;
     use std::cmp::Ordering;
 
@@ -273,15 +287,16 @@ enum Source {
     /// No network request at all: `HORIZON_DIST` is invalid, or the releases list that names the
     /// bases can't be used, and this is why.
     Refused(String),
-    /// No download host has answered with the releases list yet, so no base is known.
-    Unreachable,
+    /// No download host has answered with the releases list yet, so no base is known: why it
+    /// could not be fetched, once that was tried.
+    Unreachable(Option<String>),
 }
 
 /// Why a file couldn't be read from a base.
 #[derive(Debug, PartialEq, Eq)]
 enum Unread {
-    /// No connection.
-    Offline,
+    /// No connection; why the releases list could not be fetched, when it is what was needed.
+    Offline(Option<String>),
     /// Any other failure, said.
     Failed(String),
 }
@@ -316,11 +331,11 @@ impl Source {
                     if snapshot.releases.is_none()
                         && !snapshot.refused.iter().any(|r| of_releases(&r)) =>
                 {
-                    // A host that answered with an error was reached: that is why.
-                    let mut failed = snapshot.failed.iter().filter(of_releases);
-                    match failed.find(|(_, why)| why.contains(" answered ")) {
-                        Some((_, why)) => Self::Refused(why.clone()),
-                        None => Self::Unreachable,
+                    // The main address is asked first. One that answered with an error was
+                    // reached: that is why.
+                    match snapshot.failed.iter().find(of_releases) {
+                        Some((_, why)) if why.contains(" answered ") => Self::Refused(why.clone()),
+                        failed => Self::Unreachable(failed.map(|(_, why)| why.clone())),
                     }
                 }
                 Err(why) => Self::Refused(why),
@@ -336,7 +351,7 @@ impl Source {
         let opened = |got: Result<Option<ureq::Response>, Failure>| {
             got.map(|r| r.map(|r| Box::new(r.into_reader()) as Box<dyn Read>))
                 .map_err(|why| match why {
-                    Failure::Offline(_) => Unread::Offline,
+                    Failure::Offline(_) => Unread::Offline(None),
                     other => Unread::Failed(other.into()),
                 })
         };
@@ -357,7 +372,7 @@ impl Source {
                 &horizon_release_sign::dist::fill(template, tag, name),
             )),
             Self::Refused(why) => Err(Unread::Failed(why.clone())),
-            Self::Unreachable => Err(Unread::Offline),
+            Self::Unreachable(why) => Err(Unread::Offline(why.clone())),
             Self::Folder(folder) => {
                 let path = folder.join(tag).join(name);
                 match fs::File::open(&path) {
@@ -585,6 +600,121 @@ pub(super) fn index(base: &Base, commit: &str) -> Result<Sdk, Refusal> {
 }
 
 fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
+    index_in_for(root, base, commit, IndexUse::Build)
+}
+
+/// Limit distinct historical SDK requests to an online source, including misses.
+const MAX_HISTORY: usize = 8;
+
+#[derive(Default)]
+struct HistoryReads {
+    checked: BTreeMap<String, Option<mod_surface::Surface>>,
+    uncached: usize,
+}
+
+/// Shared by all native comparisons within one operation. A fresh operation can retry evidence
+/// that was unavailable, or recheck it against a newly published SDK and current trust records.
+#[derive(Clone, Default)]
+pub(crate) struct History {
+    reads: Rc<RefCell<HistoryReads>>,
+    #[cfg(test)]
+    test_cache: Option<PathBuf>,
+}
+
+impl History {
+    #[cfg(test)]
+    pub(crate) fn test_at(cache: PathBuf) -> Self {
+        Self {
+            test_cache: Some(cache),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_source_requests(&self) -> usize {
+        self.reads.borrow().uncached
+    }
+
+    fn cache_root(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = &self.test_cache {
+            return dir.clone();
+        }
+        root()
+    }
+
+    pub(super) fn read(
+        &self,
+        base: &Base,
+        commit: &str,
+        stop: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Option<mod_surface::Surface>, Refusal> {
+        stop().map_err(|_| Refusal::Cancelled)?;
+        let mut reads = self.reads.borrow_mut();
+        if let Some(surface) = reads.checked.get(commit) {
+            return Ok(surface.clone());
+        }
+        let online = matches!(&base.from, Source::Listed(_) | Source::Url(_));
+        let mut charged = false;
+        let mut deferred = false;
+        let mut allow_request = || {
+            if online && !charged {
+                if reads.uncached >= MAX_HISTORY {
+                    deferred = true;
+                    return false;
+                }
+                reads.uncached += 1;
+                charged = true;
+            }
+            true
+        };
+        // Historical API evidence needs the verified index and surface, without a compiler.
+        let source = index_in_for_with_request(
+            &self.cache_root(),
+            base,
+            commit,
+            IndexUse::Surface,
+            &mut allow_request,
+        );
+        let original = match source {
+            Ok(source) if source.vouched => {
+                surface_with_request(&source, base, &mut allow_request).map(Some)
+            }
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
+        };
+        stop().map_err(|_| Refusal::Cancelled)?;
+        let original = match original {
+            Ok(surface) => surface,
+            Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
+            Err(_) => None,
+        };
+        if !deferred {
+            reads.checked.insert(commit.to_owned(), original.clone());
+        }
+        Ok(original)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum IndexUse {
+    Build,
+    Surface,
+}
+
+fn index_in_for(root: &Path, base: &Base, commit: &str, purpose: IndexUse) -> Result<Sdk, Refusal> {
+    index_in_for_with_request(root, base, commit, purpose, || true)
+}
+
+/// Read and authenticate the kept index first. Only a missing or superseded index requests I/O
+/// from the release source.
+fn index_in_for_with_request(
+    root: &Path,
+    base: &Base,
+    commit: &str,
+    purpose: IndexUse,
+    allow_request: impl FnOnce() -> bool,
+) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     if !super::is_revision(commit) {
         return Err(Refusal::Refused {
@@ -597,7 +727,7 @@ fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
         .map_err(|error| Refusal::Cache(super::cache_error(error)))?;
     if let Ok(bytes) = fs::read(dir.join(INDEX)) {
         // Written only once verified: read as the same checks would, without the signature.
-        if let Ok(mut sdk) = checked(&bytes, commit, dir.clone()) {
+        if let Ok(mut sdk) = checked(&bytes, commit, dir.clone(), purpose) {
             sdk.vouched = vouched(base, &base.kept_keys, commit, &dir, &bytes);
             // The current list pins a different index than the one kept (a
             // republished SDK for this commit): fetch the pinned one fresh
@@ -605,15 +735,19 @@ fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
             // SHA a build key would then reuse. Offline (the fetch fails) the
             // kept index stands, as it did: the slice paths still refuse
             // anything today's pin does not agree with.
-            if !sdk.vouched && base.pin(&tag(commit), INDEX).is_some() {
-                if let Ok(fresh) = fetched(base, commit, dir.clone()) {
+            if !sdk.vouched && base.pin(&tag(commit), INDEX).is_some() && allow_request() {
+                if let Ok(fresh) = fetched(base, commit, dir.clone(), purpose) {
                     return Ok(fresh);
                 }
             }
             return Ok(sdk);
         }
     }
-    fetched(base, commit, dir)
+    if allow_request() {
+        fetched(base, commit, dir, purpose)
+    } else {
+        Err(Refusal::NoSdk { build })
+    }
 }
 
 /// Whether today's list or roles vouch for the index `bytes` kept in `dir`: the list's pin when
@@ -657,7 +791,7 @@ fn downloadable(sdk: &Sdk, base: &Base) -> Result<(), Refusal> {
 /// Build `commit`'s index fetched afresh and kept in `dir`: at the list's pin when the list names
 /// its SDK, else signed for exactly `sdk-<build id>` by the current release keys (neither a game
 /// release's sums nor another build's SDK pass for it), with that proof kept beside it.
-fn fetched(base: &Base, commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
+fn fetched(base: &Base, commit: &str, dir: PathBuf, purpose: IndexUse) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     let tag = tag(commit);
     let unread = |unread| unread_as(unread, &build);
@@ -702,7 +836,7 @@ fn fetched(base: &Base, commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
             build: build.clone(),
         })?;
     let bytes = files[0].as_deref().unwrap_or_default();
-    let mut sdk = checked(bytes, commit, dir.clone())?;
+    let mut sdk = checked(bytes, commit, dir.clone(), purpose)?;
     for (name, proof) in names.iter().zip(&files).skip(1) {
         write_whole(&dir.join(name), proof.as_deref().unwrap_or_default())?;
     }
@@ -777,7 +911,9 @@ fn newer(sdk: &Sdk, refusal: sdk::Refusal) -> Refusal {
 /// `sdk`, before anything is downloaded on its word: a kept index today's list and roles no longer
 /// vouch for is fetched again, and must be the same.
 fn vouch(sdk: &Sdk, base: &Base) -> Result<(), Refusal> {
-    if sdk.vouched || fetched(base, sdk.commit(), sdk.dir.clone())?.sha256 == sdk.sha256 {
+    if sdk.vouched
+        || fetched(base, sdk.commit(), sdk.dir.clone(), IndexUse::Surface)?.sha256 == sdk.sha256
+    {
         return Ok(());
     }
     Err(Refusal::Refused {
@@ -786,8 +922,8 @@ fn vouch(sdk: &Sdk, base: &Base) -> Result<(), Refusal> {
     })
 }
 
-/// `bytes` read as build `commit`'s index, its toolchain this launcher's.
-fn checked(bytes: &[u8], commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
+/// `bytes` read as build `commit`'s index, requiring this launcher's toolchain for builds.
+fn checked(bytes: &[u8], commit: &str, dir: PathBuf, purpose: IndexUse) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     let index = Index::read(bytes, commit).map_err(|refusal| match refusal {
         sdk::Refusal::Schema(schema) => Refusal::UpdateLauncher {
@@ -814,21 +950,23 @@ fn checked(bytes: &[u8], commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
             why: other.to_string(),
         },
     })?;
-    let build = shown(commit, index.build.nightly.as_deref());
-    let rust = &index.toolchain.rust;
-    match compare_versions(rust, rust_toolchain::VERSION) {
-        Some(std::cmp::Ordering::Equal) => {}
-        Some(std::cmp::Ordering::Greater) | None => {
-            return Err(Refusal::UpdateLauncher {
-                build,
-                what: trf("Rust {rust}", &[("rust", rust)]),
-            });
-        }
-        Some(std::cmp::Ordering::Less) => {
-            return Err(Refusal::OlderRust {
-                build,
-                rust: rust.clone(),
-            });
+    if matches!(purpose, IndexUse::Build) {
+        let build = shown(commit, index.build.nightly.as_deref());
+        let rust = &index.toolchain.rust;
+        match compare_versions(rust, rust_toolchain::VERSION) {
+            Some(std::cmp::Ordering::Equal) => {}
+            Some(std::cmp::Ordering::Greater) | None => {
+                return Err(Refusal::UpdateLauncher {
+                    build,
+                    what: trf("Rust {rust}", &[("rust", rust)]),
+                });
+            }
+            Some(std::cmp::Ordering::Less) => {
+                return Err(Refusal::OlderRust {
+                    build,
+                    rust: rust.clone(),
+                });
+            }
         }
     }
     Ok(Sdk {
@@ -850,6 +988,15 @@ fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
 /// The surface of `sdk`'s build: the kept copy while the index still lists exactly it, else
 /// fetched from `base` and checked against the index, then kept. Small (under 1.5 MB) and kept, so a fit is told offline once a build was seen.
 pub(super) fn surface(sdk: &Sdk, base: &Base) -> Result<mod_surface::Surface, Refusal> {
+    surface_with_request(sdk, base, || true)
+}
+
+/// Read and verify the kept surface before asking the release source for another copy.
+fn surface_with_request(
+    sdk: &Sdk,
+    base: &Base,
+    allow_request: impl FnOnce() -> bool,
+) -> Result<mod_surface::Surface, Refusal> {
     const NAME: &str = "surface.json";
     let build = sdk.shown();
     let refused = |why: String| Refusal::Refused {
@@ -864,6 +1011,9 @@ pub(super) fn surface(sdk: &Sdk, base: &Base) -> Result<mod_surface::Surface, Re
         Ok(bytes) if sdk.index.verify(NAME, bytes.as_slice()).is_ok() => bytes,
         _ => {
             downloadable(sdk, base)?;
+            if !allow_request() {
+                return Err(Refusal::NoSdk { build });
+            }
             let bytes = base
                 .small_set(
                     &tag(sdk.commit()),
@@ -877,9 +1027,10 @@ pub(super) fn surface(sdk: &Sdk, base: &Base) -> Result<mod_surface::Surface, Re
                         Ok(bytes)
                     },
                     |unread| match unread {
-                        Unread::Offline => Refusal::Offline {
+                        Unread::Offline(why) => Refusal::Offline {
                             build: build.clone(),
                             bytes: Some(listed.size),
+                            why,
                         },
                         Unread::Failed(why) => refused(why),
                     },
@@ -1168,10 +1319,11 @@ fn fetch_into(
                 let body = match opened {
                     Ok(Some(body)) => body,
                     Ok(None) => continue,
-                    Err(Unread::Offline) => {
+                    Err(Unread::Offline(why)) => {
                         failed = Some(Refusal::Offline {
                             build: build.clone(),
                             bytes: Some(fetched.total.saturating_sub(fetched.done).max(size)),
+                            why,
                         });
                         continue;
                     }
@@ -1628,9 +1780,10 @@ fn signed_game_index(
 /// A read that failed, as the refusal for `build`.
 fn unread_as(unread: Unread, build: &str) -> Refusal {
     match unread {
-        Unread::Offline => Refusal::Offline {
+        Unread::Offline(why) => Refusal::Offline {
             build: build.to_owned(),
             bytes: None,
+            why,
         },
         Unread::Failed(why) => Refusal::Refused {
             build: build.to_owned(),

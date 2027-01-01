@@ -33,6 +33,7 @@ Download and install a release (a tag such as v2026.10.13, or "latest").
     horizon-launcher install <TAG>
 
 - `TAG`
+- `--download-only`: Install the files without choosing a version for the selected instance
 
 MCP: `install`.
 
@@ -178,7 +179,7 @@ MCP: `notes`.
 
 ## `horizon-launcher links`
 
-Show the website, roadmap and documentation links.
+Show the website, documentation, Discord and sponsor links.
 
     horizon-launcher links
 
@@ -540,6 +541,7 @@ Keep an instance on one installed Horizon version, or "latest" to follow updates
 - `INSTANCE`
 - `VERSION`
 - `--without-failed`: With "latest": when a mod's version that fits the new build can't be installed, go on without that mod instead of staying
+- `--skip-mod-check`: With "latest" and a missing held build, back up worlds and switch without checking mods
 
 MCP: `instance_version`.
 
@@ -952,6 +954,7 @@ Install a native mod from a GitHub link (docs/modding/src/how-to/native-mods.md,
 - `--mod`: The mod to install when the link holds several
 - `--all`: Install every mod the link holds
 - `--instance`: The instance (default: the selected one)
+- `--approve-dependency`: Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each
 - `--trust-native-code`: Allow native code for this install (remembered; revoke in Settings, Storage)
 
 MCP: none: the player's switch.
@@ -965,6 +968,7 @@ Look for newer versions of the native mods installed from GitHub (the latest rel
 - `ID`: One mod (default: all of them)
 - `--check`: Only say what is newer
 - `--instance`: The instance (default: the selected one)
+- `--approve-dependency`: Approve one required mod (ID@VERSION:SHA256 to install or ID@VERSION:enable to turn on). Repeat for each with a single update ID
 - `--trust-native-code`: Allow native code for this install (remembered; revoke in Settings, Storage)
 
 MCP: none: the player's switch.

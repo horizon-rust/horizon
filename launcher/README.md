@@ -1,9 +1,15 @@
 # Horizon launcher
 
-A small desktop app that installs Horizon builds, prepares them from your own copy of
-Minecraft, and starts the client or a dedicated server. Built with [GPUI Fast](https://github.com/longbridge/gpui-fast),
-a fork of Zed's UI framework [GPUI](https://www.gpui.rs) that draws unchanged views from the last frame;
-it has its own Cargo workspace and is not part of the game's builds.
+A desktop app and CLI that installs Horizon builds, prepares resources from your own copy of
+Minecraft: Java Edition (currently 26.4.1; older Horizon builds use the version pinned in each
+build's `research-lock.json`), manages instances and mods, and starts the client or a dedicated
+server. Built with [GPUI Fast](https://github.com/longbridge/gpui-fast), a fork of Zed's UI
+framework [GPUI](https://www.gpui.rs) that reuses unchanged views across frames; it lives in its
+own Cargo workspace and is built independently from the game.
+
+For the full CLI and MCP reference, see [docs/launcher-commands.md](../docs/launcher-commands.md).
+For mod discovery and installation, see [docs/mod-browser.md](../docs/mod-browser.md) and
+[docs/mods.md](../docs/mods.md).
 
 ![Play](docs/play.png)
 
@@ -90,7 +96,8 @@ The opening, then Play ([clip](docs/opening.webm)):
   web panel**, and four tabs: **Overview**; **Players** (online players with Make operator, Kick
   and Ban; who may join, with Friends only, Let in and Remove; Unban); **Settings** (the message
   in the server list, game mode, difficulty, PvP, most players, view and simulation distance,
-  port, account checks, **Run in the background and at login**); **Backups** (Back up now, the
+  port, account checks, **Run in the background and at login**, your own commands before and
+  after the game, a wrapper and environment variables); **Backups** (Back up now, the
   list with dates and sizes, Restore with a confirmation, Back up automatically, and **Updates**:
   Check for updates, Update now with its automatic rollback, and how many older versions to
   keep). Changes the running game can take apply at once, the others say "Restart to apply".
@@ -187,22 +194,10 @@ The opening, then Play ([clip](docs/opening.webm)):
   (`horizon_launcher::shortcut`). **Remove shortcut** moves it to the trash; it is found by the
   instance id inside it, so a rename doesn't lose it. `horizon-launcher instance shortcut
   [instance] [--remove]`; `HORIZON_LAUNCHER_DESKTOP` points it at another folder.
-- **Steam shortcuts on Linux**. Edit an instance and choose **Add to Steam** for that
-  instance or for Horizon Launcher. In the blocky look, use the Instance row on Home.
-  The shortcut uses the selected [Microsoft account](../docs/microsoft-account.md).
-  On SteamOS with one Steam account, Horizon asks the running client to import new
-  shortcuts through the same desktop action as Dolphin. Check the library to confirm.
-  For other native Linux installations, multiple profiles, or any change to an existing
-  shortcut, exit Steam in Desktop Mode first. Pick the Steam account number if asked.
-  Open Steam again after editing. Leave compatibility tools off.
-  **Add to Steam** again updates a renamed instance. **Remove from Steam** removes its
-  entry. Remove shortcuts before deleting an instance. You can also remove them in Steam.
-  A shortcut uses the exact instance folder ID. A new instance reusing that ID can take
-  its place. Keep the launcher at the same path through updates.
-  Offline edits preserve the Steam app ID, artwork references and other fields. They save
-  a private `shortcuts.horizon-*.bak` beside each existing `shortcuts.vdf` before replacing
-  it. Don't start Steam or run another shortcut editor during the change. To restore,
-  exit Steam and copy the matching backup over `shortcuts.vdf`.
+  For an existing Steam shortcut, clear `--steam-launcher` from its launch options to open the
+  launcher. To play an instance directly, replace `play --steam-instance=…` with
+  `play --instance "My Instance"`, using the actual instance name or ID in place of the old
+  encoded value.
 - **Accounts and quick switch**: the top bar's account chip opens a menu of the signed-in
   Microsoft accounts. Picking one plays as it from the next Play; that account must own the game
   ([Microsoft accounts](#microsoft-accounts)). There are no offline names: the project decided
@@ -298,14 +293,14 @@ page `servers.json` (the list), `servers/<name>/` (the servers created there) an
 - **Wasm compile budget** (game runtime, not a launcher preference):
   `wasm.compile_timeout_secs:120` in the client's `options.txt` (the resolved
   `--player-dir` when supplied, otherwise the selected instance) allows 120 seconds
-  per uncached module on the Unix child-compiler path. Remove the line for the
+  per uncached module in the compiler child. Remove the line for the
   `5 + 300 / available_threads` seconds default. Invalid values publish a refusal
   and exclude the wasm package's code and content rather than silently defaulting.
   An unavailable/untrusted Unix cache or failed compiler refuses compilation instead
   of dropping the deadline. Dedicated servers use
   `"wasm.compile_timeout_secs" = "120"` under `server.toml`'s `[properties]`.
-  Restart the game/server after editing. Windows currently compiles in process
-  without this child deadline; see the [runtime reference](../docs/modding/src/how-to/wasm-mods.md#compilation-time-setting).
+  Restart the game/server after editing. On Windows, a module past the limit compiles
+  in the game process instead; see the [runtime reference](../docs/modding/src/how-to/wasm-mods.md#compilation-time-setting).
 - **Proxy**: when the internet here needs one (a school's, an office's, a country where a host is
   unreachable), Settings' Proxy takes the `http://host:port` or `socks5://host:port` address your
   proxy app listens on, and
@@ -447,6 +442,8 @@ and PowerShell don't wait for a windowed program: they show the prompt again bef
 and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code use
 `start /wait horizon-launcher …` or `Start-Process -Wait`, or read its output through a pipe.
 
+The following is a quick overview, not a complete command list. For every CLI command and option, see the [full CLI and MCP reference](../docs/launcher-commands.md).
+
     horizon-launcher versions [--installed]       releases on GitHub, or what is installed (* = selected)
     horizon-launcher install <tag|latest>
     horizon-launcher remove <tag>
@@ -474,7 +471,8 @@ and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code 
     horizon-launcher worlds [list] [--instance <name>]        an instance's worlds
     horizon-launcher worlds backup|copy|delete <world> [--instance <name>]   delete moves it to the trash
     horizon-launcher packs [list] [--kind resource|shader] [--instance <name>]   resource and shader packs, on or off
-    horizon-launcher packs add <file> | on|off|remove <pack> [--kind shader]
+    horizon-launcher packs add <file> [--instance <name>]
+    horizon-launcher packs on|off|remove <pack> [--kind resource|shader] [--instance <name>]
     horizon-launcher screenshots [list] [--instance <name>]   an instance's screenshots, the newest first
     horizon-launcher screenshots delete <name> [--instance <name>]   moves it to the trash
     horizon-launcher java [list]          Java runtimes: Mojang's (downloaded by Horizon) and installed ones
@@ -487,9 +485,9 @@ and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code 
     horizon-launcher modpack play <pack> [--version <tag>]                 play it as its own profile
     horizon-launcher modpack remove <pack>
     horizon-launcher mods [list]                    what the mod browser installed (docs/mod-browser.md)
-    horizon-launcher mods search <text> [--kind resource|shader|modpack] [--everything] [--source modrinth]
+    horizon-launcher mods search <text> [--kind mod|resource|modpack|shader|datapack] [--everything] [--source modrinth]
     horizon-launcher mods install <id or slug>      checksum checked, with what it needs; a modpack is imported
-    horizon-launcher mods update [<pack>] [--check]
+    horizon-launcher mods update [PROJECT] [--check]
     horizon-launcher mods remove <pack>
     horizon-launcher servers [list]                 the servers hosted from the launcher, and whether they run
     horizon-launcher servers create [--name N] [--seed S | --copy-world DIR] [--mode M] [--difficulty D]
@@ -506,7 +504,10 @@ and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code 
     horizon-launcher data benchmark <report.json>   upload a benchmark report, printed first
 
 `--json` prints JSON where there is something to report (`versions`, `install`, `notes`,
-`next`, `links`, `game-args`, `update --check`, `logs`, `account`, `benchmark`, `data`, `modpack`). Errors go to stderr with exit code 1. `server` runs in the terminal,
+`next`, `links`, `game-args`, `update --check`, `logs`, `account`, `benchmark`, `data`, `modpack`,
+and what `instance`, `mods`, `packs`, `screenshots`, `multiplayer` and `worlds` list or change;
+`mods update`, `mods add-github` and `mods update-github` print text).
+Errors go to stderr with exit code 1. `server` runs in the terminal,
 so lines you type reach its console. `HORIZON_LAUNCHER_HOME` replaces the data folder (for
 scripts and tests). Test runs also set `HORIZON_LAUNCHER_TRASH=<folder>` and
 `HORIZON_LAUNCHER_CLIPBOARD=<file>` inside their scratch folders: what Delete would move to the

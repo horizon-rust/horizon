@@ -22,12 +22,15 @@ impl Title {
         wrapped(atlas, &message, w - 50.0)
     }
 
-    fn optimize_lines(&self, atlas: &HudAtlas, w: f32) -> Vec<String> {
-        let description = lang::get_or(
+    pub(super) fn optimize_text() -> String {
+        lang::get_or(
             "optimizeWorld.confirm.description",
             "This will attempt to optimize your world by making sure all data is stored in the most recent game format. This can take a very long time, depending on your world. Once done, your world may play faster but will no longer be compatible with older versions of the game. Are you sure you wish to proceed?",
-        );
-        wrapped(atlas, &description, w - 50.0)
+        )
+    }
+
+    fn optimize_lines(&self, atlas: &HudAtlas, w: f32) -> Vec<String> {
+        wrapped(atlas, &Self::optimize_text(), w - 50.0)
     }
 
     fn low_disk_lines(&self, atlas: &HudAtlas, w: f32) -> Vec<String> {
@@ -64,7 +67,17 @@ impl Title {
         downgrade: &Option<String>,
         stem: &Option<StemIssue>,
     ) -> (String, Vec<String>, u32) {
-        let (question, warning, color) = match (downgrade, stem) {
+        let (question, warning, color) = Self::backup_text(downgrade, stem);
+        let lines = wrapped(atlas, &warning, w - 50.0);
+        (question, lines, color)
+    }
+
+    /// The `BackupConfirmScreen`'s title, description and title colour.
+    pub(super) fn backup_text(
+        downgrade: &Option<String>,
+        stem: &Option<StemIssue>,
+    ) -> (String, String, u32) {
+        match (downgrade, stem) {
             (None, Some(StemIssue::Customized)) => (
                 lang::get_or(
                     "selectWorld.backupQuestion.customized",
@@ -110,9 +123,7 @@ impl Title {
                 ),
                 u32::MAX,
             ),
-        };
-        let lines = wrapped(atlas, &warning, w - 50.0);
-        (question, lines, color)
+        }
     }
 
     fn recovery_lines(
@@ -403,6 +414,7 @@ impl Title {
         }
         let mut fade_from = None;
         let mut row_tooltip = Vec::new();
+        let mut hovered_world_icon = None;
         if crate::widgets::narrating()
             && let Some(info) = self.narration()
         {
@@ -448,10 +460,10 @@ impl Title {
                 }
                 let version = format!("Horizon {} (Rust)", horizon_core::VANILLA_VERSION);
                 batch.text(atlas, &version, 2.0, h - 10.0, u32::MAX, true);
-                // A nightly names its build in the top-left corner, the one spot no button reaches at any GUI
-                // scale, so screenshots and reports say which build they come from.
-                if let Some(nightly) = horizon_core::release::nightly_label() {
-                    batch.text(atlas, &nightly, 2.0, 2.0, u32::MAX, true);
+                // A nightly or a named custom build names itself in the top-left corner, the one spot no
+                // button reaches at any GUI scale, so screenshots and reports say which build they come from.
+                if let Some(build) = horizon_core::release::build_label() {
+                    batch.text(atlas, &build, 2.0, 2.0, u32::MAX, true);
                 }
                 if !self.is_child_removed(Self::NOTICE_CHILD_ID) {
                     self.draw_notice(atlas, batch, cursor);
@@ -493,7 +505,16 @@ impl Title {
                         true,
                     );
                 }
-                let (top, bottom, left, content) = self.world_list(worlds, (w, h));
+                // Keep original save indices for selection. An empty search needs no row map.
+                let matches = (!self.search.is_empty()).then(|| {
+                    self.visible_worlds(worlds)
+                        .map(|(i, _)| i)
+                        .collect::<Vec<_>>()
+                });
+                let count = matches.as_ref().map_or(worlds.len(), Vec::len);
+                let index = |row: usize| matches.as_ref().map_or(row, |indices| indices[row]);
+                let layout = Self::world_list_layout(count, (w, h));
+                let (top, bottom, left, content) = layout;
                 let mut scroll = self.scroll.get();
                 scroll.clamp(top, bottom, content);
                 self.scroll.set(scroll);
@@ -505,31 +526,32 @@ impl Title {
                 // Entry content sits 2 pixels inside its row.
                 let x = left + 2.0;
                 let mut slot = 0;
-                let hovered = self.world_row_at(worlds, cursor, (w, h));
+                let hovered = self.world_row_in(count, cursor, layout);
+                hovered_world_icon = hovered
+                    .filter(|(_, (rx, ry))| (0.0..32.0).contains(rx) && (0.0..32.0).contains(ry))
+                    .map(|(r, _)| &worlds[index(r)]);
                 // WorldSelectionList: the row under the mouse, else the
                 // selected one.
                 crate::widgets::narratable(|| {
                     use crate::widgets::{ListKind, Narratable, Row};
-                    let rows: Vec<&WorldEntry> =
-                        self.visible_worlds(worlds).map(|(_, w)| w).collect();
-                    let row = |r: usize| Row::new(r, world_narration(rows[r]));
-                    let selected = self
-                        .visible_worlds(worlds)
-                        .position(|(i, _)| Some(i) == *selected);
+                    let row = |r: usize| Row::new(r, world_narration(&worlds[index(r)]));
+                    let selected = (0..count).find(|&r| Some(index(r)) == *selected);
                     Narratable::list(
                         ListKind::Object,
-                        rows.len(),
+                        count,
                         hovered.map(|(r, _)| row(r)),
                         selected.map(row),
                         [0.0, top, w, bottom - top],
                     )
                     .key(crate::widgets::key_of(&"select_world/worlds"))
                 });
-                for (row, (i, world)) in self.visible_worlds(worlds).enumerate() {
+                for row in 0..count {
                     let y = top + 4.0 + row as f32 * ROW_HEIGHT - offset;
                     if y + 32.0 <= top || y >= bottom {
                         continue;
                     }
+                    let i = index(row);
+                    let world = &worlds[i];
                     let mid = y - 2.0 + ROW_HEIGHT / 2.0;
                     if mid > top && mid < bottom {
                         let rect = [x - 2.0, y - 2.0, ROW_WIDTH, ROW_HEIGHT];
@@ -578,9 +600,9 @@ impl Title {
                     slot = (slot + 1) % crate::hud::WORLD_ICON_SLOTS;
                     // WorldListEntry.extractContent: a hovered row dims its
                     // icon under the join arrow, lit under the pointer.
-                    if let Some((_, (rx, ry))) = hovered.filter(|(r, _)| *r == row) {
+                    if hovered.is_some_and(|(r, _)| r == row) {
                         batch.fill(atlas, x, y, 32.0, 32.0, 0xA0909090);
-                        let on_icon = (0.0..32.0).contains(&rx) && (0.0..32.0).contains(&ry);
+                        let on_icon = hovered_world_icon.is_some();
                         // The icon says what a click does.
                         let names: &[&str] = if world.corrupted {
                             &["error", "marked_join"]
@@ -865,11 +887,17 @@ impl Title {
                 }
             }
             Mode::Error { message, alert, .. } => {
-                crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                let saves_folder = matches!(alert, Some(Alert::SavesFolder));
+                if saves_folder {
+                    let (top, bottom) = (rgba(64, 32, 32, 255), rgba(80, 16, 16, 255));
+                    batch.fill_gradient(atlas, (0.0, 0.0, w, h), top, bottom);
+                } else {
+                    crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                }
                 phases(crate::screen_draw::RenderPhase::Background, batch);
                 let lines = self.error_lines(atlas, w, message);
                 self.message_lines.set(lines.len());
-                // AlertScreen: the title at 70, the text at 90.
+                // AlertScreen: the title at 70, the text at 90; ErrorScreen: at 90 and 110.
                 let (top, text_top, key, fallback, color) = if let Some(alert) = alert {
                     let (key, fallback, color) = match alert {
                         Alert::Incompatible => (
@@ -887,8 +915,14 @@ impl Title {
                             "The world folder contains links",
                             u32::MAX,
                         ),
+                        Alert::SavesFolder => (
+                            "selectWorld.unable_to_load",
+                            "Unable to load worlds",
+                            u32::MAX,
+                        ),
                     };
-                    (70.0, 90.0, key, fallback, color)
+                    let top = if saves_folder { 90.0 } else { 70.0 };
+                    (top, top + 20.0, key, fallback, color)
                 } else {
                     let top = confirm_top(h, lines.len());
                     (
@@ -1109,7 +1143,14 @@ impl Title {
             self.create_tooltip(atlas, batch, cursor, name, *creative, options);
         }
         if let Mode::Select { worlds, selected } = &self.mode {
-            self.select_tooltip(atlas, batch, cursor, (w, h), worlds, *selected);
+            self.select_tooltip(
+                atlas,
+                batch,
+                cursor,
+                (w, h),
+                hovered_world_icon,
+                selected.and_then(|i| worlds.get(i)),
+            );
         }
         if let Mode::Multiplayer(screen) = &self.mode {
             screen.draw_tooltip(atlas, batch, cursor, row_tooltip);

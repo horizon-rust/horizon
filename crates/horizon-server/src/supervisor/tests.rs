@@ -27,20 +27,57 @@ fn only_a_second_signal_forces_shutdown_while_saving() {
     assert!(!force_stop_requested(false, 2));
 }
 
+/// While the supervisor waits to restart a crashed game, `stop` typed at the console ends the
+/// server at once instead of reaching the next game.
+#[test]
+fn a_stop_typed_while_a_crashed_game_waits_to_restart_ends_the_server() {
+    let shared = Shared::with_install(&std::env::temp_dir(), None);
+    let force_stop = AtomicBool::new(false);
+    let (tx, console) = mpsc::channel();
+    tx.send("say hello".to_owned()).unwrap();
+    assert!(wait_restart(
+        &shared,
+        &console,
+        &force_stop,
+        Duration::from_millis(1)
+    ));
+    tx.send("/stop".to_owned()).unwrap();
+    let asked = Instant::now();
+    assert!(!wait_restart(&shared, &console, &force_stop, MAX_BACKOFF));
+    assert!(asked.elapsed() < Duration::from_secs(10));
+    // One that comes just as the wait is over counts too.
+    tx.send("stop".to_owned()).unwrap();
+    assert!(!wait_restart(
+        &shared,
+        &console,
+        &force_stop,
+        Duration::ZERO
+    ));
+}
+
 /// A backup refused during a restart is tried at the next tick, not after
 /// another whole interval; an ordinary failure waits the interval out.
 #[test]
 fn a_restart_refusal_retries_the_automatic_backup_at_the_next_tick() {
     let now = Instant::now();
     let every = Duration::from_secs(6 * 60 * 60);
-    assert!(!backup_due(
-        now,
-        every,
-        false,
-        now + Duration::from_secs(30)
-    ));
-    assert!(backup_due(now, every, false, now + every));
-    assert!(backup_due(now, every, true, now + Duration::from_secs(30)));
+    let tick = now + Duration::from_secs(30);
+    let last = (now, Duration::ZERO);
+    assert!(!backup_due(last, every, false, tick));
+    assert!(backup_due(last, every, false, now + every));
+    assert!(backup_due(last, every, true, tick));
+}
+
+/// The interval runs across restarts of the server: what counts is the age of the newest
+/// automatic backup, and a server without one gets it at the first tick.
+#[test]
+fn the_backup_interval_goes_on_after_the_server_was_ended() {
+    let now = Instant::now();
+    let every = Duration::from_secs(6 * 60 * 60);
+    let hours = |n: u64| Duration::from_secs(n * 60 * 60);
+    assert!(!backup_due((now, hours(2)), every, false, now + hours(3)));
+    assert!(backup_due((now, hours(2)), every, false, now + hours(4)));
+    assert!(backup_due((now, Duration::MAX), every, false, now));
 }
 
 /// A restore asked for while the game is stopped is done before the next start (the loop's
@@ -65,7 +102,12 @@ fn a_queued_restore_is_done_before_the_next_start() {
         dimension: None,
         backups,
     });
+    shared.restart.store(true, Ordering::SeqCst);
     assert!(apply_queued(&shared, &dir, &config).is_none());
+    assert!(
+        !shared.restart.load(Ordering::SeqCst),
+        "this start serves it"
+    );
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
     assert!(shared.restore.lock().unwrap().is_none(), "no longer queued");
     // Nothing queued: nothing done.
@@ -971,7 +1013,7 @@ fn invalid_config_refuses_console_and_requested_restarts_before_stopping_the_gam
     shared.restart.store(true, Ordering::SeqCst);
     // The game should receive the next command immediately and exit normally.
     let mut child = game(r#"read line && [ "$line" = list ]"#);
-    let exit = supervise(&shared, &mut child, &console, &mut None);
+    let exit = supervise(&shared, &mut child, false, &console, &mut None);
     assert!(matches!(exit, Exit::Stopped));
     assert!(child.wait().unwrap().success());
     std::fs::remove_dir_all(dir).unwrap();
@@ -987,7 +1029,7 @@ fn panel_force_stop_reaps_an_unresponsive_engine() {
     sender.send("horizon:force-stop".to_string()).unwrap();
     let start = Instant::now();
     assert!(matches!(
-        supervise(&shared, &mut child, &console, &mut None),
+        supervise(&shared, &mut child, false, &console, &mut None),
         Exit::Stopped
     ));
     assert!(start.elapsed() < Duration::from_secs(5));
@@ -1010,7 +1052,7 @@ fn panel_force_stop_reaps_an_unresponsive_engine_with_a_full_stdin_pipe() {
     sender.send("horizon:force-stop".to_string()).unwrap();
     let start = Instant::now();
     assert!(matches!(
-        supervise(&shared, &mut child, &console, &mut None),
+        supervise(&shared, &mut child, false, &console, &mut None),
         Exit::Stopped
     ));
     assert!(start.elapsed() < Duration::from_secs(5));
@@ -1054,7 +1096,7 @@ fn a_management_stop_ends_the_supervisor_and_a_stop_in_game_keeps_it() {
             stop(&shared);
         })
     };
-    let exit = supervise(&shared, &mut child, &console, &mut None);
+    let exit = supervise(&shared, &mut child, false, &console, &mut None);
     asked.join().unwrap();
     assert!(matches!(exit, Exit::Stopped));
     let ended = after_stop(&shared);
@@ -1064,7 +1106,7 @@ fn a_management_stop_ends_the_supervisor_and_a_stop_in_game_keeps_it() {
     // (#8245) until a stop or a start comes.
     let shared = Shared::with_install(&dir, None);
     let mut child = game("exit 0");
-    let exit = supervise(&shared, &mut child, &console, &mut None);
+    let exit = supervise(&shared, &mut child, false, &console, &mut None);
     assert!(matches!(exit, Exit::Stopped));
     let ended = after_stop(&shared);
     assert!(ended.recv_timeout(Duration::from_millis(300)).is_err());
@@ -1083,7 +1125,10 @@ fn the_restart_exit_code_starts_the_game_again_and_others_do_not() {
     let run = |script: &str| {
         let shared = Shared::with_install(&dir, None);
         let mut child = game(script);
-        (supervise(&shared, &mut child, &console, &mut None), shared)
+        (
+            supervise(&shared, &mut child, false, &console, &mut None),
+            shared,
+        )
     };
     let (exit, shared) = run(&format!("exit {}", engine::RESTART_EXIT_CODE));
     assert!(matches!(exit, Exit::Restart));
@@ -1119,4 +1164,68 @@ fn an_unusable_state_directory_is_not_a_running_server() {
     assert_eq!(lock_if_idle(&dir).unwrap_err(), expected);
     assert_eq!(api::Client::open(&dir).err().unwrap(), expected);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A server folder whose `[launch]` holds `lines`, and its shared state.
+fn launching(name: &str, lines: &str) -> (Arc<Shared>, PathBuf, Config) {
+    let dir = std::env::temp_dir().join(format!("horizon-launch-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(config::FILE), format!("[launch]\n{lines}\n")).unwrap();
+    let config = Config::load(&dir).unwrap();
+    (Shared::with_install(&dir, None), dir, config)
+}
+
+#[test]
+#[ignore = "daily"]
+fn the_game_starts_only_after_its_before_command_succeeds() {
+    let (_console, lines) = mpsc::channel();
+    let go = AtomicBool::new(false);
+    let (shared, dir, _) = launching("ok", "before = 'echo hi> made.txt'");
+    assert_eq!(run_before(&shared, &dir, &lines, &go), Ok(true));
+    assert!(
+        dir.join("made.txt").is_file(),
+        "it runs in the server folder"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let (shared, dir, _) = launching("fails", "before = 'exit 3'");
+    assert!(
+        run_before(&shared, &dir, &lines, &go)
+            .unwrap_err()
+            .contains("launch.before")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_stop_during_the_after_command_lets_it_finish_and_starts_no_other_game() {
+    let line = if cfg!(windows) {
+        "ping -n 2 127.0.0.1 >nul & echo %HORIZON_SERVER_EXIT%> how.txt"
+    } else {
+        "sleep 1; echo $HORIZON_SERVER_EXIT > how.txt"
+    };
+    let (shared, dir, config) = launching(
+        "after",
+        &format!("after = '{line}'\nenv = 'HORIZON_SERVER_EXIT=mine'"),
+    );
+    let (_console, lines) = mpsc::channel();
+    // One request, though it sets two flags.
+    shared.shut_down();
+    let go = AtomicBool::new(false);
+    assert!(run_after(
+        &shared,
+        &dir,
+        &config,
+        &Exit::Restart,
+        &lines,
+        &go
+    ));
+    assert!(shared.shutdown.load(Ordering::SeqCst));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("how.txt")).unwrap().trim(),
+        "restarted"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

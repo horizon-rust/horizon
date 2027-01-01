@@ -90,7 +90,6 @@ class AreaTests(unittest.TestCase):
             "crates/horizon-client/src/title/worlds.rs": "ui",
             "crates/horizon-client-render/src/options_ui.rs": "ui",
             "docs/api/shaders.md": "website",
-            "roadmap/roadmap.toml": "website",
             "crates/horizon-client/assets/horizon/lang/en_us.json": "translations",
             "launcher/lang/de.json": "translations",
             "crowdin.yml": "translations",
@@ -215,6 +214,15 @@ class SizeTests(unittest.TestCase):
         api = FakeApi(labels={"bug", "size: L"}, files=[("crates/a/src/lib.rs", 200)])
         self.run_event(api, "edited")
         self.assertEqual(api.calls, [])
+
+    def test_move_from_extra_to_refactor_preserves_independent_feature_labels(self):
+        for have, want in [({"extra"}, {"refactor"}), ({"feature"}, {"feature"}),
+                           ({"feature", "extra"}, {"feature", "extra"})]:
+            api = FakeApi(labels=have)
+            self.run_event(api, "edited", event(body("refactor"), body("extra"), labels=have))
+            self.assertEqual(api.now, want)
+            if "refactor" in want:
+                self.assertEqual(api.calls[0], ("create", "refactor"))
 
     def test_event_preserves_a_kind_set_after_webhook_snapshot(self):
         for action in ("opened", "synchronize"):

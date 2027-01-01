@@ -114,10 +114,13 @@ The launcher reads the count from `https://players.playhorizon.dev/v1/live` when
 
 ## Bug reports from the game
 
-The pause menu's Report Bugs opens Horizon's report screen instead of Mojang's bug tracker (the screen comes in a
-later pull request; this is the server's side). It is not data collection: nothing is kept on the machine or sent
-in the background, and no switch above covers it. The player picks "Something works wrong" or "Performance",
-writes a sentence, sees the whole issue as it will be posted, and clicking Send is the consent for that one report.
+The planned in-game report screen will replace the pause menu's external link; its server side is already in place.
+Until the screen ships, the official game's Report Bugs button and the Horizon entry's Issues button in Mods open the
+[web report form](https://playhorizon.dev/docs/troubleshooting#report). The plain game keeps vanilla's link.
+
+The planned screen is not data collection: nothing is kept on the machine or sent in the background, and no switch
+above covers it. The player picks "Something works wrong" or "Performance", writes a sentence, sees the whole issue
+as it will be posted, and clicking Send is the consent for that one report.
 
 The game fills in the technical part itself, scrubbed as the rest of this page says (`scrub::Scrubber`): no
 account, UUID, install ID, server address, world name or coordinates. `POST /v1/report` on the telemetry server
@@ -141,10 +144,10 @@ takes it and opens a public issue in horizon-rust/horizon:
 | `capture` | no | the measurement's link on `playhorizon.dev/perf/c/` |
 | `log` | no | the end of the log, up to 40,000 characters, without chat |
 
-The issue gets `from-game`, plus `bug` and the area, or `perf`. Each piece of the player's text is made inert as
-the website's reports are (no mentions, cross-references or HTML); the log and the measurement sit in code
-blocks, and the log's start goes when the issue would pass GitHub's size limit. The server takes 20 a day from
-everyone (`HORIZON_TELEMETRY_GAME_REPORTS_PER_DAY`), apart from the website's 30, at most 20 an hour and 3 a day from one
+The issue gets `from-game`, plus `bug` and the area, or `perf`. The server prevents player text from triggering mentions,
+cross-references or HTML. It puts the log and measurement in code blocks and trims the start of the log
+if the issue would exceed GitHub's size limit. The server takes 20 a day from
+everyone (`HORIZON_TELEMETRY_GAME_REPORTS_PER_DAY`), with a limit of 20 an hour and 3 a day from one
 address (`HORIZON_TELEMETRY_REPORTS_PER_ADDRESS_PER_DAY`), and the same report twice in a day gets the first one's issue. It keeps the report's text for 90 days and
 never the sender's address. The answer is the issue's link, which the game shows; the player gets no GitHub
 notifications.

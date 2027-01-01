@@ -62,6 +62,8 @@ pub const CLIENT_WAIT_TIMEOUT_MS: u64 = 30_000;
 /// `LevelLoadTracker.LEVEL_LOAD_CLOSE_DELAY_MS`: how long a new world's loading
 /// screen stays once the level is ready.
 pub const LEVEL_LOAD_CLOSE_DELAY_MS: u64 = 500;
+/// The longest a ready level's loading screen stays for `LevelLoadTracker::hold_screen`.
+pub const SCREEN_HOLD_TIMEOUT_MS: u64 = 10_000;
 
 /// `ClientPacketListener.determineLevelLoadingReason`.
 pub fn reason_for_respawn(player_died: bool, dimension: &str, old_dimension: &str) -> Reason {
@@ -109,6 +111,9 @@ pub struct LevelLoadTracker {
     transition_screen: Option<usize>,
     transition_cause: Option<DimensionTransitionCause>,
     close_delay_ms: u64,
+    screen_held: bool,
+    /// A client mod keeps this load's screen from being drawn.
+    hidden: bool,
     /// `LevelLoadingScreen.reason`.
     pub reason: Reason,
 }
@@ -119,6 +124,8 @@ impl LevelLoadTracker {
             transition_screen: None,
             transition_cause: None,
             close_delay_ms,
+            screen_held: false,
+            hidden: false,
             reason: Reason::Other,
         }
     }
@@ -130,6 +137,7 @@ impl LevelLoadTracker {
         self.reason = reason;
         self.transition_screen = None;
         self.transition_cause = None;
+        self.hidden = false;
     }
     /// The tracker's work is over and the screen has closed
     /// (`ClientPacketListener.tick` drops it once the level is ready).
@@ -137,6 +145,7 @@ impl LevelLoadTracker {
         self.state = None;
         self.transition_screen = None;
         self.transition_cause = None;
+        self.hidden = false;
     }
     /// Retain the presentation selected once at dimension entry, until this load finishes.
     pub fn set_transition_screen(&mut self, screen: Option<usize>) {
@@ -157,6 +166,14 @@ impl LevelLoadTracker {
     /// The cause of the active client load, once its packet has been handled.
     pub fn transition_cause(&self) -> Option<DimensionTransitionCause> {
         self.transition_cause
+    }
+    /// Leave this load's screen undrawn until it finishes. The load itself runs as ever.
+    pub fn hide_screen(&mut self) {
+        self.hidden = self.is_active();
+    }
+    /// Whether the load under way has its screen left undrawn.
+    pub fn screen_hidden(&self) -> bool {
+        self.hidden
     }
     /// A load is under way, so its screen is up.
     pub fn is_active(&self) -> bool {
@@ -219,6 +236,11 @@ impl LevelLoadTracker {
             }
         }
     }
+    /// Whether the world would be drawn unfinished if the screen closed now. A ready level's
+    /// screen then stays, for [`SCREEN_HOLD_TIMEOUT_MS`] at most.
+    pub fn hold_screen(&mut self, held: bool) {
+        self.screen_held = held;
+    }
     /// Poll completion independently of the simulation clock. The player's
     /// compiled section can arrive while the simulation waits for loading.
     pub fn poll_client_load(&mut self, now: u64, section_ready: bool, player: PlayerCheck) -> bool {
@@ -226,7 +248,9 @@ impl LevelLoadTracker {
             self.player_section_ready();
         }
         self.tick_client_load(now, player);
-        if !self.is_level_ready(now) {
+        let held =
+            self.screen_held && !self.is_level_ready(now.saturating_sub(SCREEN_HOLD_TIMEOUT_MS));
+        if held || !self.is_level_ready(now) {
             return false;
         }
         self.finish();
@@ -308,6 +332,47 @@ impl ProgressTracker {
     }
 }
 
+/// `LoggingLevelLoadListener.forSingleplayer`'s clock: the time the load
+/// began, and when its progress is next logged; `None` once it closed.
+#[derive(Debug, Default)]
+enum LoadLog {
+    #[default]
+    Waiting,
+    Open {
+        start: Instant,
+        next: Instant,
+    },
+    Closed,
+}
+impl LoadLog {
+    /// The first stage starts the clock.
+    fn start(&mut self, now: Instant) {
+        if matches!(self, Self::Waiting) {
+            *self = Self::Open {
+                start: now,
+                next: now,
+            };
+        }
+    }
+    /// Whether `update` logs the progress: every 500 ms.
+    fn due(&mut self, now: Instant) -> bool {
+        match self {
+            Self::Open { next, .. } if now > *next => {
+                *next += Duration::from_millis(500);
+                true
+            }
+            _ => false,
+        }
+    }
+    /// The last stage closes the log: how long the load took.
+    fn close(&mut self, now: Instant) -> Option<u128> {
+        match std::mem::replace(self, Self::Closed) {
+            Self::Open { start, .. } => Some(now.duration_since(start).as_millis()),
+            _ => None,
+        }
+    }
+}
+
 /// The integrated server's side of `LevelLoadTracker`: what its
 /// `LevelLoadListener` reported (`serverProgress`, `hasProgress`) and the
 /// chunk status map around the load focus (`ChunkLoadStatusView`), which the
@@ -315,6 +380,7 @@ impl ProgressTracker {
 #[derive(Debug, Default)]
 pub struct ServerLoadView {
     tracker: std::sync::Mutex<ProgressTracker>,
+    log: std::sync::Mutex<LoadLog>,
     /// `serverStage != null`.
     has_progress: std::sync::atomic::AtomicBool,
     /// `statusView.get(x, z)` for x and z in `0..=2 * STATUS_RADIUS`.
@@ -323,10 +389,16 @@ pub struct ServerLoadView {
 impl ServerLoadView {
     /// `LevelLoadListener.start`.
     pub fn start(&self, stage: Stage, total_chunks: usize) {
-        // `LoggingLevelLoadListener.start` announces the global-spawn stage
-        // in the log; the tracker ignores the stage, so progress is unmoved.
-        if stage == Stage::PrepareGlobalSpawn {
-            log::info!("Selecting global world spawn...");
+        // `LoggingLevelLoadListener.start` announces the stages in the log; the
+        // tracker ignores the global spawn's, so progress is unmoved. The
+        // persistent chunks aren't announced: no caller knows their count.
+        Self::lock(&self.log).start(Instant::now());
+        match stage {
+            Stage::PrepareGlobalSpawn => log::info!("Selecting global world spawn..."),
+            Stage::LoadPlayerChunks => {
+                log::info!("Loading {total_chunks} chunks for player spawn...");
+            }
+            _ => {}
         }
         Self::lock(&self.tracker).start(stage, total_chunks);
         // `serverStage = stage`, whatever the stage.
@@ -335,11 +407,26 @@ impl ServerLoadView {
     }
     /// `LevelLoadListener.update`.
     pub fn update(&self, stage: Stage, current: usize, total: usize) {
-        Self::lock(&self.tracker).update(stage, current, total);
+        let progress = {
+            let mut tracker = Self::lock(&self.tracker);
+            tracker.update(stage, current, total);
+            tracker.progress
+        };
+        if Self::lock(&self.log).due(Instant::now()) {
+            let percent = (progress * 100.0).floor() as i32;
+            let line =
+                Text::translate("menu.preparingSpawn", &[Text::literal(percent.to_string())]);
+            log::info!("{}", line.plain());
+        }
     }
     /// `LevelLoadListener.finish`.
     pub fn finish(&self, stage: Stage) {
         Self::lock(&self.tracker).finish(stage);
+        if stage == Stage::LoadPlayerChunks
+            && let Some(ms) = Self::lock(&self.log).close(Instant::now())
+        {
+            log::info!("Time elapsed: {ms} ms");
+        }
     }
     /// `LevelLoadTracker.hasProgress`.
     pub fn has_progress(&self) -> bool {
@@ -857,6 +944,24 @@ impl ReloadOverlay {
         self.finished.is_some()
     }
 
+    /// Milliseconds elapsed since this overlay's first frame (0 before the first frame).
+    pub fn elapsed_ms(&self, now: Instant) -> f32 {
+        self.started.map_or(0.0, |start| {
+            now.duration_since(start).as_secs_f32() * 1000.0
+        })
+    }
+
+    /// Milliseconds elapsed since the underlying work completed, or `None` while still running.
+    pub fn finishing_ms(&self, now: Instant) -> Option<f32> {
+        self.finished
+            .map(|end| now.duration_since(end).as_secs_f32() * 1000.0)
+    }
+
+    /// Last vanilla-smoothed progress value in `0..=1`.
+    pub fn smoothed_progress(&self) -> f32 {
+        self.progress
+    }
+
     /// `LoadingOverlay.isReadyToFadeOut`: measured from the first draw, not worker launch.
     pub fn ready_to_finish(&self, now: Instant) -> bool {
         if !self.ready_to_finish_partial(now) {
@@ -1056,6 +1161,17 @@ impl ReloadFrame {
         style: &LoadingOverlayStyle,
         logo: &[LogoFill],
     ) {
+        self.draw_with_line(batch, atlas, style, logo, "");
+    }
+
+    pub fn draw_with_line(
+        &self,
+        batch: &mut HudBatch,
+        atlas: &HudAtlas,
+        style: &LoadingOverlayStyle,
+        logo: &[LogoFill],
+        line: &str,
+    ) {
         let (w, h) = (batch.width, batch.height);
         let (_, _, half_width, logo_height) = logo_layout(w, h);
         let cx = ((w as i32) / 2) as f32;
@@ -1182,7 +1298,7 @@ impl ReloadFrame {
         }
 
         if let Some(alpha) = self.bar_alpha {
-            draw_bar(batch, atlas, half_width, self.progress, style, alpha, "");
+            draw_bar(batch, atlas, half_width, self.progress, style, alpha, line);
         }
     }
 }
@@ -1625,6 +1741,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hidden_screen_lasts_one_load_and_changes_nothing_else() {
+        let mut load = LevelLoadTracker::new(0);
+        load.hide_screen();
+        assert!(!load.screen_hidden(), "nothing to hide");
+        load.start_client_load(10, Reason::Other);
+        let mut shown = load;
+        load.hide_screen();
+        assert!(load.screen_hidden() && load.is_active());
+        assert!(load.needs_load_packets(false));
+        load.loading_packets_received();
+        shown.loading_packets_received();
+        assert_eq!(load.wants_player_section(), shown.wants_player_section());
+        load.finish();
+        assert!(!load.screen_hidden());
+        load.start_client_load(20, Reason::NetherPortal);
+        assert!(!load.screen_hidden());
+    }
+
+    #[test]
     fn mod_bars_draw_under_the_stage_bar_at_most_four() {
         let atlas = crate::hud::test_atlas();
         let drawn = |bars: usize, lines: &[String]| {
@@ -1760,6 +1895,33 @@ mod tracker_tests {
         assert_eq!(view.server_progress(), 0.0);
     }
 
+    /// `LoggingLevelLoadListener`: the player's chunks are announced, the
+    /// progress is logged at most every 500 ms, and the time closes the log.
+    #[test]
+    fn a_world_load_logs_its_progress_and_its_time() {
+        let view = ServerLoadView::default();
+        let ((), logs) = crate::test_log::capture(|| {
+            view.start(Stage::LoadInitialChunks, 0);
+            view.start(Stage::LoadPlayerChunks, PLAYER_CHUNKS);
+            view.finish(Stage::LoadPlayerChunks);
+            view.finish(Stage::LoadPlayerChunks);
+        });
+        assert_eq!(logs[0], "Loading 49 chunks for player spawn...");
+        assert!(logs[1].starts_with("Time elapsed: "), "{logs:?}");
+        assert_eq!(logs.len(), 2, "{logs:?}");
+
+        let begin = Instant::now();
+        let at = |ms| begin + Duration::from_millis(ms);
+        let mut log = LoadLog::default();
+        assert!(!log.due(at(0)));
+        log.start(at(0));
+        log.start(at(300));
+        let due = [0, 1, 400, 501, 900, 1001].map(|ms| log.due(at(ms)));
+        assert_eq!(due, [false, true, false, true, false, true]);
+        assert_eq!(log.close(at(1200)), Some(1200));
+        assert!(!log.due(at(9000)));
+    }
+
     #[test]
     fn the_status_map_is_read_from_the_north_west_corner() {
         let view = ServerLoadView::default();
@@ -1843,6 +2005,24 @@ mod tracker_tests {
         tracker.tick_client_load(100, ALIVE);
         assert!(!tracker.is_level_ready(599));
         assert!(tracker.is_level_ready(600));
+    }
+
+    #[test]
+    fn a_held_screen_stays_until_let_go_or_timed_out() {
+        let ready = || {
+            let mut tracker = LevelLoadTracker::new(0);
+            tracker.start_client_load(0, Reason::Other);
+            tracker.loading_packets_received();
+            tracker.hold_screen(true);
+            assert!(!tracker.poll_client_load(100, true, ALIVE));
+            tracker
+        };
+        let mut let_go = ready();
+        let_go.hold_screen(false);
+        assert!(let_go.poll_client_load(101, true, ALIVE));
+        let mut timed_out = ready();
+        assert!(!timed_out.poll_client_load(10_099, true, ALIVE));
+        assert!(timed_out.poll_client_load(10_100, true, ALIVE));
     }
 
     #[test]
@@ -2219,5 +2399,26 @@ mod tracker_tests {
         overlay.finish(t);
         assert!(!overlay.complete(t + Duration::from_millis(1499)));
         assert!(overlay.complete(t + Duration::from_millis(1500)));
+    }
+
+    #[test]
+    fn reload_overlay_reports_elapsed_and_finishing_ms() {
+        let mut overlay = ReloadOverlay::default();
+        let t0 = Instant::now();
+        assert_eq!(overlay.elapsed_ms(t0), 0.0);
+        assert_eq!(overlay.finishing_ms(t0), None);
+        assert_eq!(overlay.smoothed_progress(), 0.0);
+
+        let f = overlay.frame(t0, 1.0, 1.0);
+        assert_eq!(overlay.smoothed_progress(), f.progress);
+        assert!(f.progress > 0.0);
+        assert_eq!(overlay.elapsed_ms(t0 + Duration::from_millis(250)), 250.0);
+        assert_eq!(overlay.finishing_ms(t0 + Duration::from_millis(250)), None);
+
+        overlay.finish(t0 + Duration::from_millis(300));
+        assert_eq!(
+            overlay.finishing_ms(t0 + Duration::from_millis(450)),
+            Some(150.0)
+        );
     }
 }

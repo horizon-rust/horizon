@@ -1,79 +1,17 @@
 //! World-changing `EnchantmentEntityEffect`s shared by equipped items and projectiles.
 use super::{Column, Game, commands::Target, level_flags};
 use horizon_client::{
-    block_transform,
-    enchant::{EffectContext, Enchantments},
-    enchantment_particles,
-    items::ItemStack,
-    mobs::Who,
-    particles::ParticleType,
-    random_source, sculk,
+    block_transform, enchant::EffectContext, enchantment_particles, items::ItemStack, mobs::Who,
+    particles::ParticleType, random_source, sculk,
 };
 use horizon_client_core::identifier::parse_identifier;
 use horizon_core::{geometry::Vec3, nbt::Tag, position::BlockPos, random::EntityRandom};
 use serde_json::Value;
 
-/// The actor remains the projectile. A summoned bolt credits its player owner.
-#[derive(Clone, Copy)]
-pub(super) struct BlockHit {
-    pub target: Target,
-    pub kind: &'static str,
-    pub movement: Vec3,
-    pub cause: Option<Option<u32>>,
-}
-
-pub(super) const TICK: &str = "minecraft:tick";
-pub(super) const LOCATION: &str = "minecraft:location_changed";
-
-pub(super) fn world_effect(effect: &Value) -> bool {
-    matches!(
-        effect["type"].as_str(),
-        Some(
-            "minecraft:replace_block"
-                | "minecraft:set_block_properties"
-                | "minecraft:run_function"
-                | "minecraft:spawn_particles"
-        )
-    )
-}
-
-pub(super) fn affects_world(effect: &Value) -> bool {
-    world_effect(effect)
-        || (effect["type"] == "minecraft:all_of"
-            && effect["effects"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(affects_world)))
-}
-
-/// `EnchantmentHelper.runIterationOnEquipment` in slot order. Keep the
-/// conditions with the effects so each sees what earlier effects changed.
-pub(super) fn worn_effects<'a, 's>(
-    enchantments: &'a Enchantments,
-    equipment: impl IntoIterator<Item = (Option<&'s ItemStack>, &'static str)>,
-    component: &str,
-) -> Vec<(&'a Value, u32)> {
-    let mut effects = Vec::new();
-    for (stack, slot) in equipment {
-        let Some(stack) = stack else { continue };
-        for (id, level) in stack.all_enchantments().iter() {
-            let Some(def) = enchantments.get(id) else {
-                continue;
-            };
-            if !super::mob_location_effects::slot_matches(&def.slots, slot) {
-                continue;
-            }
-            for entry in def.effects[component].as_array().into_iter().flatten() {
-                let effect = &entry["effect"];
-                if affects_world(effect)
-                    || (component == LOCATION && effect["type"] == "minecraft:replace_disk")
-                {
-                    effects.push((entry, *level));
-                }
-            }
-        }
-    }
-    effects
-}
+pub(super) use horizon_gameplay::enchant_effects::{
+    BlockHit, HitProjectile,
+    location_and_repair::{affects_world, world_effect},
+};
 
 struct Wearer {
     on_ground: bool,
@@ -410,7 +348,7 @@ impl Game<'_> {
             None => None,
         };
         let Some(new) = self.enchantment_sample(target, |game, random, _, _| {
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let around = Column {
                 game,
                 world: &game.world,

@@ -1,9 +1,14 @@
 # Horizon extras
 
 Optional conveniences built into the client: fullbright, dynamic lights, your own name tag, hiding block-break particles, auto-reconnect,
-Mouse Tweaks-style inventory controls, inventory sorting, a smooth chat and a music page. **Every one is off by default**: a fresh
-install looks and behaves exactly like vanilla 26.4.1, and turning an extra off
-again restores vanilla's behaviour completely.
+Mouse Tweaks-style inventory controls, inventory sorting, a smooth chat and a music page.
+
+Most extras start off. Chat message indicators are on, and a resource pack that replaces the vanilla
+splashes also replaces modded splashes. Better Grass follows the resource pack by default.
+
+Some options start on but only apply when you use their feature. These include smooth zoom,
+zoom sensitivity adjustment, LOD zoom detail, clicks per second under keystrokes, splitscreen
+player names, Mouse Tweaks wheel controls, hitbox eye and view lines, and HUD backgrounds and text shadows.
 
 ## Where they live
 
@@ -118,7 +123,7 @@ playback, `/studio record|replay`, and the mod API for both ([recording](modding
 [replay playback](modding/src/how-to/client/replay-playback.md)). A camera path the built-in editor saved stays in
 its recording and opens in the mod.
 
-The game retains minimap drawing hooks (`native_minimap` in `native_hooks/`, [mods.md](modding/src/how-to/content-mods.md)):
+The game retains minimap drawing hooks (`native_minimap` in `native_hooks/`, [Minimap support](modding/src/start/installing.md#horizons-own-mods)):
 - a corner map (top right by default), square or round, small/medium/large, zoom 0.5 to 4 blocks per pixel, rotating
   with the player or north up, with the player arrow (vanilla's map decoration sprite);
 - markers from `minimap_markers`: any listening mod pushes world positions, and the engine projects, clips, clamps
@@ -172,7 +177,7 @@ The game retains minimap drawing hooks (`native_minimap` in `native_hooks/`, [mo
   listener (`relative`, or no attenuation: UI clicks, toasts) may take those 16.
   A flood of world sounds (a big explosion, `/fill … destroy`, a mod breaking
   hundreds of blocks at once) then can't stop the pause menu's clicks.
-- Vanilla 26.3 gives all 247 to whatever starts first
+- Vanilla 26.4.1 gives all 247 to whatever starts first
   (`Library.acquireChannel` returns null once the pool is full); with the
   extra off Horizon does exactly that. Below 231 sounds at once nothing
   changes either way. Streaming sounds (music, records) are untouched

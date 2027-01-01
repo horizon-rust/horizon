@@ -29,10 +29,7 @@ use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 use horizon_world::{level::flags as level_flags, registry::BlockStateId};
 use mod_api::client::widgets::byte_index;
-use winit::{
-    event::{ElementState, KeyEvent},
-    keyboard::{KeyCode, PhysicalKey},
-};
+use winit::keyboard::KeyCode;
 
 const BLACK: u32 = 0xFF00_0000;
 const PAGE_CHARS: usize = 1024;
@@ -677,25 +674,6 @@ impl Game<'_> {
                 .update_connection(conn, |g| g.menu_sent[menu_slot] = None);
         }
     }
-    pub(super) fn book_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        if let Some(shortcut) = self.edit_shortcut(event) {
-            self.book_shortcut(shortcut);
-            return;
-        }
-        let key = match event.physical_key {
-            PhysicalKey::Code(k) => Some(k),
-            _ => None,
-        };
-        let text = event
-            .text
-            .as_deref()
-            .filter(|_| self.types_text())
-            .and_then(|text| self.editor_text_pre(text));
-        self.book_input(key, text.as_deref());
-    }
     /// A key and the text it typed in the open book (the keyboard, or a
     /// controller's on-screen keyboard).
     pub(super) fn book_input(&mut self, key: Option<KeyCode>, text: Option<&str>) {
@@ -852,7 +830,10 @@ impl Game<'_> {
         }
     }
     /// Ctrl+A/C/V/X: the title box while signing, else the page.
-    pub(super) fn book_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
+    pub(in crate::game) fn book_shortcut(
+        &mut self,
+        shortcut: horizon_client::clipboard::EditShortcut,
+    ) {
         // Cut and Paste change text: gated like typing. Copy and Select All stay.
         if matches!(
             shortcut,
@@ -1132,7 +1113,7 @@ impl Game<'_> {
     /// the signal, as a book taken off does.
     fn reset_lectern_book_state(&mut self, key: (i32, i32, i32), has_book: bool, who: Option<Who>) {
         let state = self.world.block(key.0, key.1, key.2);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         if let Some(mut s) = registry.state(state).cloned()
             && s.properties.contains_key("has_book")
         {
@@ -1159,7 +1140,7 @@ impl Game<'_> {
     }
     fn set_lectern_property(&mut self, key: (i32, i32, i32), name: &str, value: bool) {
         let state = self.world.block(key.0, key.1, key.2);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let Some(mut s) = registry.state(state).cloned() else {
             return;
         };
@@ -1203,7 +1184,7 @@ impl Game<'_> {
     ) -> horizon_client::Result<BlockStateId> {
         if !game_master
             || !block_entity_item::carries_book(stack)
-            || &*self.res.facts().get(state).name != "minecraft:lectern"
+            || !is_lectern(&self.res.facts().get(state).name)
         {
             return Ok(state);
         }
@@ -1218,13 +1199,8 @@ impl Game<'_> {
     /// `LecternBlock.useItemOn`: a book goes onto an empty lectern.
     pub(super) fn use_lectern(&mut self, pos: [i32; 3], held: Option<&ItemStack>) -> bool {
         let key = (pos[0], pos[1], pos[2]);
-        if &*self
-            .res
-            .facts()
-            .get(self.world.block(pos[0], pos[1], pos[2]))
-            .name
-            != "minecraft:lectern"
-        {
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        if !is_lectern(&self.res.facts().get(state).name) {
             return false;
         }
         let has_book = matches!(self.world.block_entities.get(&key), Some(BlockEntity::Lectern(l)) if l.book.is_some());
@@ -1328,28 +1304,68 @@ impl Game<'_> {
         for stack in std::mem::take(&mut menu.dropped) {
             self.player_drop(stack);
         }
-        self.lectern_menu_done(key, &menu);
+        if let Some(book) = self.lectern_menu_done(key, &menu) {
+            self.lectern_book_taken(key, &book);
+        }
         self.follow_lectern();
     }
+    /// Let listeners inspect the book before borrowing the menu or the player's
+    /// inventory. A listener can replace either the book or the whole lectern.
+    pub(super) fn approve_lectern_take(
+        &mut self,
+        key: (i32, i32, i32),
+    ) -> Option<(mod_api::BlockEntityRef, ItemStack)> {
+        let player = self.native_acting_player()?;
+        let level = self.level(self.dim.id())?;
+        let lectern = self.block_entity(level, [key.0, key.1, key.2])?;
+        let BlockEntity::Lectern(l) = self.world.block_entities.get(&key)? else {
+            return None;
+        };
+        let book = l.book.clone()?;
+        let mut canceled = false;
+        self.native_player_take_lectern_book_pre(player, lectern, &book, &mut canceled);
+        (!canceled && self.native_acting_player() == Some(player)).then_some((lectern, book))
+    }
+
+    /// Finish the guest turn before this check. Other callbacks can still
+    /// replace the approved book while the server restores the reader.
+    pub(super) fn same_lectern_book(
+        &self,
+        key: (i32, i32, i32),
+        (lectern, book): (mod_api::BlockEntityRef, ItemStack),
+    ) -> bool {
+        self.level(self.dim.id())
+            .and_then(|level| self.block_entity(level, [key.0, key.1, key.2]))
+            == Some(lectern)
+            // Stack equality deliberately ignores provenance. A listener may
+            // swap in another tracked copy of the same edition.
+            && matches!(self.world.block_entities.get(&key),
+                Some(BlockEntity::Lectern(l)) if l.book.as_ref().is_some_and(|current| {
+                    current == &book && current.stack_id.same_id(book.stack_id)
+                }))
+    }
+
+    pub(super) fn lectern_book_taken(&mut self, key: (i32, i32, i32), book: &ItemStack) {
+        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+            self.native_player_take_lectern_book(player, &name, [key.0, key.1, key.2], &book.item);
+        }
+    }
+
     /// LecternScreen's Take Book: the menu's button 3. The book leaves the
     /// lectern, so the screen closes (the server closes the menu once the
     /// book is gone; a server's client closes at once rather than wait).
     fn take_lectern_book(&mut self, key: (i32, i32, i32)) {
-        let before = match self.world.block_entities.get(&key) {
-            Some(BlockEntity::Lectern(l)) => l.book.clone(),
-            _ => None,
-        };
-        self.lectern_button(key, 3);
-        if let (Some(book), Some(player), Some(name)) = (
-            before.filter(|_| {
-                matches!(self.world.block_entities.get(&key),
-                Some(BlockEntity::Lectern(l)) if l.book.is_none())
-            }),
-            self.lan_acting_uuid,
-            self.lan_acting_name.clone(),
-        ) {
-            self.native_player_take_lectern_book(player, &name, [key.0, key.1, key.2], &book.item);
+        if self.remote.is_none()
+            && self.lan_acting_uuid.is_some()
+            && self.may_build()
+            && mod_api::__private::listened(mod_api::HookId::PlayerTakeLecternBookPre)
+            && !self
+                .approve_lectern_take(key)
+                .is_some_and(|approved| self.same_lectern_book(key, approved))
+        {
+            return;
         }
+        self.lectern_button(key, 3);
         if self.may_build()
             && matches!(
                 self.book,
@@ -1462,17 +1478,25 @@ impl Game<'_> {
     /// The lectern menu's book and page back in the block entity: a new page
     /// is `LecternBlock.signalPageChange` (the 2-tick pulse, level event
     /// 1043), a book gone `onBookItemRemove` (`resetBookState`).
-    pub(super) fn lectern_menu_done(&mut self, key: (i32, i32, i32), menu: &Menu) {
-        let Some(BlockEntity::Lectern(l)) = self.world.block_entities.get_mut(&key) else {
-            return;
+    /// Return the removed book so its notice follows both the menu and the
+    /// block entity changes, including on the server handling a guest's button.
+    pub(super) fn lectern_menu_done(
+        &mut self,
+        key: (i32, i32, i32),
+        menu: &Menu,
+    ) -> Option<ItemStack> {
+        let BlockEntity::Lectern(l) = self.world.block_entities.get_mut(&key)? else {
+            return None;
         };
-        let (had, before) = (l.book.is_some(), l.page);
-        l.book = menu.slot(0).cloned();
+        let before = l.page;
+        let previous = std::mem::replace(&mut l.book, menu.slot(0).cloned());
         l.page = menu.data[0];
-        if had && l.book.is_none() {
+        if previous.is_some() && l.book.is_none() {
             self.reset_lectern_book_state(key, false, None);
             self.container_changed(key);
-        } else if menu.data[0] != before {
+            return previous;
+        }
+        if menu.data[0] != before {
             self.set_lectern_powered(key, true);
             // LecternBlock` schedules a block tick to clear POWERED; the
             // saved tick restores the pulse after a reload or unload.
@@ -1492,6 +1516,7 @@ impl Game<'_> {
                 );
             }
         }
+        None
     }
     /// The open lectern screen follows its block entity (`LecternScreen`'s
     /// menu listener): the page, and closing once the book is gone or the
@@ -2023,6 +2048,10 @@ impl Game<'_> {
         }
     }
 }
+/// A lectern, or a content block templated on it.
+pub(super) fn is_lectern(name: &str) -> bool {
+    horizon_client::block_entity_types::factory_acts_as(name) == "minecraft:lectern"
+}
 /// `LecternBlock.getAnalogOutputSignal` and
 /// `LecternBlockEntity.getRedstoneSignal`: the state's `has_book` gates the
 /// answer, and an entity with no book reads 14 (a page count of 0 is a page
@@ -2034,7 +2063,7 @@ pub(super) fn lectern_signal(
     pos: BlockPos,
 ) -> Option<i32> {
     let s = registry.state(state)?;
-    if s.name != "minecraft:lectern" {
+    if !is_lectern(&s.name) {
         return None;
     }
     if s.properties.get("has_book").is_none_or(|v| v != "true") {
@@ -2243,7 +2272,7 @@ mod lectern_signal_tests {
         page: i32,
     ) -> i32 {
         let key = (8, 64, 8);
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let default = registry.default_state("minecraft:lectern").unwrap();
         let mut state = registry.state(default).unwrap().clone();
         state
@@ -2294,7 +2323,7 @@ mod lectern_signal_tests {
             0,
             "the block state says the lectern holds no book"
         );
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let mut with_book = registry.state(state).unwrap().clone();
         with_book
             .properties

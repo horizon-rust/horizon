@@ -168,6 +168,8 @@ fn saddling_a_pig_posts_equip_from_the_pig() {
     let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
     game.mobs
         .push(Mob::new(42, kind, Vec3::new(2.5, 4.0, 3.5), 0.0));
+    // `LivingEntity.onEquipItem` posts nothing before the mob's first tick.
+    game.mobs[0].first_tick = false;
     *game.held_mut() = Some(ItemStack::new("minecraft:saddle", 1));
     super::sculk::TEST_POSTED_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
     assert!(game.interact_mount(0, "minecraft:saddle"));
@@ -226,7 +228,7 @@ fn a_landing_posts_the_block_game_event_its_rule_posts() {
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry.clone();
     // `TurtleEggBlock`'s state with `eggs` eggs on it.
     let egg = |eggs: i32| {
         let base = registry.default_state("minecraft:turtle_egg").unwrap();
@@ -356,7 +358,7 @@ fn a_player_standing_on_brittle_ice_cracks_it() {
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry.clone();
     let ice = |age: i32| {
         let base = registry.default_state("minecraft:brittle_ice").unwrap();
         let mut state = registry.state(base).unwrap().clone();
@@ -460,7 +462,7 @@ fn a_cauldron_use_posts_its_fluid_event_after_the_sound() {
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry.clone();
     let cauldron = |name: &str, level: Option<u8>| {
         registry
             .resolve(&horizon_world::chunk::BlockState {

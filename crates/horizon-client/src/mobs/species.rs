@@ -1213,6 +1213,8 @@ impl Def {
         );
         Flags {
             aquatic_swimmer: aquatic,
+            // `#fall_damage_immune` as the game ships it, for resources without the tag file: the loaded
+            // tag decides.
             fall_immune: matches!(
                 s,
                 S::Chicken
@@ -1224,9 +1226,11 @@ impl Def {
                     | S::Blaze
                     | S::Phantom
                     | S::IronGolem
+                    | S::SnowGolem
+                    | S::CopperGolem
+                    | S::Shulker
                     | S::Cat
                     | S::Ocelot
-                    | S::Slime
                     | S::MagmaCube
                     | S::Wither
                     | S::Allay
@@ -1281,6 +1285,8 @@ impl Def {
                     S::Villager | S::WanderingTrader | S::IronGolem | S::SnowGolem | S::CopperGolem
                 ),
             not_allowed_in_peaceful: !super::spawn_rules::allowed_in_peaceful(s),
+            is_pushable: None,
+            skip_do_push: false,
         }
     }
     fn hostile_class(&self) -> bool {

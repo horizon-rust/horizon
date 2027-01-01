@@ -33,9 +33,11 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 SCHEMA = 1
+MAX_NOTES = 64
 # Callgrind names the allocator's entry points; the game allocates through mimalloc's aligned ones.
 ALLOCATOR_ENTRIES = re.compile(r'^(mi_(m|z|c|re)alloc(_aligned)?|mi_(heap_)?(m|z|c|re)alloc\w*|malloc|calloc|realloc)$')
 METRICS = {
@@ -64,6 +66,7 @@ def scratch_env(root, **extra):
 
 # The native mod built into horizon-hot-paths-game: its package beside the executable, as the launcher leaves one.
 LISTENER = 'hot_paths_listener'
+FULL_TICK = 'server.tick.full'
 
 
 def install(game, folder):
@@ -194,6 +197,7 @@ def measure(args):
     resources = Path(args.resources).resolve()
     valgrind = shutil.which(args.valgrind)
     samples = {}  # (workload, metric) -> per-operation values
+    missing = Counter()
     checksums, operations, notes = {}, {}, []
     with tempfile.TemporaryDirectory(prefix='hot-paths-', dir=args.work) as work:
         work = Path(work).resolve()
@@ -201,6 +205,8 @@ def measure(args):
 
         def take(rows, mods, sample):
             """The workloads whose sample did the recorded work: only their numbers belong in the record."""
+            if mods == 'hosted' and (set(rows) != {FULL_TICK} or rows[FULL_TICK]['operations'] != 200):
+                raise ValueError(f'{FULL_TICK}: expected 200 hosted server ticks')
             same = set()
             for name, row in rows.items():
                 # Operations and checksum are one sample's identity: the first sample's pair is the record's.
@@ -211,25 +217,37 @@ def measure(args):
                 else:
                     same.add(name)
                     continue
+                if mods == 'hosted':
+                    raise ValueError(f'{name}: hosted sample {sample} did different work ({differs} differs)')
                 notes.append(f'{name}: sample {mods}/{sample} did different work ({differs} differs)')
             return same
 
-        for mods in ('none', 'native'):
+        # Keep the host and its parked level out of all the existing measurements.
+        modes = [] if args.only == FULL_TICK else ['none', 'native']
+        if not args.only or FULL_TICK.startswith(tuple(args.only.split(','))):
+            modes.append('hosted')
+        for mods in modes:
+            only = FULL_TICK if mods == 'hosted' else args.only
             for sample in range(args.wall_samples):
-                rows = run_game(game, resources, work / f'wall-{mods}-{sample}', mods, args.only)
+                rows = run_game(game, resources, work / f'wall-{mods}-{sample}', mods, only)
                 for name in sorted(take(rows, mods, sample)):
                     row = rows[name]
                     samples.setdefault((name, 'wall_ns'), []).append(row['wall_ns'] / row['operations'])
             if not valgrind:
                 continue
             for sample in range(args.count_samples):
-                counted, rows = callgrind(valgrind, game, resources, work / f'count-{mods}-{sample}', mods, args.only)
+                counted, rows = callgrind(valgrind, game, resources, work / f'count-{mods}-{sample}', mods, only)
                 same = take(rows, mods, f'callgrind-{sample}')
+                missing.update(same - counted.keys())
                 for name, (instructions, allocations) in counted.items():
                     if name not in same:
                         continue
                     samples.setdefault((name, 'instructions'), []).append(instructions / rows[name]['operations'])
                     samples.setdefault((name, 'allocations'), []).append(allocations / rows[name]['operations'])
+    if missing and len(notes) + len(missing) > MAX_NOTES:
+        notes = notes[:MAX_NOTES - 1] + [f'missing Callgrind samples: {sum(missing.values())} (details omitted)']
+    else:
+        notes.extend(f'{name}: missing Callgrind samples: {missing[name]}' for name in sorted(missing))
     if not valgrind:
         notes.append('instructions and allocations not measured: no valgrind on this machine')
     result = {
@@ -284,12 +302,14 @@ def clean(result):
             raise ValueError(f'metric {name}: malformed')
         metrics[name] = values
     notes = result.get('notes', [])
-    if not isinstance(notes, list) or len(notes) > 64:
+    if not isinstance(notes, list) or len(notes) > MAX_NOTES:
         raise ValueError('notes: malformed')
     # A note is one of this tool's own sentences about a workload; anything else is dropped.
     notes = [note for note in notes if isinstance(note, str)
              and re.fullmatch(r'[a-z0-9_.]{1,80}: sample [a-z0-9/-]{1,40} did different work '
                               r'\((?:checksum|operation count) differs\)'
+                              r'|[a-z0-9_.]{1,80}: missing Callgrind samples: [1-9][0-9]{0,9}'
+                              r'|missing Callgrind samples: [1-9][0-9]{0,9} \(details omitted\)'
                               r'|instructions and allocations not measured: no valgrind on this machine', note)]
     return {'schema': SCHEMA, 'commit': commit, 'date': date, 'run': run, 'host': text('host', 64),
             'cpu': text('cpu', optional=True), 'kernel': text('kernel', optional=True),
