@@ -205,6 +205,20 @@ jobs:
           # A push reads every historical table's bytes (`--history`, #17605). Without them in the clone, git fetches
           # each one on its own, which takes over 30 minutes; the full clone reads them in about 7.
           filter: ${{ github.event_name != 'push' && 'blob:none' || '' }}
+      - name: Check GitHub Actions workflows
+        if: steps.queued.outputs.tested != 'true'
+        env:
+          ACTIONLINT_VERSION: 1.7.10
+          ACTIONLINT_SHA256: f4c76b71db5755a713e6055cbb0857ed07e103e028bda117817660ebadb4386f
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --retry 3 --silent --show-error \
+            --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint"
+          "$RUNNER_TEMP/actionlint/actionlint" -color -shellcheck= -pyflakes=
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: startsWith(runner.name, 'blacksmith-')
         with:
@@ -346,7 +360,8 @@ jobs:
         env:
           ALLOWED: ${{ github.event_name == 'merge_group' && '-A clippy::all' || '' }}
         run: |
-          cargo +stable fmt --all -- --check
+          # `cargo fmt --all` misses the files no `mod` line names.
+          RUSTUP_TOOLCHAIN=stable python3 tools/ci/format_scan.py
           # shellcheck disable=SC2086  # no flag or two
           # pr_ready.py's clippy, to the argument: clippy checks every workspace crate again when its arguments differ,
           # so a testbox reuses this disk only with these (117 s with `-D warnings` here, 58 s with them the same).
@@ -483,6 +498,8 @@ jobs:
         run: >-
           tools/ci/install_rust.sh libasound2-dev libudev-dev cmake
           libxcursor-dev libxi-dev libxrandr-dev libxss-dev libxtst-dev
+      - name: Install the SDK's WebAssembly target
+        run: rustup target add wasm32-unknown-unknown --toolchain "${{ steps.rust.outputs.version }}"
       - name: Mount the build folder
         if: startsWith(runner.name, 'blacksmith-')
         uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
@@ -500,6 +517,12 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
           RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.version }}
         run: python3 tools/prebuilt_game.py check-staged
+      - name: Build and archive the SDK API source
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.version }}
+        run: |
+          python3 tools/sdk_api_source.py build "$RUNNER_TEMP/api-source"
+          python3 tools/sdk_api_source.py archive "$RUNNER_TEMP/api-source" "$RUNNER_TEMP/api-source.tar.xz"
       - name: Load probe
         if: always()
         continue-on-error: true
@@ -1457,7 +1480,7 @@ jobs:
           SELF_HOSTED_PARITY: ${{ vars.SELF_HOSTED_PARITY }}
         run: |
           changed=$(git diff --name-only "$(git merge-base "$BASE_SHA" HEAD)" HEAD)
-          harness=$(grep -E '^(tools/test_[a-z0-9_]+_parity\.py|tools/(parity[a-z_]*|lab)\.py|tools/parity_hosts\.json|tools/differences/|mods/horizon/src/test/|crates/[^/]+/examples/|crates/horizon-client/src/game/[a-z_]*(fixture|harness)\.rs|\.github/workflows/parity[a-z-]*\.yml)' <<< "$changed" || true)
+          harness=$(grep -E '^(tools/test_[a-z0-9_]+_parity\.py|tools/(parity[a-z_]*|lab)\.py|tools/parity_hosts\.json|tools/differences/|mods/horizon/src/test/|crates/[^/]+/examples/|crates/horizon-client/src/game/(.*/)?[a-z_]*(fixture|harness)\.rs|\.github/workflows/parity[a-z-]*\.yml)' <<< "$changed" || true)
           explicit=false
           if [[ " $LABELS " == *" run-parity "* ]] || [[ " $LABELS " == *" frame-identity "* ]]; then
             explicit=true

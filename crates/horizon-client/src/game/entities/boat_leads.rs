@@ -165,17 +165,7 @@ impl Game<'_> {
                 None => Held::Gone,
             },
             Holder::Knot(pos) => {
-                let name = self
-                    .res
-                    .facts()
-                    .get(self.world.block(pos[0], pos[1], pos[2]));
-                let fence = self
-                    .res
-                    .items()
-                    .block_tags
-                    .get("minecraft:fences")
-                    .is_some_and(|s| s.contains(&*name.name));
-                if fence {
+                if self.is_fence(pos) {
                     Held::At(leash::knot_state(pos), false)
                 } else {
                     Held::Gone
@@ -511,11 +501,11 @@ impl Game<'_> {
     }
 
     /// `Leashable.dropLeash` for each boat in `list`.
-    pub(super) fn drop_boat_leashes(&mut self, list: &[usize]) {
+    pub(super) fn drop_boat_leashes(&mut self, list: &[usize], drop: bool) {
         let ids: Vec<_> = list.iter().map(|&i| self.boats[i].id).collect();
         for id in ids {
             if let Some(i) = self.boats.iter().position(|boat| boat.id == id) {
-                self.release_stored_boat_leash(i, true);
+                self.release_stored_boat_leash(i, drop);
             }
         }
     }
@@ -554,7 +544,7 @@ impl Game<'_> {
                 for m in held_mobs {
                     self.break_leash(m, true, false);
                 }
-                self.drop_boat_leashes(&held_boats);
+                self.drop_boat_leashes(&held_boats, true);
                 self.lead_game_event("minecraft:shear", at);
                 self.audio
                     .play("minecraft:item.shears.snip", Some(at), 1.0, 1.0);
@@ -586,8 +576,11 @@ impl Game<'_> {
                     b.leash_player = Some(player_uuid);
                 });
                 self.lead_sound("tied", at);
-                // The lead is always used up.
-                if let Some(stack) = self.held_mut().as_mut() {
+                // `Player.interactOn` restores the count of a player with
+                // infinite materials (creative); others spend the lead.
+                if !self.creative
+                    && let Some(stack) = self.held_mut().as_mut()
+                {
                     stack.count -= 1;
                     if stack.count == 0 {
                         *self.held_mut() = None;

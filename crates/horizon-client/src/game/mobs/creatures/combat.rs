@@ -263,13 +263,12 @@ impl Game<'_> {
             if hit {
                 killed = !t.alive();
                 // The hurt or death sound the mob raised.
-                let center = t.center();
                 for event in std::mem::take(&mut t.outbox) {
                     match event {
-                        MobEvent::Sound(s, _, volume, pitch) => {
-                            self.audio.play(&full_id(s), Some(center), volume, pitch);
-                        }
                         // Entity.playSound: where the event recorded it (the feet).
+                        MobEvent::Sound(s, at, volume, pitch) => {
+                            self.audio.play(&full_id(s), Some(at), volume, pitch);
+                        }
                         MobEvent::SourcedSound(s, sound_source, at, volume, pitch) => {
                             self.audio.play_on(
                                 sound_source.index(),
@@ -295,12 +294,13 @@ impl Game<'_> {
         for (at, velocities) in infested {
             self.spawn_infested(at, velocities);
         }
+        // Axolotl.playAttackSound: playSound(AXOLOTL_ATTACK), once the bite hurt.
         if hurt
             && let Some(Who::Mob(attacker)) = source.attacker
             && let Some(m) = self
                 .mobs
                 .iter()
-                .find(|m| m.id == attacker && m.species() == Species::Axolotl)
+                .find(|m| m.id == attacker && m.species() == Species::Axolotl && !m.silent)
         {
             self.audio.play(
                 "minecraft:entity.axolotl.attack",

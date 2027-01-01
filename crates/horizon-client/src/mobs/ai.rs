@@ -111,6 +111,9 @@ mod selector_restore_tests;
 #[cfg(test)]
 #[path = "fall_flying_tests.rs"]
 mod fall_flying_tests;
+#[cfg(test)]
+#[path = "fall_immunity_tests.rs"]
+mod fall_immunity_tests;
 #[path = "ai_glide.rs"]
 mod glide;
 #[cfg(test)]
@@ -670,6 +673,11 @@ pub fn finish_tick(
         // SulfurCube.doPush applies the body's contact damage even with NoAI.
         // Player contact keeps its existing player_push route.
         super::sulfur_cube::mob_contacts(m, w, events);
+    }
+    // Also refreshDirtyAttributes, after the cube's contacts, which belong to its aiStep.
+    // The caller resizes a mob with gear, once it has collected the worn modifiers.
+    if !m.has_gear() {
+        m.refresh_scale(w);
     }
     if m.species() == Species::Rabbit {
         super::rabbit::post_tick(m);

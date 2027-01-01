@@ -213,6 +213,18 @@ impl SaveRounds {
     }
 }
 
+/// Regions whose part of a save is not on the disk: the save is not complete.
+#[derive(Debug)]
+pub(super) struct RegionsNotSaved(String);
+
+impl std::fmt::Display for RegionsNotSaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not saved: {}", self.0)
+    }
+}
+
+impl std::error::Error for RegionsNotSaved {}
+
 impl Game<'_> {
     /// Whether this game is still authorized to commit writes to disk.
     ///
@@ -304,8 +316,18 @@ impl Game<'_> {
             }
         }
         if wait {
-            self.wait_for_region_saves(save.0);
+            // Every region that fails is named in the log there.
+            let _ = self.wait_for_region_saves(save.0, Some(self.tick_was_due()));
         }
+    }
+
+    /// When the tick this save runs in was due: several saves in one tick share the server watchdog's time.
+    pub(super) fn tick_was_due(&self) -> std::time::Instant {
+        let now = std::time::Instant::now();
+        let due = self
+            .server_tick_deadline
+            .filter(|_| self.is_dedicated_server());
+        due.map_or(now, |due| due.min(now))
     }
 
     /// Whether every region has written its part of save round `round`. One that stopped has written its last. One that
@@ -318,9 +340,28 @@ impl Game<'_> {
 
     /// Boundedly waits for every non-stopped resident region across all levels to complete save
     /// round `target_round` (bounded by the region watchdog limit). Logs a warning naming any
-    /// region that failed, went away, or did not finish in time, without spinning on failed slots.
-    pub(super) fn wait_for_region_saves(&mut self, target_round: u64) {
-        let deadline = std::time::Instant::now() + super::region_cell::hang_limit();
+    /// region that failed, went away, or did not finish in time, without spinning on failed slots, and returns those
+    /// as the error. `tick_due` is set when the server goes on after this save: the wait then ends before the server's
+    /// own watchdog, which counts from when the tick was due and has the same limit by default, would stop it.
+    pub(super) fn wait_for_region_saves(
+        &mut self,
+        target_round: u64,
+        tick_due: Option<std::time::Instant>,
+    ) -> std::result::Result<(), RegionsNotSaved> {
+        let now = std::time::Instant::now();
+        let limit = super::region_cell::hang_limit();
+        // The regions have a moment in any case, however long the rest of the save, or a save before it, took: as far
+        // as there is time left. Past the limit no watchdog runs.
+        let deadline = tick_due.map_or(now + limit, |due| {
+            let moment = now + limit / 12;
+            let over = due + limit;
+            let moment = if now < over {
+                moment.min(over - limit / 12)
+            } else {
+                moment
+            };
+            (due + limit * 3 / 4).max(moment)
+        });
         let save = self.save_ask();
         let mut skipped: horizon_client::fast_hash::FxHashSet<super::region_map::RegionId> =
             horizon_client::fast_hash::FxHashSet::default();
@@ -435,8 +476,25 @@ impl Game<'_> {
                     pending.push((dim, slot.uid, slot.saved_round()));
                 }
             }
+            // What a region split off as this save began is not in that region's part, and has its own to write:
+            // also if that one, or another, never gets to its part.
+            let mut born = false;
+            for set in self.regions.resident.values_mut() {
+                let before = set.games.len();
+                set.games.iter_mut().for_each(|slot| slot.look());
+                set.take_in_born();
+                born |= set.games.len() > before;
+            }
+            if born {
+                continue;
+            }
             if pending.is_empty() {
-                return;
+                if skipped.is_empty() {
+                    return Ok(());
+                }
+                let mut names: Vec<_> = skipped.iter().map(|uid| format!("region {uid}")).collect();
+                names.sort_unstable();
+                return Err(RegionsNotSaved(names.join(", ")));
             }
             let now = std::time::Instant::now();
             if now >= deadline {
@@ -454,7 +512,9 @@ impl Game<'_> {
                     names.len(),
                     names.join(", ")
                 );
-                return;
+                let failed = skipped.iter().map(|uid| format!("region {uid}"));
+                let names: Vec<String> = names.into_iter().chain(failed).collect();
+                return Err(RegionsNotSaved(names.join(", ")));
             }
             let step = (deadline - now).min(std::time::Duration::from_millis(25));
             if let Some(cell) = wait_cell {
@@ -598,7 +658,8 @@ impl Game<'_> {
                 return Err(RegionAbandoned.into());
             }
             if flush {
-                self.save.flush_durable()
+                self.save.flush_queued()?;
+                self.save.ensure_durable()
             } else {
                 Ok(())
             }
@@ -760,6 +821,72 @@ mod tests {
     use horizon_client::save::{LevelShape, SaveDir, WriteFenced};
     use horizon_core::nbt::Tag;
     use std::sync::atomic::AtomicBool;
+
+    /// The other regions save on: with the disk as slow as this there is always something queued.
+    #[test]
+    #[ignore = "daily"]
+    fn a_region_waits_for_none_of_what_others_queue_meanwhile() {
+        use horizon_client::{chunk::Chunk, save::together::faults};
+        use std::sync::{Arc, atomic::Ordering};
+        use std::time::{Duration, Instant};
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                game.build_registries();
+                game.save = Arc::new(SaveDir::new(root.into(), LevelShape::OVERWORLD));
+                game.regions.worker = true;
+                let chunk = Arc::new(Chunk::empty(320, 0));
+                game.world.chunks.insert((320, 0), chunk);
+                game.world.modified.insert((320, 0));
+                let slow = |_: &std::path::Path, kind: &str, _| {
+                    if kind == "entities" {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    false
+                };
+                faults::set(root, Some(Arc::new(slow)));
+                let over = Arc::new(AtomicBool::new(false));
+                let pig = |n| {
+                    Tag::compound([
+                        ("id", Tag::String("minecraft:pig".into())),
+                        ("UUID", Tag::IntArray(vec![1, 2, 3, n])),
+                    ])
+                };
+                let began = Instant::now();
+                let others: Vec<_> = (0..4)
+                    .map(|i| {
+                        let (save, over) = (game.save.clone(), over.clone());
+                        std::thread::spawn(move || {
+                            for n in 0..4000 {
+                                if over.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let record = ((1000 + 32 * i, 0), vec![pig(n)]);
+                                save.save_entities_later(vec![record]).unwrap();
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        })
+                    })
+                    .collect();
+                game.take_save_ask((1, 1));
+                game.save_region_if_due();
+                assert_eq!(game.regions.saves.saved, 1);
+                // The others still write.
+                let disk = SaveDir::new(root.into(), LevelShape::OVERWORLD);
+                assert!(disk.raw_chunk(320, 0).is_some());
+                // What a neighbour hands over after the flush is written again.
+                game.regions.saves.resave = true;
+                game.write_crossed_entities();
+                let took = began.elapsed();
+                assert_eq!(game.regions.saves.due, None);
+                over.store(true, Ordering::Relaxed);
+                others.into_iter().for_each(|other| other.join().unwrap());
+                faults::set(root, None);
+                assert!(took < Duration::from_secs(10), "{took:?}");
+            });
+        });
+    }
 
     #[test]
     #[ignore = "daily"]

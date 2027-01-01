@@ -219,6 +219,8 @@ pub struct SavedBody {
     /// and saturation live on the guest.
     pub food_exhaustion: f32,
     pub food_tick_timer: i32,
+    /// `HurtTime`: ticks left of the last hit's red flash.
+    pub hurt_time: i32,
     /// `TicksFrozen`: the time spent in powder snow.
     pub ticks_frozen: i32,
     /// `Entity.tickCount`: lived ticks of the player body (carried in memory
@@ -525,6 +527,9 @@ pub struct Guest {
     /// The hand of the client's last item use the hub heard (ServerboundUseItemPacket; true for
     /// the off hand), until it let go: another item in that hand stops it on the client.
     pub heard_use: Option<bool>,
+    /// The server ticks its last item use and its last release were heard on, for the log.
+    pub use_heard: Option<u64>,
+    pub release_heard: Option<u64>,
     /// What the server sent this tick that changes how the client moves, each with what it left
     /// the client with (only while it records).
     pub changes: std::sync::Mutex<Vec<(Change, Option<Worn>)>>,
@@ -614,6 +619,10 @@ pub struct Guest {
     /// `Entity.isNoGravity` across a trip to another level: the flag follows
     /// the same living body, as `carried_ticks` does.
     pub carried_no_gravity: bool,
+    /// The food exhaustion and timer that body had (`FoodData`).
+    pub carried_hunger: Option<(f32, i32)>,
+    /// The `hurtTime` that body had.
+    pub carried_hurt_time: i32,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
     /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
@@ -713,6 +722,10 @@ pub struct Guest {
     /// The shared flags (Entity.DATA_SHARED_FLAGS_ID) the player's client was
     /// last sent about itself.
     pub sent_shared: i8,
+    /// The [`Guest::living_flags`] its own client was last told. None: it is to be told again
+    /// whatever they are, as after a finished use (entity event 9), which ends any use the client
+    /// has started since.
+    pub sent_living: Option<i8>,
     /// `updateFallFlying` ended the glide this tick. Vanilla's ServerPlayer.doTick ends it after the level tick's
     /// ServerEntity.sendChanges, so the cleared flag reaches the client with the next tick's data: a landing glide
     /// lasts one more tick on its ground, and a jump then keeps the speed (the elytra hop).

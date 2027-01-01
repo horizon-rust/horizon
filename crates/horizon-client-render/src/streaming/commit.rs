@@ -624,6 +624,7 @@ impl Streaming {
                     band: self.band.as_ref(),
                     alias: &self.alias,
                 };
+                let wait = self.decoration_wait(&ranges, world);
                 // Checked out ones too with the chain: it may hold a chunk's proto for one
                 // decorated before it, and the chunk joins it there.
                 let every = columns.is_none().then(|| self.protos.keys().copied());
@@ -634,11 +635,9 @@ impl Streaming {
                 decoration_queue(
                     &mut order,
                     candidates.filter(|&(x, z)| {
-                        !self.decorated.contains(&(x, z))
+                        wait.wants(x, z)
                             && !self.chained.contains(&(x, z))
                             && (deep || matches!(self.protos.get(&(x, z)), Some(Some(_))))
-                            && !world.chunks.contains_key(&(x, z))
-                            && (ranges.in_range(x, z, 2) || ranges.near_finished(x, z, 1))
                     }),
                     |x, z| ranges.priority(x, z),
                 )
@@ -805,7 +804,11 @@ impl Streaming {
             {
                 let ranges = self.ranges();
                 for &(x, z) in world.dirty_light.iter() {
-                    if !world.chunks.contains_key(&(x, z)) {
+                    // A remote column kept after a forget has no light until it
+                    // is sent again. Nearby bulk edits can still queue it here.
+                    if !world.chunks.contains_key(&(x, z))
+                        || (self.remote && !self.lit.contains(&(x, z)))
+                    {
                         gone.push((x, z));
                     } else if room > 0
                         && self.light_region_ready(world, x, z)
