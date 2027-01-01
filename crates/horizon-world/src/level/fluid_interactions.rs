@@ -116,7 +116,14 @@ impl FluidInteractions {
     /// Drops side rules whose fluid result leads back to their own source fluid: a new liquid
     /// runs `onPlace` at once, so such a cycle would turn one fluid into another forever.
     fn without_fluid_cycles(self, b: &Behaviours) -> Self {
-        let kind_of = |state: BlockStateId| b.fluid(state).kind();
+        // A block holding water never runs the liquid block's onPlace.
+        let kind_of = |state: BlockStateId| {
+            if b.instance_of(state, Class::Liquid) {
+                b.fluid(state).kind()
+            } else {
+                FluidKind::Empty
+            }
+        };
         let mut edges: Vec<(FluidKind, FluidKind)> = Vec::new();
         for rule in &self.0 {
             if rule.contact != FluidContact::Side {

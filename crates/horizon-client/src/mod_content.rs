@@ -186,13 +186,10 @@ pub fn declared_bucket_fluid<T>(item: &str, resolve: impl FnOnce(&str) -> Option
     resolve(looks.by_bucket.get(item)?.as_deref()?)
 }
 
-/// Registers the world fluids the mods declare and how fluids react, before any block table is
-/// read from the root. `code_interactions` are the code mods' fluid reactions, already resolved
-/// to canonical ids.
-/// Returns their registry names, source and flowing, for the fluid keys.
+/// Registers world fluids before any block table is read from the root.
+/// Returns their source and flowing names for fluid key resolution.
 pub fn register_world_fluids(
     mods: &[ContentMod],
-    code_interactions: Vec<horizon_world::fluid_interactions::FluidInteraction>,
 ) -> std::result::Result<Vec<String>, horizon_world::fluid::ModFluidRegistrationError> {
     let mut names = Vec::new();
     for look in mods.iter().flat_map(|m| &m.content.fluids) {
@@ -212,13 +209,12 @@ pub fn register_world_fluids(
             },
         })?;
     }
-    fluid_declarations::set_fluid_interactions(mods, code_interactions);
     Ok(names)
 }
 
 #[path = "mod_content_fluid_declarations.rs"]
 mod fluid_declarations;
-pub use fluid_declarations::{accept_world_fluids, code_fluid_interactions, native_world_bucket};
+pub use fluid_declarations::{accept_world_fluids, native_world_bucket, set_fluid_interactions};
 
 /// How the fluid `id` looks, when a mod declares it.
 pub fn fluid_look(id: &str) -> Option<FluidLook> {

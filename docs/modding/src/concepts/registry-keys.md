@@ -168,13 +168,15 @@ fn register_contacts(r: &mut dyn mod_api::Registrar) {
 }
 ```
 
-Use source keys, not flowing aliases, empty or tank-only fluids. A fluid neighbour matches
-sources and streams of its family, in liquid blocks and in blocks that hold the fluid
-(waterlogged). A block neighbour matches any state of that non-liquid block, beside or above
-the reacting fluid, and cannot be used with `.below()`. A block result uses its default state;
-a fluid result creates a source. The first key passed to `by_source` is for the reacting
-source and the second for its flow, including falling flow. A fluid result's source must be a
-world fluid; tank-only fluids and flowing aliases are refused.
+Use source keys for world fluids. Flowing aliases, empty and tank-only fluids are refused.
+A fluid neighbour matches sources and streams of its family. Side contacts also match
+waterlogged blocks beside or above the reacting fluid. With `.below()`, a fluid neighbour
+must be a liquid block. A block neighbour matches any state of that non-liquid block
+beside or above the reacting fluid and cannot be used with `.below()`.
+
+A block result uses its default state. A fluid result creates a source. The first key
+passed to `by_source` is for the reacting source and the second for its flow, including
+falling flow.
 
 The same rules can be written in a content mod's `data/<id>/horizon/fluid_interaction/` files
 ([content mods](../how-to/content-mods.md)); both share one table.

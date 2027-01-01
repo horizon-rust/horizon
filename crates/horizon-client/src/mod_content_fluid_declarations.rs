@@ -29,7 +29,7 @@ pub fn native_world_bucket(
 
 /// The code mods' declared fluid reactions as the simulation takes them, keyed by canonical
 /// ids. Rules of the owners `enabled` refuses are left out.
-pub fn code_fluid_interactions(
+fn code_fluid_interactions(
     enabled: impl Fn(&str) -> bool,
 ) -> Vec<horizon_world::fluid_interactions::FluidInteraction> {
     use horizon_world::fluid_interactions::{FluidContact, FluidInteraction, FluidNeighbour};
@@ -77,12 +77,8 @@ pub fn code_fluid_interactions(
     rules
 }
 
-/// Hands the mods' fluid reactions, already checked, to the simulation: the content mods'
-/// files and the code mods' registrations `code` holds.
-pub(super) fn set_fluid_interactions(
-    mods: &[ContentMod],
-    code: Vec<horizon_world::fluid_interactions::FluidInteraction>,
-) {
+/// Publish content and enabled code reactions together after resolving fluid keys.
+pub fn set_fluid_interactions(mods: &[ContentMod], enabled: impl Fn(&str) -> bool) {
     use horizon_mod_package::content::FluidContact as Contact;
     use horizon_world::fluid_interactions::{
         FluidContact, FluidInteraction, FluidNeighbour, set_fluid_interactions,
@@ -103,7 +99,7 @@ pub(super) fn set_fluid_interactions(
                     flowing_result: rule.flowing_result.clone(),
                 })
             })
-            .chain(code)
+            .chain(code_fluid_interactions(enabled))
             .collect(),
     );
 }

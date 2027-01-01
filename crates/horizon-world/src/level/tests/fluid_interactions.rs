@@ -240,3 +240,25 @@ fn side_rules_whose_fluid_results_form_a_cycle_are_left_out() {
     assert_eq!(w.name(AT), "lava[level=0]");
     assert_eq!(w.get(BESIDE), ice);
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_block_holding_water_ends_a_fluid_conversion_chain() {
+    let f = declaring(&[
+        rule("water", FluidContact::Side, block("packed_ice"), "lava"),
+        rule("lava", FluidContact::Side, block("packed_ice"), "kelp"),
+    ]);
+    let w = World::new(&f);
+    let ice = w.id("packed_ice", &[]);
+    for (from, to) in [("water", "lava"), ("lava", "kelp")] {
+        assert_eq!(
+            w.b().fluid_interaction_result(
+                w.id(from, &[]),
+                ice,
+                Direction::East,
+                w.id("stone", &[]),
+            ),
+            Some(w.id(to, &[]))
+        );
+    }
+}

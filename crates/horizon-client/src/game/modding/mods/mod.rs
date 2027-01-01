@@ -1233,11 +1233,7 @@ fn register_content(
     overlay: ContentOverlay,
     sources: &ModsState,
 ) -> horizon_client::Result<horizon_assets::resource_source::ResourceRoot> {
-    let code_interactions = horizon_client::mod_content::code_fluid_interactions(|owner| {
-        sources.code_owner_enabled(owner)
-    });
-    let world_fluids =
-        horizon_client::mod_content::register_world_fluids(&overlay.mods, code_interactions)?;
+    let world_fluids = horizon_client::mod_content::register_world_fluids(&overlay.mods)?;
     register_block_entity_types(overlay.root.prepared(), &overlay.mods)?;
     if overlay.announce {
         horizon_protocol::mod_list::set_local(overlay.announced);
@@ -1311,6 +1307,10 @@ fn register_content(
             .collect::<Vec<_>>()
             .join("\n")
     })?;
+    // Code contacts use the canonical names of the fluid keys resolved above.
+    horizon_client::mod_content::set_fluid_interactions(&overlay.mods, |owner| {
+        sources.code_owner_enabled(owner)
+    });
     register_entity_types(&overlay.mods);
     register_menu_types(&overlay.mods)?;
     register_iterated_registries(overlay.root.prepared())?;

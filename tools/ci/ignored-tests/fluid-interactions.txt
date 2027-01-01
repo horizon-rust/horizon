@@ -5,5 +5,6 @@ horizon-world level::tests::fluid_interactions::a_side_reaction_changes_the_flui
 horizon-world level::tests::fluid_interactions::a_side_contact_can_make_a_fluid_source_and_the_preview_agrees lib daily resources
 horizon-world level::tests::fluid_interactions::a_contact_already_in_the_world_resolves_on_its_tick lib daily resources
 horizon-world level::tests::fluid_interactions::side_rules_whose_fluid_results_form_a_cycle_are_left_out lib daily resources
+horizon-world level::tests::fluid_interactions::a_block_holding_water_ends_a_fluid_conversion_chain lib daily resources
 horizon-world level::tests::fluid_contact_order_destinations_and_fizz_are_vanillas lib daily resources
 horizon-client game::world_fluid_tests::registered_fluid_contacts_resolve_on_arrival_and_respect_cancellation lib daily resources
