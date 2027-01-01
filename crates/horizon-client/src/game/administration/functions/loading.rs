@@ -129,7 +129,13 @@ impl PackStack {
         // Validate selected recipe files alongside registry binding, without
         // firing mod recipe hooks, so a recipe-only failure is refused before
         // native server-reload listener apply callbacks run on the candidate.
-        errors.extend(self.check_recipes(root, conditions, &store.filters, game.res.items()));
+        errors.extend(self.check_recipes(
+            root,
+            conditions,
+            &store.filters,
+            game.res.items(),
+            game.res.threads(),
+        ));
         if errors.is_empty() {
             Ok(())
         } else {
@@ -146,6 +152,7 @@ impl PackStack {
         conditions: &LoadConditions,
         hidden: &[PackFilter],
         items: &Items,
+        threads: usize,
     ) -> Vec<String> {
         let (mut packs, above) = self.overlay_layers();
         // The content mods are the highest of the lower layers.
@@ -158,37 +165,47 @@ impl PackStack {
         } = DataStore::load(&packs);
         let mut files: Vec<_> = files.into_iter().collect();
         let mut skipped = SkippedRecipes::default();
-        loop {
-            let winner = |id: &str| suppliers.get(&format!("recipe/{id}"))?.last().copied();
-            let from_mod = |id: &str| {
-                winner(id).is_some_and(|at| at == content || packs[at].registering_mod().is_some())
-            };
-            let overlay = PackOverlay {
-                files: &files,
-                hidden,
-                conditions,
-            };
-            let owner = |id: &str, path: &str| {
-                let registered = winner(id).and_then(|at| packs[at].registering_mod());
-                registered
-                    .or_else(|| self.content.source().owner_of(path))
-                    .map(str::to_owned)
-            };
-            let pass = match SkippedRecipes::find(root, &overlay, items, owner, from_mod) {
-                Ok(pass) => pass,
-                Err(error) => return vec![error.to_string()],
-            };
-            if pass.is_empty() {
-                break;
-            }
-            // The next exposed version may itself belong to a different mod.
-            files.retain_mut(|(key, versions)| {
-                if pass.contains(key) {
-                    suppliers.get_mut(key).unwrap().pop();
+        let has_mod_recipes = suppliers.iter().any(|(key, list)| {
+            key.starts_with("recipe/")
+                && list
+                    .last()
+                    .copied()
+                    .is_some_and(|at| at == content || packs[at].registering_mod().is_some())
+        });
+        if has_mod_recipes {
+            loop {
+                let winner = |id: &str| suppliers.get(&format!("recipe/{id}"))?.last().copied();
+                let from_mod = |id: &str| {
+                    winner(id)
+                        .is_some_and(|at| at == content || packs[at].registering_mod().is_some())
+                };
+                let overlay = PackOverlay {
+                    files: &files,
+                    hidden,
+                    conditions,
+                };
+                let owner = |id: &str, path: &str| {
+                    let registered = winner(id).and_then(|at| packs[at].registering_mod());
+                    registered
+                        .or_else(|| self.content.source().owner_of(path))
+                        .map(str::to_owned)
+                };
+                let pass = match SkippedRecipes::find(root, &overlay, items, owner, from_mod) {
+                    Ok(pass) => pass,
+                    Err(error) => return vec![error.to_string()],
+                };
+                if pass.is_empty() {
+                    break;
                 }
-                pass.retain(key, versions)
-            });
-            skipped.record(pass);
+                // The next exposed version may itself belong to a different mod.
+                files.retain_mut(|(key, versions)| {
+                    if pass.contains(key) {
+                        suppliers.get_mut(key).unwrap().pop();
+                    }
+                    pass.retain(key, versions)
+                });
+                skipped.record(pass);
+            }
         }
         self.skipped_recipes.get_or_init(|| skipped);
         let overlay = PackOverlay {
@@ -198,13 +215,42 @@ impl PackStack {
         };
         let mut errors = Vec::new();
         match collect_sources(root, &overlay, &mut errors) {
-            Ok(files) => errors.extend(
-                files
-                    .iter()
-                    .filter_map(|(name, file)| check_file(name, file, items).err()),
-            ),
+            Ok(files) => errors.extend(recipe_errors(&files, items, threads)),
             Err(error) => errors.push(error.to_string()),
         }
         errors
     }
+}
+
+// Conditions have already run on the caller. Check contiguous slices and join
+// in source order so scheduling cannot reorder diagnostics.
+pub(super) fn recipe_errors(
+    files: &[(String, serde_json::Value)],
+    items: &Items,
+    threads: usize,
+) -> Vec<String> {
+    let check = |part: &[(String, serde_json::Value)]| {
+        part.iter()
+            .filter_map(|(name, file)| check_file(name, file, items).err())
+            .collect::<Vec<_>>()
+    };
+    let workers = threads.clamp(1, 4);
+    if files.len() < 64 || workers == 1 || mod_api::__private::loaded_mods().iter().next().is_some()
+    {
+        return check(files);
+    }
+    std::thread::scope(|scope| {
+        let mut parts = files.chunks(files.len().div_ceil(workers));
+        let first = parts.next().unwrap();
+        let helpers: Vec<_> = parts
+            .map(|part| {
+                crate::game::resource_load::named_scope(scope, "recipes", move || check(part))
+            })
+            .collect();
+        let mut errors = check(first);
+        for helper in helpers {
+            errors.extend(helper.join().unwrap());
+        }
+        errors
+    })
 }

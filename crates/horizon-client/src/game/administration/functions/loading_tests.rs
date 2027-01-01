@@ -149,6 +149,22 @@ mod recipes {
     };
     use horizon_world::native_load_context::{DataLoadOrigin, LoadContext, LoadInputs};
 
+    #[test]
+    fn invalid_recipe_diagnostics_keep_source_order_across_workers() {
+        let files: Vec<_> = (0..97)
+            .map(|i| (format!("demo:recipe_{i}"), serde_json::json!({})))
+            .collect();
+        let expected: Vec<_> = (0..97)
+            .map(|i| format!("recipe data/demo/recipe/recipe_{i}.json: missing serializer type"))
+            .collect();
+        for workers in [1, 2, 4] {
+            assert_eq!(
+                crate::game::functions::loading::recipe_errors(&files, &Items::empty(), workers),
+                expected
+            );
+        }
+    }
+
     const GOOD: &str = r#"{"type":"minecraft:crafting_shaped","pattern":["A"],
         "key":{"A":"minecraft:stone"},"result":{"id":"minecraft:stick"}}"#;
     const UNUSED_KEY: &str = r#"{"type":"minecraft:crafting_shaped","pattern":["A"],
@@ -228,7 +244,7 @@ mod recipes {
                 .collect(),
         );
         let conditions = horizon_world::conditions::LoadConditions::new([]);
-        let errors = stack.check_recipes(root, &conditions, &[], &items);
+        let errors = stack.check_recipes(root, &conditions, &[], &items, 1);
         let files = content_overlay(&stack);
         let overlay = horizon_world::loot::PackOverlay::new(&files);
         let inputs = Arc::new(LoadInputs::new(Default::default(), Default::default()));
