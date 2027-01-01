@@ -137,7 +137,11 @@ impl Kit {
             awake: None,
             release: None,
         };
-        kit.make()?;
+        if let Err(why) = kit.make() {
+            // The try stays counted: a driver that never takes the program isn't asked at every start.
+            kit.settled = true;
+            return Err(why);
+        }
         gpu.save_pipelines();
         Ok(kit)
     }
