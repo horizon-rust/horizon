@@ -565,6 +565,8 @@ fn mix_argb(a: u32, b: u32, t: f32) -> u32 {
 
 /// A line's ends relative to the camera, cut at the near plane, each with how far along the
 /// line it lies (0 and 1 when uncut). `None` when both are behind the plane.
+/// This cuts by view-space `z` and `world_primitives.wgsl` by clip `w`: the same point, as
+/// `w = -z` under the perspective projection. Another projection needs both changed.
 fn near_clipped(l: &Line, camera: [f64; 3], view: glam::Mat4) -> Option<[(glam::Vec3, f32); 2]> {
     let rel = |p: [f64; 3]| {
         glam::Vec3::new(
