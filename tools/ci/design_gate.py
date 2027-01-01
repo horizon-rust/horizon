@@ -376,6 +376,34 @@ def reasons(pr, files, growth=False, read_blob=None):
     return sorted(found)
 
 
+# The crates a published mod is built against or called through. Bundled providers register elsewhere.
+CONTRACT_CRATE = re.compile(r"crates/horizon-mod-(?:vocab|api|api-gen|api-macros|runtime|wasm|points)/")
+EXTENSION_POINT = re.compile(r"#!?\s*\[[^\]]*\b(?:replaceable|host_call)\b"
+                             r"|::\s*(?:\{[^}]*\b)?(?:replaceable|host_call)\b")
+
+
+def contract_change(files, signals, growth=False):
+    """Whether a PR needs its own approval on top of its plan's: it may change what published mods rely on.
+
+    Wider than `reasons` on purpose. It looks at the diff alone, never at the title, labels or kind, and doesn't
+    cancel a declaration against one removed elsewhere. What GitHub doesn't show counts as a change.
+    """
+    if growth or API_SIGNALS.intersection(signals):
+        return True
+    for f in files:
+        path, lines = f["filename"], (f.get("patch") or "").splitlines()
+        if CONTRACT_CRATE.match(path) or CONTRACT_CRATE.match(f.get("previous_filename") or ""):
+            return True
+        # A binary file has no patch either, but GitHub counts no lines for it.
+        if any(sum(line.startswith(side) for line in lines) < (f.get(count) or 0)
+               for side, count in (("+", "additions"), ("-", "deletions"))):
+            return True
+        if path.endswith(".rs") and (not lines and not moved(f)
+                                     or EXTENSION_POINT.search("\n".join(line[1:] for line in lines))):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class Decision:
     label: str = ""
@@ -465,7 +493,7 @@ def architecture_decision(pr, comments, reviewers, issue_lookup, n):
                     f"here with `/design approve {token}`.", token)
 
 
-def pull_decision(pr, signals, comments, reviewers, issue_lookup):
+def pull_decision(pr, signals, comments, reviewers, issue_lookup, contract=True):
     author = pr["user"]["id"]
     body = visible(pr.get("body"))
     links = LINK.findall(body)
@@ -499,9 +527,23 @@ def pull_decision(pr, signals, comments, reviewers, issue_lookup):
                  if design.label == "needs-design" and not proposal(issue) else "")
         return Decision(design.label, f"Resolve the design on #{n} first, in that issue. {design.message}{title} "
                         "The issue's approval must be independent of the PR author.")
-    # A different proposal, a different PR or any push requires a new scope check.
-    token = revision("pr", pr["number"], author, pr["head"]["sha"], n, design.token)
-    return decide(command, token)
+    if contract:
+        # A different proposal, a different PR or any push requires a new scope check.
+        decision = decide(command, revision("pr", pr["number"], author, pr["head"]["sha"], n, design.token))
+        if decision.label != "needs-design":
+            return decision
+        return Decision(decision.label, f"The plan in #{n} is approved. This PR may also change what published mods "
+                        "rely on (mod API, host calls or extension points), or GitHub doesn't show its whole diff, so "
+                        f"each revision needs its own approval here. {decision.message}", decision.token)
+    # The plan's approval is enough and a push keeps it. This token only lifts a hold on the PR.
+    token = revision("plan", pr["number"], author, n, design.token)
+    held = restriction(comments, reviewers, {author}, token)
+    if held == "mod":
+        return decide(held, "")
+    if held == "hold":
+        return Decision("needs-design", f"A reviewer put this PR on hold. {decide(held, token).message}", token)
+    return Decision("design-approved", f"The plan in #{n} is approved, and pushes here keep that approval. "
+                    "The normal reviewer also checks that this PR stays within the plan.", token)
 
 
 class Github:
@@ -554,7 +596,8 @@ class Github:
             decision = Decision("needs-design", f"GitHub returned an incomplete file list. {action}")
         else:
             signals = reasons(pr, files, growth, self.read_blob)
-            decision = pull_decision(pr, signals, comments, self.reviewers, self.issue)
+            decision = pull_decision(pr, signals, comments, self.reviewers, self.issue,
+                                     contract_change(files, signals, growth))
         fresh = self.get(f"pulls/{n}")
         if (fresh["head"]["sha"] != head or fresh["title"] != pr["title"]
                 or fresh.get("body") != pr.get("body") or fresh["base"]["ref"] != pr["base"]["ref"]

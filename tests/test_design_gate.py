@@ -395,6 +395,126 @@ class InternalReviewTests(unittest.TestCase):
             api.check(18, pr["head"]["sha"])
 
 
+class ApprovedOnce(unittest.TestCase):
+    """An approved plan covers its PR, except for changes to what published mods rely on."""
+    game = file("crates/horizon-client/src/game/terrain.rs", "+fn generate() {}")
+    api_change = file("crates/horizon-mod-vocab/src/world.rs", "+pub struct Motion {")
+
+    def setUp(self):
+        self.issue, self.files, self.comments, self.pr = ISSUE, [self.game], [], dict(PR, labels=[{"name": "extra"}])
+        self.discussion = [approve(gate.issue_decision(ISSUE, [], REVIEWERS))]
+        self.api = gate.Github("example/repo")
+        self.api.reviewers = REVIEWERS
+        self.api.get = lambda path: self.pr
+        self.api.pages = lambda path: self.files
+        self.api.comments = lambda n: self.comments
+        self.api.issue = lambda n: (self.issue, self.discussion)
+
+    def decide(self, growth=False):
+        """The bot, the PR's check and the merge queue all go through `evaluate`."""
+        self.pr = dict(self.pr, changed_files=len(self.files))
+        decision = self.api.evaluate(18, growth=growth)[0]
+        head = self.pr["head"]["sha"]
+        if decision.blocked:
+            with self.assertRaises(gate.ns.Refused):
+                self.api.check(18, head, growth)
+        else:
+            self.api.check(18, head, growth)
+        return decision
+
+    def push(self, sha="b"):
+        self.pr = dict(self.pr, head={"sha": sha * 40})
+
+    def test_an_approved_plan_covers_the_pr_and_its_later_pushes(self):
+        self.assertEqual(self.decide().label, "design-approved")
+        self.push()
+        self.assertEqual(self.decide().label, "design-approved")
+        for change in [
+            file("extras/mods/map/horizon-mod.toml", "+builtin = true", "added"),
+            file("crates/horizon-official/src/lib.rs", "+    horizon_mod_host::register_builtin(map::BUILTIN);"),
+            file("tools/layers.json", '+   "horizon-example": "platform",'),
+            dict(file("docs/picture.png", None, "added"), additions=0, deletions=0),
+        ]:
+            with self.subTest(change=change):
+                self.files = [change]
+                self.assertEqual(self.decide().label, "design-approved")
+
+    def test_an_edited_closed_or_self_approved_plan_blocks(self):
+        for issue in [dict(ISSUE, body=ISSUE["body"] + " and a solver"), dict(ISSUE, title="Design: more"),
+                      dict(ISSUE, state="closed"), dict(ISSUE, number=19)]:
+            self.issue = issue
+            self.assertTrue(self.decide().blocked)
+        self.issue = ISSUE
+        for user in (8, 9, 11):  # The plan's author, the PR's author and somebody who isn't a reviewer.
+            self.discussion = [approve(gate.issue_decision(ISSUE, [], REVIEWERS), user)]
+            self.assertTrue(self.decide().blocked)
+
+    def test_a_contract_change_still_needs_an_approval_per_revision(self):
+        surface = "crates/horizon-client/src/world.rs"
+        for change in [
+            self.api_change,
+            file("crates/horizon-mod-vocab/src/world.rs", "-pub struct Motion {", "removed"),
+            file("crates/horizon-mod-vocab/src/world.rs", "+    pub speed: f64,"),
+            file("crates/horizon-mod-wasm/src/host.rs", "+fn call() {}"),
+            dict(file("crates/horizon-client/src/motion.rs", None, "renamed"), changes=0,
+                 previous_filename="crates/horizon-mod-vocab/src/motion.rs"),
+            file(surface, "+#[replaceable]\n fn light() {}"),
+            file(surface, " #[mod_api::replaceable]\n-fn light() {}\n+fn light(level: u8) {}"),
+            file(surface, "+#[\n+    mod_api::host_call\n+]"),
+            file(surface, "+use mod_api::{other, replaceable as r};"),
+            file(surface, None),
+            dict(file(surface, "+fn a() {}"), additions=900),
+            dict(file("crates/horizon-client/src/table.inc", None), additions=30000),
+        ]:
+            with self.subTest(change=change):
+                self.pr, self.comments = dict(PR, title="docs: typo", labels=[]), []
+                self.files = [self.game, change]
+                scope = self.decide()
+                self.assertEqual(scope.label, "needs-design")
+                self.comments = [approve(scope)]
+                self.assertEqual(self.decide().label, "design-approved")
+                self.push()
+                self.assertTrue(self.decide().blocked)
+
+    def test_an_extension_point_is_not_hidden_by_one_removed_elsewhere(self):
+        self.files = [file("crates/horizon-client/src/a.rs", "-#[replaceable]\n-fn a() {}"),
+                      file("crates/horizon-client/src/b.rs", "+#[replaceable]\n+fn b() {}")]
+        self.assertTrue(self.decide().blocked)
+
+    def test_growth_found_by_the_sdk_comparison_needs_the_pr_approval(self):
+        self.assertFalse(self.decide().blocked)
+        self.assertTrue(self.decide(growth=True).blocked)
+
+    def test_hold_and_mod_on_the_pr_or_issue_block_until_lifted(self):
+        for where in (self.comments, self.discussion):
+            for command, label in [("/design hold", "needs-design"), ("/design mod", "belongs-in-mod")]:
+                where.append(comment(command))
+                self.assertEqual(self.decide().label, label)
+                self.push()
+                self.assertEqual(self.decide().label, label)
+                where.pop()
+        self.comments = [comment("/design hold"), comment("/design approve " + "0" * 16)]
+        held = self.decide()
+        self.assertEqual(held.label, "needs-design")
+        self.comments.append(approve(held, 9))  # The PR's author can't lift it.
+        self.assertTrue(self.decide().blocked)
+        self.comments.append(approve(held))
+        self.assertFalse(self.decide().blocked)
+        self.push("c")
+        self.assertFalse(self.decide().blocked)
+        # Lifting a hold isn't the approval a contract change needs.
+        self.files = [self.api_change]
+        self.assertTrue(self.decide().blocked)
+
+    def test_the_note_says_the_reviewer_checks_the_scope(self):
+        self.pr = dict(self.pr, changed_files=1)
+        with mock.patch.object(gate.pr_labels, "Api") as labels, mock.patch.object(gate.ns, "gh") as gh:
+            labels.return_value.existing_labels.return_value = set(gate.LABELS)
+            design_note.publish(self.api, {"pull_request": self.pr}, "")
+            labels.return_value.add.assert_called_once_with(18, ["design-approved"])
+            self.assertIn("stays within the plan", gh.call_args.args[-1])
+
+
 class Decisions(unittest.TestCase):
     def setUp(self):
         self.issue = gate.issue_decision(ISSUE, [], REVIEWERS)
