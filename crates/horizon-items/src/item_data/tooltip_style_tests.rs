@@ -83,4 +83,8 @@ fn a_stack_without_a_tooltip_display_uses_its_items_default() {
         Some(Tag::Compound(Default::default())),
     );
     assert_eq!(removed.tooltip_display(Some(&info)), None);
+    // The ominous banner keeps its own value as a flag, so the default doesn't apply.
+    let mut ominous = ItemStack::new("minecraft:stone", 1);
+    ominous.data_mut().ominous_banner = true;
+    assert_eq!(ominous.tooltip_display(Some(&info)), None);
 }
