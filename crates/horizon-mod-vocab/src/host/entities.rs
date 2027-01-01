@@ -1774,7 +1774,7 @@ pub trait EntitiesClientBackend {
     /// bat or a type that pushes nothing, not on the player's vehicle and no spectator, a boat one whose feet are no
     /// lower than the player's, and the teams' collision rules must allow it. Other
     /// entities never push a player on a client. It doesn't ask whether they touch now.
-    /// None for a stale or unknown handle.
+    /// None for a stale or unknown handle, and until the local player's body has arrived.
     #[access(WorldOnly)]
     fn entity_pushes_local_player(&self, entity: EntityRef) -> Option<bool>;
 }
