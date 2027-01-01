@@ -1014,8 +1014,8 @@ impl Streaming {
         world: &mut World,
     ) {
         self.result_arrived();
-        // A crash stop clears the counter while a decoration is still out
-        // (`abort_generation`): its late result must not take it below zero.
+        // An abandoned load clears the counter while a decoration is still out
+        // (`abandon_generation`): its late result must not take it below zero.
         self.decorating = self.decorating.saturating_sub(1);
         for i in &finals {
             let key = self.stored(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1);
@@ -1087,7 +1087,7 @@ impl Streaming {
         world: &World,
     ) {
         self.result_arrived();
-        // `abort_generation` has cleared the counter.
+        // `abandon_generation` has cleared the counter.
         if self.chained.remove(&(x, z)) {
             self.decorating = self.decorating.saturating_sub(1);
         }
@@ -1328,6 +1328,13 @@ impl Streaming {
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
                         if let Some(view) = self.light_views.get(&n) {
                             Some(view.clone())
+                        } else if self
+                            .shared
+                            .aborted
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            // No worker would make the view: the proto chunk stays for the save.
+                            return None;
                         } else {
                             let proto = self.protos.get_mut(&n)?.take()?;
                             self.viewing.insert(n);
