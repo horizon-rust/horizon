@@ -406,6 +406,28 @@ impl Streaming {
             )
     }
 
+    /// Whether a missing column within `reach` of `center` cannot come while it is asked for: a
+    /// failed generation blocks it. Unlike [`Self::load_failed`] this answers while other chunks of
+    /// the level are in flight, which on a server with players they nearly always are.
+    pub fn blocked_by_failure(&self, world: &World, center: (i32, i32), reach: i32) -> bool {
+        let (x, z) = center;
+        !self.failed.is_empty()
+            && (z - reach..=z + reach).any(|z| {
+                (x - reach..=x + reach).any(|x| {
+                    let key = self.stored(x, z);
+                    !world.chunks.contains_key(&key)
+                        && !self.finishing.contains(&key)
+                        && blocked_by_a_failed_generation(
+                            &self.failed,
+                            world,
+                            self.decorates,
+                            key.0,
+                            key.1,
+                        )
+                })
+            })
+    }
+
     /// Release every `/forceload`ed chunk (`/forceload remove all`, a game-test
     /// batch's end). Chunks a mod holds a ticket for stay forced.
     pub fn clear_forced(&mut self) {

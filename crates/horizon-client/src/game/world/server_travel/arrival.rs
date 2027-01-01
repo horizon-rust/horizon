@@ -154,7 +154,12 @@ impl Game<'_> {
                         continue;
                     }
                     Ok(at) => (at, spawn_angle[0]),
-                    Err(chunk) => {
+                    // Dead or travelling, they arrive rather than wait without end.
+                    Err(SpawnWait::Failed(chunk)) => {
+                        log::error!("{}", failed_spawn_chunk(chunk).plain());
+                        (bottom_center(suggestion), spawn_angle[0])
+                    }
+                    Err(SpawnWait::Loading(chunk)) => {
                         self.spawn_wait.push((trip.dim, chunk));
                         self.server_trips.insert(k, trip);
                         k += 1;

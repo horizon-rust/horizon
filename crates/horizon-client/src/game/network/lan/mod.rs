@@ -1673,9 +1673,16 @@ impl Game<'_> {
                 Some(super::initial_spawn::JoinSpawn::Searching(None))
             };
             if let Some(mut placement) = placement {
-                let Some(feet) = placement.ready(self, spawn) else {
-                    placement.defer(self, conn, entities.to_vec(), spawn, None);
-                    return;
+                let feet = match placement.ready(self, spawn) {
+                    Ok(Some(feet)) => feet,
+                    Ok(None) => {
+                        placement.defer(self, conn, entities.to_vec(), spawn, None);
+                        return;
+                    }
+                    Err(chunk) => {
+                        self.refuse_join_without_ground(conn, chunk);
+                        return;
+                    }
                 };
                 if !known && !self.place_new_guest_at(conn, feet) {
                     return;
