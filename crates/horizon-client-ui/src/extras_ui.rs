@@ -584,7 +584,7 @@ mod tests {
         assert_eq!(shell.focused_row(), Some(first));
     }
 
-    /// A section with a switch in the page's Multiplayer group, then a heading of its own with a
+    /// A section with a switch in the page's Chat group, then a heading of its own with a
     /// number that steps either way, a note, a volume and a key.
     struct Section {
         on: std::sync::Mutex<bool>,
@@ -597,7 +597,7 @@ mod tests {
             "test.section"
         }
         fn title(&self) -> &'static str {
-            "horizon.extras.header.multiplayer"
+            "horizon.extras.header.chat"
         }
         fn place(&self) -> added::Place {
             added::Place::Extras
@@ -671,8 +671,8 @@ mod tests {
         section
     }
 
-    /// The section's first row joins the page's own Multiplayer group, after its rows; its heading
-    /// starts a group after the page's; a page for elsewhere adds nothing.
+    /// The section joins the existing Chat group after its rows, then starts its own group.
+    /// A page for elsewhere adds nothing.
     #[test]
     fn a_section_joins_the_group_its_title_names_and_heads_its_own() {
         with_section();
@@ -683,8 +683,9 @@ mod tests {
             let group = groups.iter().find(|g| g.name == name).unwrap();
             group.rows.iter().map(|r| r.id).collect()
         };
-        let multiplayer = ids("horizon.extras.header.multiplayer");
-        assert_eq!(multiplayer.last(), Some(&ExtraRow::Added(1, 0)));
+        let chat = ids("horizon.extras.header.chat");
+        assert!(chat.contains(&ExtraRow::Item(Item::ChatAnimation)));
+        assert_eq!(chat.last(), Some(&ExtraRow::Added(1, 0)));
         assert_eq!(groups.last().unwrap().name, "test.section.heading");
         let own = [
             ExtraRow::Added(1, 2),
