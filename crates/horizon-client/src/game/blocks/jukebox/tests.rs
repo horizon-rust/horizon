@@ -739,6 +739,32 @@ fn a_disc_loaded_under_a_playlist_chest_posts_no_block_change() {
     });
 }
 
+/// `JukeboxSongPlayer.tick` stops a finished song out loud (`JUKEBOX_STOP_PLAY`) before
+/// `onSongChanged` plays the next disc of the chest, or the same one again.
+#[test]
+#[ignore = "daily"]
+fn a_playlist_song_that_ends_is_heard_before_the_next_plays() {
+    let chest = [(0, "minecraft:music_disc_13")];
+    with_game(|game| {
+        for (discs, next) in [
+            (1, "minecraft:music_disc_13"),
+            (0, "minecraft:music_disc_cat"),
+        ] {
+            place_playlist(game, true, &chest[..discs]);
+            let Some(BlockEntity::Jukebox(j)) = game.world.block_entities.get_mut(&(0, 64, 0))
+            else {
+                panic!("the jukebox");
+            };
+            (j.playing, j.song_clock_present, j.ticks) = (true, true, 1_000_000);
+            let events = record(|| game.tick_jukebox((0, 64, 0)));
+            assert_eq!(events, vec![("minecraft:jukebox_stop_play", AT, None)]);
+            let j = game.jukebox([0, 64, 0]).unwrap();
+            assert_eq!(&*j.record().unwrap().item, next);
+            assert_eq!((j.playing, j.ticks), (true, 0));
+        }
+    });
+}
+
 /// `JukeboxSongPlayer.spawnMusicParticles`: the server sends one note at 1.2F over the
 /// jukebox's floor, and 1.0F higher (over the chest, not in it) in playlist mode.
 #[test]

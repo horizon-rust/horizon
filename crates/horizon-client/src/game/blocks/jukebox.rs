@@ -736,17 +736,17 @@ impl Game<'_> {
                 }
                 return;
             }
-            if self.advance_playlist(pos, true) {
-                return;
-            }
             if let Some(BlockEntity::Jukebox(j)) = self.world.block_entities.get_mut(&key) {
                 j.playing = false;
                 j.song_clock_present = false;
                 j.loaded_clock = false;
                 j.ticks = 0;
             }
+            // `JukeboxSongPlayer.stop` first, then `onSongChanged` goes on with the playlist.
             self.stop_song_heard(pos);
-            self.jukebox_changed(pos);
+            if !self.advance_playlist(pos, true) {
+                self.jukebox_changed(pos);
+            }
             return;
         }
         if loaded {
