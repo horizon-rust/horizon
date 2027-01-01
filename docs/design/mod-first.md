@@ -26,7 +26,7 @@ Decide what players manage before choosing a package. Moving code out of the eng
 | What the player manages | Where the feature belongs |
 | --- | --- |
 | A setting that updates with the official client | A Horizon crate such as `horizon-pregen` or `horizon-name-tag`. Use platform hooks and register it in `horizon-official`. Keep one setting and no mod ID. |
-| A package they can install, update and remove independently | A registry mod such as [Zoom or FPS Counter](../extras.md#moved-to-native-mods). A collection can group packages while preserving individual choices. |
+| A package they can install, update and remove independently | A registry mod such as [Zoom or FPS Counter](../extras.md#moved-to-mods). A collection can group packages while preserving individual choices. |
 | A mod that needs to ship with the client and can be disabled separately | A bundled mod such as [Horizon Inventory](../../extras/mods/inventory/horizon-mod.toml). Justify both bundling and the extra switch. |
 | Rules chosen by a server operator | A server mod. Shared validation and world authority stay in the game. |
 

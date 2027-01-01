@@ -616,7 +616,7 @@ horizon_platform::lang::register(LANG)?;
 An [existing Extra](design/mod-first.md#moving-an-existing-client-extra) can leave the engine and
 still ship with the official client. Own name tag and chunk pregeneration already have their own
 Horizon crates. Horizon Inventory bundles Mouse Tweaks and sorting as a mod. Zoom, Keystrokes and
-FPS Counter are [separate registry packages](extras.md#moved-to-native-mods).
+FPS Counter are [separate registry packages](extras.md#moved-to-mods).
 
 The game still contains parts of these features.
 
@@ -626,7 +626,7 @@ The game still contains parts of these features.
 - Horizon Settings and the advanced menu that hosts it
 - Fullbright, dynamic lights and hidden block-break particles in the renderer
 
-The game retains [minimap support](extras.md#moved-to-native-mods) for mods.
+The game retains [minimap support](extras.md#moved-to-mods) for mods.
 [Splitscreen, controllers and replay recording](#controllers-splitscreen-replays-and-ui-pages)
 belong to the platform.
 
