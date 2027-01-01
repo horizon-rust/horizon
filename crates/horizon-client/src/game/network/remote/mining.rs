@@ -322,7 +322,7 @@ impl Game<'_> {
         ];
         if &*stack.item == "minecraft:honeycomb" {
             // HoneycombItem.useOn.
-            let registry = self.pack.assets.registry;
+            let registry = &self.pack.assets.registry.clone();
             let clicked = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
             let old = registry.state(clicked);
             let waxes = old
@@ -455,8 +455,8 @@ impl Game<'_> {
         }
         let hive = |state: BlockStateId| {
             matches!(
-                facts.get(state).name.trim_start_matches("minecraft:"),
-                "beehive" | "bee_nest"
+                horizon_client::block_entity_types::factory_acts_as(&facts.get(state).name),
+                "minecraft:beehive" | "minecraft:bee_nest"
             )
         };
         let predicted = |state: BlockStateId| hand_operated(behaviours.data(state)) || hive(state);

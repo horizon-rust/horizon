@@ -1094,7 +1094,7 @@ fn blit_textured(
 }
 
 /// [`paint_translated`], reusing `scratch` for staged glyphs.
-fn paint_translated_with_scratch(
+pub(crate) fn paint_translated_with_scratch(
     batch: &mut crate::hud::HudBatch,
     atlas: &crate::hud::HudAtlas,
     draws: &[GuiDraw],
@@ -1203,8 +1203,11 @@ fn paint_translated_with_scratch(
                     }
                     None => cropped.draw(batch, at, abgr(*color)),
                 }
-                if *blend == Blend::Crosshair {
-                    batch.invert_since(start);
+                match blend {
+                    Blend::Textured => {}
+                    Blend::Vignette => batch.blend_since(start, crate::hud::Blend::SpriteVignette),
+                    Blend::Nausea => batch.blend_since(start, crate::hud::Blend::Additive),
+                    Blend::Crosshair => batch.invert_since(start),
                 }
             }
             GuiDraw::AtlasSprite {
@@ -1445,3 +1448,7 @@ mod heart_blink_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "hud_layout_blend_tests.rs"]
+mod blend_tests;

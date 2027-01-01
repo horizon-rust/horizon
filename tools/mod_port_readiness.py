@@ -64,6 +64,7 @@ import zipfile
 import zlib
 from collections import defaultdict
 from dataclasses import dataclass, field
+from os import walk
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -377,7 +378,9 @@ _SKIP = {
 # bare, while the hook catalog may index the qualified form. Resolving the
 # import turns the bare reference into the qualified one so it is not
 # misclassified as a separate missing event.
-_IMPORT_JAVA = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)\s*;", re.M)
+# Kotlin ends an import with the line, and can give it another name (`as`).
+_IMPORT_JAVA = re.compile(
+    r"^\s*import\s+(?:static\s+)?([\w.]+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*(?:;|$)", re.M)
 _IMPORT_RUST = re.compile(r"^\s*use\s+([\w:]+)\s*;", re.M)
 
 
@@ -410,11 +413,9 @@ def _import_map(text: str, suffix: str) -> dict[str, str]:
     if suffix in {".java", ".kt"}:
         for match in _IMPORT_JAVA.finditer(text):
             qualified = match.group(1)
-            if qualified.endswith(".*"):
-                continue
             segments = qualified.split(".")
             if len(segments) >= 2:
-                mapping[segments[-1]] = _class_part(qualified)
+                mapping[match.group(2) or segments[-1]] = _class_part(qualified)
     elif suffix == ".rs":
         for match in _IMPORT_RUST.finditer(text):
             qualified = match.group(1).replace("::", ".")
@@ -434,9 +435,50 @@ def scan_symbols(root: Path) -> tuple[set[str], list[str]]:
     """
     symbols: set[str] = set()
     skipped: list[str] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
+    # Follow symlinked directories (a monorepo/shared-source layout puts the
+    # sources behind one; rglob would silently scan nothing and report
+    # clean), pruning directories already visited by identity so a symlink
+    # cycle terminates and a shared subtree is scanned once. A directory
+    # that cannot be listed, and a broken symlink, are reported in
+    # `skipped` like an unreadable file.
+    paths: list[Path] = []
+    visited: set[tuple[int, int]] = set()
+    try:
+        root_stat = root.stat()
+        visited.add((root_stat.st_dev, root_stat.st_ino))
+    except OSError:
+        skipped.append(str(root))
+
+    def _onerror(error: OSError) -> None:
+        skipped.append(str(error.filename or root))
+
+    for dirpath, dirnames, filenames in walk(
+            root, followlinks=True, onerror=_onerror):
+        dirnames.sort()
+        kept = []
+        for name in dirnames:
+            entry = Path(dirpath) / name
+            try:
+                stat = entry.stat()
+            except OSError:
+                skipped.append(str(entry))
+                continue
+            identity = (stat.st_dev, stat.st_ino)
+            if identity not in visited:
+                visited.add(identity)
+                kept.append(name)
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            entry = Path(dirpath) / name
+            if entry.is_symlink() and not entry.exists():
+                skipped.append(str(entry))
+            elif entry.is_file():
+                # Only regular files are queued: os.walk also lists FIFOs,
+                # sockets and devices (and symlinks to them), and opening
+                # one to read would block. is_file() follows symlinks, so a
+                # link to a regular source file still scans.
+                paths.append(entry)
+    for path in paths:
         if path.suffix not in {".java", ".kt", ".rs", ".toml"}:
             continue
         try:
@@ -475,9 +517,10 @@ def _strip_prose(text: str, suffix: str = "") -> str:
     appears only inside a comment or a string is not a dependency. A single
     pass keeps the rules from misleading each other (a `//` inside a string, a
     `"` inside a comment). Handles `//` and `/* */` comments, `"..."` strings,
-    `'x'`/`'\x'` char literals, and Rust raw strings `r"..."`/`r#"..."#`. For
-    `.toml` it also drops `#` line comments. Char literals are matched as a
-    single character so Rust lifetimes (`'a`) are left intact.
+    text blocks and raw strings in three quotes, `'x'`/`'\x'` char literals, and
+    Rust raw strings `r"..."`/`r#"..."#`. For `.toml` it also drops `#` line
+    comments. Char literals are matched as a single character so Rust lifetimes
+    (`'a`) are left intact.
     """
     out: list[str] = []
     i = 0
@@ -508,6 +551,32 @@ def _strip_prose(text: str, suffix: str = "") -> str:
                 i = n if end < 0 else end + 1 + hashes
                 out.append('""')
                 continue
+        # TOML's own comments and literal strings: a quote inside them starts nothing.
+        if suffix == ".toml" and c == "#":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            out.append(" ")
+            continue
+        if suffix == ".toml" and c == "'":
+            quote = "'''" if text.startswith("'''", i) else "'"
+            j = text.find(quote, i + len(quote))
+            i = n if j < 0 else j + len(quote)
+            # As below, a multiline one may end with quotes of its own.
+            while len(quote) == 3 and i < n and text[i] == "'":
+                i += 1
+            out.append("''")
+            continue
+        # Text block (Java, TOML) or raw string (Kotlin): quotes inside it end nothing.
+        if suffix != ".rs" and text.startswith('"""', i):
+            i += 3
+            while i < n and not text.startswith('"""', i):
+                i += 2 if text[i] == "\\" and suffix != ".kt" else 1
+            i = min(i + 3, n)
+            # Kotlin's and TOML's may end with quotes of its own: the last three close it.
+            while suffix != ".java" and i < n and text[i] == '"':
+                i += 1
+            out.append('""')
+            continue
         # Double-quoted string.
         if c == '"':
             i += 1
@@ -534,10 +603,7 @@ def _strip_prose(text: str, suffix: str = "") -> str:
                 continue
         out.append(c)
         i += 1
-    stripped = "".join(out)
-    if suffix == ".toml":
-        stripped = re.sub(r"(?m)^\s*#.*$", " ", stripped)
-    return stripped
+    return "".join(out)
 
 
 # How deep jars inside jars are read (`META-INF/jars`, `META-INF/jarjar`).

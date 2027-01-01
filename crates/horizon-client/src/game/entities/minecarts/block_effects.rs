@@ -18,9 +18,12 @@ impl Game<'_> {
         c.velocity = self
             .on_blocks(c.position, c.support.supporting_block)
             .slime_step(c.on_ground, c.velocity);
+        if c.on_ground {
+            self.body_steps_on_ore(c.position, c.support.supporting_block);
+        }
         if c.push_by_bubble_column(
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.res.facts(),
             self.collision,
         ) {
@@ -46,11 +49,23 @@ impl Game<'_> {
                     c.fall_distance = 0.0;
                 }
                 match name {
-                    "minecraft:powder_snow" => froze = true,
+                    "minecraft:powder_snow" => {
+                        if !horizon_client::falling_block::enters_powder_snow(
+                            p,
+                            c.fall_distance,
+                            bounds_at(start),
+                            end.subtract(start),
+                        ) {
+                            return false;
+                        }
+                        froze = true;
+                        c.fall_distance = 0.0;
+                        c.stuck = horizon_client::falling_block::powder_snow_multiplier();
+                    }
                     "minecraft:cactus" if self.remote.is_none() => c.cactus_hits += 1,
                     "minecraft:cobweb" => {
                         c.fall_distance = 0.0;
-                        c.stuck = Vec3::new(0.25, f64::from(0.05_f32), 0.25);
+                        c.stuck = horizon_client::falling_block::web_multiplier();
                     }
                     "minecraft:lava_cauldron" => {
                         let hit = horizon_client::entities::touches_lava_cauldron(

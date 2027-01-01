@@ -160,6 +160,12 @@ pub fn has_internals_dependency(cargo: &toml::Table) -> bool {
     dependency_tables(cargo).any(|(_, deps)| has_dependency(deps, INTERNALS_PACKAGE))
 }
 
+/// First gate for an automatic port. The API dependency must be explicit and changes to
+/// engine code are never inferred safe from a matching list of public symbols.
+pub fn portable_source(manifest: &crate::Manifest, cargo: &toml::Table) -> bool {
+    has_mod_api_dependency(cargo) && changes_game(manifest, Some(cargo)).is_none()
+}
+
 /// The game-code dependency that ties a native mod to its pinned build, when declared.
 pub fn changes_game(
     manifest: &crate::Manifest,
@@ -180,6 +186,7 @@ pub fn changes_game(
             level_reset: _,
             level_unload: _,
             http: _,
+            session_join: _,
             websocket: _,
             microphone: _,
             udp_socket: _,
@@ -322,12 +329,14 @@ impl Bundle {
     /// Registry facts from the one package manifest, never Cargo metadata.
     pub fn facts(&self) -> Facts {
         let native = self.manifest.native.as_ref().expect("native bundle");
+        let (dependencies, optional_dependencies) = super::manifest_requirements(&self.manifest);
         Facts {
             id: Some(self.manifest.id.clone()),
             version: Some(self.manifest.version.clone()),
             api: format!("native-1/{}/{}", native.horizon, native.mixins),
             game: Some(native.game.clone()),
-            dependencies: super::manifest_requirements(&self.manifest),
+            dependencies,
+            optional_dependencies,
             jars: self.manifest.jar.clone(),
             ..Facts::default()
         }

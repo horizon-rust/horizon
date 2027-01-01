@@ -5,7 +5,7 @@ Search Horizon's registry and Modrinth for available packs; see how well each on
 
 ## What it offers
 
-Horizon doesn't run Java code ([mods.md](modding/src/how-to/content-mods.md)). It ports what a Java mod
+Horizon [cannot run Fabric or NeoForge jars](modding/src/start/installing.md#installing-a-mod). It ports what a Java mod
 carries as data (blocks, items, recipes, loot tables, tags, worldgen, textures, names) with `horizon-port-pack`, and
 says before install which of the mod's features that leaves out. Horizon's own mods (content mods, `.hmod`, and native
 mods, `.hmod`) aren't on Modrinth or CurseForge (Modrinth has no `horizon` loader).
@@ -115,7 +115,7 @@ file and the checksum they were checked against, with **Update to …** when a n
 (asked twice). **Update all (N)** above the list updates every pack a newer version was found for, of every kind,
 one after the other; one that fails is named and doesn't stop the others.
 
-**Automatic updates** run at launcher start and before Play for eligible content packages from Horizon's registry, when enabled in Settings. Play waits for them only when the folder is due one — no batch is running and the last run through it was over ten minutes ago: an instance with no registry package installed fetches no index, one updated in the last ten minutes isn't updated again, and the launcher start's updates still running are stopped between two packages and run again once the game exits (so a session can start a few minutes behind the registry). The index comes from the verified registry list: its pinned copy is read before any fetch, as at every browse, install and start (see [Sources](#sources)). They never update a modpack's pinned files or native and wasm code packages. A newer code mod the game loads is announced; when the installed version is the newest one it loads, nothing is said, and other failures are shown. Updates that remove content used by worlds wait for an explicit update on the Mods page. Native and wasm updates are explicit too: Play never rebuilds code mods or repins their game revision. The replaced file is retained for recovery if an update is interrupted; recovery runs before checking the automatic-update setting or fetching the registry, even when updates are disabled or the registry is offline. Failed recovery keeps the backup for retry.
+**Automatic updates** run at launcher start and before Play for eligible content packages from Horizon's registry, when enabled in Settings. Play waits for them only when the folder is due one — no batch is running and the last run through it was over ten minutes ago: an instance with no registry package installed fetches no index, one updated in the last ten minutes isn't updated again, and the launcher start's updates still running are stopped between two packages and run again once the game exits (so a session can start a few minutes behind the registry). The index comes from the verified registry list: its pinned copy is read before any fetch, as at every browse, install and start (see [Sources](#sources)). They never update a modpack's pinned files or native and wasm code packages. A newer code mod the game loads is announced; when the installed version is the newest one it loads, nothing is said, and other failures are shown. An announcement looks for updates again, so the mod's row offers the version it names, and a launcher left open looks again every ten minutes. Updates that remove content used by worlds wait for an explicit update on the Mods page. Native and wasm updates are explicit too: Play never rebuilds code mods or repins their game revision. The replaced file is retained for recovery if an update is interrupted; recovery runs before checking the automatic-update setting or fetching the registry, even when updates are disabled or the registry is offline. Failed recovery keeps the backup for retry.
 
 ### Project pages, filters and icons
 
@@ -205,7 +205,7 @@ same name the player put there is never overwritten.
 From a terminal (or an agent):
 
 ```sh
-horizon-launcher mods search faithful                 # --kind mod|modpack|resource|shader, --everything, --source
+horizon-launcher mods search faithful                 # --kind mod|modpack|resource|shader|datapack, --everything, --source
 horizon-launcher mods check macaws-fences-and-walls   # a Java mod's verdict, what ports and what doesn't (--json)
 horizon-launcher mods install faithful-32x            # id or slug; a Java mod is ported, a modpack imported and ported
 horizon-launcher mods list                            # --json
@@ -230,15 +230,21 @@ has a key, the file's own manifest against the index). A content mod becomes `ho
 `horizon-native-mods/<id>.hmod`, and the launcher builds it into the game ([modding/src/how-to/native-mods.md](modding/src/how-to/native-mods.md));
 `mods disable` and `mods enable` switch it in `horizon-mods.txt`. When the index takes a file down, the launcher turns
 it off the next time it reads the index or starts the game, says why, and refuses to install it or turn it back on.
+
+The registry project page shows the libraries for the release offered to your build. **Versions** shows each
+release's own requirements. Open a listed library by name to see its project. **Required** libraries install
+automatically within the declared version range; **Optional** libraries don't. A missing, withdrawn or
+incompatible required library blocks that release. Turn off **Works with my build** to inspect the reason.
+
 A Horizon modpack (`.hpack`) installs as its own profile (`browser/horizon/pack.rs`): `horizon-packs/<id>/` holds the
 checked pack, `pack.json` and `home/`, the profile's game folder, where each of the pack's mods is downloaded and checked
-like any registry mod and turned on or off as the pack says; its overrides (settings, resource packs, a mod's saved
-settings) are copied in on the first install only, so the player's changes survive updates. A pack whose mod was taken
+like any registry mod and turned on or off as the pack says. Installs and updates add missing config defaults
+and keep existing files. Other overrides apply only on first install. A pack whose mod was taken
 down installs nothing. It is listed on the Modpacks tab with **Play** and **Remove**, and plays like an imported pack
 (`modpacks::apply_profile`). A shader pack goes to `shaderpacks/<file>` once `check_file` has run the game's own
 check on it (`horizon_shader_api::check`); a taken-down one is named, for the player to remove.
-A registry `.hmod` with any capability besides `registries` is neither listed nor installed alone. A modpack that
-requires one still installs, and the launcher lists the mod as not running, with that reason, and leaves out its code.
+A modpack can install only if its pinned mods work with this game and include the libraries they require
+at matching versions. A different version available elsewhere in the registry can't replace a pack's pin.
 
 ```sh
 horizon-launcher mods search --source horizon --kind mod <words>   # with whether it is signed and what it may do

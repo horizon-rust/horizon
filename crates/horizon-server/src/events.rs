@@ -187,10 +187,21 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
         })
         .unwrap_or_default();
     let wanted = move |kind: &str| types.is_empty() || types.iter().any(|t| t == kind);
+    // A client that connects again repeats the address with its first `since`, and says in the header
+    // how far it came.
     let since = request
-        .param("since")
-        .or_else(|| request.header("last-event-id").map(str::to_owned))
-        .and_then(|s| s.parse().ok());
+        .header("last-event-id")
+        .and_then(|id| id.parse().ok())
+        .or_else(|| request.param("since")?.parse().ok())
+        // The numbers start over with the supervisor: one above the newest is from before a restart, and
+        // everything kept is new to that client.
+        .map(|since: u64| {
+            if since > shared.events.lock().unwrap().last {
+                0
+            } else {
+                since
+            }
+        });
     let streamed = request
         .header("accept")
         .is_some_and(|a| a.contains("text/event-stream"));
@@ -499,6 +510,61 @@ mod tests {
         assert_eq!(polled["next"], 3);
         assert_eq!(polled["events"][0]["line"], "not a join");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The numbers start over with the supervisor, so a client can come back with one this supervisor has
+    /// not given yet.
+    #[test]
+    fn a_number_from_before_a_restart_gets_what_is_kept() {
+        let shared = Shared::with_install(std::path::Path::new("unused"), None);
+        shared.log_line("ready".into());
+        shared.emit("join", json!({ "name": "Alex" }));
+        let request = |query: &str, headers: &[(&str, &str)]| Request {
+            method: "GET".into(),
+            path: "/api/v1/events".into(),
+            query: query.into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            body: Vec::new(),
+        };
+        for request in [
+            request("since=500", &[]),
+            request("", &[("last-event-id", "500")]),
+        ] {
+            let reply = event_reply(route(&shared, &request));
+            assert_eq!(reply["body"]["next"], 2);
+            assert_eq!(reply["body"]["events"].as_array().unwrap().len(), 2);
+        }
+        // The newest number is this supervisor's own: nothing is new.
+        let reply = event_reply(route(&shared, &request("since=2", &[])));
+        assert_eq!(reply["body"]["events"], json!([]));
+    }
+
+    /// An `EventSource` that connects again sends the same address, `since` included, and the last
+    /// number it got in the header.
+    #[test]
+    fn a_reconnection_goes_on_after_the_last_event_not_after_the_first_since() {
+        let shared = Shared::with_install(std::path::Path::new("unused"), None);
+        for name in ["Alex", "Kim0", "Lou0"] {
+            shared.emit("join", json!({ "name": name }));
+        }
+        let names = |id: &str| -> Vec<String> {
+            let request = Request {
+                method: "GET".into(),
+                path: "/api/v1/events".into(),
+                query: "since=0".into(),
+                headers: vec![("Last-Event-ID".into(), id.into())],
+                body: Vec::new(),
+            };
+            let reply = event_reply(route(&shared, &request));
+            let events = reply["body"]["events"].as_array().unwrap();
+            let name = |e: &Value| e["name"].as_str().unwrap().to_owned();
+            events.iter().map(name).collect()
+        };
+        assert_eq!(names("2"), ["Lou0"]);
+        assert_eq!(names(""), ["Alex", "Kim0", "Lou0"]);
     }
 
     #[test]

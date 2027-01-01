@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     enchant::Enchantments,
+    health::Attack,
     items::{BlockLootRoll, ItemStack, Items},
 };
 use horizon_core::{
@@ -303,12 +304,16 @@ pub fn on_damage(m: &mut Mob, source: &Damage) -> bool {
     }
     true
 }
-pub fn after_hurt(m: &mut Mob, source: &Damage) {
+pub fn after_hurt(m: &mut Mob, source: &Damage, attack: &Attack) {
     // A thrown potion's hit (`indirect_magic` with the potion as the direct
     // entity, `Mob::damage_by`) and a projectile it dodges leave
     // `Enderman.hurtServer` before the random chance:
-    // `repeatedlyTryToTeleport` replaces it.
-    if !dodges(m, source) && source.kind != super::DamageKind::IndirectMagic {
+    // `repeatedlyTryToTeleport` replaces it. `/damage` can deal `indirect_magic`
+    // with no direct entity or any other one: that hit takes the chance.
+    let potion = source.kind == super::DamageKind::IndirectMagic
+        && source.direct
+        && (attack.direct.is_none() || attack.projectile_is_potion);
+    if !dodges(m, source) && !potion {
         teleport_chance(m, source);
     }
 }
@@ -673,6 +678,32 @@ mod tests {
         }
     }
 
+    /// `Enderman.hurtServer`: only a thrown potion skips the chance to teleport, not
+    /// `/damage <enderman> 1 indirect_magic`, with no direct entity or `by` a marker.
+    #[test]
+    fn indirect_magic_without_a_potion_can_teleport_an_enderman() {
+        let teleports = |source: Damage, attack: &Attack| {
+            let mut m = enderman();
+            (0..200).any(|_| {
+                after_hurt(&mut m, &source, attack);
+                m.extra.counter2 != 0
+            })
+        };
+        let by = |direct, projectile_is_potion| Attack {
+            direct: Some(direct),
+            projectile_is_potion,
+            ..Attack::default()
+        };
+        let indirect = Damage::indirect_magic(None, [0.0; 3]);
+        assert!(teleports(
+            Damage::of(DamageKind::IndirectMagic),
+            &by(0, false)
+        ));
+        assert!(teleports(indirect, &by(7, false)));
+        assert!(!teleports(indirect, &by(7, true)));
+        assert!(!teleports(indirect, &Attack::default()));
+    }
+
     /// Enderman.teleport(x, y, z) fails for a passenger (#4865: one in a boat
     /// played the teleport sound every tick and snapped back to its seat).
     /// `repeatedlyTryToTeleport` returns before drawing; `teleport()` still
@@ -803,7 +834,7 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items = Items::load(&root, registry, &facts, &PackOverlay::NONE, &defaults).unwrap();
