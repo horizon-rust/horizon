@@ -81,6 +81,18 @@ impl Game<'_> {
     /// mods, as when it goes (`forget_all_remote_columns`); a placeholder stands until
     /// `enter_remote_dimension` makes the new level's world.
     fn keep_as_viewed(&mut self, slot: i32, cap: u32, seed: i64) {
+        // A viewed world has no player cache window. Only transfer live
+        // columns. Forgotten slots belong to the outgoing cache and would
+        // otherwise regain light and meshes on adoption without a resend.
+        self.world.client_chunk_window = None;
+        let mut forgotten = self
+            .world
+            .chunks
+            .keys()
+            .copied()
+            .filter(|&(x, z)| !self.streaming.is_lit(x, z))
+            .collect();
+        self.forget_remote_columns(&mut forgotten, false);
         // A viewed world takes no new column past its cap. Columns outside the view, which
         // moving the centre only retains, stay behind when they would put it past.
         if self.world.chunks.len() > cap as usize
@@ -118,6 +130,9 @@ impl Game<'_> {
             block_entities: mut sent,
             ..
         } = entered;
+        // Restore the stored columns and their block entities before
+        // applying the new player's window, initially centred at zero.
+        let window = self.world.client_chunk_window.take();
         self.world.weather = world.weather;
         let mut columns: Vec<(i32, i32)> = world.chunks.keys().copied().collect();
         columns.sort_unstable();
@@ -148,6 +163,7 @@ impl Game<'_> {
             r.level_load.finish();
             r.loaded_sent = true;
         }
+        self.world.client_chunk_window = window;
         self.send(S::PlayerLoaded(Empty));
     }
 }
