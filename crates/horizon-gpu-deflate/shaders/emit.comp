@@ -19,7 +19,8 @@ void put(uint value, uint n) {
     held |= uint64_t(value) << used;
     used += n;
     if (used >= 32u) {
-        atomicOr(bits[word++], uint(held));
+        if (word < bits.length()) atomicOr(bits[word], uint(held));
+        word++;
         held >>= 32;
         used -= 32u;
     }
@@ -32,10 +33,10 @@ void main() {
     uint row = m.stream * SYMBOLS, start = pieces[id].start;
     word = m.bit >> 5;
     used = m.bit & 31u;
-    for (uint k = 0u; k < m.tokens; k++) {
+    for (uint k = 0u; k < min(m.tokens, pieces[id].len); k++) {
         uint token = best[start + k];
         if (token < MATCH) {
-            symbol(row + token);
+            symbol(row + (token & 255u));
         } else {
             uint v = token >> 16 & 255u, d = token & 0xFFFFu;
             symbol(row + length_code(v));
@@ -44,5 +45,5 @@ void main() {
             put(d & ((1u << distance_bits(d)) - 1u), distance_bits(d));
         }
     }
-    if (used > 0u && uint(held) != 0u) atomicOr(bits[word], uint(held));
+    if (used > 0u && uint(held) != 0u && word < bits.length()) atomicOr(bits[word], uint(held));
 }

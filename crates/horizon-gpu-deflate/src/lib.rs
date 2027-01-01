@@ -285,6 +285,19 @@ impl Deflater {
         }
 
         let counted = frame.words("counted");
+        // Before the counts size anything: a wrong one could overflow, or send `emit.comp` past its piece.
+        let sound = streams.iter().zip(&firsts).all(|(stream, &first)| {
+            (stream.chunks(PIECE).enumerate()).all(|(k, piece)| {
+                let row = &counted[(first + k) * SYMBOLS..][..SYMBOLS];
+                let row = std::array::from_fn(|i| row[i].load(Relaxed));
+                row_is_sound(&row, piece.len())
+            })
+        });
+        if !sound {
+            log::error!("Horizon: the GPU's symbol counts for a chunk contradict each other");
+            self.checked(0, true);
+            return Ok(vec![None; streams.len()]);
+        }
         let summed = frame.words("summed");
         let (codes, emits) = (frame.words("codes"), frame.words("emits"));
         let mut plans = Vec::with_capacity(streams.len());
@@ -393,6 +406,19 @@ impl Deflater {
     }
 }
 
+/// Whether `parse.comp` can have made this row of counts of a piece of `len` bytes: a literal or a match a
+/// token, a distance a match, at most 5 + 13 extra bits a match, and no end of block, which the CPU adds.
+fn row_is_sound(row: &[u32; SYMBOLS], len: usize) -> bool {
+    let sum = |counts: &[u32]| counts.iter().map(|&c| u64::from(c)).sum::<u64>();
+    let tokens = u64::from(row[LITERALS + DISTANCES + 1]);
+    let matches = sum(&row[END + 1..LITERALS]);
+    row[END] == 0
+        && tokens <= len as u64
+        && tokens == sum(&row[..LITERALS])
+        && matches == sum(&row[LITERALS..][..DISTANCES])
+        && u64::from(row[LITERALS + DISTANCES]) <= matches * 18
+}
+
 /// Writes the streams and their pieces to the frame: the bytes used, the pieces, and each stream's first.
 fn place(frame: &Frame, streams: &[&[u8]]) -> (usize, usize, Vec<usize>) {
     let (data, table) = (frame.words("data"), frame.words("pieces"));
@@ -464,7 +490,31 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, inflates_to};
+    use super::{State, inflates_to, row_is_sound};
+
+    #[test]
+    fn counts_that_contradict_each_other_are_not_used() {
+        // Two literals and a match with the most extra bits, of a piece of 261 bytes.
+        let mut row = [0; 320];
+        (row[97], row[98], row[284], row[286 + 29]) = (1, 1, 1, 1);
+        (row[316], row[317]) = (18, 3);
+        assert!(row_is_sound(&row, 261));
+        assert!(row_is_sound(&[0; 320], 0));
+        assert!(!row_is_sound(&row, 2));
+        for (word, count) in [
+            (256, 1),
+            (97, u32::MAX),
+            (284, 0),
+            (286 + 29, 2),
+            (316, 19),
+            (317, 4),
+            (317, u32::MAX),
+        ] {
+            let mut wrong = row;
+            wrong[word] = count;
+            assert!(!row_is_sound(&wrong, 261), "word {word} = {count}");
+        }
+    }
 
     #[test]
     fn a_wrong_stream_refuses_once_also_after_a_gpu_error() {
