@@ -70,7 +70,10 @@ class DetectionTests(unittest.TestCase):
             dict(file(manifest, None, "renamed"), previous_filename="docs/examples/map/horizon-mod.toml", changes=0),
             file(manifest, '-id = "old"\n+id = "new"'),
             file(manifest, "+builtin = true"),
+            file(manifest, '-id = "old"\n+"id" = "new"'),
+            file(manifest, "-builtin = false\n+'builtin' = true"),
             file(official, "+    horizon_game::register_builtin_mod(map::BUILTIN);"),
+            file(official, "     horizon_game::register_builtin_mod(\n-    old::BUILTIN,\n+    map::BUILTIN,\n     );"),
             file(official, "+    horizon_game::BuiltinMod {"),
             file(official, "+        manifest_toml: horizon_map::MANIFEST_TOML,"),
             file(official, "+    &horizon_map::game::HOOKS,"),
@@ -104,6 +107,7 @@ class DetectionTests(unittest.TestCase):
         for change in [
             file(manifest, '-version = "1"\n+version = "2"'),
             file(manifest, '-id = "inventory"\n+id="inventory" # unchanged'),
+            file(manifest, "-id = 'inventory'\n+\"id\" = \"inventory\""),
             file(manifest, None, "removed"),
             dict(file(manifest, None, "renamed"), previous_filename="extras/mods/old/horizon-mod.toml", changes=0),
             file("extras/mods/inventory/src/lib.rs", "+fn fix_sorting() {}"),
@@ -111,11 +115,27 @@ class DetectionTests(unittest.TestCase):
             file("docs/examples/map/horizon-mod.toml", "+builtin = true", "added"),
             file("crates/horizon-official/src/tests.rs", "+    register_builtin_mod(sample);", "added"),
             file(official, "+    // Called after register_builtin_mod(builtin)."),
+            file(official, "+#[cfg(test)]\n+mod tests {\n+    fn check() {\n"
+                           "+        horizon_game::register_builtin_mod(map::BUILTIN);\n+    }\n+}"),
+            file(official, "+use horizon_game::BuiltinMod;\n"
+                           "-    horizon_game::register_builtin_mod(horizon_game::BuiltinMod {\n"
+                           "+    horizon_game::register_builtin_mod(BuiltinMod {\n"
+                           "         built: horizon_inventory::BUILT,"),
             file(official, "-    &horizon_inventory::HOOKS,\n+        &horizon_inventory::HOOKS, // before HUD"),
             file(official, "-    horizon_game::register_builtin_mod(map::BUILTIN);"),
             dict(file(official, None), additions=0, deletions=7000),
         ]:
             self.assertFalse(gate.reasons({"title": "fix: maintain inventory"}, [change]), change)
+
+    def test_inline_tests_do_not_hide_a_new_production_registration(self):
+        test = "+#[cfg(test)]\n+mod tests {\n+    fn runs() {}\n+}\n"
+        registration = "+    horizon_game::register_builtin_mod(map::BUILTIN);"
+        for separator in ["", "@@ -52,2 +56,3 @@ fn register() {\n"]:
+            change = file("crates/horizon-official/src/lib.rs", test + separator + registration)
+            self.assertIn("new bundled provider", gate.reasons({}, [change]))
+        change = file("crates/horizon-official/src/lib.rs", "-#[cfg(test)]\n mod sample {\n"
+                      "     fn init() { register_builtin_mod(map::BUILTIN); }\n }")
+        self.assertIn("new bundled provider", gate.reasons({}, [change]))
 
     def test_ordinary_fixes_parity_tests_docs_and_moves_pass(self):
         for files in [

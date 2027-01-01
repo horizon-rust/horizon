@@ -10,6 +10,8 @@ import json
 import os
 import re
 import sys
+import tomllib
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,13 +33,14 @@ COMMAND = re.compile(r"/design (hold|mod|approve [a-f0-9]{16})")
 API_SIGNALS = {"mod API declaration", "capability or wire contract", "engine extension point"}
 TEST_FILE = re.compile(r"/(?:tests?|fixtures)(?:[/.]|_|$)|_tests\.rs$")
 BUNDLED_MANIFEST = re.compile(r"extras/mods/[^/]+/horizon-mod\.toml")
-BUNDLED_IDENTITY = re.compile(r"^(?:id\s*=|builtin\s*=\s*true\b)")
+REGISTER_CALL = r"\b(?:register_builtin(?:_mod)?|hooks::register|pack_browser::register)\s*\("
 REGISTRATION = re.compile(
-    r"\b(?:register_builtin(?:_mod)?|hooks::register|pack_browser::register)\s*\("
-    r"|(?:^|\[)\s*(?:\w+::)*BuiltinMod\s*\{"
+    REGISTER_CALL
+    + r"|(?:^|\[)\s*(?:\w+::)*BuiltinMod\s*\{"
     r"|^(?:built|manifest_toml|entry)\s*:\s*(?:\w+::)+(?:BUILT|MANIFEST_TOML|entry)\b"
     r"|(?:^|\[)\s*&(?:\w+::)+(?:HOOKS|PROVIDER)\b"
 )
+INLINE_TESTS = re.compile(r"^([ \t]*)#\[cfg\(test\)\]\s*mod\s+\w+\s*\{[ \t]*\n.*?^\1\}[ \t]*$", re.M | re.S)
 MARK = "<!-- horizon-design -->"
 ACTIONS_ID = 41898282
 GUIDE = "docs/design/mod-first.md"
@@ -86,9 +89,40 @@ def moved(f):
             and old.split("/src/")[0] == path.split("/src/")[0])
 
 
+def manifest_identity(lines, side):
+    for line in lines:
+        if not line.startswith(side) or "=" not in line:
+            continue
+        # TOML allows quoted keys, escaped strings and trailing comments.
+        try:
+            fields = tomllib.loads(line[1:])
+        except tomllib.TOMLDecodeError:
+            # A diff can show only part of a multiline value.
+            if line[1:].partition("=")[0].strip().strip("'\"") in ("id", "builtin"):
+                yield line[1:].strip()
+            continue
+        if "id" in fields:
+            yield ("id", str(fields["id"]))
+        if fields.get("builtin") is True:
+            yield "builtin"
+
+
+def registrations(lines, side):
+    # Keep unchanged context on both sides, including the call above an edited argument.
+    # Only skip complete rustfmt-style test modules visible within the same hunk.
+    source = "\n".join(line[1:].partition("//")[0] if line.startswith((" ", side)) else "@@"
+                       for line in lines if line.startswith((" ", side, "@@")))
+    for hunk in re.split(r"^@@$", source, flags=re.M):
+        code = INLINE_TESTS.sub("", hunk)
+        code = re.sub(f"({REGISTER_CALL})\\s+", r"\1", code)
+        for line in code.splitlines():
+            if REGISTRATION.search(line.strip()):
+                yield "".join(line.split()).replace("horizon_game::BuiltinMod", "BuiltinMod")
+
+
 def new_bundled_provider(files):
     """A package can be added and wired into the executable in separate PRs."""
-    added, removed = set(), set()
+    added, removed = Counter(), Counter()
     for f in files:
         path, status = f["filename"], f["status"]
         if BUNDLED_MANIFEST.fullmatch(path):
@@ -99,12 +133,12 @@ def new_bundled_provider(files):
                     continue
             elif status != "modified":
                 return True
-            owner, comment, pattern = path, "#", BUNDLED_IDENTITY
+            owner, entries = path, manifest_identity
         elif (path.startswith(("crates/horizon-official/src/", "crates/horizon-mod-host/src/"))
               and path.endswith(".rs") and not TEST_FILE.search(path) and not moved(f)):
             # Only cancel moves within the same crate. Removing an example or a server
             # registration must not mask a new registration in the official client.
-            owner, comment, pattern = path.split("/src/")[0], "//", REGISTRATION
+            owner, entries = path.split("/src/")[0], registrations
         else:
             continue
         lines = (f.get("patch") or "").splitlines()
@@ -112,17 +146,10 @@ def new_bundled_provider(files):
         # registration crate can bring in code even with zero line edits.
         if not lines and status != "removed" and (status != "modified" or f.get("additions") != 0):
             return True
-        additions = 0
-        for line in lines:
-            if not line.startswith(("+", "-")):
-                continue
-            additions += line[0] == "+"
-            code = line[1:].partition(comment)[0].strip()
-            if pattern.search(code):
-                entries = added if line[0] == "+" else removed
-                entries.add((owner, "".join(code.split())))
-        if additions < (f.get("additions") or 0):
+        if sum(line.startswith("+") for line in lines) < (f.get("additions") or 0):
             return True
+        added.update((owner, entry) for entry in entries(lines, "+"))
+        removed.update((owner, entry) for entry in entries(lines, "-"))
     return bool(added - removed)
 
 
