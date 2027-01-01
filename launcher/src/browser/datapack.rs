@@ -2,8 +2,9 @@
 //! the pack is downloaded once (checked as every download is) and the names of its files are
 //! kept by its checksum, to be judged by what this Horizon reads.
 use super::{pick, FileRef, Kind, Project, Source, Support, Version, GAME};
-use crate::datapacks::{Compat, Listing};
+use crate::datapacks::Listing;
 use crate::i18n::{tr, trf};
+use std::cmp::Ordering;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,8 +42,8 @@ pub fn file<'a>(
     Ok((version, file))
 }
 
-/// How well a listed pack runs: Works when the game reads every file of it and it is made for
-/// this data pack format. What its files do in play isn't checked.
+/// How well a listed pack runs: Loads when the game reads every file of it and it is made for
+/// this data pack format. Never Works: what its files do in play isn't checked.
 pub fn support_of(listing: &Listing) -> Support {
     let compatibility = match listing.compatibility() {
         Ok(compatibility) => compatibility,
@@ -59,12 +60,12 @@ pub fn support_of(listing: &Listing) -> Support {
     }
     let mut limits = Vec::new();
     match compatibility {
-        Compat::Compatible => {}
-        Compat::TooOld => limits
+        Some(Ordering::Equal) => {}
+        Some(Ordering::Less) => limits
             .push(tr("Made for an older data pack format. Some of it may not load.").to_string()),
-        Compat::TooNew => limits
+        Some(Ordering::Greater) => limits
             .push(tr("Made for a newer data pack format. Some of it may not load.").to_string()),
-        Compat::Unknown => limits.push(tr("Names no valid data pack format.").to_string()),
+        None => limits.push(tr("Names no valid data pack format.").to_string()),
     }
     if !coverage.unread.is_empty() {
         limits.push(trf(
@@ -73,7 +74,7 @@ pub fn support_of(listing: &Listing) -> Support {
         ));
     }
     if limits.is_empty() {
-        Support::Works
+        Support::Loads
     } else {
         Support::Partial(limits.join(" "))
     }

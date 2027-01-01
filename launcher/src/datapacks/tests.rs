@@ -666,7 +666,7 @@ fn a_listing_counts_the_overlays_that_apply_and_skips_older_folders() {
         ],
     );
     let listing = Listing::read(&file).unwrap();
-    assert_eq!(listing.compatibility(), Ok(Compat::Compatible));
+    assert_eq!(listing.compatibility(), Ok(Some(Ordering::Equal)));
     assert_eq!(
         listing.coverage().summary(),
         "Runs its 1 enchantment, 1 recipe, 1 worldgen. Not read yet: 1 function."

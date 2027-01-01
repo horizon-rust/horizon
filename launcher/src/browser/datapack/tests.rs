@@ -11,7 +11,7 @@ fn support(meta: &str, files: &[&str]) -> Support {
 const NOW: &str = r#"{"pack":{"min_format":129,"max_format":129,"description":"T"}}"#;
 
 #[test]
-fn a_pack_works_when_the_game_reads_all_of_it() {
+fn a_pack_loads_when_the_game_reads_all_of_it() {
     let structures = [
         "pack.png",
         "data/a/structure/tower.nbt",
@@ -20,7 +20,7 @@ fn a_pack_works_when_the_game_reads_all_of_it() {
         "data/a/tags/worldgen/structure/towers.json",
         "data/a/enchantment/reach.json",
     ];
-    assert_eq!(support(NOW, &structures), Support::Works);
+    assert_eq!(support(NOW, &structures), Support::Loads);
     assert_eq!(
         support(
             NOW,
@@ -121,9 +121,9 @@ fn a_pack_is_downloaded_once() {
         blocked: None,
     };
     let check = || check_project(home.path(), &source, &project, false);
-    assert_eq!(check(), Ok(Support::Works));
+    assert_eq!(check(), Ok(Support::Loads));
     *source.zip.lock().unwrap() = None;
-    assert_eq!(check(), Ok(Support::Works), "the kept listing answers");
+    assert_eq!(check(), Ok(Support::Loads), "the kept listing answers");
     let left = fs::read_dir(home.path().join(LISTINGS)).unwrap().count();
     assert_eq!(left, 1, "only the listing is kept");
 }

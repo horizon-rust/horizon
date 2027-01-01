@@ -74,8 +74,8 @@ Before a Modrinth data pack is offered for install, the launcher downloads the v
 mod, and reads its `pack.mcmeta` and the names of its files, with those of the overlays this version uses. What the game
 reads is one list, `horizon_world::datapack_files`, which the game's loaders walk too.
 
-- **Works**: the game reads every file, and the pack is made for this data pack format. It doesn't say that what the
-  files do in play matches vanilla.
+- **Loads**: the game reads every file, and the pack is made for this data pack format. It doesn't say that what the
+  files do in play matches vanilla, so a checked pack is never **Works**.
 - **Partly**: the row's page says why: kinds of files Horizon doesn't read yet, or another data pack format.
 - **Doesn't run**: nothing in it is read, or its `pack.mcmeta` makes the game drop the pack. Never offered for install.
 

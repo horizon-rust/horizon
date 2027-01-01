@@ -2,27 +2,7 @@
 //! for resource packs and data packs: which game versions a pack is for, and which of its
 //! overlays apply.
 use horizon_assets::resource_source::stays_inside;
-
-/// `PackCompatibility`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Compat {
-    Compatible,
-    TooOld,
-    TooNew,
-    Unknown,
-}
-
-impl Compat {
-    /// The `pack.incompatible.` key's last part.
-    pub fn key(self) -> &'static str {
-        match self {
-            Compat::TooOld => "old",
-            Compat::TooNew => "new",
-            Compat::Unknown => "unknown",
-            Compat::Compatible => "compatible",
-        }
-    }
-}
+use std::cmp::Ordering;
 
 /// The first JSON value of a `.mcmeta` file, as `ResourceMetadata.fromJsonStream` reads it:
 /// Gson's `TypeAdapter.read` stops after the value, so text after it (packs leave `//` notes
@@ -244,16 +224,19 @@ fn validate_old_format(
     }
     Ok(((min, 0), (max, 0)))
 }
-/// `compatibility` against `current`, the resource or the data pack format.
-/// Metadata that fails `PackFormat.packCodec` parses as the fallback type,
-/// whose format is `Integer.MAX_VALUE`: unknown.
-pub fn compatibility_for(meta: &serde_json::Value, current: Format) -> Compat {
-    match validate_pack_range(&meta["pack"], last_pre_minor(current)) {
-        Err(_) => Compat::Unknown,
-        Ok((_, max)) if max < current => Compat::TooOld,
-        Ok((min, _)) if current < min => Compat::TooNew,
-        Ok(_) => Compat::Compatible,
-    }
+/// `PackCompatibility.forVersion`: where the pack's declared range lies from `current`, the
+/// resource or the data pack format. `Less` is a pack too old, `Equal` a compatible one. None when
+/// the metadata fails `PackFormat.packCodec`: vanilla then takes it as the fallback type, whose
+/// format is `Integer.MAX_VALUE`, and calls it unknown.
+pub fn declared_range_from(meta: &serde_json::Value, current: Format) -> Option<Ordering> {
+    let (min, max) = validate_pack_range(&meta["pack"], last_pre_minor(current)).ok()?;
+    Some(if max < current {
+        Ordering::Less
+    } else if current < min {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    })
 }
 /// `OverlayMetadataSection` for the pack type whose format is `current`, then
 /// `overlaysForVersion(current)`: the `overlays.entries` directories that apply,

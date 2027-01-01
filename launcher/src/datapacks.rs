@@ -9,12 +9,11 @@ use horizon_platform::version::DATA_PACK_FORMAT;
 use horizon_platform::world::nbt::{self, Limits, Tag};
 use horizon_platform::world::{datapack_files, pack_format};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-
-pub use pack_format::Compat;
 
 const SETTINGS: &str = "datapacks.json";
 /// A `pack.mcmeta` is a few lines; some carry long notes.
@@ -427,11 +426,12 @@ impl Listing {
         pack_format::overlays_for(meta, DATA_PACK_FORMAT)
     }
 
-    /// Whether the game takes the pack, and if so whether it is made for this game's format.
-    pub fn compatibility(&self) -> Result<Compat, String> {
+    /// Whether the game takes the pack, and if so how the formats it declares compare with this
+    /// game's: `Less` is older, None is none that's valid.
+    pub fn compatibility(&self) -> Result<Option<Ordering>, String> {
         self.overlays()?;
         let meta = self.meta.as_ref().unwrap_or(&serde_json::Value::Null);
-        Ok(pack_format::compatibility_for(meta, DATA_PACK_FORMAT))
+        Ok(pack_format::declared_range_from(meta, DATA_PACK_FORMAT))
     }
 
     /// The pack's files by kind, its overlays' included, split into what the game reads and what

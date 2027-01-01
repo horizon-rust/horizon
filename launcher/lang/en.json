@@ -867,6 +867,8 @@
   "Made for {made_for} only: it changes the game's own code, so it works on exactly that build.": "Made for {made_for} only: it changes the game's own code, so it works on exactly that build.",
   "Made for {made_for} only: it uses the game's internals, so it works on exactly that build.": "Made for {made_for} only: it uses the game's internals, so it works on exactly that build.",
   "Made for {made_for}. Fits this game too.": "Made for {made_for}. Fits this game too.",
+  "Horizon loads all of it. How it plays hasn't been compared with vanilla.": "Horizon loads all of it. How it plays hasn't been compared with vanilla.",
+  "Loads": "Loads",
   "Made for a newer data pack format. Some of it may not load.": "Made for a newer data pack format. Some of it may not load.",
   "Made for an older data pack format. Some of it may not load.": "Made for an older data pack format. Some of it may not load.",
   "Names no valid data pack format.": "Names no valid data pack format.",

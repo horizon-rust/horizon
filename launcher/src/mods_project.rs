@@ -1050,9 +1050,10 @@ impl Launcher {
         let unknown = !o.looked_up && review.is_none();
         let lookup_failed = !o.looked_up && matches!(o.details, Some(Err(_)));
         let color = match support {
-            _ if unknown => t.muted,
+            _ if unknown || self.mods.checking(&p) => t.muted,
             Support::Works => t.success,
-            Support::Partial(_) => t.warn,
+            Support::Loads => t.warn,
+            Support::Partial(_) => t.danger,
             Support::No(_) => t.muted,
         };
         let back_home = self.mods_back_to_home();

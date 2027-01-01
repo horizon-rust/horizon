@@ -174,7 +174,7 @@ fn build(v: &serde_json::Value, parent: &Style, out: &mut Text) -> Style {
 }
 
 pub(crate) use horizon_world::pack_format::first_json;
-pub use horizon_world::pack_format::{compatibility_for, overlays_for, validate_pack_range};
+pub use horizon_world::pack_format::{overlays_for, validate_pack_range};
 include!("packs/format.rs");
 
 impl Pack {

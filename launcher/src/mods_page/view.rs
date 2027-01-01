@@ -843,7 +843,9 @@ impl Launcher {
             let checking = m.checking(p);
             let color = match support {
                 Support::Works => t.success,
-                Support::Partial(_) => t.warn,
+                Support::Loads => t.warn,
+                Support::Partial(_) if !checking => t.danger,
+                Support::Partial(_) => t.muted,
                 Support::No(_) => t.muted,
             };
             let mut right = div().flex().items_center().gap(px(8.)).child(blocks::badge(

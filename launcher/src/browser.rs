@@ -114,6 +114,8 @@ impl SourceId {
 pub enum Support {
     /// Made for the version Horizon plays, and Horizon reads everything it uses.
     Works,
+    /// Horizon reads every file of it, but nobody has compared how it plays with vanilla.
+    Loads,
     /// It loads, with the limit said.
     Partial(String),
     /// It can't run in Horizon: never offered for install.
@@ -128,6 +130,7 @@ impl Support {
     pub fn label(&self) -> &'static str {
         match self {
             Support::Works => "Works",
+            Support::Loads => "Loads",
             Support::Partial(_) => "Partly",
             Support::No(_) => "Doesn't run",
         }
@@ -136,6 +139,9 @@ impl Support {
     pub fn reason(&self) -> Option<&str> {
         match self {
             Support::Works => None,
+            Support::Loads => Some(crate::i18n::tr(
+                "Horizon loads all of it. How it plays hasn't been compared with vanilla.",
+            )),
             Support::Partial(r) | Support::No(r) => Some(r),
         }
     }
@@ -532,7 +538,7 @@ pub fn pick(kind: Kind, versions: &[Version], everything: bool) -> Option<&Versi
         });
     }
     let runs = |v: &&Version| match support(kind, &v.game_versions, &v.loaders) {
-        Support::Works => true,
+        Support::Works | Support::Loads => true,
         // A modpack's version is for its own Minecraft.
         Support::Partial(_) => kind != Kind::ResourcePack,
         Support::No(_) => false,

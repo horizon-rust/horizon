@@ -1768,6 +1768,8 @@
   "Made for {made_for} only: it changes the game's own code, so it works on exactly that build.": "仅为 {made_for} 制作：它会更改游戏自身的代码，因此只能在确切的那个构建上运行。",
   "Made for {made_for} only: it uses the game's internals, so it works on exactly that build.": "仅为 {made_for} 制作：它使用游戏的内部接口，因此只能在确切的那个构建上运行。",
   "Made for {made_for}. Fits this game too.": "为 {made_for} 制作。同样兼容此游戏。",
+  "Horizon loads all of it. How it plays hasn't been compared with vanilla.": "Horizon 可以加载其全部内容，但尚未与原版对比实际游玩效果。",
+  "Loads": "可加载",
   "Made for a newer data pack format. Some of it may not load.": "此数据包使用较新的数据包格式，部分内容可能无法加载。",
   "Made for an older data pack format. Some of it may not load.": "此数据包使用较旧的数据包格式，部分内容可能无法加载。",
   "Names no valid data pack format.": "未声明有效的数据包格式。",

@@ -17,6 +17,20 @@ pub fn compatible(meta: &serde_json::Value) -> bool {
 pub fn compatibility(meta: &serde_json::Value) -> crate::pack_screen::Compat {
     compatibility_for(meta, RESOURCE_FORMAT)
 }
+/// `compatibility` against `current`, the resource or the data pack format.
+pub fn compatibility_for(
+    meta: &serde_json::Value,
+    current: (i64, i64),
+) -> crate::pack_screen::Compat {
+    use crate::pack_screen::Compat;
+    use std::cmp::Ordering;
+    match horizon_world::pack_format::declared_range_from(meta, current) {
+        None => Compat::Unknown,
+        Some(Ordering::Less) => Compat::TooOld,
+        Some(Ordering::Greater) => Compat::TooNew,
+        Some(Ordering::Equal) => Compat::Compatible,
+    }
+}
 /// Whether an `overlays.entries[]` item applies to the current format
 /// (OverlayMetadataSection: `formats` as an int, `[min, max]` or
 /// `{min_inclusive, max_inclusive}`, or `min_format`/`max_format`).
