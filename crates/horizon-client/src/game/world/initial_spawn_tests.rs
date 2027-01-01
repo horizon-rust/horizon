@@ -105,8 +105,8 @@ pub(super) fn until<T>(game: &mut Game<'_>, mut done: impl FnMut(&mut Game<'_>) 
     }
 }
 
-/// `setInitialSpawn` past a chunk that failed: the next one of the spiral that can be there is
-/// the spawn, and with none of them the origin is.
+/// `setInitialSpawn` past chunks that failed: the next one of the spiral whose ground can be drawn
+/// is the spawn, else the first that can be there at all, and with none of them the origin is.
 #[test]
 #[ignore = "daily"]
 fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
@@ -115,9 +115,18 @@ fn the_world_spawn_search_ends_when_chunks_fail_to_generate() {
         native_entity_refs::tests::with_game(|game| {
             game.options.execution_role = role;
             game.options.test_terrain = true;
-            // A chunk needs its neighbours generated, and its light needs theirs: without it
-            // nobody could join there.
+            // A chunk needs its neighbours generated, its light needs theirs, and a client draws
+            // it once the chunks around it are lit.
             generate_floor_but(game, |x, z| (x, z) == (0, 0));
+            let [x, y, z] = until(game, |game| game.find_world_spawn().unwrap());
+            assert_eq!(y, 64);
+            assert_eq!((x >> 4).abs().max((z >> 4).abs()), 4, "{x} {z}");
+        });
+        native_entity_refs::tests::with_game(|game| {
+            game.options.execution_role = role;
+            game.options.test_terrain = true;
+            // No chunk is further than 3 from a failed one.
+            generate_floor_but(game, |x, z| (x % 6, z % 6) == (0, 0));
             let [x, y, z] = until(game, |game| game.find_world_spawn().unwrap());
             assert_eq!(y, 64);
             assert_eq!((x >> 4).abs().max((z >> 4).abs()), 3, "{x} {z}");
@@ -157,15 +166,20 @@ fn a_saved_place_opens_beside_a_failed_chunk_and_not_in_one() {
     }
 }
 
-/// A join near a failed chunk lands where the ground can be sent, lit; one whose spawn is too close
-/// to it is sent away. Chunks loading elsewhere don't hold either answer back.
+/// A join near a failed chunk lands where the ground can be drawn if its spawn reaches that far,
+/// else where it can be sent, lit; one whose spawn is too close to it is sent away. Chunks loading elsewhere don't hold either answer back.
 #[test]
 #[ignore = "daily"]
 fn a_join_ends_when_chunks_of_its_spawn_fail_to_generate() {
-    let places = [(1016.5, true), (1000.5, false), (968.5, false)];
-    for (from_nether, (x, lands)) in [false, true].map(|n| places.map(|p| (n, p))).concat() {
+    let places = [
+        (1016.5, "0", Some(63)),
+        (1016.5, "10", Some(64)),
+        (1000.5, "0", None),
+        (968.5, "0", None),
+    ];
+    for (from_nether, (x, radius, lands)) in [false, true].map(|n| places.map(|p| (n, p))).concat() {
         native_guest_turn_tests::with_guests(|game| {
-            assert!(game.ui.rules.set_string("respawn_radius", "0"));
+            assert!(game.ui.rules.set_string("respawn_radius", radius));
             // The chunk of block (968, 1000).
             generate_floor_but(game, |x, z| (x, z) == (60, 62));
             let hub = &mut game.lan.as_mut().unwrap().hub;
@@ -186,9 +200,10 @@ fn a_join_ends_when_chunks_of_its_spawn_fail_to_generate() {
                 game.pending_spawns.is_empty().then_some(())
             });
             let guest = game.lan.as_ref().unwrap().hub.guest(13);
-            assert_eq!(guest.is_some_and(|g| g.placed), lands);
-            assert_eq!(guest.is_none_or(|g| g.disconnect_pending), !lands);
-            assert_eq!(game.streaming.is_lit(x as i32 >> 4, 62), lands);
+            let placed = guest.filter(|g| g.placed).map(|g| g.position[0] as i32 >> 4);
+            assert_eq!(placed, lands);
+            assert_eq!(guest.is_none_or(|g| g.disconnect_pending), lands.is_none());
+            assert!(lands.is_none_or(|x| game.streaming.is_lit(x, 62)));
         });
     }
 }
