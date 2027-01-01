@@ -58,14 +58,12 @@ const USE_WINDOW: u8 = 10;
 
 /// The client ticks after a told end of a use ([`ToldUse`]) that cost nothing while the server has
 /// the client using an item again, if the server's word of that is as far behind the end: a client
-/// starts a use before it hears the end of the last one only within its ping, here up to 600 ms. A
-/// client that keeps its pongs back gets as many for each pause as long as they are.
+/// starts a use before it hears the end of the last one only within its ping, here up to 600 ms.
 const TOLD_GAP: u64 = 12;
 
 /// What each tick after those, up to [`USE_WINDOW`] past the server's word, takes from
 /// [`Replay::lag_credit`] where the use would slow it. A longer or uneven ping needs a few of them
-/// at a time; a client that keeps its pongs back to go unslowed through its uses has 50, and then
-/// one in twenty.
+/// at a time, and answers that keep coming late are bounded by the credit.
 const TOLD_COST: u32 = 4 * LAG_COST;
 
 /// The ticks of a catch-up that landed farther than the tolerance, none of them excused.
@@ -1098,8 +1096,7 @@ impl Replay {
     /// One more client tick that the server has using an item, after the client was told its use is
     /// over: whether it uses nothing still. That lasts until the server's word of the use reaches
     /// it, as many ticks as lay between the two and the [`USE_WINDOW`] of an uneven ping, of which
-    /// those past [`TOLD_GAP`] are paid for ([`TOLD_COST`]). A client that kept its answers back to
-    /// go on unslowed would have as long as it likes otherwise. Nothing is paid for a tick the use
+    /// those past [`TOLD_GAP`] are paid for ([`TOLD_COST`]). Nothing is paid for a tick the use
     /// doesn't slow (`slows`).
     fn told_to_stop(&mut self, slows: bool) -> bool {
         let Some(told) = self.told.as_mut().filter(|told| !told.using) else {

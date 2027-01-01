@@ -496,8 +496,7 @@ fn an_honest_client_with_a_shield_is_never_flagged() {
 }
 
 /// A client that runs at full speed behind its raised shield is counted, at any ping, with either
-/// hand, raised as a meal ends too, and when it lets go of the shield time and again and keeps
-/// its pongs back to have the ends of its uses excuse it.
+/// hand, raised as a meal ends too, and raised time and again with late answers.
 #[test]
 #[ignore = "daily"]
 fn a_shield_that_slows_nobody_is_counted() {
@@ -524,10 +523,7 @@ fn a_shield_that_slows_nobody_is_counted() {
             });
         }
     }
-    // It answers for the end of one use just after it started the next, and keeps the later answers
-    // back, so that it seems not to have heard that the server has it using the shield again. That
-    // gains it no more than the ping's own window at each tap: without an end to it, 116 are counted
-    // here, and 157 with no excuse at all.
+    // Late answers excuse no more than the ping's own window at each use.
     runner(0, |r| {
         r.lie = Some(Lie::NoSlow);
         r.bench.pong_lag = 1;
@@ -541,10 +537,9 @@ fn a_shield_that_slows_nobody_is_counted() {
             r.bench.pong_lag = 40;
             r.run(58);
         }
-        counts.push(("tapped, pongs kept back".to_owned(), r.counted() - before, 130));
+        counts.push(("late answers".to_owned(), r.counted() - before, 130));
     });
-    // The same, its whole backlog answered at each tap, the next as soon as the last one's excuse is
-    // over: the shield is up 12 ticks of every 13.
+    // The same with more uses, close together.
     runner(0, |r| {
         r.lie = Some(Lie::NoSlow);
         r.bench.pong_lag = 1000;
@@ -558,10 +553,9 @@ fn a_shield_that_slows_nobody_is_counted() {
             r.answer(2);
             r.run(11);
         }
-        counts.push(("tapped every 13".to_owned(), r.counted() - before, 300));
+        counts.push(("late answers, many uses".to_owned(), r.counted() - before, 300));
     });
-    // The shield down as long as it is up after, here for a meal's 32 ticks: only the end of the last
-    // use is answered for when the next has started, and looks as old as that.
+    // The same with long uses, far apart.
     runner(0, |r| {
         r.lie = Some(Lie::NoSlow);
         r.bench.pong_lag = 1000;
@@ -576,7 +570,7 @@ fn a_shield_that_slows_nobody_is_counted() {
             r.answer(2);
             r.run(31);
         }
-        counts.push(("down as long as up".to_owned(), r.counted() - before, 80));
+        counts.push(("late answers, long uses".to_owned(), r.counted() - before, 80));
     });
     println!("{counts:?}");
     for (name, counted, least) in counts {
